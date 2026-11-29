@@ -166,7 +166,7 @@ Source bindings SHALL preserve frozen file existence and bytes while aligning th
 
 ### Requirement: New complete delivery has one runtime authority
 
-需完整设计/施工的新交付（中型/复杂及已有 CU）SHALL 统一在真实 run 冻结范围并由同一 GoalPhaseRuntime 完成；会话用非驻留 next/report，无人值守用 detached。旧 feature 冻结范围、修订和 completion SHALL 保留读取，未完成范围 SHALL 经既有出生/正式转交后继续，不改原件、不补历史事件、不签新的无 run completion。纯维护、编译、局部设计和单职责 request SHALL 保留原终点，不扩大为完整交付。
+需完整设计/施工的新交付SHALL 统一在真实 run 冻结范围并由同一 GoalPhaseRuntime 完成；会话用非驻留 next/report，无人值守用 detached。旧 feature 冻结范围、修订和 completion SHALL 保留读取，未完成范围 SHALL 经既有出生/正式转交后继续，不改原件、不补历史事件、不签新的无 run completion。纯维护、编译、局部设计和单职责 request SHALL 保留原终点，不扩大为完整交付。
 
 #### Scenario: Existing runless work continues
 - **WHEN** a previously frozen runless Feature has unfinished authorized delivery

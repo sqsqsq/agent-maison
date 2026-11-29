@@ -233,7 +233,7 @@ Task automation authority SHALL be a single explicit input: `authorization.auton
 
 ### Requirement: Unified intake derives one proportionate envelope
 
-所有产品修改 SHALL 默认消费 `docs/operations/project-entry.md` 的唯一规则，Agent SHALL 提供有理由和当前可读项目内路径的 Q1/Q2/Q3、独立结果及依赖、跨部件、预期明确和做法唯一事实；机器 SHALL 核引用当前可读并从事实派生外框，SHALL NOT 要求历史 Read 或只接受档位名。复杂优先，其次三问任一是为中型；三问全否且预期可验/有源、唯一做法为特别简单，否则局部选择/预期待补为小型。unknown SHALL 保留并只补影响当前决定的事实，不当否、不自动永久升档，不新增分类 CLI/模型/用户表单。
+所有产品修改 SHALL 默认消费 `docs/operations/project-entry.md` 唯一规则。调查 Agent SHALL 为 Q1/Q2/Q3、依赖结果、跨部件、预期明确和做法唯一提供值、理由和当前可读项目内路径。依赖结果为是须有两项可分别交付和验收的本次结果及实际依赖、共享决定或分批要求。跨部件为是须有本次两个部件的交付责任和可读依据。机器 SHALL 核引用可读并沿原优先级派生预测与三种起步深度。缺少可读来源的判断 SHALL 保留 unknown；已有可读来源的业务含义归调查者。真实未知 SHALL 保留缺项理由并按原终点继续，获准完整交付时进入完整设计准备。不得新增分类 CLI、模型调用或用户表单。
 
 真实 user 明确升/降档、豁免或验证限制 SHALL 优先；原件角色、session/cwd 与请求关联 SHALL 核实，assistant 转述/引用文件/代码块 SHALL NOT 授豁免。默认豁免只及本请求/续作，明确会话范围才扩展，撤销恢复。无固定选择仅新依据或有据纠错可重算；真实失败、既有成果、授权和硬预算 SHALL 保留。
 

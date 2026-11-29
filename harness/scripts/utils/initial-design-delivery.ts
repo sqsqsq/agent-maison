@@ -871,6 +871,22 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       prior.questioned ? 'excerpts' : 'locations') : undefined;
   if (predecessors) input.questioningInputs?.push(...predecessors.files);
   const sources = (manifest.requirement_source_files ?? []).join('、') || `${manifest.report_dir}/manifest.json#requirement`;
+  const decompositionRequest: string[] = [];
+  if (observation.kind === 'decompose') {
+    const options = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
+    if (fs.existsSync(path.resolve(projectRoot, options.requestFile))) {
+      try {
+        const { intake } = prepareDesignRequest({ ...options, readonly: true });
+        const nativeUsers = intake?.user_messages ?? (intake ? [intake.user] : []);
+        const acceptedControls = readDesignGoalOrigin(projectRoot, options.originRequest).controls.flatMap(control => control.user ? [control.user] : []);
+        const extraUserText = [...new Set([...nativeUsers, ...acceptedControls].map(user => user.text.trim()))]
+          .filter(text => text && !manifest.requirement?.includes(text));
+        if (extraUserText.length) decompositionRequest.push(`原请求已核用户原话（含关联补充）：\n${extraUserText.join('\n\n')}`);
+      } catch (error) {
+        decompositionRequest.push(`原请求的原生补充当前无法核实：${(error as Error).message}。沿已确认需求与你可核实的来源处理边界。`);
+      }
+    }
+  }
   const schemas = ['app-component-blueprint.schema.json', 'runtime-data-flow.schema.json', 'change-unit.schema.json'];
   const designPrecheck = `npm run check:change-unit -- --project-root ${JSON.stringify(input.projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --json`;
   const parts = [
@@ -911,6 +927,10 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
     ] : []),
     ...(observation.kind === 'decompose' ? ['同一次设计作者交回新 CU 候选。以 artifact.component_blueprint_ref 绑定当前蓝图；在 artifact.design_refs 逐条写 {target: {kind, view_id?, id}, implementation_refs, verification_refs}，工具从每条稳定目标展开原 design_ref_mappings 和精确蓝图身份。touches[].design_ref 可用 {target}。construction_mapping 填 predicate_mappings 与 provide_mappings，引用真实 implementation_refs 和 test_refs。保留旧完整映射时须与显式声明一致。未落盘文件可用 planned:；施工和测试落点按实际证据填写，有歧义交原作者核对。接受方填真实 change_unit_ref，再由原 writer 校验并物化 Feature 契约。保留全部已有 canonical CU、蓝图及有效交付原件；现有 CU 修订交原正式事务。'] : []),
     ...(observation.kind === 'decompose' ? [
+      ...decompositionRequest,
+      '用已准入蓝图、原始正式需求和已确认范围决定交付边界，先尝试用一个 CU 完成当前交付。保留用户明示的单 CU、分批交付和施工禁区，以及全部适用验收。首判档位只决定起步深度，候选数量按真实交付边界确定。',
+      '每多拆出一个 CU，交回前逐个核对并在现有字段写清：通过 purpose、design_refs 和 target_predicates 指出单独交给谁、验收哪个原请求或设计承诺；用 provides、requires 和 verification_refs 说明可观察结果或稳定契约及其实际消费者或可执行验证；用 safe_intermediate_state 说明能否安全单独合入，以及和相邻候选合并会失去哪条交付、消费或分批验收边界。独立结果之间可以没有依赖边。',
+      '若合并仍保留这些边界，先合并再提交。多个页面、实现层、单测或各自的验收 ID 本身不足以证明独立交付。可安全独立合入的技术契约须有实际消费者或可执行验证，且后续交付不会反向推翻其核心设计。只修候选问题时保留蓝图；真实未决设计问题交原设计责任方。',
       '映射到框架 testing 计划时，用候选自己的 blueprint_id 与 change_unit_id 解析长期引用。CU 计划落在自身目录，施工映射只引用长期计划位置。',
       buildChangeUnitTestingLocationHint(input.projectRoot, manifest.feature),
     ] : []),

@@ -4,6 +4,7 @@ import { componentIndexPath } from '../../config';
 import {
   BlueprintRecord,
   ComponentBlueprintRef,
+  ComponentBlueprintResolutionError,
   asRecord,
   asRecords,
   asStrings,
@@ -84,6 +85,7 @@ export type ChangeUnitConstructabilityVerdict = 'constructable' | 'blocked' | 'r
 
 export interface ChangeUnitDesignGateOptions {
   resolveBlueprintRef?: typeof resolveComponentBlueprintRef;
+  pendingCandidate?: boolean;
   blueprintInvalidatingFacts?: string[];
 }
 
@@ -244,12 +246,14 @@ export function validateChangeUnitDesign(
       if (snapshot) resolveComponentBlueprintRefFromLoaded(snapshot, ref);
       else resolve(projectRoot, ref);
     } catch (error) {
+      const missingCandidateTarget = options.pendingCandidate && error instanceof ComponentBlueprintResolutionError
+        && ['component_blueprint_target_missing', 'component_blueprint_target_view_missing'].includes(error.code);
       issues.push(changeUnitIssue(
         'change_unit_design_ref_unresolvable',
         `$.design_refs[${index}]`,
         (error as Error).message,
         'BLOCKER',
-        'reconcile_blueprint',
+        missingCandidateTarget ? 'repair_change_unit' : 'reconcile_blueprint',
       ));
     }
   }

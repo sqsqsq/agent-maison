@@ -601,7 +601,7 @@ Enforcement: `harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/ag
 
 ### Requirement: Compact design reuses the adapter intake without claiming new client evidence
 
-adapter 入口 SHALL 消费同一四档结果及当前原 request；小型 SHALL 指向同协议短蓝图与后续适用能力，不强建 CU/独立设计质询/独立评审文件，不恢复 lite 或另维护档位表。首次授权蓝图准备 SHALL 使用真实 component-design 上下文，不借 review 假身份。此能力接线 SHALL NOT 扩大任何客户端 hook 的实测结论，CLI/隔离开发通过不代表 Desktop、业务宿主、真机或效率验收通过。
+adapter 入口 SHALL 消费统一前门派生的起步深度及当前原 request；小型 SHALL 指向同协议短蓝图与后续适用能力，不强建 CU/独立设计质询/独立评审文件，不恢复 lite 或另维护档位表。首次授权蓝图准备 SHALL 使用真实 component-design 上下文，不借 review 假身份。此能力接线 SHALL NOT 扩大任何客户端 hook 的实测结论，CLI/隔离开发通过不代表 Desktop、业务宿主、真机或效率验收通过。
 
 #### Scenario: An adapter handles a small request
 - **WHEN** 同源规则或真实 user 指定小型

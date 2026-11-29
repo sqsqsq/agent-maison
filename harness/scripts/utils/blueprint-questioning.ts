@@ -8,6 +8,7 @@ import {
   asRecord,
   asRecords,
   asStrings,
+  getId,
   issue,
   nonEmptyString,
   DISPOSITIONS,
@@ -20,7 +21,7 @@ import { validateProvenanceRecord } from './blueprint-provenance';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
 import { stableStringify } from './phase-evidence-manifest';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
-import { stableAddressIndex } from './blueprint-addressing';
+import { blueprintAcceptanceAddress, blueprintReviewAnchor, stableAddressIndex } from './blueprint-addressing';
 import { evaluateDerivedConclusionFreshness } from './derived-conclusion-freshness';
 import { componentBlueprintPath } from './component-blueprint-path';
 import { blueprintMethodRef } from './blueprint-method-projection';
@@ -1001,6 +1002,81 @@ export function applyIndependentQuestioningOutput(
 /** A complete report can still explicitly deny the design; schema success is not acceptance. */
 export function independentQuestioningBlockers(blueprint: BlueprintRecord): BlueprintRecord[] {
   return asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items).filter(item => item.disposition === 'blocker');
+}
+
+function questioningRowId(value: unknown): string | undefined {
+  const row = asRecord(value);
+  if (!row) return undefined;
+  const named = getId(row, 'id', 'name', 'class');
+  if (named) return named;
+  const keys = Object.keys(row).filter(key => key.endsWith('_id') && nonEmptyString(row[key]));
+  return keys.length === 1 ? getId(row, keys[0]) : undefined;
+}
+
+/** Locate what a denial asks the author to verify, independent of wording or report coordinates. */
+export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot: string, blueprintPath: string,
+  findings: readonly BlueprintRecord[]): Map<BlueprintRecord, string[]> {
+  const result = new Map<BlueprintRecord, string[]>();
+  if (!findings.length) return result;
+  const content = blueprintAuthorContent(blueprint, false, true);
+  let addresses: ReturnType<typeof stableAddressIndex>;
+  try { addresses = stableAddressIndex(content); } catch { return result; }
+  addresses.delete(`blueprint:${String(content.blueprint_id)}`);
+  const anchors = new Map<unknown, string>([...addresses].map(([address, row]) => [row, address]));
+  const acceptanceTargets = new Map<string, string[]>();
+  for (const [address, row] of addresses) {
+    const acceptance = asRecord(row.acceptance);
+    for (const section of ['criteria', 'boundaries', 'performance']) {
+      const rows = asRecords(acceptance?.[section]);
+      for (const item of rows) {
+        if (!nonEmptyString(item.id)) continue;
+        const target = blueprintAcceptanceAddress(address, section, item.id);
+        for (const ref of [`acceptance:${item.id}`, target, `#${blueprintReviewAnchor(target)}`]) {
+          acceptanceTargets.set(ref, [...(acceptanceTargets.get(ref) ?? []), target]);
+        }
+        if (rows.filter(row => row.id === item.id).length === 1) anchors.set(item, target);
+      }
+    }
+  }
+  const file = questioningEvidencePath(blueprintPath, projectRoot);
+  const reviewFile = questioningEvidencePath(path.join(path.dirname(blueprintPath), 'component-blueprint.review.md'), projectRoot);
+  for (const finding of findings) {
+    const targets = [...asStrings(finding.verification_refs), ...asStrings(finding.evidence_refs)].flatMap(ref => {
+      const reviewFragment = ref.indexOf('#design-');
+      const acceptance = acceptanceTargets.get(reviewFragment > 0 && questioningEvidencePath(ref, projectRoot) === reviewFile
+        ? ref.slice(reviewFragment) : ref);
+      if (acceptance?.length === 1) return acceptance;
+      if (addresses.has(ref)) return [ref];
+      const fragment = ref.indexOf('#/');
+      const pointer = fragment === 0 || fragment > 0 && questioningEvidencePath(ref, projectRoot) === file
+        ? ref.slice(fragment + 1) : ref.replace(/^blueprint:(?=\/)/, '');
+      if (!resolveBlueprintReaderSource(content, pointer) || !pointer) return [];
+      for (let at = pointer; at; at = at.slice(0, at.lastIndexOf('/'))) {
+        let value = resolveBlueprintReaderSource(content, at)?.value;
+        const anchor = anchors.get(value);
+        if (!anchor) continue;
+        const segments = pointer === at ? [] : pointer.slice(at.length + 1).split('/');
+        if (segments.some(field => /^(?:provenance|evidence_refs|verification_refs)$/.test(field))) return [];
+        const stableFields: string[] = [];
+        let prefix = at;
+        for (const segment of segments) {
+          prefix += `/${segment}`;
+          const child = resolveBlueprintReaderSource(content, prefix)?.value;
+          if (Array.isArray(value)) {
+            const id = questioningRowId(child);
+            if (!id || value.filter(row => questioningRowId(row) === id).length !== 1) break;
+            stableFields.push(`@${id.replace(/~/g, '~0').replace(/\//g, '~1')}`);
+          } else stableFields.push(segment);
+          value = child;
+        }
+        return [stableFields.length ? `${anchor}#/${stableFields.join('/')}` : anchor];
+      }
+      return [];
+    });
+    result.set(finding, [...new Set(targets)].filter(target => target !== finding.scope_ref
+      && !(finding.scope_kind === 'flow' && target.endsWith(`/${String(finding.scope_ref)}`))).sort());
+  }
+  return result;
 }
 
 export function validateBlueprintQuestioning(blueprint: BlueprintRecord, projectRoot?: string): BlueprintIssue[] {

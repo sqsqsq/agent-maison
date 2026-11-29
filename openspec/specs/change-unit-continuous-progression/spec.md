@@ -399,8 +399,10 @@ Design-only projection SHALL skip componentProjectionErrors because it depends o
 P2 MUST 暴露一个**设计准备子流程**，关闭"首个 canonical CU 由谁创建"的责任空档。它 MUST 完全复用上表 `CU decomposition` Seam Card 的既有机制（provider 只产临时候选 → consumer validator 校验后写 canonical），MUST NOT 新增第二套 CU 写入机制、第二个状态机或新 CLI。
 
 - **入口**：admitted blueprint。**初始 canonical CU 数量为 0 MUST 是合法入口**，MUST NOT 判为推进故障；推进决策 MUST 把该情形与"有 CU 但无 ready"区分开。
-- **候选**：decomposition provider 或人工/Agent 设计者 MUST 只产出内存/临时报告中的候选，MUST NOT 直接写 canonical CU 或完成事实；候选 provenance MUST 只记入 extraction method，MUST NOT 自称权威。
+- **候选**：decomposition provider 或人工/Agent 设计者 MUST 只产出内存/临时报告中的候选，候选 provenance MUST 只记入 extraction method。作者 MUST 对照原请求、已确认范围及准入设计，先尝试一个能完成交付的 CU。多出的候选 MUST 在已有字段说明独立验收方及其结果、可观察结果或稳定契约及实际消费、安全合入和合并所失去的真实边界。技术单元 MUST 有稳定契约、实际消费者或可执行验证，并遵守安全中间态。自动预测 SHALL NOT 决定数量；用户明确的单 CU、分批与施工范围仍有效。
 - **接受**：只有 consumer validator MAY 接受候选，且**全仓 MUST 只有一个 canonical CU 写入实现**——单候选接受 MUST 是批量接受的 1 元包装，MUST NOT 保留第二份 provenance/schema/design-gate/落盘逻辑；设计准备段只做入口/readiness 编排并委托该唯一 consumer。它 MUST 校验 schema、canonical identity、设计闭包（设计可施工门）、provenance 与来源权威，全部通过后 MUST **原子**写出 1..N canonical `change-unit@1`：任一候选不通过即整批拒绝且一个字节都不落盘；写入中途失败 MUST 回滚本批已落盘目标。
+
+预检与接收 MUST 定位可判定的契约错误，例如不存在的蓝图目标、predicate 引用本 CU 未声明的 provide 或缺少验证引用。分解作者负责据原件判断独立交付和技术切片的实际价值。
 - **重复接受 fail-closed**：目标 canonical 文件已存在时 MUST 拒绝，MUST NOT 覆盖。未完成内容修订 SHALL 使用上文显式 consumer 接点，不改变普通接受语义；蓝图升版造成的纯指针漂移仍由原位升版处理。
 - **指针原位升版**：派生 readiness 前，设计准备段 MUST 按「Reconciliation re-resolves stable targets without a semantic diff engine」执行三处蓝图指针原位升版；它 MUST 复用同一 canonical 校验与同一落盘原语（整批校验后写、中途失败回滚），MUST NOT 改动契约字段，不构成第二套写入机制。
 - **完整只读内容检查**：指针调和非 busy 后，readiness MUST 对全部未退役（包括已完成）且原设计判定 constructable 的 CU，复用 deriveBlueprintSkillInput 默认只读路径检查蓝图/CU 已声明的 acceptance/contracts/use_cases，MUST NOT 用阶段自产物反向判定设计合法性；阶段用例与当前投影的差异 SHALL 交原 plan 对齐门及定义缺口。三类内容 MUST 分别检查，另一类 absent 不得漏掉蓝图已声明的非法 use_cases；MUST 保持 validateChangeUnitDesign 原职责、不形成投影循环。absent MUST 披露“设计期未写入，将由 spec/plan 补”及责任，不新增缺字段门禁；invalid MUST 使用已有原因将 perUnit 判 blocked、交接 not-ready，不新增检查 ID、停机原因或持久状态。校验 MUST NOT 物化 sidecar/Feature 产物、写 phase PASS/receipt、选择或重启 CU。

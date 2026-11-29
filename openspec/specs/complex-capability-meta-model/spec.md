@@ -134,14 +134,19 @@ legacy allowlist 与 `version`/`deferred_to` 既有语义不变。不强制所�
 
 ### Requirement: Dual entry semantics
 
-2026-11-11 A 取代 M7“一切正式需求均完整蓝图/CU/不设档位”的普遍适用范围。所有产品修改 MUST 先消费 `docs/operations/project-entry.md` 唯一规则及真实用户来源，MUST NOT 仅以“正式需求”标签、行数、文件数或模块数决定完整设计。特别简单 MUST 可不新建设计文件/CU而经原 compile/架构及适用 request 能力完成；中型/复杂及已有 CU MUST 保留原完整设计/准入与完成责任。小型 MUST 使用同一蓝图协议的短内容和原 request，无 CU/独立设计质询/独立评审文件；MUST NOT 将短内容结构通过称为完整 admitted 或据此绕过完整 CU gate。
+所有产品修改 MUST 先消费 `docs/operations/project-entry.md` 唯一规则及真实用户来源，MUST NOT 仅以“正式需求”标签、行数、文件数或模块数决定完整设计。特别简单 MUST 可经原 compile、架构及适用 request 能力直接完成。小型 MUST 使用同一蓝图协议的短内容和原 request，无 CU、独立设计质询和独立评审文件。中型、复杂及获准完整交付的 unknown MUST 进入同一完整设计路线，已有 CU 继续原范围；完整设计和施工 MUST 保留原独立质询、准入和完成责任。
 
 进入蓝图的上游输入仍 MUST 是同一入口的两种形态，而非两条运行路线：
 
 - 本部件直供 MUST 可从原需求、当前事实与合法外部约束建立蓝图，不因能力架构蓝图缺失阻塞；
 - 跨部件投影 MUST 只消费人工/上游提供的引用，不重裁其它部件架构，不补造外部契约；真实缺口保留 owner 与解除条件。
 
-蓝图协议 MUST 保持唯一，不恢复 lite、不增平行设计真源或升级状态机。四档外框 MUST 由同源事实与真实用户覆盖派生，不由可手改蓝图类型字段或删除必需字段选择。完整路径仍按真实影响展开条件义务；短内容通过真实 request 来源、当前蓝图身份与具体 AC 消费，不以可解析替代完整请求验收。
+蓝图协议 MUST 保持唯一。起步深度 MUST 由同源事实和已核实用户覆盖派生。完整路径 MUST 按真实影响展开条件义务，在设计准入后按独立交付边界提出候选。短内容 MUST 绑定真实 request 来源、当前蓝图身份与具体 AC。
+
+#### Scenario: A single App with multiple modules
+- **WHEN** 宿主只声明模块且没有第二方承担本次交付的具体线索
+- **THEN** 跨部件 SHALL 默认否；模块、路由注册和稳定接口使用本身不能证明第二方交付
+- **AND** 有第二方交付线索且查证后归属、契约或责任仍不清楚时，MUST 保留具体 unknown，按获准终点继续
 
 #### Scenario: Existing-page routing is not forced to medium
 - **WHEN** 两个已有页面间新增明确跳转，三问均否、预期及唯一做法有据，影响可在本次同步并验证

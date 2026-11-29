@@ -1,10 +1,11 @@
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
+import { testCliArgs } from '../utils/test-cli-args';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { ArchitectureDsl, LEGACY_DEFAULT_DSL, clearFrameworkConfigCache, featureDir } from '../../config';
 import { checkChangeUnitFeatureProjection, deriveModifiableModules } from '../../scripts/utils/change-unit-feature-projection';
 import checkSpecPhase, { checkChangeUnitBoundSpecScope } from '../../scripts/check-spec';
@@ -61,7 +62,6 @@ import {
 import {
   ChangeUnitDecompositionRejected,
   acceptChangeUnitDecomposition,
-  changeUnitDecompositionFeedback,
   deriveDesignPreparationReadiness,
   evaluateConstructionEntry,
   evaluateDesignPreparationEntry,
@@ -385,7 +385,8 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       const ref = (cu.design_refs as ComponentBlueprintRef[])[0];
       Object.assign(ref.target, wrongTarget);
       const result = validateChangeUnitDesign(VALID_PROJECT, cu);
-      assert(result.issues.some(issue => issue.id === 'change_unit_design_ref_unresolvable' && issue.path === '$.design_refs[0]'), JSON.stringify(result));
+      assert(result.issues.some(issue => issue.id === 'change_unit_design_ref_unresolvable' && issue.path === '$.design_refs[0]'
+        && issue.route === 'reconcile_blueprint'), JSON.stringify(result));
     }
   }));
 
@@ -1095,9 +1096,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   }
 
   /** Isolated native-format input; no real model/client or business-host provenance is claimed. */
-  function withManagedIntake(projectRoot: string, fixed: boolean | 'legacy', body: (context: {
+  function withManagedIntake(projectRoot: string, selection: 'medium' | 'complex' | 'unknown' | 'fixed' | 'legacy', body: (context: {
     policy(): import('../../scripts/utils/request-intake').RequestIntake;
-    requestFile: string; correctToComplex(): void;
+    requestFile: string;
   }) => void): void {
     const priorHome = process.env.CLAUDE_CONFIG_DIR, priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
     const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -1106,11 +1107,10 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       process.env.CLAUDE_CONFIG_DIR = home; process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(projectRoot, '.scale-trust');
       fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Scale', project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features' }));
       fs.writeFileSync(path.join(projectRoot, '.gitignore'), '.native-scale/\n.scale-trust/\n');
-      const source = 'src/ledger/LedgerSourceSeam.ts', other = 'src/other-result.ts';
-      fs.writeFileSync(path.join(projectRoot, other), 'export const independentResult = true;\n');
+      const source = 'src/ledger/LedgerSourceSeam.ts';
       const git = (args: string[]) => execFileSync('git', args, { cwd: projectRoot, encoding: 'utf8', stdio: 'pipe' }).trim();
       git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=ScaleTest', '-c', 'user.email=scale@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'scale baseline']);
-      const requirement = (fixed === true ? '按中型处理。' : '') + '本请求完成账目设计，原需求见 requirements/ledger.md。';
+      const requirement = (selection === 'fixed' ? '按中型处理。' : '') + '本请求完成账目设计，原需求见 requirements/ledger.md。';
       const session = 'scale-native', file = path.join(home, 'projects/scale', session + '.jsonl');
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const records: object[] = []; let sequence = 0;
@@ -1124,25 +1124,37 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       add({ type: 'user', uuid: 'scale-user', message: { role: 'user', content: requirement } });
       tool('Bash', { command: 'git rev-parse HEAD' }, git(['rev-parse', 'HEAD'])); tool('Bash', { command: 'git status --porcelain' }, git(['status', '--porcelain']));
       for (const relative of [source, 'requirements/ledger.md']) tool('Read', { file_path: path.join(projectRoot, relative) }, fs.readFileSync(path.join(projectRoot, relative), 'utf8'));
-      add({ type: 'assistant', message: { role: 'assistant', content: `本请求 scale-user：Q1=是；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=否。依据 ${source}。` } }); flush();
+      const crossComponent = selection === 'complex' ? '是' : selection === 'unknown' ? '未知' : '否';
+      add({ type: 'assistant', message: { role: 'assistant', content: `本请求 scale-user：Q1=是；Q2=否；Q3=否；依赖结果=否；跨部件=${crossComponent}；预期明确=是；做法唯一=否。依据 ${source}。` } }); flush();
       clearFrameworkConfigCache();
       const { prepareInitialDesignRun, initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
       const { prepareDesignRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
       const run = prepareInitialDesignRun({ projectRoot, frameworkRoot, feature: 'ledger-app-blueprint', adapter: 'claude', requirement,
-        requirementSourceFiles: ['requirements/ledger.md'], ...(fixed === 'legacy' ? {} : { sessionRef: file + '#scale-user' }), runId: 'scale-original' });
+        requirementSourceFiles: ['requirements/ledger.md'], ...(selection === 'legacy' ? {} : { sessionRef: file + '#scale-user' }), runId: 'scale-original' });
       const options = initialDesignRequestOptions(projectRoot, frameworkRoot, run.manifest);
       body({ requestFile: path.resolve(projectRoot, options.requestFile), policy: () => {
         const prepared = prepareDesignRequest({ ...options, readonly: true });
         assert(prepared.intake, prepared.originGap ?? 'original intake missing'); return prepared.intake;
-      }, correctToComplex: () => {
-        tool('Read', { file_path: path.join(projectRoot, other) }, fs.readFileSync(path.join(projectRoot, other), 'utf8'));
-        add({ type: 'assistant', message: { role: 'assistant', content: `本请求纠正原判断：依赖结果=是；跨部件=是，${other} 是另一部件独立可验结果，当前交付依赖该结果；依据 ${source}、${other}。` } }); flush();
       } });
     } finally {
       if (priorHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorHome;
       if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
       clearFrameworkConfigCache();
     }
+  }
+
+  function candidateCli(projectRoot: string, ...args: string[]) {
+    const script = path.resolve(__dirname, '../../scripts/check-change-unit.ts');
+    const call = spawnSync(process.execPath, [...testCliArgs(script), '--project-root', projectRoot,
+      '--blueprint', 'ledger-app-blueprint', '--json', ...args], { encoding: 'utf8', cwd: path.resolve(__dirname, '../..'), timeout: 20_000 });
+    assert(call.stdout.trim(), String(call.error ?? call.stderr));
+    return { status: call.status, result: JSON.parse(call.stdout) };
+  }
+
+  function existingCandidate(projectRoot: string, id: string) {
+    const loaded = loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', id);
+    const artifact = asChangeUnitArtifact(loaded.changeUnit);
+    return { providerId: artifact.provenance.extraction_method, artifact };
   }
 
   results.push(test('M7: admitted blueprint with zero CUs is a legal design-preparation entry', () => {
@@ -1218,35 +1230,85 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
   }));
 
-  results.push(test('medium intake rejects multi-CU publication, ignores hand-edited labels, and accepts sourced complex correction', () => {
-    withTempProject(projectRoot => {
+  results.push(test('10ce62a9 formal CLI accepts the same design and retains the same obligations for medium, complex and unknown', () => {
+    const outcomes: Array<{ references: string[]; chain: string[]; required: string[] }> = [];
+    for (const selection of ['medium', 'complex', 'unknown'] as const) withTempProject(projectRoot => {
       emptyWorkspace(projectRoot);
-      withManagedIntake(projectRoot, false, context => {
-        const intake = context.policy();
-        assert(intake.policy.selected === 'medium' && intake.policy.source === 'rule', JSON.stringify(intake.policy));
-        const blueprint = path.join(projectRoot, 'doc/features/ledger-app-blueprint/blueprint/component-blueprint.yaml');
-        const before = fs.readFileSync(blueprint), candidates = [candidateOf('scale-a'), candidateOf('scale-b')];
-        const reject = () => {
-          let feedback = '';
-          try { acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', candidates); }
-          catch (error) { feedback = (error as Error).message; }
-          assert(feedback.includes('中型') && feedback.includes('原分解作者') && feedback.includes('新独立结果/跨部件事实'), feedback);
-          assert(enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').length === 0, 'multi-CU rejection published canonical units');
-          assert(fs.readFileSync(blueprint).equals(before), 'candidate feedback rewrote blueprint/admission');
-        };
-        reject();
-        const originalRequest = fs.readFileSync(context.requestFile);
-        const edited = JSON.parse(originalRequest.toString('utf8')); edited.intake_context.policy.selected = 'complex'; edited.intake_context.policy.change_units = 'multiple';
-        fs.writeFileSync(context.requestFile, JSON.stringify(edited)); reject(); fs.writeFileSync(context.requestFile, originalRequest);
-        const historical = ['history-a', 'history-b'].map(id => candidateOf(id).artifact);
-        const completed = deriveChangeUnitReadySet(projectRoot, 'ledger-app-blueprint', { units: historical,
-          completion: completionAdapter(new Map(historical.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'VALID' as const]))) });
-        assert(!changeUnitDecompositionFeedback(intake, completed.units, ['current-only']), 'valid historical units counted against this request');
-        context.correctToComplex();
-        const corrected = context.policy();
-        assert(corrected.policy.selected === 'complex' && corrected.policy.source === 'rule', JSON.stringify(corrected.policy));
-        assert(corrected.facts.cross_component.sources.includes('src/other-result.ts'), 'complex correction lacks the newly read source');
-        assert(acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', candidates).accepted.length === 2, 'sourced complex design could not continue');
+      withManagedIntake(projectRoot, selection, context => {
+        const { policy } = context.policy();
+        assert(policy.selected === selection && policy.source === 'rule', JSON.stringify(policy));
+        const blueprint = loadCanonicalBlueprint(projectRoot, 'ledger-app-blueprint');
+        const request = fs.readFileSync(context.requestFile);
+        const candidate = candidateOf('ledger-delivery');
+        const candidateFile = path.join(path.dirname(blueprint.canonicalPath), 'change-unit-candidates.json');
+        fs.writeFileSync(candidateFile, JSON.stringify([candidate]));
+        const consumed = candidateCli(projectRoot, '--accept-candidates', candidateFile);
+        assert(consumed.status === 0 && consumed.result.accepted[0]?.change_unit_id === 'ledger-delivery', JSON.stringify(consumed));
+        assert(consumed.result.ready_ids.join(',') === 'ledger-delivery' && !fs.existsSync(candidateFile), JSON.stringify(consumed));
+        assert(fs.readFileSync(context.requestFile).equals(request), 'accepting a CU must not rewrite the prediction');
+        assert(fs.readFileSync(blueprint.canonicalPath).equals(blueprint.bytes), 'acceptance changed the admitted design');
+        const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-delivery').changeUnit);
+        const { scope } = prepareFeatureScopeCandidate({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'),
+          feature: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), completionTarget: 'feature',
+          requestedResults: ['deliver approved ledger'], requestedPhases: ['plan', 'coding', 'ut'], requirement: 'deliver approved ledger design' });
+        assert(observeChangeUnitCompletion(projectRoot, unit).state === 'ABSENT', 'formal admission earns no completion credit');
+        outcomes.push({ references: unit.verification_refs, chain: scope.phase_chain,
+          required: scope.obligations.filter(obligation => obligation.applicability === 'required').map(obligation => obligation.owner_phase) });
+      });
+    });
+    assert(outcomes.length === 3 && outcomes[0].references.length && outcomes[0].required.includes('ut'), JSON.stringify(outcomes));
+    assert(new Set(outcomes.map(result => JSON.stringify(result))).size === 1, JSON.stringify(outcomes));
+  }));
+
+  for (const fault of [
+    { name: 'missing design target', field: '$.design_refs[0]', detail: 'nonexistent-ledger-target',
+      break(artifact: ReturnType<typeof asChangeUnitArtifact>) { artifact.design_refs[0].target.id = this.detail; } },
+    { name: 'unknown predicate provide', field: '$.target_predicates[0].provide_ids', detail: 'change_unit_predicate_provide_invalid',
+      break(artifact: ReturnType<typeof asChangeUnitArtifact>) { artifact.target_predicates[0].provide_ids = ['nonexistent-provide']; } },
+    { name: 'missing predicate verification', field: '$.target_predicates[0].verification_refs', detail: 'change_unit_predicate_verification_missing',
+      break(artifact: ReturnType<typeof asChangeUnitArtifact>) { artifact.target_predicates[0].verification_refs = []; } },
+  ]) results.push(test(`10ce62a9 formal precheck and atomic acceptance return ${fault.name} to decomposition`, () => {
+    withTempProject(projectRoot => {
+      const first = existingCandidate(projectRoot, 'ledger-refresh');
+      const extra = existingCandidate(projectRoot, 'ledger-summary');
+      emptyWorkspace(projectRoot);
+      const blueprint = loadCanonicalBlueprint(projectRoot, 'ledger-app-blueprint');
+      const file = path.join(path.dirname(blueprint.canonicalPath), 'change-unit-candidates.json');
+      const bad = clone(extra);
+      fault.break(bad.artifact);
+      const submitted = JSON.stringify([first, bad]);
+      fs.writeFileSync(file, submitted);
+      const precheck = candidateCli(projectRoot, '--precheck', '--candidates', file);
+      const diagnostic = (issue: { message: string }) => issue.message.includes(fault.field) && issue.message.includes(fault.detail);
+      assert(precheck.status === 1 && precheck.result.issues.some((issue: { owner: string; change_unit_id: string; message: string }) =>
+        issue.owner === 'candidate' && issue.change_unit_id === 'ledger-summary' && diagnostic(issue)), JSON.stringify(precheck));
+      const rejected = candidateCli(projectRoot, '--accept-candidates', file);
+      assert(rejected.status === 1 && rejected.result.issues.some(diagnostic), JSON.stringify(rejected));
+      assert(enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').length === 0, 'structural rejection must leave the entire batch unpublished');
+      assert(fs.readFileSync(blueprint.canonicalPath).equals(blueprint.bytes) && fs.readFileSync(file, 'utf8') === submitted, 'rejection changed original inputs');
+      fs.writeFileSync(file, JSON.stringify([first, extra]));
+      const repaired = candidateCli(projectRoot, '--accept-candidates', file);
+      assert(repaired.status === 0 && repaired.result.inventory.length === 2 && !fs.existsSync(file), JSON.stringify(repaired));
+    });
+  }));
+
+  for (const dependent of [false, true]) results.push(test(`10ce62a9 automatic medium accepts ${dependent ? 'a stable technical contract and its consumer' : 'two independent delivery results'}`, () => {
+    withTempProject(projectRoot => {
+      const first = existingCandidate(projectRoot, 'ledger-refresh');
+      const second = existingCandidate(projectRoot, 'ledger-summary');
+      second.artifact.blockers = [];
+      if (dependent) first.artifact.purpose = 'Land the stable ledger refresh seam first. The summary consumes its published refresh contract.';
+      else second.artifact.requires = [];
+      emptyWorkspace(projectRoot);
+      withManagedIntake(projectRoot, 'medium', context => {
+        assert(context.policy().policy.selected === 'medium', 'fixture must retain the automatic medium prediction');
+        const request = fs.readFileSync(context.requestFile);
+        const file = path.join(path.dirname(loadCanonicalBlueprint(projectRoot, 'ledger-app-blueprint').canonicalPath), 'change-unit-candidates.json');
+        fs.writeFileSync(file, JSON.stringify([first, second]));
+        const accepted = candidateCli(projectRoot, '--accept-candidates', file);
+        assert(accepted.status === 0 && accepted.result.inventory.length === 2, JSON.stringify(accepted));
+        assert(accepted.result.ready_ids.sort().join(',') === (dependent ? 'ledger-refresh' : 'ledger-refresh,ledger-summary'), JSON.stringify(accepted));
+        assert(fs.readFileSync(context.requestFile).equals(request), 'accepting a batch must not relabel the request');
       });
     });
   }));
@@ -1254,7 +1316,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   results.push(test('user-fixed medium preserves original multi-CU acceptance behavior', () => {
     withTempProject(projectRoot => {
       emptyWorkspace(projectRoot);
-      withManagedIntake(projectRoot, true, context => {
+      withManagedIntake(projectRoot, 'fixed', context => {
         assert(context.policy().policy.source === 'user', 'fixture did not bind a real fixed-frame user message');
         const accepted = acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', [candidateOf('fixed-a'), candidateOf('fixed-b')]);
         assert(accepted.accepted.length === 2, 'automatic recommendation overrode the fixed user frame');

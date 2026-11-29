@@ -172,7 +172,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       else if ((intake = resumeAcceptedDesignIntake(root, submitted, origin))) originGap = undefined;
     } else {
       const origin = prepareRequestInput({ ...options, phase: 'component-design', requestFile: path.relative(root, originRequest), reportDir: path.relative(root, path.dirname(originRequest)) });
-      directOrigin = origin.intake_context?.policy.selected === 'trivial';
+      directOrigin = origin.intake_context?.policy.blueprint === 'none';
       originBlueprint = directOrigin ? undefined : origin.blueprint;
       if (origin.origin_request && !intake && origin.intake_context
         && origin.intake_context.session_id === submitted?.session_id && origin.intake_context.user.id === submitted?.user?.id
@@ -189,7 +189,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
         if (intake) intake = applyDesignGoalControl(intake, readDesignGoalOrigin(root, path.relative(root, origin.origin_request)).controls);
         goalBacked = true;
       }
-      if (raw.requested_result !== origin.requested_result) throw new Error('verification request must retain the original requested result');
+      if (raw.requested_result.trim() !== origin.requested_result) throw new Error('verification request must retain the original requested result');
     }
   }
   let blueprint: PreparedRequestInput['blueprint'];

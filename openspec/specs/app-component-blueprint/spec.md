@@ -206,7 +206,7 @@ App 部件发现 MUST 为每个当前态断言、设计输入、冲突和 unknow
 
 **完整形态合法 `component-blueprint@1`（P1 协议层）** MUST 只要求：闭集 `discovery.inputs.current_scope_items`（≥1 项，逐项带项目内可解析 `source_ref`、原始字节 `source_sha256`、provenance）+ 至少一个 `applicable` + `changed` 视图 + 必要的当前/目标/delta + 决策/缺口/关系/验证义务满足本 capability 其余条目。合法性 MUST NOT 包含 Change Unit 数量——P1 MUST NOT 反向依赖 P2。
 
-**中型/复杂及已有 CU 的完整 `/component-design` 设计交付（编排层）** MUST 同时满足：蓝图 admitted + 已分解 1..N canonical `change-unit@1` + 每个 CU 建立 `design_refs` 引用 + 后续施工 readiness。该层验收由 `/component-design` 编排入口承担，MUST NOT 被写进蓝图自身的合法性判据。
+**完整 `/component-design` 设计交付（编排层）** MUST 同时满足：蓝图 admitted + 已分解 1..N canonical `change-unit@1` + 每个 CU 建立 `design_refs` 引用 + 后续施工 readiness。该层验收由 `/component-design` 编排入口承担，MUST NOT 被写进蓝图自身的合法性判据。
 
 因此 `admitted blueprint + 0 CU` MUST 是一个**合法状态**（P2 设计准备子流程的合法入口），而不是蓝图校验失败。
 
@@ -217,7 +217,7 @@ App 部件发现 MUST 为每个当前态断言、设计输入、冲突和 unknow
 
 #### Scenario: A design handoff without change units is incomplete
 
-- **WHEN** 中型/复杂完整 `/component-design` 在蓝图 admitted 后返回，却没有任何 canonical CU 与 readiness
+- **WHEN** 完整 `/component-design` 在蓝图 admitted 后返回，却没有任何 canonical CU 与 readiness
 - **THEN** 编排层必须判定设计交付未完成，而不是宣称完成；该判定 MUST NOT 通过修改蓝图合法性实现
 
 > **Enforced by (P1 implementation):** `harness/scripts/utils/component-blueprint-validator.ts`, `skills/project/component-design/SKILL.md`, `skills/project/change-unit-progression/SKILL.md`
@@ -938,7 +938,7 @@ Architecture impact SHALL be recorded as the flat decision subtype `kind: archit
 
 首次授权准备 SHALL 在已有 check 调用里先消费正式原 request 与稳定来源再核蓝图，返回原 request；只读检查不改 canonical。来源/基线 unknown SHALL 只报告结构与具体未核项，SHALL NOT 签小型完整完成或完整 admitted。小型授权终点 SHALL 明确为本请求设计，renderer 可读短内容作正常摘要但 SHALL NOT 为渲染补完整章节或产独立 component-blueprint.review.md。
 
-新事实需中型/复杂且用户未固定外框时，SHALL 在同一路径/blueprint_id 扩充当前适用内容，沿原 revision/来源保留既有验收、决定、代码、基线和有效证据；完成真实独立质询与准入后才由原 consumer 接受 CU。短结构通过 SHALL NOT 直接变成 admitted；用户固定外框则只披露影响，不能暗中加重或洗掉 FAIL。
+新事实需完整设计且用户未固定起步深度时，SHALL 在同一路径/blueprint_id 扩充当前适用内容，沿原 revision/来源保留既有验收、决定、代码、基线和有效证据；完成真实独立质询与准入后才由原 consumer 接受 CU。短结构通过 SHALL NOT 直接变成 admitted；用户固定外框则只披露影响，不能暗中加重或洗掉 FAIL。
 
 #### Scenario: A compact design has only four business contents
 - **WHEN** 正式 intake 支持小型，短蓝图具备四样内容及共同身份/来源

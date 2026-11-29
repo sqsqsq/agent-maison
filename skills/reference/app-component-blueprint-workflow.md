@@ -1,6 +1,6 @@
 # App Component Blueprint 内部工作流
 
-先消费 [统一入口](../../docs/operations/project-entry.md) 的外框与用户来源。小型以同协议短蓝图只写改动点、可检验验收、已知文件及必要局部选择，来源与原 request 保留，不补未涉及视图/verified_unchanged/完整选型，不产 CU/独立设计质询/独立评审文件；首次准备与下游来源见 [蓝图设计输入](../../docs/concepts/blueprint-design-inputs.md)。本文其余完整 4+1、质询、CU 和评审交付要求适用于中型/复杂及已有 CU，特别简单不进入。
+先消费 [统一入口](../../docs/operations/project-entry.md) 的起步深度与用户来源。小型以同协议短蓝图只写改动点、可检验验收、已知文件及必要局部选择，保留来源与原 request，沿后续能力完成适用验证。首次准备与下游来源见 [蓝图设计输入](../../docs/concepts/blueprint-design-inputs.md)。本文其余完整 4+1、质询、CU 和评审交付要求适用于完整设计和已有 CU。
 
 小型验收写实际操作顺序和可观测结果。搜索历史示例中，执行搜索后冷启动，核对从持久存储读回的实际记录。依次搜索两个词，再重复搜索较早一项，按原需求核对是否去重、是否移至首位。
 
@@ -237,6 +237,14 @@ designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectio
 供人评审的蓝图交付默认包含同目录 `component-blueprint.review.md`，仅定稿蓝图、尚无 CU 也适用；已有 canonical CU 同页展示需求、方案、职责、施工拆分、显式依赖、安全中间态、替代关系及风险验收。Maison 自动收集 CU，宿主无需自拼 CU 附件；不把 readiness、run 或完成状态写入设计正文。
 
 #### CU 候选输入
+
+分解作者先尝试一个 CU 兑现已确认的结果。提交多个候选时，逐个用 `purpose`、`design_refs`、`provides/requires`、`target_predicates`、`verification_refs` 和 `safe_intermediate_state` 回答以下问题。
+
+1. 单独交给谁，能验收原请求、已确认范围或有据架构承诺中的哪项结果？
+2. 提供什么可观察结果或稳定契约？有依赖时，后续单元实际消费什么？
+3. 单独合入如何保持安全？合并后会失去哪一条真实的交付、消费或分批验收边界？
+
+技术切片仍需稳定契约、实际消费者或可执行验证，并且能安全合入、后续不反向推翻核心设计。只有页面、验收条目或技术层差异时先合并。原预检与接收器处理可定位的契约缺口，整批原子接收。作者负责业务交付边界的取舍，并遵守用户明示的单 CU、分批与施工范围。
 
 候选文件是 `[{providerId, artifact, construction_mapping}]` JSON 数组。`artifact.component_blueprint_ref` 使用预检输出的 `blueprint_identity` 绑定当前蓝图，CU 其余字段沿用 `change-unit@1`。每个稳定目标在 `artifact.design_refs` 登记一次。下面是一条带施工及验证落点的设计引用。
 

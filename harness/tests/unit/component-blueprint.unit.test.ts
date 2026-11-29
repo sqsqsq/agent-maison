@@ -422,13 +422,42 @@ function smallBlueprint(projectRoot: string, fixed = true): { blueprint: Bluepri
 function withPublicSmallBlueprint(run: (fixture: {
   root: string; canonical: string; id: string; source: string; nativeFile: string;
   cli: (args: string[], blueprintId?: string) => SpawnSyncReturns<string>;
+  requestCli: (args: string[]) => SpawnSyncReturns<string>;
   startRequest: (id: string) => void;
+  addFact: (content: string) => void;
   prepareBoundRequest: (reportDir: string) => { requestFile: string; sourceRefs: string[] };
-}) => void): void {
+}) => void, { automaticStorage = false, requestSuffix = '' }: { automaticStorage?: boolean; requestSuffix?: string } = {}): void {
   withTempProject(root => {
-    const { blueprint } = smallBlueprint(root), id = 'compact-cli', source = 'src/title.ts';
+    const { blueprint } = smallBlueprint(root, !automaticStorage), id = 'compact-cli';
+    const source = automaticStorage ? 'src/filter.ts' : 'src/title.ts';
+    const requirement = automaticStorage
+      ? '已有列表应用已定筛选规则，返回列表且应用冷启动后恢复最近筛选。'
+      : '按小型处理：空标题返回未命名，其余不变。';
     blueprint.blueprint_id = id;
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true }); fs.writeFileSync(path.join(root, source), 'export const title = "";\n');
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, source), automaticStorage ? 'export const recentFilter = "";\n' : 'export const title = "";\n');
+    if (automaticStorage) {
+      const requirementFile = 'requirements/compact.md';
+      fs.writeFileSync(path.join(root, requirementFile), requirement);
+      const items = prepareBlueprintSourceItems(root, [requirementFile], '2026-11-11T00:00:00Z');
+      const provenance = items[0]!.provenance;
+      blueprint.provenance = provenance;
+      blueprint.discovery = { inputs: { current_scope_items: items }, requirement_traceability: [
+        { item_id: items[0]!.item_id, blueprint_refs: ['view:development/node:change'] },
+      ] };
+      const node = asRecords(asRecords(blueprint.design_views)[0]!.nodes)[0]!;
+      Object.assign(node, { provenance, current_state: '已有列表使用默认筛选', target_state: requirement,
+        acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '返回和冷启动恢复筛选', testable: true,
+          verification_steps: ['筛选列表', '返回列表', '退出进程后冷启动并打开列表'],
+          expected_result: '列表返回及冷启动后均显示相同筛选结果', ut_layer: 'both',
+          ut_focus: '筛选结果及持久化往返', device_focus: '实际返回和关闭进程后的冷启动读回' }] },
+        contracts: { files: [source] },
+      });
+      blueprint.decisions_and_gaps = { decisions: [{ decision_id: 'filter-storage-choice', kind: 'design_choice', owner: 'title-owner',
+        status: 'decided_with_authority', provenance, verification_refs: ['AC-1'], resolution: '沿用已有本地存储适配器',
+        impact: '局限于列表模块内部', alternatives: [{ option: '使用本地配置', rejected_reason: '重复已有存储适配器' }] }], gaps: [] };
+      refreshBlueprintFingerprints(blueprint);
+    }
     fs.writeFileSync(path.join(root, '.gitignore'), '.claude-fixture/\ndoc/reports/\n');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
     git('init'); git('config', '--local', 'core.autocrlf', 'false'); git('add', '-A');
@@ -445,19 +474,21 @@ function withPublicSmallBlueprint(run: (fixture: {
     const startRequest = (userId: string) => {
       const draft = path.relative(root, componentBlueprintPath(root, id)).replace(/\\/g, '/');
       const address = userId === 'user-small' ? `请更新现有草稿 ${draft}。` : '';
-      add({ type: 'user', uuid: userId, message: { role: 'user', content: '按小型处理：空标题返回未命名，其余不变。原需求在 requirements/compact.md。' + address } });
+      add({ type: 'user', uuid: userId, message: { role: 'user', content: requirement + '原需求在 requirements/compact.md。' + address + requestSuffix } });
       tool('Bash', { command: 'git rev-parse HEAD' }, head); tool('Bash', { command: 'git status --porcelain' }, git('status', '--porcelain'));
       for (const file of [source, 'requirements/compact.md']) tool('Read', { file_path: path.join(root, file) }, fs.readFileSync(path.join(root, file), 'utf8'));
-      add({ type: 'assistant', message: { role: 'assistant', content: '本请求修标题默认值；Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=是。依据 src/title.ts、requirements/compact.md。' } });
+      add({ type: 'assistant', message: { role: 'assistant', content: `本请求的用户行为已有明确要求；Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=${automaticStorage ? '否' : '是'}。依据 ${source}、requirements/compact.md。` } });
       fs.mkdirSync(path.dirname(nativeFile), { recursive: true }); fs.writeFileSync(nativeFile, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
     };
     startRequest('user-small');
     // The design is authored after the native request's actual initial HEAD/status observation.
     const canonical = componentBlueprintPath(root, id); fs.mkdirSync(path.dirname(canonical), { recursive: true }); fs.writeFileSync(canonical, YAML.stringify(blueprint));
     const framework = path.resolve(__dirname, '../../..');
-    const cli = (args: string[], blueprintId = id) => spawnSync(process.execPath, [...testCliArgs(path.join(framework, 'harness/scripts/check-component-blueprint.ts')),
-      '--project-root', root, '--framework-root', framework, '--blueprint', blueprintId, '--json', ...args], { cwd: path.join(framework, 'harness'), encoding: 'utf8', timeout: 60000,
+    const runCli = (script: string, args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(framework, 'harness', script)),
+      '--project-root', root, '--framework-root', framework, ...args], { cwd: path.join(framework, 'harness'), encoding: 'utf8', timeout: 60000,
       env: { ...process.env, CLAUDE_CONFIG_DIR: home, TS_NODE_PROJECT: path.join(framework, 'harness/tsconfig.json') } });
+    const cli = (args: string[], blueprintId = id) => runCli('scripts/check-component-blueprint.ts', ['--blueprint', blueprintId, '--json', ...args]);
+    const requestCli = (args: string[]) => runCli('harness-runner.ts', args);
     const prepareBoundRequest = (reportDir: string) => {
       const options = { projectRoot: root, frameworkRoot: framework, blueprintId: id };
       const prepared = prepareDesignRequest({ ...options, reportDir, targets: [source],
@@ -470,7 +501,12 @@ function withPublicSmallBlueprint(run: (fixture: {
     };
     const originalHome = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = home;
-    try { run({ root, canonical, id, source, nativeFile, cli, startRequest, prepareBoundRequest }); }
+    const addFact = (content: string) => {
+      const entry = rows.length;
+      add({ type: 'assistant', message: { role: 'assistant', content } });
+      fs.appendFileSync(nativeFile, JSON.stringify(rows[entry]) + '\n');
+    };
+    try { run({ root, canonical, id, source, nativeFile, cli, requestCli, startRequest, addFact, prepareBoundRequest }); }
     finally {
       if (originalHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = originalHome;
@@ -659,6 +695,8 @@ export function runAll(): UnitCaseResult[] {
     let stale: unknown;
     try { resolveCliRefTarget(root, id, ref, context); } catch (error) { stale = error; }
     assert(stale instanceof ComponentBlueprintResolutionError && stale.message.includes('revision'), String(stale));
+    const staleRequest = cli(['--request-file', output.request_file]);
+    assert(staleRequest.status === 1 && /revision/.test(staleRequest.stdout), staleRequest.stdout + staleRequest.stderr);
     let rejected: unknown;
     try { bindDesignRequestBlueprint(requestOptions); } catch (error) { rejected = error; }
     assert(rejected instanceof RequestDesignReviewRequired, '修订后必须先独立复核：' + String(rejected));
@@ -738,19 +776,39 @@ export function runAll(): UnitCaseResult[] {
     assert(JSON.stringify(JSON.parse(fs.readFileSync(request, 'utf8')).blueprint) === JSON.stringify(signed), '待审保留原签发绑定');
     assert(JSON.stringify(readYaml(f.canonical).design_views) === business, '自有未完成full降档改掉业务内容');
   })));
-  results.push(test('B3 same-file medium expansion retains short acceptance and code; original questioning/admission gates still run', () => withTempProject((root, file) => {
-    const { blueprint: compact, context } = smallBlueprint(root, false);
-    const local = { decision_id: 'title-choice', kind: 'design_choice', owner: 'title-owner', status: 'decided_with_authority', provenance: compact.provenance, verification_refs: ['AC-1'], resolution: '沿用标题函数', impact: '仅标题模块', alternatives: [{ option: '调用点重复处理', rejected_reason: '重复分支' }] };
-    compact.decisions_and_gaps = { decisions: [local], gaps: [] }; refreshBlueprintFingerprints(compact);
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true }); fs.writeFileSync(path.join(root, 'src/title.ts'), 'export const title = "safe";\n');
-    fs.writeFileSync(file, YAML.stringify(compact));
-    assert(!checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint', context).issues.some(issue => issue.severity === 'BLOCKER'), '初始short不通过');
-    const medium = { ...context, requestIntake: { ...context.requestIntake!, facts: { ...context.requestIntake!.facts, design_tradeoff: { value: true as const, reason: 'unit fixture新事实', sources: ['requirements/compact.md'] } },
-      policy: { ...context.requestIntake!.policy, source: 'rule' as const, selected: 'medium' as const, recommended: 'medium' as const } } };
-    assert(checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint', medium).issues.some(issue => issue.severity === 'BLOCKER'), '只换context就冒充完整设计');
+  results.push(test('B3 automatic compact startup keeps cold-start and return AC through an in-place full design', () => withPublicSmallBlueprint(({ root, canonical: file, id, nativeFile, source, cli, addFact }) => {
+    const frameworkRoot = path.resolve(__dirname, '../../..');
+    const first = cli(['--session-ref', nativeFile + '#user-small', '--target', source, '--requirement-source', 'requirements/compact.md', '--prepare-source']);
+    assert(first.status === 0, first.stderr + first.stdout);
+    const compactReport = JSON.parse(first.stdout), requestFile = compactReport.request_file;
+    const requestPath = path.join(root, requestFile), originalRequest = fs.readFileSync(requestPath);
+    const originalSource = fs.readFileSync(path.join(root, compactReport.source_refs[0]));
+    assert(JSON.parse(originalRequest.toString()).intake_context.policy.source === 'rule', '必须验证自动短设计');
+    assert(compactReport.design_scope === 'small-request-design' && compactReport.review_document.status === 'not_applicable', first.stdout);
+    assert(compactReport.next.length === 1 && compactReport.next[0].phase === 'testing'
+      && compactReport.next[0].acceptance_ids.join() === 'AC-1'
+      && compactReport.next[0].command.includes(requestFile), '同一原 request 应保留返回和冷启动的设备验证');
+    assert(fs.readdirSync(path.dirname(path.dirname(file))).join() === 'blueprint' && !fs.existsSync(blueprintReviewPath(root, id)), '短设计不应生成 CU 或独立评审文件');
+    const compact = readYaml(file), local = asRecords(asRecord(compact.decisions_and_gaps)!.decisions)[0]!;
+    const implementation = 'export const recentFilter = "已保存筛选";\n';
+    fs.writeFileSync(path.join(root, source), implementation);
+    const discoveredContract = 'requirements/confirmed-contract.md';
+    fs.writeFileSync(path.join(root, discoveredContract), '既有恢复协议的两个落点影响下游刷新承诺，须由原设计核对。');
+    addFact(`本请求纠正原判断：Q1=是，两种恢复语义会影响下游刷新承诺，依据 ${discoveredContract}。`);
+    const prepared = prepareDesignRequest({ projectRoot: root, frameworkRoot, blueprintId: id, requestFile, readonly: true });
+    assert(prepared.intake?.policy.recommended === 'medium' && prepared.intake.policy.blueprint === 'full', JSON.stringify(prepared.intake?.policy));
+    assert(cli(['--request-file', requestFile]).status === 1, '短设计按新依据应重新走完整准入');
+    const medium = { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems };
+
     const expanded = validBlueprint();
-    assert(expanded.component_id === compact.component_id && expanded.blueprint_id === compact.blueprint_id, '升级改变身份');
+    expanded.blueprint_id = id;
+    assert(expanded.component_id === compact.component_id, '升级改变部件身份');
     expanded.revision = Number(compact.revision) + 1;
+    refreshBlueprintFingerprints(expanded); fs.writeFileSync(file, YAML.stringify(expanded));
+    const wrongSource = cli(['--request-file', requestFile]);
+    assert(wrongSource.status === 1 && /revision|fingerprint|sha256/i.test(wrongSource.stdout), wrongSource.stdout + wrongSource.stderr);
+    assert(fs.readFileSync(requestPath).equals(originalRequest), '错源不能覆盖原短设计签名');
+
     const node = structuredClone(asRecords(asRecords(compact.design_views)[0]!.nodes)[0]!);
     node.module = 'ledger'; node.design_basis_refs = ['view:logical/node:ledger-domain'];
     const development = findView(expanded, 'development'); development.nodes = [...asRecords(development.nodes), node];
@@ -760,17 +818,53 @@ export function runAll(): UnitCaseResult[] {
     asRecord(expanded.decisions_and_gaps)!.decisions = [...asRecords(asRecord(expanded.decisions_and_gaps)!.decisions), local];
     const review = asRecord(expanded.review_summary)!; delete review.questioning; delete review.admission;
     refreshBlueprintFingerprints(expanded); writeBackAdmission(expanded, { projectRoot: root, canonicalPath: file }); fs.writeFileSync(file, YAML.stringify(expanded));
-    assert(checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint', medium).issues.some(issue => issue.id === 'blueprint_questioning_provider_missing'), '完整扩充跳过必要独立质询');
+    assert(checkCanonicalComponentBlueprint(root, id, medium).issues.some(issue => issue.id === 'blueprint_questioning_provider_missing'), '完整扩充跳过必要独立质询');
     const questionFixture = asRecord(asRecord(validBlueprint().review_summary)!.questioning)!;
     applyIndependentQuestioningOutput(file, path.join(root, 'doc/reports/upgrade/questioning.json'), JSON.stringify({ items: questionFixture.items }), 'independent-upgrade-unit-fixture');
     const questioned = readYaml(file); writeBackAdmission(questioned, { projectRoot: root, canonicalPath: file }); fs.writeFileSync(file, YAML.stringify(questioned));
-    const ready = checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint', medium);
+    const verified = cli(['--request-file', requestFile]);
+    assert(verified.status === 0, verified.stderr + verified.stdout);
+    const fullReport = JSON.parse(verified.stdout);
+    assert(fullReport.design_scope === 'full-design' && fullReport.blueprint_binding === undefined && fullReport.request_file === requestFile, verified.stdout);
+    const ready = checkCanonicalComponentBlueprint(root, id, medium);
     assert(!ready.issues.some(issue => issue.severity === 'BLOCKER'), JSON.stringify(ready.issues));
     const kept = asRecords(findView(ready.blueprint, 'development').nodes).find(item => item.node_id === 'change')!;
     assert(JSON.stringify(kept.acceptance) === JSON.stringify(node.acceptance) && JSON.stringify(kept.contracts) === JSON.stringify(node.contracts), '升级丢失验收/文件');
     assert(asRecords(asRecord(ready.blueprint.decisions_and_gaps)!.decisions).some(item => item.decision_id === local.decision_id), '升级丢失局部选择');
-    assert(fs.readFileSync(path.join(root, 'src/title.ts'), 'utf8') === 'export const title = "safe";\n' && ready.canonicalPath === file, '升级推倒源码或换文件');
-  })));
+    assert(fs.readFileSync(path.join(root, source), 'utf8') === implementation && ready.canonicalPath === file, '升级推倒源码或换文件');
+    assert(fs.readFileSync(requestPath).equals(originalRequest), '完整检查篡改了历史短设计签名');
+    assert(fs.readFileSync(path.join(root, compactReport.source_refs[0])).equals(originalSource), '完整检查改写了原用户来源');
+  }, { automaticStorage: true })));
+  results.push(test('B1 public review continuation preserves trailing native newlines and rejects rewritten requirements', () => withPublicSmallBlueprint(({ root, source, nativeFile, cli, requestCli }) => {
+    const design = cli(['--session-ref', nativeFile + '#user-small', '--target', source, '--requirement-source', 'requirements/compact.md', '--prepare-source']);
+    assert(design.status === 0, design.stderr + design.stdout);
+    const originalFile = JSON.parse(design.stdout).request_file as string;
+    const originalPath = path.join(root, originalFile), originalBytes = fs.readFileSync(originalPath);
+    const original = JSON.parse(originalBytes.toString('utf8'));
+    const nativeText = original.intake_context.user.text as string;
+    assert(nativeText.endsWith('\n\n') && original.requested_result === nativeText, '原原生文本及尾随换行须保留');
+
+    const prepared = requestCli(['--phase', 'review', '--request-file', originalFile, '--prepare-request']);
+    assert(prepared.status === 0, prepared.stderr + prepared.stdout);
+    const review = JSON.parse(prepared.stdout), derived = JSON.parse(fs.readFileSync(review.requestFile, 'utf8'));
+    assert(review.requested_result === nativeText.trim()
+      && review.request_review.acceptance.criteria.some((item: { id: string }) => item.id === 'AC-1'), prepared.stdout);
+    assert(derived.requested_result === nativeText && derived.intake_context.user.text === nativeText,
+      '派生请求需保留真实原话及尾随换行');
+    assert(derived.origin_request === originalFile && !derived.allowed_test_writes.length,
+      '派生请求须沿原范围及只读权限');
+
+    const command = ['--phase', 'review', '--request-file', path.relative(root, review.requestFile),
+      '--report-dir', path.relative(root, review.reportDir), '--prepare-request'];
+    const reopened = requestCli(command);
+    assert(reopened.status === 0 && JSON.parse(reopened.stdout).request_sha256 === review.request_sha256, reopened.stderr + reopened.stdout);
+    derived.requested_result = nativeText.replace('已有列表', '新增列表');
+    assert(derived.requested_result !== nativeText, '反例须实际替换请求内容');
+    fs.writeFileSync(review.requestFile, JSON.stringify(derived));
+    const rejected = requestCli(command);
+    assert(rejected.status === 1 && /verification request must retain the original requested result/.test(rejected.stderr), rejected.stderr + rejected.stdout);
+    assert(fs.readFileSync(originalPath).equals(originalBytes), '正式准备与反例均不得改写原请求');
+  }, { automaticStorage: true, requestSuffix: '\n\n' })));
   results.push(test('B1 shipped short example is consumable by the same checker with its exact source context', () => withTempProject((root) => {
     const sample = readYaml(path.resolve(__dirname, '../../schemas/examples/compact-blueprint.yaml'));
     const source = 'framework/harness/schemas/examples/compact-blueprint.source.txt';
@@ -787,7 +881,7 @@ export function runAll(): UnitCaseResult[] {
     assert(!issues.some(item => item.severity === 'BLOCKER'), JSON.stringify(issues));
     assert(validateComponentBlueprint(blueprint, { projectRoot: root }).some(item => item.severity === 'BLOCKER'), '仅删除完整字段就被自动判小型');
     assert(!blueprint.review_summary && !blueprint.providers && !blueprint.app_lens, '小型补了完整空章节');
-    const unknown = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'unknown' as const } } };
+    const unknown = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'unknown' as const, blueprint: 'full' as const } } };
     assert(validateComponentBlueprint(blueprint, unknown).some(item => item.severity === 'BLOCKER'), 'unknown自动填为小型');
   })));
   results.push(test('B1 short acceptance, source and real local choices stay required without granting admission', () => withTempProject((root) => {
@@ -814,7 +908,7 @@ export function runAll(): UnitCaseResult[] {
     assert(resolveComponentBlueprintRef(root, ref, undefined, context).target !== undefined, 'request下游又丢上下文重验full');
     let refused = false; try { resolveComponentBlueprintRef(root, ref); } catch { refused = true; }
     assert(refused, '完整CU入口默认接受short');
-    const medium = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'medium' as const } } };
+    const medium = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'medium' as const, blueprint: 'full' as const } } };
     assert(validateComponentBlueprint(blueprint, medium).some(item => item.severity === 'BLOCKER'), '升中型没有补完整准入就通过');
     const summary = renderBlueprintReviewMarkdown(blueprint, loaded.artifactSha256, undefined, context);
     assert(summary.includes('小型请求设计') && summary.includes('AC-1') && !summary.includes('4+1 与章节对照'), summary);

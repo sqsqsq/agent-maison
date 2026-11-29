@@ -281,7 +281,8 @@ export function validateChangeUnitCandidate(projectRoot: string, candidate: Chan
       `候选 ${artifact.change_unit_id} 未通过 canonical 校验：${(error as Error).message}`,
     );
   }
-  const design = validateChangeUnitDesign(projectRoot, artifact as unknown as Record<string, unknown>, { resolveBlueprintRef: authority?.resolve });
+  const design = validateChangeUnitDesign(projectRoot, artifact as unknown as Record<string, unknown>,
+    { resolveBlueprintRef: authority?.resolve, pendingCandidate: !existing });
   if (design.verdict !== 'constructable') {
     const { blueprintCandidateAuthorityFindings } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
     const failures = design.issues.map(issue => ({ codes: [issue.id], detail: issue.message, locations: issue.authority ? [issue.authority] : [] }));
@@ -293,12 +294,13 @@ export function validateChangeUnitCandidate(projectRoot: string, candidate: Chan
     }
     throw new ChangeUnitCandidateRejected(
       'change_unit_candidate_design_rejected',
-      `候选 ${artifact.change_unit_id} 未通过设计闭包门（${design.verdict}）：${design.issues.map(item => `${item.id}: ${item.message}`).join('；')}`
+      `候选 ${artifact.change_unit_id} 未通过设计闭包门（${design.verdict}）：${design.issues.map(item => `${item.id} ${item.path}: ${item.message}`).join('；')}`
         + (projection.state === 'invalid' ? '\n' + projection.failures?.filter(failure => !failure.codes.some(code => design.issues.some(issue => issue.id === code)))
           .map(failure => failure.detail).join('\n') : ''),
       designAuthority.length ? designAuthority : undefined,
-      [...design.issues.map(issue => ({ owner: issue.route === 'reconcile_blueprint' ? 'blueprint' as const : 'candidate' as const,
-        code: issue.id, message: issue.message, change_unit_id: artifact.change_unit_id, locations: issue.authority ? [issue.authority] : undefined })),
+      [...design.issues.map(issue => ({
+        owner: issue.route === 'reconcile_blueprint' ? 'blueprint' as const : 'candidate' as const,
+        code: issue.id, message: `${issue.path}: ${issue.message}`, change_unit_id: artifact.change_unit_id, locations: issue.authority ? [issue.authority] : undefined })),
       ...projectionIssues(projectRoot, artifact, projection)],
     );
   }

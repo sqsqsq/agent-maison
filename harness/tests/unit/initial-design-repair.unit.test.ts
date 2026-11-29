@@ -24,11 +24,14 @@ import { acceptChangeUnitDecomposition } from '../../scripts/utils/change-unit-d
 import { ChangeUnitCandidateRejected, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
 import { designRepairTarget, designRepairSignature, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
 import { blueprintSourceRefFiles } from '../../scripts/utils/blueprint-skill-projection';
-import { initialDesignCandidateRejection, prepareInitialDesignDraft, publishInitialDesignQuestioning, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignCandidateRejection, initialDesignRequestOptions, prepareInitialDesignDraft, publishInitialDesignQuestioning, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
+import { withRuntimeTest } from '../utils/runtime-test-control';
 import { readDesignQuestioningOriginal, recordDesignRepairInvocation, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { fixture } from './blueprint-skill-projection.unit.test';
 import { DISPOSITIONS } from '../../scripts/utils/component-blueprint-model';
-import { renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { questioningRepairTargets, renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { blueprintAcceptanceAddress, blueprintReviewAnchor } from '../../scripts/utils/blueprint-addressing';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
 import { validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
 import { diagnoseBlueprintSkillAuthority } from '../../scripts/utils/blueprint-skill-projection';
@@ -553,7 +556,10 @@ async function initialCandidateClaimAfterRepair(): Promise<void> {
   const frameworkRoot = path.resolve(__dirname, '../../..');
   const feature = 'ledger-app-blueprint';
   const activeLock: { release?: () => void } = {};
+  const priorHome = process.env.CLAUDE_CONFIG_DIR;
+  const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
   try {
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, '.trust');
     const architecture = loadFrameworkConfig(f.root).architecture;
     fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'FirstClaim',
       project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
@@ -572,10 +578,11 @@ async function initialCandidateClaimAfterRepair(): Promise<void> {
     const units = enumerateCanonicalChangeUnits(f.root, feature);
     const pending = units.map(({ changeUnit, canonicalPath }) => {
       for (const ref of blueprintIdentityPointers(changeUnit)) Object.assign(ref!, current);
-      fs.unlinkSync(canonicalPath);
+      fs.rmSync(path.dirname(canonicalPath), { recursive: true, force: true });
       return { providerId: (changeUnit as Document).provenance.extraction_method, artifact: changeUnit };
     }) as unknown as ChangeUnitCandidateInput[];
     const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'first-claim', adapter: 'claude', requirement,
+      requirement_source_files: ['requirements/ledger.md'],
       initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: f.root });
     const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
     const runDir = path.dirname(born.manifestPath);
@@ -645,22 +652,182 @@ async function initialCandidateClaimAfterRepair(): Promise<void> {
     try { acceptChangeUnitDecomposition(f.root, feature, staged); } catch (error) { failure = error; }
     assert(failure instanceof ChangeUnitCandidateRejected && failure.message.includes(target.id), String(failure));
     assert.equal(initialDesignCandidateRejection(state, failure, feature).kind, 'decompose');
-    claimant.design_refs.push({ ...claimant.component_blueprint_ref, target });
-    const accepted = acceptChangeUnitDecomposition(f.root, feature, staged);
-    const canonical = accepted.accepted.find(item => item.changeUnit.change_unit_id === ownerId)!;
+
+    const userText = '原需求见 requirements/ledger.md。第一批只交付刷新契约，通过后再交付消费方。不得修改旧导出入口。';
+    const nativeHome = path.join(f.root, '.native');
+    process.env.CLAUDE_CONFIG_DIR = nativeHome;
+    const session = 'first-claim-native', sessionFile = path.join(nativeHome, 'projects/repair', session + '.jsonl');
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    fs.writeFileSync(sessionFile, JSON.stringify({ type: 'user', uuid: session, cwd: f.root, sessionId: session,
+      timestamp: new Date().toISOString(), message: { role: 'user', content: userText } }) + '\n');
+    const options = initialDesignRequestOptions(f.root, frameworkRoot, manifest);
+    const request = prepareDesignRequest({ ...options, sessionRef: sessionFile + '#' + session });
+    assert.equal(request.intake?.user.text, userText);
+    activeLock.release?.();
+    activeLock.release = undefined;
+    const phases: string[] = [];
+    const reviewed = fs.readFileSync(f.blueprintFile);
+    await withRuntimeTest({ root: f.root }, () => new GoalPhaseRuntime({
+      args: ['--project-root', f.root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
+      executor: { async execute(context) {
+        phases.push(context.phase);
+        if (context.phase === 'initial-design-questioning') {
+          assert.equal(phases.filter(phase => phase === 'initial-design-questioning').length, 1,
+            'decomposition correction must not repeat a current independent questioning');
+          assert.equal(context.executionRole, 'verifier');
+          const { items } = (YAML.parse(reviewed.toString()) as Document).review_summary.questioning;
+          return { status: 'passed', phase: context.phase, details: JSON.stringify({ items }),
+            readonly_enforced: true, exitCode: 0, stdout: '', stderr: '', command: 'controlled-independent-questioning' };
+        }
+        if (context.phase === 'initial-design-decomposition') {
+          assert.equal(context.executionRole, 'author');
+          const prompt = context.instruction ?? '';
+          assert(prompt.includes(requirement) && prompt.includes(userText), prompt);
+          assert(prompt.includes(target.id) && prompt.includes('先尝试用一个 CU'), prompt);
+          assert.equal(enumerateCanonicalChangeUnits(f.root, feature).length, 0);
+          claimant.design_refs.push({ ...claimant.component_blueprint_ref, target });
+          fs.writeFileSync(pendingFile, JSON.stringify(staged));
+          return { status: 'passed', phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'controlled-decomposition-return' };
+        }
+        assert.match(context.phase, /^initial-design-scope-/);
+        return { status: 'waiting', phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'controlled-scope-boundary' };
+      } },
+    }).run());
+    assert(phases.includes('initial-design-decomposition') && !phases.includes('initial-design-author'), phases.join(','));
+    assert(phases.filter(phase => phase === 'initial-design-questioning').length <= 1, phases.join(','));
+    assert.equal(enumerateCanonicalChangeUnits(f.root, feature).length, staged.length);
+    assert(!fs.existsSync(pendingFile), 'runtime must consume the successfully accepted correction');
+    const canonical = loadCanonicalChangeUnit(f.root, feature, ownerId);
     assert.equal(asChangeUnitArtifact(canonical.changeUnit).design_refs.length, count + 1);
     assert.deepEqual(calls, ['author', 'questioning']);
   } finally {
     activeLock.release?.();
+    if (priorHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorHome;
+    if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
     clearFrameworkConfigCache();
     assert(fs.realpathSync(f.root).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
     fs.rmSync(f.root, { recursive: true, force: true });
   }
 }
 
+async function sameScopeQuestioningFeedback(): Promise<void> {
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const feature = 'ledger-app-blueprint';
+  for (const finding of ['design-field', 'acceptance-field', 'different-method', 'reordered-method', 'same'] as const) {
+    const methodsCase = finding === 'different-method' || finding === 'reordered-method';
+    const newFinding = finding !== 'same' && finding !== 'reordered-method';
+    const f = fixture(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'same-scope-questioning-'))));
+    const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, '.trust');
+    try {
+      clearFrameworkConfigCache();
+      for (const unit of enumerateCanonicalChangeUnits(f.root, feature)) fs.unlinkSync(unit.canonicalPath);
+      const blueprint = read(f.blueprintFile);
+      const items = structuredClone(blueprint.review_summary.questioning.items) as Document[];
+      const scope = 'view:development';
+      const development = blueprint.design_views.findIndex((view: Document) => view.view_id === 'development');
+      const logical = blueprint.design_views.findIndex((view: Document) => view.view_id === 'logical');
+      const relative = path.relative(f.root, f.blueprintFile).replace(/\\/g, '/');
+      const acceptance = `#/design_views/${logical}/nodes/0/acceptance/criteria/0`;
+      const targetState = `#/design_views/${development}/nodes/0/target_state`;
+      const method = `#/design_views/${logical}/nodes/0/contracts/interfaces/0/methods`;
+      const qualifiedAcceptance = blueprintAcceptanceAddress('view:logical/node:ledger-domain', 'criteria', 'AC-1');
+      const anchoredAcceptance = `${path.posix.dirname(relative)}/component-blueprint.review.md#${blueprintReviewAnchor(qualifiedAcceptance)}`;
+      if (methodsCase) {
+        blueprint.design_views[logical].nodes[0].contracts.interfaces = [{ class: 'LedgerFeature', file: 'src/ledger/LedgerFeature.ets', methods: [
+          { name: 'readBalance', params: [], return: 'unknown' }, { name: 'countEntries', params: [], return: 'unknown' },
+        ] }];
+        write(f.blueprintFile, blueprint);
+      }
+      const originalTarget = methodsCase ? `${method}/0/return` : finding === 'acceptance-field' ? `${acceptance}/expected_result` : 'acceptance:AC-1';
+      const reviewedTarget = methodsCase ? `${relative}${method}/1/return`
+        : finding === 'acceptance-field' ? `${relative}${acceptance}/verification_steps` : relative + acceptance;
+      const newProblem = methodsCase ? 'readBalance 已修，countEntries 仍缺少明确的返回类型。'
+        : finding === 'acceptance-field' ? '已补状态读回断言；验收步骤遗漏第二次刷新。' : '已补状态读回断言；启动时的默认投影仍然缺失。';
+      const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'same-scope-original', adapter: 'codex', requirement,
+        requirement_source_files: ['requirements/ledger.md'], initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] },
+      }, { projectRoot: f.root });
+      const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
+      const calls: string[] = [];
+      let authorCalls = 0, questioningCalls = 0;
+      const args = ['--project-root', f.root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'];
+      const result = await withRuntimeTest({ root: f.root }, () => new GoalPhaseRuntime({ args, executor: { async execute(context) {
+        calls.push(context.phase);
+        assert.equal(context.runId, manifest.run_id);
+        const result = { phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'controlled-questioning-feedback' };
+        if (context.phase === 'initial-design-questioning') {
+          assert.equal(context.executionRole, 'verifier');
+          assert(++questioningCalls <= 2, calls.join(','));
+          const second = questioningCalls === 2;
+          const round = items.map(item => item.scope_ref === scope ? { ...item, disposition: 'blocker',
+            question: second ? '是否覆盖修法涉及的实际结果？' : '刷新后的结果能否观察？',
+            answer: second && newFinding ? newProblem
+              : second ? '改写意见：验证动作需要实际读回最新状态。' : '只检查刷新动作，必须证明它读回最新状态。',
+            verification_refs: [second ? reviewedTarget : originalTarget, ...(methodsCase ? ['acceptance:AC-1'] : [])],
+            evidence_refs: [second ? 'requirements/ledger.md#L2' : 'requirements/ledger.md#L1',
+              ...(second && finding === 'design-field' ? [relative + targetState] : []),
+              ...(second && finding === 'same' ? [qualifiedAcceptance, anchoredAcceptance] : [])],
+          } : item.scope_ref === 'view:logical' && second ? { ...item, answer: '建议后续再补充文字。', verification_refs: [targetState] } : item);
+          return { ...result, status: 'passed', readonly_enforced: true, details: JSON.stringify({ items: round }) };
+        }
+        assert.equal(context.phase, 'initial-design-author', calls.join(','));
+        assert.equal(context.executionRole, 'author');
+        assert(++authorCalls <= (newFinding ? 2 : 1), calls.join(','));
+        if (authorCalls === 2) {
+          assert(context.instruction?.includes(newProblem));
+          return { ...result, status: 'waiting', details: 'fixture boundary after second author dispatch' };
+        }
+        const updated = read(f.blueprintFile);
+        const authorNode = updated.design_views[logical].nodes[0];
+        if (finding === 'reordered-method') authorNode.contracts.interfaces[0].methods.reverse();
+        else if (finding === 'different-method') authorNode.contracts.interfaces[0].methods[0].return = 'number';
+        else authorNode.acceptance.criteria[0].expected_result = 'Read back the refreshed ledger projection after the refresh action.';
+        write(f.blueprintFile, updated);
+        return { ...result, status: 'passed' };
+      } } }).run());
+      const events = fs.readFileSync(path.join(path.dirname(born.manifestPath), 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(calls, ['initial-design-questioning', 'initial-design-author', 'initial-design-questioning',
+        ...(newFinding ? ['initial-design-author'] : [])], JSON.stringify({ finding, result, calls, end: events.at(-1) }));
+      if (!newFinding) {
+        assert.equal(events.at(-1).halt_reason, 'no_progress_guard');
+      }
+    } finally {
+      if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
+      clearFrameworkConfigCache();
+      assert(f.root.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+}
+
+function ambiguousQuestioningTargets(): void {
+  const blueprint = { blueprint_id: 'typed-targets', design_views: [{ view_id: 'development', nodes: [{ node_id: 'ledger',
+    contracts: { interfaces: [{ class: 'Ledger', methods: [{ name: 'load' }, { name: 'load' }] }],
+      data_models: [{ name: 'LedgerEntry', fields: [{ name: 'entryId' }, { name: 'balance' }] }] },
+    acceptance: { criteria: [{ id: 'AC-1', verification_steps: ['load', 'read'] }] },
+  }] }] };
+  const root = os.tmpdir(), file = path.join(root, 'component-blueprint.yaml');
+  const node = '#/design_views/0/nodes/0';
+  const refs = (pointer: string) => {
+    const blocker = { scope_ref: 'view:development', disposition: 'blocker', verification_refs: [node + pointer] };
+    return questioningRepairTargets(blueprint, root, file, [blocker]).get(blocker);
+  };
+  const methods = '/contracts/interfaces/0/methods';
+  assert.deepEqual(refs(`${methods}/0`), refs(methods));
+  assert.deepEqual(refs(`${methods}/1`), refs(methods));
+  assert.deepEqual(refs(`${methods}/731`), []);
+  const steps = '/acceptance/criteria/0/verification_steps';
+  assert.deepEqual(refs(`${steps}/0`), refs(steps));
+  assert.deepEqual(refs(`${steps}/1`), refs(steps));
+  const fields = '/contracts/data_models/0/fields';
+  assert.notDeepEqual(refs(`${fields}/0`), refs(`${fields}/1`));
+}
+
 export function getCases() { return [
   ...questioningRecoveryCases(),
   ...questioningRealReplayCases(),
+  { name: 'same scope independent blocker reaches the original author only when its verified target changes', run: sameScopeQuestioningFeedback },
+  { name: 'questioning targets resolve named DTO fields and use the parent for ambiguous or unnamed array members', run: ambiguousQuestioningTargets },
   { name: 'a18 questioning rebinds changed signed source in the same repair session without dispatching an author', run: rebindQuestioningAfterSignedDrift },
   { name: 'P2 initial design machine preparation preserves original Q and reports current full disposition', run: initialMachinePreparation },
   { name: 'e2a4145e Q admission requires completed clean originals and unchanged author candidates', run: questioningReuseProof },

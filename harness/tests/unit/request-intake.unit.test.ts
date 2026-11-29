@@ -355,7 +355,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const options = { projectRoot: f.root, frameworkRoot: repo, feature: 'unknown-fresh', requirement: '完整交付本次value修复。', sessionRef: s.ref };
     assert.equal(readRequestIntake(options).policy.selected, 'unknown');
     const expected = designDeliveryNextStep(options); assert.equal(expected?.type, 'design_preparation_required');
-    assert.match(expected!.reason, /档位未知，按完整设计推进/); assert.match(expected!.reason, /做法唯一=否/); assert(expected!.steps.length);
+    assert.match(expected!.reason, /档位未知，按完整设计推进/); assert.match(expected!.reason, /做法唯一尚无带来源的调研判断/); assert(expected!.steps.length);
     assert.equal(designDeliveryNextStep({ ...options, completionTarget: 'request' }), null, '局部终点不扩成完整交付');
     const snapshot = () => ({ root: fs.readdirSync(f.root).sort(), features: fs.readdirSync(path.join(f.root, 'doc/features')).sort(),
       product: fs.readFileSync(path.join(f.root, 'src/value.js'), 'utf8') });
@@ -392,15 +392,135 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert(updated.sourceRefs.some(file => fs.readFileSync(path.join(f.root, file), 'utf8') === '继续 src/value.js 修复，将预期更正为43。'));
   } },
   { name: 'A1 four frames follow sourced risks, complex priority, unknown and user selection', run() {
-    assert.equal(resolveDeliveryPolicy(judgments()).selected, 'trivial');
-    assert.equal(resolveDeliveryPolicy(judgments({ unique_approach: false })).selected, 'small');
-    for (const key of ['design_tradeoff', 'unclosed_impact', 'irreversible_data'] as const) assert.equal(resolveDeliveryPolicy(judgments({ [key]: true })).selected, 'medium');
+    assert.deepEqual(resolveDeliveryPolicy(judgments()), { recommended: 'trivial', selected: 'trivial', source: 'rule', unknown: [], blueprint: 'none' });
+    assert.equal(resolveDeliveryPolicy(judgments({ unique_approach: false })).blueprint, 'compact');
+    for (const [facts, prediction] of [
+      [judgments({ design_tradeoff: true }), 'medium'],
+      [judgments({ unclosed_impact: true }), 'medium'],
+      [judgments({ irreversible_data: true }), 'medium'],
+      [judgments({ dependent_results: true }), 'complex'],
+      [judgments({ cross_component: 'unknown' }), 'unknown'],
+    ] as const) {
+      const policy = resolveDeliveryPolicy(facts);
+      assert.equal(policy.selected, prediction);
+      assert.equal(policy.blueprint, 'full');
+      assert(!('change_units' in policy));
+    }
     assert.equal(resolveDeliveryPolicy(judgments({ dependent_results: true, unclosed_impact: true })).selected, 'complex');
     assert.equal(resolveDeliveryPolicy(judgments({ cross_component: true })).selected, 'complex');
     assert.equal(resolveDeliveryPolicy(judgments({ unclosed_impact: 'unknown' })).selected, 'unknown');
     const missing = judgments(); missing.design_tradeoff.sources = []; assert.equal(resolveDeliveryPolicy(missing).selected, 'unknown');
     assert.equal(resolveDeliveryPolicy(judgments({ irreversible_data: true }), 'small').selected, 'small');
     assert.equal(resolveDeliveryPolicy(judgments({ irreversible_data: true }), 'small').recommended, 'medium');
+  } },
+  { name: 'Native front door keeps module-only routes light and preserves a concrete second delivery signal', run(f) {
+    const s = setup(f);
+    const configFile = path.join(f.root, 'framework.config.json'), config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    config.project_profile = { name: 'hmos-app' }; fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+    const user = (s.rows[0] as { message: { content: string } }).message;
+    user.content = '应用中从现有页面 A 到现有页面 B 增加已定跳转。';
+    s.rows.splice(1);
+    const catalog = path.join(f.root, 'doc/module-catalog.yaml');
+    fs.writeFileSync(catalog, 'modules:\n  - name: Home\n  - name: Details\n');
+    fs.writeFileSync(path.join(f.root, 'src/routes.json'), '{"pages":["A","B"],"target":"B"}\n');
+    const options = { projectRoot: f.root, frameworkRoot: repo, feature: 'page-navigation', sessionRef: s.ref, requirement: user.content };
+    const facts = (crossComponent: string, dependentResults = '否', choice = '是', tradeoff = '否') => {
+      s.rows.splice(1);
+      s.add({ type: 'assistant', message: { role: 'assistant', content:
+        `Q1=${tradeoff}；Q2=否；Q3=否；依赖结果=${dependentResults}；跨部件=${crossComponent}；预期明确=是；做法唯一=${choice}。依据：doc/module-catalog.yaml 与 src/routes.json。` } });
+      s.flush();
+      return readRequestIntake(options);
+    };
+    const snapshot = fs.readdirSync(path.join(f.root, 'doc/features'));
+    assert.equal(facts('否，均在同一 App').policy.blueprint, 'none');
+    const direct = designDeliveryNextStep(options);
+    assert.equal(direct?.type, 'direct_change');
+    assert.match(direct!.next, /testing/);
+    fs.writeFileSync(catalog, 'modules:\n  - name: Home\n  - name: Details\n  - name: Routing\n');
+    assert.equal(facts('否，同一 App 只增加路由注册模块').policy.blueprint, 'none');
+    assert.deepEqual(designDeliveryNextStep(options), direct);
+    assert.equal(facts('否，同一 App 只增加路由注册模块', '否', '否').policy.blueprint, 'compact');
+    assert.equal(designDeliveryNextStep(options)?.type, 'compact_design_required');
+    const oneResult = '账户登记经过选择、验证及登记完成。资料由已有稳定接口读取。';
+    user.content = options.requirement = oneResult;
+    assert.equal(facts('否，调用另一模块的稳定资料接口', '否，先选后验是一个结果', '否', '是').policy.selected, 'medium');
+    assert.equal(designDeliveryNextStep(options)?.type, 'design_preparation_required');
+    user.content = options.requirement = oneResult + '另交付一项由资料部件单独提供、可独立验收的新公开账号资料契约，登记流程消费该契约。';
+    const separate = facts('是，另交付资料部件的公开契约，本 App 交付使用该契约的结果', '是，App 使用另行交付和验收的资料契约', '否', '是');
+    assert.equal(separate.policy.selected, 'complex');
+    assert.equal(separate.policy.blueprint, 'full');
+    assert.match(designDeliveryNextStep(options)!.reason, /CU 边界待定/);
+    const missing = facts('未知，另一方应交付资料契约，但目录与需求所指责任冲突', '否', '否', '是');
+    assert.equal(missing.policy.selected, 'unknown');
+    assert.deepEqual(missing.policy.unknown, ['cross_component']);
+    const step = designDeliveryNextStep(options);
+    assert.equal(step?.type, 'design_preparation_required');
+    assert.match(step!.reason, /另一方应交付资料契约，但目录与需求所指责任冲突/);
+    assert.deepEqual(fs.readdirSync(path.join(f.root, 'doc/features')), snapshot);
+  } },
+  { name: 'Q3 changes the formal route, and a mistaken light prediction still surfaces old-data verification', run(f) {
+    const s = setup(f);
+    const fixtureConfig = path.join(f.root, 'framework.config.json');
+    const config = JSON.parse(fs.readFileSync(fixtureConfig, 'utf8'));
+    const migration = 'src/data.js';
+    const source = path.join(f.root, migration);
+    fs.writeFileSync(source, 'exports.migrate = row => ({ ...row, title: row.title ?? "未命名" });\n');
+    git(f.root, ['add', migration]); git(f.root, ['commit', '-qm', 'old data behavior']);
+    const requirement = '缺失标题时使用默认值。已有标题值保持原样，并提供存量验证。';
+    const user = (s.rows[0] as { message: { content: string } }).message;
+    user.content = requirement;
+    s.rows.splice(1);
+    const record = (q3: string) => {
+      s.rows.splice(1);
+      s.add({ type: 'assistant', message: { role: 'assistant', content:
+        `Q1=否；Q2=否；Q3=${q3}；依赖结果=否；跨部件=否；预期明确=是；做法唯一=是。依据：${migration}。` } });
+      s.flush();
+    };
+    fs.writeFileSync(fixtureConfig, JSON.stringify({ ...config, project_profile: { name: 'hmos-app' } })); clearFrameworkConfigCache();
+    const options = { projectRoot: f.root, frameworkRoot: repo, feature: 'storage-change', sessionRef: s.ref, requirement };
+    record('否，兼容默认值并保留旧值');
+    assert.equal(designDeliveryNextStep(options)?.type, 'direct_change');
+    fs.writeFileSync(source, 'exports.migrate = row => ({ ...row, title: "未命名" });\n');
+    const draft = fs.readFileSync(source);
+    user.content = '缺失标题时使用默认值。既有记录的标题也必须不可逆地全部改成默认值，并提供存量验证。';
+    record('是，实际方案要不可逆地覆盖存量标题');
+    const formal = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
+      '--project-root', f.root, '--framework-root', repo, '--prepare-scope', '--feature', options.feature,
+      '--completion-target', 'feature', '--requested-results', user.content, '--requested-phases', 'spec,plan,coding,review,ut,testing',
+      '--requirement', user.content, '--session-ref', s.ref], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
+    assert.equal(formal.status, 0, formal.stdout + formal.stderr);
+    assert.equal(JSON.parse(formal.stdout).type, 'design_preparation_required');
+    assert.match(JSON.parse(formal.stdout).reason, /CU 边界待定/);
+    assert(fs.readFileSync(source).equals(draft));
+    assert(!fs.existsSync(featureTrackDeclPath(f.root, options.feature)));
+    user.content = requirement;
+    record('否，兼容默认值并保留旧值');
+    fs.writeFileSync(fixtureConfig, JSON.stringify(config)); clearFrameworkConfigCache();
+    installNodeCompiler(f);
+    const light = runCompile({ projectRoot: f.root, frameworkRoot: f.framework, sessionRef: s.ref, targets: [migration] });
+    assert.equal(light.intake?.policy.blueprint, 'none');
+    assert(light.execution?.executed);
+    assert(light.contentImpact?.some(item => item.kind === 'persistence' && item.state === 'unknown' && item.verification_family === 'ut'
+      && /存量样本/.test(item.verification)), JSON.stringify(light.contentImpact));
+    assert(light.next?.some(command => command.includes('check:ut')));
+    const testFile = 'tests/storage.test.cjs';
+    const generated = prepareAutomaticRequest(f.root, f.framework, { phase: 'ut', 'session-ref': s.ref,
+      target: migration, 'test-target': testFile, 'allow-test-write': testFile, 'prepare-request': true });
+    fs.writeFileSync(path.join(f.root, testFile), [
+      "const test = require('node:test'), assert = require('node:assert/strict');",
+      '// expectation: ' + generated.requestFile,
+      "test('uses a default and preserves the old title', () => {",
+      "  const { migrate } = require('../src/data.js');",
+      "  assert.equal(migrate({}).title, '未命名');",
+      "  assert.equal(migrate({ title: '已有标题' }).title, '已有标题');",
+      "});\n",
+    ].join('\n'));
+    const checked = cli(f, ['--phase', 'ut', '--request-file', generated.requestFile, '--report-dir', generated.reportDir]);
+    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+    const report = JSON.parse(fs.readFileSync(path.join(f.root, generated.reportDir, 'script-report.json'), 'utf8'));
+    assert(report.checks.some((item: { id: string; status: string; details: string }) => item.id === 'request_test_execution' && item.status === 'FAIL'
+      && /total=1, failed=1/.test(item.details)), JSON.stringify(report.checks));
+    assert(fs.readFileSync(source).equals(draft), '核验不会执行数据变换或改写产品');
   } },
   { name: 'A2 only real unquoted user control grants exemption or a fixed frame', run() {
     for (const text of ['讨论不走Maison', '如果不走Maison会怎样', '不能不走Maison', '“不走Maison”', '```\n不走Maison\n```', '> 不走Maison', '不要按小型']) {
