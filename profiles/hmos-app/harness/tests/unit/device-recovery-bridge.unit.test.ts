@@ -202,7 +202,7 @@ export function runAll(): UnitCaseResult[] {
       {
         file: path.join('providers', 'device-test-install.ts'),
         blockedBranch: /if \(preReady\.blocked\) \{[\s\S]*?\n    \} else \{/,
-        forbidden: [/installHap\(/, /runHdc/],
+        forbidden: [/installCandidate\(/, /installHap\(/, /runHdc/],
       },
       {
         file: path.join('providers', 'device-test-run.ts'),
@@ -252,7 +252,8 @@ export function runAll(): UnitCaseResult[] {
 
     // ① 前检必须排在降级卸载**之前**——上一版 runUninstallOnce() 在前检之前就执行了
     const preIdx = code.indexOf('bridge.ensureReadyBefore(opts.projectRoot)');
-    const downgradeUninstallIdx = code.indexOf('if (downgradeDetected && uninstallBefore) {');
+    const guardedInstall = 'install = installCandidate(downgradeDetected && uninstallBefore)';
+    const downgradeUninstallIdx = code.indexOf(guardedInstall);
     assert(preIdx >= 0, '应能定位前检调用');
     assert(downgradeUninstallIdx >= 0, '应能定位降级卸载分支');
     assert(
@@ -265,20 +266,19 @@ export function runAll(): UnitCaseResult[] {
     //    在 blocked（install.ok=false）时照样 bm uninstall + installHap。
     const blockedBranch = /if \(preReady\.blocked\) \{[\s\S]*?\n    \} else \{/.exec(code);
     assert(blockedBranch !== null, '应能定位 blocked 分支');
-    assert(!/installHap\(|runUninstallOnce\(/.test(blockedBranch![0]), 'blocked 分支内不得有设备命令');
+    assert(!/installCandidate\(|installHap\(|runUninstallOnce\(/.test(blockedBranch![0]), 'blocked 分支内不得有设备命令');
 
     // 公共重试必须落在 else（设备可用）分支内，且额外排除 device_locked
-    const elseBranch = /\} else \{\n      if \(downgradeDetected && uninstallBefore\)[\s\S]*$/.exec(code);
-    assert(elseBranch !== null, '设备可用分支应能定位');
+    const elseIdx = code.indexOf('} else {\n      ' + guardedInstall);
+    assert(elseIdx > 0, '设备可用分支应能定位');
     assert(
       /if \(!install\.ok && uninstallBefore && !uninstallAttempted\n\s*&& install\.diagnosis\?\.kind !== 'device_locked' && !install\.diagnosis\?\.systemSetup\) \{/.test(
-        elseBranch![0],
+        code.slice(elseIdx),
       ),
       '公共重试须排除 device_locked——恢复失败后设备还锁着，不得卸载重装',
     );
     // 该重试块**不得**出现在 blocked 分支可达的位置
     const retryIdx = code.indexOf("&& install.diagnosis?.kind !== 'device_locked' && !install.diagnosis?.systemSetup) {");
-    const elseIdx = code.indexOf('} else {\n      if (downgradeDetected && uninstallBefore)');
     assert(retryIdx > elseIdx && elseIdx > 0, '公共重试必须在"设备可用"分支之内');
   });
 

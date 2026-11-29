@@ -4,23 +4,28 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execFileSync } from 'child_process';
+import { createHash } from 'node:crypto';
 import * as hvigor from '../../hvigor-runner';
 import * as hdc from '../../hdc-runner';
 import * as toolchain from '../../toolchain-probe';
 import * as products from '../../product-selection';
 import * as readiness from '../../../../../harness/scripts/utils/device-readiness-gate';
+import * as deviceRecovery from '../../device-recovery-bridge';
+import * as installer from '../../providers/device-test-install';
 import * as setupGate from '../../../../../harness/scripts/utils/personal-setup-gate';
 import * as native from '../../providers/device-test-run';
 import { inspectRequestTargets } from '../../providers/ut-run';
 import * as spawn from '../../hylyre-spawn';
 import { listExecutionKeyRuns } from '../../execution-key';
+import * as fingerprint from '../../build-fingerprint';
 import { computeHapSha256Full, probeInstalledHapSha256 } from '../../build-fingerprint';
+import { readRequestBuildInputs } from '../../request-build-inputs';
 import { checkRequestTests, runExplicitRequest } from '../../../../../harness/scripts/utils/request-phase';
 import { generateRequestScriptReport } from '../../../../../harness/scripts/utils/report-generator';
 import type { RequestCheckContext, CheckResult } from '../../../../../harness/scripts/utils/types';
 import { clearFrameworkConfigCache } from '../../../../../harness/config';
 import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
-import { prepareExplicitRequest } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
+import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
 
 const repo = path.resolve(__dirname, '../../../../..');
@@ -37,7 +42,7 @@ function fixture(phase: 'ut' | 'testing') {
   fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ project_profile: 'hmos-app' }));
   const ctx = { subject: 'request', phase, projectRoot: root, frameworkRoot: repo, frameworkRel: 'framework', harnessRoot: path.join(repo, 'harness'), reportDir,
     phaseRule: { structure_checks: {}, traceability_checks: {}, semantic_checks: {} },
-    resolvedProfile: { name: 'hmos-app', profileDir: path.join(repo, 'profiles/hmos-app'), capabilities: { 'ut.run': { provider: 'hvigor_hypium', severity: 'BLOCKER' }, 'device_test.run': { provider: 'hylyre', severity: 'BLOCKER' } }, personalPrerequisites: {}, phasesDisabled: new Set() },
+    resolvedProfile: { name: 'hmos-app', profileDir: path.join(repo, 'profiles/hmos-app'), capabilities: { 'ut.run': { provider: 'hvigor_hypium', severity: 'BLOCKER' }, 'device_test.run': { provider: 'hylyre', severity: 'BLOCKER' }, 'device_test.install': { provider: 'hdc_app', severity: 'BLOCKER' } }, personalPrerequisites: {}, phasesDisabled: new Set() },
     request: { request_sha256: 'request-only', requested_result: 'check the selected behavior', requestFile: path.join(root, 'request.json'),
       reportDir, targets: { files: [], tests: phase === 'ut' ? [test] : [] },
       sourceContents: [{ path: test, content: source }], inputs: { test_plan: path.join(root, 'plan.md') }, bindings: [], baseline: {}, allowed_test_writes: [] },
@@ -47,6 +52,16 @@ function fixture(phase: 'ut' | 'testing') {
 }
 function patch(object: object, key: string, value: unknown, restores: Array<() => void>) {
   const source = object as Record<string, unknown>; const prior = source[key]; source[key] = value; restores.push(() => { source[key] = prior; });
+}
+function mockInstallDevice(restores: Array<() => void>, target: string, install: (file: string) => void) {
+  patch(hdc, 'probeDevices', () => ({ hdcPresent: true, available: true, targets: [target] }), restores);
+  patch(hdc, 'runHdcShellBmDump', () => ({ exitCode: 0, output: '{}' }), restores);
+  patch(deviceRecovery, 'ensureReadyBefore', () => ({ blocked: false, note: 'fixture device ready' }), restores);
+  patch(hdc, 'installHap', (file: string) => {
+    assert.equal(process.env.HARNESS_HDC_TARGET, target);
+    install(file);
+    return { ok: true, exitCode: 0, durationMs: 1, output: 'install bundle successfully' };
+  }, restores);
 }
 const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
   name: 'ddcc7160 HMOS prepare grants same-module registration and execution counts only selected Hypium cases',
@@ -379,12 +394,18 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.equal(generateRequestScriptReport(f.ctx, unbound).verdict, 'INCOMPLETE');
       const buildInputs = snapshotDeviceTestBuildInputs(f.root, 'phone', 'debug');
       assert(buildInputs);
+      let installs = 0;
+      mockInstallDevice(restores, 'device-B', file => {
+        assert.equal(file, built);
+        installs++;
+      });
       fs.writeFileSync(path.join(f.ctx.reportDir, DEVICE_TEST_BUILD_RESULT), JSON.stringify({ artifactValidation: { status: 'valid' },
         hvigor: { executed: true, exitCode: 0, successMarkerFound: true },
         hapPath: built, hapSha256Full, resolvedProduct: 'phone', resolvedBuildMode: 'debug', buildInputsSha256: buildInputs.sha256 }));
       const sourced = await run();
       assert(!sourced.some(check => check.id === 'request_input_unresolved'), JSON.stringify(sourced));
       assert.equal(f.ctx.executionArtifacts?.[0].sha256, hapSha256Full);
+      assert.equal(installs, 1);
       const assertStep = spawn.spawnHylyre;
       patch(spawn, 'spawnHylyre', (options: Parameters<typeof assertStep>[0]) => {
         fs.writeFileSync(path.join(f.root, source), 'export const filter = 2;');
@@ -473,6 +494,192 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }];
+for (const scenario of ['no readback', 'conflicting readback', 'replacement during cases', 'wrong installed bytes', 'changed before install', 'gate selects the only online device', 'gate supplies no target'] as const) {
+  cases.push({ name: 'a18cb35b request install binding: ' + scenario, async run() {
+    const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
+    const priorTarget = process.env.HARNESS_HDC_TARGET;
+    const target = 'request-device', sourceFile = 'entry/src/main/Filter.ets', hap = 'entry/build/app-signed.hap';
+    try {
+      if (scenario === 'gate selects the only online device' || scenario === 'gate supplies no target') delete process.env.HARNESS_HDC_TARGET;
+      else process.env.HARNESS_HDC_TARGET = target;
+      fs.mkdirSync(path.dirname(path.join(f.root, sourceFile)), { recursive: true });
+      fs.writeFileSync(path.join(f.root, sourceFile), 'export const filter = 1;');
+      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      const hapFile = path.join(f.root, hap); fs.mkdirSync(path.dirname(hapFile), { recursive: true }); fs.writeFileSync(hapFile, 'compiled A');
+      const digest = computeHapSha256Full(hapFile)!;
+      const compileDir = path.join(f.root, 'compile'); fs.mkdirSync(compileDir);
+      ctx.request.origin_request = path.join(f.root, 'request.json');
+      ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
+      ctx.request.blueprint = { acceptance_ids: ['AC-2'] } as typeof ctx.request.blueprint;
+      fs.writeFileSync(path.join(compileDir, 'compile-report.json'), JSON.stringify({
+        request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
+        execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]),
+        execution_artifact: { path: hap, module: 'entry', sha256: digest },
+      }));
+      const plan = ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |',
+        '|---|---|---|---|---|---|---|', ...['TC-001', 'TC-002'].map(id =>
+          '| ' + id + ' | banks | open | {"back":{}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks visible | P0 | AC-2 |')].join('\n');
+      fs.writeFileSync(ctx.request.inputs.test_plan, plan);
+      ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan }, cases: { state: 'resolved',
+        value: { criteria: [{ id: 'AC-2', ut_layer: 'both' }], boundaries: [], performance: [] } } } as unknown as typeof ctx.resolvedInputs.values;
+      let installs = 0, tests = 0, conflict = scenario === 'conflicting readback', switched = false;
+      let gateCalls = 0, readableOnSingleDevice = false;
+      if (scenario === 'gate selects the only online device' || scenario === 'gate supplies no target') {
+        patch(readiness, 'selectDeviceExecutionTarget', () =>
+          scenario === 'gate selects the only online device' ? { target: { serial: target } } : null, restores);
+      }
+      patch(readiness, 'applyPhaseEntryDeviceGate', async () => {
+        gateCalls++;
+        if (scenario === 'gate selects the only online device') {
+          assert.equal(process.env.HARNESS_HDC_TARGET, undefined);
+          process.env.HARNESS_HDC_TARGET = target;
+        }
+        return { ok: true, notes: [] };
+      }, restores);
+      patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: target, display_env: 'fixture display' }), restores);
+      mockInstallDevice(restores, target, file => { assert.equal(file, hapFile); installs++; });
+      if (scenario === 'wrong installed bytes') {
+        const install = installer.installDeviceTestApp;
+        patch(installer, 'installDeviceTestApp', (options: installer.DeviceTestInstallOptions) => ({
+          ...install(options), hapSha256Full: 'b'.repeat(64),
+        }), restores);
+      }
+      if (scenario === 'changed before install') patch(deviceRecovery, 'ensureReadyBefore', () => {
+        fs.writeFileSync(hapFile, 'different HAP'); return { blocked: false, note: 'fixture ready' };
+      }, restores);
+      patch(fingerprint, 'probeInstalledHaps', (_bundle: string, device: string) => {
+        assert.equal(device, target);
+        if (scenario === 'no readback' || scenario === 'wrong installed bytes'
+          || scenario === 'gate selects the only online device' && !readableOnSingleDevice) return null;
+        return [{ name: 'entry', path: '/data/app/entry.hap', sha256: conflict || switched ? 'b'.repeat(64) : digest }];
+      }, restores);
+      patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '1', manifestVersion: '1' }), restores);
+      patch(native, 'runHylyreDeviceTest', (opts: { reportDir: string; deviceSn: string }) => {
+        assert.equal(opts.deviceSn, target);
+        tests++;
+        if (scenario === 'replacement during cases') switched = tests === 1;
+        const logPath = path.join(opts.reportDir, 'device-test-run.log');
+        fs.writeFileSync(logPath, JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 2, executed: 2,
+          results: [{ index: 0, step_result: { ...step('passed-action-no-selector-wait'), kind: 'back' } },
+            { index: 1, step_result: step('passed-assertion-presence', 1) }] }));
+        fs.writeFileSync(path.join(opts.reportDir, 'device-test-run.meta.json'), '{"exit_code":0}');
+        fs.writeFileSync(path.join(opts.reportDir, 'native-trace.json'), '{}'); fs.writeFileSync(path.join(opts.reportDir, 'native-report.md'), 'observed');
+        return { executed: true, exitCode: 0, logPath };
+      }, restores);
+      patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
+      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[]; logPath: string }) => {
+        assert.deepEqual(opts.hylyreArgv.slice(-2), ['--device-sn', target]);
+        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, step_result: step('passed-assertion-expected-vlm') });
+        fs.writeFileSync(opts.logPath, stdout); return { status: 0, stdout };
+      }, restores);
+      const checks = await checkRequestTests(ctx);
+      if (scenario === 'changed before install') {
+        assert.equal(installs, 0); assert.equal(tests, 0);
+        assert(checks.some(c => c.failure_kind === 'verification_evidence_gap' && c.details.includes('HAP')), JSON.stringify(checks));
+        assert.equal(ctx.executionArtifacts, undefined); return;
+      }
+      assert(checks.some(c => c.id === 'request_test_execution' && c.status === 'PASS'), JSON.stringify(checks));
+      assert.equal(tests, 2); assert.equal(installs, scenario === 'gate supplies no target' ? 0 : 1);
+      const latest = listExecutionKeyRuns(ctx.reportDir)[0];
+      if (scenario === 'no readback' || scenario === 'gate selects the only online device') {
+        assert.equal(generateRequestScriptReport(ctx, checks).verdict, 'PASS');
+        assert.deepEqual(ctx.executionArtifacts, [{ path: hap, module: 'entry', sha256: digest }]);
+        assert.equal(latest.record.inputs.hap_sha256_full, digest); assert.equal(latest.record.inputs.device, target);
+        const receipt = fs.readFileSync(path.join(latest.runDir, 'frozen.hdc-app-install.log'), 'utf8');
+        assert(receipt.includes(target) && receipt.includes(digest));
+        if (scenario === 'gate selects the only online device') {
+          assert.equal(gateCalls, 1);
+          delete process.env.HARNESS_HDC_TARGET;
+          readableOnSingleDevice = true;
+          assert((await checkRequestTests(ctx)).some(c => c.details.includes('reused_by_execution_key')));
+          assert.equal(gateCalls, 1, 'verified evidence on the selected device needs no new readiness action');
+          assert.equal(installs, 1); assert.equal(tests, 2);
+          return;
+        }
+        assert((await checkRequestTests(ctx)).some(c => c.details.includes('reused_by_execution_key')));
+        assert.equal(tests, 2); assert.equal(installs, 2, 'a previous receipt alone cannot establish the present device package');
+      } else {
+        assert.equal(generateRequestScriptReport(ctx, checks).verdict, 'INCOMPLETE');
+        if (scenario === 'gate supplies no target') {
+          assert.equal(gateCalls, 1);
+          assert(checks.some(c => c.id === 'request_input_unresolved' && c.details.includes('设备门未给出')), JSON.stringify(checks));
+        }
+        assert.equal(ctx.executionArtifacts, undefined);
+        assert.equal(latest.record.inputs.hap_sha256_full, null, 'native case success must not provide a reusable package binding');
+        if (scenario === 'conflicting readback') {
+          conflict = false;
+          const retry = await checkRequestTests(ctx);
+          assert.equal(generateRequestScriptReport(ctx, retry).verdict, 'PASS');
+          assert.equal(tests, 4, 'the mismatched run must not be reused');
+        }
+      }
+    } finally {
+      restores.reverse().forEach(restore => restore());
+      if (priorTarget === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = priorTarget;
+      fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache();
+    }
+  } });
+}
+cases.push({ name: 'a18cb35b short reports isolate shared input drift and the 11-24 AC-2 device observation', run() {
+  const { root, ctx } = fixture('testing');
+  const put = (file: string, body: string) => {
+    const absolute = path.join(root, file); fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, body); return absolute;
+  };
+  const shared = 'shared/src/filter.cjs', bank = 'bank/src/search.cjs', card = 'card/src/search.cjs', style = 'card/src/style.cjs';
+  try {
+    put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] },
+      modules: ['shared', 'bank', 'card'].map(name => ({ name, srcPath: name })) }));
+    const filter = "module.exports = query => ['招商银行','中国银行'].filter(name => name.includes(query));";
+    put(shared, filter);
+    for (const entry of [bank, card]) put(entry, "module.exports = require('../../shared/src/filter.cjs');");
+    put(style, "module.exports = () => 'compact';");
+    const screen = 'bank/src/list.cjs';
+    put(screen, "const filter = require('./search.cjs'); module.exports = query => { const input = new EventTarget();"
+      + " let rows = filter(''); input.addEventListener('input', () => { rows = filter(query); });"
+      + " input.dispatchEvent(new Event('input')); return rows; };");
+    const fileHash = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const observe = (file: string, query: string) => execFileSync(process.execPath, ['-p',
+      'JSON.stringify(require(' + JSON.stringify('./' + file) + ')(' + JSON.stringify(query) + '))'], { cwd: root, encoding: 'utf8' }).trim();
+    const publish = (id: string, phase: 'ut' | 'testing', files: string[], observations: Array<[string, string]>) => {
+      const reportDir = path.join(root, 'reports', id);
+      const request = { ...ctx.request, phase, reportDir, requestFile: path.join(reportDir, 'request.json'),
+        request_sha256: createHash('sha256').update(id).digest('hex'), origin_request: path.join(root, phase === 'testing' || id === 'bank-unit' ? 'bank-request.json' : 'card-request.json'),
+        bindings: files.map(file => ({ path: file, exists: true, sha256: fileHash(path.join(root, file)) })) };
+      const checks: CheckResult[] = observations.map(([ac, value], index) => {
+        const tc = 'TC-00' + (index + 1), file = 'reports/' + id + '/' + tc + '.json';
+        const absolute = put(file, value);
+        return { id: phase === 'testing' ? 'request_device_acceptance' : 'request_test_execution', severity: 'BLOCKER', status: 'PASS',
+          category: 'structure', description: ac, details: ac + ' ' + tc, affected_files: [file], structured: {
+            acceptance_id: ac, request_evidence: [{ path: file, sha256: fileHash(absolute) }],
+            cases: [{ tc_id: tc, status: 'PASS', expected: value, evidence_paths: [file] }],
+          } };
+      });
+      const context = { ...ctx, phase, request, reportDir, executionInputs: readRequestBuildInputs(root, repo, phase, files) };
+      assert(context.executionInputs); assert.equal(generateRequestScriptReport(context, checks).verdict, 'PASS');
+      return () => readRequestScriptConclusion(root, repo, request);
+    };
+    const match = observe(bank, '招商'), all = observe(bank, '');
+    assert.deepEqual(JSON.parse(match), ['招商银行']); assert.equal(JSON.parse(all).length, 2);
+    const cardMatch = observe(card, '招商'), cardStyle = observe(style, '');
+    assert.equal(cardMatch, match); assert.equal(JSON.parse(cardStyle), 'compact');
+    const bankUnit = publish('bank-unit', 'ut', [bank, shared], [['AC-2', match]]);
+    const cardUnit = publish('card-unit', 'ut', [card, shared], [['AC-filter', cardMatch]]);
+    const styleUnit = publish('card-style', 'ut', [style], [['AC-style', cardStyle]]);
+    const displayed = observe(screen, '招商');
+    assert.deepEqual(JSON.parse(displayed), ['招商银行']);
+    const ui = publish('bank-device', 'testing', [screen, bank, shared], [['AC-1', observe(screen, '')], ['AC-2', displayed]]);
+    for (const read of [bankUnit, cardUnit, styleUnit, ui]) assert.equal(read().summary.verdict, 'PASS');
+    fs.unlinkSync(path.join(root, 'reports/bank-device/TC-002.json'));
+    const missing = ui(); assert.equal(missing.summary.verdict, 'INCOMPLETE');
+    assert.deepEqual(missing.checks.filter(c => c.status !== 'PASS').map(c => c.description), ['AC-2']);
+    assert.match(missing.checks[1].details, /TC-002/); assert.equal(bankUnit().summary.verdict, 'PASS');
+    put(shared, filter.replace('name.includes(query)', '!name.includes(query)'));
+    assert.notEqual(observe(bank, '招商'), match); assert.notEqual(observe(card, '招商'), cardMatch);
+    for (const read of [bankUnit, cardUnit, ui]) assert.throws(read, /构建输入已变化/);
+    assert.equal(styleUnit().summary.verdict, 'PASS');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+} });
 export function getCases() { return cases; }
 export async function runAll() {
   return runUnitCasesAsync(cases);
