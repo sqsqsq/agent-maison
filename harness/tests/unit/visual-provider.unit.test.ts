@@ -2840,6 +2840,120 @@ test('4e92 DSH consumes paired successful per-image reads, original stdout, and 
   } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(root + '-evidence', { recursive: true, force: true }); }
 });
 
+const DSH_OBSERVATION_TEST_PNGS = [
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNQAAAAIgAh4+9nCwAAAABJRU5ErkJggg==',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNIAAAAYgBhsZh58gAAAABJRU5ErkJggg==',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNYAAAAogCh3I2xzAAAAABJRU5ErkJggg==',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGN4AAAA4gDhFXZEAAAAAABJRU5ErkJggg==',
+];
+
+function setupDshObservationFixtures(root: string) {
+  return DSH_OBSERVATION_TEST_PNGS.map((base64, index) => {
+    const id = `obs-${index + 3}`;
+    const image = `${id}.png`;
+    fs.writeFileSync(path.join(root, image), Buffer.from(base64, 'base64'));
+    const raw = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness/tests/fixtures/dsh-visual-observations', `${id}.jsonl`), 'utf8');
+    const [call, result, final] = raw.trimEnd().split('\n');
+    return { id, image, raw, call, result, final };
+  });
+}
+
+test('7b681a38 DSH replays the four e772b6 single-image observations; evidence cannot cross invocations', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-obs-replay-'));
+  try {
+    for (const sample of setupDshObservationFixtures(root)) {
+      const imagePath = path.join(root, sample.image);
+      const invoke = (stdout: string) => invokeVisualProvider({
+        projectRoot: root, frameworkRoot: FRAMEWORK_ROOT,
+        provider: { adapter: 'deepseek-harness', model: 'volcengine/deepseek-v4.1-flash', config_source: path.join(root, 'fixture-cordis.patch.yml') },
+        purpose: 'spec_observation', prompt: 'Observe the reference image.', imagePaths: [imagePath], invokeId: sample.id,
+        invokeAgent: async () => ({ exitCode: 0, stdout, stderr: '', command: 'e772b6 observation replay' }),
+      });
+      const replay = await invoke(sample.raw);
+      assert.strictEqual(replay.outcome, 'success', `${sample.id}: ${replay.reason}`);
+      const originalFinal = JSON.parse(sample.final).text;
+      assert.strictEqual(replay.body, originalFinal);
+      const payload = JSON.parse(originalFinal);
+      const imageHash = hashImageFile(imagePath)!;
+      payload.image_hashes = [imageHash];
+      assert.deepStrictEqual(replay.image_hashes, [imageHash]);
+      assert.deepStrictEqual(parseVisualObservationPayload(JSON.stringify(payload), { imageHash }),
+        { ok: true, observations: payload.observations });
+
+      const unpaired = await invoke([sample.result, sample.final].join('\n'));
+      assert.strictEqual(unpaired.outcome, 'invalid', sample.id);
+      assert.deepStrictEqual(unpaired.missing_image_paths, [imagePath]);
+      assert.ok(unpaired.reason?.includes(sample.image));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('7b681a38 DSH formal review covers same bytes once, diagnoses every affected screen, and checks each result', async () => {
+  for (const scenario of ['success', 'missing', 'failed', 'unrequested', 'changed', 'omitted-screen', 'wrong-run', 'wrong-attempt']) {
+    const { tmp, jsonPath } = invalidatedScreenProject({ humanSigned: false });
+    try {
+      const [ref, shot, dialog, result] = setupDshObservationFixtures(tmp);
+      fs.copyFileSync(path.join(tmp, ref.image), path.join(tmp, 'ref-alias.png'));
+      fs.copyFileSync(path.join(tmp, shot.image), path.join(tmp, 'shot-alias.png'));
+      fs.copyFileSync(path.join(tmp, dialog.image), path.join(tmp, 'outside-request.png'));
+      const screen = (screen_id: string, ref_path: string, screenshot_path: string) =>
+        ({ screen_id, ref_path, screenshot_path, verdict: 'pending' });
+      const screens = [screen('base', ref.image, shot.image), screen('alias', 'ref-alias.png', 'shot-alias.png')];
+      const distinct = ['missing', 'failed', 'unrequested'].includes(scenario);
+      if (distinct) screens.push(screen('dialog', dialog.image, result.image), screen('result', result.image, dialog.image));
+      fs.writeFileSync(jsonPath, JSON.stringify({ schema_version: '1.1', screens }));
+      const ctx = { projectRoot: tmp, feature: 'feat', phase: 'testing', fidelityTarget: 'semantic_layout' } as const;
+      const targets = collectReviewTargets(ctx, screens as VisualDiffScreenEntry[]);
+      assert.strictEqual(targets.length, screens.length);
+      const answer = JSON.parse(goodPayload(targets));
+      if (scenario === 'omitted-screen') answer.screens.pop();
+      if (scenario === 'wrong-run') answer.run_id = 'other-run';
+      if (scenario === 'wrong-attempt') answer.attempt_id = 'other-attempt';
+      const events = [ref.call, ref.result, shot.call, shot.result];
+      if (distinct) events.push(result.call, result.result);
+      if (scenario === 'failed') events.push(dialog.call, JSON.stringify({ ...JSON.parse(dialog.result), status: 'error' }));
+      if (scenario === 'unrequested') events.push(dialog.call.replace(dialog.image, 'outside-request.png'), dialog.result);
+      const stdout = [...events, JSON.stringify({ type: 'final', text: JSON.stringify(answer) })].join('\n');
+      let calls = 0;
+      const review = await runVisualProviderReview(ctx as never, {
+        frameworkRoot: FRAMEWORK_ROOT,
+        provider: { adapter: 'deepseek-harness', model: 'volcengine/deepseek-v4.1-flash', config_source: path.join(tmp, 'fixture-cordis.patch.yml') },
+        runId: 'R', attemptId: 'A',
+        invoke: input => invokeVisualProvider({ ...input, invokeAgent: async () => {
+          calls++;
+          assert.deepStrictEqual(input.imagePaths, targets.flatMap(t => [t.refAbs, t.shotAbs]));
+          if (scenario === 'changed') fs.copyFileSync(path.join(tmp, dialog.image), path.join(tmp, 'ref-alias.png'));
+          return { exitCode: 0, stdout, stderr: '', command: 'e772b6 read events with synthetic review payload' };
+        } }),
+      });
+      assert.strictEqual(calls, 1, `${scenario}: ${JSON.stringify(review)}`);
+      if (scenario === 'success') {
+        assert.ok(review.kind === 'applied', JSON.stringify(review));
+        assert.strictEqual(review.screens, 2);
+        assert.deepStrictEqual(review.invocation.image_hashes, [targets[0].refHash, targets[0].shotHash, targets[0].refHash, targets[0].shotHash]);
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(jsonPath, 'utf8')).screens.map((s: VisualDiffScreenEntry) => s.evaluated_screenshot_hash),
+          targets.map(t => t.shotHash));
+        continue;
+      }
+      assert.ok(review.kind === 'unusable' && review.outcome === 'invalid', `${scenario}: ${JSON.stringify(review)}`);
+      if (distinct) {
+        assert.deepStrictEqual(review.invocation?.missing_image_paths, [path.join(tmp, dialog.image)]);
+        assert.match(review.reason, /obs-5\.png；受影响屏：dialog, result$/);
+      } else if (scenario === 'changed') {
+        assert.match(review.reason, /调用期间已变化：ref-alias\.png/);
+      } else if (scenario === 'omitted-screen') {
+        assert.match(review.reason, /漏屏：alias/);
+      } else {
+        assert.match(review.reason, scenario === 'wrong-run' ? /run_id 回显不符/ : /attempt_id 回显不符/);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 export async function runAll(): Promise<UnitCaseResult[]> {
   return runUnitCasesAsync(CASES);
 }

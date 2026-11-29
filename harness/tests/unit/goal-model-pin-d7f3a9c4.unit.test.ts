@@ -57,7 +57,7 @@ function planArgv(adapter: string, pin?: string): string[] {
 }
 
 function defaultArgv(adapter: string, pin?: string): string[] {
-  return defaultHeadlessInvokePlan(adapter, unattended, 'probe', 'structured_events', pin).argv;
+  return defaultHeadlessInvokePlan(adapter, unattended, 'probe', pin).argv;
 }
 
 const cases: Array<{ name: string; run: () => void }> = [

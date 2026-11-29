@@ -18,7 +18,7 @@ import {
   defaultHeadlessInvokePlan,
   diagnoseAdapterForBinaryIssue,
 } from '../../scripts/utils/agent-invoke';
-import { planUsesClaudeStreamJson } from '../../scripts/utils/claude-envelope';
+import { extractClaudeFinalResultText } from '../../scripts/utils/claude-envelope';
 import {
   hasImageReadParser,
   parseImageReadEventsFor,
@@ -289,8 +289,8 @@ const cases: Array<{ name: string; run: () => void }> = [
   {
     name: 'defaultHeadlessInvokePlan: codeagent 与 claude argv 同构（仅二进制名差异），stdin 喂 prompt，adapterName 显式',
     run: () => {
-      const codeagentPlan = defaultHeadlessInvokePlan('codeagent', unattended, 'probe', 'structured_events');
-      const claudePlan = defaultHeadlessInvokePlan('claude', unattended, 'probe', 'structured_events');
+      const codeagentPlan = defaultHeadlessInvokePlan('codeagent', unattended, 'probe');
+      const claudePlan = defaultHeadlessInvokePlan('claude', unattended, 'probe');
       assert.deepStrictEqual(codeagentPlan.argv.slice(1), claudePlan.argv.slice(1), 'flags 须逐项同构');
       // plan a8e5c3f9 t1：headless 全权限——bypass 取代 --permission-mode dontAsk/allowedTools。
       for (const flag of ['-p', '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose']) {
@@ -301,9 +301,8 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert.strictEqual(codeagentPlan.adapterName, 'codeagent');
       assert.strictEqual(claudePlan.adapterName, 'claude');
       assert.strictEqual(codeagentPlan.label, 'codeagentcli -p …');
-      // provenance 未声明时不得注入 stream-json（与 claude 同构）
-      const bare = defaultHeadlessInvokePlan('codeagent', unattended, 'probe');
-      assert(bare.argv.includes('stream-json'), bare.argv.join(' '));
+      assert.strictEqual(codeagentPlan.decodeStdout, extractClaudeFinalResultText);
+      assert.strictEqual(claudePlan.decodeStdout, extractClaudeFinalResultText);
     },
   },
   {
@@ -331,9 +330,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(!isClaudeKernelAdapter('cursor'));
       assert(!isClaudeKernelAdapter(undefined));
       assert.deepStrictEqual([...CLAUDE_KERNEL_ADAPTERS].sort(), ['claude', 'codeagent']);
-      assert(planUsesClaudeStreamJson('codeagent', 'structured_events'));
-      assert(planUsesClaudeStreamJson('codeagent', 'none'));
-      assert(!planUsesClaudeStreamJson('codex', 'structured_events'));
     },
   },
   {

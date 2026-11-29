@@ -28,7 +28,6 @@ import { deriveInvokeUsage } from '../../scripts/utils/usage-capture';
 import { extractCodexAgentMessageText } from '../../scripts/utils/codex-terminal-events';
 import {
   parseCanaryAnswer,
-  resolveCanaryStdoutEnvelope,
   resolveInvokeHardCliFailure,
   type CanaryAnswerKey,
 } from '../../scripts/utils/vision-canary';
@@ -344,14 +343,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assert(r.exitCode !== 0, '失败不能洗绿');
   });
 
-  run(results, 'codex argv 含 --json，且不依赖 tool_event_provenance 触发', () => {
+  run(results, 'codex 默认 argv 使用 --json', () => {
     const plan = defaultHeadlessInvokePlan('codex', { write_mode: 'full-access', approval_mode: 'never' } as never, 'p');
     assert(plan.argv.includes('--json'), `argv 须含 --json：${plan.argv.join(' ')}`);
-    // 工具证据字段无论怎么传，argv 都一样（--json 由 codexArgv 独立追加）
-    const withProvenance = defaultHeadlessInvokePlan(
-      'codex', { write_mode: 'full-access', approval_mode: 'never' } as never, 'p', 'structured_events',
-    );
-    assertEq(withProvenance.argv.join(' '), plan.argv.join(' '), '--json 不得借工具证据字段触发');
     // stream-json（claude 家族的工具证据旗标）绝不能出现在 codex argv 上
     assert(!plan.argv.includes('--output-format'), 'codex 不得带 claude 家族的 stream-json 旗标');
   });
@@ -377,10 +371,10 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assert(!/\bcodex\b/.test(registry![0]), 'codex 不得进 critic 图片读取解析器注册表');
   });
 
-  run(results, 'resolveHeadlessInvokePlan(codex) 同样带 --json（运行时真值路径）', () => {
-    const plan = resolveHeadlessInvokePlan(
+  run(results, 'resolveHeadlessInvokePlan(codex) 由实际运输选择 --json，工具审计声明不影响 argv', () => {
+    const makePlan = (tool_event_provenance: 'none' | 'structured_events') => resolveHeadlessInvokePlan(
       'codex',
-      { mode: 'native_goal', usage_capture: 'stdout_json', output_delivery: 'streaming' } as never,
+      { mode: 'native_goal', usage_capture: 'stdout_json', output_delivery: 'streaming', tool_event_provenance } as never,
       { write_mode: 'full-access', approval_mode: 'never' } as never,
       'prompt',
       {
@@ -388,7 +382,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
         FRAMEWORK_ROOT: '', FEATURE: 'f', PHASE: 'coding',
       },
     );
+    const plan = makePlan('none');
     assert(plan.argv.includes('--json'), `argv 须含 --json：${plan.argv.join(' ')}`);
+    assertEq(makePlan('structured_events').argv.join(' '), plan.argv.join(' '), '工具审计声明不得进入原生 argv');
   });
 
   // --------------------------------------------------------------------
@@ -443,13 +439,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   // --------------------------------------------------------------------
   // 判卷信封投影（`--json` 的连带面：不投影会把"作答了"误判成"没作答"）
   // --------------------------------------------------------------------
-  run(results, '判卷信封方言：codex 恒 codex_turn_jsonl；claude 家族仍随 tool_event_provenance', () => {
-    assertEq(resolveCanaryStdoutEnvelope('codex', 'none'), 'codex_turn_jsonl', 'codex 恒 JSONL（--json 无条件追加）');
-    assertEq(resolveCanaryStdoutEnvelope('claude', 'structured_events'), 'claude_stream_json', 'claude+structured');
-    assertEq(resolveCanaryStdoutEnvelope('claude', 'none'), 'claude_stream_json', 'claude 终态不依赖工具审计资格');
-    assertEq(resolveCanaryStdoutEnvelope('cursor', 'structured_events'), 'cursor_stream_json', 'Cursor 结果信封');
-  });
-
   run(results, 'codex 投影：按序拼接 agent_message；无 turn.completed → null（不判卷）', () => {
     const projected = extractCodexAgentMessageText(fixture('codex-terminal-completed.real.jsonl'));
     assertEq(projected, 'OK', '单条 agent_message');
@@ -473,12 +462,10 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }),
     ].join(NLJS) + NLJS;
     // 不投影 → 行锚恒空（这正是 --json 引入的回归形态）
-    assertEq(parseCanaryAnswer({ stdout }, key).canonicalAnswer, null, '未投影时 JSONL 上行锚恒空');
+    assertEq(parseCanaryAnswer(stdout, key).canonicalAnswer, null, '未投影时 JSONL 上行锚恒空');
     // 投影后 → 正常解析出答卷
-    const parsed = parseCanaryAnswer(
-      { stdout, structured_stdout: true, structured_stdout_format: 'codex_turn_jsonl' },
-      key,
-    );
+    const plan = defaultHeadlessInvokePlan('codex', { write_mode: 'full-access', approval_mode: 'never' }, 'p');
+    const parsed = parseCanaryAnswer(stdout, key, plan.decodeStdout);
     assert(parsed.canonicalAnswer !== null, '投影后须解析出答卷：' + String(parsed.canonicalAnswer));
     assert(parsed.canonicalAnswer!.includes('Q1=red'), '答卷内容');
 
@@ -487,10 +474,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       JSON.stringify({ type: 'item.completed', item: { id: 'i', type: 'agent_message', text: 'CANNOT_SEE_IMAGE' } }),
       JSON.stringify({ type: 'turn.completed', usage: {} }),
     ].join(NLJS) + NLJS;
-    const blind = parseCanaryAnswer(
-      { stdout: blindStdout, structured_stdout: true, structured_stdout_format: 'codex_turn_jsonl' },
-      key,
-    );
+    const blind = parseCanaryAnswer(blindStdout, key, plan.decodeStdout);
     assertEq(blind.canonicalAnswer, 'CANNOT_SEE_IMAGE', '盲档答卷须照旧可判');
   });
 

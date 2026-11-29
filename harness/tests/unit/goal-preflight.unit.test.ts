@@ -767,6 +767,66 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   // fake invokeFn 注入免真 spawn；frameworkRoot 用临时夹具（最小 claude goal_capability）。
   // ==========================================================================
   {
+    name: '7b681a38 native canary grades complete DSH, OpenCode and ordered Codex messages only',
+    run: async () => {
+      const lines = [...FIXTURE_CANARY_KEY.geometry_questions.map(q => q.id + '=' + q.expected_color),
+        'TEXT_TOKEN=' + FIXTURE_CANARY_KEY.text_token];
+      const answer = lines.join('\n');
+      const dshFinish = { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } };
+      const openCodeText = (messageID: string, text: string) => ({ type: 'text', part: { messageID, text } });
+      const openCodeFinish = (messageID: string) => ({ type: 'step_finish', part: { messageID, reason: 'stop' } });
+      const codexMessage = (text: string) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+      const cases = [
+        { adapter: 'deepseek-harness',
+          valid: [{ type: 'final', text: 'CANNOT_SEE_IMAGE' }, { type: 'final', text: answer }, dshFinish],
+          invalid: [[{ type: 'tool_result', text: answer }, dshFinish],
+            [{ type: 'final', text: lines.slice(0, -1).join('\n') }, dshFinish]] },
+        { adapter: 'opencode',
+          valid: [openCodeText('preamble', 'CANNOT_SEE_IMAGE'), openCodeText('final', lines.slice(0, 2).join('\n')),
+            openCodeText('final', lines.slice(2).join('\n')), openCodeFinish('final')],
+          invalid: [[openCodeText('final', answer)], [openCodeText('final', answer), openCodeFinish('other')],
+            [openCodeText('final', answer), openCodeFinish('final'), { type: 'error', error: { message: 'disconnected' } }],
+            [openCodeText('final', lines.slice(0, -1).join('\n')), openCodeFinish('final')]] },
+        { adapter: 'codex',
+          valid: [codexMessage(lines.slice(0, 2).join('\n')), codexMessage(lines.slice(2).join('\n')), { type: 'turn.completed' }],
+          invalid: [[codexMessage(answer)],
+            [codexMessage(answer), { type: 'turn.completed' }, { type: 'turn.failed' }]] },
+      ];
+      for (const { adapter, valid, invalid } of cases) {
+        await withTmpAsync(async projectRoot => {
+          const probe = (events: object[]) => runVisionCanaryProbe({
+            projectRoot, frameworkRoot: FRAMEWORK_ROOT, manifest: baseManifest(adapter),
+            answerKeyFn: () => FIXTURE_CANARY_KEY,
+            invokeFn: async () => ({ exitCode: 0, stdout: events.map(event => JSON.stringify(event)).join('\n'),
+              stderr: '', command: 'controlled native output' }),
+          });
+          for (const incomplete of invalid) {
+            const rejected = await probe(incomplete);
+            assert.strictEqual(rejected.outcome, 'invalid_not_cached', JSON.stringify({ adapter, rejected }));
+            assert.strictEqual(loadLocalConfig(projectRoot)?.vision?.canary, undefined, adapter);
+          }
+          const accepted = await probe(valid);
+          assert.deepStrictEqual(accepted, { ran: true, outcome: 'valid_cached', verdict: 'tool_read' }, adapter);
+          assert.strictEqual(loadLocalConfig(projectRoot)?.vision?.canary?.verdict, 'tool_read', adapter);
+        });
+      }
+    },
+  },
+  {
+    name: '7b681a38 session canary grades delivered answer text on a native DSH adapter',
+    run: () => withTmpAsync(async projectRoot => {
+      const answer = [...FIXTURE_CANARY_KEY.geometry_questions.map(q => q.id + '=' + q.expected_color),
+        'TEXT_TOKEN=' + FIXTURE_CANARY_KEY.text_token].join('\n');
+      const accepted = await runVisionCanaryProbe({
+        projectRoot, frameworkRoot: FRAMEWORK_ROOT, manifest: baseManifest('deepseek-harness'),
+        answerKeyFn: () => FIXTURE_CANARY_KEY,
+        executePrompt: async () => ({ exitCode: 0, stdout: answer, stderr: '', command: 'phase_execute_request' }),
+      });
+      assert.deepStrictEqual(accepted, { ran: true, outcome: 'valid_cached', verdict: 'tool_read' });
+      assert.strictEqual(loadLocalConfig(projectRoot)?.vision?.canary?.verdict, 'tool_read');
+    }),
+  },
+  {
     name: 'c7d2e9a4 runVisionCanaryProbe: 空输出/额度错误文本 → invalid_not_cached，不写盘且 local 全字段无损',
     run: () =>
       withTmpAsync(async (root) => {

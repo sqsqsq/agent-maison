@@ -52,7 +52,9 @@ import {
 } from '../../../profiles/hmos-app/harness/authoritative-ref-images';
 import { checkAssetAcquisition } from '../../../profiles/hmos-app/harness/asset-acquisition';
 import { checkFidelityGovernance } from '../../../profiles/hmos-app/harness/fidelity-governance-check';
-import { writeCapabilitySnapshot } from '../../scripts/utils/fidelity-shared';
+import { resolveHarnessFidelityContextFields } from '../../harness-runner';
+import { checkBlindCropProhibition, maybeWriteAssetRequest } from '../../scripts/check-spec';
+import { initializeFidelityRouting } from '../../scripts/utils/goal-preflight';
 import { checkCaptureCompleteness, checkCaptureStyleFields } from '../../../profiles/hmos-app/harness/capture-completeness-check';
 import { checkAssetManifest } from '../../../profiles/hmos-app/harness/asset-manifest-check';
 import { collectSemanticColorBindingIssues, collectVariantParityIssues, hasSolidButtonBackground } from '../../../profiles/hmos-app/harness/visual-parity-backstop';
@@ -5515,29 +5517,39 @@ function executeCases(): UnitCaseResult[] {
     return { p1, hit2: r2[0] as { details?: string; failure_kind?: string; structured?: VisualDiffStructuredPayload } };
   };
 
-  run('t5: 落盘 clamp 与当前能力不一致时要求刷新，不制造策略盲解释', () => {
+  run('7b681a38：spec 与 HMOS 报告沿用快照声明回退，实时用户指定不改本次能力结论', () => {
     const root = mkProject();
     try {
       const specMd = [
         '```yaml', 'ui_change: new_or_changed', 'fidelity_target: pixel_1to1', '```',
       ].join('\n');
-      const ctx = baseCtx(root, {
-        fidelityTarget: 'semantic_layout',
-        declaredFidelityTarget: 'pixel_1to1',
-        fidelityClamped: true,
-        fidelityClampReason: 'no_vision_ocr_available',
+      const execution = { runId: 'run-current' };
+      const input = {
+        projectRoot: root, frameworkRoot: DEFAULT_LAYOUT.frameworkRoot, feature: 'bank-card',
+        adapter: 'chrys', phaseIsGlobal: false, profileDir: '', execution,
+      };
+      initializeFidelityRouting({
+        ...input, requirement: '照截图还原页面。', featuresDirRel: 'doc/features',
+        executionIdentity: execution.runId, manifestFidelity: 'pixel_1to1',
+        runIdForReceipt: execution.runId, requirementProvenance: 'goal_manifest',
       });
-      writeCapabilitySnapshot(root, 'bank-card', {
-        decision_id: 'd1',
-        execution_identity: 'phase:bank-card:spec',
-        vision: { verdict: true, source: 'probe:tool_read' },
-        ocr: { verdict: true, source: 'profile' },
-      });
+      writeLocalConfig(root, { schema_version: '1.0', vision: { image_input_override: 'native_attach' } });
+      const ctx = baseCtx(root, resolveHarnessFidelityContextFields(input));
+      eq(ctx.adapterImageInput, 'none', '应消费冻结的 none');
+      eq(ctx.fidelityClamped, true, '快照路由仍钳制');
       const details = String(checkFidelityGovernance(ctx, specMd)
         .find(x => x.id === 'fidelity_target_declared')?.details ?? '');
-      if (!/与落盘 clamp 不一致/.test(details)) throw new Error(`须指出快照不一致：${details}`);
-      if (!/重新运行 initializer/.test(details)) throw new Error(`须给出刷新动作：${details}`);
-      if (/策略性按盲处理|blind_safe/.test(details)) throw new Error(`不得复活策略盲解释：${details}`);
+      if (!/能力钳制.*本轮未证实，按适配器默认值执行/.test(details)) throw new Error(details);
+      const specDir = path.join(root, 'doc', 'features', 'bank-card', 'spec');
+      fs.writeFileSync(path.join(specDir, 'ui-spec.yaml'), [
+        'schema_version: "1.0"', 'assets:', '  - key: brand_logo', '    acquisition: crop', '',
+      ].join('\n'));
+      const [crop] = checkBlindCropProhibition(ctx);
+      eq(crop.status, 'FAIL', '声明回退至 none 仍执行裁剪禁令');
+      if (!/本轮未证实，按适配器默认值执行/.test(crop.details)) throw new Error(crop.details);
+      maybeWriteAssetRequest(ctx);
+      const request = fs.readFileSync(path.join(specDir, 'asset-request.md'), 'utf-8');
+      if (!/本轮未证实，按适配器默认值执行/.test(request)) throw new Error(request);
     } finally {
       clearFrameworkConfigCache();
       fs.rmSync(root, { recursive: true, force: true });

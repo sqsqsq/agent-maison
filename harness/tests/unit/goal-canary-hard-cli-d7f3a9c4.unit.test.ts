@@ -23,7 +23,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { UnitCaseResult } from '../run-unit';
-import { resolveCanaryHardCliFailure, resolveInvokeHardCliFailure, VISION_CANARY_PROBE_VERSION } from '../../scripts/utils/vision-canary';
+import { parseCanaryAnswer, resolveCanaryHardCliFailure, resolveInvokeHardCliFailure, VISION_CANARY_PROBE_VERSION } from '../../scripts/utils/vision-canary';
 import {
   decideVisionCanaryProbe,
   runVisionCanaryProbe,
@@ -215,14 +215,14 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       };
       // 带 answerKey：banner 不是有效答卷 → 不满足"有有效 stdout" → 命中硬失败
       assert.match(
-        resolveCanaryHardCliFailure(banner, { answerKey: FIXTURE_CANARY_KEY }) ?? '',
+        resolveCanaryHardCliFailure(banner, parseCanaryAnswer(banner.stdout, FIXTURE_CANARY_KEY)) ?? '',
         /参数不兼容/,
         'banner + unknown argument 必须命中 hard_cli_failure',
       );
       // 真答卷 + 签名 → 不命中（agent 作答了）
       const answered = { ...banner, stdout: FULL_ANSWER };
       assert.strictEqual(
-        resolveCanaryHardCliFailure(answered, { answerKey: FIXTURE_CANARY_KEY }),
+        resolveCanaryHardCliFailure(answered, parseCanaryAnswer(answered.stdout, FIXTURE_CANARY_KEY)),
         null,
         '有效答卷不得判为参数错误',
       );
@@ -365,7 +365,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
             answerKeyFn: () => FIXTURE_CANARY_KEY,
           });
           assert.strictEqual(r.outcome, 'invalid_not_cached', JSON.stringify(r));
-          assert.match(r.error ?? '', /无终态 success result/);
+          assert.match(r.error ?? '', /结构化 stdout 无可用终稿/);
           assert.strictEqual(loadLocalConfig(root)?.vision?.canary, undefined, '缺合法终态不得写缓存');
         }
         // 真实合法 success 信封 → valid_cached（回归；parseCanaryAnswer 与判卷同源）

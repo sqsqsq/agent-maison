@@ -242,7 +242,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert.strictEqual(diagnoseAdapterForBinaryIssue(plan), ADAPTER);
       assert(validateHeadlessBinaryForPlan(ADAPTER, plan).ok);
       assert.deepStrictEqual(defaultHeadlessInvokePlan(
-        ADAPTER, unattended, prompt, undefined, plan.modelBinding, binary,
+        ADAPTER, unattended, prompt, plan.modelBinding, binary,
       ).argv, plan.argv);
       const modes = process.platform === 'win32' ? [false, true] : [false];
       for (const guardian of modes) {

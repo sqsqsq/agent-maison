@@ -26,11 +26,13 @@ import {
   resolveHeadlessBinary,
   headlessBinarySpawnable,
 } from '../../scripts/utils/headless-binary-resolve';
+import { extractClaudeFinalResultText } from '../../scripts/utils/claude-envelope';
 import {
   projectGuardianContainmentFailure,
 } from '../../scripts/utils/agent-invoke';
 import {
   resolveInvokeHardCliFailure,
+  parseCanaryAnswer,
   resolveCanaryCacheDecision,
   type CanaryInvocationFacts,
 } from '../../scripts/utils/vision-canary';
@@ -409,7 +411,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const hard = resolveInvokeHardCliFailure(banner, { formalInvoke: true });
       assert.match(hard ?? '', /参数不兼容/, `formal invoke 必须命中：${hard}`);
       // 带 answerKey 的金丝雀语义不变：banner 不压签名（既有 review P2 行为）
-      assert.match(resolveInvokeHardCliFailure(banner, { answerKey: FIXTURE_CANARY_KEY }) ?? '', /参数不兼容/);
+      assert.match(resolveInvokeHardCliFailure(banner, {
+        hasValidCanaryAnswer: parseCanaryAnswer(banner.stdout, FIXTURE_CANARY_KEY).canonicalAnswer !== null,
+      }) ?? '', /参数不兼容/);
     },
   },
   {
@@ -507,8 +511,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'TOP_LEFT_COLOR=red\nTOP_RIGHT_COLOR=blue\nBOTTOM_LEFT_COLOR=green\nBOTTOM_RIGHT_COLOR=yellow\nTEXT_TOKEN=MAISON7X3Q' }),
       ].join('\n');
       const decision = resolveCanaryCacheDecision(
-        { stdout: envelope, exitCode: 0, structured_stdout: true } as CanaryInvocationFacts,
+        { stdout: envelope, exitCode: 0 },
         FIXTURE_CANARY_KEY,
+        parseCanaryAnswer(envelope, FIXTURE_CANARY_KEY, extractClaudeFinalResultText),
       );
       assert.strictEqual(decision.kind, 'valid', JSON.stringify(decision));
       if (decision.kind === 'valid') assert.strictEqual(decision.classify.verdict, 'tool_read', 'structured 投影判卷不应回归');
