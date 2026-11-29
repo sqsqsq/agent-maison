@@ -120,6 +120,11 @@ test('design Q compares component selections at their own references', () => set
   write(root, other, originalOther + '\n@Builder\nexport function Added() { Divider() }');
   generate(root);
   assert.deepEqual(current(), ['view:runtime', 'view:logical']);
+  const registered = { ...blueprint, discovery: { inputs: { knowledge_assets: [index] } } };
+  const registeredInputs = { ...input, blueprint: registered, beforeDocument: registered };
+  assert.deepEqual(assessDesignQuestioning(registeredInputs).selectedScopes, ['view:runtime', 'view:logical'], 'explicit whole-index evidence stays live');
+  assert.deepEqual(assessDesignQuestioning({ ...registeredInputs, previous: { items: previous.items.slice(0, 2) } }).selectedScopes,
+    ['view:runtime'], 'inventory registration alone adds no review dependency');
   const source = '04-BusinessBase/SharedUi/src/SettingRow.ets';
   for (const changed of [SOURCE.replace('@Prop title', '@Prop renamed'), '/** @deprecated New component available */\n' + SOURCE, '']) {
     write(root, source, changed);

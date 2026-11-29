@@ -10,6 +10,7 @@ import {
   capturePhaseInvocationSnapshot,
   classifyPhaseInvocationChanges,
   diffPhaseInvocationSnapshots,
+  invocationWriteConflicts,
   completedInvocationWritePaths,
   resolvePhasePathOwnership,
   resolvePhaseWriteBoundary,
@@ -17,6 +18,7 @@ import {
   workUnitProtectedRecordPaths,
   replayUtOwnedWrites,
   isProducedPhaseChange,
+  phaseWriteWindows,
   unresolvedPhaseWrites,
   type PhaseWriteBoundaryResolution,
 } from '../../scripts/utils/phase-write-boundary';
@@ -546,15 +548,16 @@ export function runAll(): UnitCaseResult[] {
 
   run(results, 'author Skill outputs remain writable while runner products are excluded and completion stays protected', () => {
     const root = makeHost();
-    const boundary = resolve(root, CHAIN, 'author');
+    const boundary = resolve(root, CHAIN, 'author', constructionScope());
     const pre = capturePhaseInvocationSnapshot(boundary);
     const inputs = ['coding/notes.md', 'coding/structure-conformance.yaml', 'testing/scripts/smoke.ts', 'testing/inputs/cases.json', 'testing/test-plan.md', 'testing/test-report.md',
       'device-testing/visual-diff-nav.json',
-      'device-testing/device-screenshots/shot-home.png', 'device-testing/device-screenshots/visual-diff.json'];
+      'device-testing/device-screenshots/shot-home.png', 'device-testing/device-screenshots/visual-diff.json', 'ut/reports/coverage-evidence.json'];
     const runnerProducts = ['testing/reports/run-1/hylyre/trace.json', 'ut/reports/ac-coverage.json', 'testing/phase-state.json'];
     const protectedWrites = ['feature-completion.json'];
     for (const rel of [...inputs, ...runnerProducts, ...protectedWrites]) write(root, `doc/features/${FEATURE}/${rel}`, 'PASS\n');
-    const diff = diffPhaseInvocationSnapshots(pre, capturePhaseInvocationSnapshot(boundary));
+    const post = capturePhaseInvocationSnapshot(boundary);
+    const diff = diffPhaseInvocationSnapshots(pre, post);
     assert(diff.kind === 'changed', 'testing changes must be captured');
     if (diff.kind !== 'changed') return;
     const result = classifyPhaseInvocationChanges(boundary, 'testing', diff.changes);
@@ -565,9 +568,14 @@ export function runAll(): UnitCaseResult[] {
     for (const rel of runnerProducts) assert(!diff.changes.some(row => row.path === `doc/features/${FEATURE}/${rel}`), `${rel} is handled by its existing writer/checker`);
     for (const rel of protectedWrites) assert(result.violations.some(row => row.path === `doc/features/${FEATURE}/${rel}`
       && row.violation === 'outside_authority'), `${rel} stays protected`);
-    const coverage = classifyPhaseInvocationChanges(boundary, 'coding', [{ path: `doc/features/${FEATURE}/ut/reports/ac-coverage.json`,
-      how: 'added', preSha256: null, postSha256: 'a'.repeat(64) }]);
-    assert(coverage.allowed.length === 1 && coverage.violations.length === 0, 'UT coverage-evidence is a declared Skill output, not a filename-based violation');
+    const coverage = `doc/features/${FEATURE}/ut/reports/coverage-evidence.json`;
+    assert(result.allowed.some(row => row.path === coverage && row.owner === 'ut'), 'the signed UT mapping is an observed author artifact');
+    assert(!workUnitMayWritePath(resolve(root, CHAIN, 'author'), coverage), 'a work unit without UT duties receives no coverage mapping grant');
+    const unauthorized = [`doc/features/${FEATURE}/ut/reports/ac-coverage.json`, 'doc/features/sibling/ut/reports/coverage-evidence.json',
+      `doc/features/${FEATURE}/feature-completion.json`];
+    const conflicts = invocationWriteConflicts(boundary, phaseWriteWindows(pre, pre, post), undefined, new Set([coverage, ...unauthorized]));
+    for (const file of unauthorized) assert(conflicts.some(row => row.path === file && row.violation === 'outside_authority'), `${file} remains protected`);
+    assert(!conflicts.some(row => row.path === coverage), 'tool-observed coverage writes remain within authority');
   });
 
   run(results, 'local design candidates are editable but original inputs, shared design and framework stay protected', () => {

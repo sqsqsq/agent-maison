@@ -505,6 +505,9 @@ const cases: Array<{ name: string; run: () => void }> = [
       node.acceptance.criteria[0].description = '验证码满五位允许提交';
       const expected = ['view:development', 'view:runtime', 'flow:otp-entry'];
       assert.deepEqual(selectQuestioningScopes(blueprint, changed, previous), expected);
+      const bareEvidence = createIndependentQuestioningResult({ providerId: 'independent', authoredBy: 'author',
+        items: items.map(item => item.scope_ref === 'view:scenarios' ? { ...item, evidence_refs: ['AC-4'] } : item) });
+      assert.deepEqual(selectQuestioningScopes(blueprint, changed, bareEvidence), [...expected, 'view:scenarios']);
       node.acceptance.criteria[0].description = '验证码满六位允许提交';
       node.acceptance.boundaries[0].expected_result = '错误后需重开半模态';
       assert.deepEqual(selectQuestioningScopes(blueprint, changed, previous), expected);
@@ -519,6 +522,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(Buffer.byteLength(diff, 'utf8') < 1_000);
       assert(diff.includes('/design_views/0/nodes/0/acceptance/criteria/0/description') && diff.includes('view:development/node:otp'));
       assert(diff.includes('before.yaml') && diff.includes('current.yaml'));
+      assert(!diff.includes('验证码满六位允许提交') && !diff.includes('一万字说明'), 'the sources remain locatable without previewing either design answer');
     },
   },
   {

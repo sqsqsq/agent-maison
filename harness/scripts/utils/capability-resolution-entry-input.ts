@@ -15,6 +15,7 @@ import { resolveEffectiveScopeSource, eventsWithScopeRevocations } from './goal-
 import { loadAuthoritativeEvents } from './goal-runner-phase';
 import { executionScopeFingerprint } from './execution-scope';
 import { loadFeatureContracts, phaseContractIndex, loadArtifactInventory, phaseOwnsDesignOutput } from './skill-contract';
+import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './coverage-evidence';
 import { resolveFactsAbsPath, factsBaselineFingerprint } from './context-facts';
 import { assertFactsSourceReadable, parseContextExploration } from './context-exploration';
 import { evidenceEntryMatchesCurrentFile, loadPhaseEvidenceManifest, sha256File } from './phase-evidence-manifest';
@@ -1011,7 +1012,13 @@ export function resolveCapabilityResolutionEntryInput(
       const projectedUseCases = options.phase === 'plan'
         ? deriveBlueprintSkillInput(options.projectRoot, options.feature, frameworkRoot, 'contracts', options.authorityReaders).artifacts?.['use-cases@1']
         : undefined;
-      const requiredOutputs = indexed.phase.produces.flatMap(output => inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths ?? []).filter(name => {
+      const requiredOutputs = indexed.phase.produces.flatMap(output => {
+        const paths = inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths ?? [];
+        if (output.artifact !== COVERAGE_EVIDENCE_ARTIFACT) return paths;
+        const mapping = coverageEvidenceInventoryPath(paths);
+        return mapping && resolveFeatureArtifact(options.projectRoot, options.feature, mapping,
+          { featuresDirAbs: path.resolve(options.projectRoot, options.featuresDir) }).exists ? [mapping] : [];
+      }).filter(name => {
         const base = path.basename(name);
         if (options.phase === 'coding' && base === 'upstream-issues.md') return false;
         if (options.phase === 'ut' && base === 'mock-plan.yaml') return resolveFeatureArtifact(options.projectRoot, options.feature, name).exists;

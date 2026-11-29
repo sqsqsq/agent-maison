@@ -19,7 +19,7 @@ type FixtureRecord = Record<string, any>;
 const PRECISE_SCOPE_CHANGES: Record<string, { retainRelations?: string[]; recheck?: Array<{ lens: string; id: string; field: string; via?: string }> }> = {
   '3:5': { recheck: [{ lens: 'process_recovery', id: 'BD-4', field: 'expected_behavior' }] },
   '13:15': {
-    retainRelations: ['bank-catalog-realized', 'card-catalog-realized'],
+    retainRelations: ['bank-catalog-realized', 'card-catalog-realized', 'app-deployed'],
     recheck: [{ lens: 'process_recovery', id: 'BD-4', field: 'handling' }],
   },
   '15:17': {
@@ -191,7 +191,7 @@ export function questioningRealReplayCases() {
         assert(!changes.includes(source), 'the shared requirements actually changed');
         assert.deepStrictEqual(before.blueprint.discovery.facts, current.blueprint.discovery.facts, 'original terminology cites these facts');
       }
-      const reusedOpen = first === 15 && revised === 17 ? ['app_lens:initialization'] : [];
+      const reusedOpen = first === 15 && revised === 17 ? ['app_lens:initialization', 'relation:rel-app-deployed'] : [];
       for (const scope of reusedOpen) {
         const item = asRecords(before.previous.items).find(row => row.scope_ref === scope)!;
         assert.equal(item.disposition, 'open_decision');

@@ -42,9 +42,10 @@ import { deriveDesignPreparationReadiness } from '../../scripts/utils/change-uni
 import { inspectAcceptanceItem, inspectTypedConstructionContent, inspectUseCaseItem } from '../../scripts/utils/design-content-checks';
 import { collectCleanPassIssues, readReusableCheckResult } from '../../scripts/utils/verify-feature-completion';
 import type { UnitCaseResult } from '../run-unit';
-import { asChangeUnitArtifact, createChangeUnitRef, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
+import { asChangeUnitArtifact, createChangeUnitRef, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
+import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { validateChangeUnitDesign, readChangeUnitDesignOwnership } from '../../scripts/utils/change-unit-design-gate';
-import { acceptChangeUnitCandidate, ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch, matchesAcceptedChangeUnitCandidate, rebindQuestionedChangeUnitCandidates, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
+import { acceptChangeUnitCandidate, acceptChangeUnitCandidates, ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch, matchesAcceptedChangeUnitCandidate, rebindQuestionedChangeUnitCandidates, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { initialDesignCandidateRejection } from '../../scripts/utils/initial-design-delivery';
 import { ownersForAddress } from '../../scripts/utils/change-unit-addressing';
@@ -765,6 +766,74 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     changedLanding.construction_mapping!.design_ref_mappings[0].verification_refs = ['planned:test/ledger/Alternate.test.ets'];
     assert(!matchesAcceptedChangeUnitCandidate(f.root, changedLanding));
   } },
+  { name: '9f54a0c7 no-candidate precheck derives verbatim sources and reports local AC and BD defects', run(f) {
+    const doc = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+    const unit = YAML.parse(fs.readFileSync(f.cuFile, 'utf8'));
+    const target = asRecord(resolveBlueprintTarget(doc, unit.design_refs.find((ref: ComponentBlueprintRef) => ref.target.kind === 'flow').target))!;
+    const description = 'After a committed ledger mutation, every affected consumer must refresh from the authoritative repository state and remain recoverable after process recreation.';
+    const criterion = { id: 'AC-1', testable: true, priority: 'P0', description, ut_layer: 'both', ut_focus: 'persisted balance', device_focus: 'balance visible',
+      verification_steps: ['refresh'], expected_result: 'balance visible', checkpoint: { pre_screen: 'before', action: { type: 'touch', target_element_id: 'refresh' }, post_screen: 'after', required_element_ids: ['balance'] } };
+    const boundary = { id: 'BD-1', priority: 'P0', description: 'empty ledger', scenario: 'empty', handling: 'show placeholder', expected_behavior: 'placeholder', ut_layer: 'unit', ut_focus: 'empty data', device_focus: 'placeholder visible' };
+    target.acceptance = { criteria: [criterion], boundaries: [boundary], flows: { refresh: ['before', 'after'] } };
+    const draftPath = path.join(f.root, 'design-draft.yaml');
+    const inspect = () => {
+      fs.writeFileSync(draftPath, YAML.stringify(doc));
+      return inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath });
+    };
+    criterion.description = 'description invented outside the requirement';
+    const bad = inspect();
+    assert(bad.issues.some(issue => issue.message.includes('AC-1 缺可派生的 requirement_ref')), JSON.stringify(bad.issues));
+    assert(bad.issues.some(issue => issue.message.includes('BD-1: ut_layer=unit 不应填写 device_focus')), JSON.stringify(bad.issues));
+    criterion.description = description;
+    Object.assign(boundary, { device_focus: undefined });
+    const untraced = asRecords(asRecords(doc.design_views).find(view => view.view_id === 'development')?.nodes)[0];
+    untraced.acceptance = { ...asRecord(untraced.acceptance), criteria: [structuredClone(criterion)] };
+    const good = inspect();
+    assert(good.ready_for_questioning, JSON.stringify(good.issues));
+    assert(!fs.readFileSync(draftPath, 'utf8').includes('requirement_ref'), 'precheck must stay read-only');
+  } },
+  { name: '9f54a0c7 blueprint-only precheck ignores attempted pending claim and the real consumer still requires it', run(f) {
+    const initial = loadCanonicalBlueprint(f.root, 'ledger-app-blueprint');
+    const original = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', 'ledger-refresh').changeUnit);
+    const draft = structuredClone(initial.blueprint);
+    const development = asRecords(draft.design_views).find(view => view.view_id === 'development')!;
+    const nodes = asRecords(development.nodes);
+    development.nodes = [...nodes, { ...nodes[0], node_id: 'ledger-resources', label: 'Ledger resources', delta: 'Add resource' }];
+    const candidate = { providerId: original.provenance.extraction_method, artifact: original };
+    const amended = structuredClone(candidate);
+    amended.artifact.design_refs.push({ ...original.component_blueprint_ref, target: { kind: 'node', view_id: 'development', id: 'ledger-resources' } });
+    const draftPath = path.join(f.root, 'design-draft.yaml');
+    const candidatesPath = path.join(f.root, 'author-candidates.json');
+    const pendingPath = path.join(path.dirname(f.blueprintFile), 'change-unit-candidates.json');
+    const siblings = enumerateCanonicalChangeUnits(f.root, 'ledger-app-blueprint').filter(unit => unit.canonicalPath !== f.cuFile);
+    const others = siblings.map(unit => {
+      for (const ref of blueprintIdentityPointers(unit.changeUnit)) Object.assign(ref!, currentBlueprintIdentity(initial));
+      const artifact = asChangeUnitArtifact(unit.changeUnit);
+      return { providerId: artifact.provenance.extraction_method, artifact };
+    });
+    const originalBytes = JSON.stringify([candidate, ...others]);
+    fs.writeFileSync(draftPath, YAML.stringify(draft));
+    fs.writeFileSync(candidatesPath, JSON.stringify([amended, ...others]));
+    fs.writeFileSync(pendingPath, originalBytes);
+    fs.unlinkSync(f.cuFile);
+    for (const unit of siblings) fs.unlinkSync(unit.canonicalPath);
+    const checked = inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath, candidatesPath, pendingDecomposition: true });
+    assert(checked.ready_for_questioning, JSON.stringify(checked));
+    assert(checked.decomposition_followup?.some(issue => issue.message.includes(`原 ${original.design_refs.length} 条 design_refs`)), JSON.stringify(checked));
+    assert(checked.decomposition_followup?.some(issue => issue.message.includes('原 decompose') && issue.message.includes('ledger-resources')), JSON.stringify(checked));
+    assert.equal(fs.readFileSync(pendingPath, 'utf8'), originalBytes);
+    fs.writeFileSync(pendingPath, JSON.stringify([{ ...candidate, providerId: 'missing-provider-proof' }, ...others]));
+    const pendingDefect = inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath, candidatesPath, pendingDecomposition: true });
+    assert(pendingDefect.ready_for_questioning, JSON.stringify(pendingDefect));
+    assert(pendingDefect.decomposition_followup?.some(issue => issue.code === 'change_unit_candidate_provider_provenance_missing'), JSON.stringify(pendingDefect));
+    fs.writeFileSync(pendingPath, originalBytes);
+    fs.copyFileSync(draftPath, f.blueprintFile);
+    const bind = (item: typeof candidate) => JSON.parse(JSON.stringify(item).split(initial.artifactSha256).join(sha(f.blueprintFile))) as ChangeUnitCandidateInput;
+    assert.throws(() => acceptChangeUnitCandidates(f.root, [candidate, ...others].map(bind)), /ledger-resources/);
+    assert(!fs.existsSync(f.cuFile));
+    acceptChangeUnitCandidates(f.root, [amended, ...others].map(bind));
+    assert(fs.existsSync(f.cuFile));
+  } },
   { name: '4c8d73b1 component mapping precheck acceptance and Feature repair retain their original owners', async run(f) {
     const contracts = planContracts(f);
     const { change_unit_ref: _identity, ...mapping } = contracts.change_unit;
@@ -909,7 +978,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.equal(prepared.candidate.request.impact?.reason, inherited.reason);
     assert.equal(prepared.scope.obligations.find(item => item.kind === 'device-evidence')?.applicability, 'required');
   } },
-  { name: '77105c47 successor renews the exact non-UI impact source and rejects its deletion', run(f) {
+  { name: 'successor renews the exact CU impact source and retains required testing when that source disappears', run(f) {
     materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
     const source = 'src/ledger/LedgerFeature.ets';
     const sourceFile = path.join(f.root, source);
@@ -938,7 +1007,12 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const candidate = structuredClone(prepared.candidate);
     const stale = resolveChangeUnitImpactFacts(candidate, { projectRoot: f.root, frameworkRoot, feature: f.feature, requirement }, true, prepared.scope);
     assert(stale.impact_basis.some(row => !row.ok), 'removed authority must be reported as unavailable');
+    assert.equal(stale.inherited_impact_unusable, true);
     assert.deepEqual(candidate.request.impact?.basis[0].source_refs, [source], 'another file cannot replace the removed authority');
+    const removed = successor();
+    assert.equal(removed.request_impact, undefined);
+    assert(removed.obligations.some(fact => fact.kind === 'device-evidence' && fact.applicability === 'required'), JSON.stringify(removed.obligations));
+    assert(removed.phase_chain.includes('testing') || removed.unresolved.some(gap => gap.needed_by.includes('testing')), JSON.stringify(removed));
   } },
   { name: 'f3b8e6a1 authority preparation: invalid canonical construction reaches the design diagnosis without a scope', run(f) {
     const doc = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));

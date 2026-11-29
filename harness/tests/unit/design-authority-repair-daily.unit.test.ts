@@ -6,16 +6,24 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, featureFilePath } from '../../config';
+import { clearFrameworkConfigCache, featureArtifactPath, featureFilePath, featurePhaseReportsDir } from '../../config';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
 import { reconcileChangeUnitBlueprintRefs, BLUEPRINT_RECONCILE_LOCK_NAME } from '../../scripts/utils/change-unit-design-preparation';
 import { diagnoseBlueprintSkillAuthority, deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
 import { assessDesignQuestioning, writeBackAdmission, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { applyIndependentQuestioningOutput, hasQuestioningCounterexampleSourceRule, mergeIndependentQuestioningResult, renderQuestioningResultInstructions, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
-import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { tryAcquireLock, releaseLock, FEATURE_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
-import { fixture as projectionFixture } from './blueprint-skill-projection.unit.test';
+import { fixture as projectionFixture, planContracts } from './blueprint-skill-projection.unit.test';
+import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
+import { buildPhasePrompt } from '../../scripts/goal-phase-runtime';
+import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { initialDesignAuthorInstruction, type InitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { predecessorQuestioningSources } from '../../scripts/utils/design-questioning-sources';
+import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
+import { writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 
 type Json = Record<string, any>;
 const FRAMEWORK = path.resolve(__dirname, '../../..'), BLUEPRINT = 'ledger-app-blueprint';
@@ -43,6 +51,191 @@ async function withProject(run: (root: string, fixture: ReturnType<typeof projec
 }
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
+  {
+    name: '9f54a0c7 named predecessor spec locates the terminology that the current original actually uses',
+    run: () => withProject((root, fixture) => {
+      const spec = featureArtifactPath(root, 'earlier-release', 'spec.md');
+      const requirement = path.join(root, 'requirements/current.md');
+      fs.writeFileSync(requirement, '失败时回到已有分组入口。\n');
+      const blueprint = read(fixture.blueprintFile);
+      blueprint.review_summary.background = '上一轮（earlier-release）交付了已有入口。';
+      write(fixture.blueprintFile, blueprint);
+      fs.writeFileSync(path.join(path.dirname(fixture.blueprintFile), 'component-blueprint.review.md'), '# 评审正文\n正文\n## 技术与追溯参考\n参考\n');
+      const manifest = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'predecessor-read', adapter: 'generic',
+        requirement: '核对原需求。', requirement_source_files: ['requirements/current.md'],
+        initial_design: { completion_target: 'feature', requested_results: ['核对原需求。'], requested_phases: [] } }, { projectRoot: root });
+      const dispatch = (questioning?: InitialDesignQuestioning) => {
+        const material: unknown[] = [], questioningInputs: string[] = [];
+        const prompt = initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest, autonomyAuthorized: true,
+          observation: { kind: 'questioning', blueprintPath: fixture.blueprintFile, candidatesPath: path.join(path.dirname(fixture.blueprintFile), 'change-unit-candidates.json'),
+            issues: [], questioning }, deliveryRuns: [], material, questioningInputs });
+        return { prompt, material: JSON.stringify(material), questioningInputs };
+      };
+      const resolve = (design = blueprint, refs = [requirement]) => predecessorQuestioningSources(root, BLUEPRINT, design, undefined, refs);
+      assert.equal(resolve(), undefined);
+      assert(!dispatch().prompt.includes('## 已具名的前序来源'));
+      fs.mkdirSync(path.dirname(spec), { recursive: true });
+      fs.writeFileSync(spec, [
+        '# 前序设计', '## 0. 术语映射表', '', '| 原始术语 | 解释 |', '| --- | --- |',
+        '| 分组入口 | 导航链中的已有入口 |', '| 其它选项 | 前序设计另有处理 |', '',
+      ].join('\n'));
+      const named = resolve();
+      assert(named && named.instruction.includes('spec.md#L6 · | 分组入口 | 导航链中的已有入口 |'));
+      assert(!named.instruction.includes('其它选项'));
+      assert.deepEqual(named.files, [spec]);
+      const first = dispatch();
+      assert(first.prompt.includes('逐题回答八问') && first.prompt.indexOf('逐题回答八问') < first.prompt.indexOf('## 已具名的前序来源'));
+      assert(first.material.includes('正文阅读后再读取') && first.material.indexOf('正文阅读后再读取') < first.material.indexOf('## 已具名的前序来源'));
+      for (const visible of [first.prompt, first.material]) {
+        assert(visible.includes('doc/features/earlier-release/spec/spec.md#L6') && !visible.includes('导航链中的已有入口'));
+      }
+      assert(first.questioningInputs.includes(spec));
+      const answer = blueprint.review_summary.questioning;
+      const recheck = dispatch({ original: { invokeId: 'initial-design-questioning-i1', beforeBlueprint: YAML.stringify(blueprint),
+        beforeSource: fixture.blueprintFile, output: JSON.stringify(answer), source: path.join(root, 'prior-questioning.json'),
+        completed: true, providerId: 'initial-design-questioning', additionalInputs: {}, requireCounterexampleSources: true },
+        previous: answer, questioningCurrent: false, questioningResult: null, affectedDependencies: [], unavailable: false });
+      for (const visible of [recheck.prompt, recheck.material]) assert(visible.includes('spec.md#L6 · | 分组入口 | 导航链中的已有入口 |'));
+      assert(recheck.questioningInputs.includes(spec));
+      assert(!resolve(blueprint, [])?.instruction.includes('#L6'), 'an unmatched term stays in the source');
+      delete blueprint.review_summary.background;
+      assert.equal(resolve(), undefined, 'an available spec without a current mention is not discovered');
+      write(fixture.blueprintFile, blueprint);
+      assert(!dispatch().questioningInputs.includes(spec));
+      blueprint.provenance.source_ref = path.relative(root, spec).replace(/\\/g, '/');
+      assert.deepEqual(resolve(), named, 'an explicit source reference reaches the same spec');
+    }),
+  },
+  {
+    name: '9f54a0c7 fresh CU questioning receives the signed write domain and matching machine results for a real move',
+    run: () => withProject((root, fixture) => {
+      const feature = fixture.feature;
+      const requirement = 'Keep the ledger behavior while moving its helper. Do not change src/ledger/sensitive.ts.';
+      const original = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'new-design', adapter: 'generic', requirement,
+        initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: root });
+      const manifest = buildGoalManifestFromInput({ feature, run_id: 'new-construction', requirement, start_phase: 'coding', end_phase: 'ut',
+        delivery_origin: { feature: BLUEPRINT, run_id: original.run_id } }, { projectRoot: root });
+      const runDir = path.join(root, manifest.report_dir);
+      fs.mkdirSync(runDir, { recursive: true });
+      const old = 'src/ledger/MoveBefore.ts', moved = 'src/ledger/MoveAfter.ts', excluded = 'src/ledger/sensitive.ts';
+      fs.writeFileSync(path.join(root, old), 'export const stableHelper = true;\n');
+      const boundary: PhaseWriteBoundaryResolution = { projectRoot: root, feature, executionRole: 'author', phaseOrder: ['coding', 'ut'],
+        protectedRoots: ['src'], diagnostics: [], unresolvedSourcePhases: [], domains: [
+          { owner: 'coding', kind: 'source', path: 'src/ledger', match: 'prefix', source: 'original requirement', excludedPrefixes: [excluded, 'src/ledger/tests'] },
+          { owner: 'ut', kind: 'source', path: 'src/ledger/tests', match: 'prefix', source: 'test source root' },
+        ] };
+      const pre = capturePhaseInvocationSnapshot(boundary);
+      const issuedAt = '2026-11-28T05:00:00.000Z';
+      const invoke = 'work-unit-author-i1';
+      const signed = writePhaseExecutionRequestMaterial({ context: {
+        runId: manifest.run_id, feature, workflowId: 'obligation-driven', track: 'full', chain: ['coding', 'ut'], phase: 'work-unit-author',
+        attemptId: 'i1', owner: { run_id: manifest.run_id, owner_id: 'fresh-construction', epoch: 1, kind: 'process' },
+        projectRoot: root, frameworkRoot: FRAMEWORK, runDir, reportDir: manifest.report_dir, adapter: 'generic',
+        runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {},
+      }, invokeId: invoke, issuedAt, gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: pre, writeBoundary: boundary });
+      fs.renameSync(path.join(root, old), path.join(root, moved));
+      const diff = diffPhaseInvocationSnapshots(pre, capturePhaseInvocationSnapshot(boundary));
+      assert(diff.kind === 'changed');
+      assert.deepEqual(diff.changes.map(change => change.how).sort(), ['added', 'removed']);
+      assert(diff.changes.every(change => resolvePhasePathOwnership(boundary, change.path).owner === 'coding' && workUnitMayWritePath(boundary, change.path)));
+      assert(!workUnitMayWritePath(boundary, excluded));
+      const report = (phase: 'coding' | 'ut', ids: string[]) => {
+        const dir = featurePhaseReportsDir(root, feature, phase, FRAMEWORK);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, 'script-report.json');
+        fs.writeFileSync(file, JSON.stringify({ feature, phase, timestamp: '2026-11-28T05:01:00.000Z',
+          checks: ids.map(id => ({ id, status: 'PASS', details: `fixture ${id}` })) }));
+        fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ run_id: manifest.run_id }));
+        writePhaseEvidenceManifest(root, resolvePhaseEvidenceManifest({ projectRoot: root, frameworkRoot: FRAMEWORK, feature, phase,
+          extraInputs: [moved], extraOutputs: [file, path.join(dir, 'summary.json')] }));
+        return file;
+      };
+      const codingReport = report('coding', ['diff_within_scope', 'coding_compile']);
+      report('ut', ['ut_tsc_compiles']);
+      const inputs: string[] = [];
+      const prompt = () => initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest: original,
+        autonomyAuthorized: true, observation: { kind: 'questioning', issues: [], blueprintPath: fixture.blueprintFile,
+          candidatesPath: path.join(path.dirname(fixture.blueprintFile), 'change-unit-candidates.json') },
+        deliveryRuns: [{ manifest, events: [{ type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: invoke, ts: issuedAt, handoff_request: signed.reference }] }],
+        questioningInputs: inputs });
+      const presented = prompt();
+      for (const bit of ['view:development', 'signed_author_request', excluded, 'fixture diff_within_scope', 'fixture coding_compile', 'fixture ut_tsc_compiles']) assert(presented.includes(bit), bit);
+      assert(inputs.includes(codingReport) && inputs.some(file => file.endsWith('request-e1.json')));
+      fs.appendFileSync(codingReport, '\n');
+      assert(!prompt().includes('fixture diff_within_scope'), 'a report outside the signed result bytes is no current check');
+    }),
+  },
+  {
+    name: '9f54a0c7 admitted construction reminders enter only the responsible CU plan',
+    run: () => withProject((root, fixture) => {
+      const blueprint = read(fixture.blueprintFile);
+      const [answer, optional, rejected] = blueprint.review_summary.questioning.items;
+      answer.answer += '\n施工交接 acceptance:AC-1：先选中项目使按钮可用，再点击保存。';
+      answer.verification_refs.push('acceptance:AC-1');
+      optional.answer += '\n可把按钮的显示文案缩短。\n施工交接 acceptance:AC-2：另一个验收。';
+      optional.verification_refs.push('acceptance:AC-2');
+      rejected.answer += '\n施工交接 acceptance:AC-1：不应取用未通过的裁决。';
+      rejected.verification_refs.push('acceptance:AC-1');
+      rejected.disposition = 'open_decision';
+      write(fixture.blueprintFile, blueprint); fixture.bind();
+      const prompt = (feature: string, phase: 'plan' | 'spec') => buildPhasePrompt(buildGoalManifestFromInput({
+        feature, run_id: 'handoff-check', requirement: 'Save the selected ledger entry', start_phase: phase, end_phase: phase,
+      }, { projectRoot: root }), root, phase, FRAMEWORK, []);
+      const plan = prompt(fixture.feature, 'plan');
+      assert(plan.includes('AC-1：先选中项目使按钮可用，再点击保存。'));
+      assert(!plan.includes('另一个验收') && !plan.includes('不应取用未通过的裁决') && !plan.includes('缩短'));
+      assert(!prompt(fixture.feature, 'spec').includes('先选中项目') && !prompt(BLUEPRINT, 'plan').includes('先选中项目'));
+
+      const original = structuredClone(blueprint);
+      const denied = original.review_summary.questioning.items[0];
+      denied.disposition = 'blocker'; denied.answer = '原请求明示协议文字，当前 AC-1 缺该观察。';
+      original.review_summary.admission.status = 'blocker';
+      write(fixture.blueprintFile, original); fixture.bind();
+      assert(!prompt(fixture.feature, 'plan').includes('先选中项目'), 'an actual product denial stays with design');
+      const ref = read(fixture.cuFile).design_refs[0];
+      const acceptance = (resolveBlueprintTarget(blueprint, ref.target) as Json).acceptance.criteria[0];
+      acceptance.expected_result += '，保存前显示原请求的协议文字';
+      const returned = blueprint.review_summary.questioning.items[2];
+      returned.disposition = 'answered_with_evidence';
+      returned.answer = 'Development ownership is supported.';
+      write(fixture.blueprintFile, blueprint); fixture.bind();
+      const projected = deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance');
+      assert.equal(projected.state, 'resolved', projected.detail);
+      assert((projected.value as Json).criteria.find((item: Json) => item.id === 'AC-1').expected_result.includes('协议文字'));
+      assert(prompt(fixture.feature, 'plan').includes('先选中项目'));
+
+      const otherId = 'ledger-consumer', otherFeature = deriveChangeUnitFeatureId(BLUEPRINT, otherId);
+      const otherFile = featureFilePath(root, otherFeature, 'change-unit.yaml');
+      const other = read(otherFile), main = read(fixture.cuFile);
+      const otherRef = other.design_refs.find((row: Json) => row.target.id === 'add-entry-scenario');
+      (resolveBlueprintTarget(blueprint, otherRef.target) as Json).acceptance = { criteria: [{ ...acceptance, expected_result: 'Observe the other CU' }] };
+      main.design_refs = main.design_refs.filter((row: Json) => row.target.id !== otherRef.target.id);
+      write(fixture.cuFile, main);
+      other.design_refs = [otherRef];
+      other.target_predicates[0].verification_refs = ['acceptance:AC-1'];
+      const oldDigest = other.component_blueprint_ref.artifact_sha256;
+      const refresh = () => {
+        write(fixture.blueprintFile, blueprint); fixture.bind();
+        const digest = loadCanonicalBlueprint(root, BLUEPRINT).artifactSha256;
+        fs.writeFileSync(otherFile, YAML.stringify(other).split(oldDigest).join(digest));
+      };
+      refresh();
+      assert(!prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'));
+      for (const predicate of main.target_predicates) {
+        predicate.verification_refs = predicate.verification_refs.filter((entry: string) => entry !== 'acceptance:AC-1');
+      }
+      write(fixture.cuFile, main); refresh();
+      assert(!prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'),
+        'a predicate reference cannot claim another CU’s distinct acceptance criterion with the same ID');
+      const criterionField = '/design_views/0/nodes/0/acceptance/criteria/0/expected_result';
+      for (const address of ['#' + criterionField, criterionField, 'blueprint:' + criterionField,
+        path.relative(root, fixture.blueprintFile).replace(/\\/g, '/') + '#' + criterionField]) {
+        answer.verification_refs = ['acceptance:AC-1', address];
+        refresh();
+        assert(prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'), address);
+      }
+    }),
+  },
   {
     name: 'daily design Q: shared P0 writes need evidence of both operations and unrelated calls cannot stand in',
     run: async () => {
@@ -256,12 +449,16 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       { fact_id: 'old-schema', subject: 'code:Schema', value: 'old schema',
         provenance: { ...blueprint.provenance, source_kind: 'code', source_ref: authority } });
       const oldFingerprint = blueprint.source_fingerprint;
+      const accepted = read(fixture.cuFile);
+      const constructionTarget = resolveBlueprintTarget(blueprint, accepted.design_refs[0].target) as Json;
+      constructionTarget.contracts.files.push(source, authority, dualUse);
       refreshBlueprintFingerprints(blueprint);
       write(fixture.blueprintFile, blueprint);
       const unit = YAML.parse(fs.readFileSync(fixture.cuFile, 'utf8').split(oldFingerprint).join(blueprint.source_fingerprint));
       unit.touches[0].write_refs = [source + '#Feature', 'planned:' + authority, 'planned:' + dualUse, 'workflow:' + external];
       write(fixture.cuFile, unit);
       fixture.bind();
+      write(featureFilePath(root, fixture.feature, 'contracts.yaml'), planContracts(fixture));
       const active = read(fixture.cuFile);
       write(path.join(path.dirname(path.dirname(fixture.cuFile)), 'other-cu/change-unit.yaml'),
         { ...active, change_unit_id: 'other-cu', touches: [{ ...active.touches[0], write_refs: ['planned:' + other] }] });
@@ -281,12 +478,19 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       fs.writeFileSync(path.join(root, dualUse), 'before');
       const withoutUnit = { ...beforeSnapshot, entries: beforeSnapshot.entries.filter(entry => entry.path !== path.relative(root, fixture.cuFile).replace(/\\/g, '/')) };
       assert(assessDesignQuestioning({ ...input, beforeSnapshot: withoutUnit }).selectedScopes.includes('view:development'));
-      fs.writeFileSync(path.join(root, other), 'another canonical CU built without a run ledger');
+      const draft = structuredClone(blueprint);
+      delete draft.review_summary.questioning;
+      draft.review_summary.admission.status = 'blocker';
+      const draftHash = createHash('sha256').update(YAML.stringify(draft)).digest('hex');
+      const beforeFirstAcceptance = { ...withoutUnit, entries: withoutUnit.entries.map(entry => entry.path === path.relative(root, fixture.blueprintFile).replace(/\\/g, '/')
+        ? { ...entry, sha256: draftHash } : entry) };
+      assert.deepEqual(assessDesignQuestioning({ ...input, beforeDocument: draft, beforeSnapshot: beforeFirstAcceptance, publishedInitial: true }).selectedScopes, []);
+      fs.writeFileSync(path.join(root, other), 'another canonical CU touch without a matching accepted contract');
       fs.writeFileSync(path.join(root, external), 'external change');
       fs.writeFileSync(path.join(root, authority), 'changed authority');
       const changed = assessDesignQuestioning(input);
       const affected = changed.affectedDependencies.map(item => item.path);
-      assert(!affected.includes(path.join(root, other)));
+      assert(affected.includes(path.join(root, other)));
       assert(affected.includes(path.join(root, external)));
       assert(affected.includes(path.join(root, authority)));
       assert(!affected.includes(path.join(root, source)));

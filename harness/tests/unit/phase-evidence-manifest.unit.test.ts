@@ -79,6 +79,37 @@ interface Case { name: string; run: () => void }
 
 const cases: Case[] = [
   {
+    name: 'UT optional output paths use the executing inventory only for partial implicit probe roots',
+    run: () => {
+      const root = mkProject();
+      try {
+        const framework = path.join(root, 'framework');
+        fs.mkdirSync(path.join(framework, 'workflows'), { recursive: true });
+        const opts = { projectRoot: root, feature: FEATURE, phase: 'ut' };
+        const defaultName = 'ut/reports/coverage-evidence.json';
+        writeArtifact(root, defaultName, '{}\n');
+        const hasOutput = (name: string) => resolvePhaseEvidenceManifest(opts).outputs
+          .some(entry => entry.path === `doc/features/${FEATURE}/${name}`);
+        assert(hasOutput(defaultName), 'a workflow-only probe uses the executing inventory');
+        assert.throws(() => resolvePhaseEvidenceManifest({ ...opts, frameworkRoot: framework }), { code: 'ENOENT' });
+
+        const inventory = path.join(framework, 'specs/artifact-schemas/inventory.yaml');
+        const installed = path.join(framework, 'RELEASE-MANIFEST.json');
+        fs.writeFileSync(installed, '{}\n');
+        assert.throws(() => resolvePhaseEvidenceManifest(opts), { code: 'ENOENT' });
+        fs.mkdirSync(path.dirname(inventory), { recursive: true });
+        const movedName = 'ut/reports/author-coverage.json';
+        fs.writeFileSync(inventory, JSON.stringify({ schema_version: '1.0', artifacts: [
+          { id: 'coverage-evidence@1', schema: 'coverage-evidence.schema.yaml', paths: [movedName] },
+        ] }));
+        writeArtifact(root, movedName, '{}\n');
+        assert(hasOutput(movedName) && !hasOutput(defaultName), 'path enumeration needs only the local inventory');
+        fs.writeFileSync(inventory, '{}\n');
+        assert.throws(() => resolvePhaseEvidenceManifest(opts), /artifact inventory/);
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
+  {
     name: 'P4 a21473 testing proposal binds exact future runtime receipt and trace; absence or changed bytes still fails',
     run: () => {
       const root = mkProject();

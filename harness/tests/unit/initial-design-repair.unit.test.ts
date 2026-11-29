@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, loadFrameworkConfig } from '../../config';
+import { clearFrameworkConfigCache, featureArtifactPath, loadFrameworkConfig } from '../../config';
 import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
@@ -18,10 +18,13 @@ import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import { DetachedGoalPhaseExecutor } from '../../scripts/utils/goal-phase-executor';
 import { invokeAgentHeadless } from '../../scripts/utils/agent-invoke';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
-import { deriveChangeUnitFeatureId, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
+import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
+import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
+import { acceptChangeUnitDecomposition } from '../../scripts/utils/change-unit-design-preparation';
+import { ChangeUnitCandidateRejected, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
 import { designRepairTarget, designRepairSignature, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
 import { blueprintSourceRefFiles } from '../../scripts/utils/blueprint-skill-projection';
-import { prepareInitialDesignDraft, publishInitialDesignQuestioning, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignCandidateRejection, prepareInitialDesignDraft, publishInitialDesignQuestioning, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { readDesignQuestioningOriginal, recordDesignRepairInvocation, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { fixture } from './blueprint-skill-projection.unit.test';
 import { DISPOSITIONS } from '../../scripts/utils/component-blueprint-model';
@@ -545,6 +548,116 @@ async function rebindQuestioningAfterSignedDrift(): Promise<void> {
   }
 }
 
+async function initialCandidateClaimAfterRepair(): Promise<void> {
+  const f = fixture();
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const feature = 'ledger-app-blueprint';
+  const activeLock: { release?: () => void } = {};
+  try {
+    const architecture = loadFrameworkConfig(f.root).architecture;
+    fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'FirstClaim',
+      project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
+    clearFrameworkConfigCache();
+    const doc = read(f.blueprintFile);
+    const priorSpec = featureArtifactPath(f.root, 'earlier-ledger', 'spec.md');
+    const priorSpecRel = path.relative(f.root, priorSpec).replace(/\\/g, '/');
+    fs.mkdirSync(path.dirname(priorSpec), { recursive: true });
+    fs.writeFileSync(priorSpec, '## 术语映射表\n\n| 原始术语 | 解释 |\n| --- | --- |\n| 账目 | 记录入口的前序定义 |\n');
+    doc.review_summary.background = '上一轮（earlier-ledger）交付了已有入口。';
+    const development = doc.design_views.find((view: Document) => view.view_id === 'development');
+    const purpose = development.purpose;
+    development.purpose = '';
+    write(f.blueprintFile, doc);
+    const current = currentBlueprintIdentity(loadCanonicalBlueprint(f.root, feature));
+    const units = enumerateCanonicalChangeUnits(f.root, feature);
+    const pending = units.map(({ changeUnit, canonicalPath }) => {
+      for (const ref of blueprintIdentityPointers(changeUnit)) Object.assign(ref!, current);
+      fs.unlinkSync(canonicalPath);
+      return { providerId: (changeUnit as Document).provenance.extraction_method, artifact: changeUnit };
+    }) as unknown as ChangeUnitCandidateInput[];
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'first-claim', adapter: 'claude', requirement,
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: f.root });
+    const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
+    const runDir = path.dirname(born.manifestPath);
+    const draft = path.join(runDir, 'design-repair', 'component-blueprint.yaml');
+    const batch = path.join(path.dirname(draft), 'change-unit-candidates.json');
+    const pendingFile = path.join(path.dirname(f.blueprintFile), 'change-unit-candidates.json');
+    const ownerId = 'ledger-refresh';
+    const count = pending.find(item => item.artifact.change_unit_id === ownerId)!.artifact.design_refs.length;
+    const target = { kind: 'node' as const, view_id: 'development', id: 'ledger-resources' };
+    fs.writeFileSync(pendingFile, JSON.stringify(pending));
+    const calls: string[] = [];
+    let recorded: Array<{ file: string; line: string }> | undefined;
+    const emit = (event: Record<string, unknown>) => {
+      const line = JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n';
+      fs.appendFileSync(born.eventsPath, line);
+      recorded?.push({ file: born.eventsPath, line });
+    };
+    const input: UnattendedDesignRepairInput = { projectRoot: f.root, frameworkRoot, feature, phase: 'initial-design',
+      runId: manifest.run_id, reportDir: manifest.report_dir, requirement, brief: { class: 'B2', items: [] },
+      signature: designRepairSignature(feature, 'initial-design', []), runtimeWrites: [manifest.report_dir], heldFeatureLock: null, emit,
+      registerLockRelease: release => { activeLock.release = release ?? undefined; },
+      recheckReadiness: () => ({ ready: readInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest }).kind === 'decompose' }),
+      recordEventLines() {
+        const lines: Array<{ file: string; line: string }> = [];
+        recorded = lines;
+        return () => { recorded = undefined; return lines; };
+      },
+      async invoke(role, prompt, guard) {
+        calls.push(role);
+        const phase = `design-repair-${role}`, invokeId = `${phase}-i${calls.length}`;
+        fs.mkdirSync(path.join(runDir, 'phases', phase, invokeId), { recursive: true });
+        emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId });
+        const blueprint = read(draft);
+        let output: string | undefined;
+        const submitted = JSON.parse(fs.readFileSync(batch, 'utf8')) as ChangeUnitCandidateInput[];
+        const unit = submitted.find(item => item.artifact.change_unit_id === ownerId)!.artifact;
+        if (role === 'author') {
+          assert(prompt.includes('--pending-decomposition'));
+          const view = blueprint.design_views.find((row: Document) => row.view_id === 'development');
+          view.purpose = purpose;
+          view.nodes.push({ ...view.nodes[0], node_id: target.id, delta: 'Add accepted ledger resources.' });
+          write(draft, blueprint);
+          unit.design_refs.push({ ...unit.component_blueprint_ref, target });
+          fs.writeFileSync(batch, JSON.stringify(submitted));
+        } else {
+          assert.equal(unit.design_refs.length, count);
+          assert(prompt.includes('原 decompose') && prompt.includes(target.id));
+          assert(prompt.includes('尚无可用的独立质询原件') && prompt.includes(`${priorSpecRel}#L5`) && !prompt.includes('记录入口的前序定义'));
+          assert(JSON.stringify(guard?.material).includes(`${priorSpecRel}#L5`) && !JSON.stringify(guard?.material).includes('记录入口的前序定义'));
+          assert(guard?.pre.entries.some(entry => entry.path === priorSpecRel));
+          output = JSON.stringify({ items: blueprint.review_summary.questioning.items });
+        }
+        emit({ type: 'agent_invoke_end', phase, invoke_id: invokeId, status: 'passed', exit_code: 0 });
+        return { started: true, ok: true, invokeId, output, detail: 'controlled execution' };
+      },
+    };
+    const result = await runUnattendedDesignRepair(input);
+    assert(result.outcome === 'published' && result.recovered, JSON.stringify(result));
+    assert.deepEqual(calls, ['author', 'questioning']);
+    const staged = JSON.parse(fs.readFileSync(pendingFile, 'utf8')) as ChangeUnitCandidateInput[];
+    const claimant = staged.find(item => item.artifact.change_unit_id === ownerId)!.artifact;
+    assert.equal(claimant.design_refs.length, count);
+    assert.equal(enumerateCanonicalChangeUnits(f.root, feature).length, 0);
+    const state = readInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest });
+    assert.equal(state.kind, 'decompose');
+    let failure: unknown;
+    try { acceptChangeUnitDecomposition(f.root, feature, staged); } catch (error) { failure = error; }
+    assert(failure instanceof ChangeUnitCandidateRejected && failure.message.includes(target.id), String(failure));
+    assert.equal(initialDesignCandidateRejection(state, failure, feature).kind, 'decompose');
+    claimant.design_refs.push({ ...claimant.component_blueprint_ref, target });
+    const accepted = acceptChangeUnitDecomposition(f.root, feature, staged);
+    const canonical = accepted.accepted.find(item => item.changeUnit.change_unit_id === ownerId)!;
+    assert.equal(asChangeUnitArtifact(canonical.changeUnit).design_refs.length, count + 1);
+    assert.deepEqual(calls, ['author', 'questioning']);
+  } finally {
+    activeLock.release?.();
+    clearFrameworkConfigCache();
+    assert(fs.realpathSync(f.root).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+}
+
 export function getCases() { return [
   ...questioningRecoveryCases(),
   ...questioningRealReplayCases(),
@@ -553,6 +666,7 @@ export function getCases() { return [
   { name: 'e2a4145e Q admission requires completed clean originals and unchanged author candidates', run: questioningReuseProof },
   { name: 'b42e13ad signed future questioning decision reuses unchanged evidence and reopens only on new facts', run: parkedQuestioningDecisionReuse },
   { name: '9f6c2e41 repair candidate sets use actual transaction authority and reject canonical foreign CU and product writes', run: candidateWriteContract },
+  { name: '9f54a0c7 first pending CU claim follows blueprint repair publication through original decomposition', run: initialCandidateClaimAfterRepair },
   { name: 'd18f6c42 machine admission preserves old IDs real gaps and public Q without false admission', run: machineAdmissionCompatibility },
   { name: 'd18f6c42 actual candidate comparison ignores machine metadata and preserves known missing files', run: actualWorkComparison },
 ]; }

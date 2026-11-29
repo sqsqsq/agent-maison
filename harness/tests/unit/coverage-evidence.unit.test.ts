@@ -12,9 +12,11 @@ import {
   dagsAllCharacterization,
   dagLinksScopeId,
   scopeHasResolvableEvidence,
-  writeCoverageEvidence,
   loadCoverageEvidence,
   readCoverageEvidence,
+  coverageEvidenceRel,
+  resolveCoverageEvidencePath,
+  type CoverageEvidenceFile,
 } from '../../scripts/utils/coverage-evidence';
 import {
   checkUtCoverageEvidencePresent,
@@ -32,10 +34,23 @@ import { validateCoverageEvidenceContent } from '../../scripts/utils/ut-artifact
 import type { UnitCaseResult } from './ut-artifact-validate.unit.test';
 import type { CheckContext } from '../../scripts/utils/types';
 import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
+import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
+import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
+import { resolvePhaseWriteBoundary, resolvePhasePathOwnership, renderPhaseWriteBoundaryGuidance } from '../../scripts/utils/phase-write-boundary';
+import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { phaseEvidenceManifestCandidatePaths, recomputePhaseEvidenceStaleness, resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
 import { clearFrameworkConfigCache } from '../../config';
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
+}
+
+function writeCoverageEvidence(projectRoot: string, feature: string, doc: CoverageEvidenceFile): void {
+  const file = resolveCoverageEvidencePath(projectRoot, feature);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc), 'utf8');
 }
 
 function testPriority(): void {
@@ -242,7 +257,7 @@ function testStableCoveragePreservesVerifierSubject(): void {
   }
 }
 
-function setupAcceptanceStrengthProject() {
+function setupAcceptanceStrengthProject(mappingPath = 'ut/reports/coverage-evidence.json') {
   const repo = path.resolve(__dirname, '../../..');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ut-harness-subject-'));
   const frameworkRoot = path.join(root, 'framework');
@@ -251,7 +266,16 @@ function setupAcceptanceStrengthProject() {
   const cleanup = (): void => { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); };
   try {
     fs.mkdirSync(frameworkRoot, { recursive: true });
-    for (const dir of ['harness', 'skills', 'specs', 'workflows', 'agents', 'templates', 'docs']) fs.symlinkSync(path.join(repo, dir), path.join(frameworkRoot, dir), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const dir of ['harness', 'skills', 'workflows', 'agents', 'templates', 'docs']) fs.symlinkSync(path.join(repo, dir), path.join(frameworkRoot, dir), process.platform === 'win32' ? 'junction' : 'dir');
+    const specs = path.join(frameworkRoot, 'specs');
+    if (mappingPath === 'ut/reports/coverage-evidence.json') {
+      fs.symlinkSync(path.join(repo, 'specs'), specs, process.platform === 'win32' ? 'junction' : 'dir');
+    } else {
+      fs.cpSync(path.join(repo, 'specs'), specs, { recursive: true });
+      const inventory = path.join(specs, 'artifact-schemas/inventory.yaml');
+      const content = fs.readFileSync(inventory, 'utf8');
+      fs.writeFileSync(inventory, content.replace('ut/reports/coverage-evidence.json', mappingPath));
+    }
     fs.mkdirSync(path.join(frameworkRoot, 'profiles', 'test-ut', 'harness'), { recursive: true });
     fs.symlinkSync(path.join(repo, 'profiles/hmos-app/skills'), path.join(frameworkRoot, 'profiles/test-ut/skills'), process.platform === 'win32' ? 'junction' : 'dir');
     fs.writeFileSync(path.join(frameworkRoot, 'profiles/test-ut/profile.yaml'), YAML.stringify({
@@ -275,7 +299,7 @@ function setupAcceptanceStrengthProject() {
     write(`doc/features/${feature}/spec/spec.md`, '# spec\n'); write(`doc/features/${feature}/plan/plan.md`, '# plan\n');
     write('src/demo/test/dag/value.dag.yaml', YAML.stringify({ flow_id: 'value', flow_name: 'value', module: 'demo', entry_point: { module: 'demo', file: sourceRel, function: 'value' }, linked_acceptance: ['AC-1'], nodes: [{ id: 'assert', type: 'assertion', description: 'value', source: { file: sourceRel, function: 'value' }, linked_acceptance: ['AC-1'], assertions: [{ type: 'state_check', target: 'value', expected: '1' }], next: [] }] }));
     write(`doc/features/${feature}/ut/testability-audit.md`, '```yaml\nrecords:\n  - acceptance_id: AC-1\n    entry_point: {file: src/demo/value.ts, symbol: value}\n    testability_level: L1\n    dependencies:\n      - {name: Math, kind: pure}\n    verdict: testable\n```\n');
-    write(`doc/features/${feature}/ut/reports/coverage-evidence.json`, JSON.stringify({ schema_version: '1.0', feature, primary_evidence_source: 'ut_tags', sources: { ut_tags: [testRel] }, mappings: [{ scope_id: 'AC-1', scope_kind: 'acceptance_criterion', evidence_source: 'ut_tags' }] }));
+    write(`doc/features/${feature}/${mappingPath}`, JSON.stringify({ schema_version: '1.0', feature, primary_evidence_source: 'ut_tags', sources: { ut_tags: [testRel] }, mappings: [{ scope_id: 'AC-1', scope_kind: 'acceptance_criterion', evidence_source: 'ut_tags' }] }));
     // `framework/` is a junction onto the whole repo: letting `git add -A` walk it floods stderr with
     // CRLF warnings on autocrlf hosts, spawnSync dies on ENOBUFS, the index.lock stays and the baseline
     // commit silently never happens (every src file then reads as "untracked mutation").
@@ -325,6 +349,66 @@ function testAcceptanceStrengthApplicability(): void {
     const missingAcceptance = readTaggedAcceptanceStrength(input)[0];
     assert(missingAcceptance && 'gap' in missingAcceptance && missingAcceptance.gap.owner === 'spec' && missingAcceptance.gap.action === 'verify',
       'a selected acceptance input which has become unreadable must retain a recoverable spec gap');
+  } finally {
+    cleanup();
+  }
+}
+
+function testInventoryPathAcrossUtConsumers(): void {
+  const mappingPath = 'ut/reports/custom/coverage-evidence.json';
+  const { root, frameworkRoot, feature, write, cleanup } = setupAcceptanceStrengthProject(mappingPath);
+  try {
+    const base = `doc/features/${feature}`;
+    const rel = `${base}/${mappingPath}`;
+    const file = path.join(root, rel);
+    const bytes = fs.readFileSync(file, 'utf8');
+    const { scope } = prepareFeatureScopeCandidate({ projectRoot: root, frameworkRoot, feature,
+      completionTarget: 'feature', requestedResults: ['unit evidence'], requestedPhases: ['coding', 'review', 'ut'],
+      requirement: 'verify value', overwrite: true, impact: { userVisibleBehaviorChange: false, reason: 'unit only', basisPaths: ['src/demo/value.ts'] } });
+    const runId = 'fresh-ut-inventory';
+    const manifest = buildGoalManifestFromInput({ feature, run_id: runId, execution_scope: scope, chain_override: scope.phase_chain,
+      unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: root });
+    createGoalRun({ projectRoot: root, manifest, chain: scope.phase_chain });
+    const checkCtx = { ...makeCtx(root, feature), frameworkRoot };
+    const start = { projectRoot: root, frameworkRoot, feature, phase: 'ut' as const };
+    const boundary = resolvePhaseWriteBoundary({ ...start, runId, executionRole: 'author', executionScope: scope, phaseOrder: scope.phase_chain,
+      track: 'full', profileDir: path.join(frameworkRoot, 'profiles/test-ut'), productLayerDirs: ['src'] });
+    assert(workUnitMayWritePath(boundary, rel) && resolvePhasePathOwnership(boundary, rel).owner === 'ut'
+      && renderPhaseWriteBoundaryGuidance(boundary, 'ut').join('\n').includes(rel), 'signed writer and brief must use the inventory path');
+    for (const former of [`${base}/ut/reports/coverage-evidence.json`, `${base}/coverage-evidence.json`]) {
+      assert(!workUnitMayWritePath(boundary, former), `the inventory move must revoke ${former}`);
+      write(former, bytes);
+    }
+    assert(coverageEvidenceRel(root, feature, frameworkRoot) === rel && inspectCoverageEvidence(checkCtx).status === 'loaded', 'reader must use the inventory path');
+    const bridge = () => resolveCapabilityResolutionEntryInput({ ...start, featuresDir: 'doc/features', goalRunId: runId });
+    const resolved = () => resolveCapabilityInputs({ ...start, track: 'full', ...bridge() }).inputs!;
+    const current = resolved();
+    assert(current.context.required_outputs.includes(mappingPath), JSON.stringify(current.context));
+    const machine = writeAcCoverageReport(root, feature, buildAcCoverageReport(feature, checkCtx.featureSpec.acceptance!, ['[AC-01] covered']));
+    const machineRel = path.relative(root, machine).replace(/\\/g, '/');
+    assert(machineRel === `${base}/ut/reports/ac-coverage.json` && !workUnitMayWritePath(boundary, machineRel), machineRel);
+    for (const resolvedInputs of [undefined, current]) {
+      fs.writeFileSync(file, bytes);
+      const opts = { ...start, resolvedInputs };
+      const frozen = resolvePhaseEvidenceManifest(opts);
+      for (const output of [rel, machineRel]) assert(frozen.outputs.some(entry => entry.path === output && entry.exists), output);
+      writePhaseEvidenceManifest(root, frozen);
+      const freshness = () => recomputePhaseEvidenceStaleness(root, feature, ['ut'], { frameworkRoot })[0];
+      assert(freshness().verdict === 'fresh', JSON.stringify(freshness()));
+      fs.writeFileSync(file, bytes + '\n');
+      assert(freshness().changed_paths.join() === rel, JSON.stringify(freshness()));
+      fs.unlinkSync(file);
+      assert(freshness().changed_paths.join() === rel, JSON.stringify(freshness()));
+      assert(phaseEvidenceManifestCandidatePaths({ ...start, resolvedInputs: resolvedInputs ? resolved() : undefined }).has(rel),
+        'even after deletion, the old verified material must be recognized as stale');
+    }
+    const missing = checkUtCoverageEvidencePresent(checkCtx, inspectCoverageEvidence(checkCtx))[0];
+    assert(missing.status === 'FAIL' && missing.details.includes(rel), missing.details);
+    const noUnit = { ...checkCtx, featureSpec: { ...checkCtx.featureSpec, acceptance: { ...checkCtx.featureSpec.acceptance!, criteria: [], boundaries: [] } } };
+    assert(checkUtCoverageEvidencePresent(noUnit, inspectCoverageEvidence(noUnit))[0].status === 'SKIP', 'missing evidence without scope stays non-blocking');
+    write(rel, '{invalid');
+    const strength = readTaggedAcceptanceStrength({ projectRoot: root, frameworkRoot, feature, runId, executionScope: scope })[0];
+    assert(strength && 'gap' in strength && strength.issue === 'ut_coverage_evidence_present' && strength.files.join() === rel, JSON.stringify(strength));
   } finally {
     cleanup();
   }
@@ -426,7 +510,7 @@ function testMappingsCompleteRequiresRows(): void {
 function makeCtx(projectRoot: string, feature: string): CheckContext {
   return {
     projectRoot,
-    frameworkRoot: projectRoot,
+    frameworkRoot: path.resolve(__dirname, '../../..'),
     feature,
     phaseRule: {
       traceability_checks: {
@@ -504,6 +588,9 @@ function testInspectRejectsWrongFeatureAndMissingFields(): void {
       observed.status === 'invalid' && observed.errors.some(e => e.includes('当前 feature')),
       JSON.stringify(observed),
     );
+    fs.writeFileSync(first.absPath, JSON.stringify({ schema_version: '1.0', feature: 42 }), 'utf8');
+    const wrongType = inspectCoverageEvidence(makeCtx(dir, feature));
+    assert(wrongType.status === 'invalid' && wrongType.errors.some(e => e.includes('feature')), JSON.stringify(wrongType));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -522,6 +609,7 @@ export function runAll(): UnitCaseResult[] {
     { name: 'ac coverage writer is semantic-idempotent', fn: testAcCoverageWriteIsSemanticIdempotent },
     { name: 'stable coverage preserves verifier subject', fn: testStableCoveragePreservesVerifierSubject },
     { name: 'strength review distinguishes skipped native UT and pending acceptance from unavailable bound inputs', fn: testAcceptanceStrengthApplicability },
+    { name: 'UT writer, diagnostic, assertion review and closure follow the inventory mapping', fn: testInventoryPathAcrossUtConsumers },
     { name: 'dag node linked_acceptance', fn: testDagNodeLevelLinkedAcceptance },
     { name: 'ac_coverage resolvable', fn: testAcCoverageResolvable },
     { name: 'mappings array may be empty file', fn: testMappingsCompleteRequiresRows },

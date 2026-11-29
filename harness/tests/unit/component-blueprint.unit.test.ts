@@ -639,6 +639,17 @@ export function runAll(): UnitCaseResult[] {
     const requestOptions = { projectRoot: root, frameworkRoot: path.resolve(__dirname, '../../..'), blueprintId: id, requestFile: output.request_file };
     const readonly = prepareDesignRequest({ ...requestOptions, readonly: true });
     assert(!readonly.originGap, readonly.originGap ?? '只读原请求须保留来源');
+    const { initialDesignAuthorInstruction, initialDesignInvocationLabel } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+    const { buildInitialDesignGoalManifest } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+    const requirement = '按小型处理。最近搜索冷启动后保留，重复搜索去重且最新在前。';
+    const manifest = buildInitialDesignGoalManifest({ feature: id, run_id: 'short-design-instructions', adapter: 'claude', requirement,
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: root });
+    const observation = { kind: 'author' as const, blueprintPath: canonical, candidatesPath: path.join(path.dirname(canonical), 'change-unit-candidates.json'),
+      issues: [], request: { frame: 'small' as const, prepared: readonly } };
+    const prompt = initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: requestOptions.frameworkRoot, manifest, observation, autonomyAuthorized: true });
+    assert(prompt.includes('触发、先后步骤及可观察结果') && prompt.includes('触发真实读回'), '小型作者收到操作和真实观察提示');
+    assert(initialDesignInvocationLabel(observation) === 'initial-design-author', '小型作者沿原有派发');
+    assert(!prompt.includes('必答范围') && !fs.existsSync(observation.candidatesPath), '小型不新增质询或 CU');
     const context = { requestIntake: readonly.intake, requestSourceItems: readonly.currentScopeItems };
     assert(resolveCliRefTarget(root, id, request.blueprint.ref, context), '原请求的只读蓝图绑定应保持有效');
     assert(resolveCliRefTarget(root, id, ref, context), '指定的蓝图节点应保持可读');
