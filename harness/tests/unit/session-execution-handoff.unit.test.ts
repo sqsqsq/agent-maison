@@ -30,6 +30,9 @@ import { reconcileGuardianOwnership } from '../../scripts/utils/goal-containment
 import { invokeAgentHeadless as nativeInvokeAgentHeadless } from '../../scripts/utils/agent-invoke';
 const invokeAgentHeadless = bindControlledProcess(nativeInvokeAgentHeadless);
 import { invocationCompleted } from '../../scripts/utils/invocation-completion';
+import { runVisionCanaryProbe } from '../../scripts/utils/goal-preflight';
+import { loadLocalConfig } from '../../scripts/utils/framework-local-config';
+import { FIXTURE_CANARY_KEY } from '../utils/canary-fixture-key';
 import { withRuntimeTest, type RuntimeTestControl } from '../utils/runtime-test-control';
 const runGoalModeSessionStep = (options: Parameters<typeof runGoalModeSessionStepUnchecked>[0], testControl: RuntimeTestControl = {}) =>
   withRuntimeTest({ root: options.projectRoot, ...testControl }, () => runGoalModeSessionStepUnchecked(options));
@@ -311,6 +314,64 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
         } finally { f.cleanup(); }
       }
     } finally { fs.rmSync(producer, { recursive: true, force: true }); }
+  },
+}, {
+  name: '7b681a38 native session canary keeps all Codex answer messages on execution and settled recovery',
+  async run() {
+    const frameworkRoot = path.resolve(__dirname, '../../..');
+    const lines = [...FIXTURE_CANARY_KEY.geometry_questions.map(q => q.id + '=' + q.expected_color),
+      'TEXT_TOKEN=' + FIXTURE_CANARY_KEY.text_token];
+    const message = (text: string) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+    for (const recover of [false, true]) for (const fail of [false, true]) {
+      const f = fixture();
+      let restoreNative = () => {};
+      try {
+        const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'run-1', adapter: 'codex', start_phase: 'spec', end_phase: 'spec',
+          adapter_model_pin: parseAdapterModelBinding('codex', f.context.adapterModel),
+          run_base_sha: 'a'.repeat(40), unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root });
+        writeGoalManifest(manifest, f.root);
+        Object.assign(f.context, { phase: 'vision-canary', frameworkRoot, reportDir: manifest.report_dir,
+          instruction: 'Return the vision canary answer in two messages.',
+          runtimeFacts: { ...f.context.runtimeFacts, receiptRequired: false } });
+        f.emit({ type: 'agent_invoke_start', phase: 'vision-canary', purpose: 'vision_canary', invoke_id: 'invoke-one', attempt_id: f.context.attemptId });
+        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', chainPhase: 'spec', purpose: 'vision_canary',
+          timeoutMs: 60_000, gateTimeoutMs: 60_000, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null, emit: f.emit });
+        const stream = [message(lines.slice(0, 2).join('\n')),
+          { type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'x'.repeat(70_000), exit_code: 0 } },
+          message(lines.slice(2).join('\n')), { type: 'turn.completed' },
+          ...(fail ? [{ type: 'turn.failed', error: { message: 'controlled failure' } }] : [])]
+          .map(event => JSON.stringify(event)).join('\n') + '\n';
+        const launches = path.join(f.root, 'executions.txt');
+        if (recover) {
+          fs.writeFileSync(path.join(f.runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stream, 'utf8');
+          f.emit({ type: 'agent_process_settled', phase: 'vision-canary', invoke_id: 'invoke-one',
+            status: fail ? 'failed' : 'passed', exit_code: fail ? 1 : 0,
+            completion_observed: !fail, terminal_failure_observed: fail });
+        } else {
+          const native = path.join(f.root, 'canary-cli.cjs');
+          const payload = path.join(f.root, 'native-output.jsonl');
+          fs.writeFileSync(payload, stream, 'utf8');
+          fs.writeFileSync(native, "const fs=require('fs');process.stdin.resume();process.stdin.on('end',()=>{"
+            + "fs.appendFileSync('executions.txt','once');process.stdout.write(fs.readFileSync(" + JSON.stringify(payload) + "));});", 'utf8');
+          restoreNative = installControlledCodex(f.root, native);
+        }
+        const result = await runGoalModeSessionStep({ projectRoot: f.root, frameworkRoot, feature: 'demo', runId: 'run-1',
+          adapter: 'codex', runMode: 'attended', requestPath: path.resolve(f.runDir, issued.reference.path), action: 'execute' });
+        const scenario = JSON.stringify({ recover, fail, status: result.status });
+        const accepted = acceptedSessionReport(f.runDir, issued)!;
+        assert.equal(result.status, fail ? 'failed' : 'passed', scenario);
+        assert.equal(accepted.report.status, fail ? 'failed' : 'passed', scenario);
+        if (fail) assert.equal(accepted.event.terminal_failure_observed, true, scenario);
+        else assert.equal(accepted.report.details, lines.join('\n'), scenario);
+        assert.equal(fs.existsSync(launches), !recover, scenario);
+        if (!recover) assert.equal(fs.readFileSync(launches, 'utf8'), 'once', scenario);
+        const grade = await runVisionCanaryProbe({ projectRoot: f.root, frameworkRoot, manifest, answerKeyFn: () => FIXTURE_CANARY_KEY,
+          executePrompt: async () => ({ status: accepted.report.status, exitCode: accepted.event.exit_code ?? 1,
+            stdout: accepted.report.details ?? '', stderr: '', command: 'phase_execute_request' }) });
+        assert.equal(grade.outcome, fail ? 'invoke_failed_not_cached' : 'valid_cached', scenario);
+        assert.equal(loadLocalConfig(f.root)?.vision?.canary?.verdict, fail ? undefined : 'tool_read', scenario);
+      } finally { restoreNative(); f.cleanup(); }
+    }
   },
 }, {
   name: 'P1 R2 real request CLI executes once and exposes the same running facts before owner-bound interruption',

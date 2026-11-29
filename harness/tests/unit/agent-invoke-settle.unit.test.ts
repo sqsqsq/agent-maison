@@ -69,7 +69,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         const diagnostic = 'native diagnostic { details: stderr-only }';
         const script = path.join(root, 'raw-output.cjs');
         fs.writeFileSync(script, `process.stdout.write(${JSON.stringify(answer + '\n')});setTimeout(()=>process.stderr.write(${JSON.stringify(diagnostic + '\n')}),20);`);
-        for (const adapter of ['generic', 'opencode', 'chrys']) for (const split of [false, true]) {
+        for (const adapter of ['generic', 'chrys']) for (const split of [false, true]) {
           const directory = path.join(root, `${adapter}-${split}`); fs.mkdirSync(directory);
           const log = path.join(directory, 'agent-output.log');
           const result = await invokeAgentHeadless({ argv: [process.execPath, script], label: 'raw stdout with stderr' }, root,
@@ -86,6 +86,33 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         }
       } finally {
         assert(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep), 'cleanup stays under the isolated temp root');
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: '7b681a38 OpenCode main-flow body reader returns the matching stopped message from native stdout',
+    run: async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-opencode-final-'));
+      try {
+        const answer = '完整中文依据'.repeat(15000);
+        const text = (messageID: string, body: string) => ({ type: 'text', part: { messageID, text: body } });
+        const finish = (messageID: string) => ({ type: 'step_finish', part: { messageID, reason: 'stop' } });
+        const events = path.join(root, 'native-output.jsonl');
+        fs.writeFileSync(events, [text('preamble', 'previous message'), finish('preamble'),
+          { type: 'step_start', part: { messageID: 'final' } }, text('final', answer), finish('final')]
+          .map(event => JSON.stringify(event)).join('\n') + '\n', 'utf8');
+        const script = path.join(root, 'emit.cjs');
+        fs.writeFileSync(script, "process.stdout.write(require('fs').readFileSync(process.argv[2]));"
+          + "process.stderr.write('diagnostic { stderr: only }\\n');", 'utf8');
+        const log = path.join(root, 'agent-output.log');
+        const nativePlan = defaultHeadlessInvokePlan('opencode', { write_mode: 'full-access', approval_mode: 'never' }, 'probe');
+        const result = await invokeAgentHeadless({ ...nativePlan, adapterName: undefined, resolvedBinary: undefined,
+          argv: [process.execPath, script, events], useStdin: false }, root, { outputLogPath: log });
+        assert(result.exitCode === 0 && result.stdout.length === INVOKE_OUTPUT_MEMORY_CAP, 'controlled stdout uses the native capture path');
+        assert(extractProviderFinalText(result.stdout, 'opencode') === null, 'the memory tail cannot provide this message');
+        assert(readInvokeFinalText(result.stdout, log, 'opencode') === answer, 'main flow reads the full native final message');
+      } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
     },
@@ -451,7 +478,7 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
         timers.DEFAULT_AGENT_OUTPUT_IDLE_MS = originalIdle;
         const next = createWorkUnitExecutionContext({ ...ctx, phase: 'ut', attemptId: 'idle-two' });
         assert(next.provider_session_id === 'idle-native-42', 'the next request resumes the original observed native identity');
-        const nativePlan = defaultHeadlessInvokePlan('codex', { write_mode: 'full-access', approval_mode: 'never' }, 'continue', undefined, controlledModelBinding('codex', root));
+        const nativePlan = defaultHeadlessInvokePlan('codex', { write_mode: 'full-access', approval_mode: 'never' }, 'continue', controlledModelBinding('codex', root));
         const expected = withProviderSession(nativePlan, next.provider_session_id);
         const fakeCli = path.join(root, 'resume-cli.cjs'), received = path.join(root, 'resume-received.json');
         fs.writeFileSync(fakeCli, `const fs=require('fs'),assert=require('assert').strict;
@@ -720,7 +747,7 @@ process.stdin.on('end',()=>{
       for (const adapter of ['codex', 'claude', 'deepseek-harness']) {
         const binding = adapter === 'deepseek-harness' ? JSON.stringify({ value: 'pinned-model', provider: 'fixture',
           config_source: path.join(os.tmpdir(), 'dsh-fixture-home/profiles/foreground/cordis.patch.yml') }) : 'pinned-model';
-        const plan = defaultHeadlessInvokePlan(adapter, authority, 'continue', undefined, binding);
+        const plan = defaultHeadlessInvokePlan(adapter, authority, 'continue', binding);
         const resumed = withProviderSession(plan, 'exact-id-42');
         assert(!resumed.argv.includes('--last'), adapter);
         assert(!resumed.argv.includes('--max-turns') && !resumed.argv.includes('--max-budget-usd'), 'no quota');

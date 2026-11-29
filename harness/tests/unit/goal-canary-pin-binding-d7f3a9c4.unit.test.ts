@@ -30,8 +30,12 @@ import {
 } from '../../scripts/utils/effective-vision-context';
 import {
   decideVisionCanaryProbe,
+  evaluateFidelityTierPreflight,
   runVisionCanaryProbe,
 } from '../../scripts/utils/goal-preflight';
+import { loadCapabilitySnapshot } from '../../scripts/utils/fidelity-shared';
+import { resolveHarnessFidelityContextFields } from '../../harness-runner';
+import { checkBlindCropProhibition } from '../../scripts/check-spec';
 import {
   loadLocalConfig,
   writeLocalConfig,
@@ -708,6 +712,108 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   // ==========================================================================
+  // plan 7b681a38：判卷、冻结快照和报告共同消费本次采信结果。
+  // ========================================================================
+  {
+    name: '路由来源：无效答卷声明回退、有效否定/肯定、沿用旧卷、模型绑定和用户指定',
+    run: async () => {
+      const root = mkTmp();
+      try {
+        const fw = claudeFrameworkFixture(root);
+        fs.appendFileSync(path.join(fw, 'agents', 'claude', 'adapter.yaml'), '\nimage_input: none\n');
+        const manifest = baseManifest({ adapter: 'claude' });
+        const submit = (body: string) => runVisionCanaryProbe({
+          projectRoot: root, frameworkRoot: fw, manifest,
+          answerKeyFn: () => FIXTURE_CANARY_KEY,
+          invokeFn: async () => ({ exitCode: 0, stderr: '', command: 'stub', stdout: JSON.stringify({
+            type: 'result', subtype: 'success', is_error: false, result: body,
+          }) + '\n' }),
+        });
+        const readContext = (modelPin?: string, feature = manifest.feature) => resolveHarnessFidelityContextFields({
+          projectRoot: root, frameworkRoot: fw, feature, adapter: 'claude',
+          profileDir: '', phaseIsGlobal: false, execution: { runId: manifest.run_id, modelPin },
+        });
+        const freeze = (modelPin?: string) => {
+          evaluateFidelityTierPreflight({
+            projectRoot: root, frameworkRoot: fw, featuresDirRel: 'doc/features', chainStartsAtSpec: true,
+            manifest: { ...manifest, ...(modelPin ? { adapter_model_pin: { adapter: 'claude', value: modelPin } } : {}) },
+          });
+          const snapshot = loadCapabilitySnapshot(root, manifest.feature);
+          assert.ok(snapshot);
+          assert.strictEqual(snapshot.execution_identity, manifest.run_id);
+          const context = readContext(modelPin);
+          assert.strictEqual(context.adapterImageInput, snapshot.vision.image_input);
+          assert.strictEqual(context.adapterMultimodal, snapshot.vision.verdict);
+          return { snapshot, context };
+        };
+
+        assert.strictEqual((await submit('TOP_LEFT_COLOR=red')).outcome, 'invalid_not_cached');
+        const defaulted = freeze();
+        assert.deepStrictEqual(defaulted.snapshot.vision, { verdict: false, source: 'adapter_declared', image_input: 'none' });
+        assert.match(defaulted.context.adapterImageInputSource ?? '', /本轮未证实/);
+
+        assert.strictEqual((await submit('CANNOT_SEE_IMAGE')).outcome, 'valid_cached');
+        const negative = freeze();
+        assert.strictEqual(negative.snapshot.vision.verdict, false);
+        assert.strictEqual(negative.snapshot.vision.source, 'probe');
+        assert.strictEqual(negative.snapshot.vision.canary?.canary_run_id, manifest.run_id);
+        assert.match(negative.context.adapterImageInputSource ?? '', /本轮实测/);
+
+        assert.strictEqual((await submit(FULL_ANSWER)).outcome, 'valid_cached');
+        const positive = freeze();
+        assert.strictEqual(positive.snapshot.vision.source, 'probe');
+        assert.strictEqual(positive.snapshot.vision.image_input, 'tool_read');
+        assert.strictEqual(positive.snapshot.vision_mode, 'native');
+        assert.match(positive.context.adapterImageInputSource ?? '', /本轮实测/);
+        writeLocalConfig(root, { schema_version: '1.0', vision: { image_input_override: 'none' } });
+        const frozenPositive = readContext();
+        assert.deepStrictEqual(loadCapabilitySnapshot(root, manifest.feature), positive.snapshot);
+        assert.match(frozenPositive.fidelityClampVisionSource ?? '', /本轮实测/);
+        assert.strictEqual(frozenPositive.adapterImageInput, 'none');
+        assert.match(frozenPositive.adapterImageInputSource ?? '', /用户指定/);
+        fs.writeFileSync(featureFilePath(root, manifest.feature, 'spec/ui-spec.yaml'), [
+          'schema_version: "1.0"', 'assets:', '  - key: brand_logo', '    acquisition: crop', '',
+        ].join('\n'));
+        const [crop] = checkBlindCropProhibition({
+          ...frozenPositive, projectRoot: root, feature: manifest.feature,
+        } as CheckContext);
+        assert.strictEqual(crop.status, 'FAIL');
+        assert.match(crop.details, /用户指定（vision\.image_input_override）/);
+
+        const earlier = freshCanary({ adapter: 'claude', run_id: 'earlier-run', model: 'model-a' });
+        writeCanary(root, earlier);
+        const unfrozen = readContext(undefined, 'no-snapshot');
+        assert.strictEqual(unfrozen.adapterImageInput, 'tool_read');
+        assert.match(unfrozen.adapterImageInputSource ?? '', /沿用金丝雀实测缓存.*earlier-run/);
+        assert.match(unfrozen.fidelityClampVisionSource ?? '', /本轮未证实/);
+        assert.strictEqual((await submit('TOP_LEFT_COLOR=red')).outcome, 'invalid_not_cached');
+        const reused = freeze();
+        assert.deepStrictEqual(reused.snapshot.vision.canary, {
+          canary_run_id: 'earlier-run', canary_probed_at: earlier.probed_at,
+        });
+        assert.strictEqual(reused.snapshot.vision.source, 'probe');
+        assert.match(reused.context.adapterImageInputSource ?? '', /沿用金丝雀实测缓存.*earlier-run/);
+        assert.strictEqual(resolveEffectiveVisionContext({
+          projectRoot: root, frameworkRoot: fw, feature: manifest.feature, adapter: 'claude', runId: manifest.run_id,
+        }).vision_capability.source, 'adapter_declared', '无 pin 的终签轴仍不采信别的 goal run');
+        assert.deepStrictEqual(freeze('model-a').snapshot.vision, defaulted.snapshot.vision,
+          '模型 pin 在场时，路由也拒绝跨 run 缓存');
+
+        writeLocalConfig(root, { schema_version: '1.0', vision: {
+          image_input_override: 'native_attach', canary: { ...earlier, run_id: manifest.run_id },
+        } });
+        const overridden = freeze('model-a');
+        assert.deepStrictEqual(overridden.snapshot.vision, {
+          verdict: true, source: 'image_input_override', image_input: 'native_attach',
+        });
+        assert.match(overridden.context.adapterImageInputSource ?? '', /用户指定/);
+      } finally {
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  // ========================================================================
   // plan 8d2b4f60：V4 能力来源矩阵 + V2 goal-report 披露文本
   // ==========================================================================
   {

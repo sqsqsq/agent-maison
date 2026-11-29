@@ -37,23 +37,23 @@ const LEGACY_VARIANTS: UnattendedContract[] = [
 function testClaudeFamilyBypassArgv(): void {
   for (const adapter of ['claude', 'codeagent'] as const) {
     for (const u of LEGACY_VARIANTS) {
-      const plan = defaultHeadlessInvokePlan(adapter, u, 'probe', 'structured_events');
+      const plan = defaultHeadlessInvokePlan(adapter, u, 'probe');
       const argv = plan.argv.join(' ');
       assert(plan.argv.includes('--dangerously-skip-permissions'), `${adapter} 须带 bypass：${argv}`);
       assert(!argv.includes('--permission-mode'), `${adapter} 不得再有 --permission-mode：${argv}`);
       assert(!argv.includes('--allowedTools'), `${adapter} 不得再有 --allowedTools：${argv}`);
       assert(!argv.includes('dontAsk') && !argv.includes('acceptEdits'), `${adapter} 旧模式词残留：${argv}`);
     }
-    const base = defaultHeadlessInvokePlan(adapter, LEGACY_VARIANTS[0], 'probe', 'structured_events').argv.join(' ');
+    const base = defaultHeadlessInvokePlan(adapter, LEGACY_VARIANTS[0], 'probe').argv.join(' ');
     for (const u of LEGACY_VARIANTS.slice(1)) {
-      const argv = defaultHeadlessInvokePlan(adapter, u, 'probe', 'structured_events').argv.join(' ');
+      const argv = defaultHeadlessInvokePlan(adapter, u, 'probe').argv.join(' ');
       assert(argv === base, `${adapter} argv 不得随旧 unattended 摇摆：\n${base}\nvs\n${argv}`);
     }
   }
 }
 
 function testClaudeKeepsExistingFlags(): void {
-  const plan = defaultHeadlessInvokePlan('claude', LEGACY_VARIANTS[0], 'probe', 'structured_events', 'model-x');
+  const plan = defaultHeadlessInvokePlan('claude', LEGACY_VARIANTS[0], 'probe', 'model-x');
   const argv = plan.argv;
   assert(argv.includes('-p'), argv.join(' '));
   assert(argv.includes('--output-format') && argv.includes('stream-json') && argv.includes('--verbose'), argv.join(' '));
@@ -76,7 +76,7 @@ function testCodexFixedFullAccess(): void {
     assert(argv.join(' ') === base.join(' '), `codex argv 不得随旧 unattended 摇摆：${argv.join(' ')}`);
   }
   // model pin 位置保持已验证顺序：exec --model <v> --sandbox <m>
-  const pinned = defaultHeadlessInvokePlan('codex', LEGACY_VARIANTS[0], 'probe', undefined, 'm1').argv;
+  const pinned = defaultHeadlessInvokePlan('codex', LEGACY_VARIANTS[0], 'probe', 'm1').argv;
   const e = pinned.indexOf('exec');
   assert(pinned[e + 1] === '--model' && pinned[e + 2] === 'm1' && pinned[e + 3] === '--sandbox', pinned.join(' '));
 }

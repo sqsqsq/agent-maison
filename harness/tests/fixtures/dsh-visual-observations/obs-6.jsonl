@@ -1,0 +1,3 @@
+{"type":"tool_call","callId":"obs-6","tool":"read_image","input":{"file_path":"obs-6.png"}}
+{"type":"tool_result","callId":"obs-6","status":"completed","result":"<path>obs-6.png</path>\n<type>image</type>\n<content>\nimage/jpeg image, 1320x2172 px, 87695 bytes\n</content>"}
+{"type":"final","reason":{"kind":"completed"},"text":"{\"schema_version\":\"1.0\",\"protocol_version\":1,\"image_hashes\":[\"f300cece15317a45\"],\"observations\":[{\"region\":\"success indicator (upper center, y approx. 14-21% of height)\",\"fact\":\"A solid green filled circle, horizontally centered on the page. Inside is a white checkmark drawn with rounded stroke ends. The circle sits in open background space with no border or shadow visible.\"}]}"}

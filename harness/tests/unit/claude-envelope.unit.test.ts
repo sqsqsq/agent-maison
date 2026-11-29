@@ -10,11 +10,11 @@ import * as path from 'path';
 import {
   collectClaudeImageReadPaths,
   extractClaudeFinalResultText,
+  extractCursorFinalResultText,
   parseClaudeInitModel,
   parseEnvelopeLine,
-  planUsesClaudeStreamJson,
 } from '../../scripts/utils/claude-envelope';
-import { resolveCanaryCacheDecision } from '../../scripts/utils/vision-canary';
+import { parseCanaryAnswer, resolveCanaryCacheDecision } from '../../scripts/utils/vision-canary';
 import { FIXTURE_CANARY_KEY } from '../utils/canary-fixture-key';
 
 export interface UnitCaseResult {
@@ -38,11 +38,10 @@ const FIXTURE_KEY = {
   text_token: 'K7XQ2',
 } as typeof FIXTURE_CANARY_KEY;
 
-function decide(file: string, structured = true) {
-  return resolveCanaryCacheDecision(
-    { stdout: read(file), exitCode: 0, structured_stdout: structured },
-    FIXTURE_KEY,
-  );
+function decide(file: string) {
+  const stdout = read(file);
+  return resolveCanaryCacheDecision({ stdout, exitCode: 0 }, FIXTURE_KEY,
+    parseCanaryAnswer(stdout, FIXTURE_KEY, extractClaudeFinalResultText));
 }
 
 const cases: Array<{ name: string; run: () => void }> = [
@@ -50,8 +49,8 @@ const cases: Array<{ name: string; run: () => void }> = [
     name: 'Cursor canary 正文投影使用 result 信封；缺 is_error=false 不猜成功',
     run: () => {
       const stdout = read('canary-valid.ndjson');
-      const decideCursor = (raw: string) => resolveCanaryCacheDecision({ stdout: raw, exitCode: 0, structured_stdout: true,
-        structured_stdout_format: 'cursor_stream_json' }, FIXTURE_KEY);
+      const decideCursor = (raw: string) => resolveCanaryCacheDecision({ stdout: raw, exitCode: 0 }, FIXTURE_KEY,
+        parseCanaryAnswer(raw, FIXTURE_KEY, extractCursorFinalResultText));
       if (decideCursor(stdout).kind !== 'valid') throw new Error('合法 Cursor result 答卷应可判卷');
       const incomplete = stdout.split(/\r?\n/).map(line => {
         const doc = parseEnvelopeLine(line);
@@ -83,7 +82,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const d = decide('canary-truncated.ndjson');
       if (d.kind !== 'invalid_answer') throw new Error(`kind=${d.kind}`);
-      if (!/structured envelope/.test((d as { detail: string }).detail)) throw new Error('detail 未说明信封归一失败');
+      if (!/结构化 stdout 无可用终稿/.test((d as { detail: string }).detail)) throw new Error('detail 未说明信封归一失败');
     },
   },
   {
@@ -113,7 +112,8 @@ const cases: Array<{ name: string; run: () => void }> = [
     name: 'envelope: structured 标志下纯文本（无信封）→ fail-closed 不误放',
     run: () => {
       const plain = 'TOP_LEFT_COLOR=red\nTEXT_TOKEN=K7XQ2\n';
-      const d = resolveCanaryCacheDecision({ stdout: plain, exitCode: 0, structured_stdout: true }, FIXTURE_KEY);
+      const d = resolveCanaryCacheDecision({ stdout: plain, exitCode: 0 }, FIXTURE_KEY,
+        parseCanaryAnswer(plain, FIXTURE_KEY, extractClaudeFinalResultText));
       if (d.kind !== 'invalid_answer') throw new Error(`kind=${d.kind}`);
     },
   },
@@ -156,14 +156,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       if (parseEnvelopeLine('npm WARN x') !== null) throw new Error('非 JSON 应 null');
       if (parseEnvelopeLine('[1,2]') !== null) throw new Error('数组应 null');
       if (parseEnvelopeLine('{"a":') !== null) throw new Error('坏 JSON 应 null');
-    },
-  },
-  {
-    name: 'planUsesClaudeStreamJson: 与 claudeArgv 注入条件同构',
-    run: () => {
-      if (!planUsesClaudeStreamJson('claude', 'structured_events')) throw new Error('claude+structured 应 true');
-      if (!planUsesClaudeStreamJson('claude', 'none')) throw new Error('claude+none 的终态仍为 stream-json');
-      if (planUsesClaudeStreamJson('cursor', 'structured_events')) throw new Error('Cursor 使用自己的 result 方言');
     },
   },
 ];

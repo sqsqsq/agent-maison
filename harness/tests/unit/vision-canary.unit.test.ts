@@ -10,8 +10,10 @@ import {
   buildCanaryPrompt,
   generateRandomCanaryAnswerKey,
   renderCanaryImage,
+  parseCanaryAnswer,
   resolveCanaryCacheDecision,
 } from '../../scripts/utils/vision-canary';
+import { extractCodexAgentMessageText } from '../../scripts/utils/codex-terminal-events';
 import { FIXTURE_CANARY_KEY } from '../utils/canary-fixture-key';
 import type { UnitCaseResult } from '../run-unit';
 import { AttendedGoalPhaseExecutor, DetachedGoalPhaseExecutor } from '../../scripts/utils/goal-phase-executor';
@@ -49,14 +51,16 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const invocation = { exitCode: 1, completion_observed: true, stdout: [
         JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: answer } }),
         JSON.stringify({ type: 'turn.completed' }),
-      ].join('\n'), structured_stdout: true, structured_stdout_format: 'codex_turn_jsonl' as const };
-      const good = resolveCanaryCacheDecision(invocation, FIXTURE_CANARY_KEY);
+      ].join('\n') };
+      const decide = (facts: typeof invocation) => resolveCanaryCacheDecision(facts, FIXTURE_CANARY_KEY,
+        parseCanaryAnswer(facts.stdout, FIXTURE_CANARY_KEY, extractCodexAgentMessageText));
+      const good = decide(invocation);
       assert(good.kind === 'valid' && good.classify.verdict === 'tool_read', JSON.stringify(good));
-      const wrong = resolveCanaryCacheDecision({ ...invocation, stdout: invocation.stdout.replace('red', 'purple') }, FIXTURE_CANARY_KEY);
+      const wrong = decide({ ...invocation, stdout: invocation.stdout.replace('red', 'purple') });
       assert(wrong.kind === 'valid' && wrong.classify.verdict !== 'tool_read', 'completion does not establish answer correctness');
       for (const negative of [{ status: 'waiting' }, { status: 'failed' }, { skipped: true }, { timed_out: true },
         { kill_reason: 'agent_timeout' }, { silent_killed: true }, { terminal_failure_observed: true }, { spawn_error: { message: 'missing' } }]) {
-        const result = resolveCanaryCacheDecision({ ...invocation, exitCode: 0, ...negative }, FIXTURE_CANARY_KEY);
+        const result = decide({ ...invocation, exitCode: 0, ...negative });
         assert(result.kind === 'invoke_failed' && !result.cache, JSON.stringify({ negative, result }));
       }
     },

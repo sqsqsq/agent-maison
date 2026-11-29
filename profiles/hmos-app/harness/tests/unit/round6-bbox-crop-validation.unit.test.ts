@@ -623,7 +623,7 @@ test('p0d_external_audit_blind_tier_warn_not_blocker_writes_pending_list', () =>
     if (s.root?.children) s.root.children = s.root.children.filter(c => ['add_card_nav_title', 'add_card_bank'].includes(c.id ?? ''));
   }
   const { root, ctx } = mkProject(docToYaml(badDoc));
-  const blindCtx = { ...ctx, adapterImageInput: 'none' } as CheckContext;
+  const blindCtx = { ...ctx, adapterImageInput: 'none', adapterImageInputSource: '用户指定（vision.image_input_override）' } as CheckContext;
   const r = checkCaptureExternalAudit(blindCtx, SPEC_MD);
   const hit = r.find(x => x.id === 'capture_completeness_external');
   assert.ok(hit, '应产出 capture_completeness_external 结果');
@@ -633,6 +633,7 @@ test('p0d_external_audit_blind_tier_warn_not_blocker_writes_pending_list', () =>
   assert.ok(sourceEvidence && typeof sourceEvidence === 'object' && 'source_attempt_dependencies' in sourceEvidence);
   assert.deepStrictEqual(sourceEvidence.source_attempt_dependencies, [{ path: path.join(root, 'doc', 'refs', 'add_card.jpg') }]);
   assert.ok(/待复核清单|盲档降级/.test(hit!.details), `details 应说明盲档降级：${hit!.details.slice(0, 200)}`);
+  assert.match(hit!.details, /用户指定（vision\.image_input_override）/);
   const pendingAbs = blindReviewPendingAbsPath(root, 'homepage');
   assert.ok(fs.existsSync(pendingAbs), `应写出 blind-review-pending.yaml：${pendingAbs}`);
   const pendingText = fs.readFileSync(pendingAbs, 'utf-8');

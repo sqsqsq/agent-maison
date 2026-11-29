@@ -197,7 +197,7 @@ throw Error('model invocation forbidden');`);
       for (const provider of ['deepseek-official', 'deepseek-account']) {
         const selected = freezeModelPin({ adapter: 'deepseek-harness', provider, value: 'deepseek-flash', config_source: source })!;
         assertModelReplay(selected);
-        const plan = defaultHeadlessInvokePlan(selected.adapter, authority, 'never submitted', undefined, adapterModelBinding(selected));
+        const plan = defaultHeadlessInvokePlan(selected.adapter, authority, 'never submitted', adapterModelBinding(selected));
         const env = buildAgentSpawnEnv(process.env, { MAISON_GOAL_MODEL_PIN: adapterModelBinding(selected)! }, selected.adapter);
         assert.equal(verifyDshModelConfig(plan.argv, selected, env, f.root), undefined);
         const plugin = provider === 'deepseek-official' ? 'llm-deepseek' : 'llm-deepseek-account';
@@ -314,7 +314,7 @@ throw Error('model invocation forbidden');`);
       db.prepare('INSERT INTO session VALUES(?,?)').run('native-sid', f.root);
       db.prepare('INSERT INTO message VALUES(?,?,?)').run('native-sid', 1, JSON.stringify({ role: 'user', summary: { diffs: [] }, model: { providerID: 'fixture', modelID: 'model', variant: 'low' } })); db.close();
       assert.match(nativeOpenCodeModelMismatch(selected, 'native-sid', f.root, 0, new Map())!, /reasoning_effort.*low/);
-      const final = withFrozenModelArguments(defaultHeadlessInvokePlan('opencode', authority, 'controlled', undefined, adapterModelBinding(selected)));
+      const final = withFrozenModelArguments(defaultHeadlessInvokePlan('opencode', authority, 'controlled', adapterModelBinding(selected)));
       assert.equal(final.argv[final.argv.indexOf('--variant') + 1], 'high');
     } finally { f.cleanup(); }
   },
@@ -449,7 +449,7 @@ for(const row of [{type:'session',sessionId:'session-controlled'},{type:'request
       const shim = path.join(bin, process.platform === 'win32' ? 'dsh.cmd' : 'dsh');
       fs.writeFileSync(shim, process.platform === 'win32' ? `@echo off\n@set "_prog=node"\n"%_prog%" "${script}" %*\n` : `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`, { mode: 0o755 });
       process.env.PATH = bin + path.delimiter + saved.PATH; process.env.DSH_HOME = path.join(f.root, 'native-home');
-      const plan = () => defaultHeadlessInvokePlan('deepseek-harness', authority, 'controlled author or questioning', undefined, adapterModelBinding(bound));
+      const plan = () => defaultHeadlessInvokePlan('deepseek-harness', authority, 'controlled author or questioning', adapterModelBinding(bound));
       delete process.env.VOLC_API_KEY;
       const missing = await invokeAgentHeadless(plan(), f.root);
       assert.match(resolveInvokeHardCliFailure(missing, { formalInvoke: true })!, /所选模型来源要求的密钥/);
