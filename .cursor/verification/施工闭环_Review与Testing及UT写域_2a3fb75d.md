@@ -101,3 +101,19 @@ Claude Code CLI 在整批代码检视时返回 5 小时额度上限。独立 `gp
 在独立工作树运行一次 `npm test`，退出码 0。424 个套件登记、执行并通过 5,821 个用例，零跳过、零缺失、零超时、零套件错误，耗时 543.918 秒，含完整类型检查。全量起止快照一致，最终实现与测试逐文件匹配受测摘要。运行后更新本记录和计划待办。七项仓内待办已完成，真实宿主联合回归由用户安排。[完整运行原件](../../.codex/reports/closure-2a3fb75d/simplification/full.json) · [正常入口日志](../../.codex/reports/closure-2a3fb75d/simplification/npm-test.log)
 
 混合写入反例在普通执行与会话交回两个旧入口均复现。修复后两例均保持拒收和越权文件恢复条件，正式 UT 在后续运行补一次，再次进入派发零次。包含中断与自测先后核对的 `cu-ut-freshness` 四个用例在全量通过。[两个真实交回入口的回归](../../harness/tests/unit/cu-ut-freshness.unit.test.ts)
+
+## 主干补充复核（自测沿用与模块生成物）
+
+基于 `70249c20` 的主干工作区包含三处返修。仓根 `npm test` 在最终代码上执行 424 个套件、5,829 个用例，全部通过，起止快照一致。先前并发全量出现 4 个套件超时；新增复合回归拆分后保留正式工具采用、交回后完成读取和后继调度的覆盖，沿用仓库 30 秒上限。[主干全量原件](../../.codex/reports/closure-2a3fb75d/adopted-ut-final/full.json) · [定向验证](../../.codex/reports/closure-2a3fb75d/adopted-ut-final/targeted.md)
+
+Claude Code CLI 在全量之后以 `claude-opus-5-5` 复核三处改动和直接回归。自测沿用、缺少交回的作者窗口通过复核。清单外源码被后来进程修改或仅变更 mtime 时，已经沿用该自测的原 CU 保持有效，后继 UT 派发为 0。自测后交回前的源码改动仍补一次正式 UT。被新独立调用取代的未结束作者窗口也只补一次。[独立复核](../../.codex/reports/closure-2a3fb75d/adopted-ut-final/claude-final/review.md)
+
+本轮复核结论为 **BLOCK**。标准 HAR 构建模板能按作者窗口当时的字节获豁免，但读取旧窗口时仍依赖磁盘现状。之后由另一构建翻转模板模式时，旧窗口可能重新要求 UT。复核后在隔离工程实测，原件、投影、运行事件与 UT 清单四个摘要均未变化。完成读取按顺序返回 `VALID → INCOMPLETE → VALID`（test 模板、后来切 debug、还原 test）。之后写入非模板字节和删除文件，两次的唯一阻断也均为旧窗口的 `lineage_fresh`。[正式完成读取实测](../../.codex/reports/closure-2a3fb75d/adopted-ut-final/har-template-flip/result.json)该轮据此暂停，最终修复及验证见下文。
+
+## 成功封卷后的 UT 覆盖
+
+正常施工先核实当前范围的完成资格，再生成完成原件，最后写入成功终态。作者窗口的 UT 覆盖只在被评估 run 需要继续工作时重算。正式读取若看到该 run 的有效终态为 `CHAIN_SLICE_COMPLETED` 或 `COMPLETED`，直接沿用封卷时已核过的窗口。历史里出现后续 `run_start` 或 `resume` 时，旧终态失效；`HALTED` 及仍在途的后继 run 均继续核查。UT 清单内的输入仍走已有的新鲜度校验。模板分类器沿用前一轮实现；这次没有新增观测字段。[当前 run 的判断](../../harness/scripts/utils/cu-ut-freshness.ts)
+
+在与旧阻断相同的隔离工程中，切换模板模式、写非模板内容、删除 `BuildProfile.ets` 后，完成原件的正式读取均保持 `VALID`。前序 run 执行一次正式 UT，记录了模板写入的后继 run 执行零次。只改清单内的 `src/ledger/LedgerFeature.ets`，UT 清单立刻转为 `stale`，CU 为 `INCOMPLETE`；恢复原字节后为 `VALID`。在途 CU 的模板如被下一次构建翻转，允许多补一次正式 UT。[真实运行器隔离回放与复跑命令](../../.codex/reports/closure-2a3fb75d/sealed-run/har-template-replay/summary.txt)
+
+本轮在主干工作区运行四个受影响套件：`cu-ut-freshness` 10/10、`goal-runner-phase` 36/36、`verify-feature-completion` 23/23、`change-unit-progression` 106/106，共 175/175，含类型检查。Claude Code CLI（`claude-opus-5-5`）复核通过。前面的全量记录属于上一轮实现。宿主真机仍由用户另行安排。[目标套件结果](../../.codex/reports/closure-2a3fb75d/sealed-run/target-summary.json) · [独立复核](../../.codex/reports/closure-2a3fb75d/sealed-run/claude/review.md)

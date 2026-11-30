@@ -3,7 +3,7 @@ import * as path from 'path';
 import { featureFilePath, relFeaturesDir } from '../../config';
 import { resolveWorkflowSpec, workflowForExistingRun } from '../../workflow-loader';
 import { classifyGoalRunsDir } from './fidelity-shared';
-import { filterAuthoritativeEvents, loadEventsJsonl } from './goal-runner-phase';
+import { filterAuthoritativeEvents, loadEventsJsonl, SUCCESSFUL_RUN_END_STATUSES } from './goal-runner-phase';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
 import { loadFeatureTrackDecl } from './feature-track';
 import { resolveBirthExecutionScope } from './feature-execution-scope';
@@ -48,8 +48,6 @@ export interface ChangeUnitCompletionAdapterOptions {
   }) => FeatureAssessment;
   successfulTerminalRunExists?: (projectRoot: string, featureId: string) => boolean;
 }
-
-const SUCCESSFUL_RUN_END_STATUSES = new Set(['CHAIN_SLICE_COMPLETED', 'COMPLETED']);
 
 export function hasSuccessfulTerminalChangeUnitRun(projectRoot: string, featureId: string): boolean {
   const runsDir = featureFilePath(projectRoot, featureId, 'goal-runs');

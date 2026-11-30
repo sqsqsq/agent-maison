@@ -824,6 +824,8 @@ export function findLastRunEnd(events: GoalRunEvent[]): GoalRunEvent | undefined
   return undefined;
 }
 
+export const SUCCESSFUL_RUN_END_STATUSES: ReadonlySet<string> = new Set(['CHAIN_SLICE_COMPLETED', 'COMPLETED']);
+
 /** Last run_end not superseded by a later run_start or resume (projection SSOT). */
 export function resolveEffectiveRunEnd(events: GoalRunEvent[]): GoalRunEvent | undefined {
   for (let i = events.length - 1; i >= 0; i--) {

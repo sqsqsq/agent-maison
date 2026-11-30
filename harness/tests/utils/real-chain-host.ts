@@ -62,7 +62,9 @@ export function git(root: string, args: string[]): void {
  * 在 `<hostRoot>/framework` 下 provision 一份可被真 harness 子进程使用的框架根。
  * 返回 harness 目录（子进程 cwd）。
  */
-export function provisionFrameworkUnder(hostRoot: string, { linkDependencies = false } = {}): { frameworkRoot: string; harnessDir: string } {
+export function provisionFrameworkUnder(hostRoot: string, { linkDependencies = false, inProcessOnly = false } = {}): { frameworkRoot: string; harnessDir: string } {
+  // In-process runner tests pass the layout explicitly and only read installed assets.
+  const installDir = inProcessOnly ? link : copyDir;
   const fw = path.join(hostRoot, 'framework');
   const harness = path.join(fw, 'harness');
   fs.mkdirSync(harness, { recursive: true });
@@ -73,16 +75,26 @@ export function provisionFrameworkUnder(hostRoot: string, { linkDependencies = f
     }
   }
   for (const d of ['scripts', 'schemas', 'templates', 'prompts', 'code-graph', 'graph-extractor', 'state', 'trace']) {
-    copyDir(path.join(srcHarness, d), path.join(harness, d));
+    installDir(path.join(srcHarness, d), path.join(harness, d));
   }
   const dependencies = path.join(srcHarness, 'node_modules');
-  if (linkDependencies) link(dependencies, path.join(harness, 'node_modules'));
+  if (linkDependencies || inProcessOnly) link(dependencies, path.join(harness, 'node_modules'));
   else copyDir(dependencies, path.join(harness, 'node_modules'));
   for (const d of ['skills', 'workflows', 'specs', 'templates', 'agents', 'docs']) {
-    copyDir(path.join(SOURCE_REPO_ROOT, d), path.join(fw, d));
+    installDir(path.join(SOURCE_REPO_ROOT, d), path.join(fw, d));
   }
-  // profiles 整拷（见顶部 N）。
-  copyDir(path.join(SOURCE_REPO_ROOT, 'profiles'), path.join(fw, 'profiles'));
+  const profileSource = path.join(SOURCE_REPO_ROOT, 'profiles');
+  const profileTarget = path.join(fw, 'profiles');
+  // Keep the profile parent writable for the fixture's own test-chain profile.
+  if (inProcessOnly) {
+    fs.mkdirSync(profileTarget, { recursive: true });
+    for (const entry of fs.readdirSync(profileSource, { withFileTypes: true })) {
+      const source = path.join(profileSource, entry.name);
+      const target = path.join(profileTarget, entry.name);
+      if (entry.isDirectory()) link(source, target);
+      else if (entry.isFile()) fs.copyFileSync(source, target);
+    }
+  } else copyDir(profileSource, profileTarget);
   fs.copyFileSync(path.join(SOURCE_REPO_ROOT, 'package.json'), path.join(fw, 'package.json'));
   return { frameworkRoot: fw, harnessDir: harness };
 }
@@ -418,9 +430,9 @@ export function prepareRealChainScopeCandidate(
 }
 
 /** 造一个空壳宿主 + 框架 + test-chain profile（作者材料由调用方按阶段写）。 */
-export function provisionRealChainProject(): RealChainProject {
+export function provisionRealChainProject(options?: Parameters<typeof provisionFrameworkUnder>[1]): RealChainProject {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'real-chain-')));
-  const { frameworkRoot, harnessDir } = provisionFrameworkUnder(root);
+  const { frameworkRoot, harnessDir } = provisionFrameworkUnder(root, options);
   synthesizeTestChainProfile(frameworkRoot);
   return {
     root, frameworkRoot, harnessDir,
@@ -517,8 +529,11 @@ function seedCuBoundHost(project: RealChainProject) {
 
 export const BLUEPRINT_ID = 'ledger-app-blueprint';
 
-export async function withFreshCuHost(run: (s: Pick<RealChainProject, 'root' | 'frameworkRoot' | 'harnessDir'>) => Promise<void>): Promise<void> {
-  const p = provisionRealChainProject();
+export async function withFreshCuHost(
+  run: (s: Pick<RealChainProject, 'root' | 'frameworkRoot' | 'harnessDir'>) => Promise<void>,
+  options?: Parameters<typeof provisionFrameworkUnder>[1],
+): Promise<void> {
+  const p = provisionRealChainProject(options);
   try {
     scaffoldRealChainHost(p); seedCuBoundHost(p);
     git(p.root, ['add', '-A']); git(p.root, ['commit', '-qm', 'fresh CU request baseline']);
