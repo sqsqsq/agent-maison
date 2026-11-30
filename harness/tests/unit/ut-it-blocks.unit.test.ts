@@ -1,5 +1,5 @@
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
-import { extractUtItBlocks } from '../../scripts/utils/ut-it-blocks';
+import { classifyUtExpectations, extractUtItBlocks } from '../../scripts/utils/ut-it-blocks';
 import type { UnitCaseResult } from './ut-artifact-validate.unit.test';
 
 function assert(cond: boolean, msg: string): void {
@@ -27,10 +27,19 @@ function testIgnoresIncompleteBlock(): void {
   assert(blocks.length === 0, `incomplete block must be ignored, got ${blocks.length}`);
 }
 
+function testPreservesQuotedNames(): void {
+  const expected = [`[AC-1] calls it('other')`, '[AC-2] says "it is ready"'];
+  const source = expected.map(name => `it(${JSON.stringify(name)}, 0, () => { expect(true).assertTrue(); });`).join('\n');
+  for (const names of [extractUtItBlocks(source), classifyUtExpectations(source).entries]) {
+    assert(names.map(test => test.name).join('\n') === expected.join('\n'), JSON.stringify(names));
+  }
+}
+
 export function runAll(): UnitCaseResult[] {
   const cases = [
     { name: 'extract names and balanced bodies', fn: testExtractsNamesAndBodies },
     { name: 'ignore incomplete it block', fn: testIgnoresIncompleteBlock },
+    { name: 'preserve quoted names without treating the name text as a second it call', fn: testPreservesQuotedNames },
   ];
   return cases.map(({ name, fn }) => {
     const endUnitCase = beginUnitCase(name);

@@ -155,6 +155,18 @@ export function runAll(): UnitCaseResult[] {
       assert.equal(context?.verifierSubjectCurrent, false);
       assert(findUnreadableDiagnosisChecks('coding', verifier, context).some(message => message.includes('missing.log')), 'the production diagnosis predicate must receive the concrete missing reference');
     })],
+    ['a redundant stale line on an already located source does not suppress the independent owner decision', () => withProject(root => {
+      writeIssues(root, 'coding', issue(target, '`plan/plan.md:200`、`plan/plan.md:2`'));
+      const proposed = readPhaseRepairIssues(root, FEATURE, 'coding')!;
+      const base = writer(root, 'coding', [compileFail]);
+      const bound = phaseIssuesForVerifierSubject(root, FEATURE, 'coding', base.verifier_subject_id!, FW);
+      const reply = '```issue-verification\n' + YAML.stringify([{ issue: 'UP-001', verdict: 'confirmed',
+        evidence: `${target} 的现行第 2 行只陈述保存行为，缺类型边界；应由 plan 补齐。` }]) + '```';
+      assert.equal(verifiedPhaseRepairIssues({ phaseIssues: { ...proposed }, verifierReportText: reply }).length, 0,
+        'a reply without the old exact text still needs the current signed issue source');
+      assert.equal(verifiedPhaseRepairIssues({ phaseIssues: bound, verifierReportText: reply }).length, 1,
+        'valid current item evidence and an exact bound source survive a secondary stale line in that same source');
+    })],
     ['verified owner conflicts in coding and UT proposals give corrective feedback without dispatching a false owner', () => withProject(root => {
       for (const phase of ['coding', 'ut'] as const) {
         writeIssues(root, phase);
