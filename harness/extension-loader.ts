@@ -275,24 +275,7 @@ export function loadInstanceExtensions(projectRoot: string, extensionDirRel?: st
   return bundle;
 }
 
-/** 读取可安装的提供方包，绑定使用提供方默认值。 */
-export function loadInstanceExtensionSource(sourceRoot: string, projectRoot: string, options?: LoadOptions): ExtensionBundle {
-  const root = path.resolve(sourceRoot);
-  const bundle = emptyBundle(root);
-  bundle.manifestPath = path.join(root, 'manifest.yaml');
-  const raw = readManifest(bundle, root, 'plugin', options);
-  if (!raw) {
-    bundle.manifestUsable = false;
-    return bundle;
-  }
-  bundle.manifestVersion = '2.0';
-  const id = raw.name as string;
-  readPlugin(bundle, loadContext(projectRoot, options, bundle, true), root, id, raw,
-    { source: id, enabled: true, bindings: {}, files: {} }, undefined, true);
-  return bundle;
-}
-
-function loadContext(projectRoot: string, options: LoadOptions | undefined, bundle: ExtensionBundle, sourceOnly = false) {
+function loadContext(projectRoot: string, options: LoadOptions | undefined, bundle: ExtensionBundle) {
   const frameworkRoot = options?.frameworkRoot ?? FRAMEWORK_ROOT;
   let harnessPhases = new Set<string>();
   let timings = new Map<string, ExtensionTiming>();
@@ -308,7 +291,7 @@ function loadContext(projectRoot: string, options: LoadOptions | undefined, bund
   } catch (error) {
     bundle.errors.push(diagnostic('extension_timings_unavailable', (error as Error).message, bundle.manifestPath ?? undefined));
   }
-  return { projectRoot, harnessPhases, timings, hooksEnabled: sourceOnly || loadFrameworkConfig(projectRoot).lifecycle_hooks_enabled !== false };
+  return { projectRoot, harnessPhases, timings, hooksEnabled: loadFrameworkConfig(projectRoot).lifecycle_hooks_enabled !== false };
 }
 
 function bindingResource(timing: ExtensionTiming | undefined, binding: ExtensionBinding, actions: unknown): TimingResource | undefined {
@@ -327,7 +310,7 @@ function bindingResource(timing: ExtensionTiming | undefined, binding: Extension
 
 function readPlugin(
   bundle: ExtensionBundle, context: ReturnType<typeof loadContext>, rootDir: string, id: string, raw: Record<string, unknown>,
-  selection: Registration, unavailable?: string, sourceOnly = false,
+  selection: Registration, unavailable?: string,
 ): void {
   const manifestPath = path.join(rootDir, 'manifest.yaml');
   const error = (code: string, message: string, binding?: ExtensionBinding) => {
@@ -424,7 +407,7 @@ function readPlugin(
     const ref = optionalString(data.ref) ?? '';
     const kind = data.kind === 'knowledge' || data.kind === 'action' ? data.kind : undefined;
     const summary = optionalString(data.summary);
-    const selected = selection.enabled && (sourceOnly ? data.enabled_by_default === true : own(selection.bindings, bindingId) === true);
+    const selected = selection.enabled && own(selection.bindings, bindingId) === true;
     const binding: ExtensionBinding = { source: selection.source, ability: id, id: bindingId, at, phase, ref, kind, summary, rootDir, selected, enabled: false };
     const overrides = selection.binding_overrides;
     const override = overrides ? own(overrides, bindingId) : undefined;
@@ -497,11 +480,7 @@ function readPlugin(
   }
   if (unavailable) return;
 
-  for (const skill of plugin.skills) {
-    const other = bundle.manualSkills.find(item => item.skillId === skill.skillId);
-    if (other) error('plugin_skill_conflict', `Skill ${skill.skillId} 也由 ${other.pluginId} 提供，入口将按现有冲突规则分配`);
-    bundle.manualSkills.push(skill);
-  }
+  bundle.manualSkills.push(...plugin.skills);
   for (const map of ['capabilities', 'phaseRuleOverlayPaths'] as const) {
     const output = map === 'capabilities' ? bundle.extensionCapabilities : bundle.phaseRuleOverlayPaths;
     for (const key of Object.keys(plugin[map])) {

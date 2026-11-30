@@ -1,4 +1,5 @@
-import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
+import { runUnitCasesAsync } from '../utils/unit-cases';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,8 +8,11 @@ import * as YAML from 'yaml';
 
 import { clearFrameworkConfigCache } from '../../config';
 import { detectRepoLayout } from '../../repo-layout';
+import { checker } from '../../scripts/check-extensions';
 import { initExtension, materializeExtensions } from '../../scripts/extension';
 import { formatExtensionInspection, inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
+import type { CheckContext } from '../../scripts/utils/types';
+import { testCliArgs } from '../utils/test-cli-args';
 import { putPlugin } from './extension-test-fixture';
 
 const FRAMEWORK_DIR = detectRepoLayout(__dirname).frameworkRoot;
@@ -38,9 +42,7 @@ function config(root: string, extensionDir = 'doc/extensions'): void {
   clearFrameworkConfigCache();
 }
 
-export interface UnitCaseResult { name: string; ok: boolean; error?: string }
-
-const cases: Array<{ name: string; run: () => void }> = [
+const cases = [
   {
     name: 'extension init/materialize 共用 project-relative-path：越界零写入，合法自定义目录通过',
     run: () => {
@@ -142,8 +144,8 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: '按插件检视用 pluginId 归属桥、同名冲突、不支持 adapter 及已知孤儿',
-    run: () => {
+    name: '按插件检视显示同名别名，校验通过并保留真实桥接问题的归属',
+    run: async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-inspect-ownership-'));
       try {
         config(root);
@@ -152,14 +154,29 @@ const cases: Array<{ name: string; run: () => void }> = [
           files: { 'base/tools/SKILL.md': '# Story\n', 'reports/daily/SKILL.md': '# Reports\n' },
         });
         putPlugin(root, 'neighbor', {
-          declaration: { provides: { skills: { meeting: 'packs/tools/SKILL.md' } } },
-          files: { 'packs/tools/SKILL.md': '# Neighbor\n' },
+          declaration: { provides: { skills: { meeting: 'packs/tools/SKILL.md', story: 'packs/story/SKILL.md' } } },
+          files: { 'packs/tools/SKILL.md': '# Neighbor\n', 'packs/story/SKILL.md': '# Neighbor story\n' },
         });
         putPlugin(root, 'devops-orphan', {
           declaration: { provides: { skills: { retired: 'old/SKILL.md' } } },
           files: { 'old/SKILL.md': '# Retired\n' },
         });
         materializeExtensions(root, FRAMEWORK_DIR);
+        const checkContext = { projectRoot: root, frameworkRoot: FRAMEWORK_DIR } as CheckContext;
+        const cleanChecks = await checker.check(checkContext);
+        assert.deepStrictEqual(cleanChecks.map(({ id, status }) => [id, status]), [['extension_manifest_ok', 'PASS']]);
+
+        const harness = path.join(FRAMEWORK_DIR, 'harness');
+        const verify = spawnSync(process.execPath, [
+          ...testCliArgs(path.join(harness, 'scripts/extension.ts')), 'verify', '--project-root', root, '--json',
+        ], { cwd: harness, encoding: 'utf8', timeout: 15_000 });
+        assert.strictEqual(verify.status, 0, verify.stderr || verify.stdout);
+        const verified = JSON.parse(verify.stdout).inspection as ReturnType<typeof inspectInstanceExtensions>;
+        assert(verified.rows.some(row => row.type === 'bridge' && row.consumer === '/ext-story' && row.status === 'present'
+          && row.pluginId === 'neighbor' && row.skillId === 'story' && row.skillPath === 'doc/extensions/neighbor/packs/story/SKILL.md'));
+
+        const reservedAlias = '.cursor/skills/ext-coding/SKILL.md';
+        fs.rmSync(path.join(root, reservedAlias));
         const ownOrphan = '.claude/commands/retired.md';
         fs.appendFileSync(path.join(root, ownOrphan), '# Handwritten change\n');
         putPlugin(root, 'devops-orphan', { selection: { enabled: false } });
@@ -180,9 +197,15 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert.strictEqual(bridgeRows.length, 4);
         assert(bridgeRows.every(row => row.pluginId === 'devops'));
         assert.deepStrictEqual(devops.findings, all.findings.filter(item => item.pluginId === 'devops'));
-        assert(devops.findings.some(item => item.code === 'extension_bridge_name_conflict' && item.message.includes('/ext-coding')));
+        assert(bridgeRows.some(row => row.consumer === '/ext-coding' && row.status === 'present'
+          && row.skillId === 'coding' && row.skillPath === 'doc/extensions/devops/reports/daily/SKILL.md'));
+        assert(formatExtensionInspection(devops).includes('devops/coding（doc/extensions/devops/reports/daily/SKILL.md） | adapter=claude 物化 | /ext-coding | available | present |'));
         assert.strictEqual(devops.findings.filter(item => item.code === 'extension_bridge_adapter_unsupported').length, 2);
-        assert(devops.findings.some(item => item.path === target && item.overwriteAllowed));
+        assert(devops.findings.some(item => item.code === 'extension_bridge_drifted' && item.path === target && item.overwriteAllowed));
+        assert(devops.findings.some(item => item.code === 'extension_bridge_missing' && item.path === reservedAlias));
+        const damagedChecks = await checker.check(checkContext);
+        assert(damagedChecks.some(row => row.id === 'extension_bridge_missing' && row.status === 'FAIL'
+          && row.severity === 'MINOR' && row.details === reservedAlias));
         assert(devops.overwriteCommand?.includes(target) && !devops.overwriteCommand.includes('meeting.md'));
         assert(all.findings.some(item => item.path === oldOrphan && !item.pluginId && !item.overwriteAllowed));
         const orphan = inspectInstanceExtensions(root, FRAMEWORK_DIR, { ability: 'devops-orphan' });
@@ -196,11 +219,6 @@ const cases: Array<{ name: string; run: () => void }> = [
   },
 ];
 
-export function runAll(): UnitCaseResult[] {
-  return cases.map(item => {
-    const endUnitCase = beginUnitCase(item.name);
-    if (!endUnitCase) return discoveryResult(item.name);
-    try { item.run(); return { name: item.name, ok: true }; }
-    catch (error) { return { name: item.name, ok: false, error: (error as Error).stack }; } finally { endUnitCase(); }
-  });
+export function runAll() {
+  return runUnitCasesAsync(cases);
 }

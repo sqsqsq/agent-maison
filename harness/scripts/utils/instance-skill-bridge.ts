@@ -386,6 +386,7 @@ export interface InstanceBridgeArtifactInspection {
   adapter: string;
   bridgeId: string;
   pluginId?: string;
+  skillId?: string;
   sourceRel?: string;
   path: string;
   state: 'present' | 'missing' | 'stale' | 'drifted' | 'unowned' | 'orphan' | 'unsafe';
@@ -502,7 +503,8 @@ function planInstanceSkillBridge(options: InstanceBridgeOptions, locate = bridge
       const targetRel = relativeExtensionPath(repoRoot, abs);
       const ownership = { kind, bridgeId: target.bridgeId, pluginId: target.pluginId, skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel };
       const artifact: InstanceBridgeArtifactInspection = {
-        adapter: agentAdapter, bridgeId: target.bridgeId, pluginId: target.pluginId, sourceRel: target.skillMdRepoRel,
+        adapter: agentAdapter, bridgeId: target.bridgeId, pluginId: target.pluginId,
+        skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel,
         path: targetRel, state: 'unsafe', overwriteAllowed: false,
       };
       const planned: PlannedBridge = { artifact, currentTarget: true };
@@ -563,7 +565,7 @@ function planInstanceSkillBridge(options: InstanceBridgeOptions, locate = bridge
       const owned = ownership && matches(relative, current, canonicalOwnedBridge(ownership, relative, frameworkDir, repoRoot));
       const bridgeId = ownership?.bridgeId ?? (kind === 'command' ? path.basename(absolute).replace(/\.md$/i, '') : path.basename(path.dirname(absolute)));
       bridges.set(relative, { currentTarget: false, artifact: {
-        adapter: agentAdapter, bridgeId, pluginId: ownership?.pluginId, sourceRel: ownership?.sourceRel,
+        adapter: agentAdapter, bridgeId, pluginId: ownership?.pluginId, skillId: ownership?.skillId, sourceRel: ownership?.sourceRel,
         path: relative, state: owned ? 'orphan' : 'drifted', overwriteAllowed: false,
       }, ...(owned ? { remove: kind } : {}) });
     }

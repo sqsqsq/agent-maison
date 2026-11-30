@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { applyInstanceExtensions, loadInstanceExtensions, loadInstanceExtensionSource, readExtensionTimings } from '../../extension-loader';
+import { applyInstanceExtensions, loadInstanceExtensions, readExtensionTimings } from '../../extension-loader';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { checkExtensionManifest } from '../../scripts/utils/extension-runtime';
 import { buildAgentsTemplateVars } from '../../scripts/utils/template-renderer';
 import type { HarnessResolvedProfile } from '../../scripts/utils/types';
@@ -119,15 +120,18 @@ const cases: { name: string; run(root: string): void }[] = [
     }
   } },
   { name: '来源默认与宿主开关分离，未知字段和无效时点定位到声明', run(root) {
-    const plugin = putPlugin(root, 'select', {
-      declaration: { bindings: { guide, bad: { ...guide, at: 'feature.invented@1' }, beyond: { ...guide, ref: '../outside.md' },
-        unrelated: { ...guide, phase: 'catalog' } } },
-      selection: { bindings: { guide: false, bad: true, beyond: true, unrelated: true } }, files: { [guide.ref]: '# guide' },
-    });
-    const source = loadInstanceExtensionSource(plugin, root);
-    assert(source.bindings.find(row => row.id === 'guide')?.enabled);
+    const source = path.join(root, 'source');
+    file(source, 'manifest.yaml', YAML.stringify({ schema_version: '2.0', kind: 'plugin', name: 'select', version: '1.0.0',
+      bindings: { guide, bad: { ...guide, at: 'feature.invented@1' }, beyond: { ...guide, ref: '../outside.md' },
+        unrelated: { ...guide, phase: 'catalog' } },
+    }));
+    file(source, guide.ref, '# guide');
+    const options = { projectRoot: root, frameworkRoot, ability: 'select' };
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
+    assert.equal(loadInstanceExtensions(root).bindings.find(row => row.id === 'guide')?.enabled, true);
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'guide' }));
     const host = loadInstanceExtensions(root);
-    assert(!host.bindings.find(row => row.id === 'guide')?.enabled);
+    assert.equal(host.bindings.find(row => row.id === 'guide')?.enabled, false);
     assert(host.errors.some(error => error.code === 'extension_binding_unknown_timing' && error.bindingId === 'bad'));
     assert(host.bindings.find(row => row.id === 'beyond')?.issue);
     assert(host.bindings.find(row => row.id === 'unrelated')?.issue);

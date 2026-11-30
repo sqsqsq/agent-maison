@@ -25,6 +25,8 @@ export interface ExtensionInspectRow {
   status: string;
   ability?: string;
   pluginId?: string;
+  skillId?: string;
+  skillPath?: string;
   bindingId?: string;
   at?: string;
   phase?: string;
@@ -181,23 +183,18 @@ export function inspectInstanceExtensions(
     const { supported, targets, artifacts } = inspectInstanceSkillBridge({
       repoRoot: projectRoot, frameworkDir, agentAdapter: adapter, skills: effective.manualSkills,
     });
-    for (const { pluginId, sourceSlug, bridgeId, conflict } of targets) {
-      if (!supported) findings.push({
+    if (!supported) for (const { pluginId, sourceSlug } of targets) {
+      findings.push({
         code: 'extension_bridge_adapter_unsupported', adapter, pluginId, ability: pluginId,
         message: `adapter 未声明 extension bridge：${adapter} · ${pluginId}/${sourceSlug}`,
         suggestion: '通过宿主根入口导航读取 Skill，或在项目中接入支持扩展桥的 adapter。',
       });
-      else if (conflict) findings.push({
-        code: 'extension_bridge_name_conflict', adapter, pluginId, ability: pluginId,
-        message: `${adapter} 的 ${pluginId}/${sourceSlug} 与现有入口同名，使用 /${bridgeId}。`,
-        suggestion: `使用 /${bridgeId} 调用此 Skill。`,
-      });
     }
     for (const artifact of artifacts) {
-      const { pluginId, path: target, state, overwriteAllowed } = artifact;
+      const { pluginId, skillId, sourceRel, path: target, state, overwriteAllowed } = artifact;
       rows.push({
         type: 'bridge', source: target, timing: `adapter=${adapter} 物化`, consumer: `/${artifact.bridgeId}`,
-        state: 'available', status: state, ability: pluginId, pluginId,
+        state: 'available', status: state, ability: pluginId, pluginId, skillId, skillPath: sourceRel,
       });
       if (state !== 'present') findings.push({
         code: `extension_bridge_${state}`, message: `扩展 Skill 桥接 ${state}：${target}`,
@@ -259,8 +256,11 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
   lines.push('',
     '| 类型 | 来源 | 生效时机 | 消费者 | 强度 | 状态 |',
     '|---|---|---|---|---|---|',
-    ...inspection.rows.map(row =>
-      `| ${row.type} | ${row.source} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`),
+    ...inspection.rows.map(row => {
+      const source = row.pluginId && row.skillId && row.skillPath
+        ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
+      return `| ${row.type} | ${source} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+    }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');
   if (inspection.manifestErrors.length || inspection.findings.length) {
