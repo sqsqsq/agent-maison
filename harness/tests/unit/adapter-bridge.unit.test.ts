@@ -7,6 +7,7 @@ import { testCliArgs } from '../utils/test-cli-args';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
 import assert from 'assert';
 import { spawnSync } from 'child_process';
 import * as YAML from 'yaml';
@@ -497,6 +498,142 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert(selected.every(relative => !fs.existsSync(path.join(root, relative))));
         assert.strictEqual(read(manual), '# New host entry, never authorized\n');
         assert.strictEqual(read(oldOrphan), malformed);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
+  {
+    name: '实际文件系统的大小写别名共用目标身份，检视、覆盖和孤儿清理保留原拼写',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ext-case-bridge-'));
+      try {
+        write(path.join(root, 'framework.config.json'), JSON.stringify({
+          project_profile: { name: 'generic' }, materialized_adapters: ['opencode', 'generic', 'chrys', 'claude'],
+          paths: { agent_bundle_root: '.Agents' },
+        }));
+        putSkill(root, 'story', '# Story\n');
+        const disk = '.opencode/skill/Story/SKILL.md';
+        const declared = '.opencode/skill/story/SKILL.md';
+        const command = '.claude/commands/Story.MD';
+        const declaredCommand = '.claude/commands/story.md';
+        const bytes = '# Existing host bridge\n';
+        write(path.join(root, disk), bytes);
+        write(path.join(root, command), bytes);
+        const sameFile = fs.existsSync(path.join(root, declared));
+        const materialize = (overwrite: string[] = []) => materializeExtensions(root, FRAMEWORK_DIR, undefined, undefined, overwrite) as {
+          bridges: EmitInstanceSkillBridgeResult[]; overwriteCommand?: string;
+        };
+        const report = materialize();
+        assert.strictEqual(report.bridges.flatMap(item => item.filesWritten).filter(item => /^\.agents\//i.test(item)).length, sameFile ? 1 : 2);
+        assert.strictEqual(fs.readFileSync(path.join(root, disk), 'utf8'), bytes);
+        const inspect = () => inspectInstanceExtensions(root, FRAMEWORK_DIR).rows.filter(row => row.type === 'bridge' && row.timing.startsWith('adapter=opencode'));
+        if (sameFile) {
+          assert.deepStrictEqual(inspect().map(row => [row.source, row.status]), [[disk, 'unowned']]);
+          assert(report.overwriteCommand?.includes(disk));
+          const applied = materialize([declared, disk, declaredCommand]);
+          assert.deepStrictEqual(applied.bridges.flatMap(item => item.filesWritten), [disk, command]);
+          assert(applied.bridges[0].conflicts.some(item => item.path === disk && item.written));
+        } else {
+          assert.throws(() => materialize([disk]), /不是当前可安全物化的扩展桥/);
+          assert.deepStrictEqual(inspect().map(row => [row.source, row.status]), [[declared, 'present']]);
+        }
+        const ready = fs.readFileSync(path.join(root, declared), 'utf8');
+        assert(ready.includes('name: story'));
+        assert(materialize().bridges.every(item => item.filesWritten.length === 0 && item.filesRemoved.length === 0));
+        assert.strictEqual(fs.readFileSync(path.join(root, declared), 'utf8'), ready);
+        assert.deepStrictEqual(inspect().map(row => [row.source, row.status]), [[sameFile ? disk : declared, 'present']]);
+        putPlugin(root, 'provider-story', { selection: { enabled: false } });
+        materialize();
+        for (const target of [declared, declaredCommand]) assert(!fs.existsSync(path.join(root, target)));
+        for (const target of [disk, command]) {
+          if (sameFile) assert(!fs.existsSync(path.join(root, target)));
+          else assert.strictEqual(fs.readFileSync(path.join(root, target), 'utf8'), bytes);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
+  {
+    name: '缺失桥的最近存在父目录不可写时报告手工处理，并在混合授权整批写入前拒绝',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ext-readonly-bridge-'));
+      const nativeFs = require('fs') as typeof fs;
+      const accessSync = nativeFs.accessSync;
+      const parent = path.join(root, '.opencode/skill');
+      try {
+        write(path.join(root, 'framework.config.json'), JSON.stringify({
+          project_profile: { name: 'generic' }, materialized_adapters: ['claude', 'opencode', 'deepseek-harness'],
+        }));
+        putSkill(root, 'story', '# Story\n');
+        const conflict = '.claude/commands/story.md';
+        const missing = '.opencode/skill/story/SKILL.md';
+        const original = '# Existing host bridge\n';
+        write(path.join(root, conflict), original);
+        fs.mkdirSync(parent, { recursive: true });
+        if (process.platform !== 'win32') fs.chmodSync(parent, 0o555);
+        const blocked = fs.realpathSync.native(parent);
+        try {
+          accessSync(blocked, fs.constants.W_OK | fs.constants.X_OK);
+          // Windows ACL and privileged POSIX runners may allow writes despite chmod.
+          nativeFs.accessSync = (file, mode) => {
+            if (file === blocked && mode && (mode & fs.constants.W_OK)) throw Object.assign(new Error('EACCES fixture permission denied'), { code: 'EACCES' });
+            return accessSync(file, mode);
+          };
+        } catch (error) { assert.strictEqual((error as NodeJS.ErrnoException).code, 'EACCES'); }
+
+        const report = inspectInstanceExtensions(root, FRAMEWORK_DIR);
+        assert(report.findings.some(item => item.path === missing && item.code === 'extension_bridge_unsafe'
+          && !item.overwriteAllowed && item.suggestion?.includes('手工处理')));
+        assert(report.overwriteCommand?.includes(conflict) && !report.overwriteCommand.includes(missing));
+        assert.throws(() => materializeExtensions(root, FRAMEWORK_DIR, undefined, undefined, [conflict, missing]),
+          (error: Error) => error.message.includes(missing));
+        assert.strictEqual(fs.readFileSync(path.join(root, conflict), 'utf8'), original);
+        for (const relative of [missing, '.dsh/skills/story/SKILL.md', 'AGENTS.md', 'CLAUDE.md']) {
+          assert(!fs.existsSync(path.join(root, relative)), relative);
+        }
+        const normal = materializeExtensions(root, FRAMEWORK_DIR) as { bridges: EmitInstanceSkillBridgeResult[] };
+        assert(normal.bridges.some(item => item.conflicts.some(entry => entry.path === missing && !entry.overwriteAllowed && !entry.written)));
+        assert(fs.existsSync(path.join(root, '.dsh/skills/story/SKILL.md')));
+        assert(!fs.existsSync(path.join(root, missing)));
+        assert.strictEqual(fs.readFileSync(path.join(root, conflict), 'utf8'), original);
+      } finally {
+        nativeFs.accessSync = accessSync;
+        if (process.platform !== 'win32' && fs.existsSync(parent)) fs.chmodSync(parent, 0o755);
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
+  {
+    name: '带连字符前缀的 Skill ID 可由所生成的命令准备，井号文件夹的 URI 链接可打开原件',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ext-bridge-uri-'));
+      try {
+        const { frameworkRoot } = provisionFrameworkUnder(root, { linkDependencies: true });
+        write(path.join(root, 'framework.config.json'), JSON.stringify({ project_profile: { name: 'generic' } }));
+        const source = 'components/C#/SKILL.md';
+        putPlugin(root, 'devops', {
+          declaration: { provides: { skills: { '-story': source } } },
+          files: { [source]: '# Story\n' },
+        });
+        const emitted = emitInstanceSkillBridge({ repoRoot: root, frameworkDir: frameworkRoot, agentAdapter: 'opencode', skills: skills(root) });
+        assert.deepStrictEqual(emitted.filesWritten, ['.opencode/skill/story/SKILL.md']);
+        const bridge = path.join(root, emitted.filesWritten[0]);
+        const markdown = fs.readFileSync(bridge, 'utf8');
+        const command = /^~~~shell\n([^\n]+)\n~~~$/m.exec(markdown)?.[1];
+        assert(command?.endsWith('--plugin devops --skill=-story'));
+        const destination = /\]\(<([^>]+)>\)/.exec(markdown)?.[1];
+        assert(destination?.includes('/C%23/SKILL.md'));
+        const sourcePath = path.join('doc/extensions/devops', source);
+        assert.strictEqual(fileURLToPath(new URL(destination!, pathToFileURL(bridge))), path.join(root, sourcePath));
+        assert.strictEqual(fs.readFileSync(path.join(root, sourcePath), 'utf8'), '# Story\n');
+        const result = spawnSync(command!, { cwd: root, encoding: 'utf8', shell: true, timeout: 10_000, windowsHide: true });
+        assert.strictEqual(result.status, 0, String(result.error ?? (result.stderr + result.stdout)));
+        assert.strictEqual(JSON.parse(result.stdout.slice(result.stdout.indexOf('{'))).path, sourcePath.replace(/\\/g, '/'));
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
         clearFrameworkConfigCache();

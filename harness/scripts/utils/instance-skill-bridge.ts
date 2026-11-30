@@ -277,9 +277,10 @@ function renderExtensionBridge(
 ): string {
   const { bridgeId, pluginId, skillId, sourceRel } = ownership;
   const harnessRel = path.relative(projectRoot, path.join(frameworkDir, 'harness')).replace(/\\/g, '/');
-  const command = `npm --prefix "${harnessRel}" run extension -- prepare-skill --plugin ${pluginId} --skill ${skillId}`;
+  const skillArgument = skillId.startsWith('-') ? `--skill=${skillId}` : `--skill ${skillId}`;
+  const command = `npm --prefix "${harnessRel}" run extension -- prepare-skill --plugin ${pluginId} ${skillArgument}`;
   const commandBridge = ownership.kind === 'command';
-  const skillRel = posixRelativeFromSkillStubTo(targetRel, sourceRel);
+  const skillRel = posixRelativeFromSkillStubTo(targetRel, sourceRel).replace(/[%?#<>\r\n]/g, encodeURIComponent);
   return [
     '---',
     ...(commandBridge ? [] : [`name: ${bridgeId}`]),
@@ -363,8 +364,14 @@ function directBridgeCandidates(base: string, kind: ExtensionBridgeKind): string
   if (!fs.lstatSync(base, { throwIfNoEntry: false })?.isDirectory()) return [];
   if (kind === 'command') {
     return fs.readdirSync(base, { withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
-      .map(entry => path.join(base, entry.name));
+      .flatMap(entry => {
+        if (!entry.isFile() || !/\.md$/i.test(entry.name)) return [];
+        const absolute = path.join(base, entry.name);
+        const conventional = absolute.replace(/\.md$/i, '.md');
+        if (absolute === conventional || (fs.lstatSync(conventional, { throwIfNoEntry: false })?.isFile()
+          && fs.realpathSync.native(conventional) === fs.realpathSync.native(absolute))) return [absolute];
+        return [];
+      });
   }
   const out: string[] = [];
   for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
@@ -428,14 +435,40 @@ export function bridgeMaterializeCommand(projectRoot: string, frameworkDir: stri
   return args.map(shellBridgeArg).join(' ');
 }
 
-function assertBridgeCanBeOverwritten(abs: string): void {
-  const entry = fs.lstatSync(abs);
-  if (entry.nlink !== 1) throw new Error('桥接入口为硬链接');
-  fs.accessSync(abs, fs.constants.W_OK);
-  fs.accessSync(path.dirname(abs), fs.constants.W_OK | fs.constants.X_OK);
+interface BridgeFileLocation {
+  absolute: string;
+  relative: string;
+  parentForCreate?: string;
 }
 
-function planInstanceSkillBridge(options: InstanceBridgeOptions) {
+function bridgeFileLocator(repoRoot: string) {
+  const realRoot = fs.realpathSync.native(repoRoot);
+  return (relative: string): BridgeFileLocation => {
+    const target = ordinaryFile(repoRoot, relative);
+    let ancestor = target;
+    while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw new Error(`找不到桥接父目录：${relative}`);
+      ancestor = parent;
+    }
+    const realAncestor = fs.realpathSync.native(ancestor);
+    const absolute = path.join(realAncestor, path.relative(ancestor, target));
+    return {
+      absolute, relative: relativeExtensionPath(realRoot, absolute),
+      parentForCreate: ancestor === target ? undefined : realAncestor,
+    };
+  };
+}
+
+function assertBridgeWritable({ absolute, parentForCreate }: BridgeFileLocation): void {
+  if (!parentForCreate) {
+    if (fs.lstatSync(absolute).nlink !== 1) throw new Error('桥接入口为硬链接');
+    fs.accessSync(absolute, fs.constants.W_OK);
+  }
+  fs.accessSync(parentForCreate ?? path.dirname(absolute), fs.constants.W_OK | fs.constants.X_OK);
+}
+
+function planInstanceSkillBridge(options: InstanceBridgeOptions, locate = bridgeFileLocator(options.repoRoot)) {
   const { repoRoot, frameworkDir, agentAdapter } = options;
   const warnings: string[] = [];
   const checkoutEol = extensionTrackedTextEol(repoRoot);
@@ -466,23 +499,33 @@ function planInstanceSkillBridge(options: InstanceBridgeOptions) {
     }
     for (const target of resolved.targets) {
       const abs = kind === 'skill_stub' ? path.join(base, target.bridgeId, 'SKILL.md') : path.join(base, `${target.bridgeId}.md`);
-      const relative = relativeExtensionPath(repoRoot, abs);
+      const targetRel = relativeExtensionPath(repoRoot, abs);
       const ownership = { kind, bridgeId: target.bridgeId, pluginId: target.pluginId, skillId: target.sourceSlug, sourceRel: target.skillMdRepoRel };
       const artifact: InstanceBridgeArtifactInspection = {
         adapter: agentAdapter, bridgeId: target.bridgeId, pluginId: target.pluginId, sourceRel: target.skillMdRepoRel,
-        path: relative, state: 'unsafe', overwriteAllowed: false,
+        path: targetRel, state: 'unsafe', overwriteAllowed: false,
       };
       const planned: PlannedBridge = { artifact, currentTarget: true };
-      bridges.set(relative, planned);
-      if (!safe) continue;
+      if (!safe) {
+        bridges.set(targetRel, planned);
+        continue;
+      }
+      let location: BridgeFileLocation;
       let current: string | undefined;
       try {
-        ordinaryFile(repoRoot, relative);
-        current = fs.lstatSync(abs, { throwIfNoEntry: false }) ? fs.readFileSync(abs, 'utf8') : undefined;
-      } catch { continue; }
+        location = locate(targetRel);
+        artifact.path = location.relative;
+        current = location.parentForCreate ? undefined : fs.readFileSync(location.absolute, 'utf8');
+      } catch {
+        bridges.set(artifact.path, planned);
+        continue;
+      }
+      const relative = artifact.path;
+      bridges.set(relative, planned);
 
       const body = canonicalOwnedBridge(ownership, relative, frameworkDir, repoRoot);
       if (current === undefined) {
+        try { assertBridgeWritable(location); } catch { continue; }
         artifact.state = 'missing';
         planned.write = { bytes: body, createOnly: true };
       } else if (matches(relative, current, body)) {
@@ -493,7 +536,7 @@ function planInstanceSkillBridge(options: InstanceBridgeOptions) {
           artifact.state = prior.kind === kind && prior.bridgeId === target.bridgeId && prior.pluginId === target.pluginId
             && prior.skillId === target.sourceSlug && prior.sourceRel === target.skillMdRepoRel ? 'present' : 'stale';
         } else {
-          try { assertBridgeCanBeOverwritten(abs); } catch { continue; }
+          try { assertBridgeWritable(location); } catch { continue; }
           artifact.state = current.includes(OWNERSHIP_PREFIX) ? 'drifted' : 'unowned';
           artifact.overwriteAllowed = true;
         }
@@ -503,14 +546,22 @@ function planInstanceSkillBridge(options: InstanceBridgeOptions) {
   }
 
   for (const { base, kind } of roots) {
-    for (const abs of directBridgeCandidates(base, kind)) {
-      const relative = relativeExtensionPath(repoRoot, abs);
+    let candidates: string[];
+    try { candidates = directBridgeCandidates(base, kind); }
+    catch {
+      warnings.push(`[instance-skill-bridge] 保留无法安全清理的目录：${relativeExtensionPath(repoRoot, base)}`);
+      continue;
+    }
+    for (const abs of candidates) {
+      let location: BridgeFileLocation;
+      try { location = locate(relativeExtensionPath(repoRoot, abs)); } catch { continue; }
+      const { relative, absolute } = location;
       if (bridges.has(relative)) continue;
-      const current = fs.readFileSync(abs, 'utf8');
+      const current = fs.readFileSync(absolute, 'utf8');
       const ownership = readOwnership(current);
       if (ownership ? ownership.kind !== kind : !current.includes(OWNERSHIP_PREFIX)) continue;
       const owned = ownership && matches(relative, current, canonicalOwnedBridge(ownership, relative, frameworkDir, repoRoot));
-      const bridgeId = ownership?.bridgeId ?? (kind === 'command' ? path.basename(abs, '.md') : path.basename(path.dirname(abs)));
+      const bridgeId = ownership?.bridgeId ?? (kind === 'command' ? path.basename(absolute).replace(/\.md$/i, '') : path.basename(path.dirname(absolute)));
       bridges.set(relative, { currentTarget: false, artifact: {
         adapter: agentAdapter, bridgeId, pluginId: ownership?.pluginId, sourceRel: ownership?.sourceRel,
         path: relative, state: owned ? 'orphan' : 'drifted', overwriteAllowed: false,
@@ -534,19 +585,19 @@ export function planInstanceSkillBridgeWrites(
   options: Omit<InstanceBridgeOptions, 'agentAdapter'> & { adapters: readonly string[] },
   requestedOverwrites: readonly string[] = [],
 ) {
-  const plans = options.adapters.map(adapter => ({ adapter, ...planInstanceSkillBridge({ ...options, agentAdapter: adapter }) }));
+  const locate = bridgeFileLocator(options.repoRoot);
+  const plans = options.adapters.map(adapter => ({ adapter, ...planInstanceSkillBridge({ ...options, agentAdapter: adapter }, locate) }));
   const expected = new Map<string, InstanceBridgeArtifactInspection>();
   for (const { bridges } of plans) for (const { artifact, currentTarget } of bridges.values()) {
     if (currentTarget && (!expected.has(artifact.path) || artifact.state !== 'unsafe')) expected.set(artifact.path, artifact);
   }
   const overwrite = new Set(requestedOverwrites.map(requested => {
     try {
-      const absolute = ordinaryFile(options.repoRoot, requested);
-      const relative = relativeExtensionPath(options.repoRoot, absolute);
-      const artifact = expected.get(relative);
+      const location = locate(requested);
+      const artifact = expected.get(location.relative);
       if (!artifact || artifact.state === 'unsafe') throw new Error('不是当前可安全物化的扩展桥');
-      if (artifact.state !== 'missing') assertBridgeCanBeOverwritten(absolute);
-      return relative;
+      assertBridgeWritable(location);
+      return location.relative;
     } catch (error) {
       throw new Error(`--overwrite ${JSON.stringify(requested)}：${(error as Error).message}`);
     }
@@ -560,12 +611,12 @@ export function planInstanceSkillBridgeWrites(
         const { path: relative, pluginId, state, overwriteAllowed } = artifact;
         if (!currentTarget && expected.has(relative)) continue;
         if (write && (!overwriteAllowed || overwrite.has(relative))) {
-          if (!written.has(relative)) {
-            const absolute = ordinaryFile(options.repoRoot, relative);
-            if (overwriteAllowed) assertBridgeCanBeOverwritten(absolute);
-            writeExtensionFileAtomic(absolute, write.bytes, write.createOnly, observeWrite);
-            written.add(relative);
-            result.filesWritten.push(relative);
+          const location = locate(relative);
+          if (!written.has(location.relative)) {
+            if (overwriteAllowed) assertBridgeWritable(location);
+            writeExtensionFileAtomic(location.absolute, write.bytes, write.createOnly, observeWrite);
+            written.add(location.relative);
+            result.filesWritten.push(location.relative);
           }
           if (!overwriteAllowed) continue;
         }
