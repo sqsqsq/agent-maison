@@ -172,7 +172,7 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
   async run() { await withEmpty(async root => {
     const feature = 'design-extension-issuance';
     const extensionRoot = putPlugin(root, 'design-action', { declaration: {
-      provides: { skills: ['design-action'] },
+      provides: { skills: { 'design-action': 'skills/design-action/SKILL.md' } },
       bindings: { action: { at: 'component-design.before_discovery@1', kind: 'action', ref: 'design-action' } },
     }, files: { 'skills/design-action/SKILL.md': '# Extension action in the first signed design request\n' } });
     const skill = path.join(extensionRoot, 'skills/design-action/SKILL.md');

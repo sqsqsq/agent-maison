@@ -19,7 +19,7 @@ import { isInsideProjectRoot, realProjectPath, validateProjectRelativePath } fro
 import { loadFrameworkConfig } from './config';
 import { listWorkflowPhases, resolveWorkflowSpec } from './workflow-loader';
 import { workflowFeaturePhases } from './scripts/utils/runtime-policy';
-import { isExtensionActivationOutput, parseExtensionActivation } from './scripts/utils/extension-activation-contract';
+import { isExtensionActivationOutput, parseExtensionActivation, type ExtensionActivationStep } from './scripts/utils/extension-activation-contract';
 
 export type { ExtensionBundle } from './scripts/utils/types';
 
@@ -28,6 +28,7 @@ const ACTION_SEVERITY_SET = new Set(['MAJOR', 'BLOCKER']);
 const SAFE_ID = /^[a-z][a-z0-9_-]*$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const SAFE_SKILL = /^[a-zA-Z0-9_-]+$/;
+export const EXTENSION_LOCAL_DIRECTORIES: readonly string[] = ['node_modules', '.npm-cache'];
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..');
 
 type TimingResource = NonNullable<ExtensionBinding['resource']>;
@@ -116,6 +117,47 @@ function existingFile(root: string, relative: string): string {
   const abs = safeResolve(root, relative);
   if (!fs.statSync(abs, { throwIfNoEntry: false })?.isFile()) throw new Error(`引用文件不可用：${relative}`);
   return abs;
+}
+
+export function isExtensionLocalPath(relative: string, steps: readonly ExtensionActivationStep[]): boolean {
+  return relative.split('/').some(part => EXTENSION_LOCAL_DIRECTORIES.includes(process.platform === 'win32' ? part.toLowerCase() : part))
+    || isExtensionActivationOutput(steps.filter(step => step.scope === 'local'), relative);
+}
+
+export function resolveExtensionSkills(
+  root: string, id: string, raw: unknown, steps: readonly ExtensionActivationStep[],
+  importedFile?: (relative: string) => boolean,
+): { skills: ExtensionPlugin['skills']; errors: ExtensionValidationError[] } {
+  const skills: ExtensionPlugin['skills'] = [];
+  const errors: ExtensionValidationError[] = [];
+  const fail = (code: string, message: string) => {
+    errors.push({ ...diagnostic(code, `${id}：${message}`, path.join(root, 'manifest.yaml')), ability: id });
+  };
+  if (raw !== undefined && !isRecord(raw)) fail('provides_skills', 'provides.skills 必须是 Skill ID 到包内 SKILL.md 的映射');
+  else if (isRecord(raw)) for (const [skillId, value] of Object.entries(raw)) {
+    const declaration = `provides.skills.${skillId}${typeof value === 'string' ? ` = ${JSON.stringify(value)}` : ''}`;
+    try {
+      if (!SAFE_SKILL.test(skillId)) throw new Error('非法 Skill ID');
+      if (typeof value !== 'string' || !value.trim()) throw new Error('须声明 SKILL.md 路径');
+      if (!/(^|\/)SKILL\.md$/.test(value)) throw new Error('必须指向 SKILL.md');
+      const relative = path.posix.normalize(validateProjectRelativePath(root, value, 'Skill 路径'));
+      if (relative.split('/').some(part => part.toLowerCase() === '.git') || isExtensionLocalPath(relative, steps)) {
+        throw new Error('引用位于不会随包导入的路径');
+      }
+      if (importedFile) {
+        if (!importedFile(relative)) throw new Error('引用文件缺失或不随包导入');
+      } else {
+        const file = ordinaryFile(root, relative);
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!stat?.isFile() || stat.nlink !== 1) throw new Error('引用必须是存在的单链接普通文件');
+        fs.closeSync(fs.openSync(file, 'r'));
+      }
+      skills.push({ pluginId: id, skillId, absPath: path.resolve(root, relative) });
+    } catch (error) {
+      fail('skill_missing', `${declaration}：${(error as Error).message}`);
+    }
+  }
+  return { skills, errors };
 }
 
 function bindingTiming(raw: unknown): ExtensionBindingTiming | undefined {
@@ -320,15 +362,9 @@ function readPlugin(
   if (!selection.enabled) unavailable = '插件已停用';
   if (unavailable && selection.enabled) error('plugin_unavailable', unavailable);
 
-  if (provides.skills !== undefined) {
-    if (!Array.isArray(provides.skills)) error('provides_skills', 'provides.skills 必须是字符串数组');
-    else for (const skillId of new Set(provides.skills)) {
-      try {
-        if (typeof skillId !== 'string' || !SAFE_SKILL.test(skillId)) throw new Error(`非法 Skill ID：${String(skillId)}`);
-        plugin.skills.push({ pluginId: id, skillId, absPath: existingFile(rootDir, `skills/${skillId}/SKILL.md`) });
-      } catch (err) { error('skill_missing', (err as Error).message); }
-    }
-  }
+  const resolvedSkills = resolveExtensionSkills(rootDir, id, provides.skills, steps);
+  plugin.skills = resolvedSkills.skills;
+  bundle.errors.push(...resolvedSkills.errors.map(issue => ({ ...issue, source: selection.source })));
 
   const readMap = (value: unknown, key: string, read: (key: string, entry: unknown) => void) => {
     if (value === undefined) return;

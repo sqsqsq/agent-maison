@@ -49,7 +49,7 @@ async function inProject(body: (projectRoot: string, source: string, extensionDi
   }));
   write(path.join(source, 'manifest.yaml'), YAML.stringify({
     schema_version: '2.0', kind: 'plugin', name: 'ux', version: '1.0.0',
-    provides: { skills: ['ux'] },
+    provides: { skills: { ux: 'skills/ux/SKILL.md' } },
     bindings: {
       read: { at, kind: 'knowledge', ref: 'knowledge/intake.md', enabled_by_default: true },
       fill: { at, kind: 'action', ref: 'ux', enabled_by_default: true },
@@ -97,7 +97,7 @@ function dynamicSource(source: string, version: string, fail = false): void {
   const output = 'knowledge/guide.md';
   const index = 'knowledge/index.json';
   write(path.join(source, 'manifest.yaml'), YAML.stringify({
-    schema_version: '2.0', kind: 'plugin', name: 'ux', version, provides: { skills: ['ux'] },
+    schema_version: '2.0', kind: 'plugin', name: 'ux', version, provides: { skills: { ux: 'skills/ux/SKILL.md' } },
     bindings: {
       read: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref: output, enabled_by_default: true },
       fill: { at, kind: 'action', ref: 'ux', enabled_by_default: true },
@@ -433,6 +433,98 @@ const cases = [
     }),
   },
   {
+    name: 'CLI 先拒绝缺少入口的包，同版本修复后按自定义路径准备 Skill 并独立诊断未知时点',
+    run: () => inProject((project, source, root) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const custom = 'base/recipes/SKILL.md';
+      raw.provides.skills.ux = custom;
+      raw.bindings.unsupported = { ...raw.bindings.fill, at: 'component-design.unavailable@1' };
+      write(manifest, YAML.stringify(raw));
+      const bad = runCli(project, 'install', source, 'ux');
+      assert.equal(bad.status, 1, bad.stderr);
+      for (const location of [manifest, 'provides.skills.ux', custom]) assert(bad.stderr.includes(location), bad.stderr);
+      assert(!fs.existsSync(root));
+      assert(!fs.existsSync(path.join(project, 'AGENTS.md')));
+      write(path.join(source, custom), '# supported action');
+      const good = cli(project, 'install', source, 'ux');
+      assert(good.mutation.outcomes[0].incompatibleBindings.some((item: { id: string }) => item.id === 'unsupported'));
+      assert.equal(cli(project, 'prepare-skill', '--plugin', 'ux', '--skill', 'ux').path, `doc/extensions/ux/${custom}`);
+      const bindings = publishedBindings(project);
+      assert.equal(bindings.find(item => item.id === 'fill')?.absPath, path.join(root, 'ux', custom));
+      assert(bindings.find(item => item.id === 'fill')?.enabled);
+      assert(!bindings.find(item => item.id === 'unsupported')?.enabled);
+    }),
+  },
+  {
+    name: '坏新版不清理孤儿或撤旧桥，旧数组普通包可由同源映射新版替换',
+    run: () => inProject((project, source, root) => {
+      git(project, 'init', '-q');
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      const local = 'node_modules/pending/SKILL.md';
+      const srcManifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(srcManifest, 'utf8'));
+      raw.version = '2.0.0';
+      raw.provides.skills.ux = local;
+      write(srcManifest, YAML.stringify(raw));
+      write(path.join(source, local), '# local-only');
+      const orphan = path.join(root, 'orphan/node_modules/residual');
+      write(orphan, '# orphan');
+      const ignore = path.join(root, '.gitignore');
+      const currentIgnore = fs.readFileSync(ignore, 'utf8');
+      write(ignore, currentIgnore.replace('# END AgentMaison extension management', '# plugin: orphan\n/orphan/node_modules/\n# END AgentMaison extension management'));
+      const installedManifest = path.join(root, 'ux/manifest.yaml');
+      const teamManifest = path.join(root, 'manifest.yaml');
+      const originals = [installedManifest, teamManifest, ignore, orphan, path.join(root, 'ux/skills/ux/SKILL.md'),
+        path.join(root, 'ux/knowledge/guide.md'), path.join(project, 'AGENTS.md'), path.join(project, '.claude/commands/ux.md'),
+        path.join(project, '.agents/skills/ux/SKILL.md')].map(file => [file, fs.readFileSync(file)] as const);
+      const bad = runCli(project, 'install', source, 'ux');
+      assert.equal(bad.status, 1, bad.stderr);
+      assert(bad.stderr.includes(local), bad.stderr);
+      assert.match(bad.stderr, /不会随包导入/);
+      for (const [file, bytes] of originals) assert.deepEqual(fs.readFileSync(file), bytes, file);
+      assert(!fs.existsSync(path.join(root, '.manifest-upgrades')));
+
+      const old = YAML.parse(fs.readFileSync(installedManifest, 'utf8'));
+      old.provides.skills = ['ux'];
+      const legacyBytes = YAML.stringify(old);
+      write(installedManifest, legacyBytes);
+      const registered = YAML.parse(fs.readFileSync(teamManifest, 'utf8'));
+      registered.plugins.ux.files['manifest.yaml'] = createHash('sha256').update(legacyBytes).digest('hex');
+      write(teamManifest, YAML.stringify(registered));
+      raw.provides.skills.ux = 'skills/ux/SKILL.md';
+      write(srcManifest, YAML.stringify(raw));
+      const upgraded = cli(project, 'install', source, 'ux');
+      assert.equal(upgraded.mutation.outcomes[0].state, 'enabled');
+      assert(upgraded.cleaned.some((entry: { plugin: string; state: string }) => entry.plugin === 'orphan' && entry.state === 'removed'));
+      assert.equal(YAML.parse(fs.readFileSync(installedManifest, 'utf8')).version, '2.0.0');
+    }),
+  },
+  {
+    name: '就地登记拒绝存在于排除目录及本地输出中的 Skill',
+    run: () => inProject((project, source, root) => {
+      cli(project, 'init');
+      const installed = path.join(root, 'ux');
+      fs.cpSync(source, installed, { recursive: true });
+      const plugin = path.join(installed, 'manifest.yaml');
+      const host = path.join(root, 'manifest.yaml');
+      const before = fs.readFileSync(host);
+      const raw = YAML.parse(fs.readFileSync(plugin, 'utf8'));
+      raw.activation = { steps: [{ id: 'local', scope: 'local', cwd: '.', run: ['node', 'build.cjs'],
+        outputs: ['package-local'], ready: { version_file: 'package-local/index.json' } }] };
+      for (const candidate of ['node_modules/cache/SKILL.md', 'base/.npm-cache/SKILL.md', 'package-local/SKILL.md']) {
+        raw.provides.skills.ux = candidate;
+        write(plugin, YAML.stringify(raw));
+        write(path.join(installed, candidate), '# exists on disk');
+        assert.throws(() => state(project, 'install', { source: installed }), error =>
+          (error as Error).message.includes(candidate) && (error as Error).message.includes('不会随包导入'));
+        assert.deepEqual(fs.readFileSync(host), before);
+        assert.equal(fs.readFileSync(path.join(installed, candidate), 'utf8'), '# exists on disk');
+      }
+    }),
+  },
+  {
     name: 'same-version drift is refused and an upgraded disabled switch and host changes survive',
     run: () => inProject((project, source, root) => {
       state(project, 'install', { source, noEnable: true });
@@ -454,6 +546,35 @@ const cases = [
       assert.equal(installed.version, undefined);
       assert(state(project, 'uninstall').retained.some(item => item.path.endsWith('knowledge/intake.md')));
       assert.equal(fs.readFileSync(path.join(root, 'ux/knowledge/intake.md'), 'utf8'), 'edited by host');
+    }),
+  },
+  {
+    name: '同源同版本重装校验宿主已经改过且将保留的插件 Skill 清单',
+    run: () => inProject((project, source, root) => {
+      const alternative = 'alternative/SKILL.md';
+      write(path.join(source, alternative), '# Alternate packaged Skill');
+      state(project, 'install', { source });
+      const manifest = path.join(root, 'ux/manifest.yaml');
+      const host = path.join(root, 'manifest.yaml');
+      const persisted = fs.readFileSync(host);
+      const retained = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      retained.provides.skills.ux = alternative;
+      const valid = YAML.stringify(retained);
+      write(manifest, valid);
+      assert.equal(state(project, 'install', { source }).outcomes[0].state, 'enabled');
+      assert.equal(fs.readFileSync(manifest, 'utf8'), valid);
+      assert.equal(publishedBindings(project).find(item => item.id === 'fill')?.absPath, path.join(root, 'ux', alternative));
+
+      retained.provides.skills.ux = 'missing/SKILL.md';
+      const invalid = YAML.stringify(retained);
+      write(manifest, invalid);
+      assert.throws(() => state(project, 'install', { source }), error => {
+        const message = (error as Error).message;
+        return [manifest, 'provides.skills.ux', 'missing/SKILL.md'].every(part => message.includes(part));
+      });
+      assert.equal(fs.readFileSync(manifest, 'utf8'), invalid);
+      assert.deepEqual(fs.readFileSync(host), persisted);
+      assert(!fs.existsSync(path.join(root, '.manifest-upgrades')));
     }),
   },
   {
@@ -485,14 +606,49 @@ const cases = [
         'doc/extensions/bare-guide/skills/bare-guide/SKILL.md');
       const manifest = path.join(root, 'bare-guide/manifest.yaml');
       const plugin = YAML.parse(fs.readFileSync(manifest, 'utf8'));
-      assert.deepEqual(plugin.provides.skills, ['bare-guide']);
+      assert.deepEqual(plugin.provides.skills, { 'bare-guide': 'skills/bare-guide/SKILL.md' });
       assert.equal(plugin.activation, undefined);
+      const handWritten = 'handwritten/SKILL.md';
+      plugin.provides.skills['bare-guide'] = handWritten;
+      write(path.join(root, 'bare-guide', handWritten), '# Hosted manual entry');
       plugin.bindings = { fill: { at, kind: 'action', ref: 'bare-guide' } };
       const edited = YAML.stringify(plugin);
       write(manifest, edited);
       cli(project, 'install', bare);
       assert.equal(fs.readFileSync(manifest, 'utf8'), edited);
+      assert.equal(cli(project, 'prepare-skill', '--plugin', 'bare-guide', '--skill', 'bare-guide').path,
+        `doc/extensions/bare-guide/${handWritten}`);
+      assert.equal(fs.readFileSync(path.join(root, 'bare-guide', handWritten), 'utf8'), '# Hosted manual entry');
       assert(!publishedBindings(project)[0].enabled);
+    }),
+  },
+  {
+    name: '保留的旧数组裸 Skill 拒绝重装，卸载后新装可准备入口',
+    run: () => inProject((project, source, root) => {
+      const bare = path.join(source, 'bare');
+      const entry = 'skills/bare-guide/SKILL.md';
+      write(path.join(bare, 'SKILL.md'), '---\nname: bare-guide\n---\nCall deliberately.\n');
+      cli(project, 'install', bare);
+      const manifest = path.join(root, 'bare-guide/manifest.yaml');
+      const plugin = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      plugin.provides.skills = ['bare-guide'];
+      const old = YAML.stringify(plugin);
+      write(manifest, old);
+      const host = path.join(root, 'manifest.yaml');
+      const registered = YAML.parse(fs.readFileSync(host, 'utf8'));
+      registered.plugins['bare-guide'].files['manifest.yaml'] = createHash('sha256').update(old).digest('hex');
+      write(host, YAML.stringify(registered));
+      const originals = [manifest, host, path.join(root, 'bare-guide', entry), path.join(project, '.agents/skills/bare-guide/SKILL.md')]
+        .map(file => [file, fs.readFileSync(file)] as const);
+      const bad = runCli(project, 'install', bare);
+      assert.equal(bad.status, 1, bad.stderr);
+      assert.match(bad.stderr, /provides\.skills.*先卸载再安装/);
+      for (const [file, bytes] of originals) assert.deepEqual(fs.readFileSync(file), bytes, file);
+      assert.equal(cli(project, 'uninstall', 'bare-guide').mutation.outcomes[0].state, 'uninstalled');
+      assert(!fs.existsSync(manifest));
+      cli(project, 'install', bare);
+      assert.equal(cli(project, 'prepare-skill', '--plugin', 'bare-guide', '--skill', 'bare-guide').path,
+        `doc/extensions/bare-guide/${entry}`);
     }),
   },
   {

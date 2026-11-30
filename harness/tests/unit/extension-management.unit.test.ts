@@ -9,6 +9,7 @@ import { clearFrameworkConfigCache } from '../../config';
 import { detectRepoLayout } from '../../repo-layout';
 import { initExtension, materializeExtensions } from '../../scripts/extension';
 import { formatExtensionInspection, inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
+import { putPlugin } from './extension-test-fixture';
 
 const FRAMEWORK_DIR = detectRepoLayout(__dirname).frameworkRoot;
 
@@ -97,7 +98,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       write(path.join(root, 'doc/extensions/manifest.yaml'), YAML.stringify({ schema_version: '2.0', kind: 'host',
         plugins: { demo: { source: 'fixture', enabled: true, bindings: {}, files: {}, in_place: true } } }));
       write(path.join(root, 'doc/extensions/demo/manifest.yaml'), YAML.stringify({ schema_version: '2.0', kind: 'plugin',
-        name: 'demo', version: '1', provides: { skills: ['listed', 'missing'] } }));
+        name: 'demo', version: '1', provides: { skills: { listed: 'skills/listed/SKILL.md', missing: 'skills/missing/SKILL.md' } } }));
       write(path.join(root, 'doc/extensions/demo/skills/listed/SKILL.md'), '# Listed\n');
       const result = inspectInstanceExtensions(root, FRAMEWORK_DIR);
       assert(!result.rows.some(item => item.ability === 'orphan'));
@@ -121,7 +122,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       write(path.join(root, 'doc/extensions/manifest.yaml'), YAML.stringify({ schema_version: '2.0', kind: 'host',
         plugins: { customer: { source: 'fixture', enabled: true, bindings: { global: true, spec: true }, files: {}, in_place: true } } }));
       write(path.join(root, 'doc/extensions/customer/manifest.yaml'), YAML.stringify({ schema_version: '2.0', kind: 'plugin',
-        name: 'customer', version: '1', provides: { skills: ['customer'] },
+        name: 'customer', version: '1', provides: { skills: { customer: 'skills/customer/SKILL.md' } },
         bindings: {
           global: { at: 'project.entry@1', kind: 'knowledge', ref: 'knowledge/global.md' },
           spec: { at: 'feature.before_phase_work@1', phase: 'spec', kind: 'knowledge', ref: 'knowledge/spec.md' },
@@ -138,6 +139,59 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(!agents.includes('doc/extensions/customer/knowledge/spec.md'));
       fs.rmSync(root, { recursive: true, force: true });
       clearFrameworkConfigCache();
+    },
+  },
+  {
+    name: '按插件检视用 pluginId 归属桥、同名冲突、不支持 adapter 及已知孤儿',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-inspect-ownership-'));
+      try {
+        config(root);
+        putPlugin(root, 'devops', {
+          declaration: { provides: { skills: { story: 'base/tools/SKILL.md', coding: 'reports/daily/SKILL.md' } } },
+          files: { 'base/tools/SKILL.md': '# Story\n', 'reports/daily/SKILL.md': '# Reports\n' },
+        });
+        putPlugin(root, 'neighbor', {
+          declaration: { provides: { skills: { meeting: 'packs/tools/SKILL.md' } } },
+          files: { 'packs/tools/SKILL.md': '# Neighbor\n' },
+        });
+        putPlugin(root, 'devops-orphan', {
+          declaration: { provides: { skills: { retired: 'old/SKILL.md' } } },
+          files: { 'old/SKILL.md': '# Retired\n' },
+        });
+        materializeExtensions(root, FRAMEWORK_DIR);
+        const ownOrphan = '.claude/commands/retired.md';
+        fs.appendFileSync(path.join(root, ownOrphan), '# Handwritten change\n');
+        putPlugin(root, 'devops-orphan', { selection: { enabled: false } });
+        const oldOrphan = '.claude/commands/old.md';
+        write(path.join(root, oldOrphan), '---\n# agent-maison:instance-extension-bridge {"kind":"command","bridgeId":"old"}\n---\n');
+        const target = '.claude/commands/story.md';
+        fs.appendFileSync(path.join(root, target), '# Handwritten change\n');
+        write(path.join(root, '.claude/commands/meeting.md'), '# Neighbor entry\n');
+        const configFile = path.join(root, 'framework.config.json');
+        const data = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        data.materialized_adapters.push('unsupported');
+        write(configFile, JSON.stringify(data));
+        clearFrameworkConfigCache();
+
+        const all = inspectInstanceExtensions(root, FRAMEWORK_DIR);
+        const devops = inspectInstanceExtensions(root, FRAMEWORK_DIR, { ability: 'devops' });
+        const bridgeRows = devops.rows.filter(row => row.type === 'bridge');
+        assert.strictEqual(bridgeRows.length, 4);
+        assert(bridgeRows.every(row => row.pluginId === 'devops'));
+        assert.deepStrictEqual(devops.findings, all.findings.filter(item => item.pluginId === 'devops'));
+        assert(devops.findings.some(item => item.code === 'extension_bridge_name_conflict' && item.message.includes('/ext-coding')));
+        assert.strictEqual(devops.findings.filter(item => item.code === 'extension_bridge_adapter_unsupported').length, 2);
+        assert(devops.findings.some(item => item.path === target && item.overwriteAllowed));
+        assert(devops.overwriteCommand?.includes(target) && !devops.overwriteCommand.includes('meeting.md'));
+        assert(all.findings.some(item => item.path === oldOrphan && !item.pluginId && !item.overwriteAllowed));
+        const orphan = inspectInstanceExtensions(root, FRAMEWORK_DIR, { ability: 'devops-orphan' });
+        assert(orphan.findings.some(item => item.path === ownOrphan && !item.overwriteAllowed));
+        assert(!orphan.findings.some(item => item.path === oldOrphan));
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
     },
   },
 ];

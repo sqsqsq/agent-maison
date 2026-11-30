@@ -1,4 +1,5 @@
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
+import { testCliArgs } from '../utils/test-cli-args';
 // ============================================================================
 // adapter-bridge — 包内 Skill 登记与 bridge id 冲突解析
 // ============================================================================
@@ -24,6 +25,8 @@ import { detectRepoLayout } from '../../repo-layout';
 import { clearFrameworkConfigCache } from '../../config';
 import { resolveRenderBridgeAdapters } from '../../scripts/render-agents-md';
 import { materializeExtensions } from '../../scripts/extension';
+import { maintainExtensionIgnore } from '../../scripts/utils/extension-lifecycle';
+import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { git, provisionFrameworkUnder } from '../utils/real-chain-host';
 
 const FRAMEWORK_DIR = detectRepoLayout(__dirname).frameworkRoot;
@@ -50,7 +53,8 @@ function write(p: string, body: string): void {
 
 const skills = (root: string) => loadInstanceExtensions(root).manualSkills;
 function putSkill(root: string, id: string, content: string) {
-  putPlugin(root, 'provider-' + id, { declaration: { provides: { skills: [id] } }, files: { [`skills/${id}/SKILL.md`]: content } });
+  const relative = `skills/${id}/SKILL.md`;
+  putPlugin(root, 'provider-' + id, { declaration: { provides: { skills: { [id]: relative } } }, files: { [relative]: content } });
 }
 
 const cases: Array<{ name: string; run: () => void }> = [
@@ -383,6 +387,120 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(untouched.untouchedFiles.some(item => item.endsWith('manual/SKILL.md')));
       assert.strictEqual(fs.readFileSync(manual, 'utf8'), '# user file\n');
       fs.rmSync(root, { recursive: true, force: true });
+    },
+  },
+  {
+    name: '按实际冲突逐文件覆盖、整批预检零写入，含空格路径的回执命令可原样执行',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ext-overwrite-'));
+      try {
+        const { frameworkRoot, harnessDir } = provisionFrameworkUnder(root, { linkDependencies: true });
+        const runCli = (...args: string[]) => spawnSync(process.execPath, [
+          ...testCliArgs(path.join(FRAMEWORK_DIR, 'harness/scripts/extension.ts')), ...args, '--project-root', root,
+        ], { cwd: harnessDir, encoding: 'utf8', timeout: 10_000, windowsHide: true });
+        const read = (relative: string) => fs.readFileSync(path.join(root, relative), 'utf8');
+        const put = (relative: string, body: string) => write(path.join(root, relative), body);
+        const materialize = (overwrite: readonly string[] = []) => materializeExtensions(root, frameworkRoot, undefined, undefined, overwrite) as {
+          bridges: EmitInstanceSkillBridgeResult[]; overwriteCommand?: string;
+        };
+        put('framework.config.json', JSON.stringify({
+          project_profile: { name: 'generic' },
+          materialized_adapters: ['deepseek-harness', 'opencode', 'generic', 'claude'],
+          paths: { agent_bundle_root: 'owner tools' },
+        }));
+        putPlugin(root, 'devops', {
+          declaration: { provides: { skills: { story: 'base/real/SKILL.md', account: 'reports/daily/SKILL.md', linked: 'link/SKILL.md' } } },
+          files: { 'base/real/SKILL.md': '# Story\n', 'reports/daily/SKILL.md': '# Account\n', 'link/SKILL.md': '# Link\n' },
+        });
+        materialize();
+        const unmarked = '.dsh/skills/story/SKILL.md';
+        const obsoleteMarker = '.opencode/skill/story/SKILL.md';
+        const edited = 'owner tools/skills/story/SKILL.md';
+        const selected = [unmarked, obsoleteMarker, edited];
+        const canonical = selected.map(read);
+        const oldOrphan = '.opencode/skill/retired/SKILL.md';
+        const malformed = '---\n# agent-maison:instance-extension-bridge {"kind":"skill_stub","bridgeId":"story"}\n---\n';
+        put(oldOrphan, malformed);
+        put(unmarked, '# 旧版薄入口\n');
+        put(obsoleteMarker, malformed);
+        put(edited, read(edited) + '\n手写修改\n');
+        const unsafe = '.claude/commands/story.md';
+        fs.unlinkSync(path.join(root, unsafe));
+        put(unsafe + '/keep.txt', '目录内文件\n');
+        const linkedDir = 'owner tools/skills/linked';
+        const linked = linkedDir + '/SKILL.md';
+        fs.unlinkSync(path.join(root, linked));
+        fs.rmdirSync(path.join(root, linkedDir));
+        put('link-target/SKILL.md', '# Outside adapter\n');
+        fs.symlinkSync(path.join(root, 'link-target'), path.join(root, linkedDir), process.platform === 'win32' ? 'junction' : 'dir');
+        const preserved = [...selected, oldOrphan, unsafe + '/keep.txt', linked] as const;
+        const before = preserved.map(read);
+
+        const receipt = materialize();
+        assert.deepStrictEqual(preserved.map(read), before);
+        const conflicts = receipt.bridges.flatMap(bridge => bridge.conflicts);
+        assert.deepStrictEqual(conflicts.filter(item => item.overwriteAllowed).map(item => [item.path, item.state]),
+          [[unmarked, 'unowned'], [obsoleteMarker, 'drifted'], [edited, 'drifted']]);
+        assert(conflicts.every(item => !item.written));
+        assert(conflicts.some(item => item.path === oldOrphan && !item.overwriteAllowed && !item.pluginId));
+        for (const relative of [unsafe, linked]) {
+          assert(conflicts.some(item => item.path === relative && item.state === 'unsafe' && !item.overwriteAllowed));
+          assert(!receipt.overwriteCommand?.includes(relative));
+        }
+        assert(receipt.overwriteCommand?.includes(`"${edited}"`));
+        assert.strictEqual(receipt.overwriteCommand, inspectInstanceExtensions(root, frameworkRoot).overwriteCommand);
+
+        const rootEntry = '# Host entry\n';
+        put('AGENTS.md', rootEntry);
+        const ordinaryMissing = '.dsh/skills/account/SKILL.md';
+        fs.unlinkSync(path.join(root, ordinaryMissing));
+        git(root, ['init', '-q']);
+        const deletedCache = 'doc/extensions/deleted-demo/node_modules/keep.txt';
+        maintainExtensionIgnore(path.join(root, 'doc/extensions'), [['deleted-demo', []]]);
+        put(deletedCache, '# Pending orphan cleanup\n');
+        const command = runCli('materialize', '--overwrite', unmarked, '--overwrite', unsafe);
+        assert.strictEqual(command.status, 1, String(command.error ?? (command.stderr + command.stdout)));
+        assert(command.stderr.includes(unsafe), command.stderr);
+        for (const invalid of [oldOrphan, linked, '../outside.md']) assert.throws(
+          () => materialize([unmarked, invalid]),
+          (error: Error) => error.message.includes(invalid),
+        );
+        assert.deepStrictEqual(preserved.map(read), before);
+        assert.strictEqual(read('AGENTS.md'), rootEntry);
+        assert(!fs.existsSync(path.join(root, ordinaryMissing)));
+        assert.strictEqual(read(deletedCache), '# Pending orphan cleanup\n');
+
+        const manual = '.claude/commands/account.md';
+        put(manual, '# New host entry, never authorized\n');
+        const applied = spawnSync(receipt.overwriteCommand!, { cwd: root, encoding: 'utf8', shell: true, timeout: 10_000, windowsHide: true });
+        assert.strictEqual(applied.status, 0, String(applied.error ?? (applied.stderr + applied.stdout)));
+        const assertBridgeContents = () => {
+          assert.deepStrictEqual(selected.map(read), canonical);
+          assert.deepStrictEqual(preserved.slice(selected.length).map(read), before.slice(selected.length));
+          assert.strictEqual(read(manual), '# New host entry, never authorized\n');
+        };
+        assertBridgeContents();
+        assert(materialize(selected).bridges.every(bridge => bridge.filesWritten.length === 0));
+        assertBridgeContents();
+        assert(!fs.existsSync(path.join(root, deletedCache)));
+        const verify = runCli('verify', '--json');
+        assert.strictEqual(verify.status, 0, verify.stderr + verify.stdout);
+        const report = JSON.parse(verify.stdout).inspection;
+        assert(report.overwriteCommand.includes(manual) && !report.overwriteCommand.includes(oldOrphan));
+        assert(report.findings.some((finding: { path?: string; suggestion?: string }) =>
+          finding.path === unsafe && finding.suggestion?.includes('手工处理')));
+        assert(report.findings.some((finding: { path?: string; suggestion?: string }) =>
+          finding.path === oldOrphan && finding.suggestion?.includes('手工处理')));
+
+        putPlugin(root, 'devops', { selection: { enabled: false } });
+        materialize();
+        assert(selected.every(relative => !fs.existsSync(path.join(root, relative))));
+        assert.strictEqual(read(manual), '# New host entry, never authorized\n');
+        assert.strictEqual(read(oldOrphan), malformed);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
     },
   },
   {

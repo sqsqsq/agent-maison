@@ -7,6 +7,8 @@ import { protocolFile, regenerateExtensionProtocol } from '../generate-extension
 test('发布件 Extension 接入协议的宿主字段、插件字段和时点表跟随 schema', () => {
   const markdown = fs.readFileSync(protocolFile, 'utf8');
   assert.equal(regenerateExtensionProtocol(markdown), markdown, '运行 node scripts/generate-extension-protocol.mjs 刷新生成区段');
+  assert.match(markdown, /\x60provides\.skills\x60 \|[^\n]*Skill ID 到本包入口路径的映射/);
+  assert.match(markdown, /\x60provides\.skills\.<Skill ID>\x60 \|[^\n]*插件根相对路径/);
 });
 
 test('Extension 协议正文包含随包 design-notes 完整示例', () => {

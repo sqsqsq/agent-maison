@@ -7,6 +7,8 @@ Define how locally installed instance contributions are selected, handed to exis
 
 Framework 3.1 MUST load schema `2.0` with a top-level `kind: host` manifest and a `kind: plugin` manifest in each registered, same-named plugin directory. The host manifest owns installation source, team selection, timing overrides, and package-relative import fingerprints. Each plugin manifest owns identity, version, bindings, declared resources, and steps. The loader MUST resolve declared package paths within that package. Repository delivery paths, including MCP outputs, remain relative to the project root. It MUST reject unknown fields in closed structures and forbidden MCP connection or credential fields. An unused or absent extension root MUST yield an empty bundle.
 
+The optional `provides.skills` field MUST be a mapping from valid Skill IDs to safe, readable, regular `SKILL.md` files relative to the plugin root. A provider MAY choose any package directory meeting those requirements. All consumers of the entry, including manual bridges and Skill action bindings, MUST use the loader's resolution. A Skill action binding MUST refer to the declared Skill ID.
+
 #### Scenario: An existing host installs Framework 3.1 over 3.0
 - **WHEN** the configured extension root contains a flat 1.0 manifest or an earlier internal layout
 - **THEN** the loader leaves the files, existing bridges, and request records untouched and reports a manual onboarding diagnostic
@@ -25,21 +27,24 @@ Framework 3.1 MUST load schema `2.0` with a top-level `kind: host` manifest and 
 
 ### Requirement: Materialization uses registered packages and protects owned derivatives
 
-For each supported project-level `materialized_adapters[]`, bridge materialization MUST project the selected manual Skills from enabled registered plugins. A bridge MUST prepare its plugin at actual invocation when necessary. Generated bridges MUST carry ownership metadata. Materialization MAY refresh or remove an unchanged marked derivative and MUST preserve marked derivatives with content drift and unmarked files.
+For each supported project-level `materialized_adapters[]`, bridge materialization MUST project the selected manual Skills from enabled registered plugins. A bridge MUST prepare its plugin at actual invocation when necessary. Generated bridges MUST carry ownership metadata. Materialization MAY refresh or remove an unchanged marked derivative. A colliding file with missing, obsolete or unrecognized ownership metadata or changed content MUST be preserved by default. Only `materialize` MAY replace such a file, after the maintainer explicitly passes its current project-relative target path via `--overwrite` and it passes target and filesystem checks. The complete batch MUST be validated before orphan cleanup or other writes.
 
 #### Scenario: All project adapters receive a declared skill
 - **WHEN** an enabled plugin declares an existing Skill and the project declares multiple materialized adapters
 - **THEN** each supported adapter receives its canonical bridge and the project entry lists the Skill
 
-#### Scenario: Drift is never destroyed
-- **WHEN** a previously generated marked bridge has manual content changes or a colliding target is unmarked
-- **THEN** materialization reports the path and preserves the file
+#### Scenario: Explicit authorization applies only to current, writable collision paths
+- **WHEN** a current target collides with a changed, unmarked, or legacy-marked file
+- **THEN** ordinary materialization reports the adapter, path and whether the bridge was written, preserving the colliding file
+- **AND** the overwrite command includes only current and safely writable collision paths, and legacy or drifted historical paths outside the target set and unsafe targets require manual handling
+- **AND** after a valid explicit overwrite, the selected files carry current ownership metadata and follow the managed bridge lifecycle
+- **AND** an invalid path in a batch causes the whole invocation to fail before any write
 
 > **Enforced by:** `harness/scripts/render-agents-md.ts`, `harness/scripts/utils/instance-skill-bridge.ts`, `/extension materialize`
 
 ### Requirement: Inspect and reconciliation derive facts from the active worktree
 
-The underlying inspection and validation routines MUST leave extension resources untouched. The management entry may collect a deleted plugin’s attributable local leftovers before reporting. `/extension inspect` MUST derive machine JSON and a human table from the manifest, loaded bundle, project adapter declarations, generated bridges, and produced files. Each row MUST include type, source, effective timing, consumer, strength (`available|scheduled|evidenced`), and status. A timing with no real consumer MUST report its cause and remain unscheduled. Evidence of a previous artifact on disk MUST be distinguished from the delivery and result of a specific request. Directory/manifest drift, missing/stale/orphan bridges, bad references, action visibility source, and M7 seam consumers MUST be shown. Reconciliation findings MUST flow through the existing `check-extensions` CheckResult channel and MUST NOT create a second ledger or checker framework.
+The underlying inspection and validation routines MUST leave extension resources untouched. The management entry may collect a deleted plugin’s attributable local leftovers before reporting. `/extension inspect` MUST derive machine JSON and a human table from the manifest, loaded bundle, project adapter declarations, generated bridges, and produced files. Each row MUST include type, source, effective timing, consumer, strength (`available|scheduled|evidenced`), and status. A timing with no real consumer MUST report its cause and remain unscheduled. Evidence of a previous artifact on disk MUST be distinguished from the delivery and result of a specific request. Directory/manifest drift, missing/stale/orphan bridges, bad references, action visibility source, and M7 seam consumers MUST be shown. Bridge rows and adapter support and drift findings MUST use actual plugin attribution. Findings with no attributable plugin MUST appear only in unfiltered inspection. Reconciliation findings MUST flow through the existing `check-extensions` CheckResult channel and MUST NOT create a second ledger or checker framework.
 
 #### Scenario: M7 consumer is explicit
 - **WHEN** an action produces a requirement materialization or blueprint feedback artifact
@@ -118,6 +123,8 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 ### Requirement: Local installation is scoped, repeatable, and safe to remove
 
 The `/extension` CLI and materialized adapter entry points MUST provide install, inspect, enable, disable, and uninstall operations, with equivalent natural-language intent reaching the same operation. Install MUST accept a local source manifest or a valid bare Skill, verify the target release can read the needed schema before writing, and import selected resources within the configured path and resolved link boundaries. The host manifest MUST own per-package installation identity, team and binding choices, overrides, and package-relative import fingerprints. Inspect derives lifecycle facts from the current worktree and any in-flight operation or request. First install of a manifest-backed package applies explicit source defaults through enable unless requested to install only. A bare Skill MUST publish only its manual entry at first install, with no extension command invoked or automatic binding declared. Selection updates and manifest writes MUST preserve unrelated declarations and user documents. Reinstallation keeps existing choices and disables newly introduced automatic bindings by default. Failed or interrupted changes MUST be recoverable against the manifest and files.
+
+Preflight MUST validate all declared Skill entries in the manifest and files that would actually apply after import, in-place registration, or bare source reinstallation. A file excluded from import, including package dependencies, npm cache, or a declared local output, MUST fail this check under either import or in-place registration. Bad Skill declarations MUST identify the declaration and available ID and path, then fail before any persistent write. A bare Skill reinstall with a legacy array declaration MUST preserve the current installation and direct the maintainer to uninstall before installing again. Unsupported host binding timings remain per-binding diagnostics.
 
 #### Scenario: A bare source describes an optional automatic command
 - **WHEN** a bare Skill describes an additional capability or contains an install script

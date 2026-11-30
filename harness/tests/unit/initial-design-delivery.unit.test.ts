@@ -295,7 +295,7 @@ cases.push({
       const skill = 'doc/extensions/ux/skills/ux/SKILL.md';
       const manifest = 'doc/extensions/manifest.yaml';
       putPlugin(project.root, 'ux', { declaration: {
-        provides: { skills: ['ux'] },
+        provides: { skills: { ux: 'skills/ux/SKILL.md' } },
         bindings: { fill: { at: 'component-design.before_discovery@1', kind: 'action', ref: 'ux' } },
       }, files: { 'skills/ux/SKILL.md': '# Original UX action\n' } });
       putPlugin(project.root, 'host-background', { declaration: { bindings: {

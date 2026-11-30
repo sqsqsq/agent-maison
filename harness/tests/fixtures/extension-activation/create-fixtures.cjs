@@ -33,7 +33,7 @@ function createFixtures(dest, { version = '1', includeNpm = true } = {}) {
   const log = path.join(dest, 'steps.jsonl');
   if (!fs.existsSync(kv)) write(dest, 'kv.json', { control: 'keep' });
   write(knowledge, 'manifest.yaml', {
-    schema_version: '2.0', kind: 'plugin', name: k, version, provides: { skills: [k] },
+    schema_version: '2.0', kind: 'plugin', name: k, version, provides: { skills: { [k]: `${packageRoot(k)}/SKILL.md` } },
     bindings: { guide: { at: 'feature.before_phase_work@1', phase: 'coding',
       kind: 'knowledge', ref: guide, enabled_by_default: true } },
     activation: { steps: [{ id: 'build-guide', cwd: packageRoot(k), scope: 'local',
@@ -85,7 +85,7 @@ if (process.env.MAISON_TEST_FAIL_K === '1') process.exitCode = 31;
     packages: { '': packageJson, [`node_modules/${dependency}`]: { version: depVersion, resolved: dependencySpecifier, integrity } },
   });
   write(npm, 'manifest.yaml', {
-    schema_version: '2.0', kind: 'plugin', name: n, version, provides: { skills: [n] },
+    schema_version: '2.0', kind: 'plugin', name: n, version, provides: { skills: { [n]: `${packageRoot(n)}/SKILL.md` } },
     bindings: { action: { at, kind: 'action', ref: n, enabled_by_default: true } },
     activation: { steps: [
       { id: 'install-dependencies', cwd: packageRoot(n), scope: 'local',

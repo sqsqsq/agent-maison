@@ -226,7 +226,7 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       const intake = 'knowledge/intake.md', constraints = 'knowledge/constraints.md', skill = 'skills/contract-examples/SKILL.md';
       const knowledge = { at: 'component-design.before_discovery@1', kind: 'knowledge', enabled_by_default: true };
       const manifest = {
-        provides: { skills: ['contract-examples'] },
+        provides: { skills: { 'contract-examples': 'skills/contract-examples/SKILL.md' } },
         bindings: {
           background: { ...knowledge, ref: 'knowledge/host-design.md' },
           intake: { ...knowledge, ref: intake },

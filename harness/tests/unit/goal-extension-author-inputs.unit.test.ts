@@ -165,7 +165,7 @@ function pluginFixture(id: string, bindings: Record<string, unknown>, files: Rec
       [id]: { source: id, enabled: true, bindings: Object.fromEntries(Object.keys(bindings).map(binding => [binding, true])), files: {} },
     } }),
     [`doc/extensions/${id}/manifest.yaml`]: YAML.stringify({ schema_version: '2.0', kind: 'plugin', name: id, version: '1.0.0', bindings,
-      provides: { skills } }),
+      provides: { skills: Object.fromEntries(skills.map(skill => [skill, `skills/${skill}/SKILL.md`])) } }),
     ...Object.fromEntries(Object.entries(files).map(([name, data]) => [`doc/extensions/${id}/${name}`, data])),
   };
 }

@@ -3,11 +3,11 @@
 schema_version: "2.0"
 kind: plugin
 name: ux-behavior-spec
-version: "0.2.0"
+version: "0.2.1"
 description: 可选 UX 行为交接能力的实例扩展源码
 provides:
   skills:
-    - ux-behavior-spec
+    ux-behavior-spec: skills/ux-behavior-spec/SKILL.md
 bindings:
   read-upstream:
     at: component-design.before_discovery@1

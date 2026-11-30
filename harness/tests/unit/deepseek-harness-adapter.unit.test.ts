@@ -179,7 +179,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert.strictEqual(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), entry);
       assert.strictEqual(fs.readFileSync(path.join(root, '.dsh/skills/user-owned/SKILL.md'), 'utf8'), '# User skill\n');
 
-      const extension = putPlugin(root, 'customer', { declaration: { provides: { skills: ['customer-context'] } },
+      const extension = putPlugin(root, 'customer', { declaration: { provides: { skills: { 'customer-context': 'skills/customer-context/SKILL.md' } } },
         files: { 'skills/customer-context/SKILL.md': '# Customer context' } });
       const source = path.join(extension, 'skills/customer-context/SKILL.md');
       const options = { repoRoot: root, frameworkDir: FRAMEWORK_ROOT, agentAdapter: ADAPTER };

@@ -964,7 +964,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const root = mkTmp();
       const layout = detectRepoLayout(path.join(__dirname, '../..'));
       const skillSlug = 'wallet-sdk-onboarding';
-      putPlugin(root, 'wallet-kit', { declaration: { provides: { skills: [skillSlug] } },
+      putPlugin(root, 'wallet-kit', { declaration: { provides: { skills: { [skillSlug]: `skills/${skillSlug}/SKILL.md` } } },
         files: { [`skills/${skillSlug}/SKILL.md`]: '# Demo extension skill\n' } });
       fs.writeFileSync(
         path.join(root, 'framework.config.json'),

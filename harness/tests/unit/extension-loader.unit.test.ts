@@ -76,12 +76,12 @@ const cases: { name: string; run(root: string): void }[] = [
   } },
   { name: '多个手动 Skill、UT 目录资产、规则与能力覆盖，冲突记录双方插件', run(root) {
     const declaration = { provides: {
-      skills: ['first', 'second'],
+      skills: { first: 'base/first/SKILL.md', second: 'reporting/stats/SKILL.md' },
       skill_assets: { 'business-ut': { sample_flow_dir: 'templates' } },
       capabilities: { 'coding.compile': { provider: 'provider.mjs', severity: 'MAJOR' } },
       phase_rules_overlays: { plan: 'overlay.yaml' },
     } };
-    const files = { 'skills/first/SKILL.md': '# first', 'skills/second/SKILL.md': '# second',
+    const files = { 'base/first/SKILL.md': '# first', 'reporting/stats/SKILL.md': '# second',
       'provider.mjs': 'export default {}', 'overlay.yaml': '{}', 'templates/sample.md': '# sample' };
     putPlugin(root, 'one', { declaration, files });
     const two = putPlugin(root, 'two', { declaration, files });
@@ -93,7 +93,30 @@ const cases: { name: string; run(root: string): void }[] = [
     assert.equal(bundle.phaseRuleOverlayPaths.plan, path.join(two, 'overlay.yaml'));
     assert.equal(bundle.skillAssetAbsPaths['business-ut'].sample_flow_dir, path.join(two, 'templates'));
     assert.deepEqual(bundle.manualSkills.map(row => [row.pluginId, row.skillId]), [['one', 'first'], ['one', 'second'], ['two', 'first'], ['two', 'second']]);
+    assert.deepEqual(bundle.plugins.two.skills.map(row => row.absPath), [path.join(two, 'base/first/SKILL.md'), path.join(two, 'reporting/stats/SKILL.md')]);
     assert(bundle.errors.some(error => error.code === 'plugin_contribution_conflict' && error.message.includes('one') && error.message.includes('two')));
+  } },
+  { name: 'Skill 映射只加载安全可读的包内文件，坏条目保留声明诊断', run(root) {
+    for (const [index, skills] of [['old'], 'old', [{ id: 'old', path: 'SKILL.md' }], null].entries()) {
+      putPlugin(root, `old-${index}`, { declaration: { provides: { skills } } });
+    }
+    const provider = putPlugin(root, 'unsafe', {
+      declaration: { provides: { skills: {
+        valid: 'base/SKILL.md', 'invalid id': 'base/SKILL.md', missing: 'missing/SKILL.md',
+        outside: '../other/SKILL.md', alias: 'aliases/SKILL.md', wrong: 'base/readme.md', shorthand: true,
+      } } },
+      files: { 'base/SKILL.md': '# body', 'base/readme.md': '# body' },
+    });
+    file(root, ext + '/other/SKILL.md', '# neighbor');
+    fs.mkdirSync(path.join(provider, 'aliases'));
+    fs.linkSync(path.join(provider, 'base/readme.md'), path.join(provider, 'aliases/SKILL.md'));
+    const bundle = loadInstanceExtensions(root);
+    assert.deepEqual(bundle.manualSkills.map(skill => skill.skillId), ['valid']);
+    assert.equal(bundle.errors.filter(issue => issue.code === 'provides_skills').length, 4);
+    for (const id of ['invalid id', 'missing', 'outside', 'alias', 'wrong', 'shorthand']) {
+      assert(bundle.errors.some(issue => issue.code === 'skill_missing' && issue.path === path.join(provider, 'manifest.yaml')
+        && issue.message.includes(`provides.skills.${id}`)), id);
+    }
   } },
   { name: '来源默认与宿主开关分离，未知字段和无效时点定位到声明', run(root) {
     const plugin = putPlugin(root, 'select', {
