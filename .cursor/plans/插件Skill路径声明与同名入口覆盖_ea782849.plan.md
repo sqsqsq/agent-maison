@@ -19,16 +19,16 @@ overview: >-
 todos:
   - id: skill-paths
     content: 统一 Skill 映射与安装预检，更新所有清单生产方、样例、协议和测试。
-    status: in_progress
+    status: completed
   - id: replace-bridges
     content: 支持逐路径授权覆盖，更新冲突回执、管理 Skill、迁移说明与正式检查建议。
-    status: in_progress
+    status: completed
   - id: inspect-ownership
     content: 让按插件检视、全量检视及相关提示使用同一个 pluginId。
-    status: in_progress
+    status: completed
   - id: acceptance
     content: 验证首次安装及升级的失败边界、四种 adapter 的入口和覆盖后的完整生命周期。
-    status: in_progress
+    status: completed
 ---
 
 # 插件声明 Skill 路径，宿主按授权替换同名入口
