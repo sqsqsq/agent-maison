@@ -651,6 +651,17 @@ const CASES: Array<{ name: string; fn: () => void }> = [
         && inherited?.verdict === originalIssue.verdict && inherited?.evidence === originalIssue.evidence
         && verifierSemanticChecks(interpreted, PHASE, FEATURE).some(row => row.details === details),
       'the original acceptance rationale, denial and responsibility come directly from the matched report row');
+      const withoutLink = carried.replace(/\[原核验\]\([^\n]+?\)/, '');
+      fs.writeFileSync(publicPath, withoutLink);
+      const signedReuse = loadVerifierEvidence(root, FEATURE, PHASE, { frameworkRoot: FRAMEWORK_ROOT });
+      assert(signedReuse.ok && !observe().some(problem => problem.action === 'verify'),
+        'the issued scope already binds the unchanged row to its original Markdown location');
+      if (!signedReuse.ok) return;
+      assert(parseIssueVerificationBlock(verdictReportTextWithOriginals({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT,
+        feature: FEATURE, phase: PHASE, currentSubject: issued.verifier_subject_id }, signedReuse.evidence)).entries[0]?.evidence === originalIssue.evidence,
+      'omitting a repeated Markdown locator cannot erase its original item-level evidence');
+      fs.writeFileSync(publicPath, carried.replace(`#L${reference!.line}`, '#L9999'));
+      assert(observe().some(problem => problem.action === 'verify'), 'an explicit conflicting original locator cannot replace the signed original');
       const newEntry = { ...originalIssue, verdict: 'unclear', evidence: `${spec} | 当前独立判断需要额外已授权的反证。` };
       fs.writeFileSync(publicPath, carried + '\n```issue-verification\n' + YAML.stringify([newEntry]) + '```\n');
       const current = loadVerifierEvidence(root, FEATURE, PHASE, { frameworkRoot: FRAMEWORK_ROOT });
@@ -670,18 +681,28 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       const file = 'src/target.ts';
       fs.mkdirSync(path.join(root, 'src'));
       fs.writeFileSync(path.join(root, file), 'export const value = 12;\n');
-      fs.writeFileSync(path.resolve(reportsDir, '../review-report.md'), [
+      const sibling = 'src/secondary/target.ts';
+      fs.mkdirSync(path.join(root, 'src/secondary'));
+      fs.writeFileSync(path.join(root, sibling), 'export const fallback = 12;\n');
+      const reportPath = path.resolve(reportsDir, '../review-report.md');
+      fs.writeFileSync(reportPath, [
         '# Review', '## 问题清单', '| 编号 | 严重程度 | 分类 | 涉及文件 | 修复建议 | 状态 |', '|---|---|---|---|---|---|',
-        `| CR-137 | MAJOR | 逻辑错误 | ${file} | Verify the recorded concrete value | 未关闭 |`, '## 结论', '**审查结论**: 不通过',
+        `| CR-137 | MAJOR | 逻辑错误 | ${file} | Verify the recorded concrete value | 未关闭 |`,
+        `| CR-138 | MAJOR | 逻辑错误 | ${file}、${sibling} | Verify both result paths | 未关闭 |`,
+        '## 结论', '**审查结论**: 不通过',
       ].join('\n'));
       const subject = fixtureSubjectId('opaque-review-issue');
       const templateText = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness/prompts/verify-review.md'), 'utf8');
       const currentMaterial = buildVerifierMaterialView({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE,
-        phase, gateFingerprint: null, phaseRuleText: 'review rules', templateText, checks: [], contextFiles: [{ label: file, content: 'export const value = 12;\n' }] });
+        phase, gateFingerprint: null, phaseRuleText: 'review rules', templateText, checks: [], contextFiles: [
+          { label: file, content: 'export const value = 12;\n' },
+          { label: sibling, content: 'export const fallback = 12;\n' },
+          { label: path.relative(root, reportPath).replace(/\\/g, '/'), content: fs.readFileSync(reportPath, 'utf8') },
+        ] });
       writeVerifierMaterial(reportsDir, subject, currentMaterial);
       const published = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: FEATURE, phase, subjectId: subject, skipSummaryPatch: true });
       const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase, currentSubject: subject,
-        findings: [{ id: 'CR-137', files: [file] }], currentMaterial, templateText };
+        findings: [{ id: 'CR-137', files: [file] }, { id: 'CR-138', files: [file, sibling] }], currentMaterial, templateText };
       const loaded = loadVerifierEvidenceForSubject(root, FEATURE, phase, subject, input);
       assert(loaded.ok, 'historical transport PASS can be parsed');
       if (!loaded.ok) return;
@@ -690,17 +711,42 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       assert(selected.mode === 'partial' && selected.reviewIds.length === 2
         && ['issue_accuracy', 'false_positive_rate'].every(id => selected.reviewIds.includes(id)),
       'the existing review adjudication and its projection cover the concrete issue without reopening unrelated checks');
-      const reply = (evidence: string) => loaded.evidence.report_text + '\n```issue-verification\n' + YAML.stringify([{
-        issue: 'CR-137', verdict: 'confirmed', repair_owner: 'coding', evidence,
+      const reply = (evidence: string, issue = 'CR-137') => loaded.evidence.report_text + '\n```issue-verification\n' + YAML.stringify([{
+        issue, verdict: 'confirmed', repair_owner: 'coding', evidence,
       }]) + '```\n';
       fs.writeFileSync(published.mdPath, reply('Generic confirmation with no actual reference.'));
       const unsupported = loadVerifierEvidenceForSubject(root, FEATURE, phase, subject, input);
       assert(unsupported.ok && verifierReportItemGaps(input, unsupported.evidence).some(gap => gap.startsWith('CR-137：')),
         'a matching issue ID and a generic sentence do not certify the recorded issue');
-      fs.writeFileSync(published.mdPath, reply('`src/target.ts:1` Verify the recorded concrete value.'));
+      const gapsFor = (citation: string, issue = 'CR-137') => {
+        fs.writeFileSync(published.mdPath, reply(`The current return value was checked in ${citation}`, issue));
+        const current = loadVerifierEvidenceForSubject(root, FEATURE, phase, subject, input);
+        if (!current.ok) throw new Error(current.message);
+        return verifierReportItemGaps(input, current.evidence).filter(gap => gap.startsWith(`${issue}：`));
+      };
+      const wrong = ['`src/target.ts.bak:1`', '`other/target.ts:1`', '`src/secondary/target.ts:1`', '`prefixtarget.ts:1`',
+        'src/target.ts-extra', '../src/target.ts', './target.ts'];
+      const rejected = wrong.map(citation => gapsFor(citation).some(gap => gap.includes('当前修复对象') && gap.includes(file)));
+      assert(rejected.every(Boolean), `the current verifier identifies the responsible path after rejecting a backup, wrong directory, different signed object, or long filename: ${JSON.stringify(rejected)}`);
+      for (const citation of ['`src/target.ts:1`', '`target.ts:1`', '[source](./src/target.ts#L1)', 'src/target.ts.', '(src/target.ts:1).',
+        '“src/target.ts。”', '（src/target.ts:1）', '据./src/target.ts:L12核验', '|src/target.ts|', '**src/target.ts**', '〔src/target.ts〕']) {
+        assert(gapsFor(citation).length === 0, `${citation} correctly locates the signed current file`);
+      }
+      assert(gapsFor('`target.ts:1`', 'CR-138').some(gap => gap.includes(file) && gap.includes(sibling)),
+        'the basename alone cannot select between two responsible files within the issued issue');
+      assert(gapsFor('`src/secondary/target.ts:1`', 'CR-138').length === 0,
+        'an exact path selects the intended file among multiple responsible objects');
+      fs.writeFileSync(published.mdPath, reply('`src/target.ts:1` returns 12 directly, leaving out the required normalization.'));
       const answered = loadVerifierEvidenceForSubject(root, FEATURE, phase, subject, input);
       assert(answered.ok && !verifierReportItemGaps(input, answered.evidence).some(gap => gap.startsWith('CR-137：')),
         'the concrete current independent answer closes only this diagnosis gap');
+      fs.writeFileSync(path.join(root, file), 'export const value = normalize(12);\n');
+      assert(answered.ok && verifierReportItemGaps(input, answered.evidence).some(gap => gap.startsWith('CR-137：')),
+        'an unchanged issue table cannot make a stale source judgment current after the signed repair target changed');
+      fs.writeFileSync(path.join(root, file), 'export const value = 12;\n');
+      fs.writeFileSync(reportPath, fs.readFileSync(reportPath, 'utf8').replace('Verify the recorded concrete value', 'Recover a different failure on that same file'));
+      assert(answered.ok && verifierReportItemGaps(input, answered.evidence).some(gap => gap.startsWith('CR-137：')),
+        'a stale signed row cannot use an old concrete answer after its issue changes on the same file');
     });
   } },
   { name: 'P2 C current material reuses a real FAIL and public baselines never hide it behind an older PASS', fn: () => {

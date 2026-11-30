@@ -5,13 +5,14 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { createHash } from 'crypto';
 
-import { clearFrameworkConfigCache, featurePhaseReportsDir } from '../../config';
+import { clearFrameworkConfigCache, featureDeviceTestPaths, featurePhaseReportsDir, hylyreDerivedPlanPath } from '../../config';
 import {
   capturePhaseInvocationSnapshot,
   classifyPhaseInvocationChanges,
   diffPhaseInvocationSnapshots,
   invocationWriteConflicts,
   completedInvocationWritePaths,
+  readInvocationWritePaths,
   resolvePhasePathOwnership,
   resolvePhaseWriteBoundary,
   renderPhaseWriteBoundaryGuidance,
@@ -32,6 +33,10 @@ import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { resolveInitialDesignWriteRecovery } from '../../scripts/utils/initial-design-delivery';
 import type { InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
+import { loadDagFiles } from '../../scripts/check-ut';
+import type { CheckContext } from '../../scripts/utils/types';
+import { loadVisualDiffNavConfigV2, visualDiffNavConfigPath } from '../../../profiles/hmos-app/harness/visual-diff-nav';
 
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..', '..', '..');
 const FEATURE = 'owner-fixture';
@@ -576,6 +581,95 @@ export function runAll(): UnitCaseResult[] {
     const conflicts = invocationWriteConflicts(boundary, phaseWriteWindows(pre, pre, post), undefined, new Set([coverage, ...unauthorized]));
     for (const file of unauthorized) assert(conflicts.some(row => row.path === file && row.violation === 'outside_authority'), `${file} remains protected`);
     assert(!conflicts.some(row => row.path === coverage), 'tool-observed coverage writes remain within authority');
+  });
+
+  run(results, 'UT author can return its default CU DAG through completed native write events', () => {
+    const root = makeHost();
+    try {
+      const feature = deriveChangeUnitFeatureId('wallet', 'card');
+      const scope = constructionScope();
+      const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature, phaseOrder: CHAIN,
+        track: 'full' as const, profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'), productLayerDirs: ['02-Feature'],
+        constructionModules: [{ name: 'Card', package_path: '02-Feature/Card' }], executionScope: scope };
+      const author = resolvePhaseWriteBoundary({ ...options, executionRole: 'author' });
+      const verifier = resolvePhaseWriteBoundary({ ...options, executionRole: 'verifier' });
+      const pre = capturePhaseInvocationSnapshot(author);
+      const ownDag = 'doc/features/wallet/card/ut/reports/flow-dag/open.dag.yaml';
+      const archive = '02-Feature/Card/test/dag/archived.dag.yaml';
+      const machine = 'doc/features/wallet/card/ut/reports/trace.json';
+      const sibling = 'doc/features/wallet/card-other/ut/reports/flow-dag/open.dag.yaml';
+      const tmp = 'tmp-verify-parser.ts';
+      const dag = (id: string) => YAML.stringify({ flow_id: id, flow_name: '开卡', module: 'Card', version: '1.0',
+        entry_point: { module: 'Card', file: '02-Feature/Card/src/main/ets/Card.ets', function: 'open' },
+        nodes: [{ id: 'trigger', type: 'user_trigger', description: '发起开卡' }],
+      });
+      const writes = (stream: string, tool: string, files: readonly string[]) => {
+        write(root, stream, files.map((file, i) => JSON.stringify({ type: 'tool_use', sessionID: 'ses_fixture',
+          part: { type: 'tool', tool, callID: `call-${i}`, state: { status: 'completed', input: { filePath: path.join(root, file) } } },
+        })).join('\n'));
+        return readInvocationWritePaths(root, 'opencode', path.join(root, stream));
+      };
+      write(root, ownDag, dag('open'));
+      write(root, archive, dag('archived'));
+      write(root, machine, '{}\n');
+      write(root, sibling, dag('another'));
+      const post = capturePhaseInvocationSnapshot(author);
+      assert(!post.entries.some(entry => entry.path === ownDag || entry.path === machine), 'the reports snapshot omits DAG and trace hashes');
+      const windows = phaseWriteWindows(pre, pre, post);
+      const authored = writes('ut-agent-events.jsonl', 'write', [ownDag, archive, machine, sibling]);
+      assert(authored.size === 4, `must observe all successful adapter writes: ${JSON.stringify([...authored])}`);
+      const conflicts = invocationWriteConflicts(author, windows, undefined, authored);
+      assert(conflicts.length === 2 && [machine, sibling].every(file => conflicts.some(row => row.path === file
+        && row.violation === 'outside_authority' && row.authority_confirmed && row.postSha256 === null)), JSON.stringify(conflicts));
+      assert(resolvePhasePathOwnership(author, ownDag).owner === 'ut', 'the canonical CU DAG belongs to UT');
+      const withoutUt = resolvePhaseWriteBoundary({ ...options, executionRole: 'author',
+        executionScope: { ...scope, obligations: scope.obligations.filter(item => item.owner_phase !== 'ut') } });
+      assert(!workUnitMayWritePath(withoutUt, ownDag), 'a CU without the UT obligation gets no DAG write grant');
+
+      write(root, ownDag, dag('open-revised'));
+      assert(invocationWriteConflicts(author, phaseWriteWindows(post, post, capturePhaseInvocationSnapshot(author)), undefined,
+        writes('ut-edit-events.jsonl', 'edit', [ownDag])).length === 0, 'the UT author can also revise the current DAG');
+      const observed = loadDagFiles({ projectRoot: root, feature,
+        featureSpec: { contracts: { modules: options.constructionModules } } as CheckContext['featureSpec'] });
+      assert(observed.files.length === 2 && observed.files.some(file => file.source === 'ephemeral' && file.path === ownDag
+        && file.dag.flow_id === 'open-revised') && observed.files.some(file => file.source === 'archived' && file.path === archive), JSON.stringify(observed));
+
+      const preReview = capturePhaseInvocationSnapshot(verifier);
+      write(root, tmp, 'export const parsed = true;\n');
+      write(root, ownDag, dag('review-write'));
+      const review = invocationWriteConflicts(verifier, phaseWriteWindows(preReview, preReview, capturePhaseInvocationSnapshot(verifier)), undefined,
+        writes('review-agent-events.jsonl', 'write', [tmp, ownDag]));
+      assert(review.length === 2 && [tmp, ownDag].every(file => review.some(row => row.path === file
+        && row.violation === 'outside_authority' && row.authority_confirmed)), JSON.stringify(review));
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  run(results, 'Testing inputs follow the configured Feature root and current visual navigation reader', () => {
+    const root = makeHost();
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));
+      config.paths.features_dir = 'requirements/features';
+      write(root, 'framework.config.json', JSON.stringify(config));
+      clearFrameworkConfigCache();
+      const boundary = resolve(root, CHAIN, 'author');
+      const base = `requirements/features/${FEATURE}`;
+      const { topPlan, reportsDir } = featureDeviceTestPaths(root, FEATURE, FRAMEWORK_ROOT);
+      const derived = hylyreDerivedPlanPath(reportsDir, '20261129T000000Z-001');
+      const nav = visualDiffNavConfigPath(root, FEATURE);
+      for (const [actual, relative] of [
+        [topPlan.actualPath, 'testing/test-plan.md'], [derived, 'testing/reports/20261129T000000Z-001/hylyre/test-plan.hylyre.md'],
+        [nav, 'device-testing/visual-diff-nav.json'], [path.join(root, base, 'testing/notes.md'), 'testing/notes.md'],
+      ]) {
+        const ownership = resolvePhasePathOwnership(boundary, actual);
+        assert(ownership.path === `${base}/${relative}` && ownership.owner === 'testing' && workUnitMayWritePath(boundary, actual),
+          `${actual} must be under the configured Feature Testing workspace`);
+      }
+      assert(!workUnitMayWritePath(boundary, 'doc/features/_adhoc/testing/staging/test-steps.json'), 'Feature author cannot enter ad-hoc workspace');
+      write(root, `${base}/testing/visual-diff-nav.json`, JSON.stringify({ legacy: [] }));
+      assert(loadVisualDiffNavConfigV2(root, FEATURE) === null, 'legacy location is only a historical reference');
+      write(root, path.relative(root, nav), JSON.stringify({ current: [] }));
+      assert(!!loadVisualDiffNavConfigV2(root, FEATURE)?.screens.current, 'formal navigation reader uses the current location');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
   run(results, 'local design candidates are editable but original inputs, shared design and framework stay protected', () => {

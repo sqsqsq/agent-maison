@@ -19,6 +19,7 @@ import {
   type CoverageEvidenceFile,
 } from '../../scripts/utils/coverage-evidence';
 import {
+  bindNativeUtInputs,
   checkUtCoverageEvidencePresent,
   inspectCoverageEvidence,
   readUtAcceptanceCases,
@@ -38,10 +39,21 @@ import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
 import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
 import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
-import { resolvePhaseWriteBoundary, resolvePhasePathOwnership, renderPhaseWriteBoundaryGuidance } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, resolvePhaseWriteBoundary, resolvePhasePathOwnership, renderPhaseWriteBoundaryGuidance } from '../../scripts/utils/phase-write-boundary';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
-import { phaseEvidenceManifestCandidatePaths, recomputePhaseEvidenceStaleness, resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
-import { clearFrameworkConfigCache } from '../../config';
+import { loadPhaseEvidenceManifest, phaseEvidenceManifestCandidatePaths, recomputePhaseEvidenceStaleness, resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
+import { clearFrameworkConfigCache, featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
+import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
+import { acceptSessionExecution, issueSessionExecution } from '../../scripts/utils/session-execution-handoff';
+import { readCurrentCheckObservation, readReusableCheckResult, resolveCompletionDisposition } from '../../scripts/utils/verify-feature-completion';
+import { executedUtChecks } from '../../scripts/utils/ut-execution-evidence';
+import { currentRequirementEvidenceSha, executedEvidenceInputs } from '../../scripts/utils/phase-closure-finalizer';
+import { loadResolvedProfile } from '../../profile-loader';
+import { tryLoadUtHostImpl } from '../../profile-host-loader';
+import { SpecLoader } from '../../scripts/utils/spec-loader';
+import { beginManagedAuthorCheck, finishManagedAuthorCheck } from '../../scripts/utils/managed-goal-invocation';
+import { readRetainedManagedAuthorCheck } from '../../harness-runner';
+import { retainUtExecutionInputs } from '../../scripts/utils/ut-execution-evidence';
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -282,7 +294,8 @@ function setupAcceptanceStrengthProject(mappingPath = 'ut/reports/coverage-evide
       name: 'test-ut', display_name: 'UT integration seam', catalog_allowed_module_formats: ['application'], detect: { signature_files: [] }, phases_disabled: [],
       capabilities: { 'coding.compile': { provider: 'none', severity: 'SKIP' }, 'coding.deps_install': { provider: 'none', severity: 'SKIP' }, 'coding.lint': { provider: 'none', severity: 'SKIP' }, 'ut.compile': { provider: 'hvigor_ohostest', severity: 'BLOCKER' }, 'ut.run': { provider: 'hvigor_hypium', severity: 'BLOCKER' }, 'device_test.run': { provider: 'none', severity: 'SKIP' }, 'device_test.build': { provider: 'none', severity: 'SKIP' }, 'device_test.install': { provider: 'none', severity: 'SKIP' }, 'spec.visual_handoff': { provider: 'none', severity: 'SKIP' }, 'spec.ui_spec': { provider: 'none', severity: 'SKIP' }, 'spec.asset_acquisition': { provider: 'none', severity: 'SKIP' }, 'plan.visual_parity': { provider: 'none', severity: 'SKIP' }, 'coding.visual_parity': { provider: 'none', severity: 'SKIP' }, 'device_test.visual_diff': { provider: 'none', severity: 'SKIP' } }, personal_prerequisites: {},
     }));
-    fs.writeFileSync(path.join(frameworkRoot, 'profiles/test-ut/harness/profile-path-conventions.js'), "exports.resolveUtSourceRoots=(root,modules)=>modules.map(m=>require('path').join(root,m.package_path,'src','ohosTest')); exports.diffExcludeTestPathRegexes=[/\\/src\\/ohosTest\\//];\n");
+    fs.writeFileSync(path.join(frameworkRoot, 'profiles/test-ut/harness/profile-path-conventions.js'),
+      `module.exports = require(${JSON.stringify(path.join(repo, 'profiles/hmos-app/harness/profile-path-conventions.ts'))});\n`);
     fs.writeFileSync(path.join(frameworkRoot, 'profiles/test-ut/harness/ut-host-impl.js'), [
       "const fs=require('fs'),path=require('path');",
       "const unexpected = () => { throw new Error('this reader fixture does not execute native tests'); };",
@@ -352,6 +365,311 @@ function testAcceptanceStrengthApplicability(): void {
   } finally {
     cleanup();
   }
+}
+
+const STRENGTH_TEST = 'src/demo/src/ohosTest/ets/test/value.test.ets';
+const STRENGTH_MAIN = 'src/demo/value.ts';
+const STRENGTH_HELPER = 'src/demo/helper.ts';
+const STRENGTH_MODEL = 'src/demo/model.ts';
+
+function prepareSignedStrengthReview(f: ReturnType<typeof setupAcceptanceStrengthProject>, ids: string[], names = ids.map(id => `[${id}] reads current value`)) {
+  const { root, frameworkRoot, feature, write } = f;
+  const base = `doc/features/${feature}`;
+  const report = `${base}/review/review-report.md`;
+  const relative = (file: string) => path.relative(root, file).replace(/\\/g, '/');
+  const items = ids.map(id => ({ id, priority: 'P1', description: id, ut_layer: 'unit', ut_focus: 'read value' }));
+  write(`${base}/acceptance.yaml`, YAML.stringify({ feature, source: 'approved', version: '1',
+    criteria: items.filter(item => item.id.startsWith('AC-')).map(item => ({ ...item, testable: true, verification_steps: ['read'], expected_result: '1' })),
+    boundaries: items.filter(item => item.id.startsWith('BD-')).map(item => ({ ...item, prd_exception: item.id,
+      scenario: 'read value', handling: 'return value', expected_behavior: '1' })) }));
+  write(`${base}/ut/reports/coverage-evidence.json`, JSON.stringify({ schema_version: '1.0', feature, primary_evidence_source: 'ut_tags',
+    sources: { ut_tags: [STRENGTH_TEST] }, mappings: ids.map(id => ({ scope_id: id, scope_kind: id.startsWith('AC-') ? 'acceptance_criterion' : 'boundary', evidence_source: 'ut_tags' })) }));
+  write(STRENGTH_TEST, "import { describe, it, expect } from '@ohos/hypium';\n" + names.map(name =>
+    `it(${JSON.stringify(name)}, 0, () => { expect(1).assertEqual(1); });\n`).join(''));
+  const { scope: executionScope } = prepareFeatureScopeCandidate({ projectRoot: root, frameworkRoot, feature,
+    completionTarget: 'feature', requestedResults: ['unit evidence'], requestedPhases: ['coding', 'review', 'ut'],
+    requirement: 'verify value', overwrite: true, impact: { userVisibleBehaviorChange: false, reason: 'unit only', basisPaths: [STRENGTH_MAIN] } });
+  const runId = 'acceptance-strength-answer';
+  const input = { projectRoot: root, frameworkRoot, feature, runId, executionScope, chain: executionScope.phase_chain };
+  const manifest = buildGoalManifestFromInput({ feature, run_id: runId, execution_scope: executionScope, chain_override: executionScope.phase_chain,
+    unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: root });
+  createGoalRun({ projectRoot: root, manifest, chain: executionScope.phase_chain });
+  const runDir = path.resolve(root, manifest.report_dir);
+  const runControl = ensureRunControl(runDir, runId);
+  const owner = casAcquireRunOwner(runDir, runId, runControl.current_epoch, { kind: 'session', owner_id: 'signed-strength-fixture', lease_ms: 60_000 });
+  if (!owner.ok) throw new Error('unable to establish Review session owner');
+  const read = () => readTaggedAcceptanceStrength(input).flatMap(row => 'gap' in row ? [] : [row]);
+  const questions = read();
+  assert(questions.length === ids.length, JSON.stringify(readTaggedAcceptanceStrength(input)));
+  const material = Object.fromEntries(questions.map(question => [question.issue, [question.digest]]));
+  const append = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+  let round = 0;
+  const handBack = (answer: string | undefined, files: string[] = [], excluded: string[] = []) => {
+    const invokeId = `review-i${++round}`;
+    const boundary = resolvePhaseWriteBoundary({ ...input, phaseOrder: executionScope.phase_chain, track: 'full',
+      profileDir: path.join(frameworkRoot, 'profiles/test-ut'), productLayerDirs: ['src'], executionRole: 'verifier', verifierResultPath: report });
+    const snapshotOptions = { runtimeExcluded: [manifest.report_dir, ...excluded], includeFiles: [STRENGTH_TEST, ...files] };
+    const preSnapshot = capturePhaseInvocationSnapshot(boundary, snapshotOptions);
+    assert(!preSnapshot.failureReason, preSnapshot.failureReason ?? '');
+    append({ type: 'agent_invoke_start', phase: 'review', purpose: 'review', invoke_id: invokeId, attempt_id: invokeId,
+      owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
+    const issued = issueSessionExecution({ context: { runId, feature, workflowId: 'obligation-driven', track: 'full', chain: executionScope.phase_chain,
+      phase: 'review', attemptId: invokeId, owner: { ...owner.token, kind: 'session' }, projectRoot: root, frameworkRoot, runDir, reportDir: manifest.report_dir,
+      adapter: 'codex', workInput: { material: { purpose: 'review', segments: [], acceptanceReview: material,
+        acceptanceReviewFiles: snapshotOptions.includeFiles } }, instruction: 'Read the signed test and source and answer each issued question.', childEnv: {},
+      runtimeFacts: { receiptRequired: false, resume: false, successor: false } }, invokeId, purpose: 'review', emit: append,
+      gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot, writeBoundary: boundary, snapshotOptions });
+    if (answer !== undefined) write(report, answer);
+    acceptSessionExecution({ runDir, issued, report: { phase: 'review', status: 'passed', details: 'Fixture Review finished.' }, emit: append });
+  };
+  const ut = { ...input, phase: 'ut' as const };
+  const utBindings = () => {
+    const bridge = resolveCapabilityResolutionEntryInput({ ...ut, featuresDir: 'doc/features', goalRunId: runId });
+    const resolvedInputs = resolveCapabilityInputs({ ...ut, track: 'full', ...bridge }).inputs;
+    if (!resolvedInputs) throw new Error('UT evidence must bind the formal capability inputs');
+    return { resolvedInputs, factsContext: bridge.factsContext, requirementSha: currentRequirementEvidenceSha({ ...ut, resolvedInputs }) };
+  };
+  const publishUt = (afterExecution?: () => void, passedNames = names) => {
+    const bindings = utBindings();
+    const profile = loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot);
+    const host = tryLoadUtHostImpl(profile.profileDir);
+    if (!host) throw new Error('UT profile fixture unavailable');
+    let native: Parameters<NonNullable<CheckContext['bindNativeUtInputs']>>[0] | undefined;
+    const ctx = { ...makeCtx(root, feature), ...ut, resolvedInputs: bindings.resolvedInputs, resolvedProfile: profile,
+      featureSpec: new SpecLoader(root, undefined, undefined, frameworkRoot).loadFeatureSpec(feature),
+      bindNativeUtInputs: (input: NonNullable<typeof native>) => { native = input; } };
+    bindNativeUtInputs(ctx, host, host.loadUtFiles(ctx));
+    if (!native) throw new Error('UT snapshot not captured');
+    const originals = [`${base}/ut/reports/native-original.log`];
+    const reports = featurePhaseReportsDir(root, feature, 'ut', frameworkRoot);
+    write(originals[0], 'Fixture native result for the named cases.\n');
+    const checks = executedUtChecks(root, names.map(test => ({ path: STRENGTH_TEST, test })), passedNames.map(test => ({ suite: 'Value', test })), originals);
+    write(relative(path.join(reports, 'script-report.json')), JSON.stringify({ feature, phase: 'ut', timestamp: new Date().toISOString(), checks: [{ id: 'ut_hvigor_test', status: 'PASS' }, ...checks] }));
+    write(relative(path.join(reports, 'summary.json')), JSON.stringify({ feature, phase: 'ut', run_id: runId, verdict: 'PASS' }));
+    afterExecution?.();
+    const evidence = resolvePhaseEvidenceManifest({ ...ut, ...bindings,
+      extraInputs: [...executedEvidenceInputs(root, feature, 'ut', frameworkRoot), ...native.paths] });
+    native.assertCurrent(evidence.inputs);
+    writePhaseEvidenceManifest(root, evidence);
+    return evidence;
+  };
+  const publishManagedUt = () => {
+    const attemptId = 'managed-ut', phase = 'work-unit-author', invokeId = `${phase}-${attemptId}`;
+    append({ type: 'agent_invoke_start', phase, invoke_id: invokeId, attempt_id: attemptId,
+      owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
+    issueSessionExecution({ context: { runId, feature, workflowId: 'obligation-driven', track: 'full', chain: executionScope.phase_chain,
+      phase, attemptId, owner: { ...owner.token, kind: 'session' }, projectRoot: root, frameworkRoot, runDir, reportDir: manifest.report_dir,
+      adapter: 'codex', childEnv: {}, runtimeFacts: { receiptRequired: false, resume: false, successor: false } },
+      invokeId, purpose: phase, emit: append, gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null });
+    const env = { MAISON_GOAL_RUN_ID: runId, MAISON_GOAL_ATTEMPT_PHASE: phase, MAISON_GOAL_ATTEMPT: attemptId };
+    const prior = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
+    Object.assign(process.env, env);
+    try {
+      const managed = beginManagedAuthorCheck(ut);
+      const original = publishUt();
+      const manifestSha256 = loadPhaseEvidenceManifest(root, feature, 'ut')!.fileSha256;
+      const inputs = readCurrentCheckObservation(ut).publishedInputs;
+      if (!inputs) throw new Error('managed UT manifest must publish original checked inputs');
+      finishManagedAuthorCheck(managed, { manifestSha256, exitCode: 0, verdict: 'PASS', inputs,
+        stablePaths: original.inputs.map(entry => entry.path) });
+      append({ type: 'agent_invoke_end', phase, invoke_id: invokeId, exit_code: 0, status: 'passed', completion_observed: true });
+      return original;
+    } finally {
+      for (const [name, value] of Object.entries(prior)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  };
+  const retainedUt = () => readRetainedManagedAuthorCheck({ ...ut, ...utBindings() })?.utInputs;
+  const republishUt = (source: NonNullable<ReturnType<typeof retainedUt>>) => {
+    const result = resolvePhaseEvidenceManifest({ ...ut, ...utBindings(), extraInputs: source.map(entry => entry.path) });
+    retainUtExecutionInputs(result, source);
+    writePhaseEvidenceManifest(root, result);
+    return result;
+  };
+  return { read, handBack, publishUt, publishManagedUt, retainedUt, republishUt, names, reuseUt: () => readReusableCheckResult(ut),
+    results: () => resolveCompletionDisposition(input).completionBlocking.filter(problem => problem.id.startsWith('acceptance_test_strength_')) };
+}
+
+function testRetainedManagedUtPreservesAllOriginalInputs(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const support = 'src/demo/src/ohosTest/ets/test/TestSupport.ets';
+    fixture.write(support, 'export const expectedValue = 1;\n');
+    const { handBack, publishManagedUt, retainedUt, republishUt, names, reuseUt } = prepareSignedStrengthReview(fixture, ['AC-1']);
+    handBack(strengthAnswerReport([{ issue: 'acceptance_test_strength_AC-1', verdict: 'refuted', production_paths: [STRENGTH_MAIN],
+      evidence: `\`${STRENGTH_TEST}:2\` it(${JSON.stringify(names[0])}) 核对 \`${STRENGTH_MAIN}:1\`。` }]), [STRENGTH_MAIN]);
+    const original = publishManagedUt();
+    const bound = original.inputs.find(entry => entry.path === support);
+    const retained = retainedUt();
+    if (!bound || !retained) throw new Error('managed checker must qualify its old report and native test helper');
+    assert(retained.some(entry => entry.path === support), 'retaining the managed result preserves its native helper outside contracts');
+    fixture.write(support, 'export const expectedValue = 2;\n');
+    try {
+      republishUt(retained);
+      throw new Error('new input bytes did not invalidate the retained report');
+    } catch (error) {
+      assert(String(error).includes(support), String(error));
+    }
+    fixture.write(support, 'export const expectedValue = 1;\n');
+    const published = republishUt(retained);
+    assert(JSON.stringify(published.inputs) === JSON.stringify(original.inputs) && !!reuseUt(),
+      'the new publication carries the complete original input list and digests');
+    fixture.write(support, 'export const expectedValue = 2;\n');
+    assert(!reuseUt(), 'changing an original native assertion helper invalidates the republished result');
+  } finally { fixture.cleanup(); }
+}
+
+function strengthAnswerReport(rows: Array<Record<string, unknown>>) {
+  return '# Independent review\n\n```issue-verification\n' + YAML.stringify(rows, { lineWidth: 0 }) + '```\n';
+}
+
+function testSignedStrengthAnswerDependencies(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const ids = ['AC-3', 'AC-4', 'AC-9', 'AC-10', 'BD-1', 'BD-2', 'BD-3', 'BD-4', 'BD-5'];
+    const storageCase = '[AC-9] reads the stored value';
+    const names = [...ids.map(id => `[${id}] reads current value`), storageCase];
+    const { read, handBack, publishUt, reuseUt, results } = prepareSignedStrengthReview(fixture, ids, names);
+    const confirmed = ['AC-4', 'AC-10'];
+    handBack(strengthAnswerReport(ids.map((id, index) => ({
+      issue: `acceptance_test_strength_${id}`,
+      verdict: confirmed.includes(id) ? 'confirmed' : 'refuted',
+      evidence: `用例 it(${JSON.stringify(names[index])}) ${id === 'AC-9' ? `与 it(${JSON.stringify(storageCase)}) ` : ''}对照 \`${STRENGTH_MAIN}:1\` 的断言。`,
+      production_paths: index === 0 ? [STRENGTH_MAIN, STRENGTH_HELPER, STRENGTH_TEST] : [STRENGTH_MAIN],
+    }))), [STRENGTH_MAIN, STRENGTH_HELPER]);
+    const admitted = read();
+    assert(admitted.length === 9 && admitted.every(row => row.attempted && row.verdict && !row.passed && !row.rejectionReason), JSON.stringify(admitted));
+    const needed = results();
+    assert(needed.length === 9 && needed.every(problem => problem.owner === 'ut'
+      && problem.action === (confirmed.some(id => problem.id.endsWith(`_${id}`)) ? 'repair' : 'verify')), JSON.stringify(needed));
+
+    const ordinary = publishUt(undefined, names.filter(name => name !== storageCase));
+    assert(!ordinary.inputs.some(input => input.path === STRENGTH_HELPER) && !!reuseUt(),
+      'review-only dependencies do not affect ordinary UT inputs or result reuse');
+    assert(read().filter(row => row.passed).length === 6 && results().some(problem => problem.id.endsWith('_AC-9') && problem.action === 'verify'),
+      'a multi-case answer still needs the missing named result');
+
+    publishUt();
+    assert(read().filter(row => row.passed).length === 7 && results().length === 2, 'effective named runs close only the seven refuted answers');
+    fixture.write(STRENGTH_HELPER, 'export const helper = 2;\n');
+    const current = read();
+    assert(!!reuseUt() && current.filter(row => row.passed).length === 6, 'a review-only dependency change leaves the unrelated answers and execution reusable');
+    assert(current.filter(row => !row.attempted).length === 1 && current.find(row => row.issue.endsWith('_AC-3'))?.rejectionReason?.includes(STRENGTH_HELPER) === true,
+      'the answer that uses the changed file is reissued with its specific reason');
+    fs.unlinkSync(path.join(fixture.root, STRENGTH_HELPER));
+    assert(read().find(row => row.issue.endsWith('_AC-3'))?.rejectionReason?.includes(STRENGTH_HELPER) === true,
+      'a deleted signed dependency remains visible to the original question');
+  } finally { fixture.cleanup(); }
+}
+
+function testSignedStrengthAnswerReasons(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const ids = Array.from({ length: 9 }, (_, index) => `AC-${index + 1}`);
+    const { read, handBack, names } = prepareSignedStrengthReview(fixture, ids);
+    const row = (index: number, changes: Record<string, unknown> = {}) => ({
+      issue: `acceptance_test_strength_${ids[index]}`, verdict: 'refuted',
+      evidence: `it('${names[index]}') cites \`${STRENGTH_MAIN}:1\`.`, production_paths: [STRENGTH_MAIN], ...changes,
+    });
+    handBack(undefined);
+    assert(read().every(answer => !answer.attempted && answer.rejectionReason?.includes('未交回可核对的答卷原件')),
+      'a completed signed Review with no changed output gives a reason for each issued question');
+    handBack('# Review\n\n```issue-verification\n- issue: [\n```\n');
+    assert(read().every(answer => !answer.attempted && answer.rejectionReason?.includes('YAML不可解析')),
+      'an unreadable signed answer block gives a reason for each issued question');
+    handBack(strengthAnswerReport([
+      row(0, { evidence: `it('${names[0]}') cites an undeclared file \`${STRENGTH_MODEL}:1\`; \`${STRENGTH_MAIN}\`.` }),
+      row(1, { evidence: `it('${names[1]} wrong') and \`${STRENGTH_MAIN}:1\`.` }),
+      row(2, { production_paths: [STRENGTH_MAIN, STRENGTH_TEST, 'notes.md', '../outside.ts', 42] }),
+      row(3, { production_paths: [STRENGTH_TEST], evidence: `it('${names[3]}') cites only \`${STRENGTH_TEST}:5\`.` }),
+      row(4, { verdict: 'confirmed', production_paths: [] }),
+      row(5), row(5),
+      row(7, { verdict: 'unclear', evidence: 'The original assertion has an undisclosed fixture.' }),
+      row(8, { evidence: `it('${names[8]}') cites \`${STRENGTH_MAIN}:999\`.` }),
+    ]), [STRENGTH_MAIN, STRENGTH_MODEL]);
+    const answers = read();
+    const expected = [[0, '有效源码行'], [1, '准确名称'], [3, '有效源码行'], [5, '多条答复'], [6, '缺少该题'], [8, '证据行号不存在']] as const;
+    for (const [index, fragment] of expected) {
+      const answer = answers.find(item => item.issue === `acceptance_test_strength_${ids[index]}`);
+      assert(!!answer && !answer.attempted && answer.rejectionReason?.includes(fragment) === true, JSON.stringify(answer));
+    }
+    assert(answers.filter(item => item.attempted).map(item => item.verdict?.verdict).join(',') === 'refuted,confirmed,unclear',
+      'the valid mixed-list refutation, the confirmed gap and the explicit uncertainty remain usable');
+    assert(answers.every(item => item.priorProduction.every(file => file === STRENGTH_MAIN)), 'ignored declarations do not become tracked inputs');
+  } finally { fixture.cleanup(); }
+}
+
+function testSignedStrengthAnswersWithQuotedNames(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const ids = ['AC-1', 'AC-2', 'AC-3'];
+    const names = [`[AC-1] loads "card" and calls it('setup')`, "[AC-2] rejects someone else's card", '[AC-3] stores "José\'s card"'];
+    const longer = `${names[0]} with a different fixture`;
+    const embedded = `prints the text it(${JSON.stringify(names[0])}) when debugging`;
+    const historical = 'src/demo/src/ohosTest/ets/test/historical.test.ets';
+    fixture.write(historical, [longer, embedded].map(name => `it(${JSON.stringify(name)}, 0, () => { expect(true).assertTrue(); });\n`).join(''));
+    const git = (args: string[]) => spawnSync('git', args, { cwd: fixture.root });
+    assert(git(['add', historical]).status === 0 && git(['commit', '-qm', 'historical unselected case']).status === 0, 'baseline the distinct longer case');
+    const { read, handBack } = prepareSignedStrengthReview(fixture, ids, names);
+    const answer = (id: string, index: number, citation: string) => ({ issue: `acceptance_test_strength_${id}`, verdict: 'refuted', production_paths: [STRENGTH_MAIN],
+      evidence: `\`${STRENGTH_TEST}:${index + 2}\` ${citation} 核对 \`${STRENGTH_MAIN}:1\`。` });
+    handBack(strengthAnswerReport(ids.map((id, index) => answer(id, index,
+      index === 0 ? `在用例 ${names[index]} 中` : `it(${JSON.stringify(names[index])})`))), [STRENGTH_MAIN]);
+    const rows = read();
+    assert(rows.length === 3 && rows.every(row => row.verdict?.verdict === 'refuted' && !row.rejectionReason), JSON.stringify(rows));
+    const first = () => read().find(row => row.issue === 'acceptance_test_strength_AC-1');
+    for (const historicalName of [longer, embedded]) {
+      handBack(strengthAnswerReport([answer(ids[0], 0, `在用例 ${historicalName} 中`)]), [STRENGTH_MAIN]);
+      const longerOnly = first();
+      assert(!!longerOnly && !longerOnly.attempted && longerOnly.rejectionReason?.includes('准确名称') === true,
+        'the historical longer case name does not cite the currently selected shorter case');
+    }
+    handBack(strengthAnswerReport([answer(ids[0], 0, `在用例 ${embedded} 中看到区别。当前依据 it(${JSON.stringify(names[0])})`)]), [STRENGTH_MAIN]);
+    assert(first()?.verdict?.verdict === 'refuted', 'a separate genuine citation outside the historical case name is sufficient');
+  } finally { fixture.cleanup(); }
+}
+
+function testSignedStrengthOmissionKeepsLatestExplicitAnswer(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const { read, handBack, publishUt, names } = prepareSignedStrengthReview(fixture, ['AC-1', 'AC-2']);
+    const valid = names.map((name, index) => ({ issue: `acceptance_test_strength_AC-${index + 1}`, verdict: 'refuted', production_paths: [STRENGTH_MAIN],
+      evidence: `\`${STRENGTH_TEST}:${index + 2}\` it(${JSON.stringify(name)}) 对照 \`${STRENGTH_MAIN}:1\`。` }));
+    const get = () => read().find(outcome => outcome.issue === valid[0].issue)!;
+    handBack(strengthAnswerReport(valid), [STRENGTH_MAIN]);
+    publishUt();
+    assert(get().passed, 'signed refuted judgment and actual case evidence close the acceptance');
+    handBack(undefined, [STRENGTH_MAIN]);
+    assert(get().passed, 'a missing newer handback retains the last explicit valid answer');
+    const { verdict: _missing, ...invalid } = valid[0];
+    handBack(strengthAnswerReport([invalid]), [STRENGTH_MAIN]);
+    assert(!get().passed && get().rejectionReason?.includes('verdict 缺失') === true, 'an explicit invalid answer blocks the previous pass');
+    handBack(undefined, [STRENGTH_MAIN]);
+    assert(!get().passed && get().rejectionReason?.includes('verdict 缺失') === true, 'a later missing handback cannot reopen the previous pass');
+    handBack(strengthAnswerReport([valid[1]]), [STRENGTH_MAIN]);
+    assert(!get().passed && get().rejectionReason?.includes('verdict 缺失') === true && read().find(row => row.issue === valid[1].issue)?.passed === true,
+      'a signed answer to a sibling cannot erase the rejection or withdraw the genuinely valid sibling');
+  } finally { fixture.cleanup(); }
+}
+
+function testSignedStrengthRemembersLaterDependencyBinding(): void {
+  const fixture = setupAcceptanceStrengthProject();
+  try {
+    const { read, handBack, names } = prepareSignedStrengthReview(fixture, ['AC-1']);
+    handBack(strengthAnswerReport([{ issue: 'acceptance_test_strength_AC-1', verdict: 'refuted',
+      evidence: `\`${STRENGTH_TEST}:2\` it('${names[0]}') cites \`${STRENGTH_MAIN}:1\`.`, production_paths: [STRENGTH_MAIN, STRENGTH_HELPER] }]),
+    [STRENGTH_MAIN], [STRENGTH_HELPER]);
+    const [first] = read();
+    assert(first.rejectionReason?.includes(`未纳入该轮签发快照：${STRENGTH_HELPER}`) === true && first.priorProduction.includes(STRENGTH_HELPER),
+      'a real dependency named in the first answer can be explicitly signed on the second delivery');
+    handBack(undefined, [STRENGTH_MAIN, STRENGTH_HELPER]);
+    fs.unlinkSync(path.join(fixture.root, STRENGTH_HELPER));
+    const [afterDeletion] = read();
+    assert(!afterDeletion.attempted && afterDeletion.priorProduction.includes(STRENGTH_HELPER),
+      'a real deletion is still an input change when the second signed Review did not repeat the dependency declaration');
+  } finally { fixture.cleanup(); }
 }
 
 function testInventoryPathAcrossUtConsumers(): void {
@@ -609,6 +927,12 @@ export function runAll(): UnitCaseResult[] {
     { name: 'ac coverage writer is semantic-idempotent', fn: testAcCoverageWriteIsSemanticIdempotent },
     { name: 'stable coverage preserves verifier subject', fn: testStableCoveragePreservesVerifierSubject },
     { name: 'strength review distinguishes skipped native UT and pending acceptance from unavailable bound inputs', fn: testAcceptanceStrengthApplicability },
+    { name: 'signed i16-shaped answers need named execution and only invalidate review on their own source changes', fn: testSignedStrengthAnswerDependencies },
+    { name: 'retained managed UT republishes the original native assertion helpers and their hashes', fn: testRetainedManagedUtPreservesAllOriginalInputs },
+    { name: 'signed strength answer rejects malformed, missing, stale and non-production evidence per question', fn: testSignedStrengthAnswerReasons },
+    { name: 'signed strength review preserves natural and explicit citations of quoted test names', fn: testSignedStrengthAnswersWithQuotedNames },
+    { name: 'signed omissions preserve the most recent explicit answer and its qualification per question', fn: testSignedStrengthOmissionKeepsLatestExplicitAnswer },
+    { name: 'signed strength remembers production dependencies bound by a later unanswered delivery', fn: testSignedStrengthRemembersLaterDependencyBinding },
     { name: 'UT writer, diagnostic, assertion review and closure follow the inventory mapping', fn: testInventoryPathAcrossUtConsumers },
     { name: 'dag node linked_acceptance', fn: testDagNodeLevelLinkedAcceptance },
     { name: 'ac_coverage resolvable', fn: testAcCoverageResolvable },

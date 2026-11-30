@@ -13,12 +13,13 @@ import { resolveCapabilityInputs, readRunBoundContracts } from '../../scripts/ut
 import { resolveCapabilityResolutionEntryInput, loadFactsInvocationContext, loadFormalFactsObservation } from '../../scripts/utils/capability-resolution-entry-input';
 import { resolveExecutionScope, executionScopeFingerprint, type ExecutionScope, type ExecutionScopeInput } from '../../scripts/utils/execution-scope';
 import { designScopeRevisionChecks } from '../../scripts/utils/blueprint-skill-projection';
-import { buildSummaryRepairCandidates, checkOwnedCandidate, collectPhaseRepairCandidates, readIndependentReviewFindings, scopeRevisionInputFromRepairCandidates, testStrengthVerification, readPhaseRepairIssues } from '../../scripts/utils/repair-candidates';
+import { buildSummaryRepairCandidates, checkOwnedCandidate, collectPhaseRepairCandidates, readIndependentReviewFindings, readIndependentReviewOutputs, scopeRevisionInputFromRepairCandidates, testStrengthVerification, readPhaseRepairIssues } from '../../scripts/utils/repair-candidates';
 import { collectResolvedScopeFacts, readScopeAcceptance, prepareFeatureScopeCandidate, featureScopePhaseHealth, resolveFeatureExecutionScope, featureTrackDeclPath, recomputeDefinitionFacts, resolveScopeRevisionProposal } from '../../scripts/utils/feature-track';
 import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
 import { buildGoalManifestFromInput, loadGoalManifestFromRun, SCOPE_REVISION_FIELDS } from '../../scripts/utils/goal-manifest';
 import { ensureRunControl, readRunControl, casAcquireRunOwner, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { issueSessionExecution, writePhaseExecutionRequestMaterial, executionRequestForInvoke } from '../../scripts/utils/session-execution-handoff';
+import { acceptSessionExecution, acceptedSessionReport, issueSessionExecution, writePhaseExecutionRequestMaterial,
+  executionRequestForInvoke } from '../../scripts/utils/session-execution-handoff';
 import { AttendedGoalPhaseExecutor, type WorkUnitExecutionContext, type WorkUnitInput } from '../../scripts/utils/goal-phase-executor';
 import { createGoalRun, loadEffectiveExecutionScope } from '../../scripts/utils/goal-run-creation';
 import { resolvePhaseWriteBoundary, capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, classifyPhaseInvocationChanges } from '../../scripts/utils/phase-write-boundary';
@@ -30,9 +31,11 @@ import { assessFeature } from '../../scripts/utils/assess';
 import { formatAssessNextStep } from '../../scripts/utils/assess-renderer';
 import { checkFactsArtifact, factsPhaseFingerprint } from '../../scripts/utils/context-facts';
 import { checkUpstreamVerdictGate } from '../../scripts/utils/upstream-verdict-gate';
-import { collectCleanPassIssues, executionScopeEvidenceIssues, readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
+import { collectCleanPassIssues, executionScopeEvidenceIssues, readCurrentCheckObservation, readCurrentDispositionInput,
+  readReusableCheckResult, hasChangedVerifierMaterialInputs } from '../../scripts/utils/verify-feature-completion';
 import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
-import { renderWorkUnitAuthorFeedback, workUnitHasUndeliveredConfirmedProductRepair } from '../../scripts/goal-phase-runtime';
+import { main as runGoal, renderWorkUnitAuthorFeedback, workUnitHasUndeliveredConfirmedProductRepair,
+  __testing_setInvokeCapabilityGate, __testing_setRunHarnessPhase } from '../../scripts/goal-phase-runtime';
 import { evaluateCompletionProgress } from '../../scripts/utils/goal-failure-classifier';
 import { loadPhaseEvidenceManifest, recomputePhaseEvidenceStaleness, resolvePhaseEvidenceManifest as resolvePhaseEvidenceManifestActual, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
 import { computeRunRequirementSha, computeRequirementShaFromText } from '../../scripts/utils/fidelity-shared';
@@ -43,7 +46,9 @@ import { buildVerifierMaterialView, collectTestStrengthContext } from '../../scr
 import { loadVerifierEvidence } from '../../scripts/utils/verifier-evidence';
 import { canProduceVerifierRequest, resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils/verifier-plan';
 import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
-import { publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
+import { parseDeliveredFixtureRequest, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
+import { readSignedStageVerifier } from '../../scripts/utils/stage-verifier-execution';
+import { withRuntimeTest } from '../utils/runtime-test-control';
 import { writeRunSummaryBase } from '../../harness-runner';
 import { resolveFeatureCorrectionRouting } from '../../scripts/utils/correction-commands';
 import review from '../../scripts/check-review';
@@ -119,7 +124,7 @@ export function removeShimFramework(fw: string): void {
 const UT_TEST = 'src/demo/src/ohosTest/ets/test/Value.test.ets';
 export const UT_BASELINE_TEST = 'src/demo/src/ohosTest/ets/test/Base.test.ets';
 
-export function fixture(newFile = false, baselineTest = false, extraContractFiles: string[] = [], requirement = 'make value 42', materializedAdapter?: 'generic') {
+export function fixture(newFile = false, baselineTest: boolean | string[] = false, extraContractFiles: string[] = [], requirement = 'make value 42', materializedAdapter?: 'generic') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p4-coding-review-'));
   const write = (file: string, value: string) => { const abs = path.join(root, file); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, value); };
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -127,13 +132,14 @@ export function fixture(newFile = false, baselineTest = false, extraContractFile
     ...(materializedAdapter ? { materialized_adapters: [materializedAdapter] } : {}), paths: { features_dir: 'doc/features' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared', 'data', 'domain', 'presentation'] } }));
   if (materializedAdapter) write('AGENTS.md', fs.readFileSync(path.join(frameworkRoot, 'templates/AGENTS.md.template'), 'utf8'));
   write('src/demo/value.ts', 'export const value: number = 1;\n');
-  if (baselineTest) write(UT_BASELINE_TEST, "export default function baseTest() { it('retains baseline assertion', 0, () => { expect(1).assertEqual(1); }); }\n");
+  const baselineTests = Array.isArray(baselineTest) ? baselineTest : baselineTest ? [UT_BASELINE_TEST] : [];
+  for (const file of baselineTests) write(file, "export default function baseTest() { it('retains baseline assertion', 0, () => { expect(1).assertEqual(1); }); }\n");
   const contracts = { feature: 'demo', source: 'approved design', version: '1', modules: [{ name: 'demo', layer: 'src', package_path: 'src/demo' }], files: ['src/demo/value.ts'], module_dependencies: {}, data_models: [], interfaces: [], components: [], prd_to_code_traceability: [{ prd_id: 'AC-1', key_files: ['src/demo/value.ts'] }] };
   if (newFile) contracts.files.push('src/demo/new.ts');
   contracts.files.push(...extraContractFiles);
   write('doc/features/demo/contracts.yaml', YAML.stringify(contracts));
   write('doc/features/demo/acceptance.yaml', YAML.stringify({ feature: 'demo', source: 'approved behavior', version: '1', criteria: [{ id: 'AC-1', description: 'value is 42', priority: 'P1', testable: true, verification_steps: ['read value'], expected_result: '42', ut_layer: 'unit', ut_focus: ['value is 42'] }], boundaries: [] }));
-  git('init', '-q'); git('add', 'src/demo/value.ts', ...(baselineTest ? [UT_BASELINE_TEST] : [])); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'baseline');
+  git('init', '-q'); git('add', 'src/demo/value.ts', ...baselineTests); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'baseline');
   const options = { projectRoot: root, frameworkRoot, feature: 'demo', phase: 'coding', track: 'full' as const, requirement, testTargets: ['src/demo/value.ts'], inputContext: { schema_version: '1.1' as const, subject: { feature: 'demo' }, obligations: { implementation: 'required' as const, 'visual-evidence': 'not_applicable' as const }, required_outputs: [] } };
   const initial = resolveCapabilityInputs(options);
   assert.notEqual(initial.report.assurance, 'blocked', JSON.stringify(initial.report));
@@ -237,7 +243,7 @@ function priorResearchBaseline(f: ReturnType<typeof fixture>, fw: string): void 
   writePhaseEvidenceManifest(f.root, resolvePhaseEvidenceManifest({ projectRoot: f.root, frameworkRoot: fw, feature: 'demo', phase: 'coding',
     factsContext: entry.factsContext, resolvedInputs: resolved.inputs, requirementSha: computeRunRequirementSha(f.root, 'demo', origin.run_id) }));
 }
-async function currentReviewFinding(f: ReturnType<typeof fixture>, row: { id: string; files: string; fix: string; classification?: string; verdict?: string }) {
+async function currentReviewFinding(f: ReturnType<typeof fixture>, row: { id: string; files: string; fix: string; classification?: string; verdict?: string; severity?: string }) {
   const file = 'doc/features/demo/review/review-report.md';
   f.write(file, ['# Review 报告', '> **模块标识**: demo', '> **审查日期**: 2026-10-30', '> **审查版本**: 1.0', '> **审查人**: isolated test reviewer',
     '## 审查范围', '模块 demo；src/demo/value.ts；doc/features/demo/contracts.yaml；doc/features/demo/acceptance.yaml。',
@@ -245,8 +251,8 @@ async function currentReviewFinding(f: ReturnType<typeof fixture>, row: { id: st
     '| 审查维度 | 依据文档 | 检查要点 |', '|---|---|---|', '| 架构合规性 | contracts.yaml | 当前模块声明 |',
     '| 接口一致性 | contracts.yaml | 实际绑定 |', '| 编码规范 | src/demo/value.ts | 当前源码 |', '| 业务逻辑 | acceptance.yaml | 原验收 |', '| 数据层 | contracts.yaml | 当前模型 |',
     '## 问题清单', '| 编号 | 严重程度 | 分类 | 问题描述 | 涉及文件 | 修复建议 | 状态 |', '|---|---|---|---|---|---|---|',
-    `| ${row.id} | MAJOR | ${row.classification ?? '逻辑错误'} | ${row.fix} | ${row.files} | ${row.fix} | 未关闭 |`,
-    '## 问题统计', '| 严重程度 | 数量 |', '|---|---|', '| BLOCKER | 0 |', '| MAJOR | 1 |', '| MINOR | 0 |', '| INFO | 0 |',
+    `| ${row.id} | ${row.severity ?? 'MAJOR'} | ${row.classification ?? '逻辑错误'} | ${row.fix} | ${row.files} | ${row.fix} | 未关闭 |`,
+    '## 问题统计', '| 严重程度 | 数量 |', '|---|---|', '| BLOCKER | 0 |', `| MAJOR | ${row.severity === 'INFO' ? 0 : 1} |`, '| MINOR | 0 |', `| INFO | ${row.severity === 'INFO' ? 1 : 0} |`,
     '## 修复建议摘要', row.fix, '## 结论', `**审查结论**: ${row.verdict ?? '不通过'}`, ''].join('\n'));
   f.facts(); priorResearchBaseline(f, frameworkRoot);
   const ctx = f.context('review');
@@ -273,24 +279,38 @@ async function currentReviewFinding(f: ReturnType<typeof fixture>, row: { id: st
   return { report, summary };
 }
 
-function recordIndependentReview(f: ReturnType<typeof fixture>, invokeId = 'review-native-original', workInput?: WorkUnitInput): void {
+function recordIndependentReview(f: ReturnType<typeof fixture>, invokeId = 'review-native-original', workInput?: WorkUnitInput,
+  includeFiles: string[] = [], transport: 'process' | 'session' = 'process', writesReport = true): string {
   const file = 'doc/features/demo/review/review-report.md', bytes = fs.readFileSync(path.join(f.root, file));
-  fs.unlinkSync(path.join(f.root, file));
+  if (writesReport) fs.unlinkSync(path.join(f.root, file));
   const runId = f.manifest.run_id, runDir = path.join(f.root, f.manifest.report_dir);
   const control = ensureRunControl(runDir, runId);
-  const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'independent-review-fixture', pid: process.pid });
+  const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: transport, owner_id: 'independent-review-fixture', pid: process.pid });
   assert(owner.ok);
   const context: WorkUnitExecutionContext = { runId, feature: 'demo', workflowId: 'obligation-driven', track: 'full', chain: ['review'], phase: 'review',
-    attemptId: invokeId, owner: { ...owner.token, kind: 'process' }, projectRoot: f.root, frameworkRoot, runDir, reportDir: f.manifest.report_dir,
+    attemptId: invokeId, owner: { ...owner.token, kind: transport }, projectRoot: f.root, frameworkRoot, runDir, reportDir: f.manifest.report_dir,
     adapter: 'generic', instruction: 'Independently read the current objects and write the actual review report.',
     ...(workInput ? { workInput } : {}),
     runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} };
   const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot, feature: 'demo', runId,
     phaseOrder: workflow.auto_chain!, track: 'full', profileDir: f.profileDir, productLayerDirs: ['src'], executionRole: 'verifier', verifierResultPath: file });
-  const snapshotOptions = { runtimeExcluded: [f.manifest.report_dir], includeFiles: ['doc/features/demo/context/facts.md'] };
+  const snapshotOptions = { runtimeExcluded: [f.manifest.report_dir], includeFiles: ['doc/features/demo/context/facts.md', ...includeFiles] };
   const pre = capturePhaseInvocationSnapshot(boundary, snapshotOptions);
-  const issued = writePhaseExecutionRequestMaterial({ context, invokeId, purpose: 'review', issuedAt: new Date().toISOString(),
-    gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: pre, writeBoundary: boundary, snapshotOptions });
+  const request = { context, invokeId, purpose: 'review', gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: pre,
+    writeBoundary: boundary, snapshotOptions };
+  if (transport === 'session') {
+    const emit = (event: Record<string, unknown>) => appendRunEvent(f, event);
+    emit({ type: 'agent_invoke_start', phase: 'review', purpose: 'review', invoke_id: invokeId,
+      owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
+    const issued = issueSessionExecution({ ...request, emit });
+    if (writesReport) fs.writeFileSync(path.join(f.root, file), bytes);
+    acceptSessionExecution({ runDir, issued, report: { phase: 'review', status: 'passed', details: 'Controlled Review returned.' }, emit });
+    const archive = acceptedSessionReport(runDir, issued)?.event.handoff_report;
+    assert(archive, 'attended Review accepts and signs the distinct handback');
+    releaseRunOwner(runDir, owner.token);
+    return path.relative(f.root, path.join(runDir, archive.path)).replace(/\\/g, '/');
+  }
+  const issued = writePhaseExecutionRequestMaterial({ ...request, issuedAt: new Date().toISOString() });
   appendRunEvent(f, { type: 'agent_invoke_start', phase: 'review', purpose: 'review', invoke_id: invokeId, handoff_request: issued.reference,
     owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
   fs.writeFileSync(path.join(f.root, file), bytes);
@@ -301,8 +321,10 @@ function recordIndependentReview(f: ReturnType<typeof fixture>, invokeId = 'revi
   appendRunEvent(f, { type: 'phase_write_observed', phase: 'review', invoke_id: invokeId, pre_snapshot: pre.sha256, post_snapshot: post.sha256,
     owned: classified.allowed.map(write => ({ path: write.path, pre_sha256: write.preSha256, post_sha256: write.postSha256 })) });
   appendRunEvent(f, { type: 'agent_invoke_end', phase: 'review', purpose: 'review', invoke_id: invokeId, exit_code: 0, completion_observed: true, status: 'passed' });
-  fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'independent-review-report.md'), bytes);
+  const archive = path.join(runDir, path.dirname(issued.reference.path), 'independent-review-report.md');
+  fs.writeFileSync(archive, bytes);
   releaseRunOwner(runDir, owner.token);
+  return path.relative(f.root, archive).replace(/\\/g, '/');
 }
 async function scopeCheck(f: ReturnType<typeof fixture>) {
   const check = (await coding.check(f.context('coding'))).find(item => item.id === 'diff_within_scope');
@@ -312,7 +334,14 @@ async function scopeCheck(f: ReturnType<typeof fixture>) {
 
 
 
-const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean; extraContractFiles?: string[]; requirement?: string; materializedAdapter?: 'generic'; run(f: ReturnType<typeof fixture>): Promise<void> | void }> = [
+const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | string[]; extraContractFiles?: string[]; requirement?: string; materializedAdapter?: 'generic'; run(f: ReturnType<typeof fixture>): Promise<void> | void }> = [
+  { name: 'optional path line drift remains advisory in the actual Review checker', async run(f) {
+    const { report } = await currentReviewFinding(f, { id: 'CR-042', files: 'src/demo/value.ts',
+      fix: '读取实际值与当前契约。`src/demo/value.ts:1` 仍可定位，附注 `src/demo/value.ts:4000` 已漂移。' });
+    const lint = report.checks.find(check => check.id === 'review_reference_lint');
+    const { isBlockingCheck } = require('../../scripts/utils/check-disposition') as typeof import('../../scripts/utils/check-disposition');
+    assert(lint?.status === 'WARN' && lint.details?.includes('4000') && !isBlockingCheck(lint, []));
+  } },
   { name: 'signed review retains separate same-ID repairs and carries the original diagnosis ahead of format feedback', async run(f) {
     const first = { id: 'CR-001', files: 'src/demo/value.ts', fix: '第一次诊断：`src/demo/value.ts:1` 编码对象缺少业务输入' };
     await currentReviewFinding(f, first);
@@ -354,12 +383,169 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean; ex
         evaluation: { acceptanceKey: 'demo', inputs: {}, completed: false, disposition } });
     };
     recheck('ambiguous-refutation', 'open_finding:CR-001', '现行输入真实，但未指出是哪个同号发现：`src/demo/value.ts:1`');
-    assert.equal(readIndependentReviewFindings(input).findings.length, 2, 'one ambiguous response cannot close both issues');
+    const ambiguous = readIndependentReviewFindings(input).findings;
+    assert.equal(ambiguous.length, 2, 'one ambiguous response cannot close both issues');
+    assert(ambiguous.every(finding => finding.detail.includes('item_fingerprint 区分同号发现')), 'the same findings keep actionable diagnostics without changing their identities');
     recheck('bound-refutation', 'CR-001', `item_fingerprint: ${refuted.item_fingerprint}；` + '核定取源成立：`src/demo/value.ts:1`');
     assert.deepStrictEqual(readIndependentReviewFindings(input).findings.map(finding => finding.item_fingerprint),
       openings.filter(finding => finding !== refuted).map(finding => finding.item_fingerprint));
     f.write(first.files, 'export const value = 43;\n');
     assert(readIndependentReviewFindings(input).findings.every(finding => finding.owner === 'review' && finding.verificationRequired));
+  } },
+  { name: 'signed review rechecks use matching historical report originals for each same-ID fingerprint', extraContractFiles: ['src/demo/path.ts', 'src/demo/result.ts'], async run(f) {
+    const reportPath = 'doc/features/demo/review/review-report.md';
+    const rows = ['value', 'path', 'result'].map(key => ({ id: 'CR-002', files: `src/demo/${key}.ts`, fix: `${key} 的独立观察须复核` }));
+    const reports = new Map<string, string>();
+    const originals = new Map<string, string>();
+    for (const [index, row] of rows.entries()) {
+      if (index) f.write(row.files, `export const ${index === 1 ? 'route' : 'result'} = 42;\n`);
+      await currentReviewFinding(f, row);
+      reports.set(row.files, fs.readFileSync(path.join(f.root, reportPath), 'utf8'));
+      originals.set(row.files, recordIndependentReview(f, `review-finding-${index}`, undefined, [], index === 2 ? 'session' : 'process'));
+    }
+
+    // The same finding in an unrelated run still cannot supply this run's signed original.
+    const manifest = buildGoalManifestFromInput({ ...f.manifest, run_id: 'unrelated-review', report_dir: undefined }, { projectRoot: f.root });
+    createGoalRun({ frameworkRoot, projectRoot: f.root, manifest, chain: manifest.phase_chain!, forceFresh: true });
+    f.write(reportPath, reports.get(rows[0].files)!);
+    const unrelated = recordIndependentReview({ ...f, manifest }, 'unrelated-finding');
+    // Second genuine copies keep both findings visible when their cited files are replaced.
+    for (const index of [0, 2]) {
+      f.write(reportPath, reports.get(rows[index].files)!);
+      recordIndependentReview(f, `duplicate-finding-${index}`);
+    }
+
+    const input = { projectRoot: f.root, frameworkRoot, feature: 'demo', runId: f.manifest.run_id };
+    const problems = readIndependentReviewFindings(input).findings.map(finding => ({ ...finding,
+      id: `open_finding:${finding.id}`, phase: 'review', action: 'verify' as const, affects: 'completion' as const, severity: 'BLOCKER' as const,
+      evidence: [originals.get(finding.files[0])!],
+    }));
+    const fingerprints = new Map(problems.map(problem => [problem.files[0], problem.item_fingerprint]));
+    assert.equal(fingerprints.size, 3);
+    const outcome = () => readIndependentReviewFindings(input);
+    const authorOutput = `${f.manifest.report_dir}/phases/work-unit-author/work-unit-author-i1/agent-output.log`;
+    f.write(authorOutput, 'The original author observed the current edge case.\n');
+    const writeRecheck = (id: string, refs: ReadonlyMap<string, string>, includeFiles: string[] = []): void => {
+      const answers = problems.filter(problem => refs.has(problem.files[0])).map(problem => {
+        const source = problem.files[0];
+        return { issue: problem.id, verdict: 'refuted', production_paths: [source],
+          evidence: `item_fingerprint: ${problem.item_fingerprint}；对照 \`${refs.get(source)}:7\`、\`${authorOutput}:1\` 和 \`${source}:1\`，当前代码推翻原发现。` };
+      });
+      f.write(reportPath, '```issue-verification\n' + YAML.stringify(answers) + '```\n');
+      recordIndependentReview(f, id, { material: { purpose: 'review', segments: [] },
+        evaluation: { acceptanceKey: 'demo', inputs: {}, completed: false,
+          disposition: resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: problems }) } }, [authorOutput, ...includeFiles]);
+    };
+    const first = rows[0].files;
+    writeRecheck('wrong-original', new Map([[first, originals.get(rows[1].files)!]]));
+    assert(!outcome().closed.has(fingerprints.get(first)!));
+    assert(outcome().findings.some(finding => finding.item_fingerprint === fingerprints.get(first)
+      && finding.detail.includes('无法唯一对应本轮已签文件或该发现的原审查报告')));
+    writeRecheck('unrelated-original', new Map([[first, unrelated]]), [unrelated]);
+    assert(!outcome().closed.has(fingerprints.get(first)!));
+    writeRecheck('matched-originals', originals);
+    assert.deepStrictEqual(outcome().closed, new Set(fingerprints.values()));
+    assert.equal(outcome().findings.length, 0);
+
+    f.write('doc/features/demo/testing/20261129T175318Z/trace.json', '{"success":true}\n');
+    assert.deepStrictEqual(outcome().closed, new Set(fingerprints.values()), 'unrelated successful testing trace leaves all three rechecks current');
+    f.write(originals.get(first)!, reports.get(rows[1].files)!);
+    assert.deepStrictEqual(outcome().findings.map(finding => finding.item_fingerprint), [fingerprints.get(first)],
+      'replacing the cited archive invalidates only its recheck');
+    f.write(originals.get(first)!, reports.get(first)!);
+    const attended = originals.get(rows[2].files)!;
+    assert.match(attended, /execution-report-e\d+\.json$/);
+    const signedHandback = fs.readFileSync(path.join(f.root, attended), 'utf8');
+    f.write(path.posix.join(path.posix.dirname(attended), 'independent-review-report.md'), reports.get(rows[2].files)!);
+    f.write(attended, signedHandback + '\n');
+    assert.deepStrictEqual(outcome().findings.map(finding => finding.item_fingerprint), [fingerprints.get(rows[2].files)],
+      'rewriting an attended handback invalidates the original despite an equal markdown copy alongside it');
+    f.write(attended, signedHandback);
+    f.write(rows[1].files, 'export const route = 43;\n');
+    assert.deepStrictEqual(outcome().findings.map(finding => finding.item_fingerprint), [fingerprints.get(rows[1].files)],
+      'only the recheck that depends on changed production bytes is reopened');
+
+    f.write(rows[1].files, 'export const route = 42;\n');
+    const location = { ...input, phase: 'review' as const };
+    const oldRequest = readSignedStageVerifier(location);
+    assert(oldRequest, 'the historical diagnosis actually issued a signed stage request');
+    // Recompute against the resolved findings and a checker that is waiting for input rather than diagnosing a failure.
+    const report = generateScriptReport(path.join(frameworkRoot, 'harness'), 'review', 'demo', f.root, [{
+      id: 'review_scope_to_design', category: 'structure', severity: 'BLOCKER', status: 'SKIP', failure_kind: 'capability_missing',
+      description: 'Review scope compared with design', details: 'The current check lacks an upstream comparison input.',
+    }], frameworkRoot);
+    const verifierPlan = resolveVerifierPlan({ phase: 'review', track: 'full', runtimeMode: 'goal', policy: { verifier: 'required' },
+      workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(frameworkRoot, 'obligation-driven'), 'review') });
+    const recomputed = writeRunSummaryBase(f.root, report, frameworkRoot, { verifierPlan });
+    assert(!recomputed.verifier_subject_id && !readSignedStageVerifier(location) && fs.existsSync(oldRequest.requestPath));
+    const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ ...input, chain: ['review'],
+      currentResults: [{ phase: 'review', summary: recomputed, checks: report.checks }] }));
+    assert(!disposition.completionBlocking.some(problem => problem.id === 'open_finding:CR-002'
+      || problem.files?.includes(oldRequest.reportRel) || problem.detail.includes(oldRequest.request.subject_id)));
+  } },
+  { name: 'managed Review materializes and consumes the current signed stage verifier draft', materializedAdapter: 'generic', async run(f) {
+    const input = { projectRoot: f.root, frameworkRoot, feature: 'demo', phase: 'review', runId: f.manifest.run_id };
+    const { summary } = await currentReviewFinding(f, { id: 'INFO-1', severity: 'INFO', files: 'src/demo/value.ts', fix: '审查记录', verdict: '通过' });
+    const nativeInvoke = 'review-native-original';
+    appendRunEvent(f, { type: 'run_start', run_id: f.manifest.run_id, phase_chain: f.manifest.phase_chain });
+    recordIndependentReview(f, nativeInvoke);
+    const current = readSignedStageVerifier(input, summary);
+    assert(current);
+    const stale = publishFixtureVerifierEvidence({ projectRoot: f.root, reportsDir: current.reportsDir, feature: 'demo', phase: 'review',
+      subjectId: 'e'.repeat(64), skipSummaryPatch: true });
+    const pending = () => resolveCurrentDisposition(readCurrentDispositionInput({ ...input, chain: ['review'] })).completionBlocking;
+    assert(pending().some(problem => problem.id === 'attestation_present' && problem.files?.includes(current.reportRel)));
+    assert(!fs.existsSync(current.reportPath));
+    const snapshot = readCurrentCheckObservation(input).inputs;
+    appendRunEvent(f, { type: 'harness_start', phase: 'review', invoke_id: nativeInvoke, related_input_snapshot: snapshot });
+    appendRunEvent(f, { type: 'harness_end', phase: 'review', invoke_id: nativeInvoke, timed_out: false, exit_code: 0, related_input_snapshot: snapshot });
+    assert(readReusableCheckResult(input), 'the exact Review bytes and current check must be reusable');
+    const entry = resolveCapabilityResolutionEntryInput({ ...input, featuresDir: 'doc/features', goalRunId: f.manifest.run_id,
+      goalAttemptId: 'native-original', purpose: 'bound-verifier' });
+    const bound = resolveCapabilityInputs({ ...input, track: 'full', ...entry }).inputs;
+    assert(readReusableCheckResult({ ...input, resolvedInputs: bound }), 'the stage verifier should reuse the same bound Review check');
+    assert(!hasChangedVerifierMaterialInputs({ ...input, summary, resolvedInputs: bound, factsContext: entry.factsContext }), 'the verifier input must be stable');
+    const observation = readCurrentCheckObservation(input);
+    assert(observation.returned && !observation.changed, JSON.stringify(observation));
+    appendRunEvent(f, withRunDisposition({ type: 'run_end', status: 'HALTED', halt_reason: 'executor_waiting' }));
+    const runDir = path.resolve(f.root, f.manifest.report_dir);
+    const calls: string[] = [];
+    const trust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, 'checkpoint');
+    __testing_setInvokeCapabilityGate(() => null);
+    __testing_setRunHarnessPhase(async () => ({ exitCode: 0, timedOut: false, waitingDetail: 'The fixture binds only the current Review check.' }));
+    try {
+      const code = await withRuntimeTest({ root: f.root }, () => runGoal({
+        args: ['--feature', 'demo', '--resume', f.manifest.run_id, '--adapter', 'generic', '--foreground-ok'],
+        layout: { kind: 'standalone', projectRoot: f.root, frameworkRoot, frameworkRel: '' },
+        authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+        executor: { async execute(context) {
+          calls.push(context.phase);
+          if (context.phase === 'review-verifier-format-repair') {
+            const delivered = parseDeliveredFixtureRequest(current.requestText, context.instruction ?? '', input);
+            assert.equal(delivered.subject_id, current.request.subject_id);
+            const original = executionRequestForInvoke(runDir, `${context.phase}-${context.attemptId}`);
+            const draft = original?.request.write_boundary?.verifierResultPath;
+            assert(draft && path.resolve(f.root, draft) !== current.reportPath, 'runtime signs a private draft path');
+            publishFixtureVerifierEvidence({ projectRoot: f.root, reportsDir: current.reportsDir, feature: 'demo', phase: 'review',
+              subjectId: delivered.subject_id, draftPath: path.resolve(f.root, draft), skipSummaryPatch: true });
+          }
+          return { phase: context.phase, status: 'passed', exitCode: 0, completion_observed: true,
+            stdout: '', stderr: '', command: 'controlled stage verifier return' };
+        } },
+      }));
+      assert.equal(calls.filter(phase => phase === 'review-verifier-format-repair').length, 1, JSON.stringify({ code, calls,
+        events: fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split('\n').slice(-7).map(line => JSON.parse(line)) }));
+      const evidence = loadVerifierEvidence(f.root, 'demo', 'review', { frameworkRoot });
+      assert(evidence.ok && evidence.evidence.subject_id === current.request.subject_id && evidence.evidence.verdict === 'PASS', JSON.stringify(evidence));
+      assert(fs.existsSync(current.reportPath) && fs.existsSync(stale.mdPath));
+      assert(!pending().some(problem => problem.id === 'attestation_present'));
+    } finally {
+      if (trust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      else process.env.MAISON_GOAL_CHECKPOINT_DIR = trust;
+      __testing_setRunHarnessPhase(null);
+      __testing_setInvokeCapabilityGate(null);
+    }
   } },
   { name: 'signed review tolerates code members while holding ambiguous columns and unsigned evidence references', async run(f) {
     const row = { id: 'CR-001', files: 'src/demo/value.ts',
@@ -390,6 +576,19 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean; ex
     const candidates = collectPhaseRepairCandidates({ phase: 'review', reportValidity: 'FAIL', phaseIssues,
       reviewReportText: reportText, verifierReportText: null, responsibility, checks: [] });
     assert.deepStrictEqual(candidates.map(candidate => [candidate.id, candidate.category]), [[row.id, 'coding']]);
+  } },
+  { name: 'an unanswered signed acceptance review preserves the unchanged verified native review row', async run(f) {
+    const row = { id: 'CR-022', files: 'src/demo/value.ts', fix: '核对生产输入：`src/demo/value.ts:1`' };
+    await currentReviewFinding(f, row);
+    recordIndependentReview(f, 'current-native-row');
+    const runId = f.manifest.run_id, feature = 'demo';
+    const readRows = () => readPhaseRepairIssues(f.root, feature, 'review', { frameworkRoot, runId })?.independentReviewRows;
+    assert(readRows()?.includes(row.id));
+    const issue = 'acceptance_test_strength_AC-1';
+    recordIndependentReview(f, 'unanswered-acceptance', { material: { purpose: 'review', segments: [], acceptanceReview: { [issue]: ['current-digest'] } } }, [], 'session', false);
+    const [unanswered] = readIndependentReviewOutputs(f.root, feature, runId);
+    assert(unanswered?.material[issue] && unanswered.entries.length === 0 && unanswered.reason.includes('未交回可核对的答卷原件'));
+    assert(readRows()?.includes(row.id), 'the latest signed request without a new output cannot hide the prior signed verification of the live report');
   } },
   { name: '3f8a6c21 native review cannot override a current verifier-refuted design finding', async run(f) {
     const authority = 'doc/features/demo/blueprint/component-blueprint.yaml'; f.write(authority, 'blueprint_id: demo\nrevision: 1\n');
@@ -477,16 +676,19 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean; ex
     assert.equal(utChecks.length, 1); assert.equal(utChecks[0].id, 'ut_hvigor_build'); assert.equal(utChecks[0].status, 'SKIP');
     assert(!utChecks.some(check => check.status === 'FAIL'), 'unknown inputs cannot manufacture a product failure');
   } },
-  { name: 'P2 C reasonable assertion strengthening reaches the actual current verifier request while raw FAIL and missing judgment remain visible', baselineTest: true, extraContractFiles: [UT_BASELINE_TEST], run(f) {
+  { name: 'P2 C reasonable assertion strengthening reaches the actual current verifier request while raw FAIL and missing judgment remain visible',
+    baselineTest: [UT_BASELINE_TEST, UT_TEST], extraContractFiles: [UT_BASELINE_TEST, UT_TEST], run(f) {
     const original = fs.readFileSync(path.join(f.root, UT_BASELINE_TEST), 'utf8');
     recordInvocation(f, 'coding', () => {
       f.write('src/demo/value.ts', 'export const value: number = 42;\n');
       const modulePath = path.relative(path.dirname(UT_BASELINE_TEST), 'src/demo/value').replace(/\\/g, '/');
       f.write(UT_BASELINE_TEST, `import { value } from '${modulePath}';\n` + original.replace('expect(1).assertEqual(1);', 'expect(1).assertEqual(1); expect(value).assertEqual(42);'));
+      f.write(UT_TEST, `import { value } from '${modulePath}';\n` + original.replace('expect(1).assertEqual(1);', 'expect(1).assertEqual(1); expect(value + 1).assertEqual(43);'));
     }, undefined, 'author');
     const ctx = f.context('coding');
     const check = checkCodingExistingTestPreserved(ctx)[0];
     assert.equal(check.status, 'FAIL', 'text comparison cannot silently bless a new assertion');
+    assert.deepEqual(new Set(check.affected_files), new Set([UT_BASELINE_TEST, UT_TEST]), 'the actual checker reports both changed existing tests');
     assert.equal(check.repair_owner, undefined, 'same-unit test authorship is not UT-only permission');
     const plan = resolveVerifierPlan({ phase: 'coding', track: 'full', runtimeMode: 'goal', policy: { verifier: 'required' },
       workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(frameworkRoot, 'obligation-driven'), 'coding') });
@@ -533,14 +735,53 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean; ex
     assert.equal(summary.verdict, 'FAIL');
     assert.equal(testStrengthVerification({ check, verifierReportText: null, verifierSubjectCurrent: true }), null, 'missing judgment cannot close text differences');
     const reportsDir = featurePhaseReportsDir(f.root, 'demo', 'coding', frameworkRoot);
-    const body = '```issue-verification\n' + YAML.stringify([{ issue: check.id, verdict: 'refuted',
-      evidence: `${check.details}\n${UT_BASELINE_TEST}：读取实际value与验收AC-1，保留旧断言并新增value=42真实业务断言；这是合理加强。` }]) + '```';
-    publishFixtureVerifierEvidence({ projectRoot: f.root, reportsDir, feature: 'demo', phase: 'coding', subjectId: summary.verifier_subject_id, reportText: body, skipSummaryPatch: true });
-    const verified = loadVerifierEvidence(f.root, 'demo', 'coding', { frameworkRoot, resolvedInputs: ctx.resolvedInputs });
-    assert(verified.ok, JSON.stringify(verified));
-    if (!verified.ok) return;
-    assert.equal(testStrengthVerification({ check, verifierReportText: verified.evidence.report_text, verifierSubjectCurrent: true })?.verdict, 'refuted');
+    const oneTest = `${UT_BASELINE_TEST}：读取实际value与验收AC-1，保留旧断言并新增value=42真实业务断言；这是合理加强。`;
+    const judgment = (evidence: string) => '```issue-verification\n' + YAML.stringify([{ issue: check.id, verdict: 'refuted', evidence }]) + '```';
+    const bodyFor = (citation: string) => judgment(`${oneTest.replace(UT_BASELINE_TEST, citation)} ${path.basename(UT_TEST)} 继续沿生产读值，新增 value+1=43 的真实断言。`);
+    const body = bodyFor(UT_BASELINE_TEST);
+    const verifier = require('../../scripts/utils/verifier-evidence') as typeof import('../../scripts/utils/verifier-evidence');
+    const qualification = { projectRoot: f.root, frameworkRoot, feature: 'demo', phase: 'coding',
+      currentSubject: summary.verifier_subject_id, testStrengthCheck: check };
+    publishFixtureVerifierEvidence({ projectRoot: f.root, reportsDir, feature: 'demo', phase: 'coding', subjectId: summary.verifier_subject_id,
+      reportText: '普通实现核验通过。', skipSummaryPatch: true });
+    const thin = loadVerifierEvidence(f.root, 'demo', 'coding', { frameworkRoot, resolvedInputs: ctx.resolvedInputs });
+    assert(thin.ok && verifier.verifierReportItemGaps(qualification, thin.evidence).some(gap => gap.includes(check.id) && gap.includes('issue-verification')),
+      'a transport-valid PASS without the independently signed comparison decision must remain eligible for focused stage verification');
+    const repair = require('../../scripts/utils/repair-candidates') as typeof import('../../scripts/utils/repair-candidates');
+    const incomplete = repair.readTestStrengthVerification({ check, verifierReportText: judgment(oneTest), verifierSubjectCurrent: true });
+    assert(typeof incomplete === 'string' && incomplete.includes(UT_TEST), 'the actual two-file gate retains the untested sibling after a one-file refutation');
+    const published = publishFixtureVerifierEvidence({ projectRoot: f.root, reportsDir, feature: 'demo', phase: 'coding',
+      subjectId: summary.verifier_subject_id, reportText: body, skipSummaryPatch: true });
+    const signedReply = fs.readFileSync(published.mdPath, 'utf8');
+    const reviewGaps = (citation: string) => {
+      fs.writeFileSync(published.mdPath, signedReply.replace(body, () => bodyFor(citation)));
+      const verified = loadVerifierEvidence(f.root, 'demo', 'coding', { frameworkRoot, resolvedInputs: ctx.resolvedInputs });
+      if (!verified.ok) throw new Error(JSON.stringify(verified));
+      return verifier.verifierReportItemGaps(qualification, verified.evidence).filter(gap => gap.includes(check.id));
+    };
+    for (const citation of [UT_BASELINE_TEST, `依据./${UT_BASELINE_TEST}:L12补测`, `|${UT_BASELINE_TEST}|`, `**${UT_BASELINE_TEST}**`, `〔${UT_BASELINE_TEST}〕`,
+      `\`${UT_BASELINE_TEST}:12\``, `[前像](./${UT_BASELINE_TEST}#L12)`, `${UT_BASELINE_TEST}.`, `${UT_BASELINE_TEST}。`]) {
+      assert.equal(reviewGaps(citation).length, 0, `ordinary notation identifies the strengthened test: ${citation}`);
+    }
+    for (const citation of [`elsewhere/${UT_BASELINE_TEST}`, `${UT_BASELINE_TEST}.bak`, `${UT_BASELINE_TEST}-old`, `../${UT_BASELINE_TEST}`]) {
+      assert(reviewGaps(citation).some(gap => gap.includes(UT_BASELINE_TEST)), `incorrect notation omits the affected test: ${citation}`);
+    }
+    fs.writeFileSync(published.mdPath, signedReply);
     assert.equal(report.checks[0].status, 'FAIL', 'independent result does not rewrite the raw comparison');
+    const { testStrengthFactSha256 } = require('../../scripts/utils/verifier-material') as typeof import('../../scripts/utils/verifier-material');
+    const reviewFile = 'doc/features/demo/review/review-report.md';
+    const reviewInput = { projectRoot: f.root, feature: 'demo', runId: f.manifest.run_id, check };
+    f.write(reviewFile, body);
+    recordIndependentReview(f, 'review-unsigned-test-comparison', undefined, [UT_BASELINE_TEST, UT_TEST]);
+    assert.equal(repair.independentReviewTestStrength(reviewInput), null, 'same files and issue ID alone are insufficient without the issued comparison');
+    f.write(reviewFile, body);
+    recordIndependentReview(f, 'review-signed-test-comparison', { material: { purpose: 'review', segments: [],
+      testStrengthComparisonSha256: testStrengthFactSha256(reviewInput, check)! } }, [UT_BASELINE_TEST, UT_TEST]);
+    assert.equal(repair.independentReviewTestStrength(reviewInput)?.verdict, 'refuted');
+    assert.equal(repair.independentReviewTestStrength({ ...reviewInput, check: { ...check, details: `${check.details}\n同一测试中新出现了跳过` } }), null,
+      'the old verdict does not answer a different comparison on the same test file');
+    f.write(UT_BASELINE_TEST, `${currentTest}\n// changed current test bytes\n`);
+    assert.equal(repair.independentReviewTestStrength(reviewInput), null, 'signed comparison never bypasses current test byte checks');
   } },
   { name: 'a18cb35b an open UT result cannot replace old assertions in a later independent review', baselineTest: true, extraContractFiles: [UT_BASELINE_TEST], run(f) {
     const original = fs.readFileSync(path.join(f.root, UT_BASELINE_TEST), 'utf8');

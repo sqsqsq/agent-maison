@@ -104,7 +104,7 @@ export function testingRetestCases(): Array<{ name: string; run(): void }> {
         .map(file => path.relative(root, path.join(reports, file)).replace(/\\/g, '/'));
       const proof = publishFixtureVerifierEvidence({ projectRoot: root, feature: manifest.feature, phase: 'testing', reportsDir: reports,
         reportText: '```issue-verification\n- issue: testing_failure_routing_TC-18_s0\n  verdict: refuted\n  evidence: >-\n    原行为 TC-18 的触发与预期现由等价 TC-901 真实覆盖。'
-          + evidencePaths.join(' ') + '\n```\n' });
+          + `[原 trace](${evidencePaths[0]}#L8) \`${evidencePaths[1]}\` ${evidencePaths[2]} ${evidencePaths[3]}\n\`\`\`\n` });
       const materialPath = writeVerifierMaterial(reports, proof.subjectId, buildVerifierMaterialView({ projectRoot: root, feature: manifest.feature, phase: 'testing', frameworkRoot,
         gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [],
         contextFiles: [{ label: '(current acceptance evidence)', content: 'fixture independent semantic decision' },
@@ -116,6 +116,18 @@ export function testingRetestCases(): Array<{ name: string; run(): void }> {
       assert.equal(verified.reads(materialPath), 1, 'one invocation reads the same independent material once');
       for (const file of evidencePaths) assert.equal(verified.applicabilityChecks(file), 1, 'overlapping original/new evidence receives one shared applicability check per invocation');
       const proofText = fs.readFileSync(proof.mdPath, 'utf8');
+      const originalLink = `[原 trace](${evidencePaths[0]}#L8)`;
+      for (const citation of [`据./${evidencePaths[0]}:L12核对`, `|${evidencePaths[0]}|`, `**${evidencePaths[0]}**`, `〔${evidencePaths[0]}〕`,
+        `${evidencePaths[0]}.`, `${evidencePaths[0]}。`]) {
+        write(proof.mdPath, proofText.replace(originalLink, citation));
+        assert.equal(pending().length, 0, `ordinary notation identifies the original trace: ${citation}`);
+      }
+      for (const [original, substitute] of [[evidencePaths[0], `${evidencePaths[0]}.bak`], [evidencePaths[2], `unbound/${evidencePaths[2]}`],
+        [evidencePaths[0], `${evidencePaths[0]}-old`], [evidencePaths[0], `../${evidencePaths[0]}`],
+        ['TC-18 的触发', 'TC-180 的触发'], ['TC-901 真实覆盖', 'TC-9010 真实覆盖']]) {
+        write(proof.mdPath, proofText.replace(original, substitute));
+        assert.equal(pending().length, 1, `unbound path or lookalike case cannot refute the original failure: ${substitute}`);
+      }
       write(proof.mdPath, proofText.replace('verdict: refuted', 'verdict: unclear'));
       assert.equal(pending().length, 1, 'the next call must observe a changed verdict in the same report file');
       write(proof.mdPath, proofText);

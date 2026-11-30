@@ -259,15 +259,24 @@ export function runAll(): UnitCaseResult[] {
     }
   });
   run(results, 'P2 C test text differences need current independent strength judgment instead of phase permission or author PASS', () => {
-    const check = { id: 'coding_existing_test_preserved', details: 'tests/value.test.ts：用例/断言发生变化\n新增真实失败路径断言', affected_files: ['tests/value.test.ts'] };
+    const check = { id: 'coding_existing_test_preserved', details: 'tests/value.test.ts：用例/断言发生变化\ntests/support.test.ts：替身数据调整',
+      affected_files: ['tests/value.test.ts', 'tests/support.test.ts'] };
     for (const verdict of ['confirmed', 'refuted', 'unclear']) {
-      const body = '```issue-verification\n' + YAML.stringify([{ issue: check.id, verdict, evidence: check.details + '\n实际覆盖与授权已核对。' }]) + '```';
+      const body = '```issue-verification\n' + YAML.stringify([{ issue: check.id, verdict,
+        evidence: '`tests/value.test.ts:3` 中 checks actual values 执行业务失败分支后断言实际返回值。'
+          + (verdict === 'refuted' ? ' support.test.ts 的 fixture 保留同一个失败值，断言结果保持。' : '') }]) + '```';
       const input = { check, verifierReportText: body, verifierSubjectCurrent: true };
-      assert(testStrengthVerification(input)?.verdict === verdict, 'keep the actual independent business decision');
+      assert(testStrengthVerification(input)?.verdict === verdict, 'a signed comparison needs a real judgment, not its duplicated details and all paths');
       assert(testStrengthVerification({ ...input, verifierSubjectCurrent: false }) === null, 'author claims or stale materials cannot judge strength');
-      assert(testStrengthVerification({ ...input, verifierReportText: body.replace('新增真实失败路径断言', 'ignored full fact') }) === null,
-        'the response must cover the complete original comparison fact');
-      assert(testStrengthVerification({ ...input, verifierReportText: body.split('tests/value.test.ts').join('tests/other.test.ts') }) === null, 'wrong test target cannot close the risk');
+      if (verdict !== 'unclear') {
+        const withPath = (replacement: string) => testStrengthVerification({ ...input,
+          verifierReportText: body.replace('`tests/value.test.ts:3`', replacement) });
+        assert(withPath('tests/value.test.ts.')?.verdict === verdict, 'an ordinary sentence stop does not change the cited path');
+        assert(withPath('tests/value.test.ts.bak') === null, 'a backup extension names a different file');
+        assert(withPath('other/tests/value.test.ts.') === null, 'a suffix of an unrelated path does not establish the test target');
+      }
+      if (verdict === 'refuted') assert(testStrengthVerification({ ...input, verifierReportText: body.replace('support.test.ts', 'unused.test.ts') }) === null,
+        'a refutation on one file cannot close the aggregate check while another affected test remains unexamined');
     }
     assert(testStrengthVerification({ check, verifierReportText: 'PASS', verifierSubjectCurrent: true }) === null, 'a bare PASS is not independent verification');
   });

@@ -30,6 +30,7 @@ import {
 } from '../../scripts/utils/verifier-material';
 import { readImplementationReviewChanges } from '../../scripts/utils/diff-scope';
 import { buildVerifierRequest } from '../../scripts/utils/verifier-request';
+import { readPhaseRepairIssues, readVerifierSemanticIssues, reviewIssueDiagnosis } from '../../scripts/utils/repair-candidates';
 import { stableStringify } from '../../scripts/utils/phase-evidence-manifest';
 import type { ContextFileEntry } from '../../scripts/utils/types';
 import type { UnitCaseResult } from '../run-unit';
@@ -86,6 +87,73 @@ const CHECKS = [
 ];
 
 const cases: Array<{ name: string; run: () => void }> = [
+  {
+    name: 'the production verifier prompt distinguishes issue rows signed before dispatch from semantic findings authored in its response',
+    run: () => {
+      const root = mkProject(), frameworkRoot = path.resolve(__dirname, '../../..'), feature = FEATURE;
+      try {
+        const git = reviewRepo(root);
+        const source = '02-Feature/Value/src/main/ets/Value.ets';
+        const additional = 'notes/authority-counterevidence.md';
+        put(root, source, 'export const value = 42;\n');
+        put(root, additional, '额外权威证据。\n');
+        put(root, `doc/features/${feature}/contracts.yaml`, YAML.stringify({ feature, files: [source],
+          modules: [{ name: 'Value', package_path: '02-Feature/Value' }] }));
+        put(root, `doc/features/${feature}/acceptance.yaml`, YAML.stringify({ feature, criteria: [{ id: 'AC-1', description: 'Read observed value', ut_layer: 'unit' }] }));
+        put(root, `doc/features/${feature}/review/review-report.md`, [
+          '## 问题清单', '| 编号 | 严重程度 | 分类 | 涉及文件 | 问题描述 | 修复建议 | 状态 |', '|---|---|---|---|---|---|---|',
+          `| CR-101 | MAJOR | 逻辑错误 | ${source} | 当前实现遗漏转换 | 绑定实际输出 | 未关闭 |`,
+          `| CR-102 | MAJOR | 逻辑错误 | ${additional} | 当前目标没有定义 | 补齐接口定义 | 未关闭 |`,
+          '## 结论', '**审查结论**: 不通过',
+        ].join('\n'));
+        git('add', '-A'); git('commit', '-qm', 'bound issue sources');
+        const loader = new SpecLoader(root, undefined, undefined, frameworkRoot);
+        const resolvedProfile = loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot);
+        const prepare = (phase: 'spec' | 'plan' | 'review', phaseIssues: ReturnType<typeof readPhaseRepairIssues>) => assembleVerifierPhasePrompt(
+          path.join(frameworkRoot, 'harness'), { kind: 'standalone', projectRoot: root, frameworkRoot, frameworkRel: '' }, loader,
+          { phase, feature, phaseRule: loader.loadPhaseRule(phase), featureSpec: loader.loadFeatureSpec(feature) },
+          buildScriptReport(phase, feature, root, []), { phaseIssues, goalBrief: null, resolvedProfile });
+        const current = prepare('review', readPhaseRepairIssues(root, feature, 'review', { frameworkRoot }));
+        assert(current.prompt.includes('本轮已签发问题原表及相关文件的条目：CR-101。'));
+        assert(current.prompt.includes('另须在 evidence 完整引用原问题摘要的条目：CR-102。'));
+        const reviewReports = featurePhaseReportsDir(root, feature, 'review', frameworkRoot);
+        put(root, path.relative(root, path.join(reviewReports, 'ai-prompt.md')), current.prompt);
+        const script = generateScriptReport(path.join(frameworkRoot, 'harness'), 'review', feature, root, [], frameworkRoot);
+        const signed = writeRunSummaryBase(root, script, frameworkRoot, { verifierMaterial: current.material,
+          verifierPlan: { mode: 'enabled', reason: 'policy_required', verifier_prompt: 'prompts/verify-review.md', message: 'fixture' } });
+        assert(signed.verifier_subject_id);
+        const refreshed = refreshVerifierRequestContext({ projectRoot: root, frameworkRoot, feature, phase: 'review', runId: 'bound-review',
+          additionalContextFiles: [{ label: additional, content: '额外权威证据。' }] });
+        assert(refreshed?.verifier_subject_id && refreshed.verifier_subject_id !== signed.verifier_subject_id);
+        const refreshedPrompt = fs.readFileSync(path.resolve(root, refreshed.ai_prompt!), 'utf8');
+        assert(refreshedPrompt.includes('本轮已签发问题原表及相关文件的条目：CR-101、CR-102。'));
+        assert(!refreshedPrompt.includes('另须在 evidence 完整引用原问题摘要的条目：CR-102。'));
+        for (const phase of ['spec', 'plan'] as const) {
+          const target = `doc/features/${feature}/${phase}/${phase}.md`;
+          put(root, target, '# 当前要求\nAC-1 确有可见取值。\n');
+          const reportFile = `doc/features/${feature}/${phase}/reports/previous-issue-output.md`;
+          const details = `\`doc/features/${feature}/acceptance.yaml:2\` AC-1 缺真实取值路径`;
+          const suggestion = '明确真实读取入口';
+          const reportText = '```yaml\n' + YAML.stringify({ verification_result: { phase, feature, checks: [{ id: 'contract_fact',
+            status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'], affected_files: [target], details, suggestion }] } }) + '```';
+          put(root, reportFile, reportText);
+          const findings = readVerifierSemanticIssues(root, feature, phase, reportText, reportFile, frameworkRoot);
+          assert(findings?.rows.length === 1);
+          const issued = prepare(phase, findings);
+          assert(issued.material.files.some(file => file.path === target));
+          assert(!issued.material.files.some(file => file.path === reportFile), 'the verifier output is not signed as its own issue source');
+          assert(issued.prompt.includes('另须在 evidence 完整引用原问题摘要的条目：contract_fact。'));
+          assert(issued.prompt.includes('verification_result.checks 对应 details 全文；suggestion 全文'));
+          const entries = [{ issue: 'contract_fact', verdict: 'confirmed' as const, evidence: `${target} 核对到缺真实入口` }];
+          assert(reviewIssueDiagnosis(findings.rows[0], entries, {}), 'same check ID and source path alone do not bind the generated finding');
+          entries[0].evidence = `${target}.bak | ${details}；${suggestion}`;
+          assert(reviewIssueDiagnosis(findings.rows[0], entries, {}), 'the full summary still needs the real authoritative target');
+          entries[0].evidence = `${target} | ${details}；${suggestion}`;
+          assert.equal(reviewIssueDiagnosis(findings.rows[0], entries, {}), null);
+        }
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
   {
     name: 'phase verifier ignores unbound implementation changes outside Coding and Review but keeps real acceptance sources',
     run: () => {
