@@ -14,9 +14,10 @@ import { clearFrameworkConfigCache } from '../../config';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { detectRepoLayout } from '../../repo-layout';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
+import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
 import { inspectExtensionRequest } from '../../scripts/utils/extension-requests';
-import { acceptSessionExecution, capturePhaseBinding, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
 import { isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { writeExtensionFileAtomic, type ExtensionFileChange } from '../../scripts/utils/extension-files';
@@ -75,12 +76,17 @@ function state(projectRoot: string, action: ExtensionMutation, opts: {
   }));
 }
 
-function runCli(projectRoot: string, ...words: string[]) {
+function spawnExtensionCli(projectRoot: string, words: string[], preload: string[] = []) {
   const harness = path.join(frameworkRoot, 'harness');
   return spawnSync(process.execPath, [
+    ...preload,
     ...testCliArgs(path.join(harness, 'scripts/extension.ts')),
     ...words, '--project-root', projectRoot, '--json',
   ], { cwd: harness, encoding: 'utf8', timeout: 15_000 });
+}
+
+function runCli(projectRoot: string, ...words: string[]) {
+  return spawnExtensionCli(projectRoot, words);
 }
 
 function cli(projectRoot: string, ...words: string[]) {
@@ -91,6 +97,28 @@ function cli(projectRoot: string, ...words: string[]) {
 
 function publishedBindings(projectRoot: string) {
   return loadInstanceExtensions(projectRoot, 'doc/extensions', { frameworkRoot }).bindings;
+}
+
+function captureInstall(projectRoot: string, extensionDir: string) {
+  const snapshot: Record<string, Buffer | null> = {};
+  function visit(file: string): void {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return;
+    snapshot[path.relative(projectRoot, file)] = stat.isDirectory() ? null : fs.readFileSync(file);
+    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) {
+      if (file !== extensionDir || !name.startsWith('.manifest.lock')) visit(path.join(file, name));
+    }
+  }
+  visit(extensionDir);
+  for (const entry of ['AGENTS.md', 'CLAUDE.md', '.agents/skills', '.claude/commands']) visit(path.join(projectRoot, entry));
+  return snapshot;
+}
+
+function interruptInstall(projectRoot: string, source: string, hookBody: string): void {
+  const hook = path.join(path.dirname(projectRoot), 'interrupt-extension-install.cjs');
+  write(hook, `const fs = require('node:fs');\n${hookBody}`);
+  const interrupted = spawnExtensionCli(projectRoot, ['install', source, 'ux'], ['-r', hook]);
+  assert.equal(interrupted.status, 87, interrupted.stderr + interrupted.stdout);
 }
 
 function dynamicSource(source: string, version: string, fail = false): void {
@@ -120,7 +148,7 @@ function git(cwd: string, ...args: string[]) {
 
 const testRunId = '20261125T000000Z-abc123';
 
-function issueDesign(projectRoot: string, requestId: string, source: string, cu = false,
+function issueDesign(projectRoot: string, requestId: string, source: string | undefined, cu = false,
   boundary: PhaseWriteBoundaryResolution | null = null, ownerKind: 'session' | 'process' = 'session', beforeBinding?: () => void) {
   const feature = 'opening';
   const runId = testRunId;
@@ -139,7 +167,10 @@ function issueDesign(projectRoot: string, requestId: string, source: string, cu 
   if (!control.current_epoch) {
     assert(casAcquireRunOwner(runDir, runId, 0, { kind: owner.kind, owner_id: owner.owner_id }).ok);
   }
-  const material = writePhaseExecutionRequestMaterial({
+  const design = source === undefined ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: feature }) : undefined;
+  const segments = design ? [design] : cu ? [{ extension_feature_bindings: [binding] }]
+    : [{ extension_preparation: { at, role: 'author', blueprint_id: feature, bindings: [binding] } }];
+  const signing: Parameters<typeof writePhaseExecutionRequestMaterial>[0] = {
     invokeId: requestId, issuedAt, gateTimeoutMs: 60_000, cleanupReserveMs: 2000,
     preSnapshot: boundary ? capturePhaseInvocationSnapshot(boundary) : null, writeBoundary: boundary,
     ...(boundary && !cu ? { purpose: 'author', snapshotOptions: { ownedPrefixes: boundary.protectedRoots } } : {}),
@@ -147,17 +178,19 @@ function issueDesign(projectRoot: string, requestId: string, source: string, cu 
       projectRoot, frameworkRoot, feature, runId, runDir, reportDir, phase, workflowId: 'default',
       track: 'full', chain: [phase], attemptId: requestId, adapter: 'generic', owner, childEnv: {},
       runtimeFacts: { receiptRequired: false, resume: false, successor: false },
-      workInput: { material: {
-        purpose: phase,
-        segments: cu ? [{ extension_feature_bindings: [binding] }]
-          : [{ extension_preparation: { at, role: 'author', blueprint_id: feature, bindings: [binding] } }],
-      } },
+      workInput: { material: { purpose: phase, segments } },
     },
-  });
+  };
   write(path.join(runDir, 'manifest.json'), JSON.stringify({ run_id: runId }));
   const eventsFile = path.join(runDir, 'events.jsonl');
   const append = (event: object): void => fs.appendFileSync(eventsFile, JSON.stringify({ ts: issuedAt, ...event }) + '\n');
   append({ type: 'run_start' });
+  if (design) {
+    append({ type: 'agent_invoke_start', invoke_id: requestId, phase });
+    const issued = issueSessionExecution({ ...signing, emit: append });
+    return { append, phase, path: `${reportDir}/${issued.reference.path}`, runDir, issued };
+  }
+  const material = writePhaseExecutionRequestMaterial(signing);
   append({ type: 'agent_invoke_start', invoke_id: requestId, phase,
     ...(ownerKind === 'process' ? { handoff_request: material.reference, owner_id: owner.owner_id, owner_epoch: owner.epoch } : {}) });
   const event = { type: 'phase_start', invoke_id: requestId, phase, handoff_request: material.reference, driver: 'session',
@@ -168,6 +201,22 @@ function issueDesign(projectRoot: string, requestId: string, source: string, cu 
   if (boundary) append({ type: 'agent_process_bound', invoke_id: requestId, phase, owner_id: owner.owner_id,
     owner_epoch: owner.epoch, binding_snapshot: capturePhaseBinding(runDir, issued) });
   return { append, phase, path: `${reportDir}/${material.reference.path}`, runDir, issued };
+}
+
+function issueInstalledDesign(projectRoot: string, requestId: string, source: string) {
+  const signed = issueDesign(projectRoot, requestId, undefined);
+  const previous = inspectExtensionRequest(projectRoot, signed.path, 'ux');
+  assert.equal(previous.requestId, requestId);
+  assert.equal(previous.settled, false);
+  assert(Array.isArray(previous.bindings));
+  assert.deepEqual(previous.bindings.map(binding => [binding.ability, binding.id, binding.source]), [['ux', 'fill', source]]);
+  return () => {
+    assert.deepEqual(acceptSessionExecution({
+      runDir: signed.runDir, issued: signed.issued, emit: signed.append,
+      report: { phase: signed.phase, status: 'passed' },
+    }), { duplicate: false, timedOut: false });
+    assert.equal(inspectExtensionRequest(projectRoot, signed.path, 'ux').settled, true);
+  };
 }
 
 const cases = [
@@ -525,23 +574,30 @@ const cases = [
     }),
   },
   {
-    name: 'same-version drift is refused and an upgraded disabled switch and host changes survive',
+    name: '换目录的同版异包及宿主双改被拒绝，兼容升级保留停用选择和宿主文件',
     run: () => inProject((project, source, root) => {
       state(project, 'install', { source, noEnable: true });
-      const manifest = path.join(source, 'manifest.yaml');
+      const another = path.join(path.dirname(source), 'another');
+      fs.cpSync(source, another, { recursive: true });
+      const manifest = path.join(another, 'manifest.yaml');
       const offered = YAML.parse(fs.readFileSync(manifest, 'utf8'));
-      write(path.join(source, 'knowledge/intake.md'), 'changed in source');
-      assert.throws(() => state(project, 'install', { source }), /先升版/);
+      write(path.join(another, 'knowledge/intake.md'), 'changed in source');
+      assert.throws(() => state(project, 'install', { source: another }), /更换版本号/);
       write(path.join(root, 'ux/knowledge/intake.md'), 'edited by host');
       offered.version = '2.0.0';
       write(manifest, YAML.stringify(offered));
-      assert.throws(() => state(project, 'install', { source }), /宿主改写与来源升级冲突/);
-      write(path.join(source, 'knowledge/intake.md'), '# intake\n');
+      const before = captureInstall(project, root);
+      const conflicting = runCli(project, 'install', another, 'ux');
+      assert.equal(conflicting.status, 1, conflicting.stderr + conflicting.stdout);
+      assert.match(conflicting.stderr, /宿主改写与来源升级冲突/);
+      assert.deepEqual(captureInstall(project, root), before);
+      write(path.join(another, 'knowledge/intake.md'), '# intake\n');
       offered.bindings.new = { ...offered.bindings.read };
       write(manifest, YAML.stringify(offered));
-      assert.equal(state(project, 'install', { source }).outcomes[0].state, 'installed');
+      assert.equal(state(project, 'install', { source: another }).outcomes[0].state, 'installed');
       const installed = YAML.parse(fs.readFileSync(path.join(root, 'manifest.yaml'), 'utf8')).plugins.ux;
       assert.equal(installed.enabled, false);
+      assert.equal(installed.source, fs.realpathSync(another));
       assert.equal(installed.bindings.new, false);
       assert.equal(installed.version, undefined);
       assert(state(project, 'uninstall').retained.some(item => item.path.endsWith('knowledge/intake.md')));
@@ -549,36 +605,44 @@ const cases = [
     }),
   },
   {
-    name: '同源同版本重装校验宿主已经改过且将保留的插件 Skill 清单',
+    name: '换目录同版本重装校验宿主已经改过且将保留的插件 Skill 清单',
     run: () => inProject((project, source, root) => {
       const alternative = 'alternative/SKILL.md';
       write(path.join(source, alternative), '# Alternate packaged Skill');
       state(project, 'install', { source });
+      const another = path.join(path.dirname(source), 'another');
+      fs.cpSync(source, another, { recursive: true });
       const manifest = path.join(root, 'ux/manifest.yaml');
       const host = path.join(root, 'manifest.yaml');
       const persisted = fs.readFileSync(host);
+      const installed = fs.readFileSync(manifest);
+      assert.equal(state(project, 'install', { source: another }).changed, false);
+      assert.deepEqual(fs.readFileSync(host), persisted);
+      fs.unlinkSync(manifest);
+      assert.equal(state(project, 'install', { source: another }).changed, true);
+      assert.deepEqual(fs.readFileSync(manifest), installed);
+      assert.deepEqual(fs.readFileSync(host), persisted);
       const retained = YAML.parse(fs.readFileSync(manifest, 'utf8'));
       retained.provides.skills.ux = alternative;
       const valid = YAML.stringify(retained);
       write(manifest, valid);
-      assert.equal(state(project, 'install', { source }).outcomes[0].state, 'enabled');
+      assert.equal(state(project, 'install', { source: another }).outcomes[0].state, 'enabled');
       assert.equal(fs.readFileSync(manifest, 'utf8'), valid);
       assert.equal(publishedBindings(project).find(item => item.id === 'fill')?.absPath, path.join(root, 'ux', alternative));
 
       retained.provides.skills.ux = 'missing/SKILL.md';
       const invalid = YAML.stringify(retained);
       write(manifest, invalid);
-      assert.throws(() => state(project, 'install', { source }), error => {
-        const message = (error as Error).message;
-        return [manifest, 'provides.skills.ux', 'missing/SKILL.md'].every(part => message.includes(part));
-      });
+      const attempted = runCli(project, 'install', another, 'ux');
+      assert.equal(attempted.status, 1, attempted.stderr + attempted.stdout);
+      for (const part of [manifest, 'provides.skills.ux', 'missing/SKILL.md']) assert(attempted.stderr.includes(part), attempted.stderr);
       assert.equal(fs.readFileSync(manifest, 'utf8'), invalid);
       assert.deepEqual(fs.readFileSync(host), persisted);
       assert(!fs.existsSync(path.join(root, '.manifest-upgrades')));
     }),
   },
   {
-    name: 'install resolves an explicit CLI source from the working directory and stores a project-relative identity',
+    name: 'install resolves an explicit CLI source from the working directory and records a project-relative source',
     run: () => inProject(project => {
       const cwd = path.join(project, 'framework', 'harness');
       fs.mkdirSync(cwd, { recursive: true });
@@ -594,8 +658,35 @@ const cases = [
       assert.equal(registered.enabled, false);
     }),
   },
+  ...(['导入包', '就地登记', '裸 Skill'] as const).map(original => ({
+    name: `${original}不能直接切换为另外两种安装方式，孤儿、入口、登记及安装文件均保留`,
+    run: () => inProject((project, source, root) => {
+      git(project, 'init', '-q');
+      const installed = path.join(root, 'ux');
+      const bare = path.join(path.dirname(source), 'bare');
+      write(path.join(bare, 'SKILL.md'), '---\nname: ux\n---\n# Bare UX guide\n');
+      const offers = { '导入包': source, '就地登记': installed, '裸 Skill': bare };
+      if (original === '就地登记') {
+        cli(project, 'init');
+        fs.cpSync(source, installed, { recursive: true });
+      }
+      cli(project, 'install', offers[original], 'ux');
+      const ignore = path.join(root, '.gitignore');
+      write(ignore, fs.readFileSync(ignore, 'utf8').replace('# END AgentMaison extension management',
+        '# plugin: orphan\n/orphan/node_modules/\n# END AgentMaison extension management'));
+      write(path.join(root, 'orphan/node_modules/residual'), '# eligible for cleanup\n');
+      const before = captureInstall(project, root);
+      for (const [kind, candidate] of Object.entries(offers)) {
+        if (kind === original) continue;
+        const result = runCli(project, 'install', candidate, 'ux');
+        assert.equal(result.status, 1, `${original} → ${kind}: ${result.stderr}${result.stdout}`);
+        assert.match(result.stderr, /先卸载/);
+        assert.deepEqual(captureInstall(project, root), before);
+      }
+    }),
+  })),
   {
-    name: 'bare Skill uses only a manual bridge and reinstallation preserves an explicitly edited declaration',
+    name: '裸 Skill 换目录更新内容并保留宿主手改声明和手工入口',
     run: () => inProject((project, source, root) => {
       const bare = path.join(source, 'bare');
       write(path.join(bare, 'SKILL.md'), '---\nname: bare-guide\n---\nCall deliberately.\n');
@@ -614,8 +705,13 @@ const cases = [
       plugin.bindings = { fill: { at, kind: 'action', ref: 'bare-guide' } };
       const edited = YAML.stringify(plugin);
       write(manifest, edited);
-      cli(project, 'install', bare);
+      const another = path.join(path.dirname(source), 'another-bare');
+      const offered = '---\nname: bare-guide\n---\nUpdated from another directory.\n';
+      write(path.join(another, 'SKILL.md'), offered);
+      cli(project, 'install', another);
       assert.equal(fs.readFileSync(manifest, 'utf8'), edited);
+      assert.equal(fs.readFileSync(path.join(root, 'bare-guide/skills/bare-guide/SKILL.md'), 'utf8'), offered);
+      assert.equal(YAML.parse(fs.readFileSync(path.join(root, 'manifest.yaml'), 'utf8')).plugins['bare-guide'].source, 'bare-skill:bare-guide');
       assert.equal(cli(project, 'prepare-skill', '--plugin', 'bare-guide', '--skill', 'bare-guide').path,
         `doc/extensions/bare-guide/${handWritten}`);
       assert.equal(fs.readFileSync(path.join(root, 'bare-guide', handWritten), 'utf8'), '# Hosted manual entry');
@@ -676,6 +772,186 @@ const cases = [
     }),
   },
   {
+    name: '登记来源被同事的升级更新后，原签发阻塞对应绑定及整包清理，其他绑定可停用',
+    run: () => inProject((project, source, root) => {
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      const settle = issueInstalledDesign(project, 'old-source-author', fs.realpathSync(source));
+      const team = path.join(root, 'manifest.yaml');
+      const manifest = YAML.parse(fs.readFileSync(team, 'utf8'));
+      manifest.plugins.ux.source = path.join(path.dirname(source), 'coworker-source');
+      write(team, YAML.stringify(manifest));
+
+      assert.deepEqual(state(project, 'disable', { binding: 'fill' }).requestIds, ['old-source-author']);
+      assert.equal(state(project, 'disable', { binding: 'read' }).outcomes[0].state, 'disabled');
+      assert.deepEqual(state(project, 'disable').requestIds, ['old-source-author']);
+      const [installation] = cli(project, 'inspect', 'ux').inspection.installations;
+      assert.equal(installation.state, 'pending_cleanup');
+      assert.deepEqual(installation.pendingCleanup.requestIds, ['old-source-author']);
+      const guide = path.join(root, 'ux/knowledge/guide.md');
+      assert.equal(fs.readFileSync(guide, 'utf8'), '1.0.0');
+      settle();
+      assert.equal(state(project, 'disable').outcomes[0].state, 'disabled');
+      assert(!fs.existsSync(guide));
+    }),
+  },
+  {
+    name: '同暂存版本可以换目录改选异包，替换暂存时中断后原命令可继续',
+    run: () => inProject((project, source, root) => {
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      state(project, 'enable', { binding: 'fill', at });
+      const settle = issueInstalledDesign(project, 'new-stage-author', fs.realpathSync(source));
+      const originalOffer = path.join(path.dirname(source), 'first-offer');
+      fs.cpSync(source, originalOffer, { recursive: true });
+      dynamicSource(originalOffer, '1.0.1');
+      const revisedOffer = path.join(path.dirname(source), 'revised offer');
+      fs.cpSync(originalOffer, revisedOffer, { recursive: true });
+      const resource = 'skills/ux/reference/stable.md';
+      write(path.join(revisedOffer, resource), '# revised offer\n');
+      const team = path.join(root, 'manifest.yaml');
+      const stage = path.join(root, '.manifest-upgrades/ux');
+      const old = fs.readFileSync(team);
+      const firstWait = runCli(project, 'install', originalOffer, 'ux');
+      assert.equal(firstWait.status, 1, firstWait.stderr + firstWait.stdout);
+      assert.deepEqual(JSON.parse(firstWait.stdout).mutation.requestIds, ['new-stage-author']);
+      assert.equal(fs.readFileSync(path.join(stage, resource), 'utf8'), '# initial\n');
+      interruptInstall(project, revisedOffer, `
+        const path = require('node:path');
+        const remove = fs.rmSync;
+        fs.rmSync = (target, options) => {
+          remove(target, options);
+          if (path.dirname(target) === ${JSON.stringify(stage)} && path.basename(target) !== 'manifest.yaml') process.exit(87);
+        };
+      `);
+      const pending = cli(project, 'inspect', 'ux').inspection.installations[0].pendingUpgrade;
+      const disable = runCli(project, 'disable', 'ux');
+      assert.equal(disable.status, 1, disable.stderr + disable.stdout);
+      assert.equal(disable.stderr.includes(pending), true, disable.stderr);
+      assert.match(disable.stderr, /另一版本/);
+      assert.match(disable.stderr, /当前版本/);
+
+      const waiting = runCli(project, 'install', revisedOffer, 'ux');
+      assert.equal(waiting.status, 1, waiting.stderr + waiting.stdout);
+      const { mutation } = JSON.parse(waiting.stdout);
+      assert.deepEqual(mutation.requestIds, ['new-stage-author']);
+      assert.deepEqual(mutation.outcomes[0].pending.command, ['install', revisedOffer, 'ux']);
+      assert(mutation.retryCommand.includes(revisedOffer), mutation.retryCommand);
+      assert.equal(fs.readFileSync(path.join(stage, resource), 'utf8'), '# revised offer\n');
+      assert.deepEqual(fs.readFileSync(team), old);
+      assert.equal(fs.readFileSync(path.join(root, 'ux', resource), 'utf8'), '# initial\n');
+      settle();
+      const upgraded = cli(project, ...mutation.outcomes[0].pending.command);
+      assert.equal(upgraded.mutation.outcomes[0].state, 'enabled');
+      const selection = YAML.parse(fs.readFileSync(team, 'utf8')).plugins.ux;
+      assert.equal(selection.source, fs.realpathSync(revisedOffer));
+      assert.equal(selection.bindings.fill, true);
+      assert.deepEqual(selection.binding_overrides, { fill: { at } });
+      assert.equal(fs.readFileSync(path.join(root, 'ux', resource), 'utf8'), '# revised offer\n');
+      assert(!fs.existsSync(stage));
+    }),
+  },
+  {
+    name: '只有暂存时，同已装版本异包及预检失败均保留暂存、登记、文件和停派入口状态',
+    run: () => inProject((project, source, root) => {
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      const settle = issueInstalledDesign(project, 'bad-offer-author', fs.realpathSync(source));
+      const offer = path.join(path.dirname(source), 'good-offer');
+      fs.cpSync(source, offer, { recursive: true });
+      dynamicSource(offer, '1.0.1');
+      const staged = runCli(project, 'install', offer, 'ux');
+      assert.equal(staged.status, 1, staged.stderr + staged.stdout);
+      assert.deepEqual(JSON.parse(staged.stdout).mutation.requestIds, ['bad-offer-author']);
+
+      const before = captureInstall(project, root);
+      assert(fs.existsSync(path.join(root, '.manifest-upgrades/ux/manifest.yaml')));
+      assert(!fs.existsSync(path.join(root, '.manifest-upgrades/.previous-ux')));
+      const bad = path.join(path.dirname(source), 'bad-offer');
+      fs.cpSync(source, bad, { recursive: true });
+      write(path.join(bad, 'skills/ux/reference/stable.md'), '# wrong contents\n');
+      const sameVersion = runCli(project, 'install', bad, 'ux');
+      assert.equal(sameVersion.status, 1, sameVersion.stderr + sameVersion.stdout);
+      assert.match(sameVersion.stderr, /更换版本号/);
+      assert.deepEqual(captureInstall(project, root), before);
+
+      dynamicSource(bad, '1.0.2');
+      fs.unlinkSync(path.join(bad, 'skills/ux/SKILL.md'));
+      const malformed = runCli(project, 'install', bad, 'ux');
+      assert.equal(malformed.status, 1, malformed.stderr + malformed.stdout);
+      assert.match(malformed.stderr, /provides\.skills\.ux/);
+      assert.deepEqual(captureInstall(project, root), before);
+      settle();
+    }),
+  },
+  {
+    name: '同版取消恢复替换前中断时已撤出的旧准备效果及入口',
+    run: () => inProject((project, source, root) => {
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      const team = path.join(root, 'manifest.yaml');
+      const guide = path.join(root, 'ux/knowledge/guide.md');
+      const ready = path.join(root, 'ux/knowledge/index.json');
+      const bridge = path.join(project, '.claude/commands/ux.md');
+      const previous = fs.readFileSync(team);
+      const previousBridge = fs.readFileSync(bridge);
+      const newOffer = path.join(path.dirname(source), 'upgrade');
+      fs.cpSync(source, newOffer, { recursive: true });
+      dynamicSource(newOffer, '1.0.1');
+      interruptInstall(project, newOffer, `
+        const remove = fs.rmSync;
+        fs.rmSync = (target, options) => {
+          remove(target, options);
+          if (target === ${JSON.stringify(ready)}) process.exit(87);
+        };
+      `);
+      const stage = path.join(root, '.manifest-upgrades/ux');
+      assert(fs.existsSync(path.join(stage, 'manifest.yaml')));
+      assert(!fs.existsSync(path.join(root, '.manifest-upgrades/.previous-ux')));
+      assert(!fs.existsSync(guide));
+      assert(!fs.existsSync(ready));
+      assert(!fs.existsSync(bridge));
+      assert.deepEqual(fs.readFileSync(team), previous);
+
+      const oldOffer = path.join(path.dirname(source), 'original-again');
+      fs.cpSync(source, oldOffer, { recursive: true });
+      const cancelled = cli(project, 'install', oldOffer, 'ux');
+      assert.equal(cancelled.mutation.outcomes[0].state, 'enabled');
+      assert.deepEqual(fs.readFileSync(team), previous);
+      assert.deepEqual(fs.readFileSync(bridge), previousBridge);
+      assert.equal(fs.readFileSync(guide, 'utf8'), '1.0.0');
+      assert.equal(JSON.parse(fs.readFileSync(ready, 'utf8')).plugin_version, '1.0.0');
+      assert(!fs.existsSync(stage));
+    }),
+  },
+  {
+    name: '带在途请求取消已停用整包的升级时，开关及本机效果保持原样直到交回',
+    run: () => inProject((project, source, root) => {
+      dynamicSource(source, '1.0.0');
+      cli(project, 'install', source, 'ux');
+      const settle = issueInstalledDesign(project, 'disabled-cancel-author', fs.realpathSync(source));
+      assert.deepEqual(state(project, 'disable').requestIds, ['disabled-cancel-author']);
+      const team = path.join(root, 'manifest.yaml');
+      const old = fs.readFileSync(team);
+      const offer = path.join(path.dirname(source), 'upgrade');
+      fs.cpSync(source, offer, { recursive: true });
+      dynamicSource(offer, '1.0.1');
+      const staged = runCli(project, 'install', offer, 'ux');
+      assert.equal(staged.status, 1, staged.stderr + staged.stdout);
+      assert.deepEqual(JSON.parse(staged.stdout).mutation.requestIds, ['disabled-cancel-author']);
+      const cancelled = cli(project, 'install', source, 'ux');
+      assert.equal(cancelled.mutation.outcomes[0].state, 'installed');
+      assert.deepEqual(fs.readFileSync(team), old);
+      assert(!fs.existsSync(path.join(root, '.manifest-upgrades/ux')));
+      assert(!fs.existsSync(path.join(project, '.claude/commands/ux.md')));
+      const guide = path.join(root, 'ux/knowledge/guide.md');
+      assert.equal(fs.readFileSync(guide, 'utf8'), '1.0.0');
+      settle();
+      assert.equal(state(project, 'disable').outcomes[0].state, 'disabled');
+      assert(!fs.existsSync(guide));
+    }),
+  },
+  {
     name: 'Git keeps handwritten ignores and cleans only managed residuals in deleted and disabled plugins',
     run: () => inProject((project, source, root) => {
       git(project, 'init', '-q');
@@ -721,7 +997,7 @@ const cases = [
     }),
   },
   {
-    name: 'interrupted upgrade restores original managed resources before retrying the source replacement',
+    name: '已替换文件的中断只能用同一完整暂存包从新目录恢复',
     run: () => inProject((project, source, root) => {
       dynamicSource(source, '1.0.0');
       state(project, 'install', { source });
@@ -732,43 +1008,70 @@ const cases = [
       dynamicSource(source, '2.0.0');
       fs.unlinkSync(path.join(source, removed));
       write(path.join(source, created), 'new resource');
-      const hook = path.join(path.dirname(source), 'crash-swap.cjs');
-      write(hook, `
-        const fs = require('node:fs');
+      interruptInstall(project, source, `
         const unlink = fs.unlinkSync;
         fs.unlinkSync = (target) => {
           unlink(target);
           if (target === ${JSON.stringify(installedRemoved)}) process.exit(87);
         };
       `);
-      const harness = path.join(frameworkRoot, 'harness');
-      const interrupted = spawnSync(process.execPath, ['-r', hook,
-        ...testCliArgs(path.join(harness, 'scripts/extension.ts')), 'install', source, 'ux', '--project-root', project, '--json',
-      ], { cwd: harness, encoding: 'utf8', timeout: 15_000 });
-      assert.equal(interrupted.status, 87, interrupted.stderr + interrupted.stdout);
       assert.deepEqual(fs.readFileSync(path.join(root, 'manifest.yaml')), oldSelection);
       assert(!fs.existsSync(installedRemoved));
       assert(fs.existsSync(path.join(root, 'ux', created)));
       assert(!prepareExtensionPlugins(project, frameworkRoot, () => ['ux']).bundle.manualSkills.length);
-      const upgraded = state(project, 'install', { source });
+      assert(fs.existsSync(path.join(root, '.manifest-upgrades/.previous-ux', removed)));
+      const another = path.join(path.dirname(source), 'recovery');
+      fs.cpSync(source, another, { recursive: true });
+      fs.rmSync(source, { recursive: true });
+      const before = captureInstall(project, root);
+      const uninstall = runCli(project, 'uninstall', 'ux');
+      assert.equal(uninstall.status, 1, uninstall.stderr + uninstall.stdout);
+      assert.match(uninstall.stderr, /完全相同的待升级包/);
+      assert.throws(() => state(project, 'install', { source: path.join(root, 'ux') }), /先卸载/);
+      assert.deepEqual(captureInstall(project, root), before);
+
+      const changed = path.join(another, created);
+      write(changed, 'wrong resource');
+      const mismatched = runCli(project, 'install', another, 'ux');
+      assert.equal(mismatched.status, 1, mismatched.stderr + mismatched.stdout);
+      assert.match(mismatched.stderr, /完全相同的待升级包/);
+      assert.deepEqual(captureInstall(project, root), before);
+      write(changed, 'new resource');
+      const optional = path.join(another, 'knowledge/intake.md');
+      const optionalBytes = fs.readFileSync(optional);
+      fs.unlinkSync(optional);
+      const incomplete = runCli(project, 'install', another, 'ux');
+      assert.equal(incomplete.status, 1, incomplete.stderr + incomplete.stdout);
+      assert.match(incomplete.stderr, /完全相同的待升级包/);
+      assert.deepEqual(captureInstall(project, root), before);
+      fs.writeFileSync(optional, optionalBytes);
+
+      const upgraded = cli(project, 'install', another, 'ux').mutation;
       assert.equal(upgraded.outcomes[0].state, 'enabled');
       assert(upgraded.filesWritten.includes(`doc/extensions/ux/${created}`));
       assert(upgraded.filesRemoved.includes(`doc/extensions/ux/${removed}`));
       assert(!fs.existsSync(installedRemoved));
       assert.equal(fs.readFileSync(path.join(root, 'ux/knowledge/guide.md'), 'utf8'), '2.0.0');
+      assert.equal(YAML.parse(fs.readFileSync(path.join(root, 'manifest.yaml'), 'utf8')).plugins.ux.source, fs.realpathSync(another));
       assert(!fs.existsSync(path.join(root, '.manifest-upgrades/ux')));
       assert(!fs.existsSync(path.join(root, '.manifest-upgrades/.previous-ux')));
     }),
   },
   {
-    name: 'unregistering an in-place plugin keeps the plugin manifest and handwritten resources',
+    name: '就地插件可以修改清单后重新登记，卸载保留声明和宿主资源',
     run: () => inProject((project, source, root) => {
       cli(project, 'init');
       const installed = path.join(root, 'ux');
       fs.cpSync(source, installed, { recursive: true });
       const installedManifest = path.join(installed, 'manifest.yaml');
-      const manifest = fs.readFileSync(installedManifest);
       assert.equal(state(project, 'install', { source: installed }).outcomes[0].state, 'enabled');
+      const modified = YAML.parse(fs.readFileSync(installedManifest, 'utf8'));
+      modified.version = '1.0.1';
+      delete modified.bindings.read;
+      write(installedManifest, YAML.stringify(modified));
+      const manifest = fs.readFileSync(installedManifest);
+      assert.equal(cli(project, 'install', installed, 'ux').inspection.installations[0].version, '1.0.1');
+      assert.deepEqual(publishedBindings(project).map(binding => binding.id), ['fill']);
       assert.equal(state(project, 'uninstall').outcomes[0].state, 'uninstalled');
       assert.deepEqual(fs.readFileSync(installedManifest), manifest);
       assert(fs.existsSync(path.join(installed, 'skills/ux/SKILL.md')));
