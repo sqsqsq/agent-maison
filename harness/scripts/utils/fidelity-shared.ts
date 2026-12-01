@@ -465,13 +465,12 @@ export function collectCurrentRequirementText(
 }
 
 /**
- * 需求引文核对的唯一实现（plan 33784ed1 §4.2）：非空，且逐字出现在当前目标文本
- * （collectCurrentRequirementText 的产出）。`ref_elements_excluded` 与拒修核验共用。
+ * 需求引文去除空白后须非空，并逐字出现在同样去除空白的需求原文中。
  */
 export function checkRequirementQuote(quote: unknown, requirementText: string): 'ok' | 'missing' | 'not_verbatim' {
-  const q = typeof quote === 'string' ? quote.trim() : '';
+  const q = typeof quote === 'string' ? quote.replace(/\s+/g, '') : '';
   if (!q) return 'missing';
-  return requirementText.includes(q) ? 'ok' : 'not_verbatim';
+  return requirementText.replace(/\s+/g, '').includes(q) ? 'ok' : 'not_verbatim';
 }
 
 function readRequirementSourceFile(projectRoot: string, p: string): string {

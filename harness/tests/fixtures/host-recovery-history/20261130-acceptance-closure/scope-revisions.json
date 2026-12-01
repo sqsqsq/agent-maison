@@ -1,0 +1,703 @@
+[
+  {
+    "source_line": 441,
+    "type": "scope_revised",
+    "ts": "2026-11-30T16:12:54.135Z",
+    "revision_index": 2,
+    "previous_scope_fingerprint": "145a9d5a333d7804ab4445443711d5772ecbc819d788fd34ab02c1801aa63ce2",
+    "trigger": {
+      "phase": "testing",
+      "check_id": "visual_diff_capture"
+    },
+    "allowed_fields": [
+      "execution_scope",
+      "phase_chain",
+      "start_phase",
+      "end_phase",
+      "chain_override"
+    ],
+    "revision_input": {
+      "request": {
+        "completion_target": "feature",
+        "requested_results": [
+          "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+        ],
+        "requested_phases": [
+          "testing",
+          "coding",
+          "review",
+          "ut"
+        ],
+        "impact": {
+          "user_visible_behavior_change": true,
+          "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+          "basis": [
+            {
+              "input_id": "codebase",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                  "exists": true,
+                  "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                  "role": "derive"
+                },
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                  "exists": true,
+                  "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                  "role": "derive"
+                }
+              ],
+              "source_refs": [
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+              ],
+              "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+            }
+          ]
+        }
+      },
+      "contract_fingerprints": [
+        "cb2ad91cc24a176ed34a87e534170c535883ab43c49c387f18728b2779adeeca",
+        "1699c507921c59f201d8c31d95991c4e2834a65b3d6f61352050e1fd7faf7e47",
+        "3a3f0d98e4b71bea6c4758ce8c95b29d27ecff5070e140b21cc5b32ef18c1098",
+        "4a58dc938b02f3120902bd2dd9a71c6b0c606528c37391d3a8d489c599a96930",
+        "7f14954ae8ce523af21a02485241f8ad2e7aa4e32a7d6acd993a9415b8fffd12",
+        "37b30f21691a9c8fe3aa2a7112f6778bb53d15d47e59b8dc99e7ecf8fb2d38e5"
+      ],
+      "fact_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture"
+      ],
+      "referenced_facts": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "execution_scope": {
+      "completion_target": "feature",
+      "requested_results": [
+        "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+      ],
+      "request_impact": {
+        "user_visible_behavior_change": true,
+        "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+        "basis": [
+          {
+            "input_id": "codebase",
+            "source": {
+              "kind": "derive",
+              "provider_id": "derive.codebase"
+            },
+            "dependencies": [
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                "exists": true,
+                "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                "role": "derive"
+              },
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                "exists": true,
+                "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                "role": "derive"
+              }
+            ],
+            "source_refs": [
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+            ],
+            "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+          }
+        ]
+      },
+      "phase_chain": [
+        "coding",
+        "review",
+        "ut",
+        "testing"
+      ],
+      "policy_fingerprint": "41f6b2baab85ec890f8ef9182ab0f70050269b57c4adde437c7e7798dd27ca94",
+      "obligation_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture"
+      ],
+      "referenced_obligations": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "source_line": 2274,
+    "type": "scope_revised",
+    "ts": "2026-11-30T22:10:22.303Z",
+    "revision_index": 9,
+    "previous_scope_fingerprint": "9d5271f22673a6aaa7beb07e9bc7006ddae2a1710f2185b3b1bad955bfa0883d",
+    "trigger": {
+      "phase": "coding",
+      "check_id": "current_phase_evidence"
+    },
+    "allowed_fields": [
+      "execution_scope",
+      "phase_chain",
+      "start_phase",
+      "end_phase",
+      "chain_override"
+    ],
+    "revision_input": {
+      "request": {
+        "completion_target": "feature",
+        "requested_results": [
+          "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+        ],
+        "requested_phases": [
+          "coding",
+          "review",
+          "ut",
+          "testing"
+        ],
+        "impact": {
+          "user_visible_behavior_change": true,
+          "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+          "basis": [
+            {
+              "input_id": "codebase",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                  "exists": true,
+                  "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                  "role": "derive"
+                },
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                  "exists": true,
+                  "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                  "role": "derive"
+                }
+              ],
+              "source_refs": [
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+              ],
+              "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+            }
+          ]
+        }
+      },
+      "contract_fingerprints": [
+        "cb2ad91cc24a176ed34a87e534170c535883ab43c49c387f18728b2779adeeca",
+        "1699c507921c59f201d8c31d95991c4e2834a65b3d6f61352050e1fd7faf7e47",
+        "3a3f0d98e4b71bea6c4758ce8c95b29d27ecff5070e140b21cc5b32ef18c1098",
+        "4a58dc938b02f3120902bd2dd9a71c6b0c606528c37391d3a8d489c599a96930",
+        "7f14954ae8ce523af21a02485241f8ad2e7aa4e32a7d6acd993a9415b8fffd12",
+        "37b30f21691a9c8fe3aa2a7112f6778bb53d15d47e59b8dc99e7ecf8fb2d38e5"
+      ],
+      "fact_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture"
+      ],
+      "referenced_facts": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        }
+      ]
+    },
+    "execution_scope": {
+      "completion_target": "feature",
+      "requested_results": [
+        "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+      ],
+      "request_impact": {
+        "user_visible_behavior_change": true,
+        "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+        "basis": [
+          {
+            "input_id": "codebase",
+            "source": {
+              "kind": "derive",
+              "provider_id": "derive.codebase"
+            },
+            "dependencies": [
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                "exists": true,
+                "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                "role": "derive"
+              },
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                "exists": true,
+                "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                "role": "derive"
+              }
+            ],
+            "source_refs": [
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+            ],
+            "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+          }
+        ]
+      },
+      "phase_chain": [
+        "coding",
+        "review",
+        "ut",
+        "testing"
+      ],
+      "policy_fingerprint": "41f6b2baab85ec890f8ef9182ab0f70050269b57c4adde437c7e7798dd27ca94",
+      "obligation_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture"
+      ],
+      "referenced_obligations": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "source_line": 2859,
+    "type": "scope_revised",
+    "ts": "2026-11-30T23:28:09.176Z",
+    "revision_index": 10,
+    "previous_scope_fingerprint": "7b872aab84590d8b3601b19068a12e5633af196f5afacd642f74a79b1eba143f",
+    "trigger": {
+      "phase": "review",
+      "check_id": "node_options_injection"
+    },
+    "allowed_fields": [
+      "execution_scope",
+      "phase_chain",
+      "start_phase",
+      "end_phase",
+      "chain_override"
+    ],
+    "revision_input": {
+      "request": {
+        "completion_target": "feature",
+        "requested_results": [
+          "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+        ],
+        "requested_phases": [
+          "testing",
+          "coding",
+          "review",
+          "ut"
+        ],
+        "impact": {
+          "user_visible_behavior_change": true,
+          "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+          "basis": [
+            {
+              "input_id": "codebase",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                  "exists": true,
+                  "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                  "role": "derive"
+                },
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                  "exists": true,
+                  "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                  "role": "derive"
+                }
+              ],
+              "source_refs": [
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+                "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+              ],
+              "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+            }
+          ]
+        }
+      },
+      "contract_fingerprints": [
+        "cb2ad91cc24a176ed34a87e534170c535883ab43c49c387f18728b2779adeeca",
+        "1699c507921c59f201d8c31d95991c4e2834a65b3d6f61352050e1fd7faf7e47",
+        "3a3f0d98e4b71bea6c4758ce8c95b29d27ecff5070e140b21cc5b32ef18c1098",
+        "4a58dc938b02f3120902bd2dd9a71c6b0c606528c37391d3a8d489c599a96930",
+        "7f14954ae8ce523af21a02485241f8ad2e7aa4e32a7d6acd993a9415b8fffd12",
+        "37b30f21691a9c8fe3aa2a7112f6778bb53d15d47e59b8dc99e7ecf8fb2d38e5"
+      ],
+      "fact_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture",
+        "device-evidence:CR-306"
+      ],
+      "referenced_facts": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        },
+        {
+          "id": "device-evidence:CR-306",
+          "kind": "device-evidence",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/reports/summary.json",
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md"
+              ],
+              "content_fingerprint": "f2b24154d7ad4df7dcc62d28f88bf29500354cf8ed1eb22f32ba249a9a9b204d",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\testing\\reports\\summary.json",
+                  "exists": true,
+                  "sha256": "496e3e88b4df806eaddb1a2afc3a524d8db0b8fd6488bf4a9d4ba54e85c27009",
+                  "role": "derive"
+                },
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\testing\\test-report.md",
+                  "exists": true,
+                  "sha256": "494ea563cb59e633a2fea85d959a1001e354d7635cc1faa18d3e55442ebb43ad",
+                  "role": "derive"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "execution_scope": {
+      "completion_target": "feature",
+      "requested_results": [
+        "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+      ],
+      "request_impact": {
+        "user_visible_behavior_change": true,
+        "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+        "basis": [
+          {
+            "input_id": "codebase",
+            "source": {
+              "kind": "derive",
+              "provider_id": "derive.codebase"
+            },
+            "dependencies": [
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+                "exists": true,
+                "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+                "role": "derive"
+              },
+              {
+                "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+                "exists": true,
+                "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+                "role": "derive"
+              }
+            ],
+            "source_refs": [
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+              "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+            ],
+            "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+          }
+        ]
+      },
+      "phase_chain": [
+        "coding",
+        "review",
+        "ut",
+        "testing"
+      ],
+      "policy_fingerprint": "41f6b2baab85ec890f8ef9182ab0f70050269b57c4adde437c7e7798dd27ca94",
+      "obligation_ids": [
+        "acceptance-context:candidate",
+        "design-context:candidate",
+        "implementation:request",
+        "code-review:implementation",
+        "unit-evidence:acceptance",
+        "device-evidence:acceptance",
+        "visual-evidence:fidelity",
+        "device-evidence:visual_diff_capture",
+        "device-evidence:CR-306"
+      ],
+      "referenced_obligations": [
+        {
+          "id": "device-evidence:visual_diff_capture",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/device-testing/visual-diff-nav.json"
+              ],
+              "content_fingerprint": "bc8773669cf05450b016d5ba0563b6da08a761a25f71f6fd95aecbeeff09cc0c",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\device-testing\\visual-diff-nav.json",
+                  "exists": true,
+                  "sha256": "f3878f377e4790def136ff2616be84ef9451593fa70bd00ef8cfd4d5b44f6e15",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        },
+        {
+          "id": "device-evidence:CR-306",
+          "kind": "device-evidence",
+          "owner_phase": "testing",
+          "applicability": "required",
+          "basis": [
+            {
+              "input_id": "tested_code",
+              "source": {
+                "kind": "derive",
+                "provider_id": "derive.codebase"
+              },
+              "source_refs": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/reports/summary.json",
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md"
+              ],
+              "content_fingerprint": "f2b24154d7ad4df7dcc62d28f88bf29500354cf8ed1eb22f32ba249a9a9b204d",
+              "dependencies": [
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\testing\\reports\\summary.json",
+                  "exists": true,
+                  "sha256": "496e3e88b4df806eaddb1a2afc3a524d8db0b8fd6488bf4a9d4ba54e85c27009",
+                  "role": "derive"
+                },
+                {
+                  "path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\testing\\test-report.md",
+                  "exists": true,
+                  "sha256": "494ea563cb59e633a2fea85d959a1001e354d7635cc1faa18d3e55442ebb43ad",
+                  "role": "derive"
+                }
+              ]
+            },
+            {
+              "input_id": "acceptance",
+              "source": {
+                "kind": "artifact",
+                "artifact": "acceptance@1"
+              },
+              "content_fingerprint": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -551,6 +551,139 @@ async function rebindQuestioningAfterSignedDrift(): Promise<void> {
   }
 }
 
+async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in-one' | 'same-scope' | 'no-evidence'
+  | 'blank-evidence' | 'unsigned' | 'changed-reason' | 'session-return' | 'foreign-blocker' | 'bad-quote'): Promise<void> {
+  const f = fixture(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'design-decline-'))));
+  const canonical = fs.readFileSync(f.blueprintFile);
+  let release: (() => void) | null = null;
+  try {
+    const feature = 'ledger-app-blueprint';
+    const frameworkRoot = path.resolve(__dirname, '../../..');
+    const architecture = loadFrameworkConfig(f.root).architecture;
+    fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'DesignDecline',
+      project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
+    clearFrameworkConfigCache();
+    const first = `repair_candidate:${'a'.repeat(64)}`;
+    const second = `repair_candidate:${'b'.repeat(64)}`;
+    const ids = mode === 'two-in-one' || mode === 'same-scope' ? [first, second] : [first];
+    const reference = 'requirements/ledger.md';
+    const initialReason = mode === 'bad-quote' ? 'declined: 「目标里从来没有这句话」'
+      : `declined: The existing ledger contract wins. See \`${reference}:1\`.\n**Keep the approved scope.**`;
+    const changedReason = `declined: A newly identified entry owns the boundary (\`${reference}:1\`).`;
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'design-decline', adapter: 'claude', requirement,
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: f.root });
+    const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
+    const runDir = path.dirname(born.manifestPath);
+    const draft = path.join(runDir, 'design-repair/component-blueprint.yaml');
+    const control = ensureRunControl(runDir, manifest.run_id);
+    const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch,
+      { kind: 'session', owner_id: 'decline-owner', lease_ms: 60_000 });
+    assert(owner.ok);
+    const brief: DesignRepairBriefLike = { class: 'B2', items: ids.map(id => ({ class: 'B2', check: 'design-review',
+      codes: ['ledger-design'], artifacts: [], basis: `核对 ${id}`, needs: ['核对账目边界'] })) };
+    let recording: Array<{ file: string; line: string }> | undefined;
+    const emitted: Document[] = [];
+    const emit = (event: Record<string, unknown>) => {
+      emitted.push(event);
+      const line = JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n';
+      fs.appendFileSync(born.eventsPath, line);
+      recording?.push({ file: born.eventsPath, line });
+    };
+    let questioningCalls = 0;
+    const answers = () => {
+      questioningCalls++;
+      const { items } = read(draft).review_summary.questioning;
+      const at = items.findIndex((item: Document) => item.scope_ref === 'view:logical');
+      const base = items[at];
+      assert(base);
+      const { question_id: _derivedId, ...sameScope } = base;
+      const answer = { ...sameScope, question: 'Does the original scope justify declining this repair?',
+        answer: ['wrong-id', 'two-in-one', 'blank-evidence', 'unsigned', 'bad-quote'].includes(mode) ? initialReason
+          : 'The approved scope already fixes the boundary at the ledger handoff.', disposition: 'answered_with_evidence',
+        verification_refs: mode === 'wrong-id' ? [second] : mode === 'two-in-one' ? ids : [first],
+        evidence_refs: mode === 'no-evidence' ? [] : mode === 'blank-evidence' ? [' '] : [`${reference}#L1`] };
+      if (mode === 'same-scope') items.push(answer, { ...answer, question: 'Does the second finding require changing the contract?', verification_refs: [second] });
+      else if (mode !== 'changed-reason' || questioningCalls === 1) items[at] = answer;
+      if (mode === 'foreign-blocker') items.push({ ...answer, disposition: 'blocker', verification_refs: [second] });
+      return JSON.stringify({ items });
+    };
+    const runtime = new GoalPhaseRuntime({ executor: { async execute(context) {
+      let details = '';
+      if (context.phase === 'design-repair-author') {
+        const doc = read(draft);
+        for (const decision_id of ids) if (!doc.decisions_and_gaps.decisions.some((row: Document) => row.decision_id === decision_id)) {
+          doc.decisions_and_gaps.decisions.push({ decision_id, rationale: initialReason });
+        }
+        write(draft, doc);
+      } else {
+        const issued = executionRequestForInvoke(runDir, context.attemptId);
+        assert(issued && issued.request.purpose === 'questioning');
+        for (const id of ids) assert(context.instruction?.includes(id));
+        if (mode === 'changed-reason' && questioningCalls === 1) assert(context.instruction?.includes(changedReason));
+        details = answers();
+      }
+      return { status: 'passed', phase: context.phase, details, readonly_enforced: context.phase === 'design-repair-questioning',
+        exitCode: 0, stdout: '', stderr: '', command: 'controlled-design-decline' };
+    } } });
+    let questionRequest: ReturnType<typeof issueSessionExecution> | undefined;
+    let acceptedInvokeId: string | undefined;
+    const session = new GoalPhaseRuntime({ sessionHandoff: { onRequest(request) { questionRequest = request; } } });
+    const input: UnattendedDesignRepairInput = { projectRoot: f.root, frameworkRoot, feature, phase: 'initial-design',
+      runId: manifest.run_id, reportDir: manifest.report_dir, requirement, brief,
+      signature: designRepairSignature(feature, 'initial-design', brief.items), runtimeWrites: [manifest.report_dir], heldFeatureLock: null, emit,
+      registerLockRelease: value => { release = value; },
+      recordEventLines() {
+        const lines: Array<{ file: string; line: string }> = [];
+        recording = lines;
+        return () => { recording = undefined; return lines; };
+      },
+      async invoke(role, prompt, guard) {
+        if (mode === 'session-return' && role === 'questioning') {
+          return session.invokeDesignOwner(manifest, f.root, frameworkRoot, owner.token, role, prompt, guard, emit, false, acceptedInvokeId);
+        }
+        if (mode === 'unsigned' && role === 'questioning') {
+          const phase = 'design-repair-questioning', invokeId = `${phase}-unsigned`;
+          fs.mkdirSync(path.join(runDir, 'phases', phase, invokeId), { recursive: true });
+          emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId });
+          emit({ type: 'agent_invoke_end', phase, invoke_id: invokeId, status: 'passed', exit_code: 0 });
+          return { started: true, ok: true, invokeId, detail: 'Missing signed request', output: answers() };
+        }
+        const result = await runtime.invokeDesignOwner(manifest, f.root, frameworkRoot, owner.token, role, prompt, guard, emit);
+        return mode === 'changed-reason' && role === 'questioning' && questioningCalls === 1 ? { ...result, handoff: true } : result;
+      },
+    };
+    let result = await runUnattendedDesignRepair(input);
+    if (mode === 'session-return') {
+      assert.equal(result.outcome, 'handoff', JSON.stringify(result));
+      assert(questionRequest);
+      acceptedInvokeId = questionRequest.request.invoke_id;
+      acceptSessionExecution({ runDir, issued: questionRequest, report: { phase: 'design-repair-questioning', status: 'passed', details: answers() }, emit });
+      result = await runUnattendedDesignRepair(input);
+    }
+    if (mode === 'changed-reason') {
+      assert.equal(result.outcome, 'handoff', JSON.stringify(result));
+      const current = read(draft);
+      current.decisions_and_gaps.decisions.find((row: Document) => row.decision_id === first).rationale = changedReason;
+      write(draft, current);
+      result = await runUnattendedDesignRepair(input);
+      assert.equal(questioningCalls, 2, JSON.stringify(result));
+    }
+    const accepted = mode === 'own-words' || mode === 'same-scope' || mode === 'session-return';
+    assert.equal(result.outcome, 'failed', JSON.stringify(result));
+    assert.equal('step' in result && result.step, accepted ? 'declined' : 'questioning', JSON.stringify(result));
+    assert.deepEqual(emitted.find(row => row.failed_step === 'declined')?.declined_candidates, accepted ? ids : undefined);
+    if (accepted) assert(result.reason.includes(initialReason));
+    if (mode === 'bad-quote') assert(result.reason.includes('拒修依据缺可核对的目标原文'));
+    assert.deepEqual(fs.readFileSync(f.blueprintFile), canonical);
+    releaseRunOwner(runDir, owner.token);
+  } finally {
+    if (release) (release as () => void)();
+    clearFrameworkConfigCache();
+    assert(f.root.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+}
+
 async function initialCandidateClaimAfterRepair(): Promise<void> {
   const f = fixture();
   const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -829,6 +962,8 @@ export function getCases() { return [
   { name: 'same scope independent blocker reaches the original author only when its verified target changes', run: sameScopeQuestioningFeedback },
   { name: 'questioning targets resolve named DTO fields and use the parent for ambiguous or unnamed array members', run: ambiguousQuestioningTargets },
   { name: 'a18 questioning rebinds changed signed source in the same repair session without dispatching an author', run: rebindQuestioningAfterSignedDrift },
+  ...(['own-words', 'wrong-id', 'two-in-one', 'same-scope', 'no-evidence', 'blank-evidence', 'unsigned', 'changed-reason', 'session-return', 'foreign-blocker', 'bad-quote'] as const)
+    .map(mode => ({ name: `design decline questioning binds the current candidate: ${mode}`, run: () => designDeclineQuestioning(mode) })),
   { name: 'P2 initial design machine preparation preserves original Q and reports current full disposition', run: initialMachinePreparation },
   { name: 'e2a4145e Q admission requires completed clean originals and unchanged author candidates', run: questioningReuseProof },
   { name: 'b42e13ad signed future questioning decision reuses unchanged evidence and reopens only on new facts', run: parkedQuestioningDecisionReuse },

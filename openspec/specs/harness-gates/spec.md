@@ -628,7 +628,7 @@ verifier 块 MUST 消费共享 verifier plan。disabled 记 `skipped_by_policy` 
 - **THEN** check-receipt 记 verifier=skipped_by_policy 且 exit 0
 
 #### Scenario: strict 行为不变
-- **WHEN** 缺省 strict 下 receipt 缺 verifier verdict
+- **WHEN** strict 策略下阶段的共享 verifier plan 已启用、策略要求核验且 receipt 缺 verifier verdict
 - **THEN** BLOCKER FAIL（与现状一致）
 
 #### Scenario: off 档不因缺 verifier 机器证据而失败
@@ -953,9 +953,9 @@ Enforcement: `harness/scripts/check-spec.ts`, `harness/scripts/check-testing.ts`
 - **WHEN** a requirement-cited image is marked out of scope without machine-verifiable provenance
 - **THEN** the applicable gate SHALL FAIL or capability-defer and SHALL NOT create a must-review signature item
 
-### Requirement: Conditional review verdicts cannot close without resolution or authorization
+### Requirement: Review closure follows the disposition of mandatory findings
 
-When review declares a conditional or negative verdict, all open BLOCKER/MAJOR findings SHALL be machine-verified individually. Findings requiring repair SHALL route to their responsible owner until fresh evidence closes them. The existing classification column SHALL support 视觉保真; under valid best_effort fidelity, non-critical visual MAJOR findings MAY be disclosed without coding repair. Pass and conditional pass SHALL both be accepted when only such findings remain, while raw counts and open states stay intact. Hard requirements, functional MAJOR and BLOCKER SHALL remain binding; missing/corrupt fidelity SHALL NOT grant disclosure. Valid defer/excluded SHALL be verified against existing ref-elements, deferrals and requirement quotes; wrong scope registration returns to spec. Refuted findings SHALL require correcting the original report rather than treating the product defect as fixed. Review SHALL NOT write another visual debt ledger or pre-sign device visual PASS/release READY. Conditional-review authorization receipts and accepted-risk statements MUST NOT suppress candidates, advance review, or close the feature. The verifier's PASS attests report credibility only and MUST NOT be consumed as product PASS.
+Review SHALL evaluate every open mandatory issue row regardless of the declared conclusion. The original independent Review SHALL address disputed findings against current evidence and route confirmed repair to the responsible owner. A valid independent disposition SHALL close a refuted finding by its bound identity. The existing classification column SHALL support 视觉保真. Under valid best_effort fidelity, non-critical visual MAJOR findings MAY be disclosed without coding repair. Pass and conditional pass SHALL both be accepted when only such findings remain, while raw counts and open states stay intact. Hard requirements, functional MAJOR and BLOCKER SHALL remain binding. Missing or corrupt fidelity SHALL NOT grant disclosure. Valid defer/excluded SHALL be verified against existing ref-elements, deferrals and requirement quotes. Wrong scope registration returns to spec. Review SHALL NOT write another visual debt ledger or pre-sign device visual PASS/release READY. Conditional-review authorization receipts and accepted-risk statements MUST NOT suppress candidates, advance review, or close the feature. A phase verifier PASS MUST NOT be consumed as product PASS.
 
 Enforcement: `harness/scripts/check-review.ts`, `harness/scripts/utils/repair-candidates.ts`, `harness/harness-runner.ts`
 
@@ -1892,14 +1892,14 @@ Enforcement: `harness/scripts/check-testing.ts`
 
 ### Requirement: Weakening-flag reports are judged by their conclusion, not by trace-faithful status words
 
-Under a weakening flag (`--skip-assert-expected`), the test-report SHALL keep projecting the Hylyre trace four-state table verbatim (报告/报告 "通过" included), with the flag disclosed and the "action-chain completion ≠ acceptance pass" distinction stated. `pass_rate_calculated` SHALL NOT fail `reportedPass > 0` per se; instead it SHALL fail when the weakening flag is present AND the report conclusion (parsed by the existing conclusion parser) declares 达标 — action-chain success SHALL NOT wash into full acceptance. Missing disclosure, overall-rate overclaim, trace/report mismatches, and the fresh negative-summary contradiction SHALL remain FAIL; the trace ceiling and P0 full-denominator constraints stay.
+Under a weakening flag (`--skip-assert-expected`), the test-report SHALL keep projecting the Hylyre trace four-state table verbatim (报告/报告 "通过" included), with the flag disclosed and the "action-chain completion ≠ acceptance pass" distinction stated. `pass_rate_calculated` SHALL NOT fail `reportedPass > 0` per se; instead it SHALL fail when the weakening flag is present AND the report conclusion (parsed by the existing conclusion parser) declares 达标 — action-chain success SHALL NOT wash into full acceptance. Missing disclosure, overall-rate overclaim and trace/report mismatches SHALL remain FAIL. The trace ceiling and P0 full-denominator constraints stay. The phase verdict SHALL continue to reflect the actual stage checks when all reported cases pass.
 
 Enforcement: `harness/scripts/check-testing.ts`, `harness/scripts/utils/testing-trace-gates.ts`
 
 #### Scenario: a faithful trace projection with a negative conclusion passes the report gate
 
 - **WHEN** the command carries `--skip-assert-expected`, the table projects the trace's 通过 verbatim with disclosure and the distinction statement, and the conclusion is 不达标
-- **THEN** `pass_rate_calculated` SHALL PASS (same verdict through the `quality-axes.ts` report-validity consumption); changing the conclusion to 达标 SHALL FAIL directly without relying on a fresh negative summary
+- **THEN** `pass_rate_calculated` SHALL PASS for report validity and the handwritten negative conclusion SHALL still block Testing closure. Changing the declaration to 达标 SHALL fail the report gate directly
 
 ### Requirement: Goal UI and UT gates share one baseline resolver
 
@@ -2148,11 +2148,11 @@ The review phase SHALL register one conventions coverage rule at MAJOR severity.
 
 ### Requirement: Review verifier receives conventions and target source together
 
-When conventions are activated, the existing review context collector SHALL add the configured conventions file alongside contracts, acceptance, report and all target source files. The existing AI prompt assembler SHALL include both the full conventions content and target source content. `verify-review.md` MUST describe the target-file-set scope and legacy advisory policy rather than treating a feature diff as review authority.
+When conventions are activated, the existing review context collector SHALL add the configured conventions file alongside contracts, acceptance, report and all target source files. When a Review phase verifier is enabled and a prompt is issued, the assembler SHALL include both the full conventions content and target source content. `verify-review.md` MUST describe the target-file-set scope and legacy advisory policy rather than treating a feature diff as review authority.
 
 #### Scenario: Activated review prompt is assembled
 
-- **WHEN** the conventions file exists and contracts target a source file
+- **WHEN** an enabled Review phase verifier assembles a prompt, the conventions file exists and contracts target a source file
 - **THEN** the assembled review prompt SHALL contain both complete file contents for semantic assessment
 
 #### Scenario: Historical coding diff report is mentioned
@@ -2162,7 +2162,7 @@ When conventions are activated, the existing review context collector SHALL add 
 
 #### Scenario: Target set contains source text and binary resources
 
-- **WHEN** an activated review targets text source files together with a PNG or other non-text resource
+- **WHEN** a Review phase verifier prompt covers text source files together with a PNG or other non-text resource
 - **THEN** the existing collector SHALL retain the full text source and only a path reference for binary resources, without injecting decoded binary bytes or NUL into the verifier prompt
 
 > **Enforced by:** `harness/harness-runner.ts`, `harness/scripts/utils/report-generator.ts`, `harness/prompts/verify-review.md`, `harness/tests/unit/verifier-production-routing.unit.test.ts`
@@ -2365,7 +2365,7 @@ Enforcement: `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-cl
 
 ### Requirement: The review closure attestation records the reviewed verifier subject
 
-The review closure attestation SHALL record `verifier_subject_id` as a readable anchor naming which material the review phase's verifier examined, and its `schema_version` SHALL advance to `1.2`. It SHALL NOT hash the verifier report.
+The review closure attestation SHALL record `verifier_subject_id` as a readable anchor naming which material a verified phase verifier examined. It SHALL record `null` when there is no verified phase verifier report. Its `schema_version` SHALL advance to `1.2`. It SHALL NOT hash the verifier report.
 
 Hashing the report would reintroduce, through the attestation, exactly the tamper detection this change removes from the loader: a report whose modification is deliberately undetectable must not simultaneously stale a closure when edited. The conclusion the closure adopted is already recorded in the summary.
 
@@ -2424,14 +2424,13 @@ Enforcement: `harness/scripts/utils/ac-coverage-report.ts`, `harness/scripts/che
 
 ### Requirement: A diagnosable product failure still issues a verifier request
 
-Verifier request production SHALL be decided by one shared pure predicate consumed by both the prompt assembly step and the summary writer. Its inputs SHALL be the resolved verifier plan, the phase, the script verdict and checks, the derived `report_validity`, and the existing `has_blocked` capability projection; no caller SHALL re-derive eligibility on its own, and the predicate SHALL NOT read a model, execute a provider, or persist state.
+Verifier request production SHALL be decided by one shared pure predicate consumed by both the prompt assembly step and the summary writer. It SHALL consume the resolved verifier plan, current script verdict and checks, existing quality projections and available diagnostic issue rows. No caller SHALL re-derive eligibility on its own. The predicate SHALL NOT read a model, execute a provider, or persist state.
 
-`disabled` SHALL produce nothing. `enabled` with a `PASS` script verdict SHALL keep the existing success path unchanged. `enabled` with a `FAIL` script verdict SHALL produce a request in exactly two shapes, both reproduced in production:
+`disabled` SHALL produce nothing. The built-in workflows SHALL leave the Review and Testing phase verifiers undeclared. Review findings SHALL be handled through ordinary independent Review and the current issue rows. Testing SHALL use its actual device, visual and report checks.
 
-- **review** — `report_validity=PASS`, at least one BLOCKER FAIL, every BLOCKER FAIL is `negative_verdict_closure` or `conditional_pass_closure`, no BLOCKER SKIP, no blocked capability;
-- **ut** — the UT compile gate PASS, the UT run gate FAIL attributed `code_regression`, no other BLOCKER FAIL or SKIP, no blocked capability, and `report_validity` not `FAIL`.
+An `enabled` plan SHALL follow the ordinary request path when the script verdict is `PASS` and no required check gap remains. Otherwise it SHALL allow diagnosis when the current completion disposition identifies repair work and there are readable check details with affected files, or when diagnostic issue rows are available. A `PASS` or `FAIL` for `coding_existing_test_preserved` with concrete details and affected test files SHALL also be eligible for independent test-strength diagnosis when `report_validity` is other than `FAIL`.
 
-Every other failure — `INCOMPLETE`, missing source, malformed report artifacts or UT structure, compile / device / toolchain failures, and any mix of a negative verdict with a material failure — SHALL produce nothing, preserving the existing "fix the input or the environment first" exit. UT SHALL NOT mechanically require `report_validity=PASS`: a pure UT round may legitimately be `UNVERIFIED` because no report-format check ran, and eligibility rests on the real compile and execution facts. `ut_run_status` is a derived MINOR WARN panel and SHALL NOT block a diagnosis the predicate already allowed.
+An input, execution or environment gap on its own SHALL route to its original producer. An unrelated gap SHALL remain open and SHALL NOT prevent a request about available diagnostic evidence. A pure UT round may legitimately have `report_validity=UNVERIFIED` because no report-format check ran. `ut_run_status` is a derived MINOR WARN panel and SHALL NOT block a diagnosis the predicate already allowed.
 
 Attribution SHALL be read as `CheckResult.failure_kind` first, falling back to the existing `失败归因：` details parser only when the structured field is absent; structured device/toolchain classification SHALL win over conflicting text. There SHALL be exactly one implementation of that fallback parser.
 
@@ -2439,29 +2438,29 @@ The product verdict, blocker count and `closure_status` SHALL NOT change because
 
 Enforcement: `harness/scripts/utils/verifier-plan.ts`, `harness/harness-runner.ts`, `profiles/hmos-app/harness/ut-host-impl.ts`
 
-#### Scenario: A negative review verdict reaches the verifier
+#### Scenario: Open mandatory Review rows route to independent Review
 
-- **WHEN** review's script gate fails with `negative_verdict_closure` as its only BLOCKER FAIL, the report artifact checks pass, and no capability is blocked
-- **THEN** the prompt SHALL be assembled, a request SHALL be issued and written to disk, and the summary SHALL still record `verdict=FAIL` with `closure_status=open` and no repair candidates until a report exists
+- **WHEN** a built-in workflow's Review report contains open mandatory rows
+- **THEN** those rows SHALL block closure and follow their independent Review disposition without issuing a default phase verifier request
 
-#### Scenario: A negative verdict mixed with a material failure produces nothing
+#### Scenario: A material failure alone does not issue a diagnostic request
 
-- **WHEN** review fails with `negative_verdict_closure` plus any other BLOCKER FAIL or BLOCKER SKIP, or with `report_validity=FAIL`
-- **THEN** no prompt, request or subject SHALL be produced and the next action SHALL remain the existing fix-the-blockers route
+- **WHEN** a verifier is enabled and a required input or tool is unavailable with no readable repair object or diagnostic issue row
+- **THEN** no prompt, request or subject SHALL be produced and the gap SHALL follow its existing recovery route
 
 #### Scenario: A real UT assertion failure is attributed and released
 
-- **WHEN** every selected ohosTest module produced a real execution result and each failing module ran, produced cases, and failed some with concrete failures, with no missing tool, no timeout, no non-clear install blocking and no structured on-device failure evidence
+- **WHEN** a phase verifier is enabled and every selected ohosTest module produced a real execution result, and each failing module ran, produced cases, and failed some with concrete failures and affected files, with no missing tool, no timeout, no non-clear install blocking and no structured on-device failure evidence
 - **THEN** the `ut_hvigor_test` FAIL SHALL carry `failure_kind=code_regression`, its details SHALL remain the unmodified formatter text, and the UT diagnosis request SHALL be issued
 
 #### Scenario: An environment failure is never re-attributed as a product defect
 
 - **WHEN** the UT failure carries a structured device or toolchain classification, an incomplete module execution, `total=0`, or a timeout
-- **THEN** the formatter's own attribution SHALL stand, `code_regression` SHALL NOT be written, and no diagnosis request SHALL be issued
+- **THEN** the formatter's own attribution SHALL stand, `code_regression` SHALL NOT be written, and that failure alone SHALL NOT produce a diagnosis request
 
 ### Requirement: The repair diagnosis next action is decided first and rendered with its paths
 
-When a diagnosis request has been issued and the current subject has no usable report text, `next_action` SHALL be `run_verifier_for_repair`. "Usable" SHALL mean more than a self-consistent terminal block: the checks that decide this diagnosis SHALL also be readable from the body — for UT the two candidate-required checks, for review the per-issue verification block. When they are missing, conflicting or placeholder, valid individually bound confirmed findings SHALL remain consumable while malformed rows are withheld; the round SHALL stay on this action and the NEXT line SHALL point at rewriting the report from the verifier's original reply, not at changing the product; falling back to the generic "fix the blockers" route makes the repeated harness re-read the same unusable body forever and produce no candidates. It SHALL be decided before every other branch of the next-action projection: the UT panel's `can_claim_done=false` route is otherwise always satisfied by exactly these failures and would swallow the diagnosis. Eligibility has already excluded every material and environment failure, so deciding it first SHALL NOT pre-empt any real fix-first route. It is an action string only — no new phase, no parallel state machine — and eligibility SHALL remain unchanged. Within the current attempt, runtime SHALL provide at most one automatic reply-format correction through the existing request/subject and adapter invocation path. The existing invocation-start event SHALL consume that opportunity across re-entry; calls and active time SHALL count toward the original budget, before product no-progress accounting. A second malformed reply SHALL retain the precise failure/owner route without another format retry. Legal refuted/unclear SHALL NOT be resubmitted for an adverse verdict. Once a usable report exists for the current subject, the action SHALL fall back to the ordinary failure routing so the recomputed repair candidates drive the owner.
+When a phase verifier diagnosis request has been issued and the current subject has no usable report text, `next_action` SHALL be `run_verifier_for_repair`. "Usable" SHALL mean more than a self-consistent terminal block: the checks that decide this diagnosis SHALL also be readable from the body — for UT the two candidate-required checks, for an enabled Review phase verifier the per-issue verification block. When they are missing, conflicting or placeholder, valid individually bound confirmed findings SHALL remain consumable while malformed rows are withheld; the round SHALL stay on this action and the NEXT line SHALL point at rewriting the report from the verifier's original reply, not at changing the product; falling back to the generic "fix the blockers" route makes the repeated harness re-read the same unusable body forever and produce no candidates. The diagnosis action SHALL take precedence over the generic failure route and the UT panel's `can_claim_done=false` route. Material and environment gaps SHALL retain their existing dispositions while independent work proceeds. It is an action string only — no new phase, no parallel state machine — and eligibility SHALL remain unchanged. Within the current attempt, runtime SHALL provide at most one automatic reply-format correction through the existing request/subject and adapter invocation path. The existing invocation-start event SHALL consume that opportunity across re-entry; calls and active time SHALL count toward the original budget, before product no-progress accounting. A second malformed reply SHALL retain the precise failure/owner route without another format retry. Legal refuted/unclear SHALL NOT be resubmitted for an adverse verdict. Once a usable report exists for the current subject, the action SHALL fall back to the ordinary failure routing so the recomputed repair candidates drive the owner.
 
 The failure console SHALL render this action before the generic "non-PASS means fix the blockers" line, and SHALL name the request path, the report write path and the follow-up command. The follow-up SHALL distinguish the two orchestrations: under goal orchestration the dispatcher ends the round and returns, because the outer runner re-runs the gate harness and recomputes candidates; otherwise the dispatcher re-runs this phase's harness once. That distinction SHALL be derived from the actual orchestration context — a residual environment variable alone SHALL NOT be treated as proof that an outer runner exists, and when it cannot be confirmed the conservative "re-run it yourself" instruction SHALL be given. A readable run-control file is not that proof either: the invocation SHALL carry the attempt identity the orchestration injects alongside the run id, and the run's owner SHALL still be `active`. A `released`, `orphaned_session` or `quiescing` owner means nobody will recompute the candidates, so those SHALL fall back to the self-rerun instruction.
 
@@ -2502,8 +2501,8 @@ Enforcement: `harness/harness-runner.ts`, `harness/scripts/goal-runner.ts`, `age
 
 #### Scenario: A carried subject cannot re-confirm a declined issue
 
-- **WHEN** the historical decline state is present but the only verifier body belongs to a carried subject, or the verifier is disabled or request eligibility is blocked by mixed failures
-- **THEN** no current request SHALL be invented, the declined issue SHALL not become a trusted review candidate, and NEXT SHALL disclose the actual request/eligibility gap while keeping the negative verdict and open closure
+- **WHEN** an issue was declined and the only stage verifier report belongs to a carried subject, or the stage verifier is disabled or has no eligible diagnostic evidence
+- **THEN** no current phase verifier request SHALL be invented. The declined issue SHALL stay open until valid current evidence resolves it. NEXT SHALL disclose any applicable request eligibility gap and preserve the real open closure
 - **AND** locally repairable eligibility gaps SHALL follow the existing phase checks, disabled user configuration SHALL NOT be changed automatically, and human sign-off SHALL NOT convert a real product FAIL into PASS
 
 ### Requirement: A refused visual sign-off names which of four states applies
@@ -2762,7 +2761,7 @@ When a CU-bound Feature (identity derived with the `cu-` prefix) runs the narrat
 
 #### Scenario: Mixed valid and malformed findings are locally recoverable
 
-- **WHEN** a current eligible review reply confirms one bound finding, refutes another, and lacks a third row binding
+- **WHEN** the reply to a current, eligible Review phase verifier request confirms one bound finding, refutes another, and lacks a third row binding
 - **THEN** one format correction MAY occur within the attempt; the valid confirmed finding SHALL remain an owner candidate, and legal refuted findings SHALL not be retried
 - **AND** re-entering the same attempt SHALL not grant another correction or reset consumed calls/time
 

@@ -128,27 +128,9 @@ export function resolveVerifierPlan(input: ResolveVerifierPlanInput): VerifierPl
 // ---------------------------------------------------------------------------
 // D1（plan 3a7f9c12）：request **生产资格**——脚本非 PASS 时的窄放行
 // ---------------------------------------------------------------------------
-// 病根（F01，宿主生产 writer 复现）：Step 4 与 writeRunSummaryBase 都写死
-// `enabled ∧ 脚本 verdict=PASS` 才装配/签发。于是 review 的负面裁决
-// （negative_verdict_closure / conditional_pass_closure）与 UT 的真实断言失败
-// 永远拿不到 verifier request——而这两类失败的回修候选恰恰**依赖** verifier
-// 逐条确认。产品 FAIL 于是只能原地重试到耗尽。
-//
-// 收口：只放行**已复现**的两类可诊断失败，其余 FAIL/INCOMPLETE 一律保持原样
-// （先修输入/环境的出路不能被"叫个 verifier 看看"顶掉）。本函数**只判资格**：
-// 不读模型、不执行 provider、不改产品 verdict/closure，也不新建模块或配置。
-// Step 4 与 writer 共用它——两处判据不得再各写一套。
+// Step 4 与 writer 共用该资格判断。独核可以判断已有可读产品问题；
+// 原生结论、未知项与缺失的执行条件由真实 producer 处理。
 // ---------------------------------------------------------------------------
-
-/** UT 运行/编译门禁的 legacy ≡ canonical 别名（capability-registry 同一对照，此处只取字面量避免反向依赖）。 */
-const UT_RUN_CHECK_IDS: ReadonlySet<string> = new Set(['ut_hvigor_test', 'ut_run']);
-const UT_COMPILE_CHECK_IDS: ReadonlySet<string> = new Set(['ut_hvigor_build', 'ut_compile']);
-
-/** D1 放行的 review 负面裁决 check（产品裁决传播门禁，报告本身合法）。 */
-export const REVIEW_NEGATIVE_CLOSURE_CHECK_IDS: ReadonlySet<string> = new Set([
-  'negative_verdict_closure',
-  'conditional_pass_closure',
-]);
 
 /** CheckResult 的最小只读形状（不依赖 capability-registry）。 */
 export interface VerifierEligibilityCheck {

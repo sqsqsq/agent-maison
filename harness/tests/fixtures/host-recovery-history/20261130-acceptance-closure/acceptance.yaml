@@ -1,0 +1,50 @@
+  - id: AC-12
+    priority: P1
+    description: 选卡页候选卡为空或加载失败时展示空态提示，且下一步保持禁用。
+    testable: true
+    verification_steps:
+      - 让卡候选仓库返回空数组
+      - 打开选卡页
+      - 观察空态与下一步状态
+    expected_result: 展示空态提示，bcp_next 不可用
+    ut_layer: unit
+    ut_focus: 空候选与加载失败时下一步前置条件为假
+    requirement_ref:
+      source_path: doc/features/原始需求/1-2-银行卡/原始需求.md
+      snippet: 展示该银行支持的银行卡信息
+
+  - id: AC-9
+    priority: P0
+    description: 验证码为空、少于 6 位或含非数字时下一步呈禁用态；输入任意 6 位数字后下一步变为可点击。
+    testable: true
+    verification_steps:
+      - 打开验证码半模态，观察下一步禁用
+      - 输入 5 位数字，观察下一步仍禁用
+      - 补足 6 位数字，观察下一步可点击
+    expected_result: 6 位数字前 scs_next 禁用，6 位数字后 scs_next 可点击
+    ut_layer: device
+    device_focus: 真机输入数字并按 by_id 断言下一步的 enable 状态
+    checkpoint:
+      pre_screen: sms_code_sheet
+      action:
+
+  - id: AC-29
+    priority: P1
+    description: |
+      待引导卡号交接可读实际值：写入成功后 setPendingAddedCardNo(完整卡号)，首页在修订号变化时调用
+      takePendingAddedCardNo() 得到同一完整卡号（不是掩码值），并把该值落到 receivedAddedCardNo；
+      之后用 getReceivedAddedCardNo() 仍能读到同一完整卡号（证明持有而非取出即丢）；再次 take 返回空；
+      该卡号不出现在路由参数中。
+    testable: true
+    verification_steps:
+      - 调用 setPendingAddedCardNo 写入 4392xxxxxxxx2269
+      - 调用 takePendingAddedCardNo()，比对返回值与完整卡号完全一致
+      - 调用 getReceivedAddedCardNo()，断言仍返回同一完整卡号（持有位置可读）
+      - 再次调用 takePendingAddedCardNo()，断言返回空且 getReceivedAddedCardNo() 不变
+      - 检查进入结果页的路由参数
+    expected_result: 取出的值与持有的值都等于完整卡号；第二次取出为空且持有值保留；路由参数只含状态枚举
+    ut_layer: unit
+    ut_focus: 交接位的写入、取出一次即清空，以及 receivedAddedCardNo 的可读持有（取出后不被丢弃）
+    requirement_ref:
+      source_path: doc/features/原始需求/1-2-银行卡/原始需求.md
+      snippet: 则带着卡片卡号跳转到钱包首页（后续等银行卡详情页开发完，这里会引导跳到银行卡详情页，并携带当前卡片参数）

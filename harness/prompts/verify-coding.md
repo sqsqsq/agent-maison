@@ -265,7 +265,7 @@ verification_result:
 
 ## 终态块（唯一版本化结论出口 · 必填）
 
-若材料含 coding 可选上游问题表，逐条读取其责任产物和当前证据（含编译日志），用原 `issue-verification` fenced 块输出 `- issue: <原ID>`、`verdict: confirmed|refuted|unclear`、`evidence: <责任文件名 + 材料给出的完整问题/依据＋修复建议原文 + 实际判断依据>`。缺证据、只是实现/资源漏写、错误甩锅须 refuted/unclear；不要求编造 review 结论。owner 的拒修理由须一起看；事实拒修按材料中的 `repair_candidate:<指纹>` 逐条核实，evidence 包含完整依据。蓝图/CU/DSL 归设计 owner，源码和日志只是证据。无提案不补空表。
+若本轮签发材料含 coding 可选上游问题表，逐条对照当前表、责任产物和实际证据（含编译日志）。用原 `issue-verification` fenced 块输出 `- issue: <当前表的问题 ID>`、`verdict: confirmed|refuted|unclear`、`evidence: <责任文件定位和用自己的话说明的当前事实及裁决依据>`。同号问题已变时重新核实。缺证据、只是实现/资源漏写、错误甩锅须 refuted/unclear；不要求编造 review 结论。已有 owner 拒修理由须一起看。事实拒修按材料中的 `repair_candidate:<指纹>` 逐条核实，用自己的话在 `evidence` 中说明核对的当前事实和裁决依据。蓝图/CU/DSL 归设计 owner，源码和日志只是证据。无提案不补空表。
 
 > 运行时可在原 request JSON 前附已签复核范围。按 JSON（`kind: "maison_verifier_request"`）
 > 内的 `prompt_path` 读取本轮磁盘材料 `ai-prompt.md`。

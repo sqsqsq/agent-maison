@@ -1,0 +1,196 @@
+{
+  "snapshots": [
+    {
+      "source_line": 2861,
+      "type": "harness_start",
+      "ts": "2026-11-30T23:29:34.108Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "process_role": "harness",
+      "testing_report": null
+    },
+    {
+      "source_line": 2864,
+      "type": "harness_end",
+      "ts": "2026-11-30T23:30:34.610Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "verdict": "PASS",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "494ea563cb59e633a2fea85d959a1001e354d7635cc1faa18d3e55442ebb43ad"
+      }
+    },
+    {
+      "source_line": 2866,
+      "type": "harness_start",
+      "ts": "2026-11-30T23:31:42.603Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "494ea563cb59e633a2fea85d959a1001e354d7635cc1faa18d3e55442ebb43ad"
+      }
+    },
+    {
+      "source_line": 2885,
+      "type": "harness_end",
+      "ts": "2026-11-30T23:48:15.492Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fc98debc8010d8d5dd1c2097b92224bc87d34a9e5a35b130ddc7070ac53f14c5"
+      }
+    },
+    {
+      "source_line": 3038,
+      "type": "harness_start",
+      "ts": "2026-12-01T00:06:58.739Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fc98debc8010d8d5dd1c2097b92224bc87d34a9e5a35b130ddc7070ac53f14c5"
+      }
+    },
+    {
+      "source_line": 3042,
+      "type": "harness_end",
+      "ts": "2026-12-01T00:08:22.673Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "verdict": "PASS",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fc98debc8010d8d5dd1c2097b92224bc87d34a9e5a35b130ddc7070ac53f14c5"
+      }
+    },
+    {
+      "source_line": 3044,
+      "type": "harness_start",
+      "ts": "2026-12-01T00:09:27.778Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fc98debc8010d8d5dd1c2097b92224bc87d34a9e5a35b130ddc7070ac53f14c5"
+      }
+    },
+    {
+      "source_line": 3062,
+      "type": "harness_end",
+      "ts": "2026-12-01T00:25:27.969Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fac497ddec6eca9c8035758b35175cf065e936ff45af3664125cc04525f17e3f"
+      }
+    },
+    {
+      "source_line": 3235,
+      "type": "harness_start",
+      "ts": "2026-12-01T00:48:29.312Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fac497ddec6eca9c8035758b35175cf065e936ff45af3664125cc04525f17e3f"
+      }
+    },
+    {
+      "source_line": 3239,
+      "type": "harness_end",
+      "ts": "2026-12-01T00:49:57.189Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "verdict": "PASS",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fac497ddec6eca9c8035758b35175cf065e936ff45af3664125cc04525f17e3f"
+      }
+    },
+    {
+      "source_line": 3241,
+      "type": "harness_start",
+      "ts": "2026-12-01T00:51:07.218Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "fac497ddec6eca9c8035758b35175cf065e936ff45af3664125cc04525f17e3f"
+      }
+    },
+    {
+      "source_line": 3264,
+      "type": "harness_end",
+      "ts": "2026-12-01T01:11:27.977Z",
+      "phase": "testing",
+      "invoke_id": "testing-i18",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "e691107d8ddceadb71cb550b95f4a1e2736bd43b85f4361df4bc01f0e59eef05"
+      }
+    },
+    {
+      "source_line": 3417,
+      "type": "harness_start",
+      "ts": "2026-12-01T01:31:33.129Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "process_role": "harness",
+      "testing_report": {
+        "exists": true,
+        "contentHash": "e691107d8ddceadb71cb550b95f4a1e2736bd43b85f4361df4bc01f0e59eef05"
+      }
+    },
+    {
+      "source_line": 3421,
+      "type": "harness_end",
+      "ts": "2026-12-01T01:33:04.049Z",
+      "phase": "ut",
+      "invoke_id": "ut-i18",
+      "verdict": "PASS",
+      "exit_code": 1,
+      "testing_report": {
+        "exists": true,
+        "contentHash": "e691107d8ddceadb71cb550b95f4a1e2736bd43b85f4361df4bc01f0e59eef05"
+      }
+    }
+  ],
+  "adjacent_ut_start_diffs": [
+    {
+      "from": 2861,
+      "to": 3038,
+      "changed_paths": [
+        "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md"
+      ]
+    },
+    {
+      "from": 3038,
+      "to": 3235,
+      "changed_paths": [
+        "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md"
+      ]
+    },
+    {
+      "from": 3235,
+      "to": 3417,
+      "changed_paths": [
+        "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md"
+      ]
+    }
+  ]
+}

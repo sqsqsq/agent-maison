@@ -5,7 +5,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 // 事故回放（bc-openCard 二轮）：review 终态「审查结论: 不通过」+ 3 BLOCKER，
 // conclusion_with_verdict 判"一致→PASS"、conditional_pass_closure 判"不适用→PASS"，
 // summary verdict:PASS/closed，ut/testing 照常推进直至「达标可发布」。
-// 本套件锁定：①negative_verdict_closure（review 不通过 / testing 不达标 → FAIL）；
+// 本套件锁定：①Review 的实际必修发现、Testing 手写负面结果；
 // ②上游裁决传播（evaluateUpstreamViews 纯判定 + checkUpstreamVerdictGate I/O 集成）；
 // ③verifier PASS 无法洗白（check 签名不消费 verifier 输入）。
 // ============================================================================
@@ -15,8 +15,10 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { clearFrameworkConfigCache, receiptDirPath } from '../../config';
-import { checkNegativeVerdictClosure } from '../../scripts/check-review';
+import { checkConclusionWithVerdict, checkRequiredReviewFindings } from '../../scripts/check-review';
 import { checkNegativeTestingVerdictClosure } from '../../scripts/check-testing';
+import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
+import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
 import {
   checkUpstreamVerdictGate,
   evaluateUpstreamViews,
@@ -115,32 +117,43 @@ function view(partial: Partial<UpstreamPhaseView> & { phase: string }): Upstream
 }
 
 const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
-  // ---------------- negative_verdict_closure（review）----------------
+  // ---------------- Ordinary Review ----------------
   {
-    name: '事故回放：review「不通过+3 BLOCKER」→ negative_verdict_closure BLOCKER FAIL（verifier PASS 无法洗白——check 签名不消费 verifier 输入）',
-    run: () => {
-      const [r] = checkNegativeVerdictClosure(INCIDENT_REVIEW_REPORT);
-      assertEq(r.status, 'FAIL', 'status');
-      assertEq(r.severity, 'BLOCKER', 'severity');
-      assertEq(r.failure_kind, 'negative_review_verdict', 'failure_kind');
-      assertEq(r.blocking_class, 'product_verdict', 'blocking_class');
-    },
+    name: '事故回放：三个真实 BLOCKER 按原发现阻断 Feature 和专项 Review，结论词无法洗绿',
+    run: () => withTmpProject(root => {
+      const feature = 'bc-openCard';
+      const report = path.join(root, 'review-report.md');
+      const ctx = { subject: 'request', projectRoot: root, phaseRule: {}, request: { inputs: { review_report: report } } } as never;
+      const request = { phase: 'review', inputs: { review_report: report } } as never;
+      for (const verdict of ['不通过', '有条件通过', '通过']) {
+        const text = INCIDENT_REVIEW_REPORT.replace('**审查结论**: 不通过', `**审查结论**: ${verdict}`);
+        fs.writeFileSync(report, text, 'utf8');
+        const checks = [...checkConclusionWithVerdict(ctx, text), ...checkRequiredReviewFindings(ctx, text)];
+        const failures = checks.filter(check => check.status === 'FAIL');
+        assertEq(failures.map(row => row.id).join(','), 'CR-001,CR-002,CR-003', '各项独立阻断');
+        assertTrue(!resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [{ phase: 'review', schemaCurrent: true,
+          verdict: 'FAIL', checks, closureCommitted: true }] }).completionEligible, feature);
+        const scoped = resolveCurrentDisposition(readCurrentDispositionInput({
+          endpoint: 'request', projectRoot: root, request, checks, summary: { verdict: 'FAIL' },
+        }));
+        assertEq(scoped.completionBlocking.map(row => row.id).join(','), 'open_finding:CR-001,open_finding:CR-002,open_finding:CR-003', '专项问题表直接进入处置');
+      }
+    }),
   },
   {
-    name: 'review 结论=通过 → PASS（门禁不适用）',
-    run: () => assertEq(checkNegativeVerdictClosure(reviewReportWithVerdict('通过'))[0].status, 'PASS', '通过'),
-  },
-  {
-    name: 'review 结论=有条件通过 → 本门禁 PASS（该分支归洞⑥ conditional_pass_closure，回归保护）',
-    run: () => assertEq(checkNegativeVerdictClosure(reviewReportWithVerdict('有条件通过'))[0].status, 'PASS', '有条件通过'),
-  },
-  {
-    name: 'review 缺可机读声明行 → 本门禁 PASS（缺声明行由 conclusion_with_verdict 拦，语义分层）',
-    run: () => {
-      const [r] = checkNegativeVerdictClosure('## 结论\n本次审查完成。');
-      assertEq(r.status, 'PASS', '缺声明行');
-      assertTrue(r.details.includes('conclusion_with_verdict'), '应指明分层职责');
-    },
+    name: 'Review 明确负面但已无开放发现时由原 Review 澄清',
+    run: () => withTmpProject(root => {
+      const ctx = { subject: 'request', projectRoot: root, phaseRule: {}, request: { inputs: { review_report: path.join(root, 'review.md') } } } as never;
+      for (const text of [reviewReportWithVerdict('不通过'), INCIDENT_REVIEW_REPORT.replace(/待修复/g, '已关闭')]) {
+        assertEq(checkRequiredReviewFindings(ctx, text).length, 0, '没有开放发现');
+        const checks = checkConclusionWithVerdict(ctx, text);
+        const result = resolveCurrentDisposition({ endpoint: 'request', phases: [{ phase: 'review', schemaCurrent: true,
+          verdict: 'FAIL', checks, closureCommitted: false }] });
+        assertEq(result.completionBlocking.map(row => [row.id, row.action, row.owner].join(':')).join(','), 'conclusion_with_verdict:verify:review', '原 Review 澄清');
+      }
+      assertEq(checkConclusionWithVerdict(ctx, reviewReportWithVerdict('通过'))[0].status, 'PASS', '有据当前正面结论');
+      assertEq(checkConclusionWithVerdict(ctx, '## 结论\n本次审查完成。')[0].status, 'FAIL', '缺声明行');
+    }),
   },
 
   // ---------------- negative_verdict_closure（testing）----------------

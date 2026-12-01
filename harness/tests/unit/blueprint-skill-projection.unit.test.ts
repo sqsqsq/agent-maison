@@ -164,7 +164,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const ref = unit.design_refs.find((row: ComponentBlueprintRef) => row.target.kind === 'flow');
     const flow = resolveBlueprintTarget(doc, ref.target);
     const file = 'requirements/ledger.md';
-    const snippet = fs.readFileSync(path.join(f.root, file), 'utf8').trim().split('\n').at(-1)!;
+    const snippet = fs.readFileSync(path.join(f.root, file), 'utf8').trim().split('\n').at(-1)!.replace('committed ledger', 'committed\nledger');
     const criterion = { priority: 'P0', prd_function: null, testable: true, description: snippet,
       verification_steps: ['Open the ledger and view the committed balance'], expected_result: 'Committed amount is visible' };
     const checkpoint = (pre_screen: string, post_screen: string) => ({ pre_screen, post_screen,
@@ -784,7 +784,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const bad = inspect();
     assert(bad.issues.some(issue => issue.message.includes('AC-1 缺可派生的 requirement_ref')), JSON.stringify(bad.issues));
     assert(bad.issues.some(issue => issue.message.includes('BD-1: ut_layer=unit 不应填写 device_focus')), JSON.stringify(bad.issues));
-    criterion.description = description;
+    criterion.description = description.replace('committed ledger', 'committed\nledger');
     Object.assign(boundary, { device_focus: undefined });
     const untraced = asRecords(asRecords(doc.design_views).find(view => view.view_id === 'development')?.nodes)[0];
     untraced.acceptance = { ...asRecord(untraced.acceptance), criteria: [structuredClone(criterion)] };

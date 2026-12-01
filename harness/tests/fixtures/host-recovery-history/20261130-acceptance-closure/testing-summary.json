@@ -1,0 +1,23 @@
+{
+  "verdict": "FAIL",
+  "generated_at": "2026-12-01T01:10:39.896Z",
+  "release_readiness": "BLOCKED",
+  "closure_status": "open",
+  "run_id": "20261130T145155Z-ddc805",
+  "quality_axes": {
+    "functional": {
+      "verdict": "FAIL"
+    }
+  },
+  "blockers": [
+    {
+      "id": "pass_rate_calculated",
+      "severity": "BLOCKER",
+      "status": "FAIL",
+      "details_excerpt": "报告声称全部通过（15/15、通过率 100%），但同轮机器检查 verdict=FAIL，blockers=[testing_failure_routing_TC-002_s9, testing_failure_routing_TC-010_s19, testing_failure_routing_TC-012_s19, testing_failure_routing_TC-013_s19, testing_failure_routing_TC-014_s9]——报告结论不得与机器裁决相反（事故正形态：16/16\"通过\"与 verdict=FAIL 并存）。",
+      "suggestion": "通过率统计必须包含 P0、P1 各自的通过率以及总体通过率。",
+      "source": "pass_rate_calculated",
+      "actionability": "agent_fixable"
+    }
+  ]
+}

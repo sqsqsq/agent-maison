@@ -10,7 +10,6 @@ import assert from 'assert';
 import { checkAcceptanceToTestCase, checkPlanReferencesUnitLayerAc } from '../../scripts/check-testing';
 import type { CheckContext } from '../../scripts/utils/types';
 import type { UnitCaseResult } from '../run-unit';
-import { testingRetestCases } from '../utils/testing-retest-cases';
 
 const ACCEPTANCE = {
   schema_version: '1.0',
@@ -128,7 +127,6 @@ const cases: Case[] = [
   // R8：plan_references_unit_layer_ac 分档（仅 unit → BLOCKER；混合 → WARN）
   // ------------------------------------------------------------------------
   ...unitLayerCases(),
-  ...testingRetestCases(),
 ];
 
 // R8 夹具：AC-003=unit、AC-004=unit、AC-5=device、AC-8=both、NFR-1=性能。

@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { featurePhaseReportsDir } from '../../config';
 import type { loadResolvedProfile } from '../../profile-loader';
-import type { WorkflowSpec } from '../../workflow-loader';
+import { resolveWorkflowSpec, type WorkflowSpec } from '../../workflow-loader';
 import type { WorkUnitExecutionContext } from './goal-phase-executor';
 import type { HarnessRunSummary } from './types';
 import { sanitizeSpawnEnv } from './process-integrity';
@@ -12,9 +12,10 @@ import { capturePhaseBinding, readHandoffMaterial, stageVerifierHandbacks, type 
 import { diffPhaseInvocationSnapshots, readPhaseRecoveryFile, type PhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from './phase-write-boundary';
 import { realProjectPath, validateProjectRelativePath } from './project-relative-path';
 import { computePromptSha256, parseVerifierRequest, verifierRequestFilename, type VerifierRequest } from './verifier-request';
-import { loadVerifierEvidenceForSubject, parseVerifierEvidenceText, planVerifierItemReview, verifierReportItemGaps, verifierReportMdPath, type LoadVerifierEvidenceResult } from './verifier-evidence';
+import { loadVerifierEvidenceForSubject, parseVerifierEvidenceText, planVerifierItemReview, verifierDiagnosisRequired,
+  verifierReportItemGaps, verifierReportMdPath, type LoadVerifierEvidenceResult } from './verifier-evidence';
 import { currentExtensionVerifierMaterial } from './extension-runtime';
-import { computeMaterialSha256, readVerifierMaterialOrNull, verifierMaterialFilename, VERIFIER_MATERIAL_SCHEMA } from './verifier-material';
+import { readVerifierMaterialOrNull, verifierMaterialFilename } from './verifier-material';
 import { workflowVerifierPrompt } from './verifier-plan';
 import { loadVerifierPromptTemplate, renderVerifierItemReviewNotice } from './report-generator';
 
@@ -26,7 +27,7 @@ export interface StageVerifierLocation {
 }
 
 export function readSignedStageVerifier(input: StageVerifierLocation, summary?: Pick<HarnessRunSummary,
-  'verifier_request' | 'verifier_report' | 'verifier_subject_id'>) {
+  'verifier_request' | 'verifier_report' | 'verifier_subject_id'> & { verdict?: string; next_action?: unknown; readiness_signals?: unknown }) {
   const { projectRoot, frameworkRoot, feature, phase } = input;
   const reportsDir = featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot);
   const resolve = (value: string) => {
@@ -35,7 +36,9 @@ export function readSignedStageVerifier(input: StageVerifierLocation, summary?: 
     return path.resolve(projectRoot, safe);
   };
   try {
+    if (!workflowVerifierPrompt(resolveWorkflowSpec(projectRoot, { frameworkRoot }), phase)) return null;
     summary ??= JSON.parse(fs.readFileSync(path.join(reportsDir, 'summary.json'), 'utf8')) as HarnessRunSummary;
+    if (summary.verdict && summary.verdict !== 'PASS' && !verifierDiagnosisRequired(phase, summary)) return null;
     if (!summary.verifier_request || !summary.verifier_report || !summary.verifier_subject_id) return null;
     const requestPath = resolve(summary.verifier_request);
     const reportPath = resolve(summary.verifier_report);
@@ -44,10 +47,8 @@ export function readSignedStageVerifier(input: StageVerifierLocation, summary?: 
     if (!request || request.feature !== feature || request.phase !== phase || request.subject_id !== summary.verifier_subject_id
       || requestPath !== path.join(reportsDir, verifierRequestFilename(request.subject_id))
       || reportPath !== verifierReportMdPath(reportsDir, request.subject_id)) return null;
-    const material = readVerifierMaterialOrNull(reportsDir, request.subject_id);
-    if (!material || material.material_sha256 !== request.material_sha256
-      || material.schema === VERIFIER_MATERIAL_SCHEMA && computeMaterialSha256(material) !== request.material_sha256
-      || !currentExtensionVerifierMaterial(projectRoot, frameworkRoot, material.files)) return null;
+    const material = readVerifierMaterialOrNull(reportsDir, request.subject_id, request);
+    if (!material || !currentExtensionVerifierMaterial(projectRoot, frameworkRoot, material.files)) return null;
     const promptPath = resolve(request.prompt_path);
     if (computePromptSha256(fs.readFileSync(promptPath, 'utf8')) !== request.prompt_sha256) return null;
     return { request, requestText, reportsDir, requestPath, reportPath, promptPath, reportRel: summary.verifier_report };

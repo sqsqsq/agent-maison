@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "run_id": "20261130T145155Z-ddc805",
+  "created_at": "2026-11-30T14:51:55.020Z",
+  "feature": "cu-YmMtb3BlbkNhcmQtMgBiYy1vcGVuQ2FyZC0yLW9wZW4tY2FyZC1mbG93",
+  "delivery_origin": {
+    "feature": "bc-openCard-2",
+    "run_id": "20261130T124344Z-4dade9"
+  },
+  "adapter": "deepseek-harness",
+  "phase_chain": [
+    "spec"
+  ],
+  "run_base_sha": "e2d90ac5d9e7cf1b10f5dc91da55d2b220f32521",
+  "execution_scope": {
+    "completion_target": "feature",
+    "policy_fingerprint": "41f6b2baab85ec890f8ef9182ab0f70050269b57c4adde437c7e7798dd27ca94",
+    "requested_results": [
+      "Implement exactly canonical Change Unit D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\bc-openCard-2-open-card-flow\\change-unit.yaml.\nchange_unit_ref={\"artifact\":\"change-unit@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"change_unit_id\":\"bc-openCard-2-open-card-flow\",\"revision\":1,\"artifact_sha256\":\"sha256:5c878a605057fe63e3d15d26d7e4c60e39c71fe44e592c31233ffcd0b1c8de3d\"}\ncomponent_blueprint_ref={\"artifact\":\"component-blueprint@1\",\"component_id\":\"bc-openCard-2\",\"blueprint_id\":\"bc-openCard-2\",\"revision\":2,\"source_fingerprint\":\"sha256:da7737d101538661633f1fe11a5b7d34df2353ee3b25be70b48be92846667f42\",\"artifact_sha256\":\"sha256:7181ce9920f419b2119770b17af579c711b166e13bb3c20dd45ed646ceb7f8bc\",\"target\":{\"kind\":\"blueprint\",\"id\":\"bc-openCard-2\"}}\nRead intent and obligations from the formal artifacts; do not copy, redefine, or infer missing blueprint/CU content."
+    ],
+    "request_impact": {
+      "user_visible_behavior_change": true,
+      "reason": "银行点击由「暂不支持」改为拉起半模态，并新增选卡页、验证码半模态与结果页，首页卡片态随新增卡片变化——均为终端用户可见可操作的行为变化。",
+      "basis": [
+        {
+          "input_id": "codebase",
+          "source": {
+            "kind": "derive",
+            "provider_id": "derive.codebase"
+          },
+          "dependencies": [
+            {
+              "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AddBankCardPage.ets",
+              "exists": true,
+              "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754",
+              "role": "derive"
+            },
+            {
+              "path": "D:\\1.code\\SimulatedWalletForHmos\\02-Feature\\WalletMain\\src\\main\\ets\\presentation\\pages\\AllBanksPage.ets",
+              "exists": true,
+              "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4",
+              "role": "derive"
+            }
+          ],
+          "source_refs": [
+            "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+            "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets"
+          ],
+          "content_fingerprint": "6e951a77dcb8a0e8df63875b6271e67ecce49e3fa8eac1f3ab51bc189a9ab384"
+        }
+      ]
+    }
+  }
+}

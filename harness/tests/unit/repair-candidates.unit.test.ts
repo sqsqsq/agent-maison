@@ -1,4 +1,5 @@
 import { beginUnitCase } from '../utils/unit-cases';
+import { issueFixtureVerifierMaterial } from '../utils/verifier-evidence-fixture';
 // ============================================================================
 // repair-candidates.unit.test.ts — 责任阶段统一路由的共享事实层（plan b6e4c9f2 t1）
 // 信任合取（逐条 verifier 验证/conditional receipt 抑制/负面两分支）、两层指纹、
@@ -19,15 +20,17 @@ import {
   findUnreadableDiagnosisChecks,
   parseIssueVerificationBlock,
   parseReviewIssueRows,
+  phaseIssuesForVerifierSubject,
+  readPhaseRepairIssues,
   parseVerifierCheckStatus,
   readableIssueEvidence,
   resolveInvalidatablePhases,
   restoreBacktrackCandidatesFromEvents,
   roundFingerprintOfCandidates,
   validateRepairCandidatesShape,
-  verifiedRepairDeclineResponses,
   testStrengthVerification,
   repairDeclineContextFiles,
+  type PhaseRepairIssues,
 } from '../../scripts/utils/repair-candidates';
 import { deriveDesignDeclineFeedback } from '../../scripts/utils/design-repair-unattended';
 import { mapCategoryToChainPhase } from '../../scripts/utils/correction-routing';
@@ -47,12 +50,15 @@ import { formatRepairCandidatesMenu } from '../../scripts/utils/assess-renderer'
 import type { UnitCaseResult } from '../run-unit';
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import { loadArtifactInventory, loadFeatureContracts, phaseContractIndex } from '../../scripts/utils/skill-contract';
 import type { RepairResponsibilityContext } from '../../scripts/utils/repair-responsibility';
 import type { AssessRecommendation, AssessResult, ReconcileObservationV1 } from '../../scripts/utils/assess';
+import { featurePhaseReportsDir } from '../../config';
+import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
 const fixtureFramework = path.resolve(__dirname, '../../..');
 const fixtureWorkflow = loadWorkflowSpec(fixtureFramework, 'obligation-driven');
 const fixtureInventory = loadArtifactInventory(fixtureFramework);
@@ -67,7 +73,9 @@ const responsibility: RepairResponsibilityContext = { frameworkRoot: fixtureFram
   ] } };
 const buildSummaryRepairCandidates = (input: Parameters<typeof productionBuildSummaryRepairCandidates>[0]) => productionBuildSummaryRepairCandidates({ ...input, responsibility });
 const collectPhaseRepairCandidates = (input: Parameters<typeof productionCollectPhaseRepairCandidates>[0]) => productionCollectPhaseRepairCandidates({ ...input, responsibility });
-const collectReviewRepairCandidates = (input: Parameters<typeof productionCollectReviewRepairCandidates>[0]) => productionCollectReviewRepairCandidates({ ...input, responsibility });
+const collectReviewRepairCandidates = (input: Parameters<typeof productionCollectReviewRepairCandidates>[0]) => productionCollectReviewRepairCandidates({
+  ...input, responsibility, phaseIssues: input.phaseIssues === undefined ? signedReviewFixture(input.reportText) : input.phaseIssues,
+});
 const deriveCategoryFromFiles = (files: readonly string[]) => productionDeriveCategoryFromFiles(files, responsibility);
 
 function run(results: UnitCaseResult[], name: string, fn: () => void): void {
@@ -114,7 +122,7 @@ function verifierWith(entries: Array<{ id: string; verdict: string }>): string {
   ].join('\n');
 }
 
-/** 带 evidence 的当前轮格式（evidence 绑定该 CR 的涉及文件——生产 prompt 契约） */
+/** 带实际核实依据的逐条回复。 */
 function verifierFresh(entries: Array<{ id: string; verdict: string; evidence: string }>): string {
   return [
     '# Verifier 报告', '',
@@ -122,6 +130,22 @@ function verifierFresh(entries: Array<{ id: string; verdict: string; evidence: s
     ...entries.flatMap(e => [`- issue: ${e.id}`, `  verdict: ${e.verdict}`, `  evidence: ${e.evidence}`]),
     '```', '',
   ].join('\n');
+}
+
+/** 路由等纯函数用例直接提供已签发的行；材料新鲜度用例必须实际签发。 */
+function signedReviewFixture(reportText: string): PhaseRepairIssues {
+  const rows = parseReviewIssueRows(reportText);
+  return { phase: 'review', reportPath: 'doc/features/f/review/review-report.md', reportText, rows,
+    evidenceFiles: [], signedIssueIds: rows.map(row => row.id) };
+}
+
+function issueCurrentReview(root: string, feature: string): string {
+  const issues = readPhaseRepairIssues(root, feature, 'review', { frameworkRoot: fixtureFramework });
+  if (!issues?.rows.length) throw new Error('fixture must read the current review findings');
+  const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot: fixtureFramework, feature, phase: 'review',
+    checks: [], gateFingerprint: 'fixture', phaseRuleText: '', templateText: '', phaseIssues: issues,
+    contextFiles: [{ label: issues.reportPath, content: issues.reportText }, ...issues.evidenceFiles] });
+  return issueFixtureVerifierMaterial(root, featurePhaseReportsDir(root, feature, 'review', fixtureFramework), material);
 }
 
 const CR1 = { id: 'CR-001', sev: 'MAJOR', state: '未关闭', files: '`02-Feature/F/src/main/ets/SelectBankCardPage.ets`', fix: '补 onDisappear 复位状态机' };
@@ -279,24 +303,6 @@ export function runAll(): UnitCaseResult[] {
         'a refutation on one file cannot close the aggregate check while another affected test remains unexamined');
     }
     assert(testStrengthVerification({ check, verifierReportText: 'PASS', verifierSubjectCurrent: true }) === null, 'a bare PASS is not independent verification');
-  });
-  run(results, 'P2 C structured refusal keeps multiline original reasons and requires the current independent response', () => {
-    const basis = '原请求明确不包含此行为。\n\n真实测试反证保留补偿路径。';
-    const fp = 'a'.repeat(64);
-    const state = { id: 'CR-1', summary: 'claimed defect', declined_rounds: 1, rebuttal_used: false,
-      basis: { text: basis, run_id: 'run', round: { run_id: 'run', ts: '2026-10-29T00:00:00Z' } }, first_declined_round: null };
-    const declines = new Map([[fp, state]]);
-    for (const verdict of ['confirmed', 'refuted', 'unclear']) {
-      const report = '```issue-verification\n- issue: CR-1\n  verdict: ' + verdict + '\n  evidence: |\n    原请求明确不包含此行为。\n\n    真实测试反证保留补偿路径。\n```';
-      const current = verifiedRepairDeclineResponses({ verifierReportText: report, verifierSubjectCurrent: true, declines });
-      assert(current.length === 1 && current[0].verdict === verdict && current[0].evidence === basis, 'the independent response and full refusal must remain intact');
-      assert(verifiedRepairDeclineResponses({ verifierReportText: report, verifierSubjectCurrent: false, declines }).length === 0, 'old reports cannot decide a current refusal');
-      assert(verifiedRepairDeclineResponses({ verifierReportText: report.replace('真实测试反证保留补偿路径。', 'ignored second paragraph'), verifierSubjectCurrent: true, declines }).length === 0,
-        'a partial quotation does not show that the verifier read the refusal');
-      const conflicting = report.replace('\n```', '\n- issue: repair_candidate:' + fp + '\n  verdict: refuted\n  evidence: |\n    原请求明确不包含此行为。\n\n    真实测试反证保留补偿路径。\n```');
-      assert(verifiedRepairDeclineResponses({ verifierReportText: conflicting, verifierSubjectCurrent: true, declines }).length === 0,
-        'two aliases for one finding cannot hide conflicting independent responses');
-    }
   });
   run(results, 'optional verified repair_owner cannot override the actual repair object or the finite test boundary', () => {
     const make = (file: string, owner: string, verdict = 'confirmed') => collectReviewRepairCandidates({
@@ -702,7 +708,6 @@ export function runAll(): UnitCaseResult[] {
     const out = collectReviewRepairCandidates({
       ...fullTrust,
       reportText: reviewReport({ verdict: '有条件通过', rows: [CR1, CR2, CR3] }),
-      // evidence 契约：`<涉及文件名> | <该行修复建议原文>`（原样复制，非概括）
       verifierReportText: verifierFresh([
         { id: 'CR-001', verdict: 'confirmed', evidence: `SelectBankCardPage.ets | ${CR1.fix}` },
         { id: 'CR-002', verdict: 'confirmed', evidence: `OpenCardFlow.ets | ${CR2.fix}` },
@@ -729,8 +734,9 @@ export function runAll(): UnitCaseResult[] {
     const report = reviewReport({ verdict: '有条件通过', rows: [CR1, CR2, CR3] });
     const partial = collectReviewRepairCandidates({
       ...fullTrust, reportText: report,
-      verifierReportText: verifierWith([
-        { id: 'CR-001', verdict: 'refuted' }, { id: 'CR-002', verdict: 'unclear' },
+      verifierReportText: verifierFresh([
+        { id: 'CR-001', verdict: 'refuted', evidence: 'SelectBankCardPage.ets 已在退出时复位状态' },
+        { id: 'CR-002', verdict: 'unclear', evidence: 'OpenCardFlow.ets 调用的重复判定尚需核对' },
       ]),
     });
     assert(partial.length === 0, `refuted/unclear/未列（CR-003）都不得产：${JSON.stringify(partial)}`);
@@ -1021,9 +1027,15 @@ export function runAll(): UnitCaseResult[] {
       const resolved = resolveFeatureArtifact(root, 'f1', 'review-report.md');
       assert(resolved.exists, `正式 review 报告须被 artifact resolver 解析到：${resolved.canonicalPath}`);
       const reportText = fs.readFileSync(resolved.actualPath, 'utf-8');
+      const [target] = parseReviewIssueRows(reportText)[0].files;
+      fs.mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
+      fs.writeFileSync(path.join(root, target), 'export function onDisappear() { /* 状态未复位 */ }\n');
+      const subject = issueCurrentReview(root, 'f1');
+      const phaseIssues = phaseIssuesForVerifierSubject(root, 'f1', 'review', subject, fixtureFramework);
+      assert(phaseIssues?.signedIssueIds?.includes(CR1.id) === true, '正式请求必须签发当前报告行及真实修复目标');
       // ③ 组装候选：走 **summary writer 的共享实现**（harness-runner 调同一函数）
       const candidates = buildSummaryRepairCandidates({
-        phase: 'review', reviewReportText: reportText,
+        phase: 'review', reviewReportText: reportText, phaseIssues,
         verifierReportText: verifierFresh([
           { id: 'CR-001', verdict: 'confirmed', evidence: 'SelectBankCardPage.ets 补 onDisappear 复位状态机' },
         ]),
@@ -1163,59 +1175,38 @@ export function runAll(): UnitCaseResult[] {
     );
   });
 
-  run(results, 'R8.6b 判别复现（codex 二/三轮）：同 CR、同文件、问题已变 → 旧 evidence 不得采信（含共享通用短语）', () => {
-    const CURRENT_FIX = '修复短信验证状态机错误';
-    const current = reviewReport({
-      verdict: '有条件通过',
-      rows: [{
-        id: 'CR-001', sev: 'MAJOR', state: '未关闭',
-        files: '`02-Feature/F/src/main/ets/SelectBankCardPage.ets`',
-        fix: CURRENT_FIX,
-      }],
-    });
-    // ① 完全不同的问题（codex 二轮复现）
-    assert(
-      collectReviewRepairCandidates({
-        ...fullTrust, reportText: current,
-        verifierReportText: verifierFresh([
-          { id: 'CR-001', verdict: 'confirmed', evidence: 'SelectBankCardPage.ets | 缺 onDisappear 复位' },
-        ]),
-      }).length === 0,
-      '同 CR/同文件但问题已变，旧证据不得驱动改码',
-    );
-    // ② **共享通用短语**的不同问题（codex 三轮复现：都含「状态机错误」）——
-    //    片段匹配会误采信，完整包含判据必须挡住
-    const sharedPhrase = collectReviewRepairCandidates({
-      ...fullTrust, reportText: current,
-      verifierReportText: verifierFresh([
-        { id: 'CR-001', verdict: 'confirmed', evidence: 'SelectBankCardPage.ets | 修复下拉菜单状态机错误' },
-      ]),
-    });
-    assert(
-      sharedPhrase.length === 0,
-      `共享通用短语（状态机错误）的不同缺陷不得采信：${JSON.stringify(sharedPhrase)}`,
-    );
-    // ③ 原样复制当前修复建议 → 采信
-    const fresh = collectReviewRepairCandidates({
-      ...fullTrust, reportText: current,
-      verifierReportText: verifierFresh([
-        { id: 'CR-001', verdict: 'confirmed', evidence: `SelectBankCardPage.ets | ${CURRENT_FIX}` },
-      ]),
-    });
-    assert(fresh.length === 1, `原样复制当前修复建议应采信：${JSON.stringify(fresh)}`);
-    // ④ 只照抄了一半（截断）→ 不采信（宁缺毋滥）
-    assert(
-      collectReviewRepairCandidates({
-        ...fullTrust, reportText: current,
-        verifierReportText: verifierFresh([
-          { id: 'CR-001', verdict: 'confirmed', evidence: 'SelectBankCardPage.ets | 修复短信验证' },
-        ]),
-      }).length === 0,
-      '摘要未完整照抄不得采信',
-    );
+  run(results, 'R8.6b 同 CR、同文件的问题变化须重新签发，独立核实可用自己的话', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'repair-review-material-'));
+    try {
+      const reportPath = path.join(root, 'doc/features/f/review/review-report.md');
+      const target = path.join(root, CR1.files.replace(/`/g, ''));
+      fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'export function checkSms() { return lastState; }\n');
+      const reportFor = (fix: string) => reviewReport({ verdict: '有条件通过', rows: [{ ...CR1, fix }] });
+      const current = reportFor('修复短信验证状态机错误');
+      const collect = (reportText: string, subject: string, evidence: string) => collectReviewRepairCandidates({
+        ...fullTrust, reportText, phaseIssues: phaseIssuesForVerifierSubject(root, 'f', 'review', subject, fixtureFramework),
+        verifierReportText: verifierFresh([{ id: CR1.id, verdict: 'confirmed', evidence }]),
+      });
+      for (const oldFix of ['缺 onDisappear 复位', '修复下拉菜单状态机错误']) {
+        const old = reportFor(oldFix);
+        const evidence = `SelectBankCardPage.ets | ${oldFix}`;
+        fs.writeFileSync(reportPath, old);
+        const oldSubject = issueCurrentReview(root, 'f');
+        assert(collect(old, oldSubject, evidence).length === 1, '旧回应在自身签发材料上应有效');
+        fs.writeFileSync(reportPath, current);
+        assert(collect(current, oldSubject, evidence).length === 0, '同号同文件及共同措辞均不能代替当前材料');
+      }
+      const subject = issueCurrentReview(root, 'f');
+      const evidence = 'SelectBankCardPage.ets 检查短信请求会读上一次验证的状态，导致重新验证时仍停在旧步骤';
+      assert(collect(current, subject, evidence).length === 1, '重新签发后带当前定位的真实观察应产候选');
+      fs.appendFileSync(target, 'export function reset() { lastState = undefined; }\n');
+      assert(collect(current, subject, evidence).length === 0, '问题表不变时，被签入的源码变化同样使旧回应失效');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  run(results, 'R8.6 verifier 证据新鲜度：evidence 对不上当前 CR（旧轮产物）不采信；缺 evidence 同样不采信', () => {
+  run(results, 'R8.6 已签行需要定位当前修复对象的独立依据', () => {
     const report = reviewReport({ verdict: '有条件通过', rows: [CR1] });
     const stale = collectReviewRepairCandidates({
       ...fullTrust, reportText: report,
@@ -1234,10 +1225,10 @@ export function runAll(): UnitCaseResult[] {
       ...fullTrust, reportText: report,
       verifierReportText: [
         '```issue-verification', '- issue: CR-001', '  verdict: confirmed',
-        `  evidence: SelectBankCardPage.ets | ${CR1.fix}`, '```',
+        '  evidence: SelectBankCardPage.ets 离开页面时保留了选卡步骤，返回会读到旧状态', '```',
       ].join('\n'),
     });
-    assert(fresh.length === 1, `evidence 含文件名且原样复制修复建议应采信：${JSON.stringify(fresh)}`);
+    assert(fresh.length === 1, `已签行有独立观察及当前对象定位应采信：${JSON.stringify(fresh)}`);
   });
 
   // --- plan 33784ed1 §4：拒修与反驳状态（唯一状态函数） ----------------------
@@ -1263,7 +1254,8 @@ export function runAll(): UnitCaseResult[] {
   run(results, 'A6 拒修在案的 review 候选：沿用的历史 subject 不能确认，当前 subject 能；未拒修的沿用照旧', () => {
     const report = reviewReport({ verdict: '不通过', rows: [CR1] });
     const verifier = verifierFresh([{ id: 'CR-001', verdict: 'confirmed', evidence: `SelectBankCardPage.ets | ${CR1.fix}` }]);
-    const base = { phase: 'review', checks: [], reportValidity: 'PASS' as const, reviewReportText: report, verifierReportText: verifier };
+    const base = { phase: 'review', checks: [], reportValidity: 'PASS' as const, reviewReportText: report,
+      verifierReportText: verifier, phaseIssues: signedReviewFixture(report) };
     const fp = buildSummaryRepairCandidates(base)[0]?.item_fingerprint;
     assert(typeof fp === 'string', '构造性前提：该行本身可成为候选');
     const declined = new Set([fp]);
@@ -1370,6 +1362,7 @@ export function runAll(): UnitCaseResult[] {
       const matched = body.split('当前匹配原行：\n')[1]?.split('责任方拒修是待核实依据')[0] ?? '';
       assert(!matched.includes('FOREIGN_RUN') && !matched.includes('FOREIGN_CANDIDATE') && !matched.includes('OLD_WINDOW'), '无关身份或窗口不能成为本次采信的拒修');
       assert(body.includes('issue-verification') && body.includes('confirmed/refuted/unclear'), '仍交现有独立核验，不能以拒修自动结案');
+      assert(body.includes('用自己的话在 evidence 中说明核对了哪些当前事实') && body.includes('目标冲突仍核「」内的目标原文'), '事实拒修可改述，目标引文仍核原文');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 

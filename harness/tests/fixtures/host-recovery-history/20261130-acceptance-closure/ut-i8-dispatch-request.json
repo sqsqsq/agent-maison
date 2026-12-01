@@ -1,0 +1,46 @@
+{
+  "type": "phase_execute_request",
+  "invoke_id": "ut-verifier-format-repair-i8",
+  "chain_phase": "ut-verifier-format-repair",
+  "purpose": "verifier_format_repair",
+  "issued_at": "2026-11-30T19:05:25.622Z",
+  "context": {
+    "runId": "20261130T145155Z-ddc805",
+    "phase": "ut-verifier-format-repair",
+    "workflowId": "obligation-driven",
+    "attemptId": "i8",
+    "runtimeFacts": {
+      "runBaseSha": "e2d90ac5d9e7cf1b10f5dc91da55d2b220f32521",
+      "receiptRequired": false,
+      "resume": false,
+      "successor": false
+    },
+    "workInput": {
+      "evaluation": {
+        "acceptanceKey": "3b419455a41ee83bf3817e62849e0f2306883da0117f9eb3eb7697bb6fb95bba",
+        "completed": false,
+        "inputs": {
+          "02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets": {
+            "exists": true,
+            "contentHash": "5cb1487dc338dcb652d4496f7677dbdad588eb6c9817a5e88eceed66b1a5abe9"
+          }
+        },
+        "disposition": {
+          "problems": [
+            {
+              "phase": "ut",
+              "id": "attestation_present",
+              "action": "verify",
+              "affects": "completion",
+              "severity": "BLOCKER",
+              "owner": "ut",
+              "files": [
+                "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.report.327d8bb618472a9432454fdfe7ec55b1f0369ad0d08f3cc7ab1c796ff1243f42.md"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1499,10 +1499,8 @@ async function main(): Promise<void> {
   //   · adapter 无审查员 → 已在 plan 侧判 disabled（如实披露、不阻断），零产物；
   //   · disabled → 缺席即为零：不装配、不生成 request/subject。磁盘上可能还留着上一代
   //     enabled 时的产物——不清理、也不因它们复活能力（当前是否启用只由本次解析决定）；
-  //   · 脚本非 PASS → **默认**仍不产出调用面（留一份"看起来可以调用"的 prompt 只会诱导
-  //     违规调用）；唯二例外是 D1 已复现的两类可诊断产品失败（review 负面裁决、UT 真实
-  //     断言失败），它们的回修候选本就依赖 verifier 逐条确认，不放行就只能原地重试到耗尽。
-  //     产品 verdict/closure 一律不变——诊断不是通过。
+  //   · 脚本未通过时，仅为可独立判断的当前产品问题或测试强度比较签发诊断。
+  //     原生结果及其执行缺口由相应工具保留。
   // plan 07a41ec6 T7：审前材料视图——subject 按它寻址（不再按 ai-prompt.md 字节）。
   let verifierMaterial: VerifierMaterialView | null = null;
   // plan 33784ed1 §3：目标简报现算一次，verifier 提示词、材料摘要与控制台收尾同源消费。
@@ -2293,7 +2291,7 @@ export function writeRunSummaryBase(
     : null;
   // S0b（plan 7b3e9a15 D1）：policy off = "不要求"，**不等于"忽略"**。disabled 时不签发新
   // 凭证，但同一份材料上已经存在的有效负面结论不得被静默丢弃——沿用上一轮的 subject。
-  const carriedVerifierSubjectId = verifierIssued
+  const carriedVerifierSubjectId = verifierIssued || opts?.verifierPlan && !opts.verifierPlan.verifier_prompt
     ? null
     : resolveCarriedVerifierSubject(projectRoot, report, frameworkRoot, opts?.verifierPlan?.mode, gateFingerprint ?? null, opts?.resolvedInputs, opts?.factsContext);
   const anchoredSubjectId = verifierIssued?.subjectId ?? carriedVerifierSubjectId;
@@ -2317,11 +2315,12 @@ export function writeRunSummaryBase(
       phaseIssues: issues, runId, authorityReaders,
     }) };
   })() : undefined;
-  const verifiedPhaseIssues = phaseIssuesForVerifierSubject(projectRoot, report.feature, report.phase, anchoredSubjectId, frameworkRoot,
-    phaseIssues, runId, currentEvidence);
+  const verifiedPhaseIssues = phaseIssuesForVerifierSubject(projectRoot, report.feature, report.phase,
+    loadedVerifier?.ok ? loadedVerifier.evidence.subject_id : null, frameworkRoot, phaseIssues, runId, currentEvidence);
+  const verifierSubjectCurrent = !!verifierIssued && (!loadedVerifier?.ok || loadedVerifier.evidence.subject_id === verifierIssued.subjectId);
   const reviewReportText = report.phase === 'review' ? phaseIssues?.reportText ?? null : null;
   const { declinedFingerprints, declinedIssues } = reviewRepairVerificationContext(projectRoot, report.feature,
-    process.env.MAISON_GOAL_RUN_ID?.trim(), carriedVerifierSubjectId === null);
+    process.env.MAISON_GOAL_RUN_ID?.trim(), verifierSubjectCurrent);
   // D3/D4（codex 一轮 medium）：终态自洽 ≠ 正文可采信。诊断轮的必需检查项读不出来
   // （表格/YAML 缺项、冲突、占位）时**不得**落回"先修原始 blocker"——那条路让重复
   // harness 反复复用同一份坏正文、恒零候选。仍走 run_verifier_for_repair（NEXT 在该
@@ -2331,7 +2330,7 @@ export function writeRunSummaryBase(
     phaseIssues: verifiedPhaseIssues ?? phaseIssues, resolvedInputs: opts?.resolvedInputs,
     testStrengthCheck: report.checks.find(check => check.id === 'coding_existing_test_preserved'),
     diagnosisRequired: eligibility.kind === 'repair_diagnosis' || carriedVerifierSubjectId !== null,
-    verifierSubjectCurrent: carriedVerifierSubjectId === null }, loadedVerifier.evidence) : [];
+    verifierSubjectCurrent }, loadedVerifier.evidence) : [];
   if (unreadableDiagnosisChecks.length > 0) {
     console.warn(
       `   ⚠ [verifier-report] 诊断轮正文读不出必需检查项（${unreadableDiagnosisChecks.join('、')}）——` +
@@ -2346,7 +2345,7 @@ export function writeRunSummaryBase(
         ...(unreadableDiagnosisChecks.length > 0 ? [`逐条诊断：${unreadableDiagnosisChecks.join('；')}`] : []),
         verifierIssued ? (report.phase === 'spec' || report.phase === 'plan'
           ? '已签发当前 request：本轮须补核具体验收、修复目标、事实与责任。'
-          : '已签发当前 request：运行时先从原始回复恢复报告，确无可用原件再补核。')
+          : '按当前已签问题及原件核对；问题或依据有变动时由原阶段重新签发。材料仍适用时先恢复原始答复，再补未决题。')
           : `当前 verifier request 未签发：${eligibility.reason} `
             + (carriedVerifierSubjectId ? `沿用 subject=${carriedVerifierSubjectId}，保留旧负面结论与拒修依据。` : '')
             + '先修当前阶段可合法修复的资格缺口；若能力已禁用，不自动改配置，需新的逐条判断时用既有配置入口启用。真实 FAIL/open 不由人签放行。',
@@ -2458,7 +2457,7 @@ export function writeRunSummaryBase(
       verifierReportText,
       parseClassificationFromDetails: extractFailureClassification,
       // plan 33784ed1 §4.5：沿用的历史 subject 没看过拒修依据，确认不了拒修在案的 review 候选。
-      verifierSubjectCurrent: carriedVerifierSubjectId === null,
+      verifierSubjectCurrent,
       ...(declinedFingerprints ? { declinedFingerprints, declinedIssues } : {}),
     });
     if (repairCandidates.length > 0) summary.repair_candidates = repairCandidates;
@@ -2468,7 +2467,7 @@ export function writeRunSummaryBase(
   }
   if (lattice.report_validity !== 'FAIL') projectDesignFindingsIntoSummary(summary, verifiedPhaseDesignFindings({
     phaseIssues: verifiedPhaseIssues, verifierReportText, declinedFingerprints, declinedIssues, responsibility: { projectRoot, feature: report.feature },
-    verifierSubjectCurrent: carriedVerifierSubjectId === null,
+    verifierSubjectCurrent,
   }));
   const featureScoped = report.feature && report.feature !== GLOBAL_FEATURE_SENTINEL
     && !isPhaseGlobalInWorkflow(resolveWorkflowSpec(projectRoot, { frameworkRoot }), report.phase);
@@ -2726,6 +2725,7 @@ function writeVerifierRequest(input: Parameters<typeof issueVerifierRequest>[0])
 /** Late author arguments extend the current independent material; no checker or author is rerun. */
 export function refreshVerifierRequestContext(input: {
   projectRoot: string; frameworkRoot: string; feature: string; phase: string; runId: string;
+  workflow: WorkflowSpec;
   additionalContextFiles?: readonly { label: string; content: string }[];
   resolvedInputs?: ResolvedPhaseInputs;
 }): HarnessRunSummary | null {
@@ -2734,6 +2734,8 @@ export function refreshVerifierRequestContext(input: {
   const before = fs.readFileSync(summaryPath);
   const summary = JSON.parse(before.toString('utf8')) as HarnessRunSummary;
   if (!summary.verifier_request || !summary.verifier_subject_id) return null;
+  const verifierPrompt = workflowVerifierPrompt(input.workflow, input.phase);
+  if (!verifierPrompt) return null;
   const request = parseVerifierRequest(fs.readFileSync(path.resolve(input.projectRoot,
     validateProjectRelativePath(input.projectRoot, summary.verifier_request, 'verifier request')), 'utf8'));
   const material = readVerifierMaterialOrNull(dir, summary.verifier_subject_id);
@@ -2756,20 +2758,13 @@ export function refreshVerifierRequestContext(input: {
   current.material_sha256 = computeMaterialSha256(current);
   const originalPrompt = fs.readFileSync(path.resolve(input.projectRoot,
     validateProjectRelativePath(input.projectRoot, request.prompt_path, 'verifier prompt')), 'utf8');
-  const verifierPrompt = workflowVerifierPrompt(resolveWorkflowSpec(input.projectRoot, { frameworkRoot: input.frameworkRoot }), input.phase);
   const profile = loadResolvedProfile(input.projectRoot, loadFrameworkConfig(input.projectRoot), input.frameworkRoot);
-  const templateText = verifierPrompt
-    ? loadVerifierPromptTemplate(path.join(input.frameworkRoot, 'harness'), input.phase, profile, verifierPrompt) : originalPrompt;
+  const templateText = loadVerifierPromptTemplate(path.join(input.frameworkRoot, 'harness'), input.phase, profile, verifierPrompt);
   const itemReview = planVerifierItemReview({ ...input, currentMaterial: current, templateText,
     diagnosisRequired: summary.readiness_signals.some(signal => signal.id === 'verifier_repair_diagnosis' && signal.status === 'incomplete') });
-  const scopedPrompt = verifierPrompt ? rebuildVerifierItemReviewPrompt(input.projectRoot, originalPrompt, templateText, itemReview, input.feature) : originalPrompt;
-  const promptWithIssueGuide = scopedPrompt.replace(/^(### \(issue-verification evidence requirements\)\r?\n\r?\n```\r?\n)[\s\S]*?(?=\r?\n```)/m,
-    (section, heading: string) => {
-      const issues = readPhaseRepairIssues(input.projectRoot, input.feature, input.phase, input);
-      return issues?.rows.length ? heading + verifierIssueEvidenceRequirements(input, request.subject_id, issues, current) : section;
-    });
+  const scopedPrompt = rebuildVerifierItemReviewPrompt(input.projectRoot, originalPrompt, templateText, itemReview, input.feature);
   const promptAbs = path.join(dir, `ai-prompt.${current.material_sha256}.md`);
-  fs.writeFileSync(promptAbs, promptWithIssueGuide + '\n\n## 当前作者论据原件\n'
+  fs.writeFileSync(promptAbs, scopedPrompt + '\n\n## 当前作者论据原件\n'
     + context.map(entry => `### ${entry.label}\n${entry.content}`).join('\n\n') + '\n', 'utf8');
   const report = JSON.parse(fs.readFileSync(path.join(dir, 'script-report.json'), 'utf8')) as ScriptReport;
   const issued = issueVerifierRequest({ dir, report, projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot, material: current, promptAbs,
@@ -3681,19 +3676,12 @@ function recordStartCommit(
 // 上下文文件收集
 // --------------------------------------------------------------------------
 
-function verifierIssueEvidenceRequirements(input: { projectRoot: string; frameworkRoot: string; feature: string; phase: string; runId?: string },
-  subjectId: string, issues: NonNullable<ReturnType<typeof readPhaseRepairIssues>>, material: VerifierMaterialView): string {
-  const { projectRoot, frameworkRoot, feature, phase, runId } = input;
+function verifierIssueEvidenceRequirements(phase: string): string {
   const semantic = phase === 'spec' || phase === 'plan';
-  const signedIds = semantic ? [] : phaseIssuesForVerifierSubject(projectRoot, feature, phase, subjectId,
-    frameworkRoot, issues, runId, undefined, material)?.signedIssueIds ?? [];
-  const remaining = [...new Set(issues.rows.filter(row => !signedIds.includes(row.id)).map(row => row.id))];
   return [
-    '逐条核对，请在 issue-verification 用原 issue ID，定位真实修复对象，并说明实际触发、查到的事实与修复责任。',
-    ...(signedIds.length ? [`本轮已签发问题原表及相关文件的条目：${signedIds.join('、')}。用 issue ID 定位该行，evidence 给当前事实。`] : []),
-    ...(remaining.length ? [`另须在 evidence 完整引用原问题摘要的条目：${remaining.join('、')}。${semantic
-      ? '用同一交回的 verification_result.checks 对应 details 全文；suggestion 全文来绑定该项。'
-      : '原问题摘要见上述各条的 summary 字段。'}`] : []),
+    '在 issue-verification 中用原 issue ID，定位真实修复对象，并用 evidence 说明实际触发、查到的事实与修复责任。',
+    semantic ? '问题行与逐项答复由同一份交回中的唯一原题号对应。'
+      : '以当前 request 中已签发的问题表及相关原件为准。问题或依据发生变化后，须由原阶段重新签发。',
   ].join('\n');
 }
 
@@ -3743,8 +3731,8 @@ export function assembleVerifierPhasePrompt(
     feature, phase, gate_fingerprint: material.gate_fingerprint, source_commit_sha: null, worktree_digest: null,
     prompt_path: path.posix.join(reportDir, 'ai-prompt.md'), prompt_sha256: computePromptSha256(''), material_sha256: material.material_sha256,
   }).subject_id;
-  if (phaseIssues?.rows.length) contextFiles.push({ label: '(issue-verification evidence requirements)',
-    content: verifierIssueEvidenceRequirements({ projectRoot, frameworkRoot, feature, phase, runId }, currentSubject, phaseIssues, material) });
+  if (phaseIssues?.rows.length || phase === 'spec' || phase === 'plan') contextFiles.push({ label: '(issue-verification evidence requirements)',
+    content: verifierIssueEvidenceRequirements(phase) });
   const { planVerifierItemReview } = require('./scripts/utils/verifier-evidence') as typeof import('./scripts/utils/verifier-evidence');
   const itemReview = { ...planVerifierItemReview({ projectRoot, frameworkRoot, feature, phase, runId, currentMaterial: material,
     currentSubject, resolvedInputs, templateText, phaseIssues, diagnosisRequired: !!options.repairDiagnosis }),

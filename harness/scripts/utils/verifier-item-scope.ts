@@ -127,7 +127,7 @@ function readUniqueIssues(text: string): IssueVerificationEntry[] {
   return parsed.entries.filter(entry => !entry.invalid_reason && counts.get(entry.issue) === 1);
 }
 
-function rowAddressesIssue(row: VerifierSummaryRow, issue: string, phase: string): boolean {
+export function rowAddressesIssue(row: VerifierSummaryRow, issue: string, phase: string): boolean {
   return row.id === issue || citesIssue(row.evidence, issue)
     || (phase === 'review' && row.id === 'issue_accuracy' && /^CR-[0-9]+$/.test(issue));
 }

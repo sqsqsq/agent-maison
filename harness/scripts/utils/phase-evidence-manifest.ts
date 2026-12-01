@@ -56,6 +56,10 @@ import type { Phase } from './types';
 export const PHASE_EVIDENCE_MANIFEST_FILENAME = 'phase-evidence-manifest.json';
 export const PHASE_EVIDENCE_MANIFEST_SCHEMA_VERSION = '1.0';
 
+export function isPhaseEvidenceManifestPath(file: string): boolean {
+  return path.posix.basename(file.replace(/\\/g, '/')) === PHASE_EVIDENCE_MANIFEST_FILENAME;
+}
+
 export type EvidenceRole = 'input' | 'output' | 'both';
 
 export interface EvidenceEntry {
@@ -325,7 +329,11 @@ function evidenceSemanticContext(projectRoot: string, feature: string, phase: st
 /** Old entries lack collection provenance: retire only the former collector's bounded control surface. */
 export function phaseEvidenceBusinessInputs(projectRoot: string, feature: string, manifest: PhaseEvidenceManifest,
   opts: EvidenceSemanticOptions = {}): EvidenceEntry[] {
+  const reviewReport = manifest.phase === 'testing'
+    ? path.resolve(resolveFeatureArtifact(projectRoot, feature, 'review-report.md').actualPath) : undefined;
   const inputs = manifest.inputs.filter(entry => {
+    // Testing can read the Review author's reasoning. Only Review owns its judgment and publication.
+    if (reviewReport === path.resolve(projectRoot, entry.path)) return false;
     if (entry.role !== 'input' || sha256File(path.join(projectRoot, entry.path)) === entry.sha256) return true;
     const { componentIndexPath } = require('../../config') as typeof import('../../config');
     if (path.resolve(projectRoot, entry.path) !== path.resolve(componentIndexPath(projectRoot))) return true;
@@ -514,7 +522,7 @@ export function resolvePhaseEvidenceManifest(opts: ResolveManifestOptions): Phas
   const addEntry = (absPath: string, role: 'input' | 'output', ownerPhase?: string): void => {
     const rel = toPosixRel(projectRoot, absPath);
     const base = path.basename(rel);
-    if (base === 'phase-completion-receipt.md' || base === PHASE_EVIDENCE_MANIFEST_FILENAME) {
+    if (base === 'phase-completion-receipt.md' || isPhaseEvidenceManifestPath(rel)) {
       throw new Error(
         `[phase-evidence-manifest] ${base} 不得进入 inputs/outputs 集合（自引用环防线，封装序见模块头）：${rel}`,
       );
@@ -705,6 +713,7 @@ export function createRuntimeArtifactPredicate(opts: {
   return (relPath: string): boolean => relPath !== coverageRel && (
     relPath === reportsRel ||
     relPath.startsWith(`${reportsRel}/`) ||
+    isPhaseEvidenceManifestPath(relPath) ||
     path.basename(relPath) === 'phase-completion-receipt.md');
 }
 

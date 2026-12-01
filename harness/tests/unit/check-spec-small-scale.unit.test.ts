@@ -237,10 +237,12 @@ function excludedResult(
 const NFC_EXCLUDED = { element_id: 'result_nfc_card', disposition: 'excluded', requirement_quote: A2_QUOTE };
 cases.push(
   {
-    name: 'c4e7a9b2 A2-4 excluded：引文逐字在需求原文、元素不在 ui-spec → 不 FAIL',
+    name: 'c4e7a9b2 A2-4 excluded：需求引文只差空白仍通过',
     run: () => {
-      const r = excludedResult([NFC_EXCLUDED]);
+      const r = excludedResult([{ ...NFC_EXCLUDED, requirement_quote: '再往下的激活\r\n\t nfc 部分本次先不需要' }]);
       eq(r?.status, 'PASS', `合法 excluded 应 PASS：${JSON.stringify(r)}`);
+      const changed = excludedResult([{ ...NFC_EXCLUDED, requirement_quote: A2_QUOTE.replace('nfc', 'NFC') }]);
+      eq(changed?.status, 'FAIL', '引文改变字母大小写须 FAIL');
     },
   },
   {

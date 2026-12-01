@@ -36,7 +36,7 @@ function writeFile(root: string, rel: string, content: string): void {
   fs.writeFileSync(p, content, 'utf-8');
 }
 
-function writeAcceptance(root: string, over?: { jumpEdge?: boolean; badSnippet?: boolean; noCheckpoint?: boolean }): void {
+function writeAcceptance(root: string, over?: { jumpEdge?: boolean; snippet?: string; noCheckpoint?: boolean }): void {
   const yaml = [
     'schema_version: "1.0"',
     `feature: ${FEATURE}`,
@@ -50,7 +50,7 @@ function writeAcceptance(root: string, over?: { jumpEdge?: boolean; badSnippet?:
     '    linked_flow: main_add_card',
     '    requirement_ref:',
     `      source_path: ${REQ_DOC_REL}`,
-    `      snippet: "${over?.badSnippet ? '需求里不存在的句子' : SNIPPET}"`,
+    `      snippet: ${JSON.stringify(over?.snippet ?? SNIPPET)}`,
     // 存量遗留字段（与 snippet 必然失配）——runner-owned-machine-facts 后被忽略，
     // 默认 PASS 用例即钉住「存量 snippet_sha256 不参与判定、无需迁移」。
     `      snippet_sha256: ${'0'.repeat(64)}`,
@@ -314,10 +314,25 @@ const cases: Case[] = [
       assert.strictEqual(r[0].status, 'FAIL');
       assert.ok(r[0].details.includes('跳边'), r[0].details);
 
-      writeAcceptance(root, { badSnippet: true });
+      writeAcceptance(root, { snippet: '需求里不存在的句子' });
       r = evaluateAcceptanceFlowStructure(root, FEATURE);
       assert.strictEqual(r[0].status, 'FAIL');
       assert.ok(r[0].details.includes('不存在'), r[0].details);
+    },
+  },
+  {
+    name: 'P0 需求引文忽略空白，纯空白仍按缺引文处理',
+    run: () => {
+      const root = mkProject();
+      seedReqDoc(root);
+      writeAcceptance(root, { snippet: SNIPPET.replace('点击', '点　击\r\n\t') });
+      const [matched] = evaluateAcceptanceFlowStructure(root, FEATURE);
+      assert.strictEqual(matched.status, 'PASS', matched.details);
+
+      writeAcceptance(root, { snippet: ' \r\n\t　' });
+      const [missing] = evaluateAcceptanceFlowStructure(root, FEATURE);
+      assert.strictEqual(missing.status, 'FAIL');
+      assert.ok(missing.details.includes('缺 requirement_ref{source_path,snippet}'), missing.details);
     },
   },
   {

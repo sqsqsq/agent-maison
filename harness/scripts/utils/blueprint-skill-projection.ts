@@ -35,7 +35,7 @@ import type { AcceptanceSpec, CheckContext, CheckResult, ContractsSpec } from '.
 import { readBoundInput, type ResolutionDependency, type InputBinding } from './capability-resolution';
 import { resolveCheckDisposition } from './check-disposition';
 import { createIdentityNeutralDigestReaders, identityNeutralDigest, type IdentityNeutralDigestReaders } from './identity-neutral-digest';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { checkRequirementQuote, classifyGoalRunsDir } from './fidelity-shared';
 import { ArtifactSchemaError, resolveArtifactContent } from './artifact-content';
 import { blueprintMethodProjection, isBlueprintMethodRef, type BlueprintMethodIssue } from './blueprint-method-projection';
 
@@ -518,9 +518,8 @@ function deriveAcceptanceRequirementRef(projectRoot: string, row: BlueprintRecor
   const [source] = sources;
   const [file] = source.split('#', 1);
   const known = resolveCurrentScopeSource(projectRoot, source);
-  const text = known.bytes.toString('utf8').replace(/\r\n/g, '\n');
   const description = typeof row.description === 'string' ? row.description.trim().replace(/\r\n/g, '\n') : '';
-  if (description && text.includes(description)) return { source_path: file, snippet: description };
+  if (checkRequirementQuote(description, known.bytes.toString('utf8')) === 'ok') return { source_path: file, snippet: description };
 }
 
 function projectAcceptanceStructure(projectRoot: string, blueprint: BlueprintRecord, selected: readonly BlueprintContentLocation[],

@@ -21,7 +21,7 @@ import { DEVICE_SETUP_GUIDANCE, type DeviceSetupObservation } from './utils/devi
 //   Traceability:      acceptance_to_test_case, test_case_to_acceptance,
 //                      plan_to_report_consistency, defect_to_test_case
 //
-// 语义级检查由 AI Harness (verify-testing.md) 完成，不在本脚本范围内。
+// 独立判断和实际观察由普通独立 Review 与真实设备/视觉 provider提供。
 // ============================================================================
 
 import * as fs from 'fs';
@@ -109,7 +109,7 @@ import type { DeviceTestBuildResult } from '../../profiles/hmos-app/harness/prov
 import type { HvigorRunResult } from '../../profiles/hmos-app/harness/hvigor-runner';
 import { isHvigorBuildSuccessful } from './utils/hvigor-runner';
 import { describeProductSelection } from '../../profiles/hmos-app/harness/product-selection';
-import { writeGeneratedTestReport } from '../../profiles/hmos-app/harness/test-report-writer';
+import { TEST_REPORT_GENERATED_MARKER, writeGeneratedTestReport } from '../../profiles/hmos-app/harness/test-report-writer';
 import {
   computeExecutionKey,
   decideReuse,
@@ -212,7 +212,6 @@ import {
   reconcileReportWithDeviceTestTiming,
   reconcileReportWithHylyreTrace,
   resolveAuthoritativeHylyreTracePath,
-  readPendingTestingRetests,
   evaluateUiEntryCoverage,
   buildEntryUiPriorityMap,
 } from './utils/testing-trace-gates';
@@ -230,7 +229,6 @@ import {
 
 import { evaluateSelectorRuntimeV1 } from './utils/hylyre-selector-gates-v1';
 import { collectFailureRoutesV1, failureRouteSlug } from './utils/hylyre-failure-routing-v1';
-import { resolveCurrentHapSha256Full } from './utils/actionable-evidence';
 import {
   bindChannelEvidence,
   extractTcNfrRefs,
@@ -259,7 +257,6 @@ import {
   writeInstallDiagJson,
 } from '../../profiles/hmos-app/harness/device-install-diag';
 import { isBlockingCheck, isRequiredCheckGap, isFrameworkExecutionGap } from './utils/check-disposition';
-import { resolveVerdictFromChecks } from './utils/report-generator';
 
 // --------------------------------------------------------------------------
 // Helpers
@@ -914,7 +911,6 @@ export function checkSkipFlagDisclosure(
   ctx: CheckContext,
   report: string,
   channelEvidenceBindings: readonly ChannelEvidenceBinding[] = [],
-  currentChecks: readonly CheckResult[] = [],
 ): string[] {
   let command = '';
   let traceSummary: {
@@ -987,20 +983,6 @@ export function checkSkipFlagDisclosure(
     }
   }
 
-  // 当前检查只能消费同轮已收齐的事实，不能把自己上一轮 summary 当作输入自锁。
-  // 与最终报告共用原结论函数；pass_rate 自身及随后生成的聚合项尚未进入此集合。
-  const machineVerdict = resolveVerdictFromChecks([...currentChecks]);
-  const blockerIds = currentChecks.filter(check => isBlockingCheck(check) || isRequiredCheckGap(check)).map(check => check.id);
-  const claimsCleanSweep = (reportedTotal > 0 && reportedPass === reportedTotal) || declaredOverall === 100;
-  if (machineVerdict !== 'PASS' && claimsCleanSweep) {
-    issues.push(
-      `报告声称全部通过（${reportedPass}/${reportedTotal}${declaredOverall === 100 ? '、通过率 100%' : ''}），` +
-      `但同轮机器检查 verdict=${machineVerdict}` +
-      `${blockerIds.length > 0 ? `，blockers=[${blockerIds.slice(0, 5).join(', ')}]` : ''}` +
-      '——报告结论不得与机器裁决相反（事故正形态：16/16"通过"与 verdict=FAIL 并存）。',
-    );
-  }
-
   if (used.length === 0) return issues;
 
   // ① 披露：命令带弱化旗标，报告必须写明
@@ -1037,7 +1019,6 @@ export function checkPassRateCalculated(
   ctx: CheckContext,
   report: string | null,
   channelEvidenceBindings: readonly ChannelEvidenceBinding[] = [],
-  currentChecks: readonly CheckResult[] = [],
 ): CheckResult[] {
   const id = 'pass_rate_calculated';
   if (!report) {
@@ -1067,15 +1048,7 @@ export function checkPassRateCalculated(
   const hasOverall = /总/.test(section) || /总计/.test(section) || /合计/.test(section) || /overall/i.test(section);
   const hasPercentage = /\d+\s*%|\d+%/.test(section);
 
-  // t6（plan f3a8c6d2）：**动作链执行成功 ≠ 验收通过**。
-  // 事故（bc-openCard）：真实执行命令带 `--skip-assert-expected`（goal 路径下恒开，
-  // 见本文件 device_test.run 调用点），trace.outcome=success 只证明"动作链没报错"，
-  // 不证明自然语言预期/性能/视觉达标；而 test-report.md 把 16 个用例全写成"通过"、
-  // 通过率 100%，与同期机器裁决 verdict=FAIL 并存，且通篇未披露该旗标。
-  // 判据取既有产物（device-test-run.meta.json 的真实命令 + trace_summary + 报告正文），零新协议。
-  // **只做追加约束**：不早退、不短路原有 P0/P1/总体通过率检查（早退会让"加一句免责声明就过门"，
-  // 正是本条要堵的假通过）。
-  const disclosureIssues = checkSkipFlagDisclosure(ctx, report, channelEvidenceBindings, currentChecks);
+  const disclosureIssues = checkSkipFlagDisclosure(ctx, report, channelEvidenceBindings);
 
   const issues: string[] = [];
   // 既有门禁条件保持原样（overall 仅进文案、不参与判定），本 todo 只追加约束、不改既有语义
@@ -1212,14 +1185,14 @@ function checkReportConclusionWithVerdict(ctx: CheckContext, report: string | nu
   // reconcileReportWithHylyreTrace 负责（消费同一 parseReportConclusionVerdict）。
   const { verdict } = extractDeclaredVerdict(section, ['有条件达标', '不达标', '达标']);
 
-  if (verdict) {
+  if (verdict || report.includes(TEST_REPORT_GENERATED_MARKER) && section.includes('阶段裁决')) {
     return [{
       id,
       category: 'structure',
       description: ruleDesc(ctx, 'structure_checks', id),
       severity: 'BLOCKER',
       status: 'PASS',
-      details: `结论章节包含可机读判定：${verdict}。`,
+      details: verdict ? `结论章节包含可机读判定：${verdict}。` : '生成报告中的阶段裁决指向当前检查结果。',
     }];
   }
 
@@ -1235,10 +1208,8 @@ function checkReportConclusionWithVerdict(ctx: CheckContext, report: string | nu
 }
 
 /**
- * blind-visual-hardening d1 切片一（与 check-review negative_verdict_closure 同语义）：
- * report_conclusion_with_verdict 只要有可机读裁决词就 PASS——「不达标」同样放行。
- * 本 check：测试结论=不达标 → BLOCKER FAIL（产品负面裁决阻断 phase 闭环）。
- * 不读 verifier/trace——裁决 vs trace 一致性归 reconcileReportWithHylyreTrace。
+ * Manual reports can record a negative result beyond the execution table.
+ * The generated report leaves the stage decision to the observed checks.
  */
 export function checkNegativeTestingVerdictClosure(report: string | null): CheckResult[] {
   const id = 'negative_verdict_closure';
@@ -1264,7 +1235,7 @@ export function checkNegativeTestingVerdictClosure(report: string | null): Check
     severity: 'BLOCKER', status: 'FAIL',
     details:
       '测试结论=「不达标」——产品负面裁决不得闭环推进。报告如实登记不达标是 report_validity 层面的合规，' +
-      '但产品裁决为负时 phase 不得以 PASS 收口（对齐 review 侧 negative_verdict_closure 语义）。',
+      '但产品裁决为负时 phase 不得以 PASS 收口。',
     suggestion: '修复失败用例/缺陷后重跑 device 测试与本 harness，结论更新为非「不达标」后方可闭环。',
     failure_kind: 'negative_testing_verdict',
     blocking_class: 'product_verdict',
@@ -3621,23 +3592,6 @@ function checkHylyreFailureRouting(
       : '按 outcome.failure.domain 修复/重派生/能力 defer；不得从 diagnostic、TC 名称或报告散文推断责任。',
   };
   });
-  const subject = ctx.factsContext?.subject;
-  const retestInputs = new Set<string>();
-  const retests = readPendingTestingRetests({ projectRoot: ctx.projectRoot, feature: ctx.feature, frameworkRoot: ctx.frameworkRoot,
-    onCovered: files => files.forEach(file => retestInputs.add(path.relative(ctx.projectRoot, path.resolve(ctx.projectRoot, file)).replace(/\\/g, '/'))),
-    runId: subject && 'run_id' in subject ? subject.run_id : process.env.MAISON_GOAL_RUN_ID?.trim(),
-    currentHapSha256: resolveCurrentHapSha256Full(ctx.projectRoot, featurePhaseReportsDir(ctx.projectRoot, ctx.feature, 'testing', ctx.frameworkRoot)) });
-  for (const finding of retests) {
-    const id = `testing_failure_routing_${failureRouteSlug(finding.route.caseId, finding.route.stepIndex)}`;
-    if (routeResults.some(check => check.id === id)) continue;
-    routeResults.push({ id, category: 'structure', description: '原失败行为的适用复验', severity: 'BLOCKER', status: 'FAIL',
-      failure_kind: 'plan_contract', repair_owner: 'testing', coding_candidate: false,
-      details: `${finding.route.caseId} step ${finding.route.stepIndex} 原失败尚无等价修复后证据：${finding.route.reason}；原触发与预期=${finding.behavior}`,
-      structured: { pending_testing_retest: true, repair_evidence: { trace_path: path.relative(ctx.projectRoot, finding.tracePath).replace(/\\/g, '/'),
-        case_id: finding.route.caseId, step_index: finding.route.stepIndex,
-        derived_plan_path: path.relative(ctx.projectRoot, finding.derivedPlanPath).replace(/\\/g, '/') } },
-      suggestion: '保留原失败；按当前适用验收重建覆盖原触发与预期的等价复验，可换编号。当前构建的真实通过原件可关闭；删除/跳过/纯UT声明/同名异断言均不足。' });
-  }
   // 机器证明的 blocked capability/infrastructure 根：零 failure route，各投影一次既有 disposition。
   const dispositionResults: CheckResult[] = dispositions.map(item => ({
     id: `testing_cause_disposition_${failureRouteSlug(item.caseId, item.stepIndex)}`,
@@ -3653,13 +3607,7 @@ function checkHylyreFailureRouting(
     details: `${item.caseId} step ${item.stepIndex}：${item.reason}`,
     suggestion: '这是未尝试的机器阻塞，不产生 failure route 也不投 coding；按能力/工具链处置。',
   }));
-  const qualifiedRetest: CheckResult[] = retestInputs.size ? [{
-    id: 'testing_failure_routing_protocol', category: 'structure', severity: 'MINOR', status: 'PASS',
-    description: '旧失败的适用复验已按原件核对',
-    details: '适用复验的原始与当前证据已绑定本次检查。',
-    structured: { source_attempt_dependencies: [...retestInputs].map(file => ({ path: file })) },
-  }] : [];
-  return [...routeResults, ...dispositionResults, ...qualifiedRetest];
+  return [...routeResults, ...dispositionResults];
 }
 
 function checkHylyreRuntimeSelectorGate(
@@ -3813,7 +3761,19 @@ function checkP0RuntimeStepEvidenceGate(
     }];
   }
 
-  if (hasGoalExecutionSignal()) {
+  if (hasGoalExecutionSignal() && ctx.reportReconcileOnly) {
+    const { runtimeFidelityEvidenceIssue } = require('./utils/verify-feature-completion') as typeof import('./utils/verify-feature-completion');
+    const runId = process.env.MAISON_GOAL_RUN_ID?.trim();
+    const attemptId = process.env.MAISON_GOAL_ATTEMPT?.trim();
+    const issue = runId && attemptId
+      ? runtimeFidelityEvidenceIssue(ctx.projectRoot, ctx.feature, runId, attemptId)
+      : '当前 Goal run/attempt 缺失';
+    if (issue) return [{ id, category: 'structure', description, severity: 'BLOCKER', status: 'FAIL',
+      details: `report-only 已发布原生证据不可用：${issue}`,
+      suggestion: runId && attemptId
+        ? '由 Testing 恢复该 run/attempt 已发布的 device-test-evidence.json、对应的原生 trace 和阶段证据清单。原件确实缺失时，在原 run 执行受影响的真机用例并重新发布证据。'
+        : '从原 Goal run 的 Testing 入口恢复当前 attempt 身份，再重算已有原件的报告。' }];
+  } else if (hasGoalExecutionSignal()) {
     let doc: DeviceTestEvidenceDoc;
     try {
       if (!holder.deviceTestEvidence) throw new Error('当前 pipeline 缺 native evidence proposal');
@@ -5692,6 +5652,7 @@ function checkChannelEvidenceObligation(
     ...(blocking.length > 0 && blockingOwner ? { repair_owner: blockingOwner } : {}),
     ...(blockingFiles.length > 0 ? { affected_files: blockingFiles } : {}),
     structured: {
+      covered_tc_ids: covered.map(binding => binding.tc_id),
       unsupported_gap_count: gaps.length,
       unsupported_gap: gaps.map(b => ({ tc_id: b.tc_id, channel: b.channel, detail: b.verdict.detail })),
     },
@@ -6061,7 +6022,7 @@ export function regenerateTestReport(
     id, category: 'structure', description, severity: 'MINOR', status: 'PASS',
     details: [
       `已生成 ${path.relative(ctx.projectRoot, written.path).replace(/\\/g, '/')}（权威 run ${path.relative(ctx.projectRoot, tracePath).replace(/\\/g, '/')}）`,
-      `按轴：功能=${c.functional} 稳定性=${c.stability} 视觉几何=${c.visual_geometry} 内容=${c.visual_content} 样式=${c.visual_style} 总体=${c.overall}（声明 ${c.declared_verdict}）`,
+      `执行与采集证据：用例=${c.functional} 稳定性=${c.stability} 视觉几何=${c.visual_geometry} 内容=${c.visual_content} 样式=${c.visual_style}`,
       ...(c.gaps.length > 0 ? [`已知缺口 ${c.gaps.length} 项：${c.gaps.slice(0, 6).join('；')}`] : []),
       ...(written.legacy_moved_to ? [`旧手写报告已迁至 ${path.relative(ctx.projectRoot, written.legacy_moved_to).replace(/\\/g, '/')}`] : []),
     ].join('\n'),
@@ -6177,7 +6138,7 @@ const checker: PhaseChecker = {
         ...(identityBlocked ? { structured: { derive_hint: { coverage_reason: 'invalid_derived_steps',
           identity_gaps: (identityBlocked.structured as { gaps?: unknown } | undefined)?.gaps } } } : {}),
         suggestion: identityBlocked ? identityBlocked.suggestion : unitOnlyTcBlocked
-          ? '先按 plan_references_unit_layer_ac 保留原失败行为并修正覆盖去向；pure-unit 交 business-ut，实际 UI 关联适用验收后复验，再跑 testing。' +
+          ? '先按 plan_references_unit_layer_ac 修正当前获准承诺的验证去向；pure-unit 交 business-ut，实际 UI 关联适用的验收后再跑 testing。' +
             (channelDeclaration.ok ? '' : `同轮还须修好执行通道声明（${EXECUTION_CHANNEL_DOMAIN}）。`)
           : `先修好顶层 test-plan.md 的执行通道声明（${EXECUTION_CHANNEL_DOMAIN}）再跑 testing；harness 不按用例文字猜通道，也不会只跑"合法子集"。`,
       });
@@ -6419,7 +6380,7 @@ const checker: PhaseChecker = {
     ));
     results.push(...checkP0RuntimeStepEvidenceGate(ctx, results, deviceTestHapHolder));
 
-    results.push(...executeCheck(ctx, () => checkPassRateCalculated(ctx, report, channelEvidenceBindings, results), 'pass_rate_calculated'));
+    results.push(...executeCheck(ctx, () => checkPassRateCalculated(ctx, report, channelEvidenceBindings), 'pass_rate_calculated'));
     results.push(buildTestingRunStatusResult(plan, report, results));
 
     return results;

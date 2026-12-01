@@ -1,0 +1,1 @@
+| AC-29 | 充分 | `[AC-29] 待引导卡号…`（`02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets:515-524`）以生产 `HomeRepository.setPendingAddedCardNo/takePendingAddedCardNo/getReceivedAddedCardNo` 断言取出值=完整卡号、持有位可读、二次 take 为空且持有值保留（`02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets:37-50`）。 |

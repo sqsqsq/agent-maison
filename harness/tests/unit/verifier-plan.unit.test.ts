@@ -96,17 +96,27 @@ function case2_workflowSilenceMeansNotApplicable(): void {
 // 3. full 启用；balanced 档按保留集分流
 // --------------------------------------------------------------------------
 function case3_fullEnabledAndBalancedSplit(): void {
-  for (const phase of ['spec', 'plan', 'coding', 'review', 'ut', 'testing']) {
+  for (const phase of ['spec', 'plan', 'coding', 'ut']) {
     const plan = planFor({ phase, track: 'full', mode: 'interactive' });
     assert(plan.mode === 'enabled', `full×${phase} 应 enabled，实得 ${plan.mode}/${plan.reason}`);
     assert(plan.reason === 'policy_required', `实得 reason=${plan.reason}`);
     assert(Boolean(plan.verifier_prompt), 'enabled 必须带出 workflow 声明的模板路径');
   }
+  for (const name of ['spec-driven', 'obligation-driven']) {
+    const standard = loadWorkflowSpec(FRAMEWORK_SOURCE_ROOT, name);
+    for (const phase of ['review', 'testing']) {
+      assert(workflowVerifierPrompt(standard, phase) === null, `${name} only uses the normal ${phase} responsibility`);
+      const custom = { ...standard, artifacts: standard.artifacts?.map(artifact => artifact.id === phase
+        ? { ...artifact, verifier_prompt: `prompts/verify-${phase}.md` } : artifact) };
+      const explicit = planFor({ phase, track: 'full', mode: 'interactive', workflowPrompt: workflowVerifierPrompt(custom, phase) });
+      assert(explicit.mode === 'enabled' && explicit.reason === 'policy_required', `explicit workflow activates ${phase} independently`);
+    }
+  }
   // balanced：保留集内仍 required，集外 off（零产物，但不是"缺失"）。
   assert(planFor({ phase: 'spec', track: 'full', mode: 'interactive', balanced: true }).mode === 'enabled', 'balanced 保留 spec');
   assert(planFor({ phase: 'coding', track: 'full', mode: 'interactive', balanced: true }).mode === 'enabled', 'balanced 保留 coding');
-  const off = planFor({ phase: 'review', track: 'full', mode: 'interactive', balanced: true });
-  assert(off.mode === 'disabled' && off.reason === 'policy_off', `balanced×review 应 policy_off，实得 ${off.mode}/${off.reason}`);
+  const off = planFor({ phase: 'ut', track: 'full', mode: 'interactive', balanced: true });
+  assert(off.mode === 'disabled' && off.reason === 'policy_off', `balanced×ut 应 policy_off，实得 ${off.mode}/${off.reason}`);
 }
 
 // --------------------------------------------------------------------------
@@ -217,7 +227,7 @@ function case8_goalBalancedProductionWiring(): void {
   const spec = loadWorkflowSpec(FRAMEWORK_SOURCE_ROOT, WORKFLOW_NAME);
   const balancedCfg = { evidence_profile: 'balanced' };
 
-  for (const [phase, expectIssued] of [['review', false], ['spec', true]] as Array<[string, boolean]>) {
+  for (const [phase, expectIssued] of [['review', false], ['testing', false], ['ut', false], ['spec', true]] as const) {
     const { root } = makeVerifierProject({ evidenceProfile: 'balanced' });
     try {
       const policy = resolveEvidencePolicy('full', ctx('goal', phase), balancedCfg);
@@ -247,10 +257,9 @@ function case8_goalBalancedProductionWiring(): void {
         assert(plan.reason === 'policy_required', `实得 reason=${plan.reason}`);
         assert(gate.allowed, `Step 4 门控须放行，实得 ${JSON.stringify(gate)}`);
       } else {
-        // **先证"Step 4 被 policy 关闭"**——不是"空目录里没有 prompt"。
-        assert(policy.verifier === 'off', `goal×balanced×review 的 verifier 应 off，实得 ${policy.verifier}`);
+        assert(policy.verifier === 'off', `goal×balanced×${phase} 的 verifier 应 off，实得 ${policy.verifier}`);
         assert(plan.mode === 'disabled', `实得 ${plan.mode}/${plan.reason}`);
-        assert(plan.reason === 'policy_off', `实得 reason=${plan.reason}`);
+        assert(plan.reason === (phase === 'ut' ? 'policy_off' : 'workflow_capability_absent'), `实得 reason=${plan.reason}`);
         assert(!gate.allowed, `Step 4 门控必须因 plan disabled 拒绝装配，实得 ${JSON.stringify(gate)}`);
       }
 
@@ -301,7 +310,7 @@ const CASES: Array<{ name: string; fn: () => void }> = [{ name: '② workflow �
     assert(!eligibility({ ...base, planMode: 'disabled' }).allowed, 'a disabled verifier cannot be silently invented');
     assert(eligibility({ ...base, scriptVerdict: 'INCOMPLETE' }).allowed, 'unexecuted independent tools stay incomplete while readable strength facts may be checked');
   } },
-  { name: '③ full 启用；balanced 按保留集分流 off', fn: case3_fullEnabledAndBalancedSplit },
+  { name: '③ 两份标准流程只为适用阶段启用核验，自定义声明仍按 policy', fn: case3_fullEnabledAndBalancedSplit },
   { name: '④ 三模式同判', fn: case4_modeAgnostic },
   { name: '⑤ profile 禁用 phase 优先于 policy', fn: case5_profileDisabledWins },
   { name: 'P3 当前真实对象与共同repair决定独核资格；纯环境/无对象/未执行仍不造证据', fn: case7_d1RequestEligibility },

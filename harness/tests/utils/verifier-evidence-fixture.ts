@@ -11,7 +11,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseVerifierRequest, renderVerifierRequest, type VerifierRequest } from '../../scripts/utils/verifier-request';
+import { buildVerifierRequest, computePromptSha256, parseVerifierRequest, renderVerifierRequest, verifierRequestFilename, type VerifierRequest } from '../../scripts/utils/verifier-request';
+import { writeVerifierMaterial, type VerifierMaterialView } from '../../scripts/utils/verifier-material';
 import { normalizeEol, RESULT_BLOCK_CLOSE, RESULT_BLOCK_OPEN, verifierReportMdFilename } from '../../scripts/utils/verifier-subject';
 
 /** 任意但形态合法的 64 hex subject（同一 seed 恒定，便于断言）。 */
@@ -34,6 +35,19 @@ export function fixtureSubjectId(seed = 'fixture'): string {
     out += Buffer.from(`${seed}#${i}`).toString('hex');
   }
   return out.slice(0, 64);
+}
+
+export function issueFixtureVerifierMaterial(projectRoot: string, reportsDir: string, material: VerifierMaterialView, promptName = 'ai-prompt.md'): string {
+  const prompt = '# Current independent material\n';
+  const promptAbs = path.join(reportsDir, promptName);
+  const request = buildVerifierRequest({ feature: material.feature, phase: material.phase,
+    material_sha256: material.material_sha256, prompt_sha256: computePromptSha256(prompt),
+    prompt_path: path.relative(projectRoot, promptAbs).replace(/\\/g, '/'), gate_fingerprint: material.gate_fingerprint,
+    source_commit_sha: null, worktree_digest: null });
+  writeVerifierMaterial(reportsDir, request.subject_id, material);
+  fs.writeFileSync(promptAbs, prompt);
+  fs.writeFileSync(path.join(reportsDir, verifierRequestFilename(request.subject_id)), renderVerifierRequest(request));
+  return request.subject_id;
 }
 
 export interface PublishFixtureVerifierEvidenceOptions {

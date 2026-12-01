@@ -151,10 +151,23 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       const options = { projectRoot: f.root, frameworkRoot, feature: 'live', phase: 'testing', track: 'full' as const, testTargets: ['src/value.js'], inputContext: { schema_version: '1.1' as const, subject: { feature: 'live' }, obligations: {}, required_outputs: [] } };
       const initial = resolveCapabilityInputs(options); assert.notEqual(initial.report.assurance, 'blocked');
       const casesInput = initial.inputs!.values.cases; const code = initial.inputs!.values.tested_code; assert(casesInput.state === 'resolved' && code.state === 'resolved');
-      const scope = resolveExecutionScope({ request: { completion_target: 'feature', requested_results: ['verify'], requested_phases: ['testing'] }, facts: [{ id: 'device-target', kind: 'device-evidence', applicability: 'required', reason: 'explicit target', basis: [code.binding] }], contract_fingerprints: [] }, workflow, { value, binding: { ...casesInput.binding, input_id: 'acceptance' } });
+      const diagnostics = ['doc/features/live/testing/test-report.md', 'doc/features/live/device-testing/visual-diff-nav.json'];
+      for (const diagnostic of diagnostics) {
+        const abs = path.join(f.root, diagnostic);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, 'diagnostic only');
+      }
+      fs.writeFileSync(path.join(f.root, 'src/outside-scope.js'), 'exports.unrelated = true;\n');
+      const mixed = resolveCapabilityInputs({ ...options, testTargets: [...options.testTargets, ...diagnostics] }).inputs!.values.tested_code;
+      assert(mixed.state === 'resolved');
+      const scope = resolveExecutionScope({ request: { completion_target: 'feature', requested_results: ['verify'], requested_phases: ['testing'] }, facts: [{ id: 'device-target', kind: 'device-evidence', applicability: 'required', reason: 'explicit target', basis: [code.binding] },
+        { id: 'historic-device-observation', kind: 'device-evidence', applicability: 'required', reason: 'historical observation', basis: [mixed.binding] }], contract_fingerprints: [] }, workflow, { value, binding: { ...casesInput.binding, input_id: 'acceptance' } });
       fs.rmSync(path.join(f.root, 'doc/features/live/context/facts.md'));
       const manifest = buildGoalManifestFromInput({ feature: 'live', run_id: 'p5-binding', execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root }); createGoalRun({ projectRoot: f.root, manifest, chain: scope.phase_chain });
       const bridge = resolveCapabilityResolutionEntryInput({ projectRoot: f.root, frameworkRoot, feature: 'live', phase: 'testing', featuresDir: 'doc/features', goalRunId: manifest.run_id });
+      assert.deepStrictEqual(bridge.codeTargets, ['src/value.js']);
+      assert.deepStrictEqual(bridge.factsContext?.source_owners, {});
+      for (const diagnostic of diagnostics) fs.appendFileSync(path.join(f.root, diagnostic), ' refreshed');
       assert.notEqual(resolveCapabilityInputs({ ...options, ...bridge }).report.assurance, 'blocked');
       value.criteria[0].expected_result = 'different expectation'; fs.writeFileSync(file, YAML.stringify(value));
       assert.equal(resolveCapabilityInputs({ ...options, ...bridge }).report.assurance, 'blocked');

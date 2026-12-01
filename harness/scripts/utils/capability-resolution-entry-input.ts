@@ -41,7 +41,8 @@ import type { CheckResult } from './types';
 import type { InputBinding } from './capability-resolution';
 import { readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 
-/** Revision-trigger kinds: historical evidence for why a revision happened, never a current target. */
+const DEVICE_EVIDENCE_BASIS_KINDS = new Set(['device-evidence', 'visual-evidence']);
+/** Definition triggers record the reason for a revision, without supplying current targets. */
 const REVISION_TRIGGER_KINDS = new Set(['design-decision', 'acceptance-definition']);
 
 export interface PreparedRequestInput {
@@ -829,7 +830,9 @@ export function resolveCapabilityResolutionEntryInput(
       const consumes = (providerId: string): boolean => inputContracts.some(contract => contract.phase.inputs
         .some(input => input.sources.some(source => source.kind === 'derive' && source.provider_id === providerId)));
       const expectedBindings = scope.obligations.flatMap(obligation => [
-        ...obligation.basis.filter(binding => !binding.dependencies.length || !binding.dependencies.every(dep => isExecutionSourceBasis(options.projectRoot, scope, obligation, dep, goalRunId))),
+        ...obligation.basis.filter(binding => (!DEVICE_EVIDENCE_BASIS_KINDS.has(obligation.kind)
+          || binding.source.kind !== 'derive' || binding.source.provider_id !== 'derive.codebase')
+          && (!binding.dependencies.length || !binding.dependencies.every(dep => isExecutionSourceBasis(options.projectRoot, scope, obligation, dep, goalRunId)))),
         ...(obligation.satisfied_by ?? []).filter(ref => 'input_id' in ref),
       ]);
       const researchPaths = new Set<string>();
@@ -843,17 +846,30 @@ export function resolveCapabilityResolutionEntryInput(
         return absolute !== factsPath && (absolute !== testingNotes && !isInsideProjectRoot(testingReports, absolute)
           || requirementSourceFiles?.some(file => path.resolve(options.projectRoot, file) === absolute) === true);
       };
-      // §5.1.1a R-target collection: a `design-decision` / `acceptance-definition` derive basis is
-      // the historical file that TRIGGERED a revision, not a current target of any phase. Collecting
-      // it here re-enters it into `factsContext.source_paths` / `testTargets` and the phase evidence,
-      // so withdrawing that edit would make the responsible phase stale again (review B4). Every
-      // other kind's derive basis stays — those ARE the current review / UT / implementation targets.
+      // With no construction duty, Testing can still read the product targets selected by its frozen basis.
+      // The same basis cannot turn a report or capture workspace into product code.
+      let protectedDevicePaths: string[] | undefined;
+      const isDeviceProductTarget = (source: string): boolean => {
+        if (!isInsideProjectRoot(options.projectRoot, path.resolve(options.projectRoot, source))
+          || isInsideProjectRoot(path.resolve(options.projectRoot, options.featuresDir), path.resolve(options.projectRoot, source))) return false;
+        const projectRoot = fs.realpathSync(options.projectRoot);
+        const actual = realRequestPath(projectRoot, source, 'testing product target');
+        protectedDevicePaths ??= requestProtectedPaths(projectRoot, frameworkRoot)
+          .filter(directory => path.relative(projectRoot, directory) !== '');
+        return !protectedDevicePaths.some(directory => isInsideProjectRoot(directory, actual));
+      };
+      const legacyRoot = inferLegacyProjectRoot(options.projectRoot, scope);
       const sourcePaths = [...new Set(scope.obligations
         .filter(obligation => !REVISION_TRIGGER_KINDS.has(obligation.kind))
-        .flatMap(obligation => obligation.basis.flatMap(binding => binding.dependencies
-          .filter(dep => dep.role === 'derive' && dep.exists)
-          .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, inferLegacyProjectRoot(options.projectRoot, scope))).replace(/\\/g, '/'))
-          .filter(isResearchInput))))];
+        .flatMap(obligation => obligation.basis.flatMap(binding => {
+          const deviceBasis = DEVICE_EVIDENCE_BASIS_KINDS.has(obligation.kind);
+          if (deviceBasis && (obligation.kind !== 'device-evidence' || obligation.applicability !== 'required'
+            || binding.input_id !== 'tested_code' || binding.source.kind !== 'derive' || binding.source.provider_id !== 'derive.codebase')) return [];
+          return binding.dependencies
+            .filter(dep => dep.role === 'derive' && dep.exists)
+            .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, legacyRoot)).replace(/\\/g, '/'))
+            .filter(source => isResearchInput(source) && (!deviceBasis || isDeviceProductTarget(source)));
+        })))];
       const factsContext: FactsInvocationContext = {
         // G3：facts 身份位按载体二分——run 载体绑 run_id，feature 载体绑 feature（指纹在 facts 侧校验）。
         subject: goalRunId ? { feature: options.feature, run_id: goalRunId } : { feature: options.feature },

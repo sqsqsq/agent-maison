@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+import * as YAML from 'yaml';
 import { publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
 import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
 import { generateScriptReport, assembleAIPrompt, loadVerifierPromptTemplate } from '../../scripts/utils/report-generator';
@@ -43,10 +44,11 @@ function mkProject(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-reconcile-'));
   const frameworkRoot = path.resolve(__dirname, '..', '..', '..');
   fs.mkdirSync(path.join(root, 'framework', 'workflows'), { recursive: true });
-  fs.copyFileSync(
-    path.join(frameworkRoot, 'workflows', 'spec-driven.workflow.yaml'),
-    path.join(root, 'framework', 'workflows', 'spec-driven.workflow.yaml'),
-  );
+  const workflow = loadWorkflowSpec(frameworkRoot, 'spec-driven');
+  const review = workflow.artifacts?.find(artifact => artifact.id === 'review');
+  assert(!!review, 'explicit receipt migration fixture has a Review artifact');
+  review!.verifier_prompt = 'prompts/verify-review.md';
+  writeFile(path.join(root, 'framework', 'workflows', 'spec-driven.workflow.yaml'), YAML.stringify(workflow));
   writeFile(
     path.join(root, 'framework.config.json'),
     JSON.stringify(
@@ -110,7 +112,7 @@ function writeModernArtifacts(root: string): { traceRel: string; verifierRel: st
     description: 'Read the current isolated source before receipt reconciliation', severity: 'MAJOR', status: actual.trim() ? 'PASS' : 'FAIL',
     details: 'Read actual current source: ' + sourceFile, affected_files: [sourceFile] }], frameworkRoot);
   const plan = resolveVerifierPlan({ phase: 'review', track: 'full', runtimeMode: 'interactive', policy: { verifier: 'required' },
-    workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(frameworkRoot, 'spec-driven'), 'review') });
+    workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(path.join(root, 'framework'), 'spec-driven'), 'review') });
   const rule = JSON.stringify(new SpecLoader(root, undefined, undefined, frameworkRoot).loadPhaseRule('review'));
   const contextFiles = [{ label: sourceFile, kind: 'path' as const, content: actual }];
   assembleAIPrompt(harnessRoot, root, 'review', 'demo', contextFiles, JSON.stringify(report), rule, undefined, undefined, frameworkRoot,

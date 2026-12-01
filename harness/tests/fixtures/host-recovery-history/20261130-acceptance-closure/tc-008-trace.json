@@ -1,0 +1,193 @@
+{
+  "outcome": "success",
+  "case_count": 15,
+  "case": {
+    "id": "TC-008",
+    "status": "通过",
+    "priority": "P0",
+    "ac_ref": "AC-9",
+    "execution": "completed",
+    "verification": "passed",
+    "expected_check_mode": "disabled_by_flag",
+    "steps": [
+      {
+        "index": 17,
+        "kind": "input",
+        "role": "action",
+        "selector": {
+          "request": {
+            "kind": "by_id",
+            "value": "scs_input",
+            "match": null,
+            "constraints": {}
+          },
+          "resolution": {
+            "state": "unique",
+            "candidate_count": 1,
+            "selected": {
+              "id": "scs_input",
+              "bounds": null
+            },
+            "candidates": [
+              {
+                "id": "scs_input",
+                "bounds": null
+              }
+            ]
+          }
+        },
+        "outcome": {
+          "status": "passed",
+          "observation": {
+            "kind": "action",
+            "operation": "input",
+            "performed": true,
+            "facts": {
+              "engine": "native",
+              "text_supplied": true
+            }
+          }
+        },
+        "diagnostic": null
+      },
+      {
+        "index": 19,
+        "kind": "wait_for",
+        "role": "assertion",
+        "selector": {
+          "request": {
+            "kind": "by_id",
+            "value": "scs_next",
+            "match": null,
+            "constraints": {}
+          },
+          "resolution": {
+            "state": "unique",
+            "candidate_count": 1,
+            "selected": {
+              "id": "scs_next",
+              "bounds": null
+            },
+            "candidates": [
+              {
+                "id": "scs_next",
+                "bounds": null
+              }
+            ]
+          }
+        },
+        "outcome": {
+          "status": "passed",
+          "observation": {
+            "kind": "assertion",
+            "assertion_type": "presence",
+            "matched": true,
+            "facts": {
+              "expected_present": true,
+              "observed_present": true,
+              "candidate_count": 1,
+              "raw_return_present": true
+            }
+          }
+        },
+        "diagnostic": null
+      },
+      {
+        "index": 21,
+        "kind": "input",
+        "role": "action",
+        "selector": {
+          "request": {
+            "kind": "by_id",
+            "value": "scs_input",
+            "match": null,
+            "constraints": {}
+          },
+          "resolution": {
+            "state": "unique",
+            "candidate_count": 1,
+            "selected": {
+              "id": "scs_input",
+              "bounds": null
+            },
+            "candidates": [
+              {
+                "id": "scs_input",
+                "bounds": null
+              }
+            ]
+          }
+        },
+        "outcome": {
+          "status": "passed",
+          "observation": {
+            "kind": "action",
+            "operation": "input",
+            "performed": true,
+            "facts": {
+              "engine": "native",
+              "text_supplied": true
+            }
+          }
+        },
+        "diagnostic": null
+      },
+      {
+        "index": 24,
+        "kind": "wait_for",
+        "role": "assertion",
+        "selector": {
+          "request": {
+            "kind": "by_id",
+            "value": "scs_next",
+            "match": null,
+            "constraints": {}
+          },
+          "resolution": {
+            "state": "unique",
+            "candidate_count": 1,
+            "selected": {
+              "id": "scs_next",
+              "bounds": null
+            },
+            "candidates": [
+              {
+                "id": "scs_next",
+                "bounds": null
+              }
+            ]
+          }
+        },
+        "outcome": {
+          "status": "passed",
+          "observation": {
+            "kind": "assertion",
+            "assertion_type": "presence",
+            "matched": true,
+            "facts": {
+              "expected_present": true,
+              "observed_present": true,
+              "candidate_count": 1,
+              "raw_return_present": true
+            }
+          }
+        },
+        "diagnostic": null
+      },
+      {
+        "index": 25,
+        "kind": "expected_check",
+        "role": "assertion",
+        "selector": null,
+        "outcome": {
+          "status": "skipped",
+          "reason": {
+            "type": "policy",
+            "code": "expected_check.disabled_by_flag"
+          }
+        },
+        "diagnostic": "expected check disabled by flag"
+      }
+    ]
+  }
+}

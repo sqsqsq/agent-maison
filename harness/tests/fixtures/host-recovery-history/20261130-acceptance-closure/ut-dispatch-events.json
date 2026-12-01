@@ -1,0 +1,138 @@
+{
+  "verifier_invocations": [
+    {
+      "source_line": 1339,
+      "type": "agent_invoke_start",
+      "ts": "2026-11-30T19:05:25.622Z",
+      "phase": "ut-verifier-format-repair",
+      "invoke_id": "ut-verifier-format-repair-i8",
+      "purpose": "verifier_format_repair",
+      "handoff_request": {
+        "path": "phases/ut-verifier-format-repair/ut-verifier-format-repair-i8/request-e1.json",
+        "sha256": "1254910b3551d0dd45db8fdc8478c5e1a1b445dc34c84e9dc73ab9b2f70e6f54"
+      }
+    }
+  ],
+  "i8_exit": {
+    "source_line": 1412,
+    "type": "agent_invoke_end",
+    "ts": "2026-11-30T19:11:31.902Z",
+    "phase": "ut-verifier-format-repair",
+    "invoke_id": "ut-verifier-format-repair-i8",
+    "exit_code": 0,
+    "status": "passed",
+    "completion_observed": true
+  },
+  "writes": [
+    {
+      "source_line": 1414,
+      "type": "phase_write_observed",
+      "ts": "2026-11-30T19:11:31.904Z",
+      "phase": "ut-verifier-format-repair",
+      "invoke_id": "ut-verifier-format-repair-i8",
+      "observed_count": 0,
+      "pre_snapshot": "8a33d72eafdbc41d526522cc914418ebad7ae967d85c6654287842150fbe9424",
+      "post_snapshot": "bc615edc11f77ed8c9cae5bfe3fed2933adcd83ffba951d6a28c9a6524848b4a",
+      "owned": [
+        {
+          "path": "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/phases/ut-verifier-format-repair/ut-verifier-format-repair-i8/verdict.md",
+          "how": "added",
+          "owner": null,
+          "pre_sha256": null,
+          "post_sha256": "afbd45bcac603974f8f14b0f4ae805982d9bc41c6919875485d8c484b51fdcaf",
+          "roles": []
+        }
+      ]
+    },
+    {
+      "source_line": 1810,
+      "type": "phase_write_observed",
+      "ts": "2026-11-30T20:41:24.760Z",
+      "phase": "work-unit-author",
+      "invoke_id": "work-unit-author-i11",
+      "observed_count": 0,
+      "pre_snapshot": "7406cc1a8bdd5e313e087669ba9eef659b5d478e7854927ae89569e1f1e6642e",
+      "post_snapshot": "1a3c9960737f3e7b53ce3d3138bb343059fec37347225fcb65515130799fcb60",
+      "owned": [
+        {
+          "path": "02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets",
+          "how": "modified",
+          "owner": "ut",
+          "pre_sha256": "5cb1487dc338dcb652d4496f7677dbdad588eb6c9817a5e88eceed66b1a5abe9",
+          "post_sha256": "98bb1b8f7a5a5ac3d53c0083c987bdc26640dbbf8232ee960a38482117562925",
+          "roles": [
+            {
+              "kind": "source",
+              "source": "profile:hmos-app UT source-root resolver"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source_line": 1978,
+      "type": "phase_write_observed",
+      "ts": "2026-11-30T21:02:02.926Z",
+      "phase": "work-unit-author",
+      "invoke_id": "work-unit-author-i13",
+      "observed_count": 0,
+      "pre_snapshot": "00d2e5ef34755aee630cbd25b93654b4afc8e6a65009082fbdf8b384840e0fd8",
+      "post_snapshot": "c707de2f0ec419e474a25785ce53313edd530a988419cf0c9bc904cc57df14f6",
+      "owned": [
+        {
+          "path": "02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets",
+          "how": "modified",
+          "owner": "ut",
+          "pre_sha256": "98bb1b8f7a5a5ac3d53c0083c987bdc26640dbbf8232ee960a38482117562925",
+          "post_sha256": "6bd2ad35151c91d854cd736cfc8371019abcac7a3bcd66fe342f9adbff74adc7",
+          "roles": [
+            {
+              "kind": "source",
+              "source": "profile:hmos-app UT source-root resolver"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source_line": 2266,
+      "type": "phase_write_observed",
+      "ts": "2026-11-30T22:07:17.354Z",
+      "phase": "work-unit-author",
+      "invoke_id": "work-unit-author-i15",
+      "observed_count": 0,
+      "pre_snapshot": "79b879c9fb271b59ca60bd39f0770292e9628285728d1151bdf0f31f1cfc7cb3",
+      "post_snapshot": "bcf7fd837a100e58b952617d5592727fdf66a1d87a5effc6db7dc22dde4d67f6",
+      "owned": [
+        {
+          "path": "02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets",
+          "how": "modified",
+          "owner": "ut",
+          "pre_sha256": "6bd2ad35151c91d854cd736cfc8371019abcac7a3bcd66fe342f9adbff74adc7",
+          "post_sha256": "baf2d43190bd9797de25275a8e3cc3bec1d79f9b7388c87d18e96fb84fbedb1f",
+          "roles": [
+            {
+              "kind": "source",
+              "source": "profile:hmos-app UT source-root resolver"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "last_native_ut": {
+    "source_line": 3422,
+    "type": "phase_verdict",
+    "ts": "2026-12-01T01:33:04.051Z",
+    "phase": "ut",
+    "invoke_id": "ut-i18",
+    "verdict": "PASS",
+    "stale_summary": false
+  },
+  "last_event": {
+    "source_line": 3433,
+    "type": "heartbeat",
+    "ts": "2026-12-01T01:42:20.135Z",
+    "phase": "testing"
+  }
+}

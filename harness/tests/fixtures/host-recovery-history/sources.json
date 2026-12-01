@@ -2,7 +2,10 @@
   "description": "Read-only original host records; historical defects remain defects. No events were synthesized.",
   "missing": [
     "2026-10-14 wallet-bank-card original manifest/events not found",
-    "4131b6 original canonical CU/phase reports overwritten; frozen invocation logs retained. Current project snapshot is explicitly later."
+    "4131b6 original canonical CU/phase reports overwritten; frozen invocation logs retained. Current project snapshot is explicitly later.",
+    "20261130T145155Z-ddc805: the later UT subject 1299e236… has a request, material, and open summary but no signed verifier report. No later UT verifier invocation appears in captured events through line 3433.",
+    "20261130T145155Z-ddc805: no contemporaneous record identifies which eligibility/affected/dispatch condition first stopped a revised UT subject from reaching an independent verifier. Old exact source bytes for all three revisions are not retained in these Feature artifacts. The local native results, file hashes, and verdict excerpts do not supply that branch causality.",
+    "20261130T145155Z-ddc805: the author-reported overwritten testing narrative has no retained matching writer input/notes.md. Review corroborates the generator and current contradiction, not the claimed precise overwrite time or overwritten text. Prior exact test-report bytes prior to the final CR-306 excerpt are represented by event hashes."
   ],
   "files": [
     {
@@ -3504,6 +3507,389 @@
       "bytes": 253,
       "source_sha256": "9d9e5b8c353a12c0b531a1b8665feb9630d1ddd3387dbe5fb3a89bb2f1122295",
       "transformation": "gzip preserves exact original bytes including CRLF"
+    },
+    {
+      "file": "20261130-acceptance-closure/run-identity.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/manifest.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "07341f171b079680a171685ec4188464cf439609bdda340773aade751ed3e049",
+      "bytes": 3067,
+      "source_sha256": "291584b89d3f8dd2a8cd42da75f9d694d8fd236a8a957fc8864710cc2bd9a659",
+      "source_lines": [
+        "1-27",
+        "1678-1708"
+      ],
+      "transformation": "Run identity, birth scope and requested results projection; no provider/model config or personal environment; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/scope-revisions.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/events.jsonl",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "3c6df736b0ef5e815f6cec21565fedc519e707ff78fb8bea3aebfac21cb13657",
+      "bytes": 33440,
+      "source_sha256": "c924a88dbf4ce1ad0d9b78b684d84263718e994d8ab2c84e76f4ca7d51366e6b",
+      "source_lines": [
+        "441",
+        "2274",
+        "2859"
+      ],
+      "transformation": "Projection of original revision events. Keep request/phase identity, obligation and fact IDs, basis digests and exact tested_code bindings; omit unrelated references, dependencies and reasons; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/testing-and-ut-inputs.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/events.jsonl",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "e08c387728a1c289a3c4f880761d1d1c1535739cea3a571a5bd84e3137f0ff18",
+      "bytes": 5316,
+      "source_sha256": "c924a88dbf4ce1ad0d9b78b684d84263718e994d8ab2c84e76f4ca7d51366e6b",
+      "source_lines": [
+        "2861",
+        "2864",
+        "2866",
+        "2885",
+        "3038",
+        "3042",
+        "3044",
+        "3062",
+        "3235",
+        "3239",
+        "3241",
+        "3264",
+        "3417",
+        "3421"
+      ],
+      "transformation": "Projection of related_input_snapshot onto the CR-306 report entry, with changed path keys from each original pair of full UT starts; exclude process tokens and unrelated payload; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-dispatch-events.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/events.jsonl",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "9e4c5dfc16c79b512c1a4073d9df6a7761cdcf6bfcd80a4f773ef1963e627eeb",
+      "bytes": 4821,
+      "source_sha256": "c924a88dbf4ce1ad0d9b78b684d84263718e994d8ab2c84e76f4ca7d51366e6b",
+      "source_lines": [
+        "1-3433 (enumerate UT verifier invocation starts)",
+        "1339",
+        "1412",
+        "1414",
+        "1810",
+        "1978",
+        "2266",
+        "3422",
+        "3433"
+      ],
+      "transformation": "Select UT verifier invocation starts from the entire captured event stream, then keep the i8 exit, its verdict write, the three target test writes, and late UT result. Exclude full invocation commands, provider sessions and process tokens; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/acceptance.yaml",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/acceptance.yaml",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "994cf4b7f51f1b6e293c4a971aecb10d79245b2d5deb6b9610e13b19f32d6a3c",
+      "bytes": 2704,
+      "source_sha256": "0e915bc19065b4ad8951ecdae6ec31244b6f57208134180a23b465ea0b71f7cd",
+      "source_lines": [
+        "93-106",
+        "231-244",
+        "586-605"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/tc-008-plan.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-plan.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "4c8332a39914aa40cd4cbd5dec5ef41218486d68071a442c8f820669f1d3e1eb",
+      "bytes": 246,
+      "source_sha256": "789f238d1bed525d6265bfae089ce3de3e2756f39fce471123c77f9e1478f373",
+      "source_lines": [
+        "65",
+        "90-91"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/tc-008-derived-plan.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/reports/20261201T005129Z-593/hylyre/test-plan.hylyre.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "60166325077a03183703fe839f6709cd39de601024f35cc1b1a02205ce8f34aa",
+      "bytes": 1083,
+      "source_sha256": "ab6c62ae26e37a4befdd9de9205c48c79f1b3d77a7024890ff9165f37d7e3adc",
+      "source_lines": [
+        "20"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/tc-008-trace.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/reports/20261201T005129Z-593/hylyre/trace.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "188ce25138154bf94ccbed70ccbd7756415fcb4083ddc981501387dac299d8c2",
+      "bytes": 4657,
+      "source_sha256": "14e59612e913897778c99de7a777b1a659450f1aaf4f26a7625879e39b03eda4",
+      "source_lines": [
+        "1-8",
+        "9282-10150"
+      ],
+      "transformation": "TC-008 metadata and steps 17/19/21/24/25, with recorded selector request, resolution and outcome. Case count from original cases array; omit device serials and artifact paths; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/review-i23.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/phases/review/review-i23/independent-review-report.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "ce003a896477ac69e1e6e152f5beb65d5dac95892869edfe3bb2753d7463f548",
+      "bytes": 5282,
+      "source_sha256": "cd7f5b98d419525c68a2199286b0661dda765891e23f91cf5cb1758c260d3895",
+      "source_lines": [
+        "194",
+        "196",
+        "216",
+        "238",
+        "280",
+        "643-646"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/review-i7.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/phases/review/review-i7/independent-review-report.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "4ccbfcdacdcf98d8925eaef6078d6f1e23d2f5858f60d2c2014f899ad17dd84d",
+      "bytes": 402,
+      "source_sha256": "7fc28bae02725100b67e66214a37c740dcae4deee671addc8d87620f9d621e01",
+      "source_lines": [
+        "272"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/author-i18-cr306.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/phases/work-unit-author/work-unit-author-i18/agent-output.log",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "d3dd5c3e1ca6b8d37700fd94b39c19c99ec285d7fde49ef70eac218b682fc775",
+      "bytes": 515,
+      "source_sha256": "f27f853d1233af4b6684f0e85033a82eda570e580d9c10dd15c43495f6fb922d",
+      "source_lines": [
+        "49 (final.text, line 15)"
+      ],
+      "transformation": "Excerpt from final event text, no session id or raw conversation; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/testing-report.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/test-report.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "ad89dbbb80213004b4dc4a83e47a5141a9621cf0e62ce86dada56c080149fa84",
+      "bytes": 1997,
+      "source_sha256": "e691107d8ddceadb71cb550b95f4a1e2736bd43b85f4361df4bc01f0e59eef05",
+      "source_lines": [
+        "1-12",
+        "110-131"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/testing-summary.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/testing/reports/summary.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "2780def5700034007478703daa63780b4d5398ee32845ba003f9505abe377496",
+      "bytes": 967,
+      "source_sha256": "e80d37a4fd390bad87f32b1f8e37e9cbaa4c49aa6dc797d1e99fffe7b907e9c6",
+      "source_lines": [
+        "5",
+        "11",
+        "66",
+        "81",
+        "95",
+        "117",
+        "132",
+        "245",
+        "250",
+        "265",
+        "1860",
+        "1863"
+      ],
+      "transformation": "Same-round Testing verdict, axis and pass-rate discrepancy only; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-fail.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.report.327d8bb618472a9432454fdfe7ec55b1f0369ad0d08f3cc7ab1c796ff1243f42.md",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "08f54e50c46e7ad0e4165e2f29ba56a8242dedb7780e2bbb502b25e6410a3c00",
+      "bytes": 2041,
+      "source_sha256": "afbd45bcac603974f8f14b0f4ae805982d9bc41c6919875485d8c484b51fdcaf",
+      "source_lines": [
+        "1",
+        "34-39",
+        "74-95"
+      ],
+      "transformation": "Selected verbatim lines, omitted gaps separated by blank lines; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-request.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.request.327d8bb618472a9432454fdfe7ec55b1f0369ad0d08f3cc7ab1c796ff1243f42.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "d558ba0759fb8f34efc985bfd1a467cf51b41229784285363f886d137e913de0",
+      "bytes": 672,
+      "source_sha256": "d558ba0759fb8f34efc985bfd1a467cf51b41229784285363f886d137e913de0",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "LF normalization"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-material.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.material.327d8bb618472a9432454fdfe7ec55b1f0369ad0d08f3cc7ab1c796ff1243f42.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "3f1c83678814038e3405fc0bc79fcbe11fcf5521600c31613cf25fd12c1b7b64",
+      "bytes": 801,
+      "source_sha256": "e963ae156c99f1fda077f414bf586e81371cfaca87c7242d35f0fd7da44d767a",
+      "source_lines": [
+        "3",
+        "6",
+        "25",
+        "84",
+        "392",
+        "212-213",
+        "252-253"
+      ],
+      "transformation": "Projection of bound acceptance and UT source hashes, input/material digests and native test check; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-final-request.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.request.1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "92b43a94f8afd0d5e1d0b07ac23a54257a69bf244c39216f7d998039beba4907",
+      "bytes": 672,
+      "source_sha256": "92b43a94f8afd0d5e1d0b07ac23a54257a69bf244c39216f7d998039beba4907",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "LF normalization"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-final-material.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.material.1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "6f44eefc5ba841d72efd8463dd2d8b7efcab931792497a0a84905602e5c450ec",
+      "bytes": 801,
+      "source_sha256": "968d447302d227ebd45c7345eedbcf25fc2507a15cc4766fa234a6cfbda5a2ac",
+      "source_lines": [
+        "3",
+        "6",
+        "25",
+        "84",
+        "404",
+        "212-213",
+        "252-253"
+      ],
+      "transformation": "Projection of bound acceptance and UT source hashes, input/material digests and native test check; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-dispatch-request.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/goal-runs/20261130T145155Z-ddc805/phases/ut-verifier-format-repair/ut-verifier-format-repair-i8/request-e1.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "3292b04fe27f6b2a6962c83f75bf42a13632bc918537068c8c1115f26cb5819e",
+      "bytes": 1497,
+      "source_sha256": "1254910b3551d0dd45db8fdc8478c5e1a1b445dc34c84e9dc73ab9b2f70e6f54",
+      "source_lines": [
+        "21",
+        "39",
+        "48",
+        "282",
+        "635",
+        "640",
+        "652",
+        "664",
+        "676",
+        "918",
+        "930",
+        "942",
+        "954",
+        "1226",
+        "1227",
+        "1228",
+        "1229",
+        "1260",
+        "1274",
+        "1275",
+        "1277",
+        "1874"
+      ],
+      "transformation": "Booked i8 work purpose, run and runtime facts, test-asset binding, and UT disposition keys. Exclude prompts, child environment and provider configuration; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-final-summary.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/summary.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "05475689d507822931c7e2b8ea06f6bee4002e254fe649123f1ce13fd039eec4",
+      "bytes": 584,
+      "source_sha256": "accdde345e77bae124aa9ea8624df1cad379672edfc603aa053790464a4dc349",
+      "source_lines": [
+        "1-6",
+        "1738-1754"
+      ],
+      "transformation": "Latest recorded UT summary and verifier identity; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-native-result.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/20261130T182909Z-885/ut/frozen.ut-result.WalletMain.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "18bb20e0f0f94abae033882da249ae0005b5f22576ee7f689fc327a8d0ef11ca",
+      "bytes": 324,
+      "source_sha256": "bade15f9b2c1264cbdea09a2bed19633489eba566b0d90936bf68f58009b754d",
+      "source_lines": [
+        "2",
+        "3",
+        "5",
+        "9",
+        "10",
+        "11",
+        "12",
+        "129"
+      ],
+      "transformation": "Runtime test results and AC-29 passed test identity only; omit device/network paths and command; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-i8-execution-key.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/20261130T182909Z-885/ut/execution-key.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "749adf384349a725459d92be515738aa93a71286ab516c70dac7616038e3fe92",
+      "bytes": 447,
+      "source_sha256": "cd872e47eedd1ec1b8130f720c9891070c44d36d4ff1361e1776c222e099a382",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Native execution key and digest fields, excluding device/session metadata/environment; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-final-native-result.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/20261201T013150Z-329/ut/frozen.ut-result.WalletMain.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "18bb20e0f0f94abae033882da249ae0005b5f22576ee7f689fc327a8d0ef11ca",
+      "bytes": 324,
+      "source_sha256": "2ac7c34904476b4b8f01de8c2b59ca197b423b288e4d067fd7df57586cb3fc3a",
+      "source_lines": [
+        "2",
+        "3",
+        "5",
+        "9",
+        "10",
+        "11",
+        "12",
+        "129"
+      ],
+      "transformation": "Runtime test results and AC-29 passed test identity only; omit device/network paths and command; LF"
+    },
+    {
+      "file": "20261130-acceptance-closure/ut-final-execution-key.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/20261201T013150Z-329/ut/execution-key.json",
+      "acquired_at": "2026-12-01T06:48:17.509Z",
+      "sha256": "ae5d70d504ee8e627ff29c8a210800659b73d897710c8a7b05d2bfc6386c554e",
+      "bytes": 447,
+      "source_sha256": "f4eceff500645484d44ea7a301a8be59c2b17d58013bebf7cecb9e62919ed007",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Native execution key and digest fields, excluding device/session metadata/environment; LF"
     }
   ]
 }

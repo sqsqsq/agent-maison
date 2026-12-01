@@ -1,0 +1,1 @@
+1. **CR-306（testing 报告 vs 机器裁决）**：`testing/test-report.md` 由 harness **每轮重新生成**——我按实测写入的「INCOMPLETE + 台账对账」在下一轮被覆盖回 `有条件达标 / 15-15 / 100%`（文件 mtime 回退为 17:05，而运行时刻为 22:05），因此 `pass_rate_calculated` 不是作者可修的文本问题，需框架 writer 或原验证方处理；review 报告本身也允许这条路（“若判定为生成器覆盖作者对账，交框架 writer 处理”）。

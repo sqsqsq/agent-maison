@@ -102,6 +102,26 @@ export const designRepairInvokeLabel = (purpose: DesignRepairPurpose): string =>
 
 export interface DesignRepairBriefLike { class: DesignRepairClass; items: DesignAuthorityFinding[]; candidateFeedback?: string }
 
+function declineAnswerCandidate(item: BlueprintRecord): string | undefined {
+  const ids = [...new Set(asStrings(item.verification_refs).filter(ref => /^repair_candidate:[a-f0-9]{64}$/.test(ref)))];
+  return ids.length === 1 ? ids[0] : undefined;
+}
+
+// Several signed decline decisions can use one blueprint scope; ordinary scope coverage still counts once.
+function declineScopeCoverage(questioning: BlueprintRecord, candidates: ReadonlySet<string>): BlueprintRecord {
+  const items = asRecords(questioning.items);
+  const declineAnswer = (item: BlueprintRecord): boolean => item.disposition === 'answered_with_evidence'
+    && candidates.has(declineAnswerCandidate(item) ?? '');
+  const covered = new Set(items.filter(item => !declineAnswer(item)).map(item => `${item.scope_kind}\n${item.scope_ref}`));
+  return { ...questioning, items: items.filter(item => {
+    if (!declineAnswer(item)) return true;
+    const scope = `${item.scope_kind}\n${item.scope_ref}`;
+    if (covered.has(scope)) return false;
+    covered.add(scope);
+    return true;
+  }) };
+}
+
 /** Recover the signed input of the initial revision that still owns this pending handoff. */
 export function readPendingCandidateAcceptanceBasis(runDir: string, blueprint: BlueprintRecord): {
   baseline: BlueprintRecord; original: ChangeUnitCandidate[];
@@ -1701,22 +1721,32 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const relOf = (file: string): string => path.relative(projectRoot, file).replace(/\\/g, '/');
     const baselineRefs = blueprintSourceRefFiles(projectRoot, baseDoc).map(relOf);
     let usedQuestioningInvokeId: string | undefined;
+    let usedQuestioningOutput: string | undefined;
     let usedInvocation: GoalRunEvent | undefined;
-    const guarded = async (purpose: DesignRepairPurpose, prompt: string, referenced: readonly string[], afterInvokeId: string | null, material: readonly unknown[] = [prompt]): Promise<ReturnType<typeof capturePhaseInvocationSnapshot> | { handoff: true }> => {
+    const guarded = async (purpose: DesignRepairPurpose, prompt: string, referenced: readonly string[], afterInvokeId: string | null,
+      material: readonly unknown[] = [prompt], decline?: { candidates: ReadonlySet<string>; signedMaterial: string }): Promise<ReturnType<typeof capturePhaseInvocationSnapshot> | { handoff: true }> => {
+      const signedForDecline = (start: GoalRunEvent | undefined, events: GoalRunEvent[]): boolean => {
+        if (!decline) return true;
+        if (!start?.invoke_id || repairRoleStart(events, 'questioning')?.invoke_id !== start.invoke_id) return false;
+        try {
+          return signedDesignQuestioningMaterial(readExecutionRequestOriginal(runDir, start.invoke_id, events))?.includes(decline.signedMaterial) === true;
+        } catch { return false; }
+      };
       if (purpose === 'questioning') {
         const events = sessionEvents(runDir);
         const attempted = events.map(event => event.type === 'design_authority_repair' && 'stage' in event && event.stage === 'attempted').lastIndexOf(true);
         const prior = [...events.slice(attempted + 1)].reverse().find(event => event.type === 'agent_invoke_start' && event.phase === designRepairInvokeLabel('questioning'))
           ?? (!events.slice(attempted + 1).some(event => event.type === 'agent_invoke_start' && event.phase === designRepairInvokeLabel('author'))
             ? [...events.slice(0, attempted)].reverse().find(event => event.type === 'agent_invoke_start' && event.phase === 'initial-design-questioning') : undefined);
-        const saved = prior ? questioningOriginal(runDir, prior) : null;
+        const saved = prior && signedForDecline(prior, events) ? questioningOriginal(runDir, prior) : null;
         const blueprint = asRecord(YAML.parse(fs.readFileSync(draftFile, 'utf8')));
         const reused = saved && blueprint && batchWasReviewed(saved, prior) ? reusableDesignQuestioning({ ...saved, projectRoot, blueprintPath: draftFile, blueprint }) : null;
         const denialHandedBack = reused && independentQuestioningBlockers({ review_summary: { questioning: reused } }).length
           && events.slice(events.indexOf(prior!) + 1).some(event => event.type === 'agent_invoke_end' && event.phase === designRepairInvokeLabel('author')
             && invocationCompleted({ ...event, exitCode: event.exit_code }));
         const locallyComplete = blueprint && reused && !validateBlueprintQuestioning({ ...blueprint,
-          review_summary: { ...reviewOf(blueprint), questioning: reused } }, projectRoot).some(issue => issue.id !== 'blueprint_admission_false_pass');
+          review_summary: { ...reviewOf(blueprint), questioning: decline ? declineScopeCoverage(reused, decline.candidates) : reused } }, projectRoot)
+          .some(issue => issue.id !== 'blueprint_admission_false_pass');
         const inputsCurrent = saved && blueprint && reused && !assessDesignQuestioning({ projectRoot, blueprintPath: draftFile,
           blueprint, beforeDocument: saved.beforeDocument, beforeSnapshot: saved.preSnapshot, previous: reused,
           signedBoundary: saved.signedBoundary, snapshotOptions: saved.snapshotOptions, revisitFindings: false }).selectedScopes.length;
@@ -1724,6 +1754,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           && (!saved.afterBlueprint || stableStringify(asRecord(reviewOf(blueprint).questioning)) === stableStringify(reused))) {
           if (!saved.afterBlueprint) applyIndependentQuestioningOutput(draftFile, path.join(runDir, 'phases', String(prior!.phase), prior!.invoke_id!, 'questioning-output.json'), saved.output, saved.providerId, projectRoot);
           usedQuestioningInvokeId = prior!.invoke_id;
+          usedQuestioningOutput = saved.output;
           usedInvocation = prior;
           return saved.preSnapshot!;
         }
@@ -1830,14 +1861,16 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         }
         const start = usedInvocation;
         if (!start?.invoke_id) throw new AttemptFailure(purpose, '独立质询缺少真实调用标识。');
+        if (!signedForDecline(start, after)) throw new AttemptFailure(purpose, '缺针对当前拒修决定及理由签发的独立质询原件。');
         usedQuestioningInvokeId = start.invoke_id;
+        usedQuestioningOutput = result.output ?? '';
         try { const questioning = applyIndependentQuestioningOutput(draftFile,
           path.join(runDir, 'phases', String(start.phase), start.invoke_id, 'questioning-output.json'),
-          result.output ?? '', DESIGN_REPAIR_QUESTIONING_PROVIDER, projectRoot);
+          usedQuestioningOutput, DESIGN_REPAIR_QUESTIONING_PROVIDER, projectRoot);
           const doc = readDraft('questioning');
-          const errors = validateBlueprintQuestioning({ ...doc, review_summary: { ...reviewOf(doc), questioning } }, projectRoot);
+          const current = { ...doc, review_summary: { ...reviewOf(doc), questioning: decline ? declineScopeCoverage(questioning, decline.candidates) : questioning } };
+          const errors = validateBlueprintQuestioning(current, projectRoot);
           if (errors.length) {
-            const current = { ...doc, review_summary: { ...reviewOf(doc), questioning } };
             const { additionalProblems } = readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: draftFile,
               blueprint: current, blueprintIssues: errors, questioningFindings: independentQuestioningBlockers(current) });
             if (!additionalProblems?.some(problem => problem.action === 'repair')) {
@@ -2186,27 +2219,35 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const declinePrompt = questioningPrompt(input, draftFile, authored, auxiliaryDrafts, transactionTiming, declineMaterial, original.knowledgeOriginals ?? {}, runInputs, family);
         const declineReason = '\n本次作者拒修理由：\n'
           + declined.map(decision => `${decision.decision_id}：${decision.rationale}`).join('\n')
-          + '\n逐条读取所引当前产物；依据成立才在既有 questioning.items 中用 answered_with_evidence、answer 原样包含完整 declined: 依据。不要为了发布而改设计。';
-        const declinedQuestioning = await guarded('questioning', declinePrompt + declineReason, [...blueprintSourceRefFiles(projectRoot, authored), ...runInputs].map(relOf), questioningAfter, [...declineMaterial, declineReason]);
+          + '\n逐条读取所引当前产物，在既有 questioning.items 为每条拒修分开回答，填写实际 scope_kind 与 scope_ref。普通 scope 答复保留，同一 scope 可另列多条拒修答复。每条拒修答复在 verification_refs 填本题的完整 decision_id。依据成立才用 answered_with_evidence，answer 用自己的话说明判断，evidence_refs 引用实际核过的原件。不要为了发布而改设计。';
+        const candidates = new Set(declined.map(decision => String(decision.decision_id)));
+        const declinedQuestioning = await guarded('questioning', declinePrompt + declineReason,
+          [...blueprintSourceRefFiles(projectRoot, authored), ...runInputs].map(relOf), questioningAfter,
+          [...declineMaterial, declineReason], { candidates, signedMaterial: declineReason });
         if ('handoff' in declinedQuestioning) { release(); return { outcome: 'handoff', reason: 'session execution request committed' }; }
         const questioned = readDraft('questioning');
         const after = structuredClone(questioned); delete asRecord(after.review_summary)?.questioning;
         if (canon(before) !== canon(after)) throw new AttemptFailure('questioning_scope', '拒修质询改了 questioning 之外的草稿内容');
         const questioning = asRecord(asRecord(questioned.review_summary)?.questioning);
         const declineProof = structuredClone(questioned);
+        if (questioning) reviewOf(declineProof).questioning = declineScopeCoverage(questioning, candidates);
         const decisions = asRecord(declineProof.decisions_and_gaps);
         if (decisions) decisions.decisions = asRecords(decisions.decisions).filter(decision => !declineGates.has(String(decision.decision_id)));
+        // 恢复时草稿准入含临时拒修决定，仅在已剥离决定的证明副本重算，仍走原校验。
+        writeBackAdmission(declineProof, context);
         const invalidProof = blockerIssues(validateComponentBlueprint(declineProof, context));
         const gaps = invalidProof.map(issue => `${issue.id}@${issue.path}：${issue.message}`);
         if (questioning?.status !== 'complete') gaps.push('独立质询结果缺 complete 状态');
+        const currentAnswers = asRecords(parseIndependentQuestioningOutput(usedQuestioningOutput ?? '').items);
         const reasons = declined.map(decision => {
           const reason = String(decision.rationale);
           const basis = verifiedDeclineBasis(reason, input.requirement ?? '', text => readableIssueEvidence(projectRoot, text).length > 0);
-          const answers = asRecords(questioning?.items).filter(item => typeof item.answer === 'string' && item.answer.includes(reason));
+          const answers = currentAnswers.filter(item => declineAnswerCandidate(item) === decision.decision_id);
+          const answer = answers[0];
           const problem = basis === null ? '拒修依据缺可核对的目标原文或当前文件定位'
-            : !answers.length ? '缺与该条完整拒修原件绑定的质询答复'
-              : !answers.some(answer => answer.disposition === 'answered_with_evidence' && Array.isArray(answer.evidence_refs) && answer.evidence_refs.length)
-                ? '缺 answered_with_evidence 裁决或 evidence_refs' : undefined;
+            : answers.length !== 1 ? '缺本轮在 verification_refs 逐条绑定该决定的唯一质询答复'
+              : answer.disposition !== 'answered_with_evidence' || typeof answer.answer !== 'string' || !answer.answer.trim()
+                || !asStrings(answer.evidence_refs).length ? '缺 answered_with_evidence 裁决或 evidence_refs' : undefined;
           if (problem) gaps.push(`${decision.decision_id}：${problem}`);
           return reason;
         });
@@ -2214,7 +2255,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         release();
         const reason = reasons.join('；');
         input.emit({ ...base, stage: 'failed', failed_step: 'declined', reason,
-          declined_candidates: declined.map(decision => String(decision.decision_id)) });
+          declined_candidates: [...candidates] });
         return { outcome: 'failed', step: 'declined', reason };
       }
       // 编写调用新引用的输入文件：调用前没有进核对（位于通常排除的目录），它在调用期间是否被改无从核实——不当作干净继续。

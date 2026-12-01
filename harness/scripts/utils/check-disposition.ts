@@ -50,6 +50,9 @@ export const DISPOSITION_TABLE: readonly DispositionEntry[] = [
   { match: { id: 'coding_existing_test_preserved' }, protects: 'product_truth',
     basis: 'c2f7a91e §5.3.1；179a73 兼容修补需保留旧用例和断言',
     consequence: 'coding 可通过删改测试或新增跳过掩盖回归；无法确认原件时不得授有限写权' },
+  { match: { id: 'review_context_source_files' }, protects: 'result_basis', owner: 'coding',
+    basis: '9b57a63d R1：审查所需实现源码缺失，交声明源码的实际修改方恢复',
+    consequence: '独立审查无法恢复其只读源码，已授权的实现修复无法派发' },
   { match: { id: 'visual_diff_layout_invariants' }, protects: 'product_truth',
     basis: '6fd6c8c1 §2：S0原生布局A1适用性回放；既有T8命中在当前绑定、同交互surface下为确定性硬缺陷，soft档与复用不改变产品资格',
     consequence: '真实重叠或越界会仅因视觉档位/本轮未重采而降为WARN，已知坏产品可被普通完成；既有visual_diff聚合与coding返修须继续阻断' },
@@ -166,6 +169,7 @@ export function withDispositionTableForTest<T>(table: readonly DispositionEntry[
 /** 处置函数与谓词只读这三个字段；CheckResult、summary blocker、verifier 资格输入都满足。 */
 export interface DispositionCheck {
   id: string;
+  source?: string;
   status: string;
   severity?: string;
   structured?: unknown;
@@ -451,15 +455,17 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
         });
         continue;
       }
+      const reviewContext = phaseName === 'review' && check.blocking_class === 'review_context'
+        && (check.id === 'conclusion_with_verdict' || check.source === 'review_required_findings');
       push({
         phase: phaseName,
         id: check.id,
         action: protects === 'capability_gap' || check.failure_kind === 'device_blocked' || check.blocking_class === 'externalBlocked' ? 'wait'
-          : check.verificationRequired || check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? 'verify' : 'repair',
+          : reviewContext || check.verificationRequired || check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? 'verify' : 'repair',
         affects: 'completion',
         severity: 'BLOCKER',
         detail: `阻断检查失败：${check.id}${check.failure_kind ? `（failure_kind=${check.failure_kind}）` : ''}${check.details ? `：${check.details}` : ''}`,
-        ...(check.repair_owner ? { owner: check.repair_owner } : protects === 'capability_gap' ? { owner: 'external' }
+        ...(check.repair_owner ? { owner: check.repair_owner } : reviewContext ? { owner: 'review' } : protects === 'capability_gap' ? { owner: 'external' }
           : check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? { owner: 'framework' } : {}),
         ...(check.affected_files?.length ? { files: check.affected_files } : {}),
         ...(check.evidence?.length ? { evidence: check.evidence } : {}),

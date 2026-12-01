@@ -1,0 +1,9 @@
+{
+  "verdict": "PASS",
+  "closure_status": "open",
+  "generated_at": "2026-12-01T01:32:10.512Z",
+  "verifier_subject_id": "1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285",
+  "verifier_request": "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.request.1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285.json",
+  "verifier_report": "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/verifier.report.1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285.md",
+  "run_id": "20261130T145155Z-ddc805"
+}

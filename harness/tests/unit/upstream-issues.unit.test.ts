@@ -4,18 +4,20 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, featurePhaseReportsDir, resolveFeatureArtifact } from '../../config';
+import { clearFrameworkConfigCache, featureFilePath, featurePhaseReportsDir, resolveFeatureArtifact } from '../../config';
 import { resolvePhaseVerdict, writeRunSummaryBase } from '../../harness-runner';
 import { generateScriptReport } from '../../scripts/utils/report-generator';
-import { buildVerifierMaterialView, writeVerifierMaterial, verifierMaterialFileHash } from '../../scripts/utils/verifier-material';
+import { buildVerifierMaterialView, verifierMaterialFileHash } from '../../scripts/utils/verifier-material';
 import { canProduceVerifierRequest, resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils/verifier-plan';
 import { resolveEvidencePolicy } from '../../scripts/utils/runtime-policy';
 import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import { __testing_recomputeClosureRepairCandidates, finalizePhaseClosure, preparePhaseRepairFeedback } from '../../scripts/utils/phase-closure-finalizer';
 import { readPhaseRepairIssues, phaseIssuesForVerifierSubject, buildSummaryRepairCandidates,
-  verifiedPhaseDesignFindings, verifiedPhaseRepairIssues, buildCurrentVerifierDiagnosisContext, findUnreadableDiagnosisChecks, itemFingerprintOf, resolveRepairDeclineState, readableIssueEvidence, verifiedRepairDeclineResponses } from '../../scripts/utils/repair-candidates';
-import { publishFixtureVerifierEvidence, fixtureSubjectId } from '../utils/verifier-evidence-fixture';
+  verifiedPhaseDesignFindings, verifiedPhaseRepairIssues, buildCurrentVerifierDiagnosisContext, findUnreadableDiagnosisChecks, itemFingerprintOf, resolveRepairDeclineState, readableIssueEvidence,
+  loadRepairDeclineState, repairDeclineContextFiles, REPAIR_DECLINE_GATE_PREFIX } from '../../scripts/utils/repair-candidates';
+import { headlessLedgerPath } from '../../scripts/utils/headless-assumptions';
+import { issueFixtureVerifierMaterial, publishFixtureVerifierEvidence, fixtureSubjectId } from '../utils/verifier-evidence-fixture';
 import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
 import { sha256File } from '../../scripts/utils/phase-evidence-manifest';
 import { makeVerifierProject, writeFile } from '../utils/verifier-project-fixture';
@@ -23,6 +25,7 @@ import type { CheckResult, HarnessRunSummary, Phase } from '../../scripts/utils/
 import type { UnitCaseResult } from '../run-unit';
 import { designRepairSignature, designRepairAttempted } from '../../scripts/utils/design-repair-unattended';
 import { probeDesignAuthorityRecovered } from '../../scripts/utils/condition-wait';
+import { hasChangedVerifierMaterialInputs } from '../../scripts/utils/verify-feature-completion';
 
 const FW = path.resolve(__dirname, '../../..');
 const FEATURE = 'demo';
@@ -51,7 +54,7 @@ function withProject(body: (root: string) => void): void {
 function writeIssues(root: string, phase: string, body = issue()): void {
   writeFile(resolveFeatureArtifact(root, FEATURE, phase === 'coding' ? 'upstream-issues.md' : 'testability-audit.md').canonicalPath, body);
 }
-function writer(root: string, phase: Phase, checks: CheckResult[], disabled = false): HarnessRunSummary {
+function writer(root: string, phase: Phase, checks: CheckResult[], disabled = false, runId?: string): HarnessRunSummary {
   const report = generateScriptReport(path.join(FW, 'harness'), phase, FEATURE, root, checks, FW);
   const phaseVerdict = resolvePhaseVerdict(root, report);
   const policy = resolveEvidencePolicy('full', { mode: 'goal', adapter: 'claude', phase, workflow: 'spec-driven', can_prompt_user: false, can_collect_usage: false }, {});
@@ -59,18 +62,55 @@ function writer(root: string, phase: Phase, checks: CheckResult[], disabled = fa
     workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(FW, 'spec-driven'), phase),
     phaseDisabledByProfile: disabled });
   const dir = featurePhaseReportsDir(root, FEATURE, phase, FW);
-  writeFile(path.join(dir, 'ai-prompt.md'), '# Current verifier materials\n');
   const proposals = readPhaseRepairIssues(root, FEATURE, phase);
+  const declines = repairDeclineContextFiles(root, FEATURE, runId, FW);
+  writeFile(path.join(dir, 'ai-prompt.md'), ['# Current verifier materials', ...declines.map(file => file.content)].join('\n') + '\n');
   const material = buildVerifierMaterialView({ projectRoot: root, feature: FEATURE, phase, frameworkRoot: FW,
     gateFingerprint: computeGateFingerprint(FW, phase), phaseRuleText: `phase: ${phase}`, templateText: 'actual-stage-template', checks,
-    contextFiles: proposals ? [{ label: proposals.reportPath, content: proposals.reportText }, ...proposals.evidenceFiles] : [] });
+    contextFiles: [...declines, ...(proposals ? [{ label: proposals.reportPath, content: proposals.reportText }, ...proposals.evidenceFiles] : [])] });
   return writeRunSummaryBase(root, report, FW, { verifierPlan: plan, verifierMaterial: material, phaseVerdict });
 }
 const compileFail: CheckResult = { id: 'coding_compile_gate', category: 'structure', description: 'Compile', status: 'FAIL', severity: 'BLOCKER', details: '真实编译失败，不能通过' };
 const passed: CheckResult = { id: 'actual_stage_check', category: 'structure', description: 'Actual stage check', status: 'PASS', severity: 'BLOCKER', details: '本阶段机器检查通过' };
 
+function signCurrentIssues(root: string, phase: 'coding' | 'ut' = 'coding') {
+  const summary = writer(root, phase, [compileFail]);
+  return phaseIssuesForVerifierSubject(root, FEATURE, phase, summary.verifier_subject_id!, FW);
+}
+
 export function runAll(): UnitCaseResult[] {
   const cases: Array<[string, () => void]> = [
+    ['a same-ID replacement requires a new signed request and only accepts the new nonverbatim answer', () => withProject(root => {
+      const input = { projectRoot: root, frameworkRoot: FW, feature: FEATURE, phase: 'coding' };
+      const dir = featurePhaseReportsDir(root, FEATURE, 'coding', FW);
+      const beforeProposal = writer(root, 'coding', [passed]);
+      writeIssues(root, 'coding');
+      assert(hasChangedVerifierMaterialInputs({ ...input, summary: beforeProposal }), 'a new source table is signable even when absent from the old review materials');
+      const first = writer(root, 'coding', [compileFail]);
+      const confirm = (subjectId: string, evidence: string) => publishFixtureVerifierEvidence({ ...input, reportsDir: dir, subjectId,
+        reportText: '```issue-verification\n' + YAML.stringify([{ issue: 'UP-001', verdict: 'confirmed', evidence }]) + '```' });
+      const recompute = (summary: HarnessRunSummary) => __testing_recomputeClosureRepairCandidates({ ...input, persistPhaseState: () => undefined }, dir, summary);
+      confirm(first.verifier_subject_id!, `${target} 的当前返回类型会使这次编译失败。`);
+      assert(recompute(first)?.some(row => row.id === 'UP-001'));
+      assert(!hasChangedVerifierMaterialInputs({ ...input, summary: first }));
+      const priorRequest = path.join(root, first.verifier_request!);
+      const requestBytes = fs.readFileSync(priorRequest);
+      fs.unlinkSync(priorRequest);
+      assert(!recompute(first)?.some(row => row.id === 'UP-001'), 'a material manifest alone is not a signed question');
+      fs.writeFileSync(priorRequest, requestBytes);
+      writeIssues(root, 'coding', issue().replace(fix, '校正该接口的异常分支和空输入约定'));
+      assert(!recompute(first)?.some(row => row.id === 'UP-001'));
+      assert(hasChangedVerifierMaterialInputs({ ...input, summary: first }), 'the same ID on a changed producer row wakes the original signer');
+      const second = writer(root, 'coding', [compileFail]);
+      assert.notEqual(second.verifier_subject_id, first.verifier_subject_id);
+      assert(!hasChangedVerifierMaterialInputs({ ...input, summary: second }), 'a currently signed input needs an answer, not repeated signing');
+      confirm(second.verifier_subject_id!, `${target} 没说明传空对象时向调用方报告哪一种异常。`);
+      assert(recompute(second)?.some(row => row.id === 'UP-001' && row.summary.includes('异常分支')));
+      writeIssues(root, 'coding', issue().replace('`build.log:1`', '`missing.log:1`'));
+      const invalid = writer(root, 'coding', [passed]);
+      assert.equal(readPhaseRepairIssues(root, FEATURE, 'coding')?.rows.length, 0);
+      assert(!hasChangedVerifierMaterialInputs({ ...input, summary: invalid }), 'a stable missing evidence reference is not newly signable work');
+    })],
     ...(['plan-repair', 'fact-decline'] as const).map(mode => [
       `RC12 ${mode}: actual TS2322 and current authority reach original verification without a phase receipt`,
       () => withProject(root => {
@@ -98,18 +138,7 @@ export function runAll(): UnitCaseResult[] {
         assert(candidate?.category === 'plan' && candidate.files.includes(target), JSON.stringify(confirmed));
         const originalReport = path.join(dir, `verifier.report.${first.verifier_subject_id}.md`), originalBytes = fs.readFileSync(originalReport);
         if (mode === 'plan-repair') writeFile(path.join(root, target), '# Current contract\nDERIVED_COUNTEREXAMPLE_TYPE=string\n');
-        else {
-          const basis = `当前 ${target} 已明定 string；错误来自 ${source} 的 never 标注。\n\n原编译证据必须保留：${failed}`;
-          const ledger = path.join(root, 'doc/features/demo/plan/headless-assumptions.jsonl');
-          writeFile(ledger, JSON.stringify({ decision: basis }) + '\n');
-          const delivered = JSON.parse(fs.readFileSync(ledger, 'utf8')).decision as string;
-          const declines = new Map([[candidate.item_fingerprint, { id: candidate.id, summary: candidate.summary, declined_rounds: 1, rebuttal_used: false,
-            basis: { text: delivered, run_id: 'current', round: { run_id: 'current', ts: new Date().toISOString() } }, first_declined_round: null }]]);
-          const full = response('refuted', delivered);
-          assert.equal(verifiedRepairDeclineResponses({ verifierReportText: full, verifierSubjectCurrent: false, declines }).length, 0);
-          assert.equal(verifiedRepairDeclineResponses({ verifierReportText: full, verifierSubjectCurrent: true, declines })[0]?.evidence, delivered);
-          assert.match(fs.readFileSync(path.join(root, source), 'utf8'), /never/, 'the owner refusal cannot wash away the actual implementation failure');
-        }
+        else assert.match(fs.readFileSync(path.join(root, source), 'utf8'), /never/, 'the existing plan authority still requires fixing the actual implementation failure');
         const authority = /DERIVED_COUNTEREXAMPLE_TYPE=(string|never)/.exec(fs.readFileSync(path.join(root, target), 'utf8'))![1];
         writeFile(path.join(root, source), `const diagnosticValue: ${authority} = "current value";\n`);
         const repaired = compile(); assert.equal(repaired, 'current counterexample source typechecks');
@@ -277,6 +306,8 @@ export function runAll(): UnitCaseResult[] {
       publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: FEATURE, phase: 'coding', subjectId: base.verifier_subject_id, reportText: verification(), skipSummaryPatch: true });
       assert(phaseIssuesForVerifierSubject(root, FEATURE, 'coding', base.verifier_subject_id!, FW));
       fs.writeFileSync(path.join(root, 'build.log'), 'Current compiler no longer reports that conflict\n');
+      assert(hasChangedVerifierMaterialInputs({ projectRoot: root, frameworkRoot: FW, feature: FEATURE, phase: 'coding', summary: base }),
+        'a changed log cited by this actual proposal wakes only its signer');
       assert.strictEqual(phaseIssuesForVerifierSubject(root, FEATURE, 'coding', base.verifier_subject_id!, FW), null);
       assert.strictEqual(__testing_recomputeClosureRepairCandidates({ projectRoot: root, frameworkRoot: FW, feature: FEATURE, phase: 'coding', persistPhaseState: () => undefined }, dir, base)?.length, 0);
     })],
@@ -297,8 +328,7 @@ export function runAll(): UnitCaseResult[] {
       const diagnosis = buildVerifierMaterialView(input);
       assert.strictEqual(diagnosis.files.find(file => file.path === authority)?.sha256,
         verifierMaterialFileHash({ projectRoot: root, feature, phase: 'coding', file: authority }));
-      const subject = fixtureSubjectId('actual-diagnosis');
-      writeVerifierMaterial(featurePhaseReportsDir(root, feature, 'coding', FW), subject, diagnosis);
+      const subject = issueFixtureVerifierMaterial(root, featurePhaseReportsDir(root, feature, 'coding', FW), diagnosis);
       assert(phaseIssuesForVerifierSubject(root, feature, 'coding', subject, FW));
       const bytes = fs.readFileSync(path.join(root, authority));
       try {
@@ -320,10 +350,10 @@ export function runAll(): UnitCaseResult[] {
           assert(!summary.repair_candidates?.length);
           assert(summary.blockers.some(blocker => blocker.id === 'coding:UP-001' && blocker.repair_owner === 'external'));
         }
-        const findings = verifiedPhaseDesignFindings({ phaseIssues: readPhaseRepairIssues(root, FEATURE, 'coding'), verifierReportText: verification() });
+        const findings = verifiedPhaseDesignFindings({ phaseIssues: signCurrentIssues(root), verifierReportText: verification() });
         assert.deepStrictEqual(findings[0].artifacts, [authority]);
         writeIssues(root, 'coding', issue(authority, '`build.log:1`', 'RENAMED'));
-        const renamed = verifiedPhaseDesignFindings({ phaseIssues: readPhaseRepairIssues(root, FEATURE, 'coding'), verifierReportText: verification('confirmed', 'RENAMED') });
+        const renamed = verifiedPhaseDesignFindings({ phaseIssues: signCurrentIssues(root), verifierReportText: verification('confirmed', 'RENAMED') });
         const signature = designRepairSignature(FEATURE, 'coding', findings, 'same-authority');
         const renamedSignature = designRepairSignature(FEATURE, 'coding', renamed, 'same-authority');
         assert.strictEqual(renamedSignature, signature);
@@ -342,19 +372,65 @@ export function runAll(): UnitCaseResult[] {
         prepareEvidence: () => ({ extraInputs: [], extraOutputs: [], requirementSha: null }), persistPhaseState: () => undefined, assessAfterCommit: () => undefined }), /open_finding:UP-001/);
       assert.notStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'summary.json'), 'utf8')).closure_status, 'closed');
     })],
+    ['the current factual refusal is confirmed by a paraphrase and stays bound to its signed originals', () => withProject(root => {
+      const runId = 'factual-decline';
+      const fingerprint = itemFingerprintOf('UP-001', [target], completeIssue);
+      const gate = `${REPAIR_DECLINE_GATE_PREFIX}${fingerprint}`;
+      const candidate = { id: 'UP-001', category: 'plan', files: [target], summary: completeIssue, item_fingerprint: fingerprint, source_phase: 'coding' };
+      writeFile(featureFilePath(root, FEATURE, `goal-runs/${runId}/events.jsonl`), JSON.stringify({
+        type: 'phase_backtrack_requested', ts: '2026-10-21T00:00:00Z', to_phase: 'plan', candidates: [candidate],
+      }) + '\n');
+      const basis = [
+        `现行契约在 \`${target}:2\` 已把返回值交由规格决定，施工方案无需另立返回类型。`,
+        '编译记录 `build.log:1` 暴露实现与约定的冲突，施工方案本身没有把示例类型当作契约。',
+        '修复应从产生冲突的实现开始，保留施工方案与规格之间已有的责任关系。',
+      ].join('\n\n');
+      const ledger = headlessLedgerPath(root, FEATURE, 'plan');
+      const entry = { decision_id: 'factual-decline', run_id: runId, phase: 'plan', gate_id: gate,
+        class: 'assumption', decision: `declined: ${basis}`, must_review: true, source: 'agent', ts: '2026-10-21T00:00:01Z' };
+      writeFile(ledger, JSON.stringify(entry) + '\n');
+      const current = writer(root, 'plan', [passed], false, runId);
+      assert(current.verifier_request && current.verifier_subject_id);
+      const dir = featurePhaseReportsDir(root, FEATURE, 'plan', FW);
+      const publish = (rows: readonly { issue: string; verdict: string; evidence?: string }[], echoSubjectId = current.verifier_subject_id) =>
+        publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: FEATURE, phase: 'plan',
+          subjectId: current.verifier_subject_id, echoSubjectId, reportText: '```issue-verification\n' + YAML.stringify(rows) + '```\n', skipSummaryPatch: true });
+      const state = () => loadRepairDeclineState(root, FEATURE, runId, FW).get(fingerprint);
+      const exact = { issue: gate, verdict: 'confirmed', evidence: basis };
+      publish([exact]);
+      assert.strictEqual(state()?.declined_rounds, 1, 'the ledger, referenced files and current report reach the production reader');
+      for (const [reason, rows] of Object.entries({
+        refuted: [{ ...exact, verdict: 'refuted' }], unclear: [{ ...exact, verdict: 'unclear' }],
+        invalid: [{ ...exact, verdict: 'accepted' }], blank: [{ ...exact, evidence: ' \t ' }],
+        duplicate: [exact, { ...exact, verdict: 'refuted' }], wrongFingerprint: [{ ...exact, issue: REPAIR_DECLINE_GATE_PREFIX + 'b'.repeat(64) }],
+        wrongPrefix: [{ ...exact, issue: `repair_decline:${fingerprint}` }],
+      })) {
+        publish(rows);
+        assert.strictEqual(state()?.declined_rounds, 0, reason);
+      }
+      publish([exact], fixtureSubjectId('stale-decline-subject'));
+      assert.strictEqual(state()?.declined_rounds, 0, 'a different subject cannot provide confirmation');
+      publish([{ ...exact, evidence: '施工约定将返回类型委托给规格，编译记录指向实现侧的类型偏离，应修正实现。' }]);
+      assert.strictEqual(state()?.basis?.text, basis, 'an independently reasoned paraphrase confirms the original multi-paragraph refusal');
+      writeFile(ledger, JSON.stringify({ ...entry, must_review: false }) + '\n');
+      assert.strictEqual(state()?.declined_rounds, 0, 'changed ledger bytes invalidate the old confirmation even when the reason is unchanged');
+      writeFile(ledger, JSON.stringify(entry) + '\n');
+      writeFile(path.join(root, 'build.log'), 'Compiler: current implementation matches the return contract\n');
+      assert.strictEqual(state()?.declined_rounds, 0, 'changed evidence bytes invalidate the old confirmation');
+    })],
     ['factual refusals require independent confirmation; old subject and renamed ID cannot re-dispatch', () => withProject(root => {
       writeIssues(root, 'coding');
       const fp = itemFingerprintOf('UP-001', [target], completeIssue);
-      const inputs = { phase: 'coding', checks: [], reportValidity: 'PASS' as const, reviewReportText: null, phaseIssues: readPhaseRepairIssues(root, FEATURE, 'coding'), verifierReportText: verification() };
+      const inputs = { phase: 'coding', checks: [], reportValidity: 'PASS' as const, reviewReportText: null, phaseIssues: signCurrentIssues(root), verifierReportText: verification() };
       assert.strictEqual(buildSummaryRepairCandidates({ ...inputs, declinedFingerprints: new Set([fp]), verifierSubjectCurrent: false }).length, 0);
       writeIssues(root, 'coding', issue(target, '`build.log:1`', 'NEW-ID'));
-      const renamed = { ...inputs, phaseIssues: readPhaseRepairIssues(root, FEATURE, 'coding'), verifierReportText: verification('confirmed', 'NEW-ID'),
+      const renamed = { ...inputs, phaseIssues: signCurrentIssues(root), verifierReportText: verification('confirmed', 'NEW-ID'),
         declinedIssues: [{ id: 'UP-001', summary: completeIssue, files: [target], source_phase: 'coding', item_fingerprint: fp }] };
       assert.strictEqual(buildSummaryRepairCandidates({ ...renamed, verifierSubjectCurrent: false }).length, 0);
       assert.strictEqual(buildSummaryRepairCandidates({ ...renamed, verifierSubjectCurrent: true })[0]?.item_fingerprint, fp, 'fresh subject cannot refresh identity by renaming');
       assert.notStrictEqual(buildSummaryRepairCandidates({ ...renamed, declinedIssues: [{ ...renamed.declinedIssues[0], source_phase: 'ut' }], verifierSubjectCurrent: true })[0]?.item_fingerprint, fp, 'other source phase is not an identity alias');
       writeIssues(root, 'coding', issue(target, '`build.log:1`', 'NEW-ID').replace('与当前契约冲突', '显示另一个独立问题'));
-      const distinct = buildSummaryRepairCandidates({ ...renamed, phaseIssues: readPhaseRepairIssues(root, FEATURE, 'coding'),
+      const distinct = buildSummaryRepairCandidates({ ...renamed, phaseIssues: signCurrentIssues(root),
         verifierReportText: verification('confirmed', 'NEW-ID').replace('与当前契约冲突', '显示另一个独立问题'), verifierSubjectCurrent: true });
       assert.strictEqual(distinct.length, 1, 'a different confirmed complete issue must remain actionable');
       assert.notStrictEqual(distinct[0].item_fingerprint, fp, 'generic same fix cannot merge distinct complete issues');

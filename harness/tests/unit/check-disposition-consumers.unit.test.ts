@@ -542,10 +542,10 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         assert(cli.out.includes('Verdict: PASS'), cli.out);
         assert.strictEqual(summary.verdict, 'PASS');
         assert.strictEqual(summary.blocker_count, 0);
-        assert.strictEqual(cli.status, 1, '没有独核时公开出口仍报告未完成');
-        assert.strictEqual(summary.closure_status, 'open');
+        assert.strictEqual(cli.status, 0, '普通 Review 和事实齐备即可从公开入口完成');
+        assert(!summary.verifier_request && !summary.verifier_subject_id);
         const current = completedCheckResultsFromOutput(cli.out).find(result => result.phase === 'review');
-        assert.deepStrictEqual(current?.evaluation.disposition.completionBlocking.map(problem => problem.id), ['attestation_present']);
+        assert.deepStrictEqual(current?.evaluation.disposition.completionBlocking.map(problem => problem.id), []);
         const retired = new Set(['context_exploration_files_inspected_min', 'context_exploration_searches_min',
           'context_exploration_subagents_used']);
         assert(script.checks.every(check => !retired.has(check.id)), cli.out);
@@ -562,6 +562,12 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           const checks = checkFactsArtifact(root, feature, 'review', { frameworkRoot, factsContext: entry.factsContext, resolvedInputs });
           assert(checks.some(check => check.id === id && check.status === 'FAIL' && isBlockingCheck(check)), JSON.stringify(checks));
           assert.strictEqual(resolveVerdictFromChecks(checks), 'FAIL', JSON.stringify(checks));
+          if (id === 'context_exploration_facts_ready') {
+            const rejected = runCli(root, args);
+            assert.equal(rejected.status, 1, rejected.out);
+            assert(!completedCheckResultsFromOutput(rejected.out).some(result => result.evaluation.completed
+              && !result.evaluation.disposition.completionBlocking.length));
+          }
         }
       } finally { cleanup(); }
     },

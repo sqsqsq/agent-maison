@@ -206,11 +206,13 @@ export function coveredReviewPaths(report: string, candidates: readonly string[]
 /** Files explicitly used by the typed design or named in this feature's review coverage. */
 export function implementationReviewReferences(projectRoot: string, feature: string, options: {
   frameworkRoot?: string; resolvedInputs?: ResolvedPhaseInputs; featureSpec?: Pick<FeatureSpec, 'feature' | 'referenceClosure'>;
+  includeEvidenceManifests?: boolean;
 } = {}): string[] {
   if (options.featureSpec && options.featureSpec.feature !== feature) throw new Error('review reference feature subject mismatch');
   const { SpecLoader } = require('./spec-loader') as typeof import('./spec-loader');
   const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
   const { getSectionContent } = require('./markdown-parser') as typeof import('./markdown-parser');
+  const { isPhaseEvidenceManifestPath } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
   const reportFile = resolveFeatureArtifact(projectRoot, feature, 'review-report.md').actualPath;
   const spec = options.featureSpec ?? new SpecLoader(projectRoot, undefined, undefined,
     options.frameworkRoot ?? resolveProbeFrameworkRoot(projectRoot)).loadFeatureSpec(feature, options.resolvedInputs);
@@ -229,7 +231,7 @@ export function implementationReviewReferences(projectRoot: string, feature: str
       } catch { /* Unusable text references are not source bindings. */ }
     }
   } catch { /* Existing report and input readers still diagnose missing review evidence. */ }
-  return [...references].sort();
+  return [...references].filter(file => options.includeEvidenceManifests || !isPhaseEvidenceManifestPath(file)).sort();
 }
 
 export function featureReviewCoverageDisclosure(projectRoot: string, feature: string): string {

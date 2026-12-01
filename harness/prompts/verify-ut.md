@@ -329,7 +329,7 @@ verification_result:
 
 ## 终态块（唯一版本化结论出口 · 必填）
 
-若 testability-audit 在既有 YAML 外附 `## 问题清单`，逐条读责任产物、实际源码/日志与双方依据。复用 `issue-verification` fenced 块：`- issue: <原ID>`、`verdict: confirmed|refuted|unclear`、`evidence: <责任文件名 + 材料给出的完整问题/依据＋修复建议原文 + 具体判断依据>`；无提案不补块。该诊断不抹掉真实编译/执行 FAIL 或未执行检查。可按现有契约合法测试的误判须 refuted，不借诊断擅改产品/验收。事实拒修以原 `repair_candidate:<指纹>` 为 issue、evidence 含完整拒修依据，目标冲突仍核原文引文。
+若本轮签发的 testability-audit 在既有 YAML 外附 `## 问题清单`，逐条对照当前表、责任产物、实际源码/日志与已有的双方依据。复用 `issue-verification` fenced 块，填写 `- issue: <当前表的问题 ID>`、`verdict: confirmed|refuted|unclear`、`evidence: <责任文件定位和用自己的话说明的当前事实及裁决依据>`。同号问题已变时重新核实。无提案不补块。该诊断不抹掉真实编译/执行 FAIL 或未执行检查。可按现有契约合法测试的误判须 refuted，不借诊断擅改产品/验收。事实拒修以原 `repair_candidate:<指纹>` 为 `issue`，用自己的话在 `evidence` 中说明核对的当前事实和裁决依据。目标冲突仍核「」内的目标原文。
 
 > 运行时可在原 request JSON 前附已签复核范围。按 JSON（`kind: "maison_verifier_request"`）
 > 内的 `prompt_path` 读取本轮磁盘材料 `ai-prompt.md`。

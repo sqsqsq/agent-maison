@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.1",
+  "kind": "maison_verifier_request",
+  "subject_id": "1299e23650b175f67ec6d0fd079f5cd49674194295fede35dfd80ce9b94b6285",
+  "feature": "cu-YmMtb3BlbkNhcmQtMgBiYy1vcGVuQ2FyZC0yLW9wZW4tY2FyZC1mbG93",
+  "phase": "ut",
+  "prompt_path": "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/ut/reports/ai-prompt.md",
+  "prompt_sha256": "622dce67fe2108bc71710eca094325d6759dd4efabd02fdf61c5e7d74f758aa5",
+  "material_sha256": "adec2e6ddb9c620cdc8974a0b6ee9a1644961ea92453a1c11459382d520af3e3",
+  "gate_fingerprint": "3.1.0:8a0da9d009d8",
+  "source_commit_sha": "e2d90ac5d9e7cf1b10f5dc91da55d2b220f32521",
+  "worktree_digest": "a76e50bbd73a321f"
+}

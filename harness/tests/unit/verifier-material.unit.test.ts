@@ -52,11 +52,18 @@ import { createIndependentQuestioningResult, describeQuestioningChanges, require
 import { setupRunlessProject } from './execution-scope.unit.test';
 import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
 import { loadResolvedProfile } from '../../profile-loader';
+import { loadWorkflowSpec } from '../../workflow-loader';
 import { fixture as codingFixture } from './standalone-coding-review.unit.test';
 import { buildGoalManifestFromInput, computeManifestIdentityFields, diffManifestIdentityFields } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 
 const FEATURE = 'vm-fixture';
+
+function explicitReviewVerifier(frameworkRoot: string) {
+  const workflow = loadWorkflowSpec(frameworkRoot, 'obligation-driven');
+  return { ...workflow, artifacts: workflow.artifacts?.map(artifact => artifact.id === 'review'
+    ? { ...artifact, verifier_prompt: 'prompts/verify-review.md' } : artifact) };
+}
 
 function mkProject(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-verifier-material-'));
@@ -114,20 +121,23 @@ const cases: Array<{ name: string; run: () => void }> = [
           { phase, feature, phaseRule: loader.loadPhaseRule(phase), featureSpec: loader.loadFeatureSpec(feature) },
           buildScriptReport(phase, feature, root, []), { phaseIssues, goalBrief: null, resolvedProfile });
         const current = prepare('review', readPhaseRepairIssues(root, feature, 'review', { frameworkRoot }));
-        assert(current.prompt.includes('本轮已签发问题原表及相关文件的条目：CR-101。'));
-        assert(current.prompt.includes('另须在 evidence 完整引用原问题摘要的条目：CR-102。'));
+        assert(current.prompt.includes('以当前 request 中已签发的问题表及相关原件为准'));
+        assert(!current.prompt.includes('完整引用原问题摘要'));
         const reviewReports = featurePhaseReportsDir(root, feature, 'review', frameworkRoot);
         put(root, path.relative(root, path.join(reviewReports, 'ai-prompt.md')), current.prompt);
         const script = generateScriptReport(path.join(frameworkRoot, 'harness'), 'review', feature, root, [], frameworkRoot);
         const signed = writeRunSummaryBase(root, script, frameworkRoot, { verifierMaterial: current.material,
           verifierPlan: { mode: 'enabled', reason: 'policy_required', verifier_prompt: 'prompts/verify-review.md', message: 'fixture' } });
         assert(signed.verifier_subject_id);
+        const lateEvidence = `doc/features/${feature}/late-review-evidence.md`;
+        put(root, lateEvidence, '迟到的反证。\n');
         const refreshed = refreshVerifierRequestContext({ projectRoot: root, frameworkRoot, feature, phase: 'review', runId: 'bound-review',
-          additionalContextFiles: [{ label: additional, content: '额外权威证据。' }] });
+          workflow: explicitReviewVerifier(frameworkRoot),
+          additionalContextFiles: [{ label: lateEvidence, content: '迟到的反证。\n' }] });
         assert(refreshed?.verifier_subject_id && refreshed.verifier_subject_id !== signed.verifier_subject_id);
         const refreshedPrompt = fs.readFileSync(path.resolve(root, refreshed.ai_prompt!), 'utf8');
-        assert(refreshedPrompt.includes('本轮已签发问题原表及相关文件的条目：CR-101、CR-102。'));
-        assert(!refreshedPrompt.includes('另须在 evidence 完整引用原问题摘要的条目：CR-102。'));
+        assert(refreshedPrompt.includes('以当前 request 中已签发的问题表及相关原件为准'));
+        assert(!refreshedPrompt.includes('完整引用原问题摘要'));
         for (const phase of ['spec', 'plan'] as const) {
           const target = `doc/features/${feature}/${phase}/${phase}.md`;
           put(root, target, '# 当前要求\nAC-1 确有可见取值。\n');
@@ -142,14 +152,14 @@ const cases: Array<{ name: string; run: () => void }> = [
           const issued = prepare(phase, findings);
           assert(issued.material.files.some(file => file.path === target));
           assert(!issued.material.files.some(file => file.path === reportFile), 'the verifier output is not signed as its own issue source');
-          assert(issued.prompt.includes('另须在 evidence 完整引用原问题摘要的条目：contract_fact。'));
-          assert(issued.prompt.includes('verification_result.checks 对应 details 全文；suggestion 全文'));
+          assert(issued.prompt.includes('同一份交回中的唯一原题号'));
+          assert(!issued.prompt.includes('verification_result.checks 对应 details 全文'));
           const entries = [{ issue: 'contract_fact', verdict: 'confirmed' as const, evidence: `${target} 核对到缺真实入口` }];
           assert(reviewIssueDiagnosis(findings.rows[0], entries, {}), 'same check ID and source path alone do not bind the generated finding');
-          entries[0].evidence = `${target}.bak | ${details}；${suggestion}`;
-          assert(reviewIssueDiagnosis(findings.rows[0], entries, {}), 'the full summary still needs the real authoritative target');
-          entries[0].evidence = `${target} | ${details}；${suggestion}`;
-          assert.equal(reviewIssueDiagnosis(findings.rows[0], entries, {}), null);
+          const signedIssueIds = ['contract_fact'];
+          assert.equal(reviewIssueDiagnosis(findings.rows[0], entries, { signedIssueIds }), null);
+          entries[0].evidence = `${target}.bak 核对到缺真实入口`;
+          assert(reviewIssueDiagnosis(findings.rows[0], entries, { signedIssueIds }), 'a signed row still needs the real authoritative target');
         }
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
@@ -350,6 +360,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         const label = 'refusal-counterevidence.md', content = 'Retain the complete contrary argument after the original review.';
         put(root, label, content);
         const renewed = refreshVerifierRequestContext({ projectRoot: root, frameworkRoot, feature, phase, runId: manifest.run_id,
+          workflow: explicitReviewVerifier(frameworkRoot),
           additionalContextFiles: [{ label, content }] });
         assert(renewed?.verifier_subject_id && renewed.verifier_subject_id !== signed.verifier_subject_id);
         const updated = readVerifierMaterialOrNull(reportsDir, renewed.verifier_subject_id);
@@ -619,40 +630,6 @@ const cases: Array<{ name: string; run: () => void }> = [
             'a bad reference is diagnosed without reading it or dropping valid material');
         }
       } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-    },
-  },
-  {
-    name: '5ea729d4 only Testing receives device retest verdict requests while Spec keeps the bound originals',
-    run: () => {
-      const root = mkProject();
-      const frameworkRoot = path.resolve(__dirname, '../../..');
-      const retest = require('../../scripts/utils/testing-trace-gates') as typeof import('../../scripts/utils/testing-trace-gates');
-      const readPending = retest.readPendingTestingRetests;
-      try {
-        const trace = put(root, 'device/original-trace.json', 'recorded device failure');
-        const plan = put(root, 'device/original-plan.md', 'steps and expected result');
-        const candidate = put(root, 'device/retest-trace.json', 'recorded retest counterevidence');
-        retest.readPendingTestingRetests = () => [{
-          route: { caseId: 'TC-001', stepIndex: 4 } as ReturnType<typeof readPending>[number]['route'],
-          tracePath: trace, derivedPlanPath: plan, behavior: 'the original behavior still needs independent evidence',
-          acceptance: [], candidateEvidence: [candidate], reviewCandidates: [],
-        }];
-        for (const phase of ['spec', 'testing'] as const) {
-          const input = { projectRoot: root, frameworkRoot, feature: FEATURE, phase, runId: 'existing-run' };
-          const files = collectCurrentAcceptanceEvidence(input);
-          const prompt = assembleAIPrompt(path.join(frameworkRoot, 'harness'), root, phase, FEATURE, files, '{}', '',
-            undefined, undefined, frameworkRoot, { templateText: '{context_files}' });
-          const material = buildVerifierMaterialView({ ...input, gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [], contextFiles: files });
-          for (const file of [trace, plan, candidate]) {
-            const relative = path.relative(root, file).replace(/\\/g, '/');
-            assert(prompt.includes(relative) && material.files.some(entry => entry.path === relative),
-              `${phase}: the existing trace, plan and retest counterevidence must remain navigable and bound`);
-          }
-          assert.equal(prompt.includes('testing_failure_routing_TC-001_s4'), phase === 'testing');
-          assert.equal(prompt.includes('在原issue-verification逐条给refuted/confirmed/unclear'), phase === 'testing');
-          assert.equal(prompt.includes('the original behavior still needs independent evidence'), phase === 'testing');
-        }
-      } finally { retest.readPendingTestingRetests = readPending; fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
     },
   },
   {

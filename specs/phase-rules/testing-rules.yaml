@@ -6,7 +6,6 @@
 #
 # 消费者:
 #   - framework/harness/scripts/check-testing.ts  (脚本 Harness, 确定性检查)
-#   - framework/harness/prompts/verify-testing.md (AI Harness, 语义级检查)
 # ============================================================================
 
 phase: testing
@@ -33,8 +32,7 @@ structure_checks:
   negative_verdict_closure:
     description: >
       负面产品裁决闭环门禁（blind-visual-hardening d1）：测试结论=不达标 → BLOCKER FAIL，
-      testing 不得闭环推进。report_conclusion_with_verdict 只验声明行可机读（report_validity
-      语义），本门禁是产品裁决传播——与 review 侧 negative_verdict_closure 同语义。
+      手写或导入报告声明不达标时保留该负面结果；机器报告显示执行事实与当前阶段结果来源。
 
   upstream_verdict_gate:
     description: >
@@ -311,8 +309,7 @@ structure_checks:
 
   pass_rate_calculated:
     description: >
-      「通过率统计」必须包含各优先级的通过率数值，
-      以及总体通过率
+      「通过率统计」包含各优先级和总体执行通过率，并与实际执行结果、跳过和通道证据对账。
     severity: BLOCKER
     rule:
       file: "test-report.md"
@@ -340,8 +337,8 @@ structure_checks:
 
   report_conclusion_with_verdict:
     description: >
-      报告结论必须包含明确的判定：达标 / 有条件达标 / 不达标，
-      并引用通过率数据
+      生成报告指向同轮阶段汇总，并展示各项原生执行和采集证据。
+      手写或导入报告引用执行结果，并明确声明达标、有条件达标或不达标。
     severity: BLOCKER
     rule:
       file: "test-report.md"

@@ -105,10 +105,10 @@
      ```issue-verification
      - issue: CR-001
        verdict: confirmed
-       evidence: SelectBankCardPage.ets | 补 onDisappear/shouldDismiss 复位状态机
+       evidence: SelectBankCardPage.ets | 页面离开时未清空 shouldDismiss，重进后会沿用旧值
      - issue: CR-002
        verdict: refuted
-       evidence: OpenCardFlow.ets | 消费 upsertCard 的 duplicated 字段并提示
+       evidence: OpenCardFlow.ets | 已读取 upsertCard 的 duplicated 字段并展示重复绑卡提示
      ```
 
      verdict 取值：`confirmed`（打开源码确认问题真实存在）/ `refuted`（误报）/
@@ -116,8 +116,8 @@
      无法完成查阅或证据不足时如实列 unclear 并在正文说明缺口，不猜结果、不为了产候选改成 confirmed。
      对确已核实真实修复对象及成因负责方的条目，可在同一条目追加既有责任字段 `repair_owner: <实际负责阶段>`。它只定位责任，不授写权；coding 处理测试兼容问题仍须经过原请求授权与 `coding_existing_test_preserved`，测试验证仍由真实职责签发。目标若仍是报错页/诊断文件、真正需改的是 spec/plan 等责任产物，不能只填 owner 覆盖路径：应 unclear/refuted，要求原报告更正「涉及文件」为真实修复对象后再核。缺该字段的旧 issue/verdict/evidence 继续按真实对象契约读取，不默认 coding。
      合法 refuted/unclear 不产生候选；漏行、重复冲突、非法 verdict 或绑定错行属于正文缺口。
-     `evidence` 必填。定位当前涉及文件，说明实际触发条件、查到的行为及裁决依据。
-     本轮签发材料绑定的问题表用 issue ID 定位。先前或未绑定的问题表另引该行完整修复建议（缺该列时引问题描述），用于区分同一文件里的不同缺陷。
+      `evidence` 必填。定位当前涉及文件，用自己的话说明实际触发条件、查到的行为及裁决依据。
+      按本轮签发材料绑定的当前问题表和 issue ID 逐条核实。同一编号的实际问题已经变化时，须核实新问题，旧裁决失效。
      行号用于定位，文件身份以实际路径为准。
      若简报包含该问题的拒修依据，先按同一目标与实测证据核对；旧 subject 的报告不能替当前调用重确认拒修项。
 

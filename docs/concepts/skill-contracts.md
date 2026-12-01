@@ -16,7 +16,7 @@ runtime 在现有 preInvokeWriteSnap 后、解析/提示/Agent 前准备本阶�
 
 本批在 checks 项新增可选 `acceptance_ids`/`affected_files`；其余原 checks 和 issue-verification 字段复用。旧合法报告缺字段时保留原发现，回原独立 verifier 批量补核；建议显式用 `acceptance_ids: []`，不静默丢弃实质问题。
 
-spec/plan 的实质问题直接来自当前 verifier 的 `verification_result.checks`；明确验收 ID、真实目标与当前证据后，由同次独立 issue-verification 核实。报告不进入自身 material，证据按当前材料已登记的原文或 identity-neutral 摘要语义绑定；仅身份变化不误废弃已核问题，真实目标/预期变化仍失效，不另设摘要账本。原有拒修账本/goal brief 回送理由，历史确认不能覆盖未读的新理由。具名 Page 方法定位不等于 UT 可执行，真实 unit/both 义务仍须由实际入口与执行证据兑现。
+spec/plan 的实质问题直接来自当前 verifier 的 `verification_result.checks`。明确验收 ID、真实目标和当前证据后，由同份独立交回中的 `issue-verification` 按唯一 check ID 核实。`evidence` 定位修复对象并说明当前事实与裁决依据。报告不进入自身 material。问题在另一产物时，按本轮签发的当前来源和问题校验，证据文件仍按已登记的原件或 identity-neutral 摘要校验。仅身份变化不误废弃已核问题，同号问题的真实内容或预期变化会使旧裁决失效。原有拒修账本和 goal brief 回送理由，历史确认不能覆盖未读的新理由。具名 Page 方法定位不等于 UT 可执行，真实 unit/both 义务仍须由实际入口与执行证据兑现。
 
 ## 输入与 capability
 

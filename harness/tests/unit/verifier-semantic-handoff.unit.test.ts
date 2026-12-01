@@ -6,13 +6,13 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featurePhaseReportsDir } from '../../config';
 import { readVerifierSemanticIssues, phaseIssuesForVerifierSubject, verifiedPhaseRepairIssues, verifiedPhaseDesignFindings, readVerifiedPhaseDesignFindings, projectDesignFindingsIntoSummary, findUnreadableDiagnosisChecks } from '../../scripts/utils/repair-candidates';
-import { buildVerifierMaterialView, writeVerifierMaterial, verifierMaterialFileMatchesCurrent } from '../../scripts/utils/verifier-material';
-import { verifierReportMdFilename } from '../../scripts/utils/verifier-subject';
+import { buildVerifierMaterialView, verifierMaterialFileMatchesCurrent } from '../../scripts/utils/verifier-material';
 import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
 import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
 import { evidenceEntryMatchesCurrentFile, IDENTITY_NEUTRAL_EVIDENCE } from '../../scripts/utils/phase-evidence-manifest';
 import type { HarnessRunSummary } from '../../scripts/utils/types';
-import { publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
+import { issueFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
+import { loadVerifierEvidenceForSubject, verifierReportItemGaps, verdictReportTextWithOriginals } from '../../scripts/utils/verifier-evidence';
 import { evaluateAcceptanceFlowStructure } from '../../scripts/utils/p0-semantic-gates';
 import { canProduceVerifierRequest } from '../../scripts/utils/verifier-plan';
 
@@ -21,7 +21,6 @@ const source = path.join(__dirname, '../fixtures/host-recovery-history/20261023/
 const feature = 'cu-YmMtb3BlbkNhcmQtMgBiYW5rLWNhcmQtb3BlbmluZy1mbG93';
 const featureDir = 'doc/features/bc-openCard-2/bank-card-opening-flow';
 const blueprint = 'doc/features/bc-openCard-2/blueprint/component-blueprint.yaml';
-const subject = '7'.repeat(64);
 
 export function currentFinding(root: string, mutate?: (finding: Record<string, unknown>) => void) {
   const reports = featurePhaseReportsDir(root, feature, 'plan', frameworkRoot);
@@ -42,13 +41,12 @@ export function currentFinding(root: string, mutate?: (finding: Record<string, u
   return { reports, original, report: '```yaml\n' + YAML.stringify(parsed) + '```\n' };
 }
 
-export function confirm(root: string, report: string, verdict = 'confirmed') {
-  const proposal = readVerifierSemanticIssues(root, feature, 'plan', report, '(current verifier)', frameworkRoot);
+function confirm(root: string, report: string, verdict = 'confirmed') {
+  const body = report + '\n```issue-verification\n' + YAML.stringify([{ issue: 'reference_crosscheck', verdict,
+    repair_owner: 'external', evidence: 'component-blueprint.yaml 对本项少了跳转失败的边界处理。' }]) + '```\n';
+  const proposal = readVerifierSemanticIssues(root, feature, 'plan', body, '(current verifier)', frameworkRoot);
   assert(proposal?.rows.length);
-  const text = report + '\n```issue-verification\n- issue: reference_crosscheck\n  verdict: ' + verdict
-    + '\n  repair_owner: external\n  evidence: component-blueprint.yaml | ' + proposal.rows[0].summary + '\n```\n'
-    + `<!-- maison-verifier-result:v1 -->\nverifier_subject_id: ${subject}\nverdict: PASS\nblocker_count: 0\n<!-- /maison-verifier-result:v1 -->\n`;
-  return { proposal, text };
+  return { proposal: { ...proposal, signedIssueIds: proposal.rows.map(row => row.id) }, text: body };
 }
 
 const cases: Array<{ name: string; run(root: string): void }> = [
@@ -72,11 +70,11 @@ const cases: Array<{ name: string; run(root: string): void }> = [
     const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature, phase: 'plan', gateFingerprint: null,
       phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal.evidenceFiles, resolvedInputs });
     assert(!material.files.some(file => file.path.includes('verifier.report.')), '报告不能成为自身材料');
-    writeVerifierMaterial(data.reports, subject, material);
-    fs.writeFileSync(path.join(data.reports, verifierReportMdFilename(subject)), text);
+    const subject = issueFixtureVerifierMaterial(root, data.reports, material);
+    const { mdPath } = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: data.reports, feature, phase: 'plan', subjectId: subject, reportText: text });
     const issues = phaseIssuesForVerifierSubject(root, feature, 'plan', subject, frameworkRoot);
     assert.equal(issues?.rows.length, 1, JSON.stringify({ issues, mismatches: proposal.evidenceFiles.filter(file => material.files.find(entry => entry.path === file.label)?.sha256 !== require('crypto').createHash('sha256').update(file.content).digest('hex')).map(file => file.label) }));
-    const findings = verifiedPhaseDesignFindings({ phaseIssues: issues, verifierReportText: text });
+    const findings = verifiedPhaseDesignFindings({ phaseIssues: issues, verifierReportText: fs.readFileSync(mdPath, 'utf8') });
     assert.equal(findings.length, 1);
     assert.deepEqual(findings[0].artifacts.sort(), [blueprint, featureDir + '/change-unit.yaml'].sort());
     const summary = { blockers: [], blocker_count: 0, verdict: 'PASS' } as unknown as HarnessRunSummary;
@@ -107,6 +105,36 @@ const cases: Array<{ name: string; run(root: string): void }> = [
       assert.equal(issues?.diagnostics?.length ?? 0, acceptance.length ? 1 : 0);
     }
   } },
+  { name: 'a carried design finding keeps its own answer and cannot borrow one from another return', run(root) {
+    const data = currentFinding(root);
+    const { proposal, text } = confirm(root, data.report);
+    const phase = 'plan';
+    const input = { projectRoot: root, frameworkRoot, feature, phase };
+    const material = buildVerifierMaterialView({ ...input, gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal.evidenceFiles });
+    const old = issueFixtureVerifierMaterial(root, data.reports, material);
+    const currentSubject = issueFixtureVerifierMaterial(root, data.reports, material, 'ai-prompt-current.md');
+    const table = '| id | status | severity | 证据 |\n|---|---|---|---|\n';
+    const previous = publishFixtureVerifierEvidence({ ...input, reportsDir: data.reports, subjectId: old,
+      reportText: table + '| reference_crosscheck | FAIL | MAJOR | 导航交回缺可观测失败路径 |\n' + text });
+    const original = path.relative(root, previous.mdPath).replace(/\\/g, '/');
+    const marked = table + `| reference_crosscheck | FAIL | MAJOR | [原核验](<${original}#L3>) |\n`;
+    const inspect = (reportText: string) => {
+      publishFixtureVerifierEvidence({ ...input, reportsDir: data.reports, subjectId: currentSubject, reportText });
+      const loaded = loadVerifierEvidenceForSubject(root, feature, phase, currentSubject, input);
+      assert(loaded.ok);
+      const body = verdictReportTextWithOriginals({ ...input, currentSubject }, loaded.evidence);
+      const issues = phaseIssuesForVerifierSubject(root, feature, phase, currentSubject, frameworkRoot);
+      return { candidates: verifiedPhaseRepairIssues({ phaseIssues: issues, verifierReportText: body }),
+        gaps: verifierReportItemGaps({ ...input, currentSubject, templateText: '- reference_crosscheck' }, loaded.evidence) };
+    };
+    assert.equal(inspect(marked).candidates.length, 1, 'the unchanged original contributes its paired issue and answer');
+    const alteredDetails = currentFinding(root, finding => { finding.suggestion = '校正另一项导航的边界和失败出口。'; }).report;
+    const newProblemOldAnswer = inspect(marked + alteredDetails);
+    assert.equal(newProblemOldAnswer.candidates.length, 0, 'a locally defined question cannot attach a prior same-ID answer');
+    const oldProblemNewAnswer = inspect(marked + text.slice(text.indexOf('```issue-verification')));
+    assert.equal(oldProblemNewAnswer.candidates.length, 0, 'a new answer cannot attach to an imported same-ID question');
+    assert(oldProblemNewAnswer.gaps.some(gap => /不同交回/.test(gap)));
+  } },
   { name: '3bc1f4ed spec reports an unobservable acceptance result through the existing verified design-authority route', run(root) {
     const acceptance = featureDir + '/acceptance.yaml';
     const file = path.join(root, acceptance);
@@ -133,14 +161,14 @@ const cases: Array<{ name: string; run(root: string): void }> = [
     assert.equal(proposal?.rows.length, 1);
     const body = (owner: string) => report + '\n```issue-verification\n' + YAML.stringify([{
       issue: 'acceptance_testable', verdict: 'confirmed', repair_owner: owner,
-      evidence: 'component-blueprint.yaml acceptance.yaml | ' + proposal!.rows[0].summary,
+      evidence: 'component-blueprint.yaml acceptance.yaml 核对后发现读取的界面状态不足以观测存下来的记录。',
     }]) + '```\n';
     const reports = featurePhaseReportsDir(root, feature, 'spec', frameworkRoot);
     fs.mkdirSync(reports, { recursive: true });
     fs.writeFileSync(path.join(reports, 'summary.json'), JSON.stringify({ report_validity: 'PASS' }));
     const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature, phase: 'spec', gateFingerprint: null,
       phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal!.evidenceFiles });
-    writeVerifierMaterial(reports, subject, material);
+    const subject = issueFixtureVerifierMaterial(root, reports, material);
     const publish = (owner: string) => publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: reports, feature,
       phase: 'spec', subjectId: subject, verdict: 'FAIL', reportText: body(owner) });
     publish('spec');
@@ -186,7 +214,8 @@ const cases: Array<{ name: string; run(root: string): void }> = [
     for (const verdict of ['confirmed', 'refuted', 'unclear']) {
       const { proposal, text } = confirm(root, data.report, verdict);
       assert.equal(verifiedPhaseRepairIssues({ phaseIssues: proposal, verifierReportText: text }).length, verdict === 'confirmed' ? 1 : 0);
-      assert.equal(verifiedPhaseDesignFindings({ phaseIssues: proposal, verifierReportText: text.replace('repair_owner: external', 'repair_owner: coding') }).length, 0,
+      const wrongOwner = text.replace('repair_owner: external', 'repair_owner: coding');
+      assert.equal(verifiedPhaseDesignFindings({ phaseIssues: { ...proposal, reportText: wrongOwner }, verifierReportText: wrongOwner }).length, 0,
         '修复对象是蓝图/CU，不能交当前实现者自批');
     }
   } },

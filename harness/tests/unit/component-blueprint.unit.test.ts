@@ -865,6 +865,25 @@ export function runAll(): UnitCaseResult[] {
     assert(rejected.status === 1 && /verification request must retain the original requested result/.test(rejected.stderr), rejected.stderr + rejected.stdout);
     assert(fs.readFileSync(originalPath).equals(originalBytes), '正式准备与反例均不得改写原请求');
   }, { automaticStorage: true, requestSuffix: '\n\n' })));
+  results.push(test('B1 public review matches the original user quote across whitespace', () => withPublicSmallBlueprint(({ root, prepareBoundRequest, requestCli }) => {
+    const { requestFile } = prepareBoundRequest('doc/reports/quote-review');
+    const prepared = requestCli(['--phase', 'review', '--request-file', requestFile, '--prepare-request']);
+    assert(prepared.status === 0, prepared.stderr + prepared.stdout);
+    const review = JSON.parse(prepared.stdout);
+    const command = ['--phase', 'review', '--request-file', path.relative(root, review.requestFile), '--report-dir', path.relative(root, review.reportDir)];
+    for (const [quote, status] of [['「已有列表 应用已定筛选规则」', 'PASS'], ['「已有列表 使用新筛选规则」', 'FAIL'], ['「 」', 'FAIL']]) {
+      fs.writeFileSync(review.inputs.review_report, [
+        '# Review', '## 审查范围', 'src/filter.ts', '## 审查方法', '逐项对照用户原话', '## 问题清单', '无问题',
+        '## 问题统计', '| 严重程度 | 数量 |', '|---|---|', '| BLOCKER | 0 |', '| MAJOR | 0 |', '| MINOR | 0 |', '| INFO | 0 |',
+        '## 修复建议', '无', '## 原请求验收对照', '| 验收项 | 原用户依据 | 当前承诺 | 结论 | 差异 |', '|---|---|---|---|---|',
+        `| AC-1 | ${quote} | 返回和冷启动后恢复最近筛选 | 保持 | 无 |`, '## 结论', '**审查结论**: 通过', '',
+      ].join('\n'));
+      const run = requestCli(command);
+      const report = JSON.parse(fs.readFileSync(path.join(review.reportDir, 'script-report.json'), 'utf8'));
+      const trace = report.checks.find((check: BlueprintRecord) => check.description === '专项审查逐项对照原用户请求');
+      assert(trace?.status === status, JSON.stringify(trace) ?? run.stderr + run.stdout);
+    }
+  }, { automaticStorage: true })));
   results.push(test('B1 shipped short example is consumable by the same checker with its exact source context', () => withTempProject((root) => {
     const sample = readYaml(path.resolve(__dirname, '../../schemas/examples/compact-blueprint.yaml'));
     const source = 'framework/harness/schemas/examples/compact-blueprint.source.txt';

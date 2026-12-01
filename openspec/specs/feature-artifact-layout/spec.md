@@ -558,7 +558,11 @@ There SHALL be exactly **one writer**: the agent that dispatched the verifier. T
 
 The subject partition SHALL be preserved: one file per subject, so no round can move, delete or overwrite another subject's file. A file whose terminal block echoes a different subject than its own name SHALL fail closed and SHALL NOT be repaired or moved. Stale files from superseded subjects SHALL be left in place; they are outside every consumer's read surface.
 
-Adjudication SHALL rest on exactly three facts: the file exists, the terminal block echoes `summary.verifier_subject_id`, and `verdict` agrees with `blocker_count` (`PASS` ⟺ zero). A conclusion fingerprint, a subagent identity, a stored invocation/result subject pair, and a publication state machine SHALL NOT be required. The single recovery action for any failure SHALL be to re-run the verifier and rewrite the report.
+Per-issue decisions SHALL identify the issue and the relevant file and give the verifier's own reasoning based on current evidence. A decision on a check in the same independent reply SHALL bind to the unique check ID in that reply. A decision on an issue in a separate artifact SHALL bind to the current issue and source covered by the issued request or its material. Reusing an ID for a substantively different issue invalidates the old decision. The verifier MAY explain the finding and its remedy in its own words.
+
+During partial re-verification the reply SHALL preserve each reused check's ID, status and severity and MAY summarize its evidence. When the reply replaces a report at the same path, the signed scope SHALL carry the reused check's original evidence and applicable findings and decisions. The machine reader SHALL recover those originals from the scope.
+
+The terminal verdict SHALL be accepted only when the file exists, the terminal block echoes `summary.verifier_subject_id`, and `verdict` agrees with `blocker_count` (`PASS` ⟺ zero). A conclusion fingerprint, a subagent identity, a stored invocation/result subject pair, and a publication state machine SHALL NOT be required. The single recovery action for a terminal verdict failure SHALL be to re-run the verifier and rewrite the report.
 
 The report SHALL NOT enter the evidence manifest protection set and SHALL NOT be hashed into the review closure attestation. Editing it after closure SHALL NOT mark any phase stale: the conclusion that closure adopted is already recorded in the summary, and a report whose modification is undetectable by design must not simultaneously act as a tamper tripwire.
 
@@ -604,7 +608,7 @@ The machine reader of per-check verdicts SHALL parse the formal §7.1 summary ta
 
 Only `PASS`, `FAIL` and `WARN` SHALL be recognized. Repeated consistent statements of the same check SHALL dedupe to one value. Conflicting statements, and statuses that are absent, placeholder or otherwise unrecognized, SHALL NOT be accepted and SHALL fall through to each consumer's existing unconfirmed / format-repair path; the reader SHALL NOT resolve a conflict by choosing the favourable `PASS`. Cell decoration (backticks, emphasis) SHALL be normalized, but the check id itself SHALL be preserved intact. After that normalization the whole cell SHALL match a single status **exactly**: scanning for the first status word inside the cell accepts a conflict (`PASS / FAIL`), a negation (`NOT PASS`) and an unfilled placeholder (`<PASS>`) as `PASS`, which is the same "choose the favourable value" the paragraph forbids.
 
-`end_to_end_driving`, `business_assertion_value` and `device_ac_delegation` SHALL share this one reader. The verifier SHALL NOT be asked to emit an extra PASS YAML block to compensate, and review's per-issue verification and evidence binding SHALL be unchanged — a summary-table PASS SHALL NOT substitute for a per-issue `confirmed`.
+`end_to_end_driving`, `business_assertion_value` and `device_ac_delegation` SHALL share this one reader. The verifier SHALL NOT be asked to emit an extra PASS YAML block to compensate. Review SHALL consume its per-issue verification and current issue binding. A summary-table PASS SHALL NOT substitute for a per-issue `confirmed`.
 
 Enforcement: `harness/scripts/utils/repair-candidates.ts`, `harness/scripts/utils/markdown-parser.ts`, `harness/prompts/verify-ut.md`
 

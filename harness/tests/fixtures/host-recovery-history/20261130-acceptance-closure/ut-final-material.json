@@ -1,0 +1,20 @@
+{
+  "phase": "ut",
+  "input_bindings_sha256": "682ca20383a2d410d9d0d1bad8c8aa04ebdf9f829156f32e0898317115993b6c",
+  "material_sha256": "adec2e6ddb9c620cdc8974a0b6ee9a1644961ea92453a1c11459382d520af3e3",
+  "gate_fingerprint": "3.1.0:8a0da9d009d8",
+  "files": [
+    {
+      "path": "02-Feature/WalletMain/src/ohosTest/ets/test/card_open_flow_ut.test.ets",
+      "sha256": "baf2d43190bd9797de25275a8e3cc3bec1d79f9b7388c87d18e96fb84fbedb1f"
+    },
+    {
+      "path": "doc/features/bc-openCard-2/bc-openCard-2-open-card-flow/acceptance.yaml",
+      "sha256": "041360c525d85b13518103658b27e15b07a72ccfa7514ca73c771cf05e2c0354"
+    }
+  ],
+  "script_checks": [
+    "[AC-29] 待引导卡号：take 得到完整卡号、持有位可读、再次 take 为空=PASS/MINOR",
+    "ut_hvigor_test=PASS/BLOCKER"
+  ]
+}

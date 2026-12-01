@@ -35,7 +35,7 @@ import {
   verifierReportItemGaps,
 } from '../../scripts/utils/verifier-evidence';
 import { buildVerifierMaterialView, writeVerifierMaterial } from '../../scripts/utils/verifier-material';
-import { assembleAIPrompt, generateScriptReport, readVerifierItemReviewPrompt } from '../../scripts/utils/report-generator';
+import { assembleAIPrompt, generateScriptReport, readVerifierItemReviewPrompt, type VerifierItemReview } from '../../scripts/utils/report-generator';
 import { resolveCompletionDisposition } from '../../scripts/utils/verify-feature-completion';
 import { parseIssueVerificationBlock, verifierSemanticChecks } from '../../scripts/utils/repair-candidates';
 import { writeRunSummaryBase } from '../../harness-runner';
@@ -47,6 +47,7 @@ import { collectReceiptProjectionFacts } from '../../scripts/utils/receipt-scaff
 import { verifierModeOf } from '../../scripts/utils/revalidate';
 import {
   fixtureSubjectId,
+  issueFixtureVerifierMaterial,
   publishFixtureVerifierEvidence,
   renderResultBlock,
 } from '../utils/verifier-evidence-fixture';
@@ -576,9 +577,83 @@ export function caseB04V6_snapshotFallbackGuards(): void {
 }
 
 const CASES: Array<{ name: string; fn: () => void }> = [
+  { name: 'same-subject partial review restores original evidence without requiring a verbal copy', fn: () => {
+    withClosureHost(({ root, reportsDir }) => {
+      const harnessRoot = path.join(FRAMEWORK_ROOT, 'harness');
+      const verifierPrompt = 'prompts/verify-spec.md';
+      const template = fs.readFileSync(path.join(harnessRoot, verifierPrompt), 'utf8');
+      const rules = 'controlled fixture phase rules';
+      const acceptance = `doc/features/${FEATURE}/acceptance.yaml`;
+      const spec = `doc/features/${FEATURE}/spec/spec.md`;
+      fs.writeFileSync(path.join(root, acceptance), 'criteria:\n  - id: AC-1\n    description: Verify the saved result.\n');
+      const checks = JSON.parse(fs.readFileSync(path.join(reportsDir, 'script-report.json'), 'utf8')).checks;
+      const script = generateScriptReport(harnessRoot, PHASE, FEATURE, root, checks, FRAMEWORK_ROOT);
+      const view = buildVerifierMaterialView({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase: PHASE,
+        gateFingerprint: null, phaseRuleText: rules, templateText: template, checks,
+        contextFiles: [acceptance, spec].map(label => ({ label, content: fs.readFileSync(path.join(root, label), 'utf8') })) });
+      const writerOptions = { verifierPlan: { mode: 'enabled' as const, reason: 'policy_required' as const,
+        verifier_prompt: verifierPrompt, message: 'real request for same-subject review' }, verifierMaterial: view };
+      const assemble = (itemReview?: VerifierItemReview) => assembleAIPrompt(
+        harnessRoot, root, PHASE, FEATURE, [], JSON.stringify(script), rules, undefined, undefined, FRAMEWORK_ROOT, { templateText: template, itemReview });
+      assemble();
+      const first = writeRunSummaryBase(root, script, FRAMEWORK_ROOT, writerOptions);
+      const publicPath = path.join(root, first.verifier_report!);
+      const table = '| id | status | severity | 证据 |\n|---|---|---|---|\n';
+      const originalEvidence = 'The current acceptance case has no executable expectation for the saved result.';
+      const originalCheck = { id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'], affected_files: [spec],
+        details: `\`${acceptance}:2\` requires checking the saved result, but \`${spec}:1\` does not specify how.`, suggestion: 'Write an observable acceptance expectation.' };
+      const originalIssue = { issue: originalCheck.id, verdict: 'confirmed', repair_owner: 'spec', evidence: `${spec} | The expected saved result is missing.` };
+      const details = (check: typeof originalCheck) => '\n```yaml\n' + YAML.stringify({ verification_result: { phase: PHASE, feature: FEATURE, checks: [check] } }) + '```\n';
+      const decisions = (...entries: Array<Omit<typeof originalIssue, 'repair_owner'> & { repair_owner?: string }>) =>
+        '\n```issue-verification\n' + YAML.stringify(entries) + '```\n';
+      const terminal = renderResultBlock(first.verifier_subject_id!, 'FAIL', 1);
+      fs.writeFileSync(publicPath, table + `| ${originalCheck.id} | FAIL | BLOCKER | ${originalEvidence} |\n`
+        + details(originalCheck) + decisions(originalIssue) + terminal);
+      const qualification = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase: PHASE,
+        currentSubject: first.verifier_subject_id, templateText: template, findings: [{ id: 'scenario_to_page' }] };
+      const plan = planVerifierItemReview({ ...qualification, currentMaterial: view });
+      assert(plan.scope.mode === 'partial' && plan.scope.reviewIds.join() === 'scenario_to_page', 'only the unanswered navigation check should reopen');
+      const focus = readVerifierItemReviewPrompt(assemble({ ...plan, currentReportPath: first.verifier_report! }));
+      assert(focus?.reusedRows[0]?.evidence === originalEvidence, 'the same report path should sign the old evidence without a self-link');
+      assert(writeRunSummaryBase(root, script, FRAMEWORK_ROOT, writerOptions).verifier_subject_id === first.verifier_subject_id,
+        'unchanged inputs should issue the partial scope for the same report subject');
+      const output = table + `| ${originalCheck.id} | FAIL | BLOCKER | No runnable expected value. |\n`
+        + '| scenario_to_page | PASS | MAJOR | The navigation entry is reachable. |\n';
+      const navigation = { issue: 'scenario_to_page', verdict: 'refuted', evidence: 'The current navigation reaches the correct entry.' };
+      const read = (text: string) => {
+        fs.writeFileSync(publicPath, text + '\n' + terminal);
+        const result = loadVerifierEvidence(root, FEATURE, PHASE, { frameworkRoot: FRAMEWORK_ROOT });
+        if (!result.ok) throw new Error(result.message);
+        return result.evidence;
+      };
+      const revised = read(output + decisions(navigation));
+      assert(verifierReportItemGaps(qualification, revised).length === 0, 'the same signed row must accept a short paraphrase');
+      const verifyOriginals = (evidence: typeof revised) => {
+        const interpreted = verdictReportTextWithOriginals(qualification, evidence);
+        const result = parseIssueVerificationBlock(interpreted).entries;
+        assert(interpreted.includes(originalEvidence) && verifierSemanticChecks(interpreted, PHASE, FEATURE).map(check => check.details).join() === originalCheck.details,
+          'the machine must read the actual original evidence and structured failure');
+        assert(result.length === 2 && result.some(entry => entry.evidence === navigation.evidence)
+          && result.some(entry => entry.evidence === originalIssue.evidence && entry.verdict === 'confirmed' && entry.repair_owner === 'spec'),
+        'the same-path original decision and newly reviewed decision must retain their own findings');
+      };
+      verifyOriginals(revised);
+      verifyOriginals(read(output + decisions(navigation, { ...originalIssue, verdict: 'refuted', evidence: 'Substituted reason.' })));
+      verifyOriginals(read(output + details({ ...originalCheck, details: 'Substituted problem.' })
+        + decisions(navigation, { ...originalIssue, verdict: 'refuted', evidence: 'Substituted reason.' })));
+      for (const changed of [output.replace(originalCheck.id, 'wrong_id'), output.replace('FAIL', 'PASS'), output.replace('BLOCKER', 'MAJOR')]) {
+        const invalid = read(changed + details(originalCheck) + decisions(navigation, originalIssue));
+        assert(verifierReportItemGaps(qualification, invalid).some(gap => gap.startsWith(`${originalCheck.id}：`)),
+          'the signed reused ID, status and severity must still match');
+        const interpreted = verdictReportTextWithOriginals(qualification, invalid);
+        assert(!verifierSemanticChecks(interpreted, PHASE, FEATURE).length
+          && !parseIssueVerificationBlock(interpreted).entries.some(entry => entry.issue === originalIssue.issue),
+        'an invalid reused row cannot sneak its issue back through a fresh-looking detail block');
+      }
+    });
+  } },
   { name: 'signed partial review retains unmodified denial through writer and completion', fn: () => {
     withClosureHost(({ root, reportsDir }) => {
-      const oldId = fixtureSubjectId('partial-review-original');
       const rules = 'controlled fixture phase rules';
       const template = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness', 'prompts', 'verify-spec.md'), 'utf8');
       fs.mkdirSync(path.join(root, 'src'));
@@ -599,7 +674,7 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       const suggestion = '由 spec 责任方补可执行预期。';
       const originalIssue = { issue: 'acceptance_testable', verdict: 'confirmed', repair_owner: 'spec', evidence: `${spec} | ${details}；${suggestion}` };
       const originalDetail = { id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'], affected_files: [spec], details, suggestion };
-      writeVerifierMaterial(reportsDir, oldId, currentMaterial());
+      const oldId = issueFixtureVerifierMaterial(root, reportsDir, currentMaterial());
       const original = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: FEATURE, phase: PHASE, subjectId: oldId,
         verdict: 'FAIL', blockerCount: 1, reportText: table + [
           '| acceptance_testable | FAIL | BLOCKER | src/acceptance.ts:1 当前无法验证预期。 |',
@@ -669,8 +744,8 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       if (!current.ok) return;
       const decisions = parseIssueVerificationBlock(verdictReportTextWithOriginals({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT,
         feature: FEATURE, phase: PHASE, currentSubject: issued.verifier_subject_id }, current.evidence)).entries;
-      assert(decisions.length === 1 && decisions[0].verdict === 'unclear' && decisions[0].evidence === newEntry.evidence,
-        'the current explicit independent decision is authoritative for the named issue');
+      assert(decisions.length === 1 && observe().some(problem => problem.action === 'verify' && problem.detail.includes('不同交回')),
+        'a new answer cannot silently replace a carried design finding from another return');
     });
   } },
   { name: 'outstanding reviewer issue keeps its own answer requirement outside the template check IDs', fn: () => {
@@ -691,7 +766,6 @@ const CASES: Array<{ name: string; fn: () => void }> = [
         `| CR-138 | MAJOR | 逻辑错误 | ${file}、${sibling} | Verify both result paths | 未关闭 |`,
         '## 结论', '**审查结论**: 不通过',
       ].join('\n'));
-      const subject = fixtureSubjectId('opaque-review-issue');
       const templateText = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness/prompts/verify-review.md'), 'utf8');
       const currentMaterial = buildVerifierMaterialView({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE,
         phase, gateFingerprint: null, phaseRuleText: 'review rules', templateText, checks: [], contextFiles: [
@@ -699,7 +773,7 @@ const CASES: Array<{ name: string; fn: () => void }> = [
           { label: sibling, content: 'export const fallback = 12;\n' },
           { label: path.relative(root, reportPath).replace(/\\/g, '/'), content: fs.readFileSync(reportPath, 'utf8') },
         ] });
-      writeVerifierMaterial(reportsDir, subject, currentMaterial);
+      const subject = issueFixtureVerifierMaterial(root, reportsDir, currentMaterial);
       const published = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: FEATURE, phase, subjectId: subject, skipSummaryPatch: true });
       const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase, currentSubject: subject,
         findings: [{ id: 'CR-137', files: [file] }, { id: 'CR-138', files: [file, sibling] }], currentMaterial, templateText };

@@ -1,5 +1,6 @@
 import { runUnitCasesAsync } from '../utils/unit-cases';
 import { testCliArgs } from '../utils/test-cli-args';
+import { issueFixtureVerifierMaterial } from '../utils/verifier-evidence-fixture';
 import { resolveValidationOnlyEligibility } from '../../scripts/utils/goal-runner-phase';
 import { writeRunSummaryBase } from '../../harness-runner';
 import { generateScriptReport } from '../../scripts/utils/report-generator';
@@ -44,16 +45,18 @@ import { createHash } from 'crypto';
 import { stableStringify, loadPhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
 import { designScopeRevisionChecks, checkTypedConstructionContent } from '../../scripts/utils/blueprint-skill-projection';
 import { resolvePhaseWriteBoundary, resolvePhasePathOwnership } from '../../scripts/utils/phase-write-boundary';
-import { clearFrameworkConfigCache, loadFrameworkConfig, featureFilePath, featurePhaseReportsDir, relFeaturesDir } from '../../config';
+import { clearFrameworkConfigCache, loadFrameworkConfig, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { resolveCapabilityInputs, projectSourceFileBinding, type InputBinding } from '../../scripts/utils/capability-resolution';
 import { resolveCapabilityResolutionEntryInput, resolveFactsPhaseOwnedSources, resolveFeaturePhaseCapabilityInput } from '../../scripts/utils/capability-resolution-entry-input';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { buildSummaryRepairCandidates, collectReviewRepairCandidates, itemFingerprintOf, scopeRevisionInputFromRepairCandidates } from '../../scripts/utils/repair-candidates';
+import { buildSummaryRepairCandidates, collectReviewRepairCandidates, itemFingerprintOf, phaseIssuesForVerifierSubject, readPhaseRepairIssues, scopeRevisionInputFromRepairCandidates } from '../../scripts/utils/repair-candidates';
 import { prepareGoalModeRun, runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { runRevalidate, REVALIDATION_RECORD_FILE } from '../../scripts/utils/revalidate';
 import { completedCheckResultsFromOutput, readCurrentDispositionInput, readPhaseChecks, generateFeatureCompletion, inspectCompletionRecord, verifyReusedExecutionScope, executionScopeEvidenceIssues } from '../../scripts/utils/verify-feature-completion';
 import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
+import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
+import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
 import { writeReceiptProjection } from '../../scripts/utils/receipt-scaffold';
 import { assessFeature, assessmentReasons } from '../../scripts/utils/feature-assessment';
 
@@ -68,7 +71,7 @@ import { featureRequirementBinding, collectResolvedScopeFacts, prepareFeatureSco
 import { uiSpecAbsPath } from '../../scripts/utils/ui-spec-shared';
 import * as os from 'os';
 import type { AcceptanceSpec, CheckContext } from '../../scripts/utils/types';
-import { resolveExecutionScope, validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, hasNoTestingObligation, readScopeRevisionUserControl, applyScopeUserControl, findSubtractedRequiredObligations, assertRevisionKeepsRequiredObligations, hasNewSourcedFact, effectiveScopeView, scopeProofHistory, projectScopeSchedule, affectedScopePhases, isExecutionSourceBasis, type ScopeHistoryEvent, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from '../../scripts/utils/execution-scope';
+import { authorizedScopePhases, resolveExecutionScope, validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, hasNoTestingObligation, readScopeRevisionUserControl, applyScopeUserControl, findSubtractedRequiredObligations, assertRevisionKeepsRequiredObligations, hasNewSourcedFact, effectiveScopeView, scopeProofHistory, projectScopeSchedule, affectedScopePhases, isExecutionSourceBasis, type ScopeHistoryEvent, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from '../../scripts/utils/execution-scope';
 import { applyScopeRevisions, resolveRunBaseline, revokedPhasesByRevision, eventsWithScopeRevocations } from '../../scripts/utils/goal-run-creation';
 import { isClosureOnlyRetryPending, loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { SCOPE_REVISION_FIELDS } from '../../scripts/utils/goal-manifest';
@@ -1111,7 +1114,19 @@ cases.push({ name: 'repair2 runless feature may propose necessary coding only wh
     assert(source.includes('= 1;'), '当前实现确与原验收42不符');
     const reportText = '# Review\n## 问题清单\n| ID | 严重程度 | 分类 | 涉及文件 | 修复建议 | 状态 |\n|---|---|---|---|---|---|\n'
       + '| CR-1 | MAJOR | 逻辑错误 | src/demo/value.ts | value为1而原验收要求42 | 未关闭 |\n## 结论\n结论：不通过\n';
-    const candidates = collectReviewRepairCandidates({ reportText, reportValidityBlocked: false,
+    const reportPath = resolveFeatureArtifact(root, feature, 'review-report.md').canonicalPath;
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, reportText);
+    const issues = readPhaseRepairIssues(root, feature, 'review', { frameworkRoot });
+    assert(issues?.rows.length, '正式审查报告须提供待核行');
+    const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature, phase: 'review',
+      gateFingerprint: computeGateFingerprint(frameworkRoot, 'review'), phaseRuleText: '', templateText: '', checks: [],
+      phaseIssues: issues, contextFiles: [{ label: issues.reportPath, content: issues.reportText }, ...issues.evidenceFiles] });
+    const reports = featurePhaseReportsDir(root, feature, 'review', frameworkRoot);
+    const subject = issueFixtureVerifierMaterial(root, reports, material);
+    const phaseIssues = phaseIssuesForVerifierSubject(root, feature, 'review', subject, frameworkRoot);
+    assert.deepStrictEqual(phaseIssues?.signedIssueIds, ['CR-1'], '独立核对须由当前问题及真实修复对象签发');
+    const candidates = collectReviewRepairCandidates({ reportText, phaseIssues, reportValidityBlocked: false,
       verifierReportText: '```issue-verification\n- issue: CR-1\n  verdict: confirmed\n  evidence: src/demo/value.ts | value为1而原验收要求42\n```',
       responsibility: repairResponsibilityContext({ projectRoot: root, frameworkRoot, feature }) });
     assert(candidates.some(candidate => candidate.category === 'coding' && candidate.files.includes('src/demo/value.ts')), '真实review producer必须保留当前已核实现对象');
@@ -3015,6 +3030,102 @@ cases.push({ name: 'B1 a formal repeated repair keeps its open obligations and d
     assert(addition);
     const revised = resolve(previous, addition.input, newCandidates);
     assert(revised?.scope.obligations.some(fact => fact.id === 'design-decision:CR-3'), 'a new real finding must still revise');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+} });
+
+cases.push({ name: 'CR-306 and visual recapture stay with Testing without adding scope or prebinding their artifacts as code', run() {
+  const { root, frameworkRoot, feature } = setupRunlessProject({ chain: ['coding', 'review', 'ut', 'testing'] });
+  const context = { projectRoot: root, frameworkRoot, feature };
+  try {
+    const configFile = path.join(root, 'framework.config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, project_profile: { name: 'hmos-app' } }));
+    clearFrameworkConfigCache();
+    const sources = ['src/demo/value.ts'];
+    const acceptance = featureFilePath(root, feature, 'acceptance.yaml');
+    const entry = YAML.parse(fs.readFileSync(acceptance, 'utf8'));
+    Object.assign(entry.criteria[0], { ut_layer: 'both', device_focus: 'Observe the displayed value' });
+    fs.writeFileSync(acceptance, YAML.stringify(entry));
+    prepareFeatureScopeCandidate({ ...context, completionTarget: 'feature', requestedPhases: ['coding', 'review', 'ut', 'testing'],
+      requestedResults: ['value is 42'], requirement: '把 value 改成 42', overwrite: true,
+      impact: { userVisibleBehaviorChange: true, reason: 'observable value', basisPaths: sources } });
+    assert.equal(ensureFeatureExecutionScopeFrozen(context).status, 'frozen');
+    const scope = featureEffectiveScope(readFeatureFrozenScope(root, feature)!);
+    assert(scope.phase_chain.includes('testing'));
+    const historical = JSON.parse(fs.readFileSync(path.join(__dirname,
+      '../fixtures/host-recovery-history/20261130-acceptance-closure/scope-revisions.json'), 'utf8'));
+    const recorded = historical.at(-1).execution_scope.referenced_obligations as Array<{ id: string; kind: string; basis: InputBinding[] }>;
+    for (const obligation of recorded) {
+      const code = obligation.basis.find(binding => binding.input_id === 'tested_code')!;
+      const refs = code.source_refs.map(file => file.split('/').slice(4).join('/'));
+      const files = refs.map(ref => featureFilePath(root, feature, ref));
+      for (const abs of files) {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, 'original evidence\n');
+      }
+      const candidate = { id: obligation.id.split(':')[1], category: 'verification' as const, owner: 'testing' as const,
+        files: files.map(file => path.relative(root, file).replace(/\\/g, '/')), summary: 'Testing finding',
+        item_fingerprint: itemFingerprintOf(obligation.id, files, 'Testing finding'), source_phase: 'review' };
+      const responsibility = resolveRepairResponsibility({ ...context, target: candidate });
+      assert.equal(responsibility.owner, 'testing');
+      assert.equal(responsibility.action, 'current');
+      assert.equal(scopeRevisionInputFromRepairCandidates([candidate], context), null);
+      // Use the observed pre-fix binding shape to exercise the reader independently of the producer.
+      const original = resolveCapabilityInputs({ ...context, phase: 'testing', track: 'full', testTargets: candidate.files,
+        inputContext: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] } }).inputs!.values.tested_code;
+      assert(original.state === 'resolved');
+      scope.obligations.push({ id: obligation.id, kind: obligation.kind, owner_phase: 'testing',
+        applicability: 'required', reason: 'historical repair observation', basis: [original.binding] });
+    }
+    assert.equal(readFeatureFrozenScope(root, feature)!.revisions.length, 0);
+    appendFeatureScopeRevision({ ...context, nextScope: scope, trigger: { phase: 'review' } });
+    const bridge = resolveCapabilityResolutionEntryInput({ ...context, phase: 'testing', featuresDir: relFeaturesDir(root) });
+    assert.deepStrictEqual(bridge.codeTargets, sources);
+    const resolvedInputs = resolveCapabilityInputs({ ...context, phase: 'testing', track: 'full', ...bridge }).inputs!;
+    const report = featureFilePath(root, feature, 'testing/test-report.md');
+    const nav = featureFilePath(root, feature, 'device-testing/visual-diff-nav.json');
+    fs.writeFileSync(report, 'same-run native writer refreshed the report\n');
+    fs.writeFileSync(nav, 'changed capture navigation\n');
+    const material = () => buildVerifierMaterialView({ ...context, phase: 'testing', resolvedInputs,
+      checks: [], gateFingerprint: 'test', phaseRuleText: '', templateText: '', contextFiles: [] });
+    assert.doesNotThrow(material);
+    const manifest = resolvePhaseEvidenceManifest({ ...context, phase: 'testing', resolvedInputs });
+    const pathname = path.relative(root, report).replace(/\\/g, '/');
+    assert(!manifest.inputs.some(input => input.path === pathname));
+    assert(manifest.outputs.some(output => output.path === pathname));
+    fs.appendFileSync(path.join(root, sources[0]), 'export const changed = true;\n');
+    assert.throws(material, /input binding stale:.*value\.ts/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+} });
+
+cases.push({ name: 'the Spec definition owner can sign a newly resolved device obligation through the original scope revision', run() {
+  const { root, frameworkRoot, feature } = setupRunlessProject({ chain: ['spec', 'coding', 'review', 'ut'] });
+  const context = { projectRoot: root, frameworkRoot, feature };
+  try {
+    const acceptance = featureFilePath(root, feature, 'acceptance.yaml');
+    const definition = YAML.parse(fs.readFileSync(acceptance, 'utf8'));
+    fs.unlinkSync(acceptance);
+    prepareFeatureScopeCandidate({ ...context, completionTarget: 'feature', requestedPhases: ['spec', 'coding', 'review', 'ut'],
+      requestedResults: ['value is 42'], requirement: '把 value 改成 42', overwrite: true,
+      impact: { userVisibleBehaviorChange: false, reason: 'existing approved implementation', basisPaths: ['src/demo/value.ts'] } });
+    assert.equal(ensureFeatureExecutionScopeFrozen(context).status, 'frozen');
+    const previous = featureEffectiveScope(readFeatureFrozenScope(root, feature)!);
+    assert(previous.unresolved.some(gap => gap.owner === 'spec'));
+    Object.assign(definition.criteria[0], { ut_layer: 'both', device_focus: 'Observe the displayed value' });
+    fs.writeFileSync(acceptance, YAML.stringify(definition));
+    const bridge = resolveCapabilityResolutionEntryInput({ ...context, phase: 'spec', featuresDir: relFeaturesDir(root) });
+    const resolvedInputs = resolveCapabilityInputs({ ...context, phase: 'spec', track: 'full', ...bridge }).inputs!;
+    const featureSpec = new SpecLoader(root, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, resolvedInputs);
+    const proposals = designScopeRevisionChecks({ ...context, phase: 'spec', featureSpec, resolvedInputs,
+      factsContext: bridge.factsContext } as CheckContext, []).flatMap(check => check.scope_revision_input ? [check.scope_revision_input] : []);
+    assert.equal(proposals.length, 1);
+    const workflow = resolveWorkflowSpec(root, { frameworkRoot });
+    const revision = resolveScopeRevisionProposal({ ...context, workflow, previous,
+      authorizedPhases: authorizedScopePhases(previous, workflow), proposals, currentPhase: 'spec', completedPhases: new Set(['spec']) });
+    assert(revision?.scope.obligations.some(obligation => obligation.kind === 'device-evidence'
+      && obligation.owner_phase === 'testing' && obligation.applicability === 'required'));
+    assert(revision?.scope.phase_chain.includes('testing'));
+    assert(revision?.scope.obligations.some(obligation => obligation.kind === 'unit-evidence' && obligation.applicability === 'required'));
   } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
 } });
 

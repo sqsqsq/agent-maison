@@ -18,8 +18,8 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import * as YAML from 'yaml';
 import type { VerifierEvidence } from './verifier-evidence';
-import type { VerifierItemScope } from './verifier-item-scope';
-import { readVerifierSummaryRows, verifierSemanticChecks } from './repair-candidates';
+import { rowAddressesIssue, type VerifierItemScope } from './verifier-item-scope';
+import { parseIssueVerificationBlock, readVerifierSummaryRows, uniqueIssueVerification, verifierSemanticChecks } from './repair-candidates';
 import { isInsideProjectRoot, validateProjectRelativePath } from './project-relative-path';
 import { featureRelativePath } from './feature-identity';
 
@@ -408,7 +408,7 @@ export function readVerifierItemReviewPrompt(prompt: string) {
   if (!block) return null;
   const selected = /^本轮逐项核验 (.+)。$/m.exec(block)?.[1] ?? '';
   const reviewIds = [...selected.matchAll(/`([A-Za-z][\w.-]*)`/g)].map(match => match[1]);
-  return { reviewIds, reusedRows: readVerifierSummaryRows(block) ?? [] };
+  return { reviewIds, reusedRows: readVerifierSummaryRows(block) ?? [], sourceText: block };
 }
 
 export function renderVerifierItemReviewNotice(projectRoot: string, itemReview?: VerifierItemReview): string {
@@ -416,11 +416,11 @@ export function renderVerifierItemReviewNotice(projectRoot: string, itemReview?:
   const { scope, previousReport } = itemReview;
   const sections = [ITEM_REVIEW_HEADING, '', `本轮逐项核验 ${scope.reviewIds.map(id => '\`' + id + '\`').join('、')}。`,
     '下方模板只展开这些检查。完整汇总表保留本轮核出的行与下方已有独立依据的行。没有原行且本轮无核验义务的项不补写结论。',
-    '沿用行保留原 id、status、severity，并简述沿用的依据。下表已将原报告定位绑定到各项，可直接沿用，无需复抄原报告路径和明细。报告终态回显本轮 subject，计入所有有效的 BLOCKER FAIL（包括沿用行）。'];
+    '沿用行保留原 id、status、severity，并用自己的话简述依据。原依据已随本轮复核范围绑定。只为本轮重核项输出新的明细与逐条裁决。报告终态回显本轮 subject，计入所有有效的 BLOCKER FAIL（包括沿用行）。'];
   if (scope.reusedRows.length && previousReport) {
     const { loadVerifierEvidenceForSubject, readVerifierOriginalReference } = require('./verifier-evidence') as typeof import('./verifier-evidence');
     const originals = new Map<string, VerifierEvidence | null>();
-    const preserveInPlace = new Set<string>();
+    const preserveInPlace = new Map<string, (typeof scope.reusedRows)[number]>();
     const sourceRows = scope.reusedRows.map(row => {
       const given = readVerifierOriginalReference(row.evidence);
       let source = previousReport;
@@ -443,14 +443,22 @@ export function renderVerifierItemReviewNotice(projectRoot: string, itemReview?:
         }
       }
       const reference = source.md_path_rel !== itemReview.currentReportPath ? ` [原核验](<${source.md_path_rel}#L${line}>)` : '';
-      if (!reference && row.status !== 'PASS') preserveInPlace.add(row.id);
+      if (!reference) preserveInPlace.set(row.id, row);
       return `| ${row.id} | ${row.status} | ${row.severity} | ${escapeMdCell(evidence)}${reference} |`;
     });
     sections.push('', '| id | status | severity | 证据 |', '|---|---|---|---|', ...sourceRows);
-    const details = verifierSemanticChecks(previousReport.report_text, previousReport.phase, previousReport.feature)
-      .filter(check => typeof check.id === 'string' && preserveInPlace.has(check.id));
-    if (details.length) sections.push('', '本次报告与下列原明细使用同一落点。改写时须保留这些明细及已有责任：', '', '\`\`\`yaml',
-      YAML.stringify(details).trimEnd(), '\`\`\`');
+    if (preserveInPlace.size) {
+      const { phase, feature, report_text: original } = previousReport;
+      const details = verifierSemanticChecks(original, phase, feature).filter(check =>
+        typeof check.id === 'string' && preserveInPlace.has(check.id) && check.status !== 'PASS');
+      if (details.length) sections.push('', '同一路径的沿用检查明细已保留在本次签发材料中。', '', '```yaml',
+        YAML.stringify({ verification_result: { phase, feature, checks: details } }).trimEnd(), '```');
+      const { entries } = parseIssueVerificationBlock(original);
+      const decisions = entries.filter(entry => uniqueIssueVerification(entries, entry.issue) === entry
+        && [...preserveInPlace.values()].some(row => rowAddressesIssue(row, entry.issue, phase)));
+      if (decisions.length) sections.push('', '同一路径的原逐条裁决同样随本次范围绑定。', '', '```issue-verification',
+        YAML.stringify(decisions).trimEnd(), '```');
+    }
   }
   return sections.join('\n') + '\n\n---\n\n';
 }

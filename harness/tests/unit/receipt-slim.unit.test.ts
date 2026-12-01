@@ -19,14 +19,10 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { tryValidateReceipt } from '../../scripts/utils/phase-state';
 import { writeReceiptScaffold } from '../../scripts/utils/receipt-scaffold';
-import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
-import { publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
-import { assembleAIPrompt, generateScriptReport, loadVerifierPromptTemplate } from '../../scripts/utils/report-generator';
+import { generateScriptReport } from '../../scripts/utils/report-generator';
 import { writeRunSummaryBase } from '../../harness-runner';
-import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
 import { resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils/verifier-plan';
 import { loadWorkflowSpec } from '../../workflow-loader';
-import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { phaseEvidenceManifestPath, resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
@@ -177,16 +173,8 @@ function buildSlimProject(opts: SlimOpts, currentRunId?: string): { root: string
         details: `Read actual current inputs: ${inputs.join(', ')}`, affected_files: inputs }], FRAMEWORK_ROOT);
       const plan = resolveVerifierPlan({ phase: PHASE, track: 'full', runtimeMode: 'interactive', policy: { verifier: 'required' },
         workflowVerifierPrompt: workflowVerifierPrompt(loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven'), PHASE) });
-      const phaseRuleText = JSON.stringify(new SpecLoader(root, undefined, undefined, FRAMEWORK_ROOT).loadPhaseRule(PHASE));
-      assembleAIPrompt(HARNESS_ROOT, root, PHASE, 'demo', contextFiles, JSON.stringify(report), phaseRuleText, undefined, undefined,
-        FRAMEWORK_ROOT, { verifierPromptRel: plan.verifier_prompt! });
-      const material = buildVerifierMaterialView({ projectRoot: root, feature: 'demo', phase: PHASE, frameworkRoot: FRAMEWORK_ROOT,
-        gateFingerprint: computeGateFingerprint(FRAMEWORK_ROOT, PHASE), phaseRuleText,
-        templateText: loadVerifierPromptTemplate(HARNESS_ROOT, PHASE, undefined, plan.verifier_prompt!), checks: report.checks, contextFiles });
-      const produced = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan, verifierMaterial: material });
-      assert(opts.summaryVerdict === 'FAIL' || !!produced.verifier_subject_id, 'the successful producer must issue its current verification request');
-      if (produced.verifier_subject_id) publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: 'demo', phase: PHASE,
-        subjectId: produced.verifier_subject_id, skipSummaryPatch: true });
+      const produced = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan });
+      assert(!produced.verifier_subject_id && !produced.verifier_request, 'default Review uses its machine and ordinary review originals');
       summary = { ...produced };
     } finally {
       if (previousRunId === undefined) delete process.env.MAISON_GOAL_RUN_ID; else process.env.MAISON_GOAL_RUN_ID = previousRunId;

@@ -34,7 +34,9 @@ import {
 import { computeRunRequirementSha } from '../../scripts/utils/fidelity-shared';
 import { computeRequirementSsotAggregate } from '../../scripts/utils/verify-feature-completion';
 import { resolveFactsAbsPath, factsBaselineFingerprint, projectFactsForPhase, type FactsInvocationContext } from '../../scripts/utils/context-facts';
-import { buildVerifierMaterialView, verifierMaterialFileMatchesCurrent, verifierMaterialsEquivalent } from '../../scripts/utils/verifier-material';
+import { buildVerifierMaterialView, verifierMaterialFileMatchesCurrent, verifierMaterialsEquivalent, writeVerifierMaterial } from '../../scripts/utils/verifier-material';
+import { executedEvidenceInputs } from '../../scripts/utils/phase-closure-finalizer';
+import { implementationReviewReferences } from '../../scripts/utils/diff-scope';
 import { stableStringify } from '../../scripts/utils/phase-evidence-manifest';
 import type { Phase } from '../../scripts/utils/types';
 import type { UnitCaseResult } from '../run-unit';
@@ -78,6 +80,52 @@ function writeManifestWithPointer(root: string, phase: string): void {
 interface Case { name: string; run: () => void }
 
 const cases: Case[] = [
+  {
+    name: 'a review can diagnose an upstream evidence manifest without binding its envelope as product evidence',
+    run: () => {
+      const root = mkProject();
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      try {
+        const source = 'src/current.ts';
+        fs.mkdirSync(path.join(root, 'src'));
+        fs.writeFileSync(path.join(root, source), 'export const verified = true;\n');
+        const rel = (file: string) => path.relative(root, file).replace(/\\/g, '/');
+        const upstream = writePhaseEvidenceManifest(root, resolvePhaseEvidenceManifest({
+          projectRoot: root, frameworkRoot, feature: FEATURE, phase: 'testing', extraInputs: [source],
+        }));
+        const trace = writeArtifact(root, 'testing/reports/observed/hylyre/trace.json', '{"outcome":"success"}\n');
+        const upstreamPath = rel(upstream.absPath);
+        writeArtifact(root, 'review-report.md', `## 审查范围\n- \`${source}\`\n- \`${upstreamPath}\`\n`);
+        assert.deepStrictEqual(implementationReviewReferences(root, FEATURE, { frameworkRoot }), [source]);
+        for (const phase of ['coding', 'review'] as const) {
+          const opts = { projectRoot: root, frameworkRoot, feature: FEATURE, phase };
+          const reportsDir = featurePhaseReportsDir(root, FEATURE, phase, frameworkRoot);
+          const subject = 'b'.repeat(64);
+          const view = buildVerifierMaterialView({ ...opts, gateFingerprint: 'test', phaseRuleText: '', templateText: '', checks: [], contextFiles: [] });
+          assert(view.files.some(file => file.path === upstreamPath && file.sha256 === upstream.sha256));
+          assert(view.files.some(file => file.path === source));
+          writeVerifierMaterial(reportsDir, subject, view);
+          fs.writeFileSync(path.join(reportsDir, 'summary.json'), JSON.stringify({ verifier_subject_id: subject }));
+          fs.writeFileSync(path.join(reportsDir, 'script-report.json'), JSON.stringify({ checks: [
+            { status: 'PASS', affected_files: [upstreamPath, rel(trace)] },
+          ] }));
+          const extraInputs = executedEvidenceInputs(root, FEATURE, phase, frameworkRoot);
+          assert(extraInputs.includes(source));
+          assert(extraInputs.includes(rel(trace)));
+          assert(!extraInputs.includes(upstreamPath));
+          const manifest = resolvePhaseEvidenceManifest({ ...opts, extraInputs });
+          assert(manifest.inputs.some(file => file.path === source));
+          assert(manifest.inputs.some(file => file.path === rel(trace)));
+          writePhaseEvidenceManifest(root, manifest);
+          assert.throws(() => resolvePhaseEvidenceManifest({ ...opts, extraInputs: [phaseEvidenceManifestPath(root, FEATURE, phase)] }), /自引用环/);
+        }
+        fs.appendFileSync(upstream.absPath, '\n');
+        assert.equal(recomputePhaseEvidenceStaleness(root, FEATURE, ['coding'], { frameworkRoot })[0].verdict, 'fresh');
+        fs.appendFileSync(path.join(root, source), 'export const changed = true;\n');
+        assert.equal(recomputePhaseEvidenceStaleness(root, FEATURE, ['coding'], { frameworkRoot })[0].verdict, 'stale');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+    },
+  },
   {
     name: 'UT optional output paths use the executing inventory only for partial implicit probe roots',
     run: () => {

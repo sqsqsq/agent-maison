@@ -1,0 +1,16 @@
+{
+  "executed": true,
+  "exitCode": 0,
+  "testResult": {
+    "total": 35,
+    "passed": 35,
+    "failed": 0,
+    "skipped": 0,
+    "passed_tests": [
+      {
+        "suite": "card_open_flow_unit",
+        "test": "[AC-29] 待引导卡号：take 得到完整卡号、持有位可读、再次 take 为空"
+      }
+    ]
+  }
+}

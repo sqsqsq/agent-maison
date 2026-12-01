@@ -62,6 +62,7 @@ function initGit(root: string): string {
 interface ReceiptOpts {
   evidenceProfile?: 'balanced';
   omitVerifier?: boolean;
+  explicitVerifier?: boolean;
   seedEvidence?: false;
   omitTrace?: boolean;
   /**
@@ -103,6 +104,7 @@ function buildProject(phase: string, opts: ReceiptOpts): { root: string; sha: st
     path.join(HARNESS_ROOT, '..', 'workflows', 'spec-driven.workflow.yaml'),
     path.join(root, 'framework', 'workflows', 'spec-driven.workflow.yaml'),
   );
+  if (opts.explicitVerifier) declareFixtureVerifier(root, phase);
 
   fs.writeFileSync(
     path.join(root, 'framework.config.json'),
@@ -150,7 +152,7 @@ function buildProject(phase: string, opts: ReceiptOpts): { root: string; sha: st
   fs.writeFileSync(path.join(root, 'app/demo/src/main/ets/Main.ets'), 'export const value = 1;\n', 'utf8');
   const sha = initGit(root);
   if (opts.seedEvidence !== false) {
-    const frameworkRoot = path.dirname(HARNESS_ROOT), workflow = loadWorkflowSpec(frameworkRoot, 'spec-driven');
+    const workflow = loadWorkflowSpec(path.join(root, 'framework'), 'spec-driven');
     const mode = opts.goalLedgerRunId ? 'goal' as const : 'interactive' as const;
     const plan = resolveVerifierPlan({ phase, track: 'full', runtimeMode: mode,
       policy: resolveEvidencePolicy('full', { ...goalCtx(phase), mode, can_prompt_user: mode === 'interactive' }, { evidence_profile: opts.evidenceProfile }),
@@ -284,8 +286,8 @@ function goalCtx(phase: string): RuntimeContext {
 }
 
 /** 真实 policy → 真实 resolveVerifierPlan（不手搓 policy/plan 字面量，§6 生产接线要求）。 */
-function goalBalancedPlan(phase: string) {
-  const spec = loadWorkflowSpec(path.dirname(HARNESS_ROOT), 'spec-driven');
+function goalBalancedPlan(phase: string, root: string) {
+  const spec = loadWorkflowSpec(path.join(root, 'framework'), 'spec-driven');
   const policy = resolveEvidencePolicy('full', goalCtx(phase), { evidence_profile: 'balanced' });
   return resolveVerifierPlan({
     phase,
@@ -295,6 +297,17 @@ function goalBalancedPlan(phase: string) {
     workflowVerifierPrompt: workflowVerifierPrompt(spec, phase),
     phaseDisabledByProfile: false,
   });
+}
+
+/** A custom workflow still opts in to the compatible verifier; the bundled Review does not. */
+function declareFixtureVerifier(root: string, phase: string): void {
+  const frameworkRoot = path.join(root, 'framework');
+  const workflow = loadWorkflowSpec(frameworkRoot, 'spec-driven');
+  const artifact = workflow.artifacts.find(item => item.id === phase);
+  if (!artifact) throw new Error(`missing workflow fixture phase: ${phase}`);
+  if (artifact.verifier_prompt) return;
+  const artifacts = workflow.artifacts.map(item => item !== artifact ? item : { ...item, verifier_prompt: `prompts/verify-${phase}.md` });
+  fs.writeFileSync(path.join(frameworkRoot, 'workflows', 'spec-driven.workflow.yaml'), JSON.stringify({ ...workflow, artifacts }), 'utf8');
 }
 
 /**
@@ -370,7 +383,8 @@ function issueStrictSubject(
   goalBriefText?: string,
 ): string {
   const frameworkRoot = path.dirname(HARNESS_ROOT);
-  const spec = loadWorkflowSpec(frameworkRoot, 'spec-driven');
+  declareFixtureVerifier(root, phase);
+  const spec = loadWorkflowSpec(path.join(root, 'framework'), 'spec-driven');
   const plan = resolveVerifierPlan({
     phase,
     track: 'full',
@@ -479,12 +493,13 @@ const cases: Array<{ name: string; run: () => void }> = [
         const [a, b] = git('rev-parse', 'HEAD^', 'HEAD').split(/\r?\n/);
         git('rm', '-q', removed);
         process.env.HARNESS_DIFF_BASE_REF = a;
+        declareFixtureVerifier(root, phase);
         const strict = writePolicyPacket(root, phase, report, { mode: 'enabled', reason: 'policy_required', verifier_prompt: 'prompts/verify-review.md', message: 'strict' });
         assert(!!strict.verifier_subject_id, 'strict request must be signed');
         publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: featurePhaseReportsDir(root, 'demo', phase, frameworkRoot),
           feature: 'demo', phase, subjectId: strict.verifier_subject_id!, verdict: 'FAIL', blockerCount: 1, skipSummaryPatch: true });
         setEvidenceProfile(root, 'balanced');
-        const verifierPlan = goalBalancedPlan(phase);
+        const verifierPlan = goalBalancedPlan(phase, root);
         const write = () => writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan });
         assert(write().verifier_subject_id === strict.verifier_subject_id, 'policy-off recompute with empty context must retain the same real veto');
         process.env.HARNESS_DIFF_BASE_REF = b;
@@ -505,7 +520,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const subjectId = issueStrictSubject(root, 'review', report, []);
       publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: 'demo', phase: 'review', subjectId, verdict: 'FAIL', blockerCount: 1, skipSummaryPatch: true });
       setEvidenceProfile(root, 'balanced');
-      const summary = withGoalRunEnv(root, 'run-X', () => writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review') }));
+      const summary = withGoalRunEnv(root, 'run-X', () => writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review', root) }));
       assert(summary.verifier_subject_id === subjectId, '须保留同一份真实否决');
       assert(!!summary.disclosed_failures?.some(c => c.id === 'context_exploration_inputs_coverage'), '过程失败须披露');
       assert(summary.next_action === 'fix_verifier_findings_then_rerun_harness', summary.next_action);
@@ -532,14 +547,24 @@ const cases: Array<{ name: string; run: () => void }> = [
       }
     },
   },{
-    // review 不在 generic profile 的 phases_disabled 内、也不在默认保留集 {spec,coding}——
-    // 干净的"非保留 phase"样本（ut/coding 会被 generic 直接禁用整阶段，测不到本矩阵逻辑）。
-    name: 'full×strict（缺省，无 evidence_profile）：verifier 缺失仍 FAIL——零回归基线',
+    name: 'full×strict 显式启用阶段 verifier 时，缺少独立输出仍 FAIL',
     run: () => {
-      const { root } = buildProject('review', { omitVerifier: true });
+      const { root } = buildProject('review', { omitVerifier: true, explicitVerifier: true });
       try {
         const v = tryValidateReceipt(HARNESS_ROOT, root, 'review', 'demo');
         assert(v.status === 'failed', `expected failed under strict, got ${v.status}`);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: 'full×strict 默认普通 Review 以实际报告闭环，不要求阶段 verifier',
+    run: () => {
+      const { root } = buildProject('review', { omitVerifier: true });
+      try {
+        const result = tryValidateReceipt(HARNESS_ROOT, root, 'review', 'demo');
+        assert(result.status === 'passed', `expected passed with bundled Review, got ${result.status}: ${result.message ?? ''}`);
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
@@ -764,7 +789,7 @@ const cases: Array<{ name: string; run: () => void }> = [
           strictSummary.worktree_digest !== computeProductWorktreeDigest(root, ['app']),
           '构造性前提：改 evidence_profile 必让 worktree_digest 漂移（旧判据正因此把有效 FAIL 丢掉）',
         );
-        const plan = goalBalancedPlan('review');
+        const plan = goalBalancedPlan('review', root);
         assert(
           plan.mode === 'disabled' && plan.reason === 'policy_off',
           `构造性前提：goal×balanced×review 必须 policy_off，实得 ${plan.mode}/${plan.reason}`,
@@ -795,16 +820,17 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    // 沿用判据的另一半（codex 一轮 high）：材料**真变**时旧 FAIL 不得沿用——否则改配置沿用、
-    // 改代码也沿用，就成了永久否决。这里动的是 phase 产物文件（review-report.md），
-    // 它由 resolvePhaseEvidenceManifest 纳入材料面，与 policy 无关。
-    name: 'V8 材料真变对照（B05 S0b）：改 phase 产物文件后 → 旧 FAIL 不再沿用，writer 零 verifier 字段',
+    name: 'V8 材料真变对照：改已核产品源文件后，旧 FAIL 不再沿用',
     run: () => {
       const { root } = buildProject('review', { omitVerifier: true, claimedAttemptId: 'i8' });
       try {
         const reportsDir = path.join(root, 'doc', 'features', 'demo', 'review', 'reports');
         const report = passScriptReport('review', root);
-        const subjectId = issueStrictSubject(root, 'review', report);
+        const source = 'app/demo/src/main/ets/Main.ets';
+        const reviewFile = resolveFeatureArtifact(root, 'demo', 'review-report.md').canonicalPath;
+        fs.writeFileSync(reviewFile, `## 审查范围\n- \`${source}\`\n`, 'utf8');
+        const content = fs.readFileSync(path.join(root, source), 'utf8');
+        const subjectId = issueStrictSubject(root, 'review', report, [{ label: source, content }]);
         publishFixtureVerifierEvidence({
           projectRoot: root,
           reportsDir,
@@ -816,12 +842,9 @@ const cases: Array<{ name: string; run: () => void }> = [
           skipSummaryPatch: true,
         });
         setEvidenceProfile(root, 'balanced');
-        // 材料真变：phase 产物文件从缺席变为在场（哈希 null → 实值）。
-        const outRel = phaseOutputRelPath(root, 'review', 'review-report.md');
-        fs.mkdirSync(path.dirname(path.join(root, outRel)), { recursive: true });
-        fs.writeFileSync(path.join(root, outRel), '# review report（材料已变）\n', 'utf-8');
+        fs.writeFileSync(path.join(root, source), 'export const value = 42;\n', 'utf-8');
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(
           !summary.verifier_subject_id,
@@ -868,7 +891,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         // 材料真变：可选输入被删。其余材料与脚本投影一字未动。
         fs.rmSync(specAbs);
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(
           !summary.verifier_subject_id,
@@ -934,7 +957,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         // 唯一变量：档位。manifest 面、gate、脚本投影一字未动。
         setEvidenceProfile(root, 'balanced');
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(
           summary.verifier_subject_id === subjectId,
@@ -985,7 +1008,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         fs.writeFileSync(path.join(root, reviewReportRel), '# review report（改过，reports 面内）\n', 'utf-8');
         fs.writeFileSync(path.join(reportsDir, 'trace.json'), JSON.stringify({ schema_version: '1.0.0', changed: true }), 'utf-8');
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, frameworkRoot, { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(
           summary.verifier_subject_id === subjectId,
@@ -1010,7 +1033,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         claimedAttemptId: 'i8',
       });
       try {
-        const plan = goalBalancedPlan('review');
+        const plan = goalBalancedPlan('review', root);
         const summary = withGoalRunEnv(root, 'run-X', () =>
           writeRunSummaryBase(root, passScriptReport('review', root), path.dirname(HARNESS_ROOT), { verifierPlan: plan }),
         );
@@ -1043,7 +1066,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       try {
         const report = passScriptReport('review', root, [notApplicableSkipCheck()]);
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(
           summary.next_action === 'fill_receipt_then_sync_closure',
@@ -1082,7 +1105,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         });
         setEvidenceProfile(root, 'balanced');
         const summary = withGoalRunEnv(root, 'run-X', () =>
-          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review') }),
+          writeRunSummaryBase(root, report, path.dirname(HARNESS_ROOT), { verifierPlan: goalBalancedPlan('review', root) }),
         );
         assert(summary.blocking_skips.length === 0, `n/a SKIP 不得进 blocking_skips，实得 ${JSON.stringify(summary.blocking_skips)}`);
         assert(summary.verifier_subject_id === subjectId, `须沿用 strict 轮 subject，实得 ${JSON.stringify(summary.verifier_subject_id)}`);
@@ -1096,19 +1119,27 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    // plan 33784ed1 C2：目标简报进材料摘要后在途 feature 换一次 subject；历史有过 PASS 的阶段
-    // 当前材料变化须重新核验，历史 PASS 保留为原件，不替代当前 subject 的结论。
-    name: 'P2 C2 goal brief changes current material and requires current verification while preserving prior PASS originals',
+    name: 'P2 C2 goal brief presentation reuses PASS, while changed product bytes require current verification',
     run: () => {
       const { root } = buildProject('review', { omitVerifier: true, claimedAttemptId: 'i8' });
       try {
         const reportsDir = path.join(root, 'doc', 'features', 'demo', 'review', 'reports');
         const report = passScriptReport('review', root);
-        const before = issueStrictSubject(root, 'review', report);
+        const source = 'app/demo/src/main/ets/Main.ets';
+        const reviewFile = resolveFeatureArtifact(root, 'demo', 'review-report.md').canonicalPath;
+        fs.writeFileSync(reviewFile, `## 审查范围\n- \`${source}\`\n`, 'utf8');
+        const context = () => [{ label: source, content: fs.readFileSync(path.join(root, source), 'utf8') }];
+        const before = issueStrictSubject(root, 'review', report, context());
         publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: 'demo', phase: 'review', subjectId: before, skipSummaryPatch: true });
-        const after = issueStrictSubject(root, 'review', report, [], '## 目标简报（goal brief）\n\n### 判定办法\n\n按目标裁决。');
-        assert(after !== before, '构造性前提：简报进入材料摘要后必须换 subject');
         const frameworkRoot = path.dirname(HARNESS_ROOT);
+        const brief = '## 目标简报（goal brief）\n\n### 判定办法\n\n按目标裁决。';
+        const presentation = issueStrictSubject(root, 'review', report, context(), brief);
+        assert(presentation !== before, '构造性前提：简报改变显示 subject');
+        const reused = loadCurrentVerifierEvidenceForSubject(root, 'demo', 'review', presentation, { frameworkRoot });
+        assert(reused.ok && reused.evidence.subject_id === before, '只有展示变化时沿用适用的独立通过');
+        fs.writeFileSync(path.join(root, source), 'export const value = 42;\n', 'utf8');
+        const after = issueStrictSubject(root, 'review', report, context(), brief);
+        assert(after !== presentation, '当前产品源改变后需要重新核验');
         const missing = loadCurrentVerifierEvidenceForSubject(root, 'demo', 'review', after, { frameworkRoot });
         assert(missing.ok === false && missing.code === 'report_missing', JSON.stringify(missing));
         const previousReportPath = verifierReportMdPath(reportsDir, before);

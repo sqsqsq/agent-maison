@@ -99,7 +99,7 @@
 
 ## Step 5.1 读取 harness 生成的测试报告
 
-1. harness 从同一权威 run 的 trace、timing、meta、视觉证据与 stability 生成完整 `test-report.md`，包含耗时、执行状态、缺陷、统计与逐轴结论；agent 不手工拼表或计算结论。
+1. harness 从同一权威 run 的 trace、timing、meta、视觉证据与 stability 生成 `test-report.md`，展示耗时、执行状态、缺陷、通过率、显式断言与采集缺口。阶段 verdict 和质量轴读取同轮 summary。
 2. agent 只读机器报告和 summary 的 blocker/gap。拥有阶段 notes 写权时，补充观察写 `testing/notes.md`；只签发输入准备时，观察随本次交回说明。
 3. known `manual:<gap_class>` / inactive provider 的 `unsupported_gap` 留分母、不算 PASS，披露后可以完成普通开发；裸/未知 manual 与 active 无 producer 等 `invalid_test` 仍需修正。
 
@@ -181,7 +181,7 @@
 
 **Harness 运行时前置**：满足 [Host harness readiness · Tier_1](host-harness-readiness.md) 与 [Shell cwd 契约](harness-cli-cwd.md)；宿主打包/装机/设备工具链以本 Skill 的 profile addendum（Tier_2）为 SSOT。**Personal setup（BLOCKER）**：[personal-setup-gate](personal-setup-gate.md)：`check-personal-setup.ts --json --ensure`；仅解析 JSON。**设备策略（BLOCKER）**：[device-policy-gate](device-policy-gate.md)：`npx ts-node scripts/device-policy.ts --check --json`（**判定两段**：退出码 0 且 stdout 合法 JSON → 看 `code`；非零或非法 JSON = 执行失败须停止，含**凭据库不可读**，不得当成"未配置"引导重新登记）；**只看 `code` 不看 `configured`**（坏凭据/只有 `disabled` 时 `configured=true` 而 `code=unset`）；harness-runner 在需设备 phase 另有进程级入口门（同一 `code`，设备操作前 fail-fast + 目标解析一次注入全链）作兜底；`code=device_policy_unset` 就**先问用户四选一**再碰设备（选 ③ 须追问 `existing`/`managed`，禁默认托管）。与 goal 模式同一契约；PIN 只能由用户在自己终端登记，**绝不进对话**。即席 CLI 与 `device:ready` 已内置该门，agent 不必手动先跑 `--check`；unset 时 CLI fail-fast 透传四选一文案，agent 再用 registry `setup.device_policy` 问用户。**视觉能力自测（UI 相关需求·交互式）**：personal-setup `ok` 后按 [interactive-vision-canary](interactive-vision-canary.md) 后台跑自测卷判卷 CLI（防死锁编排逐步照做）。
 
-**以下三项（归档定位 / Resume Gate / 输入矩阵）同样只适用于正式模式。Feature 归档定位协议**（本阶段是消费者）：先基于 `paths.features_dir` 精确定位 `<features_dir>/<feature>/`；只有精确目录是正式 feature，同名归档/前缀条目只是旁证。 `<feature>` 语义见 [路径术语表](agents-entry-detail.md)（物理 Feature 路径）；定位一律经框架解析（CLI/SSOT/harness 产物路径），不得手工拼接逻辑 identity（含编码 `cu-…`）。**跨会话 Resume Gate（BLOCKER，AGENTS §5.2）**：receipt 可能已存在时须先自跑 `check-receipt.ts`；exit 0 只证明旧回执有效，随后读取当前共同处置：仍有本职必修则执行、待核交原 verifier、他职责沿合法交接；仅当前本职工作已清空才由原协调器按已有授权继续至请求终点。展示输入矩阵（spec/plan/acceptance/contracts(可选)/use-cases(可选)/test-plan(本阶段产出)）；legacy `device-testing-todo.md` 存在仅 WARN 迁移提示，不得作 SSOT；输入缺失回上游补齐。
+**以下三项（归档定位 / Resume Gate / 输入矩阵）同样只适用于正式模式。Feature 归档定位协议**（本阶段是消费者）：先基于 `paths.features_dir` 精确定位 `<features_dir>/<feature>/`；只有精确目录是正式 feature，同名归档/前缀条目只是旁证。 `<feature>` 语义见 [路径术语表](agents-entry-detail.md)（物理 Feature 路径）；定位一律经框架解析（CLI/SSOT/harness 产物路径），不得手工拼接逻辑 identity（含编码 `cu-…`）。**跨会话 Resume Gate（BLOCKER，AGENTS §5.2）**：receipt 可能已存在时须先自跑 `check-receipt.ts`；exit 0 只证明旧回执有效，随后读取当前共同处置：仍有本职必修则执行、待核交原验证责任方、他职责沿合法交接；仅当前本职工作已清空才由原协调器按已有授权继续至请求终点。展示输入矩阵（spec/plan/acceptance/contracts(可选)/use-cases(可选)/test-plan(本阶段产出)）；legacy `device-testing-todo.md` 存在仅 WARN 迁移提示，不得作 SSOT；输入缺失回上游补齐。
 
 ## 条件加载索引
 
@@ -230,7 +230,8 @@
 6. **Step 4.5 真机自动化派生可执行计划**（`device_test.run` 为 BLOCKER 时，详见 reference）：解析 TC 表并读取每条 TC 的**执行通道**（`hylyre|visual|manual:<gap_class>|provider:<capability-id>`，顶层 test-plan 声明、经 review，缺列/缺值/非法即 BLOCKER 一次性迁移）→ **只编译 `channel=hylyre` 全集**，不得新增/删除/改写通道，也不得写 `explicit_skip_tc_ids` → 按 contracts/plan/snapshot-cache/设备连线四级优先级发现 selector 候选（四级只负责发现；snapshot-cache/设备 dump 不是真值）→ 正式 by_text 必须显式声明 `match: exact|contains` 且由 acceptance 意图决定（禁止字符启发式/运行时 fallback）；feature ui-spec 是开放世界，selector 缺席只 WARN 放行，静态只拦可确定错误 → 译为 Hylyre JSON（裸单行、canonical 直接根键、禁 dump_ui 等 CLI 名作根键；`start_app`/`stop_app` 只允许作为 case **首部**恰好一组复位前奏 `stop_app→start_app`，bundle/page_name 逐字取 hint 的 `reset_preamble`、不得自拟、不得用 `clear_app`，其它位置 STEP-003 BLOCKER），每个 case 首个断言前必须有同 case 的 setup/navigation action → **任一 hylyre case 编译失败即整份计划不启动**，回报该 TC 根因与下一责任阶段（不改成跳过）→ 落盘 `test-plan.hylyre.md` 到 `testing/reports/<timestamp>/hylyre/` → 触发 `harness-runner --phase testing`。**manual/provider 三态**：`manual:<system_settings|perf_sampling|memory_sampling|resource_variant|data_injection|external_precondition>` 且工具确无原语、或 inactive/SKIP provider → `unsupported_gap`（留分母、不算 PASS）；裸/未知 manual、未登记 provider、active 但当前无 per-TC producer 的 provider → 跑机前 `invalid_test`。Hylyre 原语能表达的一律改 `hylyre`；不接受人工确认/receipt 把 gap 洗成 PASS。
 7. **Step 4.B 即席模式**（详见 reference）：Derive hint（不跑机）→ Agent 写 `doc/features/_adhoc/testing/staging/test-steps.json` 并 lint → 执行 `adhoc-device-test`（默认冷重启）→ 观察汇总决策树 → 不写 receipt/verifier，交付 trace.json cases 摘要。
 8. **Step 4.6 视觉 diff 回环**（`ui_change=new_or_changed` 时，详见 reference）：唯一直接像素对图阶段；MVP 覆盖顶层屏+固化 nav 配置到达深层屏/overlay；P0 屏无论 lightweight 与否必须采集评估；执行时先断言屏身份(E3)再双向 diff(正向/反向+G3 样式核对+defects 枚举+**region_attest 逐区域举证**)；采图同时点 dump 布局树(`layout-<screen_id>.json`)供 **T8 几何不变量**消费；产出 `visual-diff.json`(唯一结构化真源)+自动生成 `visual-diff.md`(请勿手改)；`pixel_1to1` 下 T1/T4/T5/P1-C/**T8(布局 hard)/M1(自报退化)/attest 证据/critic 回执**等机器信号任一命中即 BLOCKER（分数字段=reported_* 参考自评、零 gate 权重）；真实反馈由共同协调器送原作者/独核，按完成可比评估持续修复或可续暂停。当前 attempt/hash/identity 绑定的 deterministic/native/delegated 证据决定 visual 轴；legacy `confirmed_by` 无 gate 权重。确定性 fail 信号必须 verdict=fail+逐条写进 must_fix，不得弃判；testing工具/独核不写产品源码或原需求；真实must_fix交本单元专用作者按实际写权修复，只补受影响验证，不重建phase作者队列（非硬像素契约下自报样式残差由 gate 降级记视觉债务：不回退、仍阻断发布）。 几何事实用 `harness-runner.ts --measure --feature <feature> [--screen <id>]` 一条命令取得（bounds/间距/重叠/与参考图差值/取色，写 `device-screenshots/measure-<screen>.json`，并把量测事实补进 visual-diff.json 的 defects[].note）；它只测量不裁决，不改 ui-spec，不改 verdict，geometry PASS 不解除 visual/release block；无 delegated 视觉 provider 时不要求 region_attest / critic 回执，agent 看图后给普通视觉判断，content/style 未验证部分如实标 UNKNOWN。
-9. **Step 5 读取机器测试报告**：`test-report.md` 由 harness 从权威 run 的 trace/timing/meta、视觉证据与 stability 整份生成，统计与逐轴结论均由机器派生；agent 不手工回填状态、耗时、表格或计算结论，只读结果并把补充观察写 `testing/notes.md`。known gap 留在分母、不算 PASS，披露后可完成普通开发。能力缺席（如视觉 provider 不可用）= 有条件达标 + 暂缓 gap：相关 visual TC 记「跳过」并注明未验证（能力缺席）、留分母、不列待修缺陷，阶段裁决 INCOMPLETE 等待外部条件；能力恢复后重新发起同一请求由同一检查重验，不改产品、不按失败重试。需刷新已有证据的报告时运行 `--report-reconcile-only --phase testing --feature <feature>`，由 harness 重生成报告并重算 report/static checks、summary 与 quality axes；零设备/hvigor/hdc/Hylyre/视觉采集/lifecycle hook 调用，不改 authoritative trace。修复以机器 blocker/repair candidate 为准，不通过手改报告洗绿；即席模式不强求写 test-report.md。
+9. **Step 5 读取机器测试报告**：`test-report.md` 展示同轮执行、断言与采集缺口，补充观察写 `testing/notes.md`。阶段裁决读取同轮 summary。未验证的 visual TC 留在分母，记「跳过」，并注明能力缺席；阶段 `INCOMPLETE` 待能力恢复后由同一检查重验。刷新已有证据的报告可用 `--report-reconcile-only --phase testing --feature <feature>`，重算报告检查、summary 和质量轴并复用原执行原件。修复以当前检查和已确认候选为准。即席模式可直接查看原生执行结果。
+   - 设备性能证据按当前获准指标取证。步骤耗时包含工具开销。通道缺少产品性能测量能力时，按 Step 4.5 的既有通道披露，原用例留分母、该项保持未验证。
    - **Native evidence gate（hmos-app）**：Hylyre `0.5.0+`、trace `0.4-p0` + `result_protocol=hylyre.step-outcome/1`（Step Outcome v1）与 `hylyre-ready.meta.json` 的 installed/manifest/trace environment 版本链必须同时一致，且每个 `CaseResult`/`StepResult` 必需字段真实在场；否则旧 `status=通过`（中文枚举只是兼容投影）不得贡献 verification 通过。P0 通过分子只认 `execution=completed`、`verification=passed`、`evidence=complete` 及 required presence / forbidden absence assertion 的同 index `StepResult`（`outcome.status=passed`，presence 要 `observed_present=true`，absence 要 `observed_present=false` 且 `candidate_count=0`）。native trace 还必须绑定实际执行的 derived plan：`trace.artifacts.plan`、top/derived/trace 路径与 SHA、StepResult count/index/kind 必须同轮一致，唯一尾部 `expected_check` 除外。
    - 成败结合 `outcome` 与 `observation` 裁决，selector 身份事实读 `selector.request` / `selector.resolution`（`resolution` 不是第二个成功状态），禁止读 flat `status`/`failure_kind`/`failure_code`/`evidence.executed` 重建。已执行失败按 nested `outcome.failure.domain/code` 路由：`outcome.status=failed` + `failure.domain=assertion`（`assertion.mismatch`）且同 case 有较小 index、`outcome.status=passed` 的 action，才可进入 coding candidate；`selector.*` 回 testing 重派生/消歧，`capability.*` defer，`infrastructure.*` 回 external/toolchain。未尝试的步骤零 route：`blocked` 读 `outcome.cause`（`capability`/`infrastructure` 各投 1 次 disposition，`prior_step` 零投影），`skipped` 读 `outcome.reason`（`policy` 不产生 capability defer）。无 StepResult 的未执行 case（包括 P1/P2）保持 testing-owned FAIL，零自动 coding；历史 `explicit_skip_tc_ids` 同等对待，仅只读诊断。
    - native StepResult 在场时不启用旧 runtime telemetry monkey-patch；历史 telemetry 仅作有限 checkpoint 兼容或一致性告警，不合并为第二真源。
@@ -255,15 +256,15 @@ cd framework/harness && npx ts-node harness-runner.ts --phase testing --feature 
 
 优先读 `summary.json`，`testing_run_status.can_claim_done` 须为 `YES` 才能宣称阶段完成。
 
-**AI Harness**：按[独立阶段核验](agents-entry-detail.md#独立阶段核验)所列入口消费签发请求，方法模板 `framework/harness/prompts/verify-testing.md`（测试用例完整性/步骤可重复性/预期结果具体性/NFR 覆盖/缺陷严重程度一致性/通过标准与结论一致性）。 原始 verifier 总判与当前工作分别读取：按[当前工作与验收证据](agents-entry-detail.md#当前工作与验收证据)消费统一处置。原总 PASS 不免除本阶段真正必修项，建议不因 MAJOR 标签升级；待核交原 verifier，已核必修交合法责任方。材料未变复用报告；历史 PASS 未覆盖当前相关材料时先补核，不能只凭 `completed_with_prior_review` 结束。
+真机和视觉结论读取实际原件。普通独立 Review 在有该职责的正式施工路径中核对设备断言的强度，发现交原责任方。
 
 ## 阶段闭环判定（全局入口 §5.1）
 
-> **标准 feature 模式**适用下文四条件。**即席（`_adhoc`）模式**不宣称「某需求 testing 阶段闭环」：不写 receipt、不强求 `harness-runner testing --feature _adhoc` PASS、不要求 verifier；以交付 trace.json 摘要为主。coding 返修窗口用 `adhoc-device-test --install-current-build` / `--measure-screen` / `--dump-ui-only` 做的局部诊断默认落 `_adhoc`：那些构建结果、装机 meta、dump、截图与量测**不是验收证据**，本阶段不读、不采信，照常按自己的规则出包、装机（goal 正式 gate 强制重装）并判定。返修交回前须遵守 [coding Skill](../feature/coding/SKILL.md) 的修后复看要求。
+> **标准 feature 模式**按下文证据收口。**即席（`_adhoc`）模式**不宣称「某需求 testing 阶段闭环」：不写 receipt、不强求 `harness-runner testing --feature _adhoc` PASS、不要求 verifier；以交付 trace.json 摘要为主。coding 返修窗口用 `adhoc-device-test --install-current-build` / `--measure-screen` / `--dump-ui-only` 做的局部诊断默认落 `_adhoc`：那些构建结果、装机 meta、dump、截图与量测**不是验收证据**，本阶段不读、不采信，照常按自己的规则出包、装机（goal 正式 gate 强制重装）并判定。返修交回前须遵守 [coding Skill](../feature/coding/SKILL.md) 的修后复看要求。
 
-**closed = 脚本 harness verdict=PASS ∧ 全部 policy=required 的证据已提供 ∧ 当前共同处置无本职责未完必修/待核**。要求哪几项由 harness 求解后输出（`HARNESS_EVIDENCE_POLICY` 行与 `check-receipt` 的逐项状态），不是写死的固定四件套——verifier 是否 required 由 harness 的 verifier plan 决定，判 disabled 时这一项不存在也不缺失。本阶段的常规形态：
+**closed = 脚本 harness verdict=PASS ∧ 适用的真实证据已提供 ∧ 当前共同处置无本职责未完必修或待核**。证据按 harness 和完成读取器的逐项结果确定。
 
-1. `<features_dir>/<feature>/testing/reports/trace.json` 真实存在；2. 脚本 harness 退出码 0、零 BLOCKER；3. verifier verdict=PASS（**仅当 harness 为本阶段输出了 verifier request**；只跑一次——材料未变复用既有报告，历史 PASS 的适用性与补核按共同处置）；4. `check-receipt.ts` 通过（回执由 harness 只读投影生成，agent 不手填；备注写 `<phase>/notes.md`）。required 证据齐备后真机测试阶段完成（**最终环**）。
+核实适用的原生设备执行、原件和视觉结果，运行脚本 harness 和 `check-receipt.ts`。各项原件及当前验收处置齐备后，真机测试阶段完成。
 
 **收尾与继续**：只呈现同一当前处置的NEXT；完整交付按原授权由共同协调器持续到原终点，不按phase重复确认或派冷作者。专项请求止于本次职责，未知与发布限制如实保留。
 
@@ -286,7 +287,7 @@ Markdown 格式，用例清单/执行结果用表格；用例编号 `TC-{NNN}`�
 6. 模拟应用适配：预期结果基于模拟数据实际值而非真实后端返回值。
 7. 测试计划与测试报告是独立文档，分别在不同时间点产出。
 8. 中文输出；P0 优先，资源有限时优先覆盖 P0 AC。
-9. Harness 验证闭环：agent 必须自跑 Step 7 + 主动触发 verifier；只有当前共同处置无本职未完必修/待核，且脚本、适用 verifier 与完成回执均有效，才认为阶段完成；旧 PASS/回执不遮新任务。
+9. Harness 验证闭环：运行 Step 7，读取本职责当前必修、原生执行和完成处置。
 10. **工具/独核与作者分责**：实际testing工具和独立核验不改产品、测试源、原需求或正式结果；同unit作者按真实scope修实现/测试，设计/范围变化回原责任方重签。原生调用遵守实际请求的写界。核对选中用例实际消费的源码、包、设备条件和观测原件，合法构建生成物按原规则处理。不得覆盖冻结的实际device/product/build-mode输入；真实must_fix交原作者并补受影响验证，不重建coding→review→ut/testing队列。
 
 ## 关联文件
@@ -297,7 +298,6 @@ Markdown 格式，用例清单/执行结果用表格；用例编号 `TC-{NNN}`�
 | 阶段级规约 | `framework/specs/phase-rules/testing-rules.yaml` |
 | 脚本 Harness | `framework/harness/scripts/check-testing.ts` |
 | 派生提示 JSON | `<features_dir>/<feature>/testing/reports/derive-hint-from-plan.json` |
-| AI Harness Prompt | `framework/harness/prompts/verify-testing.md` |
 | 测试计划/报告模板 | `` `profile-skill-asset:device-testing/test_plan_template` `` / `` `profile-skill-asset:device-testing/test_report_template` `` |
 
 ## Slash/trace 与收尾

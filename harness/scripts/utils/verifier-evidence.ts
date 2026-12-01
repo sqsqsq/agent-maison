@@ -32,7 +32,7 @@ import * as YAML from 'yaml';
 
 import { featureFilePath, featurePhaseReportsDir } from '../../config';
 import type { AcceptanceSpec, VerifierClosureRecord } from './types';
-import { readVerifierMaterialOrNull, verifierMaterialsEquivalent, type VerifierMaterialView } from './verifier-material';
+import { readVerifierMaterialOrNull, verifierMaterialsEquivalent, verifierStaticMaterial, type VerifierMaterialView } from './verifier-material';
 import { parseResultBlock, SUBJECT_ID_PATTERN, verifierReportMdFilename } from './verifier-subject';
 import type { ResolvedPhaseInputs } from './capability-resolution';
 import { computePromptSha256, parseVerifierRequest, verifierRequestFilename } from './verifier-request';
@@ -103,9 +103,9 @@ function verifierItemQuestions(input: VerifierItemReviewInput, applicableIds: re
   const design = phase === 'spec' || phase === 'plan';
   const issues = design && report
     ? repairs.readVerifierSemanticIssues(projectRoot, feature, phase, text, report.md_path_rel, frameworkRoot, runId)
-    : input.phaseIssues === undefined && (input.diagnosisRequired || input.findings?.length)
+    : input.phaseIssues === undefined && (repairsForExternalPhase(phase) || input.diagnosisRequired || input.findings?.length)
       ? repairs.readPhaseRepairIssues(projectRoot, feature, phase, { frameworkRoot, runId, subjectId: input.currentSubject ?? null }) : input.phaseIssues;
-  const requiresDiagnosis = design || input.diagnosisRequired;
+  const requiresDiagnosis = design || input.diagnosisRequired || !!issues?.rows.length;
   const diagnosisContext = (requiresDiagnosis || input.findings?.length) && report
     ? repairs.buildCurrentVerifierDiagnosisContext({ ...input, subjectId: report.subject_id, phaseIssues: issues,
       verifierSubjectCurrent: input.verifierSubjectCurrent ?? report.subject_id === input.currentSubject }) : undefined;
@@ -143,8 +143,15 @@ function verifierItemQuestions(input: VerifierItemReviewInput, applicableIds: re
   });
   const required = new Set([...explicit, ...findingIds, ...(design ? issues?.rows.map(row => row.id) ?? [] : []),
     ...(phase === 'ut' && (input.diagnosisRequired || requiredUnitEvidence) ? unitIds : [])]);
+  const unansweredProposals = repairsForExternalPhase(phase) && report ? (issues?.rows ?? [])
+    .filter(row => diagnostics.some(detail => detail.startsWith(`${row.id}：`) || detail === 'issue-verification')) : [];
   return { requiredIds: applicableIds.filter(id => required.has(id)), recheckIds: [...new Set(diagnosedIds)],
-    recheckFindings: missingDecisions.map(item => item.finding), diagnostics: [...diagnostics, ...missingDecisions.map(item => item.reason)] };
+    recheckFindings: [...new Map([...unansweredProposals, ...missingDecisions.map(item => item.finding)].map(item => [item.id, { id: item.id, files: item.files }])).values()],
+    diagnostics: [...diagnostics, ...missingDecisions.map(item => item.reason)] };
+}
+
+function repairsForExternalPhase(phase: string): boolean {
+  return phase === 'coding' || phase === 'ut' || phase === 'review';
 }
 
 /** Plan a request from public originals and the currently bound material, before it is dispatched. */
@@ -156,7 +163,7 @@ export function planVerifierItemReview(input: VerifierItemReviewInput & { curren
   const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
   const rows = exact?.ok && issued ? repairs.readVerifierSummaryRows(exact.evidence.report_text) ?? [] : [];
   const missingCarried = exact?.ok && issued && (issued.reusedRows.some(expected => !sameVerifierSummaryRow(expected, rows.find(row => row.id === expected.id)))
-    || carriedVerifierDetails(input, exact.evidence, issued.reusedRows).missing.length > 0);
+    || carriedVerifierDetails(input, exact.evidence, issued).missing.length > 0);
   const same = exact?.ok && !missingCarried ? exact.evidence
     : findPriorVerifierEvidence(projectRoot, feature, phase, { ...input, excludeSubject: input.currentSubject, material: currentMaterial });
   const previousReport = same ?? findPriorVerifierEvidence(projectRoot, feature, phase, { ...input, excludeSubject: input.currentSubject });
@@ -164,9 +171,12 @@ export function planVerifierItemReview(input: VerifierItemReviewInput & { curren
   const previousMaterial = same ? currentMaterial : previousReport && readVerifierMaterialOrNull(dir, previousReport.subject_id);
   const applicableIds = verifierTemplateCheckIds(input.templateText);
   const previousText = previousReport ? verdictReportTextWithOriginals({ ...input, currentSubject: previousReport.subject_id }, previousReport) : null;
-  const questions = verifierItemQuestions(input, applicableIds, previousReport && previousText !== null ? { ...previousReport, report_text: previousText } : null);
+  const previousRead = previousReport && previousText !== null ? { ...previousReport, report_text: previousText } : null;
+  const questions = verifierItemQuestions(input, applicableIds, previousRead);
   if (issued && !missingCarried) questions.requiredIds = [...new Set([...questions.requiredIds, ...issued.reviewIds])];
-  return { previousReport, scope: selectVerifierItemScope({ previousMaterial, currentMaterial,
+  return { previousReport: previousRead, scope: selectVerifierItemScope({
+    previousMaterial: previousMaterial && verifierStaticMaterial(previousMaterial, input),
+    currentMaterial: verifierStaticMaterial(currentMaterial, input),
     previousReportText: previousText, applicableIds, ...questions,
     ...(phase === 'ut' && previousMaterial && previousReport ? { utSourcePaths: readVerifierUtSourcePaths({ ...input,
       frameworkRoot: input.frameworkRoot ?? path.resolve(__dirname, '../../..'),
@@ -197,10 +207,10 @@ export function verifierReportItemGaps(input: VerifierItemReviewInput, evidence:
     ? loadVerifierPromptTemplate(path.join(frameworkRoot, 'harness'), input.phase, profile, template) : '');
   const applicableIds = verifierTemplateCheckIds(templateText);
   const scope = readIssuedVerifierItemScope(input, evidence);
-  const carried = carriedVerifierDetails(input, evidence, scope?.reusedRows);
+  const carried = carriedVerifierDetails(input, evidence, scope);
   const reified = { ...evidence, report_text: withCarriedVerifierDetails(input, evidence, carried) };
   const { diagnostics, requiredIds } = verifierItemQuestions(input, applicableIds, reified);
-  if (!requiredIds.length && !scope) return diagnostics;
+  if (!requiredIds.length && !scope) return [...new Set([...diagnostics, ...carried.missing])];
   const rows = new Map((readVerifierSummaryRows(evidence.report_text) ?? []).map(row => [row.id, row]));
   const missing = [...requiredIds, ...scope?.reviewIds ?? []].filter(id => !rows.get(id)?.evidence.trim());
   const drift = scope?.reusedRows.flatMap(row => {
@@ -262,30 +272,42 @@ function sameVerifierSummaryRow(expected: import('./repair-candidates').Verifier
   actual?: import('./repair-candidates').VerifierSummaryRow): boolean {
   if (!actual || expected.id !== actual.id || expected.status !== actual.status || expected.severity !== actual.severity) return false;
   const original = readVerifierOriginalReference(expected.evidence);
-  if (!original) return expected.evidence.replace(/\s+/g, ' ').trim() === actual.evidence.replace(/\s+/g, ' ').trim();
   const referenced = readVerifierOriginalReference(actual.evidence);
-  if (referenced) return referenced.report === original.report && referenced.line === original.line;
+  if (referenced) return !!original && referenced.report === original.report && referenced.line === original.line;
   // The signed scope already associates this unchanged row with the verified original.
   return !!actual.evidence.trim() && !actual.evidence.includes('[原核验]');
 }
 
 function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: VerifierEvidence,
-  expected?: readonly import('./repair-candidates').VerifierSummaryRow[]) {
+  scope: ReturnType<typeof readIssuedVerifierItemScope>) {
   const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
-  const { citesIssue } = require('./verifier-item-scope') as typeof import('./verifier-item-scope');
+  const { rowAddressesIssue } = require('./verifier-item-scope') as typeof import('./verifier-item-scope');
   const { projectRoot, feature, phase, frameworkRoot } = input;
   const details = new Map<string, Record<string, unknown>>();
   const issues = new Map<string, ReturnType<typeof repairs.parseIssueVerificationBlock>['entries'][number]>();
   const originalRows = new Map<number, import('./repair-candidates').VerifierSummaryRow>();
   const missing: string[] = [];
-  if (!expected?.length && !evidence.report_text.includes('[原核验](')) return { details, issues, originalRows, missing };
+  const expected = scope?.reusedRows;
+  const inPlace = new Map(expected?.filter(row => !readVerifierOriginalReference(row.evidence)).map(row => [row.id, row]));
+  if (!expected?.length && !evidence.report_text.includes('[原核验](')) return { details, issues, originalRows, inPlace, missing };
   const rows = repairs.readVerifierSummaryRows(evidence.report_text) ?? [];
+  const design = phase === 'spec' || phase === 'plan';
+  const localFindings = design ? new Set(repairs.verifierSemanticChecks(evidence.report_text, phase, feature).map(item => item.id)) : undefined;
+  const localAnswers = design ? new Set(repairs.parseIssueVerificationBlock(evidence.report_text).entries.map(item => item.issue)) : undefined;
+  const externalIssues = repairsForExternalPhase(phase)
+    ? repairs.readPhaseRepairIssues(projectRoot, feature, phase, { frameworkRoot, runId: input.runId, subjectId: null }) : null;
+  const externalIds = new Set(externalIssues?.rows.map(row => row.id));
   const originals = new Map<string, LoadVerifierEvidenceResult>();
+  const originalIssueIds = new Map<string, ReadonlySet<string>>();
   const reports = resolveReportsDir(projectRoot, feature, phase, frameworkRoot);
   for (const row of rows) {
     const issued = expected?.find(item => sameVerifierSummaryRow(item, row));
     if (expected && !issued) continue;
     const link = readVerifierOriginalReference(issued?.evidence ?? row.evidence);
+    if (issued && !link) {
+      originalRows.set(row.line, { ...row, evidence: issued.evidence });
+      continue;
+    }
     const priorId = link && /^verifier\.report\.([0-9a-f]{64})\.md$/.exec(path.posix.basename(link.report))?.[1];
     if (!link || !priorId || priorId === evidence.subject_id) continue;
     if (!originals.has(priorId)) originals.set(priorId, loadVerifierEvidenceForSubject(projectRoot, feature, phase, priorId, { frameworkRoot }));
@@ -303,16 +325,43 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
     if (!issued && !carriedVerifierMaterialApplies(input, reports, priorId, original, evidence.subject_id, rows, row.id)) continue;
     if (issued) originalRows.set(row.line, { ...row, evidence: `${sourceRow.evidence} ${link.marker}` });
     for (const detail of repairs.verifierSemanticChecks(original, phase, feature)) {
-      if (detail.id === row.id && detail.status !== 'PASS') details.set(row.id, detail);
+      if (detail.id !== row.id || detail.status === 'PASS' || localFindings?.has(row.id)) continue;
+      if (localAnswers?.has(row.id)) {
+        missing.push(`${row.id}：当前答复和引用的原发现来自不同交回；请按同次交回核对问题与答复`);
+        continue;
+      }
+      details.set(row.id, detail);
     }
     const entries = repairs.parseIssueVerificationBlock(original).entries;
+    if ((design && details.has(row.id) || entries.some(entry => externalIds.has(entry.issue))) && !originalIssueIds.has(priorId)) {
+      const originalIssues = design
+        ? repairs.readVerifierSemanticIssues(projectRoot, feature, phase, original, link.report, frameworkRoot, input.runId) : externalIssues;
+      const signed = repairs.phaseIssuesForVerifierSubject(projectRoot, feature, phase, priorId, frameworkRoot, originalIssues, input.runId);
+      originalIssueIds.set(priorId, new Set(signed?.signedIssueIds));
+    }
     for (const entry of entries) {
-      const referenced = entry.issue === row.id || citesIssue(sourceRow.evidence, entry.issue)
-        || phase === 'review' && row.id === 'issue_accuracy' && /^CR-[0-9]+$/.test(entry.issue);
+      const referenced = rowAddressesIssue(sourceRow, entry.issue, phase);
+      if (!referenced || design && (entry.issue !== row.id || !details.has(row.id))) continue;
+      if ((design || externalIds.has(entry.issue)) && !originalIssueIds.get(priorId)?.has(entry.issue)) continue;
+      if (repairs.uniqueIssueVerification(entries, entry.issue)) issues.set(entry.issue, entry);
+    }
+  }
+  if (scope && inPlace.size) {
+    const accepted = new Map([...originalRows.values()].filter(row => inPlace.has(row.id)).map(row => [row.id, row]));
+    for (const detail of repairs.verifierSemanticChecks(scope.sourceText, phase, feature)) {
+      const row = typeof detail.id === 'string' ? accepted.get(detail.id) : undefined;
+      if (!row || row.status === 'PASS' || row.status !== detail.status || row.severity !== String(detail.severity).toUpperCase()) continue;
+      // Only the signed scope supplies findings for a reused same-path check.
+      details.set(row.id, detail);
+    }
+    const { entries } = repairs.parseIssueVerificationBlock(scope.sourceText);
+    for (const entry of entries) {
+      const referenced = design ? accepted.has(entry.issue) && details.has(entry.issue)
+        : [...accepted.values()].some(row => rowAddressesIssue(row, entry.issue, phase));
       if (referenced && repairs.uniqueIssueVerification(entries, entry.issue)) issues.set(entry.issue, entry);
     }
   }
-  return { details, issues, originalRows, missing };
+  return { details, issues, originalRows, inPlace, missing };
 }
 
 function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports: string, priorId: string, priorText: string,
@@ -324,7 +373,7 @@ function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports:
   const { selectVerifierItemScope, readVerifierUtSourcePaths } = require('./verifier-item-scope') as typeof import('./verifier-item-scope');
   const utSourcePaths = input.phase === 'ut' ? readVerifierUtSourcePaths({ ...input, material: old, reportText: priorText,
     frameworkRoot: input.frameworkRoot ?? path.resolve(__dirname, '../../..') }) : undefined;
-  const scope = selectVerifierItemScope({ previousMaterial: old, currentMaterial: current, previousReportText: priorText,
+  const scope = selectVerifierItemScope({ previousMaterial: verifierStaticMaterial(old, input), currentMaterial: verifierStaticMaterial(current, input), previousReportText: priorText,
     applicableIds: rows.map(row => row.id), utSourcePaths });
   return scope.reusedRows.some(row => row.id === id);
 }
@@ -332,12 +381,13 @@ function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports:
 /** Reuse readable original non-PASS details without making a new reply reproduce them verbatim. */
 export function verdictReportTextWithOriginals(input: VerifierItemReviewInput, evidence: VerifierEvidence): string {
   const scope = readIssuedVerifierItemScope({ ...input, currentSubject: evidence.subject_id }, evidence);
-  return withCarriedVerifierDetails(input, evidence, carriedVerifierDetails(input, evidence, scope?.reusedRows));
+  return withCarriedVerifierDetails(input, evidence, carriedVerifierDetails(input, evidence, scope));
 }
 
 function withCarriedVerifierDetails(input: VerifierItemReviewInput, evidence: VerifierEvidence,
   carried: ReturnType<typeof carriedVerifierDetails>): string {
   const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
+  const { rowAddressesIssue } = require('./verifier-item-scope') as typeof import('./verifier-item-scope');
   let text = evidence.report_text;
   if (carried.originalRows.size) {
     const lines = text.split(/\r?\n/);
@@ -346,19 +396,31 @@ function withCarriedVerifierDetails(input: VerifierItemReviewInput, evidence: Ve
     }
     text = lines.join('\n');
   }
+  if (carried.inPlace.size) {
+    text = text.replace(/```(?:yaml|yml)\s*\r?\n[\s\S]*?```/g, block => {
+      const declared = repairs.verifierSemanticChecks(block, input.phase, input.feature);
+      const checks = declared.filter(item => !carried.inPlace.has(String(item.id)));
+      if (checks.length === declared.length) return block;
+      return checks.length ? '```yaml\n' + YAML.stringify({ verification_result: { phase: input.phase, feature: input.feature, checks } }) + '```' : '';
+    });
+  }
   if (carried.details.size) {
     const declared = new Set(repairs.verifierSemanticChecks(text, input.phase, input.feature).map(item => item.id));
     const missing = [...carried.details].filter(([id]) => !declared.has(id)).map(([, item]) => item);
     if (missing.length) text += '\n\n```yaml\n' + YAML.stringify({ verification_result: { phase: input.phase, feature: input.feature, checks: missing } }) + '```\n';
   }
-  if (carried.issues.size) {
+  if (carried.issues.size || carried.inPlace.size) {
     const match = /```issue-verification\s*\r?\n[\s\S]*?```/i.exec(text);
     const current = repairs.parseIssueVerificationBlock(text);
     if (match && !current.ok) return text;
-    const declared = new Set(current.entries.map(entry => entry.issue));
+    const design = input.phase === 'spec' || input.phase === 'plan';
+    const inPlaceRows = [...carried.inPlace.values()];
+    const entriesFromCurrent = current.entries.filter(entry => design ? !carried.inPlace.has(entry.issue)
+      : !inPlaceRows.some(row => rowAddressesIssue(row, entry.issue, input.phase)));
+    const declared = new Set(entriesFromCurrent.map(entry => entry.issue));
     const missing = [...carried.issues].filter(([id]) => !declared.has(id)).map(([, entry]) => entry);
-    if (!missing.length) return text;
-    const entries = [...current.entries, ...missing].map(({ invalid_reason, ...entry }) =>
+    if (!missing.length && entriesFromCurrent.length === current.entries.length) return text;
+    const entries = [...entriesFromCurrent, ...missing].map(({ invalid_reason, ...entry }) =>
       invalid_reason ? { ...entry, verdict: 'invalid' } : entry);
     const block = '```issue-verification\n' + YAML.stringify(entries) + '```';
     text = match ? text.slice(0, match.index) + block + text.slice(match.index + match[0].length) : text + '\n\n' + block + '\n';

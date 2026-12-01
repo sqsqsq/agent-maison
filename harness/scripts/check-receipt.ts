@@ -605,8 +605,9 @@ function main(): void {
     // policy 无关材料面——manifest 文件 + gate 指纹 + 脚本报告投影——全等）；锚在场就说明"同一份
     // 材料上已经存在一个负面结论"，此时仍照常否决。锚缺席才是零要求、不阻断——那正是
     // balanced 想买到的东西。
-    const carried = loadVerifierEvidence(projectRoot, feature, phase, { frameworkRoot });
-    if (carried.ok && carried.evidence.verdict !== 'PASS') {
+    const carried = verifierPlan.verifier_prompt
+      ? loadVerifierEvidence(projectRoot, feature, phase, { frameworkRoot }) : null;
+    if (carried?.ok && carried.evidence.verdict !== 'PASS') {
       verifierEvidence = carried.evidence;
       observed.verifier = 'provided';
       issues.push({
@@ -620,7 +621,8 @@ function main(): void {
       });
     } else {
       observed.verifier =
-        verifierPlan.reason === 'policy_not_applicable' || verifierPlan.reason === 'phase_disabled_by_profile'
+        verifierPlan.reason === 'workflow_capability_absent' || verifierPlan.reason === 'policy_not_applicable'
+          || verifierPlan.reason === 'phase_disabled_by_profile'
           ? 'not_applicable'
           : 'skipped_by_policy';
     }

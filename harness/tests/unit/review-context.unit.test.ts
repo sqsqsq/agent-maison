@@ -6,12 +6,15 @@ import { beginUnitCase } from '../utils/unit-cases';
 import { initializeFidelityRouting } from '../../scripts/utils/goal-preflight';
 import { resolveFidelityContextFromFeature, loadFidelityIntentSsot } from '../../scripts/utils/fidelity-shared';
 import { writeRunSummaryBase } from '../../harness-runner';
-import { collectReviewRepairCandidates } from '../../scripts/utils/repair-candidates';
+import { collectReviewRepairCandidates, phaseIssuesForVerifierSubject, readPhaseRepairIssues } from '../../scripts/utils/repair-candidates';
+import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
+import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
+import { issueFixtureVerifierMaterial } from '../utils/verifier-evidence-fixture';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { clearFrameworkConfigCache, loadFrameworkConfig } from '../../config';
+import { clearFrameworkConfigCache, featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import checker from '../../scripts/check-review';
 import { resolveCapabilityReport } from '../../scripts/utils/capability-resolution';
@@ -174,15 +177,15 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     }),
   },
   {
-    name: 'conclusion: 通过 + 1 BLOCKER → 真不一致 FAIL（不放过谎报通过）',
+    name: 'conclusion: 通过 + 1 BLOCKER → 原问题行阻断 Review',
     run: async () => withTmpProject(async root => {
       writeFile(
         path.join(root, 'doc', 'features', 'demo', 'review-report.md'),
         reportWith('**审查结论**: 通过', 1),
       );
       const results = await checker.check(ctx(root, { feature: 'demo' }));
-      const hit = results.find(r => r.id === 'conclusion_with_verdict');
-      assertTrue(hit?.status === 'FAIL', `应 FAIL，实际 ${hit?.status}`);
+      const hit = results.find(r => r.id === 'CR-001');
+      assertTrue(hit?.status === 'FAIL' && hit.severity === 'BLOCKER', `原问题应阻断，实际 ${hit?.status}`);
     }),
   },
 ];
@@ -198,15 +201,28 @@ cases.push({ name: 'c6a3d918 shared visual disposition crosses conclusion closur
   const init = (hard: boolean) => initializeFidelityRouting({ projectRoot: root, frameworkRoot: root, feature: 'demo',
     requirement: hard ? '必须像素级完全还原 UI' : '尽量与参考图一致 UI', featuresDirRel: 'doc/features', executionIdentity: 'review-test', requirementProvenance: 'explicit_cli' });
   init(false);
-  fs.mkdirSync(path.join(root, 'doc/features/demo/review/reports'), { recursive: true });
-  const report = (classification: string, severity: string, verdict: string) => [
+  const reportsDir = featurePhaseReportsDir(root, 'demo', 'review', responsibility.frameworkRoot);
+  const signedCurrentIssues = () => {
+    const phaseIssues = readPhaseRepairIssues(root, 'demo', 'review', { frameworkRoot: responsibility.frameworkRoot });
+    if (!phaseIssues) throw new Error('无法读取当前 Review 问题表');
+    const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot: responsibility.frameworkRoot,
+      feature: 'demo', phase: 'review', gateFingerprint: computeGateFingerprint(responsibility.frameworkRoot, 'review'), phaseRuleText: '', templateText: '', checks: [],
+      phaseIssues, contextFiles: [{ label: phaseIssues.reportPath, content: phaseIssues.reportText }, ...phaseIssues.evidenceFiles] });
+    const subject = issueFixtureVerifierMaterial(root, reportsDir, material);
+    const signed = phaseIssuesForVerifierSubject(root, 'demo', 'review', subject, responsibility.frameworkRoot, phaseIssues);
+    if (!signed?.signedIssueIds?.includes('CR-1')) throw new Error('当前问题、报告和实际证据须由同一份 Review 请求签发');
+    return signed;
+  };
+  const colorReference = 'doc/features/demo/spec/visual-reference.md';
+  writeFile(path.join(root, colorReference), '批准稿：bank-search 的协议颜色为红色。\n');
+  const report = (classification: string, severity: string, verdict: string, extraEvidence = '') => [
     '# Review', '## 审查范围', 'src/UI.ts', '## 审查方法', '视觉保真：差异披露，尚未设备验真',
     '## 问题清单', '| 编号 | 严重程度 | 分类 | 问题描述 | 涉及文件 | 修复建议 | 状态 |', '|---|---|---|---|---|---|---|',
-    `| CR-1 | ${severity} | ${classification} | 协议颜色细节 | src/UI.ts | 调整协议颜色 | 未关闭 |`,
+    `| CR-1 | ${severity} | ${classification} | \`src/UI.ts:1\` 的 bank-search 显示蓝色，批准稿 \`${colorReference}:1\` 要求红色${extraEvidence} | src/UI.ts | 调整协议颜色 | 未关闭 |`,
     '## 问题统计', `BLOCKER: ${severity === 'BLOCKER' ? 1 : 0} MAJOR: ${severity === 'MAJOR' ? 1 : 0} MINOR: 0 INFO: 0`,
     '## 修复建议摘要', '允许披露项保留原数量，真实缺陷交责任方', '## 结论', `**审查结论**: ${verdict}` ].join('\n');
-  writeFile(path.join(root, 'src/UI.ts'), 'export const color = "blue";');
-  const verified = '```issue-verification\n- issue: CR-1\n  verdict: confirmed\n  evidence: UI.ts | 调整协议颜色\n```';
+  writeFile(path.join(root, 'src/UI.ts'), 'export const bankSearchColor = "blue";');
+  const verified = '```issue-verification\n- issue: CR-1\n  verdict: confirmed\n  evidence: src/UI.ts:1 的 bankSearchColor 仍是 blue，批准稿明确规定红色\n```';
   for (const [classification, severity, verdict, hard, expected] of [
     ['视觉保真', 'MAJOR', '通过', false, true], ['视觉保真', 'MAJOR', '有条件通过', false, true],
     ['逻辑错误', 'MAJOR', '有条件通过', false, false], ['视觉保真', 'BLOCKER', '不通过', false, false],
@@ -216,9 +232,10 @@ cases.push({ name: 'c6a3d918 shared visual disposition crosses conclusion closur
     init(hard); const body = report(classification, severity, verdict);
     writeFile(path.join(root, 'doc/features/demo/review-report.md'), body);
     const result = await checker.check(ctx(root, { feature: 'demo' }));
-    const checks = result.filter(r => ['conclusion_with_verdict', 'conditional_pass_closure', 'negative_verdict_closure'].includes(r.id));
+    const checks = result.filter(r => r.id === 'conclusion_with_verdict' || r.id === 'CR-1');
     assertTrue(checks.every(r => r.status !== 'FAIL') === expected, `${classification}/${severity}/${verdict}/${hard}: ${JSON.stringify(checks)}`);
-    const candidates = collectReviewRepairCandidates({ reportText: body, verifierReportText: verified, reportValidityBlocked: false, reviewFidelity: loadFidelityIntentSsot(root, 'demo'), responsibility });
+    const candidates = collectReviewRepairCandidates({ reportText: body, phaseIssues: signedCurrentIssues(), verifierReportText: verified,
+      reportValidityBlocked: false, reviewFidelity: loadFidelityIntentSsot(root, 'demo'), responsibility });
     assertTrue(candidates.length === (classification === '视觉保真' && severity === 'MAJOR' && !hard ? 0 : 1), '候选处置必须同源');
     if (expected) {
       assertTrue(body.includes('MAJOR: 1') && body.includes('未关闭'), '不得抹统计或假闭合');
@@ -226,7 +243,7 @@ cases.push({ name: 'c6a3d918 shared visual disposition crosses conclusion closur
       const summary = writeRunSummaryBase(root, { phase: 'review', feature: 'demo', project_root: root, timestamp: new Date().toISOString(),
         assurance: 'full', capability_resolutions: [], capability_resolution_contract_fingerprint: null,
         checks: [{ id: 'visual_fidelity_review', category: 'structure', description: 'visual review', severity: 'MAJOR', status: 'PASS', details: '差异披露' },
-          { id: 'negative_verdict_closure', category: 'structure', description: '真实结论', severity: 'BLOCKER', status: 'PASS', details: '非负面' }],
+          { id: 'conclusion_with_verdict', category: 'structure', description: '真实结论', severity: 'BLOCKER', status: 'PASS', details: '非负面' }],
         summary: { total: 2, pass: 2, fail: 0, warn: 0, skip: 0, blockers: 0, verdict: 'PASS' } }, DEFAULT_LAYOUT.frameworkRoot);
       assertTrue(summary.quality_axes?.visual.resolution?.class !== 'needs_fix' && summary.release_readiness === 'BLOCKED' && summary.readiness_signals.some(signal => signal.id === 'visual_debt_disclosure' && signal.status === 'unknown'), 'review 不得预签设备视觉或发布');
     }
@@ -235,18 +252,21 @@ cases.push({ name: 'c6a3d918 shared visual disposition crosses conclusion closur
   writeFile(path.join(root, 'doc/features/demo/spec/spec.md'), '```yaml\nui_change: new_or_changed\nfidelity_deferrals:\n  - element_id: bank-search\n    reason: 搜索区域延后\n  - element_id: bank-count-100\n    reason: 100家扩展延后\n```');
   writeFile(path.join(root, 'doc/features/demo/spec/ref-elements.yaml'), 'elements: [{element_id: bank-search, disposition: defer}, {element_id: bank-count-100, disposition: defer}]');
   assertTrue(resolveFidelityContextFromFeature(root, 'demo').fidelityDeferrals.length === 2, '复用既有延后读取');
-  const negative = report('其他', 'MAJOR', '不通过');
-  const refuted = verified.replace('confirmed', 'refuted');
-  assertTrue(collectReviewRepairCandidates({ reportText: negative, verifierReportText: refuted, reportValidityBlocked: false, responsibility }).length === 0, '有效 defer 被逐条驳回后不派 coding');
+  const negative = report('其他', 'MAJOR', '不通过', '；另核 `doc/features/demo/spec/spec.md:5` 的延后登记');
+  const refuted = verified.replace('confirmed', 'refuted').replace('的 bankSearchColor 仍是 blue，批准稿明确规定红色', '的 bank-search 差异已按 spec.md 第 5 行登记延后');
   writeFile(path.join(root, 'doc/features/demo/review-report.md'), negative);
-  assertTrue((await checker.check(ctx(root, { feature: 'demo' }))).some(r => r.id === 'negative_verdict_closure' && r.status === 'FAIL'), '驳回不直接洗绿负面报告');
+  assertTrue(collectReviewRepairCandidates({ reportText: negative, phaseIssues: signedCurrentIssues(), verifierReportText: refuted,
+    reportValidityBlocked: false, responsibility }).length === 0, '有效 defer 被逐条驳回后不派 coding');
+  assertTrue((await checker.check(ctx(root, { feature: 'demo' }))).some(r => r.id === 'CR-1' && r.status === 'FAIL'), '原件仍列出开放发现就继续核对');
   const corrected = validReport.replace('TaskDemo', 'src/UI.ts');
   writeFile(path.join(root, 'doc/features/demo/review-report.md'), corrected);
-  assertTrue((await checker.check(ctx(root, { feature: 'demo' }))).find(r => r.id === 'negative_verdict_closure')?.status === 'PASS', '责任方更正报告后才推进');
+  const correctedChecks = await checker.check(ctx(root, { feature: 'demo' }));
+  assertTrue(correctedChecks.find(r => r.id === 'conclusion_with_verdict')?.status === 'PASS'
+    && !correctedChecks.some(r => r.id === 'CR-1'), '责任方更正报告后才推进');
   const summary = writeRunSummaryBase(root, { phase: 'review', feature: 'demo', project_root: root, timestamp: new Date().toISOString(),
     assurance: 'full', capability_resolutions: [], capability_resolution_contract_fingerprint: null,
     checks: [{ id: 'visual_fidelity_review', category: 'structure', description: 'review', severity: 'MAJOR', status: 'PASS', details: '有效延后已披露' },
-      { id: 'negative_verdict_closure', category: 'structure', description: '真实结论', severity: 'BLOCKER', status: 'PASS', details: '非负面' }],
+      { id: 'conclusion_with_verdict', category: 'structure', description: '真实结论', severity: 'BLOCKER', status: 'PASS', details: '非负面' }],
     summary: { total: 2, pass: 2, fail: 0, warn: 0, skip: 0, blockers: 0, verdict: 'PASS' } }, DEFAULT_LAYOUT.frameworkRoot);
   assertTrue(summary.release_readiness === 'BLOCKED' && summary.quality_axes?.visual.resolution?.class !== 'needs_fix' && summary.readiness_signals.some(signal => signal.id === 'visual_debt_disclosure' && signal.status === 'unknown'), '延后仍保留发布阻断');
   // Existing debt source is retained; review does not create or settle testing evidence.

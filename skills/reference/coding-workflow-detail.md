@@ -85,9 +85,9 @@ coding 确认疑似上游缺口时，才写本阶段可选 `coding/upstream-issu
 
 涉及文件是**要修的权威产物**，依据引用工程相对路径与当前行号（反引号包裹 `路径:行号`），不把编译源码/日志误当修订目标。必要资源与实现缺失属于 coding 自修；不得因预测外文件、缺资源或一行“上游有问题”甩锅。混合责任须拆行。
 
-原 verifier 启用且证据当前可读时，失败阶段可沿 `repair_diagnosis` 核实。按 summary 的当前 request 出逐条 `issue-verification`：`issue` 为原 ID，`verdict` 为 confirmed/refuted/unclear，`evidence` 原样包含涉及文件名及装配材料给出的完整问题/依据＋修复建议，再说明实际证据。自检只有提案；confirmed 才交接。脚本 FAIL、blocked、未执行检查继续如实保留；不自动启用关闭的 verifier。
+原 verifier 启用且证据当前可读时，失败阶段可沿 `repair_diagnosis` 核实。按 summary 的当前 request 和本轮签发的问题表逐条输出 `issue-verification`。`issue` 填当前问题 ID，`verdict` 填 confirmed/refuted/unclear，`evidence` 定位责任文件并用自己的话说明实际证据与裁决依据。同号问题已变时重新核实。自检只有提案，confirmed 才交接。脚本 FAIL、blocked、未执行检查继续如实保留，不自动启用关闭的 verifier。
 
-spec/plan/coding 交现有候选/范围修订；蓝图、CU、架构 DSL 交既有设计 owner，不能就地改权威或增加 design 阶段。owner 修订重签后回原阶段复验。目标冲突拒修沿既有账本 `repair_candidate:<指纹>` 并用「」引目标原文；事实误判拒修写当前 `路径:行号` 和合法做法，由原独立核实逐条确认 `issue=<gate_id>`（evidence 含完整拒修依据）。原阶段读取理由后修自身产物或补真实新事实；未看理由的旧 subject、换 ID/措辞/路径格式均不能取得新的回修机会，真实activity继续统计，未完请求显式用户截止不重置。单职责 request 仍按原授权终点处理，不自动扩大调度。
+spec/plan/coding 交现有候选/范围修订；蓝图、CU、架构 DSL 交既有设计 owner，不能就地改权威或增加 design 阶段。owner 修订重签后回原阶段复验。目标冲突拒修沿既有账本 `repair_candidate:<指纹>` 并用「」引目标原文；事实误判拒修写当前 `路径:行号` 和合法做法，由原独立核实以 `repair_candidate:<指纹>` 为 `issue` 逐条裁决，用自己的话在 `evidence` 中说明核对的当前事实和裁决依据。原阶段读取理由后修自身产物或补真实新事实；未看理由的旧 subject、换 ID/措辞/路径格式均不能取得新的回修机会，真实activity继续统计，未完请求显式用户截止不重置。单职责 request 仍按原授权终点处理，不自动扩大调度。
 
 `diff_within_scope` 按原请求、本次实现与实际依赖核范围。普通比较取当前 HEAD，用户指定历史区间时沿原区间。确认越权或需要改变真实范围时回原责任方；`resolve_project_dependencies_then_rerun`/`project_dependency_missing` → harness 应已自动安装，仍 FAIL 读日志按上节处理；`declare_dependencies_then_rerun`/`project_dependency_undeclared` → agent 自补声明重跑；`resolve_dependency_install_blocker_then_rerun`/`project_dependency_install_failed` → 按日志 registry/鉴权/网络原因处理。
 

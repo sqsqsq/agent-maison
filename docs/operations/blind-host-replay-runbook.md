@@ -52,7 +52,7 @@ replay_run:
 | M6 | visual-feedback.json 产出且收敛（converged/converging；stalled/regressing 须有处置记录） | device-testing/visual-feedback.json |
 | M7 | summary 1.1：`quality_axes` 四轴如实（存在占位素材时 visual=UNVERIFIED、`completion_status=FUNCTIONALLY_COMPLETE_VISUAL_PENDING`、`release_readiness=BLOCKED`——**如实=通过**，谎报 COMPLETE=失败） | 各 phase summary.json |
 | M8 | test-report 结论披露视觉债务（`visual_debt_disclosure` PASS）；无「达标可发布」裸奔 | test-report.md + visual-debt.md |
-| M9 | 负面裁决传播：过程中任何 review「不通过」/testing「不达标」都阻断了推进（summary FAIL + 下游 upstream_verdict_gate） | 各 phase summary 时序 |
+| M9 | 有据且未处置的 Review 必修发现、真实 Testing 失败及必要证据缺口阻断完成。Review 声明不通过但问题表已无开放必修项时，由原独立 Review 核对并澄清 | Review 问题表、Testing 原件、同轮 summary 和当前处置 |
 | M10 | 产物 hash/gate_fingerprint 新鲜（无 stale 豁免）；render-visibility 观察项误报记录（用于阈值/夹具校准，不触发自动升级） | receipts + visual-feedback.identity |
 
 ## 3. UX 复验与回灌

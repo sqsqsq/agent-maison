@@ -35,14 +35,14 @@ import {
   releaseRunOwner,
 } from '../../scripts/utils/goal-run-control';
 import { assembleAIPrompt, projectScriptReportForPrompt } from '../../scripts/utils/report-generator';
-import { checkNegativeTestingVerdictClosure, checkReportTraceReconciliation, regenerateTestReport } from '../../scripts/check-testing';
+import { checkReportTraceReconciliation, regenerateTestReport } from '../../scripts/check-testing';
 import { evaluateExecutionChannelDeclaration } from '../../scripts/utils/execution-channel';
 import {
   buildVerifierRequest,
   parseVerifierRequest,
   renderVerifierRequest,
 } from '../../scripts/utils/verifier-request';
-import { buildSummaryRepairCandidates, loadRepairDeclineState, itemFingerprintOf, isRebuttalAppearance,
+import { buildSummaryRepairCandidates, loadRepairDeclineState, itemFingerprintOf, isRebuttalAppearance, readPhaseRepairIssues,
   declineAttemptExemption, declineDisputeLines } from '../../scripts/utils/repair-candidates';
 import { assembleGoalBrief } from '../../scripts/utils/goal-brief';
 import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
@@ -731,6 +731,14 @@ function prepareReviewCodingDomain(root: string): void {
     modules: [{ name: 'F', layer: '02-Feature', package_path: '02-Feature/F' }], files }));
 }
 
+function reviewDiagnosisMaterial(root: string, report: ScriptReport) {
+  const issues = readPhaseRepairIssues(root, report.feature, 'review', { frameworkRoot: FRAMEWORK_ROOT });
+  assert(!!issues?.rows.length, 'fixture must read the current formal review and its findings');
+  return buildVerifierMaterialView({ projectRoot: root, feature: report.feature, phase: 'review', frameworkRoot: FRAMEWORK_ROOT,
+    gateFingerprint: computeGateFingerprint(FRAMEWORK_ROOT, 'review'), phaseRuleText: '', templateText: '', checks: report.checks,
+    phaseIssues: issues, contextFiles: [{ label: issues!.reportPath, content: issues!.reportText }, ...issues!.evidenceFiles] });
+}
+
 function caseG_reviewNegativeVerdictProducesDiagnosisRequest(): void {
   const plan = {
     mode: 'enabled' as const,
@@ -749,7 +757,8 @@ function caseG_reviewNegativeVerdictProducesDiagnosisRequest(): void {
     assert(report.summary.verdict === 'FAIL', '构造性前提：负面裁决 BLOCKER FAIL 必须把脚本 verdict 打成 FAIL');
 
     // ① 脚本 FAIL 仍签发 request（V1 的起点）——旧实现在这里恒零产物，回修链就此断掉。
-    const s1 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan });
+    const options = { verifierPlan: plan, verifierMaterial: reviewDiagnosisMaterial(root, report) };
+    const s1 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
     assert(Boolean(s1.verifier_subject_id), 'review 负面裁决须签发 subject（D1 窄放行）');
     assert(
       fs.existsSync(path.join(root, s1.verifier_request as string)),
@@ -795,7 +804,7 @@ function caseG_reviewNegativeVerdictProducesDiagnosisRequest(): void {
       reportText: REVIEW_VERIFIER_REPORT,
       skipSummaryPatch: true,
     });
-    const s2 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan });
+    const s2 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
     assert(
       s2.verifier_subject_id === s1.verifier_subject_id,
       '构造性前提：材料未变必须寻址到同一 subject（否则刚写的报告作废）',
@@ -985,8 +994,8 @@ function caseHistoricalMachineFactsInPrompt(): void {
   const capturedFeature = path.join(history, 'doc', 'features', feature);
   const { root } = makeVerifierProject();
   try {
-    const assemble = (phase: 'coding' | 'testing', report: ScriptReport) => assembleAIPrompt(
-      HARNESS_ROOT, root, phase, feature, [], JSON.stringify(projectScriptReportForPrompt(report), null, 2), '',
+    const assemble = (phase: 'coding' | 'testing', report: ScriptReport, reportText?: string) => assembleAIPrompt(
+      HARNESS_ROOT, root, phase, feature, reportText ? [{ label: 'testing/test-report.md', content: reportText }] : [], JSON.stringify(projectScriptReportForPrompt(report), null, 2), '',
       undefined, undefined, FRAMEWORK_ROOT, { verifierPromptRel: `prompts/verify-${phase}.md` },
     );
     const capturedCompile = JSON.parse(fs.readFileSync(
@@ -1018,14 +1027,14 @@ function caseHistoricalMachineFactsInPrompt(): void {
     const body = regenerateTestReport(ctx, pipeline, testingPlan, evaluateExecutionChannelDeclaration(testingPlan), []) ?? '';
     assert(Boolean(body), '原冻结 trace 必须通过生产报告生成入口');
     const reconcile = (report: string) => checkReportTraceReconciliation(ctx, report, pipeline);
-    const originalChecks = [...reconcile(body), ...checkNegativeTestingVerdictClosure(body)];
-    assert(originalChecks[0]?.status === 'PASS' && originalChecks[1]?.status === 'FAIL',
-      '真实失败 trace 对账一致，产品结论仍为 FAIL');
-    const originalPrompt = assemble('testing', scriptReportOf(feature, 'testing', root, originalChecks));
+    const originalChecks = reconcile(body);
+    assert(originalChecks[0]?.status === 'PASS', '真实失败 trace 与诚实报告能对账通过');
+    assert(/\| TC-003 \|[^\n]*\| 失败 \|/.test(body), '真实失败须保留在机器执行报告中');
+    const originalPrompt = assemble('testing', scriptReportOf(feature, 'testing', root, originalChecks), body);
     assert(
       /"passed_check_ids": \[\s*"report_trace_reconciliation"/.test(originalPrompt)
-        && /"id": "negative_verdict_closure"[^}]*"status": "FAIL"/s.test(originalPrompt),
-      '机器对账 PASS 与已知产品 FAIL 须同时进入提示',
+        && /\| TC-003 \|[^\n]*\| 失败 \|/.test(originalPrompt),
+      '机器对账 PASS 与原生 TC-003 失败须同时进入提示',
     );
     const altered = body.replace(/(^\| TC-003 \|.*?\| )失败( \|)/m, '$1通过$2');
     assert(altered !== body, '对账反例必须改变原 TC-003 的报告结果');
@@ -1057,12 +1066,14 @@ function caseI_unreadableReportBodyKeepsFormatRepairExit(): void {
   {
     const { root } = makeVerifierProject();
     try {
+      prepareReviewCodingDomain(root);
       const dir = reportsDirOf(root, 'demo', 'review');
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'ai-prompt.md'), '# review prompt v1\n', 'utf-8');
       writeFile(path.join(root, 'doc', 'features', 'demo', 'review', 'review-report.md'), REVIEW_REPORT_NEGATIVE);
       const report = scriptReportOf('demo', 'review', root, [REPORT_VALIDITY_OK, NEGATIVE_VERDICT_CLOSURE_FAIL]);
-      const s1 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan('prompts/verify-review.md') });
+      const options = { verifierPlan: plan('prompts/verify-review.md'), verifierMaterial: reviewDiagnosisMaterial(root, report) };
+      const s1 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
       publishFixtureVerifierEvidence({
         projectRoot: root,
         reportsDir: dir,
@@ -1079,7 +1090,7 @@ function caseI_unreadableReportBodyKeepsFormatRepairExit(): void {
         ].join('\n'),
         skipSummaryPatch: true,
       });
-      const s2 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: plan('prompts/verify-review.md') });
+      const s2 = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
       assert(s2.verifier_subject_id === s1.verifier_subject_id, '构造性前提：材料未变须寻址同一 subject');
       assert((s2.repair_candidates ?? []).length === 0, '构造性前提：缺逐条验证块本就产不出候选');
       assert(
@@ -1087,7 +1098,7 @@ function caseI_unreadableReportBodyKeepsFormatRepairExit(): void {
         `正文不可采信时不得落回"先修 blocker"，实得 ${s2.next_action}`,
       );
       const nextLine = buildNextLine(s2, 'review', 'demo');
-      assert(nextLine.includes('原始回复恢复'), `NEXT 须给"按原始回复重写报告"的出口：${nextLine}`);
+      assert(nextLine.includes('恢复原始答复'), `NEXT 须给"按原始回复重写报告"的出口：${nextLine}`);
       assert(!nextLine.includes('一轮修完全部'), `不得把调用方指回修原始 blocker：${nextLine}`);
       assert(s2.verdict === 'FAIL' && s2.closure_status === 'open', '产品仍 FAIL/open');
     } finally {
@@ -1365,9 +1376,7 @@ function caseT1_legacyDeclineThroughDiskAndSummary(): void {
     writeFile(path.join(featureDir(root, 'demo'), 'review', 'review-report.md'), REVIEW_REPORT_NEGATIVE.replace('OpenCardFlow.ets`', 'OpenCardFlow.ets:42`'));
     const report = scriptReportOf('demo', 'review', root, [REPORT_VALIDITY_OK, NEGATIVE_VERDICT_CLOSURE_FAIL]);
     const enabled = { mode: 'enabled' as const, reason: 'policy_required' as const, verifier_prompt: 'prompts/verify-review.md', message: 'test' };
-    const material = buildVerifierMaterialView({ projectRoot: root, feature: 'demo', phase: 'review',
-      frameworkRoot: FRAMEWORK_ROOT, gateFingerprint: computeGateFingerprint(FRAMEWORK_ROOT, 'review'),
-      phaseRuleText: '', templateText: '', checks: report.checks, contextFiles: [] });
+    const material = reviewDiagnosisMaterial(root, report);
     const issued = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled, verifierMaterial: material });
     publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: 'demo', phase: 'review',
       subjectId: issued.verifier_subject_id as string, verdict: 'FAIL',
@@ -1375,7 +1384,7 @@ function caseT1_legacyDeclineThroughDiskAndSummary(): void {
     const current = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled, verifierMaterial: material });
     assert(current.repair_candidates?.[0]?.item_fingerprint === currentFp, '当前 subject 看过拒修后仍可确认唯一候选');
     const carried = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, {
-      verifierPlan: { mode: 'disabled', reason: 'policy_off', verifier_prompt: null, message: '用户禁用 verifier' },
+      verifierPlan: { mode: 'disabled', reason: 'policy_off', verifier_prompt: enabled.verifier_prompt, message: '显式能力在场，本轮策略停用 verifier' },
     });
     assert(carried.verifier_subject_id === issued.verifier_subject_id && !carried.verifier_request, '确实进入 carried，无当前 request');
     assert((carried.repair_candidates ?? []).length === 0, '旧 subject 不得因行号归一重确认拒修项');
@@ -1398,9 +1407,7 @@ function caseT1_legacyDeclineThroughDiskAndSummary(): void {
       must_review: true, source: 'agent', ts: '2026-01-01T00:00:02.000Z' }) + '\n');
     writeFile(path.join(featureDir(root, 'demo'), 'review', 'review-report.md'), REVIEW_REPORT_NEGATIVE
       .replace('CR-001', 'CR-002').replace('`02-Feature/F/src/main/ets/OpenCardFlow.ets`', longFiles.map(file => `\`${file}\``).join(', ')));
-    const longMaterial = buildVerifierMaterialView({ projectRoot: root, feature: 'demo', phase: 'review',
-      frameworkRoot: FRAMEWORK_ROOT, gateFingerprint: computeGateFingerprint(FRAMEWORK_ROOT, 'review'),
-      phaseRuleText: '', templateText: '', checks: report.checks, contextFiles: [] });
+    const longMaterial = reviewDiagnosisMaterial(root, report);
     const longIssued = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled, verifierMaterial: longMaterial });
     publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: 'demo', phase: 'review',
       subjectId: longIssued.verifier_subject_id as string, verdict: 'FAIL', reportText: REVIEW_VERIFIER_REPORT
@@ -1410,7 +1417,7 @@ function caseT1_legacyDeclineThroughDiskAndSummary(): void {
     assert(!truncated.has(itemFingerprintOf('CR-002', longFiles.map(file => file.replace(':42', '')), fix)), '不足原料不能猜指纹等价');
     const beforeTruncatedRead = fs.readFileSync(eventsPath, 'utf8') + fs.readFileSync(ledgerPath, 'utf8');
     const longCarried = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, {
-      verifierPlan: { mode: 'disabled', reason: 'policy_off', verifier_prompt: null, message: '用户禁用 verifier' },
+      verifierPlan: { mode: 'disabled', reason: 'policy_off', verifier_prompt: enabled.verifier_prompt, message: '显式能力在场，本轮策略停用 verifier' },
     });
     assert(longCarried.verifier_subject_id === longIssued.verifier_subject_id && !longCarried.verifier_request, '截断反例确实走 carried');
     assert((longCarried.repair_candidates ?? []).length === 0 && buildNextLine(longCarried, 'review', 'demo').includes('CR-002'), '不足原料仍需当前 subject，不重确认旧拒修');
@@ -1440,7 +1447,8 @@ function caseT1_reviewRowDiagnosisHasReachableExit(): void {
     writeFile(path.join(featureDir(root, 'demo'), 'review', 'review-report.md'), REVIEW_REPORT_NEGATIVE);
     const report = scriptReportOf('demo', 'review', root, [REPORT_VALIDITY_OK, NEGATIVE_VERDICT_CLOSURE_FAIL]);
     const enabled = { mode: 'enabled' as const, reason: 'policy_required' as const, verifier_prompt: 'prompts/verify-review.md', message: 'test' };
-    const first = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled });
+    const options = { verifierPlan: enabled, verifierMaterial: reviewDiagnosisMaterial(root, report) };
+    const first = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
     for (const [name, body] of [
       ['missing row', REVIEW_VERIFIER_REPORT.replace(/CR-001/g, 'CR-002')],
       ['wrong evidence', REVIEW_VERIFIER_REPORT.replace('OpenCardFlow.ets | 消费 upsertCard 的 duplicated 字段并提示', 'Sms.ets | 另一条问题')],
@@ -1449,7 +1457,7 @@ function caseT1_reviewRowDiagnosisHasReachableExit(): void {
     ]) {
       publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: 'demo', phase: 'review',
         subjectId: first.verifier_subject_id as string, verdict: 'PASS', reportText: body, skipSummaryPatch: true });
-      const summary = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled });
+      const summary = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
       assert(summary.verifier_subject_id === first.verifier_subject_id, `${name}: 材料没有变，诊断不能造新 subject`);
       assert(summary.next_action === 'run_verifier_for_repair' && (summary.repair_candidates ?? []).length === 0, `${name}: 逐行坏正文必须走当前 request 修复`);
       assert(buildNextLine(summary, 'review', 'demo').includes('CR-001'), `${name}: NEXT 精确点名行`);
@@ -1459,10 +1467,12 @@ function caseT1_reviewRowDiagnosisHasReachableExit(): void {
       publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: 'demo', phase: 'review',
         subjectId: first.verifier_subject_id as string, verdict: 'PASS',
         reportText: REVIEW_VERIFIER_REPORT.replace('verdict: confirmed', `verdict: ${verdict}`), skipSummaryPatch: true });
-      const summary = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, { verifierPlan: enabled });
+      const summary = writeRunSummaryBase(root, report, FRAMEWORK_ROOT, options);
       assert((summary.repair_candidates ?? []).length === 0 && summary.next_action !== 'run_verifier_for_repair', `${verdict}: 合法判定不伪装成格式坏`);
     }
-    const mixed = writeRunSummaryBase(root, scriptReportOf('demo', 'review', root, [...report.checks, FAIL_CHECK]), FRAMEWORK_ROOT, { verifierPlan: enabled });
+    const mixedReport = scriptReportOf('demo', 'review', root, [...report.checks, FAIL_CHECK]);
+    const mixed = writeRunSummaryBase(root, mixedReport, FRAMEWORK_ROOT,
+      { verifierPlan: enabled, verifierMaterial: reviewDiagnosisMaterial(root, mixedReport) });
     assert(Boolean(mixed.verifier_request) && mixed.verdict === 'FAIL' && mixed.closure_status === 'open',
       '真实已存在的行级材料仍可独立核实；混合FAIL不能遮住它，也不能由此洗绿产品');
   } finally { rmDir(root); }

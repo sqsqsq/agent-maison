@@ -20,7 +20,7 @@
 
 把各项核对结论+引用的报告路径写进 review-report.md 的「视觉保真」维度章节；hard pixel_1to1 下缺任一适用证据引用，`visual_fidelity_review` 判 FAIL。
 
-**处置同源**：复用有效保真目标、ref-elements 与排除引文/延后读取；有效 defer/excluded 由 verifier 逐条核验，不派 coding 实现已排除或合法延后项。错误登记回 spec。目标名不抬严重级别，关键操作/理解受阻仍是 BLOCKER；best_effort 非关键视觉 MAJOR 只披露，hard 保留。review 不写第二份债务账，设备残差由 testing 记录，未执行 testing 保持视觉未验证。
+**处置同源**：复用有效保真目标、ref-elements 与排除引文/延后读取；有效 defer/excluded 由普通独立 Review 逐条核验，不派 coding 实现已排除或合法延后项。错误登记回 spec。目标名不抬严重级别，关键操作/理解受阻仍是 BLOCKER；best_effort 非关键视觉 MAJOR 只披露，hard 保留。review 不写第二份债务账，设备残差由 testing 记录，未执行 testing 保持视觉未验证。
 
 ## 工程惯例核对（文件存在时）
 
@@ -131,7 +131,7 @@ review 阶段不执行宿主包管理器依赖安装命令，也不使用 `HARNE
 | 必需章节 | 审查范围/方法/问题清单/统计/建议/结论均存在 | BLOCKER |
 | 问题清单表格 | 表头含编号/严重程度/分类/描述/涉及文件/建议 | BLOCKER |
 | 严重程度值域 | 仅 BLOCKER/MAJOR/MINOR/INFO | BLOCKER |
-| 结论一致性 | 结论与 BLOCKER 数量匹配 | BLOCKER |
+| 结论与未决对象 | 未决必修发现按实际证据处置。声明不通过且没有可定位的未决必修发现时，由原独立 Review 澄清 | BLOCKER |
 | 涉及文件存在性 | 问题清单引用路径真实存在 | BLOCKER |
 | 分类值域 / 问题统计一致 | 仅预定义分类 / 计数与清单一致 | MAJOR |
 | 工程惯例覆盖 | 台账精确覆盖、声明落位、蓝图贯穿与 gate 委托一致；无文件无声明时 SKIP | MAJOR |
@@ -141,20 +141,19 @@ review 阶段不执行宿主包管理器依赖安装命令，也不使用 `HARNE
 cd framework/harness && npx ts-node harness-runner.ts --phase review --feature {module-name}
 ```
 
-**AI Harness**：按[独立阶段核验](agents-entry-detail.md#独立阶段核验)所列入口消费签发请求，方法模板 `framework/harness/prompts/verify-review.md`（审查维度覆盖度/问题准确性 BLOCKER/修复建议可操作性/误报率/BLOCKER 与结论一致性 BLOCKER/编码规则追溯）。 原始 verifier 总判与当前工作分别读取：按[当前工作与验收证据](agents-entry-detail.md#当前工作与验收证据)消费统一处置。原总 PASS 不免除本阶段真正必修项，建议不因 MAJOR 标签升级；待核交原 verifier，已核必修交合法责任方。材料未变复用报告；历史 PASS 未覆盖当前相关材料时先补核，不能只凭 `completed_with_prior_review` 结束。
+普通独立 Review 核对实际代码、设备断言及有对象的异议，逐项结论按[当前工作与验收证据](agents-entry-detail.md#当前工作与验收证据)交回。
+
+设备性能项沿用同一逐项复核。按当前获准指标核对可区分对错的断言及对应的执行原件。步骤耗时包含自动化工具开销，存在性只证明目标已出现。当前通道缺测量能力时指出具体缺口，由 Testing 在既有计划和报告中披露该项未验证。
 
 ## 阶段闭环判定（仅 Feature/CU）（全局入口 §5.1）
 
-closure-only 使用当前有效 verifier 结果或仅补缺失核验/回执，不重复完整 review 作业；真实新缺陷交原责任调度。完整交付交原 Goal 协调器派核，单阶段直跑沿 NEXT 进入核验执行器。普通独立审查不因此追加正式 verifier。
+closure-only 读取当前脚本检查和普通独立审查答复。真实新缺陷交原责任方，当前具体争议交普通独立 Review。普通 Review 的签发答复按发现指纹和当前证据采信。定向复核作者拒修时，读取签发材料中的当前理由，沿原触发核对当前证据并在逐项答复中说明判断依据。有效的 `refuted` 直接关闭对应发现，保留问题表原文供追溯。`unclear` 继续保留缺口。
 
-负面审查的逐条验证须覆盖每个未关闭 BLOCKER/MAJOR。缺行、重复冲突、非法 verdict 或 evidence 与当前行不符时，
-按 `readiness_signals` 中 `id=verifier_repair_diagnosis` 的精确问题修报告：只有本轮实际签发了 request 才投给该 verifier。
-合法 refuted/unclear 保留原判断，不因为零候选强制改成 confirmed。 当前 Goal attempt 的格式缺口先如实保留原回复并返回 runtime，由既有调用路径最多自动纠错一次；不在阶段内另叠重投循环。纠错调用与时间照计，重进不重新发放机会；其它条目错误不清掉逐条绑定有效的 confirmed。carried/disabled 或混合资格不足时不补造 request，
-先修当前阶段能合法修的资格原因；用户禁用配置不自动更改。拒修在案的旧 subject 无法重确认，真实 FAIL/open 不由人签放行。
+内置工作流由普通独立 Review 完成独立判断。显式声明 Review `verifier_prompt` 的自定义工作流，还按其适用的 evidence policy 签发阶段 verifier 请求；该请求的逐项反馈与签发依据一同读取。
 
-**closed = 脚本 harness verdict=PASS ∧ 全部 policy=required 的证据已提供 ∧ 当前共同处置无本职责未完必修/待核**。要求哪几项由 harness 求解后输出（`HARNESS_EVIDENCE_POLICY` 行与 `check-receipt` 的逐项状态），不是写死的固定四件套——verifier 是否 required 由 harness 的 verifier plan 决定，判 disabled 时这一项不存在也不缺失。本阶段的常规形态：
+**closed = 脚本 harness verdict=PASS ∧ 适用的真实证据已提供 ∧ 当前共同处置无本职责未完必修或待核**。证据按 harness 和完成读取器的逐项结果确定。
 
-1. `<features_dir>/<feature>/review/reports/trace.json` 真实存在；2. 脚本 harness 退出码 0、零 BLOCKER；3. verifier verdict=PASS（**仅当 harness 为本阶段输出了 verifier request**；只跑一次——材料未变复用既有报告，历史 PASS 的适用性与补核按共同处置）；4. `check-receipt.ts` 通过（回执由 harness 只读投影生成，agent 不手填；备注写 `<phase>/notes.md`）。required 证据齐备后 Review 阶段完成，**具备**进 business-ut 的资格；**不授权**自动开 business-ut。若审查结论为"不通过"或仍有必须返修的 MAJOR，交正确责任阶段修复后复审；被 verifier 驳回的误报须先更正原报告，不能直接洗绿。允许披露的视觉差异不派 coding，review 不另写债务账，不预签 testing 的视觉 PASS/release READY。
+普通独立审查、脚本检查和当前必修项处置齐备后，`check-receipt.ts` 读取闭环。真实产品问题交原责任方，具体异议交普通独立 Review。允许披露的视觉差异按现有保真策略处理。
 
 **收尾与继续**：只呈现同一当前处置的NEXT；完整交付按原授权由共同协调器持续到原终点，不按phase重复确认或派冷作者。专项请求止于本次职责，未知与发布限制如实保留。
 
@@ -189,6 +188,6 @@ closure-only 使用当前有效 verifier 结果或仅补缺失核验/回执，�
 
 ## 组件资产审查（若启用）
 
-读取 [组件资产 SSOT](../../docs/concepts/component-assets.md)、index/catalog 摘要、候选 live 调用点与全部目标源码，核对蓝图决定、合同选型和实际实现是否一致。语义重复由 verifier 结合调用点判断；同一组件包装 ≥2 给 WARN 建议 evolve，不做文本匹配 gate。新共享导出须登记且适用静态项无 fail/unknown；存量 unknown 不阻断，私有 custom 不要求登记，uncurated 仅建议增量策展。三个静态项不代表渲染或真机能力。
+读取 [组件资产 SSOT](../../docs/concepts/component-assets.md)、index/catalog 摘要、候选 live 调用点与全部目标源码，核对蓝图决定、合同选型和实际实现是否一致。语义重复由普通独立 Review 结合调用点判断；同一组件包装 ≥2 给 WARN 建议 evolve，不做文本匹配 gate。新共享导出须登记且适用静态项无 fail/unknown；存量 unknown 不阻断，私有 custom 不要求登记，uncurated 仅建议增量策展。三个静态项不代表渲染或真机能力。
 
 **当前范围与延后裁决**：消费共享目标简报的“本次延后”及原 ref-elements 来源；note 是 spec 理由，不是用户原文排除。范围已经明确而意见相反时更正 review 报告，实现违约由 coding 恢复原契约；只有登记错误、定义缺口或目标变化才回原设计/spec 责任方。defer 不豁免真实功能/数据缺陷，按当前严格度披露债务与发布状态。

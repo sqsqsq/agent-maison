@@ -27,6 +27,7 @@ import { computeGateFingerprint } from './gate-fingerprint';
 import {
   loadPhaseEvidenceManifest,
   createRuntimeArtifactPredicate,
+  isPhaseEvidenceManifestPath,
   phaseEvidenceManifestPath,
   resolvePhaseEvidenceManifest,
   recomputeManifestAggregate,
@@ -286,6 +287,7 @@ export function executedEvidenceInputs(
     } catch {
       continue;
     }
+    if (isPhaseEvidenceManifestPath(rel) && !declaredInputs.has(raw)) continue;
     const abs = path.resolve(projectRoot, rel);
     if (fs.existsSync(abs) ? !fs.statSync(abs).isFile() : !declaredInputs.has(raw)) continue;
     out.add(rel);
@@ -699,7 +701,7 @@ export function readCurrentPhaseRepairCandidates(
     const reviewIssues = phase === 'review' && opts.readReviewHistory
       ? readPhaseRepairIssues(opts.projectRoot, opts.feature, phase, { frameworkRoot: opts.frameworkRoot, runId, readReviewHistory: opts.readReviewHistory }) : undefined;
     const phaseIssues = phaseIssuesForVerifierSubject(opts.projectRoot, opts.feature, phase,
-      subjectId, opts.frameworkRoot, reviewIssues, runId, currentEvidence);
+      loaded?.ok ? loaded.evidence.subject_id : null, opts.frameworkRoot, reviewIssues, runId, currentEvidence);
     const reviewReportText = opts.phase === 'review' ? phaseIssues?.reportText ?? null : null;
     // 字段名必须是 `failure_kind`——`buildSummaryRepairCandidates` 的输入契约收的是它，
     // 内部才投影成 `classification`。这里若直接写 `classification`，机器归因会被**静默丢弃**
@@ -733,7 +735,7 @@ export function readCurrentPhaseRepairCandidates(
       checks: candidateChecks,
       parseClassificationFromDetails: extractFailureClassification,
       ...reviewRepairVerificationContext(opts.projectRoot, opts.feature,
-        opts.goalRunId?.trim() || base.run_id?.trim(), Boolean(base.verifier_request)),
+        opts.goalRunId?.trim() || base.run_id?.trim(), Boolean(base.verifier_request && loaded?.ok && loaded.evidence.subject_id === subjectId)),
       reportValidity: (base.report_validity ?? 'PASS') as 'PASS' | 'FAIL' | 'UNVERIFIED',
       reviewReportText,
       phaseIssues,

@@ -69,7 +69,6 @@ export interface TestReportWriterInput {
 
 export type AxisStatus = 'PASS' | 'FAIL' | 'UNKNOWN' | 'NOT_APPLICABLE';
 export type CheckStatus = 'CHECKED' | 'UNKNOWN' | 'NOT_APPLICABLE';
-export type OverallStatus = 'COMPLETE' | 'COMPLETE_WITH_GAPS' | 'FAILED';
 
 export interface TestReportConclusion {
   functional: AxisStatus;
@@ -78,9 +77,7 @@ export interface TestReportConclusion {
   visual_content: CheckStatus;
   visual_style: CheckStatus;
   gaps: string[];
-  overall: OverallStatus;
   /** 报告声明行（达标 / 有条件达标 / 不达标） */
-  declared_verdict: '达标' | '有条件达标' | '不达标';
 }
 
 export interface GeneratedTestReport {
@@ -487,7 +484,7 @@ export function generateTestReport(input: TestReportWriterInput): GeneratedTestR
   for (const f of weakeningFlags) {
     gaps.push(assertionSteps.length === 0
       ? `弱化旗标 ${f}：trace 无结构化断言步骤，「通过」仅为动作链执行完成，非验收通过`
-      : `弱化旗标 ${f}：自然语言预期跳过 ${assertionsSkipped} 条（未验证）；显式断言 ${assertionsPassed} 条通过；结论不以「达标」签发`);
+      : `弱化旗标 ${f}：自然语言预期跳过 ${assertionsSkipped} 条（未验证）；显式断言 ${assertionsPassed} 条通过`);
   }
   // 视觉总体结论取 testing gate 本轮视觉检查的结论，不由报告自行推导（soft 档只记债务、门禁不阻断）。
   // plan c3f8a2d7 §3.2④：能力缺席投影（externalBlocked/capability_missing）只进缺口、不判 FAILED；其余视觉阻断照旧。
@@ -498,17 +495,15 @@ export function generateTestReport(input: TestReportWriterInput): GeneratedTestR
   if (absentScope.length > 0) gaps.push(`视觉轴能力缺席（视觉 provider 不可用或 OCR 执行能力缺失）：暂缓，非产品失败（${absentScope.join('、')}）`);
   if (visualBlockers.length > 0) gaps.push(`视觉门禁阻断（${visualBlockers.map(c => `${c.id} ${c.status}/${c.severity ?? '-'}`).join('、')}）`);
 
-  const overall: OverallStatus = functional === 'FAIL' || visualBlockers.length > 0 ? 'FAILED' : gaps.length > 0 || functional === 'UNKNOWN' ? 'COMPLETE_WITH_GAPS' : 'COMPLETE';
-  const declared: TestReportConclusion['declared_verdict'] =
-    overall === 'FAILED' ? '不达标' : overall === 'COMPLETE_WITH_GAPS' ? '有条件达标' : '达标';
-
   const conclusion: TestReportConclusion = {
     functional, stability: stabilityAxis, visual_geometry: visualGeometry, visual_content: visualContent,
-    visual_style: visualStyle, gaps, overall, declared_verdict: declared,
+    visual_style: visualStyle, gaps,
   };
 
   // 渲染
   const rel = (p: string | null): string => (p ? path.relative(projectRoot, p).replace(/\\/g, '/') : '—');
+  const reportDirectory = path.dirname(resolveFeatureArtifact(projectRoot, feature, 'test-report.md').canonicalPath);
+  const phaseSummary = path.relative(reportDirectory, path.join(reportsDir, 'summary.json')).replace(/\\/g, '/');
   const traceSha = input.tracePath ? sha256File(input.tracePath) : null;
   const env = trace?.environment as Record<string, unknown> | undefined;
   const envText = [
@@ -632,27 +627,26 @@ export function generateTestReport(input: TestReportWriterInput): GeneratedTestR
     '',
     '## 四、通过率统计',
     '',
-    '| 优先级 | 总用例 | 通过 | 失败 | 阻塞 | 跳过 | 通过率 | 达标阈值 | 是否达标 |',
+    '| 优先级 | 总用例 | 通过 | 失败 | 阻塞 | 跳过 | 通过率 | 用例阈值 | 阈值结果 |',
     '|--------|--------|------|------|------|------|--------|---------|---------|',
     ...rateRows,
     '',
-    '> 通过率 = 通过 / 总用例；unsupported_gap 留在总用例分母、不计入通过（P0 五数口径见 summary.json p0_coverage_integrity.structured）。',
+    '> 通过率按执行结果表统计。未验证的用例留在分母，显式断言和跳过项见下节。',
     '',
     '---',
     '',
     '## 五、结论',
     '',
-    `**测试结论**: ${declared}`,
+    `**阶段裁决**以本轮 \`${phaseSummary}\` 中的 \`verdict\` 和 \`quality_axes\` 为准。`,
     '',
-    '**按轴结论**（确定性派生）:',
-    `- 功能：${functional}（hylyre ${hylyreRows.filter(r => r.status === '通过').length}/${hylyreRows.length} 通过，失败 ${hylyreRows.filter(r => r.status === '失败').length}，阻塞 ${hylyreRows.filter(r => r.status === '阻塞').length}${trace ? `，trace.outcome=${trace.outcome}` : '，无权威 trace'}${assertionSteps.length > 0 ? `；${assertionText}` : ''}）`,
+    '**执行与采集证据**',
+    `- 用例执行完成情况：hylyre ${hylyreRows.filter(r => r.status === '通过').length}/${hylyreRows.length} 通过，失败 ${hylyreRows.filter(r => r.status === '失败').length}，阻塞 ${hylyreRows.filter(r => r.status === '阻塞').length}${trace ? `，trace.outcome=${trace.outcome}` : '，无权威 trace'}${assertionSteps.length > 0 ? `；${assertionText}` : ''}`,
     `- 交互稳定性：${stabilityAxis}${stability.available ? `（${stability.rows.length} 条用例有同键多轮数据）` : '（无 stability.json）'}`,
     `- 视觉几何：${visualGeometry}${visual.measure.size > 0 ? `（measure 文件 ${visual.measure.size} 屏）` : visual.available ? `（visual-diff.json ${visual.screens.length} 屏：${visual.screens.map(s => `${s.screen_id}=${s.verdict}`).join('、')}）` : '（无 visual-diff.json）'}`,
     `- 视觉内容：${visualContent}`,
     `- 视觉样式：${visualStyle}`,
     `- 已知缺口：${gaps.length === 0 ? '无' : `${gaps.length} 项`}`,
     ...gaps.map(g => `  - ${g}`),
-    `- 总体：${overall}`,
     '',
     '**判定依据**:',
     ...priorities.map(p => {
@@ -666,15 +660,6 @@ export function generateTestReport(input: TestReportWriterInput): GeneratedTestR
     debt.open + debt.accepted > 0
       ? `- 视觉债务 ${debt.open + debt.accepted} 条未清偿（open=${debt.open}, accepted=${debt.accepted}；SSOT=visual-debt.json / summary.quality_axes），功能达标与视觉验真是两根轴`
       : '- 视觉债务 0 条',
-    '',
-    '**下一步建议**:',
-    overall === 'FAILED'
-      ? '- 修复失败/阻塞用例（见缺陷清单）后重跑 testing harness；未执行的 hylyre 用例补跑。'
-      : overall === 'COMPLETE_WITH_GAPS' && absentScope.length > 0
-        ? '- 视觉轴能力缺席（视觉 provider 不可用或 OCR 执行能力缺失）：恢复缺席的视觉能力（provider / OCR）后重新发起同一请求，由同一检查重验；暂缓项不是待修产品缺陷，release_readiness 保持阻断。'
-      : overall === 'COMPLETE_WITH_GAPS'
-        ? '- 功能完成可推进；已知缺口按条目在需求/spec 登记并披露，视觉缺口不阻止功能完成但阻断 release_readiness。'
-        : '- 功能模块验收完成。',
     '',
   );
   return { content: lines.join('\n'), conclusion, trace_path: input.tracePath };

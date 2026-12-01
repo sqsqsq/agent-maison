@@ -3,16 +3,30 @@
 ## Purpose
 TBD - created by archiving change blind-visual-hardening. Update Purpose after archive.
 ## Requirements
-### Requirement: Negative product verdicts propagate and block phase closure
+### Requirement: Required Review findings and handwritten Testing negatives block closure
 
-check-review SHALL FAIL (BLOCKER, `negative_verdict_closure`) when the review report's declared verdict (via `extractDeclaredVerdict`, the sole extraction entry) is 「不通过」, until issues are fixed and a re-run produces a non-negative verdict — mirroring the `conditional_pass_closure` texture and covering the branch it leaves open. check-testing SHALL apply the same rule to 「不达标」. The LLM verifier's PASS attests report credibility only and SHALL NOT be consumed as, or overwrite, a product verdict (code-level assertion, not prose).
+`check-review` SHALL use the current issue rows and the existing severity, resolution and fidelity rules to determine which findings require action. Each open mandatory finding SHALL block closure under its own issue ID (`review_required_findings`), regardless of the declared conclusion. Feature runs SHALL honor valid independent dispositions on the matching finding. Request-scoped Review SHALL apply the same issue-row gate, and request completion SHALL read the actual issue table directly.
 
-Enforcement: `harness/scripts/check-review.ts`, `harness/scripts/check-testing.ts`
+`check-review` SHALL require an unambiguous declaration through `extractReviewVerdict`. Missing, ambiguous or conflicting declarations SHALL fail `conclusion_with_verdict`. A clear 「不通过」 with no open mandatory issue row SHALL also fail `conclusion_with_verdict` and return to the original independent Review to identify a concrete unresolved issue or explain the resolution and correct the conclusion.
 
-#### Scenario: the bc-openCard round-2 incident review closes as PASS
+`check-testing` SHALL keep `negative_verdict_closure` as a BLOCKER FAIL for a handwritten or imported report that declares 「不达标」. Generated Testing reports SHALL refer to the current stage checks for the stage verdict. A phase verifier PASS SHALL NOT overwrite a product verdict.
 
-- **WHEN** review-report.md concludes 「审查结论: 不通过」 with 3 open BLOCKER findings and the script harness finds the report internally consistent
-- **THEN** `negative_verdict_closure` SHALL FAIL the review phase (summary verdict != PASS) instead of closing it
+Enforcement: `harness/scripts/check-review.ts`, `harness/scripts/check-testing.ts`, `harness/scripts/utils/verify-feature-completion.ts`
+
+#### Scenario: The bc-openCard round-2 findings block Feature and request completion
+
+- **WHEN** the Review report from the bc-openCard round-2 incident contains three open mandatory product BLOCKER rows
+- **THEN** all three rows SHALL block Feature and applicable request-scoped Review completion, including if the declared conclusion is changed from 「不通过」 to 「有条件通过」 or 「通过」
+
+#### Scenario: The Review declaration needs clarification
+
+- **WHEN** the Review report only offers ambiguous or conflicting declarations, or declares 「不通过」 with all mandatory issue rows marked closed
+- **THEN** `conclusion_with_verdict` SHALL fail and the Review SHALL resolve the report before closure
+
+#### Scenario: A handwritten negative Testing result blocks closure
+
+- **WHEN** a handwritten Testing report explicitly declares 「不达标」
+- **THEN** `negative_verdict_closure` SHALL fail and Testing SHALL remain open until the issue is resolved and the rerun records the current result
 
 ### Requirement: Downstream phases consume fresh upstream machine verdicts, not re-parsed prose
 
@@ -22,7 +36,7 @@ Enforcement: `harness/scripts/utils/upstream-verdict-gate.ts`（新增）, `harn
 
 #### Scenario: ut starts after a failed review
 
-- **WHEN** review summary verdict=FAIL (negative verdict) and the ut phase harness is invoked
+- **WHEN** the Review summary records `verdict=FAIL` and the UT phase harness is invoked
 - **THEN** ut SHALL FAIL at startup naming the upstream phase and its open blockers
 
 ### Requirement: summary 1.1 separates report validity from product quality axes
@@ -73,7 +87,7 @@ Enforcement: `harness/scripts/utils/{quality-axes,verify-feature-completion}.ts`
 
 ### Requirement: Review disclosure preserves visual uncertainty and real statistics
 
-Review SHALL use the same classification/fidelity disposition for verdict consistency, conditional closure and repair candidates. Valid best_effort non-critical 视觉保真 MAJOR differences SHALL keep their original counts and open state and MAY advance with either 通过 or 有条件通过. Hard, functional MAJOR and BLOCKER SHALL remain unresolved until repaired. An unchanged 不通过 SHALL still fail even when a verifier refutes its claims: the report owner must correct it first. This batch adds the projection of non-empty spec fidelity_deferrals to release BLOCKED in every phase until spec removes the deferral registration; this projection SHALL NOT affect normal completion and itself requires no migration. Newly disclosed review visuals SHALL also project release BLOCKED and disclose unverified device visuals through the existing readiness signals, without converting intermediate-phase disclosure into a mandatory needs_fix axis or creating a second debt ledger. Testing SHALL retain its existing final visual judgement.
+Review SHALL use the same classification and fidelity rules for identifying mandatory issue rows and routing repair. Valid best_effort non-critical 视觉保真 MAJOR differences SHALL keep their original counts and open state and MAY advance with either 通过 or 有条件通过. Findings against hard requirements, functional MAJOR findings and BLOCKER findings SHALL remain open until the required work is resolved or valid independent Review evidence refutes the matching finding. This batch adds the projection of non-empty spec fidelity_deferrals to release BLOCKED in every phase until spec removes the deferral registration; this projection SHALL NOT affect normal completion and itself requires no migration. Newly disclosed review visuals SHALL also project release BLOCKED and disclose unverified device visuals through the existing readiness signals, without converting intermediate-phase disclosure into a mandatory needs_fix axis or creating a second debt ledger. Testing SHALL retain its existing final visual judgement.
 
 #### Scenario: An allowed visual MAJOR is disclosed without pre-signing testing
 

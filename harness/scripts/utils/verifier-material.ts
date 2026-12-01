@@ -22,7 +22,7 @@ import * as path from 'path';
 import { createRuntimeArtifactPredicate, resolvePhaseEvidenceManifest, loadPhaseEvidenceManifest, evidenceEntryMatchesCurrentFile, identityNeutralEvidenceDigest,
   PHASE_OUTPUT_FILES_BY_PHASE, PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE, phaseOptionalOutputPaths } from './phase-evidence-manifest';
 import { GLOBAL_FEATURE_SENTINEL, type ContextFileEntry, type Phase } from './types';
-import { readImplementationReviewChanges, implementationReviewReferences, type ImplementationReviewChanges } from './diff-scope';
+import { layerDirPrefixes, readImplementationReviewChanges, implementationReviewReferences, type ImplementationReviewChanges } from './diff-scope';
 import type { StatusDiffEntry } from './git-diff';
 import type { ResolvedPhaseInputs } from './capability-resolution';
 import type { FactsInvocationContext } from './context-facts';
@@ -64,6 +64,50 @@ export type CurrentAcceptanceEvidenceInput = Pick<BuildVerifierMaterialInput,
 /** Coding and Review consume the ordinary implementation diff. Other phases follow their bound evidence. */
 export function verifierUsesImplementationChanges(phase: Phase): boolean {
   return phase === 'coding' || phase === 'review';
+}
+
+/** Whole-stage semantic comparison uses authored inputs. Specific execution evidence stays attached to its own answer. */
+export function staticReviewInputPath(input: Pick<BuildVerifierMaterialInput,
+  'projectRoot' | 'feature' | 'phase' | 'frameworkRoot' | 'resolvedInputs'>): (file: string) => boolean {
+  if (!['coding', 'ut', 'review'].includes(input.phase)) return () => true;
+  const { projectRoot, feature, frameworkRoot = path.resolve(__dirname, '../../..'), resolvedInputs } = input;
+  const { artifactReadCandidatePaths, featureDeviceTestPaths, featureFilePath } = require('../../config') as typeof import('../../config');
+  const { SpecLoader, REQUIRED_FEATURE_FILES_BY_PHASE, OPTIONAL_FEATURE_FILES_BY_PHASE } = require('./spec-loader') as typeof import('./spec-loader');
+  const phase = input.phase === 'review' ? 'review' : input.phase as 'coding' | 'ut';
+  const files = new Set([
+    ...[...REQUIRED_FEATURE_FILES_BY_PHASE[phase] ?? [], ...OPTIONAL_FEATURE_FILES_BY_PHASE[phase] ?? []]
+      .flatMap(name => artifactReadCandidatePaths(projectRoot, feature, name)),
+    ...['spec', 'plan', ...(phase === 'ut' ? ['ut'] : [])].flatMap(owner =>
+      phaseOptionalOutputPaths({ projectRoot, frameworkRoot, feature, phase: owner as Phase })),
+    ...(phase === 'ut' ? [(require('./coverage-evidence') as typeof import('./coverage-evidence'))
+      .resolveCoverageEvidencePath(projectRoot, feature, frameworkRoot)] : []),
+  ].map(file => toPosixRel(projectRoot, file)));
+  if (phase === 'review') {
+    const device = featureDeviceTestPaths(projectRoot, feature, frameworkRoot);
+    for (const file of [device.topPlan.actualPath, device.stableDerivedPlan,
+      featureFilePath(projectRoot, feature, 'device-testing/visual-diff-nav.json')]) files.add(toPosixRel(projectRoot, file));
+  }
+  const spec = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, resolvedInputs);
+  for (const ref of spec.referenceClosure?.references ?? []) files.add(ref.path);
+  const prefixes = [...layerDirPrefixes(projectRoot), ...(spec.contracts?.modules ?? [])
+    .flatMap(module => module.package_path ? [module.package_path.replace(/\\/g, '/').replace(/\/$/, '') + '/'] : [])];
+  const runtime = ['coding', 'ut', 'review', 'testing'].map(owner =>
+    createRuntimeArtifactPredicate({ projectRoot, feature, frameworkRoot, phase: owner }));
+  return file => {
+    const relative = toPosixRel(projectRoot, path.resolve(projectRoot, file));
+    if (files.has(relative)) return true;
+    return !runtime.some(excludes => excludes(relative)) && !relative.toLowerCase().endsWith('.hap')
+      && prefixes.some(prefix => relative.startsWith(prefix));
+  };
+}
+
+export function verifierStaticMaterial(material: VerifierMaterialView, opts: Pick<BuildVerifierMaterialInput,
+  'projectRoot' | 'frameworkRoot' | 'resolvedInputs'>): VerifierMaterialView {
+  if (!['coding', 'ut', 'review'].includes(material.phase)) return material;
+  const included = material.files.length ? staticReviewInputPath({ ...opts, phase: material.phase, feature: material.feature }) : undefined;
+  return { ...material, gate_fingerprint: null, goal_brief_sha256: undefined,
+    script_checks: material.script_checks.filter(check => check.startsWith('coding_existing_test_preserved=') && check.includes(' facts=')),
+    files: included ? material.files.filter(file => included(file.path)) : material.files };
 }
 
 /** Actual test sources and the existing weakening check are evidence for independent judgment, not a sufficiency verdict. */
@@ -125,27 +169,7 @@ export function collectTestStrengthContext(input: CurrentAcceptanceEvidenceInput
 }
 
 export function collectCurrentAcceptanceEvidence(input: CurrentAcceptanceEvidenceInput): ContextFileEntry[] {
-  const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
   const entries = [...collectTestStrengthContext(input), ...collectNativeAcceptanceEvidence(input)];
-  const subject = input.factsContext?.subject;
-  const runId = input.runId ?? (subject && 'run_id' in subject ? subject.run_id : undefined);
-  if (runId) {
-    const { readPendingTestingRetests } = require('./testing-trace-gates') as typeof import('./testing-trace-gates');
-    const { failureRouteSlug } = require('./hylyre-failure-routing-v1') as typeof import('./hylyre-failure-routing-v1');
-    const { resolveCurrentHapSha256Full } = require('./actionable-evidence') as typeof import('./actionable-evidence');
-    const reports = featurePhaseReportsDir(input.projectRoot, input.feature, 'testing', input.frameworkRoot);
-    const pending = readPendingTestingRetests({ ...input, runId, currentHapSha256: resolveCurrentHapSha256Full(input.projectRoot, reports) });
-    // The Testing attestation consumes these retest verdicts. Other stages may cite the same bound originals in their own findings.
-    if (input.phase === 'testing' && pending.length) entries.push({ label: '(original failed behaviors awaiting equivalent retest)', content: JSON.stringify(pending.map(finding => ({
-      issue: `testing_failure_routing_${failureRouteSlug(finding.route.caseId, finding.route.stepIndex)}`,
-      original_failure: finding.route, behavior: finding.behavior,
-      trace: toPosixRel(input.projectRoot, finding.tracePath), plan: toPosixRel(input.projectRoot, finding.derivedPlanPath),
-    })), null, 2) + '\n原发现按行为和原件定位，不按CR序号或用例名称等同。代码已改与行为已复验分别报告；删除、改号、换层、跳过或纯逻辑UT不能证明实际UI生命周期已修。用适用的新原生证据覆盖原触发与预期；如修正测试而换步骤，在原issue-verification逐条给refuted/confirmed/unclear并列原失败与新证据，不用摘要PASS代替。' });
-    for (const finding of pending) for (const file of [finding.tracePath, finding.derivedPlanPath, ...finding.candidateEvidence]) entries.push({
-      label: toPosixRel(input.projectRoot, file), kind: 'path', content: input.phase === 'testing'
-        ? 'Read原失败与适用候选复验的完整触发/预期；原失败仅为历史依据，新用例与断言是否等价须独立核实。'
-        : '本轮检查项或已签发问题引用时，Read原失败与适用候选复验的完整触发/预期。' });
-  }
   return entries.length ? [{ label: '(current acceptance evidence)', content: '本次材料选择已完成；下列源码与真实原件供独立核验，缺执行仍保持未知。' },
     ...new Map(entries.map(entry => [entry.label + '\0' + entry.content, entry])).values()] : [];
 }
@@ -483,10 +507,17 @@ export class VerifierPreimagesUnavailable extends Error {}
 export function verifierInputBindingsSha256(input: Pick<BuildVerifierMaterialInput,
   'projectRoot' | 'feature' | 'phase' | 'frameworkRoot' | 'resolvedInputs' | 'runId' | 'factsContext' | 'reviewChanges'>): string | undefined {
   const { projectRoot, feature, resolvedInputs } = input;
-  const original = resolvedInputs && reviewInputBindingsSha256(projectRoot, resolvedInputs);
-  if (!verifierUsesImplementationChanges(input.phase)) return original;
+  let original = resolvedInputs && reviewInputBindingsSha256(projectRoot, resolvedInputs);
   const subject = input.factsContext?.subject;
   const runId = input.runId ?? (subject && 'run_id' in subject ? subject.run_id : process.env.MAISON_GOAL_RUN_ID?.trim());
+  if (runId && ['coding', 'ut', 'review'].includes(input.phase)) {
+    const { resolveEffectiveScopeSource } = require('./goal-run-creation') as typeof import('./goal-run-creation');
+    const scope = resolveEffectiveScopeSource(projectRoot, feature, runId)?.scope;
+    if (scope) original = sha256Text(stableStringify([original ?? null, scope.requested_results,
+      scope.obligations.filter(duty => duty.owner_phase === input.phase).map(duty => [duty.id, duty.applicability, duty.kind]),
+      scope.policy_fingerprint]));
+  }
+  if (!verifierUsesImplementationChanges(input.phase)) return original;
   const changes = input.reviewChanges !== undefined ? input.reviewChanges :
     feature && feature !== GLOBAL_FEATURE_SENTINEL ? readImplementationReviewChanges(projectRoot, feature,
       { frameworkRoot: input.frameworkRoot, runId, resolvedInputs, preimagesOnly: true }) : null;
@@ -543,7 +574,8 @@ export function buildVerifierMaterialView(input: BuildVerifierMaterialInput): Ve
   }
 
   if (feature && feature !== GLOBAL_FEATURE_SENTINEL && verifierUsesImplementationChanges(phase)) {
-    for (const file of implementationReviewReferences(projectRoot, feature, { frameworkRoot: input.frameworkRoot, resolvedInputs: input.resolvedInputs })) {
+    for (const file of implementationReviewReferences(projectRoot, feature, { frameworkRoot: input.frameworkRoot,
+      resolvedInputs: input.resolvedInputs, includeEvidenceManifests: true })) {
       if (!files.has(file)) {
         const sha = verifierMaterialFileHash({ projectRoot, feature, phase, factsContext: input.factsContext, file, authorityReaders });
         if (sha !== null) files.set(file, sha);
@@ -619,7 +651,8 @@ export function writeVerifierMaterial(reportsDir: string, subjectId: string, vie
   return abs;
 }
 
-export function readVerifierMaterialOrNull(reportsDir: string, subjectId: string): VerifierMaterialView | null {
+export function readVerifierMaterialOrNull(reportsDir: string, subjectId: string,
+  request?: Pick<import('./verifier-request').VerifierRequest, 'feature' | 'phase' | 'material_sha256' | 'subject_id'>): VerifierMaterialView | null {
   try {
     const abs = path.join(reportsDir, verifierMaterialFilename(subjectId));
     if (!fs.existsSync(abs)) return null;
@@ -630,10 +663,23 @@ export function readVerifierMaterialOrNull(reportsDir: string, subjectId: string
       && /^[0-9a-f]{64}$/.test(parsed.material_sha256)
       && Array.isArray(parsed.script_checks) && parsed.script_checks.every(check => typeof check === 'string')
       && Array.isArray(parsed.files) && parsed.files.every(file => file && typeof file.path === 'string'
-        && (file.sha256 === null || /^[0-9a-f]{64}$/.test(file.sha256))) ? parsed : null;
+        && (file.sha256 === null || /^[0-9a-f]{64}$/.test(file.sha256)))
+      && (!request || request.subject_id === subjectId && parsed.feature === request.feature && parsed.phase === request.phase
+        && parsed.material_sha256 === request.material_sha256
+        && (parsed.schema !== VERIFIER_MATERIAL_SCHEMA || computeMaterialSha256(parsed) === request.material_sha256)) ? parsed : null;
   } catch {
     return null;
   }
+}
+
+export function readIssuedVerifierMaterial(reportsDir: string, identity: { feature: string; phase: string; subjectId: string }): VerifierMaterialView | null {
+  const { parseVerifierRequest, verifierRequestFilename } = require('./verifier-request') as typeof import('./verifier-request');
+  const { feature, phase, subjectId } = identity;
+  try {
+    const request = parseVerifierRequest(fs.readFileSync(path.join(reportsDir, verifierRequestFilename(subjectId)), 'utf8'));
+    return request?.subject_id === subjectId && request.feature === feature && request.phase === phase
+      ? readVerifierMaterialOrNull(reportsDir, subjectId, request) : null;
+  } catch { return null; }
 }
 
 /**
@@ -665,6 +711,10 @@ export function diffVerifierMaterial(prev: VerifierMaterialView | null, curr: Ve
 /** A format migration is reusable only where the old binding still proves the same current bytes/content. */
 export function verifierMaterialsEquivalent(previous: VerifierMaterialView | null, current: VerifierMaterialView | null, projectRoot?: string, resolvedInputs?: ResolvedPhaseInputs): boolean {
   if (!previous || !current || previous.feature !== current.feature || previous.phase !== current.phase) return false;
+  if (projectRoot) {
+    previous = verifierStaticMaterial(previous, { projectRoot, resolvedInputs });
+    current = verifierStaticMaterial(current, { projectRoot, resolvedInputs });
+  }
   let previousBindings = previous.input_bindings_sha256;
   if (previousBindings !== current.input_bindings_sha256 && projectRoot && resolvedInputs
     && previous.schema === 'maison-verifier-material@1' && current.schema === VERIFIER_MATERIAL_SCHEMA

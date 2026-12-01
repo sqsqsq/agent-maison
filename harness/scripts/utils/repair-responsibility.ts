@@ -530,8 +530,11 @@ export function independentArtifactRepairs(input: RepairResponsibilityContext & 
     const task = tasks.get(file) ?? { owner: owners[0], file, problems: [] };
     task.problems.push(problem); tasks.set(file, task);
   }
+  const directIndependentCheck = (problem: CurrentDispositionProblem) => problem.action === 'verify'
+    && (problem.id.startsWith('open_finding:') || problem.id === 'conclusion_with_verdict' && problem.owner === 'review')
+    && problem.owner === (problem.source_phase ?? problem.phase);
   const recheckFamilies = new Set([...(input.recheckFamilies ?? []), ...input.currentDisposition.completionBlocking
-    .filter(problem => problem.action === 'verify' && problem.id.startsWith('open_finding:') && problem.owner === (problem.source_phase ?? problem.phase))
+    .filter(directIndependentCheck)
     .map(problem => problem.owner!)]);
   const testStrength = input.currentDisposition.completionBlocking.filter(problem => problem.id === 'coding_existing_test_preserved' && problem.action === 'verify')
     .filter(problem => {
@@ -548,7 +551,7 @@ export function independentArtifactRepairs(input: RepairResponsibilityContext & 
     const outputs = context.contracts.domains.filter(domain => domain.owner === owner && domain.kind === 'artifact' && domain.match === 'exact');
     const ownArtifacts = new Set(outputs.map(domain => path.resolve(context.projectRoot!, domain.path)));
     const problems = input.currentDisposition.completionBlocking.filter(problem => owner === 'review' && testStrength.includes(problem) || (problem.source_phase ?? problem.phase) === owner
-      && (problem.action === 'repair' || problem.id.startsWith('open_finding:'))
+      && (problem.action === 'repair' || directIndependentCheck(problem))
       && (input.recheckFamilies?.includes(owner) || problem.action === 'verify' && problem.owner === owner)
       && (!problem.files?.length || problem.id.startsWith('open_finding:') || problem.files.some(file => ownArtifacts.has(path.resolve(context.projectRoot!, file))))
       && problem.owner !== 'framework' && !problem.id.startsWith('capability_'));

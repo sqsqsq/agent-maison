@@ -19,7 +19,112 @@ export function readHostHistory(suffix: string, group = '20261016') {
   return { dir, manifest, events };
 }
 
+const acceptanceHistoryRoot = path.join(historyRoot, '20261130-acceptance-closure');
+const acceptanceHistoryText = (name: string): string => fs.readFileSync(path.join(acceptanceHistoryRoot, name), 'utf8');
+const acceptanceHistoryJson = (name: string) => JSON.parse(acceptanceHistoryText(name));
+
 const cases: Array<{ name: string; run(): void }> = [
+  { name: 'acceptance history diagnoses repair references promoted to tested code and repeated UT', run() {
+    const run = acceptanceHistoryJson('run-identity.json');
+    assert.equal(run.run_id, '20261130T145155Z-ddc805');
+    const [visual, refreshed, report] = acceptanceHistoryJson('scope-revisions.json');
+    assert.deepStrictEqual([visual.revision_index, refreshed.revision_index, report.revision_index], [2, 9, 10]);
+    assert.deepStrictEqual(visual.execution_scope.obligation_ids, refreshed.execution_scope.obligation_ids);
+    const reportId = 'device-evidence:CR-306';
+    assert.deepStrictEqual(report.execution_scope.obligation_ids.filter((id: string) =>
+      !refreshed.execution_scope.obligation_ids.includes(id)), [reportId]);
+    assert.deepStrictEqual(visual.revision_input.request.impact, report.revision_input.request.impact);
+    for (const [revision, id, fileNames] of [
+      [visual, 'device-evidence:visual_diff_capture', ['visual-diff-nav.json']],
+      [report, reportId, ['summary.json', 'test-report.md']],
+    ]) {
+      const obligation = revision.execution_scope.referenced_obligations.find((item: { id: string }) => item.id === id);
+      const code = obligation.basis.find((item: { input_id: string }) => item.input_id === 'tested_code');
+      assert.equal(code.source.provider_id, 'derive.codebase');
+      assert.deepStrictEqual(code.source_refs.map((file: string) => path.basename(file)), fileNames);
+    }
+    const { snapshots, adjacent_ut_start_diffs: diffs } = acceptanceHistoryJson('testing-and-ut-inputs.json');
+    const testing = snapshots.filter((item: { phase: string }) => item.phase === 'testing');
+    assert.equal(testing.length, 6);
+    for (let i = 0; i < testing.length; i += 2) {
+      const [start, end] = testing.slice(i, i + 2);
+      assert.equal(start.type, 'harness_start');
+      assert.equal(end.type, 'harness_end');
+      assert.equal(start.invoke_id, end.invoke_id);
+      assert.notEqual(start.testing_report.contentHash, end.testing_report.contentHash);
+    }
+    assert.equal(diffs.length, 3);
+    for (const diff of diffs) {
+      assert.deepStrictEqual(diff.changed_paths.map((pathname: string) => pathname.split('/').slice(-2).join('/')), ['testing/test-report.md']);
+    }
+    const summary = acceptanceHistoryJson('testing-summary.json');
+    assert.equal(summary.verdict, 'FAIL');
+    assert.equal(summary.quality_axes.functional.verdict, 'FAIL');
+    assert.equal(summary.blockers[0].id, 'pass_rate_calculated');
+    assert.match(acceptanceHistoryText('testing-report.md'), /功能：PASS（hylyre 15\/15 通过/);
+  } },
+  { name: 'acceptance history diagnoses the TC-008 false green and preserves the CR-306 refusal', run() {
+    const yaml = acceptanceHistoryText('acceptance.yaml');
+    assert.match(yaml, /id: AC-12[\s\S]+展示空态提示，bcp_next 不可用\s+ut_layer: unit/);
+    assert.match(yaml, /id: AC-9[\s\S]+6 位数字前 scs_next 禁用，6 位数字后 scs_next 可点击\s+ut_layer: device/);
+    const derived = acceptanceHistoryText('tc-008-derived-plan.md');
+    assert.match(derived, /"text":"12345"[\s\S]+"wait_for":\{"by_id":"scs_next"[\s\S]+"text":"123456"[\s\S]+"wait_for":\{"by_id":"scs_next"/);
+    const trace = acceptanceHistoryJson('tc-008-trace.json');
+    assert.equal(trace.outcome, 'success');
+    assert.equal(trace.case_count, 15);
+    assert.equal(trace.case.verification, 'passed');
+    const [first, second, expected] = trace.case.steps.filter((step: { role: string }) => step.role === 'assertion');
+    assert.deepStrictEqual([first.index, second.index], [19, 24]);
+    assert.deepStrictEqual(first.selector.request, second.selector.request);
+    assert.deepStrictEqual(first.selector.request, { kind: 'by_id', value: 'scs_next', match: null, constraints: {} });
+    assert.equal(first.outcome.status, 'passed');
+    assert.equal(second.outcome.status, 'passed');
+    assert.equal(expected.outcome.status, 'skipped');
+    const review = acceptanceHistoryText('review-i23.md');
+    assert.match(review, /CR-304 \| MINOR[\s\S]+无法区分禁用\/可点/);
+    assert.match(acceptanceHistoryText('author-i18-cr306.md'), /CR-306[\s\S]+每轮重新生成[\s\S]+需框架 writer/);
+    assert.match(review, /机制可核、具体时点不可核[\s\S]+无原件可证/);
+  } },
+  { name: 'acceptance history diagnoses three revised UT source versions without a later independent judgment', run() {
+    const dispatch = acceptanceHistoryJson('ut-dispatch-events.json');
+    const i8Request = acceptanceHistoryJson('ut-i8-request.json');
+    const i8DispatchRequest = acceptanceHistoryJson('ut-i8-dispatch-request.json');
+    const lastRequest = acceptanceHistoryJson('ut-final-request.json');
+    const summary = acceptanceHistoryJson('ut-final-summary.json');
+    const i8Material = acceptanceHistoryJson('ut-i8-material.json');
+    const lastMaterial = acceptanceHistoryJson('ut-final-material.json');
+    const i8Result = acceptanceHistoryText('ut-i8-fail.md');
+    assert.match(i8Result, new RegExp(`verifier_subject_id: ${i8Request.subject_id}\\s+verdict: FAIL`));
+    assert.match(i8Result, /先手工 setPendingAddedCardNo 再 take，绕过了/);
+    assert.match(acceptanceHistoryText('acceptance.yaml'), /id: AC-29[\s\S]+写入成功后 setPendingAddedCardNo/);
+    assert.match(acceptanceHistoryText('review-i7.md'), /AC-29 \| 充分/);
+    assert.deepStrictEqual(dispatch.verifier_invocations.map((record: { invoke_id: string }) => record.invoke_id), [i8DispatchRequest.invoke_id]);
+    const writes = dispatch.writes.slice(1);
+    assert.deepStrictEqual(writes.map((record: { source_line: number }) => record.source_line), [1810, 1978, 2266]);
+    const first = writes[0].owned[0];
+    assert.equal(first.pre_sha256, i8Material.files.find((file: { path: string }) => file.path === first.path).sha256);
+    let previous = first.pre_sha256;
+    for (const { owned: [write] } of writes) {
+      assert.equal(write.path, first.path);
+      assert.equal(write.pre_sha256, previous);
+      assert.notEqual(write.post_sha256, previous);
+      previous = write.post_sha256;
+    }
+    assert.equal(previous, lastMaterial.files.find((file: { path: string }) => file.path === first.path).sha256);
+    assert.equal(i8Request.material_sha256, i8Material.material_sha256);
+    assert.equal(lastRequest.material_sha256, lastMaterial.material_sha256);
+    assert.equal(summary.verifier_subject_id, lastRequest.subject_id);
+    assert.notEqual(summary.verifier_subject_id, i8Request.subject_id);
+    assert.equal(summary.verdict, 'PASS');
+    assert.equal(summary.closure_status, 'open');
+    for (const name of ['ut-i8-native-result.json', 'ut-final-native-result.json']) {
+      const native = acceptanceHistoryJson(name);
+      assert.equal(native.executed, true);
+      assert.equal(native.testResult.total, 35);
+      assert.equal(native.testResult.passed, 35);
+      assert.equal(native.testResult.passed_tests.length, 1);
+    }
+  } },
   { name: 'S2 byte preservation verifies original gate, settled author, 29/30 budget and six UT-bound sources', run() {
     const output = execFileSync(process.execPath, [path.join(historyRoot, '20261026-fe4512-s2/capture.mjs'), '--verify'], { encoding: 'utf8' });
     const result = JSON.parse(output);

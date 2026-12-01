@@ -11,7 +11,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 
 import { featureDeviceTestPaths, resolveFeatureArtifact, relFeaturesDir } from '../../config';
-import { collectCurrentRequirementText, loadSpecMarkdown, resolveUiRelevanceForRun } from './fidelity-shared';
+import { checkRequirementQuote, collectCurrentRequirementText, loadSpecMarkdown, resolveUiRelevanceForRun } from './fidelity-shared';
 // e9d4b7a3 t2：AC/BD id 词法 SSOT 由 acceptance 侧承载，行内引用解析不再自写第二套正则
 import { extractAcceptanceIdRefs } from './check-acceptance';
 import type { ChannelEvidenceBinding } from './execution-channel-evidence';
@@ -221,14 +221,14 @@ export function evaluateAcceptanceFlowStructure(projectRoot: string, feature: st
     }
   }
 
-  // ② requirement_ref 验存：snippet 逐字存在于源文档（引文级可追溯）。
+  // ② requirement_ref 验存：snippet 忽略空白后逐字存在于源文档。
   //    snippet_sha256 已退役——hash 是机器可派生事实，不让 agent 用 shell 计算再抄写
   //    （宿主实锤 20260815：无 shell 权限的 headless agent 在此烧掉整个 attempt）；
   //    存量 YAML 里的该字段被忽略，不校验、不要求迁移。
   for (const ac of p0) {
     const ref = ac.requirement_ref;
     if (mode === 'blueprint' && ref === undefined) continue; // Projection can fill a uniquely derivable source reference.
-    if (typeof ref?.source_path !== 'string' || !ref.source_path || typeof ref.snippet !== 'string' || !ref.snippet) {
+    if (typeof ref?.source_path !== 'string' || !ref.source_path || typeof ref.snippet !== 'string' || !ref.snippet.trim()) {
       failures.push(`${ac.id}：缺 requirement_ref{source_path,snippet}`);
       continue;
     }
@@ -238,9 +238,9 @@ export function evaluateAcceptanceFlowStructure(projectRoot: string, feature: st
       continue;
     }
     let sourceText: string;
-    try { sourceText = fs.readFileSync(abs, 'utf-8').replace(/\r\n/g, '\n'); }
+    try { sourceText = fs.readFileSync(abs, 'utf-8'); }
     catch { failures.push(`${ac.id}：requirement_ref.source_path 不可读取：${ref.source_path}`); continue; }
-    if (!sourceText.includes(ref.snippet.replace(/\r\n/g, '\n'))) {
+    if (checkRequirementQuote(ref.snippet, sourceText) !== 'ok') {
       failures.push(`${ac.id}：requirement_ref.snippet 在源文档中不存在（引文伪造/漂移）`);
     }
   }

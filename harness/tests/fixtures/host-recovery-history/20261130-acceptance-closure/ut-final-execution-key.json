@@ -1,0 +1,12 @@
+{
+  "execution_key": "5c959871e6975f199ae832fd148a74756e2ba8c10d725fa4ea8ff9f01f0cfd1f",
+  "run_started_at": "2026-12-01T01:32:06.875Z",
+  "outcome": "success",
+  "trace_sha256": null,
+  "timing_complete": true,
+  "inputs": {
+    "derived_plan_sha256": "8a1ae3cf3fb6186366721fbfc04983c8d4e17a078afc00afca153baa5701a5cb",
+    "profile": "hmos-app",
+    "tool_config_sha256": "23e468755fcdfa9568d9fbc7c0f17b5cb1d1298ba48c8b95e042cca18d4c118d"
+  }
+}
