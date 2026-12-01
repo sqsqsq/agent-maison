@@ -28,7 +28,10 @@ $defs:
           additionalProperties: false
           required: [source, enabled, bindings, files]
           properties:
-            source: { type: string, minLength: 1, description: 用于核对重装与升级的本地来源身份。 }
+            source:
+              type: string
+              minLength: 1
+              description: 安装来源记录。带清单导入包的目录仅供查看，首装或新版清单提交时更新。裸 Skill 使用 `bare-skill:<插件ID>` 标记。
             enabled: { type: boolean, description: 宿主的整包开关。 }
             bindings:
               type: object

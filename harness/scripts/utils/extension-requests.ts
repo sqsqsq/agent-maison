@@ -157,12 +157,11 @@ function extensionRequestUsage(active: AuthorRequest[], inactiveRequests: Inacti
   return { requestIds: [...new Set(requestIds)].sort(), inactiveRequests };
 }
 
-export function extensionRequestsUsingAbility(projectRoot: string, ability: string, source?: string, bindingId?: string): ExtensionRequestUsage {
+export function extensionRequestsUsingAbility(projectRoot: string, ability: string, bindingId?: string): ExtensionRequestUsage {
   const active: AuthorRequest[] = [];
   const inactive: InactiveExtensionRequest[] = [];
   for (const request of issuedExtensionRequests(projectRoot, undefined, true)) {
-    if (!request.bindings.some(binding => binding.ability === ability && (source === undefined || binding.source === source)
-      && (bindingId === undefined || binding.id === bindingId))) continue;
+    if (!request.bindings.some(binding => binding.ability === ability && (bindingId === undefined || binding.id === bindingId))) continue;
     const reason = inactiveReason(request);
     if (reason) inactive.push({ requestId: request.requestId, runId: request.runId, requestFile: request.requestFile, reason });
     else active.push(request);

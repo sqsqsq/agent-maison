@@ -106,7 +106,7 @@ export function inspectInstanceExtensions(
     if (options.ability && options.ability !== ability) continue;
     const { source, version, enabled } = installation;
     const steps = bundle.activations[ability] ?? [];
-    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability, source) : undefined;
+    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability) : undefined;
     const pendingCleanup = use?.requestIds.length ? use : undefined;
     const pendingUpgrade = upgrades.get(ability);
     const activation = enabled && !pendingUpgrade && steps.length

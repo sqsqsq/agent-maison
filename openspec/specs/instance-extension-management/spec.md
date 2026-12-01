@@ -126,10 +126,18 @@ The `/extension` CLI and materialized adapter entry points MUST provide install,
 
 Preflight MUST validate all declared Skill entries in the manifest and files that would actually apply after import, in-place registration, or bare source reinstallation. A file excluded from import, including package dependencies, npm cache, or a declared local output, MUST fail this check under either import or in-place registration. Bad Skill declarations MUST identify the declaration and available ID and path, then fail before any persistent write. A bare Skill reinstall with a legacy array declaration MUST preserve the current installation and direct the maintainer to uninstall before installing again. Unsupported host binding timings remain per-binding diagnostics.
 
+Install and interrupted replacement recovery MUST check ownership by plugin ID and installation method. The methods are manifest-backed import, in-place registration, and bare Skill. A method change for a registered ID MUST fail before cleanup, staging, recovery, or entry refresh and MUST direct the maintainer to uninstall first. The host's existing `in_place` value and the `bare-skill:<ID>` source marker distinguish the methods.
+
+Operations and inspection MUST match effective in-flight references by plugin ID, narrowed by binding ID for a binding operation. Source provenance in the signed request and the existing effective execution-window and resource-path checks MUST be retained.
+
 #### Scenario: A bare source describes an optional automatic command
 - **WHEN** a bare Skill describes an additional capability or contains an install script
 - **THEN** install leaves the source untouched and publishes its manual entry without invoking the script
 - **AND** the management Skill can propose a named binding with timing, phase, resource, consumer and rationale; a proposed command requires approval of its concrete run, undo, working directory, parameters and outputs before it is written or executed
+
+#### Scenario: A maintainer re-registers an in-place package or updates a bare Skill
+- **WHEN** the maintainer edits an in-place package and re-registers it, or provides the same bare Skill from a different directory
+- **THEN** the existing install method applies and a bare Skill update preserves its effective installed manifest
 
 #### Scenario: A provider package can be selected at two levels
 - **WHEN** the host installs the optional UX package and disables its fill-missing binding
@@ -142,7 +150,54 @@ Preflight MUST validate all declared Skill entries in the manifest and files tha
 - **AND** the command releases its lock and returns the active request IDs and original retry command before the request hands back
 - **AND** inspect shows whether use has ended and cleanup remains pending; repeating the same command removes only attributable unchanged, unshared effects and resources, and reports retained content
 
+#### Scenario: A host pulls a new registration source before an author hands back
+- **WHEN** a valid request references a binding from the formerly recorded source
+- **THEN** disabling that binding reports the in-flight request, and disabling an unrelated binding is allowed
+- **AND** after whole-plugin disable, inspect reports the pending request and in-use local resources remain until handback
+
 > **Enforced by:** `harness/scripts/extension.ts`, `harness/scripts/utils/extension-lifecycle.ts`, `harness/scripts/utils/instance-skill-bridge.ts`
+
+### Requirement: Manifest-backed imports can be reinstalled or upgraded from a different directory
+
+For a manifest-backed import, the path in `source` MUST be informational. It MUST remain project-relative for a source inside the project and absolute for a source outside the project. The manager MUST write the supplied source on first install or when committing a version change. It MUST preserve the recorded source while waiting, on rejection, on failure before commitment, and on same-version reinstall including repair of missing files. The selected local directory authorizes that install. Text and JSON receipts for a committed upgrade whose source changes MUST report the previous and new sources and the previous and new versions.
+
+The manager MUST compare version strings for equality. A different version invokes the upgrade path, including a lower version or changed prerelease suffix. The upgrade MUST retain the team enable switch, still-present binding switches and timing overrides, and MUST leave new bindings disabled by default. For equal versions, the manager MUST compare the incoming import fingerprints with the registered fingerprints, including the complete file set. A difference MUST direct the provider to change the version and leave the installation untouched. When the import fingerprints match and an edited installed manifest will be retained, preflight MUST validate Skill entries using that retained manifest. Existing conflict protection applies to files changed by the host.
+
+#### Scenario: A maintainer installs a different version from another directory
+- **WHEN** an import installed from A is upgraded from B using the same plugin ID and a different version string
+- **THEN** the update keeps the team selection and records B only at commitment, including when the prior `2.0` host manifest records an absolute path on another machine
+- **AND** both receipt formats report A, B and both versions
+
+#### Scenario: A second directory provides the same or changed contents at the installed version
+- **WHEN** a second directory supplies identical import fingerprints at the installed version
+- **THEN** the manager may repair missing managed files, and an already complete installation returns `changed: false` with the host manifest byte-for-byte intact
+- **AND** a different file set or content at that version fails and preserves the installation and its source
+
+> **Enforced by:** `harness/scripts/extension.ts`, `harness/scripts/utils/extension-lifecycle.ts`
+
+### Requirement: A staged upgrade can be changed or cancelled before replacement
+
+The manager MUST preflight the incoming package and check installation ownership and host edit conflicts before replacing or discarding a staged package. With a stage and no replacement backup, install of a version different from the installed version MUST replace the stage and proceed through existing upgrade and in-flight checks. The new stage MAY have the same version as the previous stage with different contents. Repeating install after an interrupted stage change MUST be able to continue. With a replacement backup, install MUST verify the incoming ID, version, complete imported file set and contents against the stage before restoring any files. It MUST preserve the stage, backup and installation when the candidate differs. A matching package from another directory MUST be eligible for recovery.
+
+With a stage and no replacement backup, installing the same version and import contents as the installed package MUST cancel the upgrade, restore its entries, retain the host selection and recorded source, and restore exited preparation effects when needed. An already disabled plugin MUST stay disabled. Cancellation MAY complete while a request remains active if files and effects are already ready. Repairing files or actually preparing effects MUST honor the applicable occupancy checks. A failed preflight or different content at the installed version MUST preserve the stage, host manifest and installed files.
+
+Disable and uninstall MUST report a pending upgrade with recovery guidance. Before backup, the guidance MUST offer installing another version or the identical installed package. After backup, it MUST request a package identical to the stage. A waiting install receipt MUST give the effective in-flight request IDs and a retry command for the incoming directory.
+
+#### Scenario: The staged package is no longer available while an author holds the installed version
+- **WHEN** the maintainer installs a different version before any replacement backup is written
+- **THEN** the manager stages the newly chosen package and reports the active request IDs and its retry command, keeping the installed version and registration until handback
+- **AND** retrying the command after handback completes the upgrade and clears the stage
+
+#### Scenario: The installed package is available while a staged upgrade waits
+- **WHEN** the maintainer installs the identical installed package before any replacement backup is written and the installed files and effects are ready
+- **THEN** the manager clears the stage and restores the original entry points without changing the host manifest, and the active request can still hand back
+
+#### Scenario: Replacement was interrupted and the original source directory disappeared
+- **WHEN** a second directory offers a candidate missing a staged file or otherwise different from the stage
+- **THEN** the manager rejects it and preserves the recovery files
+- **AND** installing an identical candidate from the second directory resumes the original replacement and records the second source on commitment
+
+> **Enforced by:** `harness/scripts/extension.ts`, `harness/scripts/utils/extension-lifecycle.ts`
 
 ### Requirement: Local preparation checks clone readiness before delivery
 
@@ -162,7 +217,7 @@ A plugin MAY declare ordered `activation.steps` with stable IDs, a package-relat
 
 ### Requirement: Explicit effects can be reversed and deleted clone leftovers can be collected
 
-Shared files, project-level or non-file effects MUST be handled only by authorized management steps with a repeatable undo. Management MUST run steps in order and undo effects in reverse order, preserving user edits and prior deliveries. Same-source, same-version content drift MUST request a provider version bump. A version change MUST preflight the new package, stop new use, and exit old effects before replacing managed inputs, preserving the prior team choice. An uncommitted replacement failure MUST attempt to restore the original package; a failed activation after commitment leaves the new version installed and reports the failure.
+Shared files, project-level or non-file effects MUST be handled only by authorized management steps with a repeatable undo. Management MUST run steps in order and undo effects in reverse order, preserving user edits and prior deliveries. A version change MUST preflight the new package, stop new use, and exit old effects before replacing managed inputs, preserving the prior team choice. An uncommitted replacement failure MUST attempt to restore the original package; a failed activation after commitment leaves the new version installed and reports the failure.
 
 A stable extension-root Git ignore file MUST distinguish package-local outputs from source, lock files and repository artifacts and retain the applicable ignore rules after a plugin is deleted. A management entry (including inspect) or a formal preparation entry MUST collect an attributable deleted-plugin directory when it contains only managed ignored resources and has no effective in-flight references. A package that remains registered or contains a tracked file, manual material or an effective in-flight reference MUST be preserved and explained. Cleanup preserves existing business deliverables.
 

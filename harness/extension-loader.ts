@@ -213,7 +213,7 @@ function readManifest(bundle: ExtensionBundle, root: string, kind: 'host' | 'plu
 
 type Registration = Pick<ExtensionPlugin, 'source' | 'enabled' | 'bindings' | 'files' | 'binding_overrides' | 'in_place'>;
 
-function registration(raw: unknown, pluginRoot: string): Registration {
+export function parseExtensionRegistration(raw: unknown, pluginRoot: string): Registration {
   if (!isRecord(raw) || unknownKeys(raw, ['source', 'enabled', 'bindings', 'binding_overrides', 'files', 'in_place']).length
     || !optionalString(raw.source) || typeof raw.enabled !== 'boolean' || !isRecord(raw.bindings) || !isRecord(raw.files)
     || raw.binding_overrides !== undefined && !isRecord(raw.binding_overrides) || raw.in_place !== undefined && raw.in_place !== true
@@ -264,7 +264,7 @@ export function loadInstanceExtensions(projectRoot: string, extensionDirRel?: st
     try {
       if (!SAFE_ID.test(id)) throw new Error('插件 ID 须为小写 slug');
       const pluginRoot = path.join(root, id);
-      const selected = registration(selection, pluginRoot);
+      const selected = parseExtensionRegistration(selection, pluginRoot);
       if (!fs.lstatSync(pluginRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error('已登记插件缺少独立目录');
       const raw = readManifest(bundle, pluginRoot, 'plugin', undefined, id);
       if (raw) readPlugin(bundle, context, pluginRoot, id, raw, selected, options?.excludedPlugins?.get(id));
