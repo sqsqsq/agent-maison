@@ -231,7 +231,7 @@ function main(): void {
       const result = changeExtension(action, {
         ...changeOptions, observeWrite,
         ...(action === 'install' ? { reportDeletedCleanup: (entries: typeof cleaned) => { cleaned = entries; } } : {}),
-        closeEntries: () => {
+        refreshEntries: () => {
           closedMaterializations.push(materializeExtensions(projectRoot, frameworkDir, priorSections, observeWrite));
         },
       });

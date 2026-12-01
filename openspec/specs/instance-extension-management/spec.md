@@ -175,13 +175,20 @@ The manager MUST compare version strings for equality. A different version invok
 
 > **Enforced by:** `harness/scripts/extension.ts`, `harness/scripts/utils/extension-lifecycle.ts`
 
-### Requirement: A staged upgrade can be changed or cancelled before replacement
+### Requirement: A staged upgrade can be recovered or cleared according to its commit state
 
-The manager MUST preflight the incoming package and check installation ownership and host edit conflicts before replacing or discarding a staged package. With a stage and no replacement backup, install of a version different from the installed version MUST replace the stage and proceed through existing upgrade and in-flight checks. The new stage MAY have the same version as the previous stage with different contents. Repeating install after an interrupted stage change MUST be able to continue. With a replacement backup, install MUST verify the incoming ID, version, complete imported file set and contents against the stage before restoring any files. It MUST preserve the stage, backup and installation when the candidate differs. A matching package from another directory MUST be eligible for recovery.
+An upgrade MUST be treated as committed when the SHA-256 of the staged `manifest.yaml` equals the registered `files["manifest.yaml"]` fingerprint, regardless of whether a replacement backup remains. Preparation, phase and author delivery, entry materialization, and inspect MUST treat the committed package as an ordinary installation. The next enable, disable, uninstall, or install that passes preflight MUST clear the remaining stage and backup before proceeding with that operation. Install MAY supply any package that meets its ordinary preflight rules.
 
-With a stage and no replacement backup, installing the same version and import contents as the installed package MUST cancel the upgrade, restore its entries, retain the host selection and recorded source, and restore exited preparation effects when needed. An already disabled plugin MUST stay disabled. Cancellation MAY complete while a request remains active if files and effects are already ready. Repairing files or actually preparing effects MUST honor the applicable occupancy checks. A failed preflight or different content at the installed version MUST preserve the stage, host manifest and installed files.
+For an uncommitted upgrade, the manager MUST preflight the incoming package and check installation ownership and host edit conflicts before replacing or discarding a staged package. Without a replacement backup, install of a version different from the installed version MUST replace the stage and proceed through existing upgrade and in-flight checks. The new stage MAY have the same version as the previous stage with different contents. Repeating install after an interrupted stage change MUST be able to continue. With a replacement backup, install MUST verify the incoming ID, version, complete imported file set and contents against the stage before restoring any files. It MUST preserve the stage, backup and installation when the candidate differs. A matching package from another directory MUST be eligible for recovery.
 
-Disable and uninstall MUST report a pending upgrade with recovery guidance. Before backup, the guidance MUST offer installing another version or the identical installed package. After backup, it MUST request a package identical to the stage. A waiting install receipt MUST give the effective in-flight request IDs and a retry command for the incoming directory.
+For an uncommitted stage without a replacement backup, installing the same version and import contents as the installed package MUST cancel the upgrade, restore its entries, retain the host selection and recorded source, and restore exited preparation effects when needed. An already disabled plugin MUST stay disabled. Cancellation MAY complete while a request remains active if files and effects are already ready. Repairing files or actually preparing effects MUST honor the applicable occupancy checks. A failed preflight or different content at the installed version MUST preserve the stage, host manifest and installed files.
+
+Disable and uninstall MUST report an uncommitted upgrade with recovery guidance. Before backup, the guidance MUST offer installing another version or the identical installed package. After backup, it MUST request a package identical to the stage. A waiting install receipt MUST give the effective in-flight request IDs and a retry command for the incoming directory.
+
+#### Scenario: The host registration was committed before upgrade artifacts were removed
+- **WHEN** the staged manifest fingerprint matches the registered manifest fingerprint and the stage remains with or without its replacement backup
+- **THEN** the committed version remains available to consumers and inspect reports its ordinary installation status
+- **AND** the next qualifying management operation clears the artifacts and proceeds, including install with a different valid incoming package
 
 #### Scenario: The staged package is no longer available while an author holds the installed version
 - **WHEN** the maintainer installs a different version before any replacement backup is written
@@ -193,7 +200,7 @@ Disable and uninstall MUST report a pending upgrade with recovery guidance. Befo
 - **THEN** the manager clears the stage and restores the original entry points without changing the host manifest, and the active request can still hand back
 
 #### Scenario: Replacement was interrupted and the original source directory disappeared
-- **WHEN** a second directory offers a candidate missing a staged file or otherwise different from the stage
+- **WHEN** replacement was interrupted before commitment and a second directory offers a candidate missing a staged file or otherwise different from the stage
 - **THEN** the manager rejects it and preserves the recovery files
 - **AND** installing an identical candidate from the second directory resumes the original replacement and records the second source on commitment
 
@@ -221,10 +228,16 @@ Shared files, project-level or non-file effects MUST be handled only by authoriz
 
 A stable extension-root Git ignore file MUST distinguish package-local outputs from source, lock files and repository artifacts and retain the applicable ignore rules after a plugin is deleted. A management entry (including inspect) or a formal preparation entry MUST collect an attributable deleted-plugin directory when it contains only managed ignored resources and has no effective in-flight references. A package that remains registered or contains a tracked file, manual material or an effective in-flight reference MUST be preserved and explained. Cleanup preserves existing business deliverables.
 
+An install that passes preflight MUST apply these cleanup rules to the same-ID target directory before deciding whether that directory blocks import. When install removes attributable local leftovers and imports the package, its receipt MUST report the cleanup.
+
 #### Scenario: A teammate pulls a plugin deletion
 - **WHEN** the plugin is gone from the host manifest and the clone still contains only that plugin's managed ignored files
 - **THEN** Git status remains clean and the next management or preparation entry collects the directory and reports it
 - **AND** tracked or unignored content and in-flight references prevent deletion
+
+#### Scenario: The first operation after a pulled deletion is a same-ID install
+- **WHEN** a valid incoming package targets an unregistered directory containing only the prior installation's attributable managed ignored files, with no effective in-flight references
+- **THEN** install collects the directory, imports the package, and reports the cleanup in its receipt
 
 > **Enforced by:** `harness/scripts/extension.ts`, `harness/scripts/utils/extension-activation.ts`, `harness/scripts/utils/extension-lifecycle.ts`
 

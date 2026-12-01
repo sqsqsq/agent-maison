@@ -461,10 +461,20 @@ function stagedRoot(root: string, id: string): string {
   return ordinaryPath(root, `${UPGRADES}/${id}`, '待升级插件');
 }
 
-function pendingUpgradeReason(root: string, id: string, installedVersion?: string): string | undefined {
+function isCommittedUpgrade(stage: string, registeredManifestHash: unknown): boolean {
+  if (typeof registeredManifestHash !== 'string') return false;
+  try {
+    return readInstallFile(ordinaryFile(stage, MANIFEST))?.sha256 === registeredManifestHash;
+  } catch {
+    return false;
+  }
+}
+
+function pendingUpgradeReason(root: string, id: string, registeredManifestHash: unknown, installedVersion?: string): string | undefined {
   const stage = stagedRoot(root, id);
   const backup = fs.existsSync(backupRoot(root, id));
   if (!backup && !fs.existsSync(stage)) return;
+  if (isCommittedUpgrade(stage, registeredManifestHash)) return;
   let version = '';
   try {
     const raw = manifestData(readManifest(stage));
@@ -482,7 +492,7 @@ export function pendingExtensionUpgrades(bundle: ExtensionBundle): Map<string, s
   if (!bundle.rootDir) return pending;
   for (const plugin of Object.values(bundle.plugins)) {
     try {
-      const reason = pendingUpgradeReason(bundle.rootDir, plugin.id, plugin.version);
+      const reason = pendingUpgradeReason(bundle.rootDir, plugin.id, plugin.files[MANIFEST], plugin.version);
       if (reason) pending.set(plugin.id, reason);
     } catch { /* Unusable paths are diagnosed when management opens them. */ }
   }
@@ -549,17 +559,25 @@ function clearUpgrade(root: string, id: string): void {
   fs.rmSync(stagedRoot(root, id), { recursive: true, force: true });
 }
 
+function clearCommittedUpgrade(root: string, id: string, refreshEntries?: () => void): void {
+  try {
+    clearUpgrade(root, id);
+  } catch (error) {
+    try {
+      refreshEntries?.();
+    } catch (refreshError) {
+      throw new Error(`${(error as Error).message}；刷新入口失败：${(refreshError as Error).message}`);
+    }
+    throw error;
+  }
+}
+
 function recoverInterruptedReplacement(
   root: string, incoming: InstallSource, previous: PluginSelection, observe?: ObserveExtensionWrite,
 ): void {
   const backup = backupRoot(root, incoming.id);
   if (!fs.existsSync(backup)) return;
   saveStage(root, incoming, true);
-  const candidateManifest = incoming.files.get(MANIFEST);
-  if (candidateManifest?.sha256 === previous.files[MANIFEST]) {
-    clearUpgrade(root, incoming.id);
-    return;
-  }
   const target = ordinaryPath(root, incoming.id, '中断的插件替换');
   const changes: Replacement[] = [];
   for (const [relative, candidate] of incoming.files) {
@@ -704,7 +722,7 @@ interface ChangeOptions {
   phase?: string;
   observeWrite?: ObserveExtensionWrite;
   preview?: (notice: ExtensionActivationPreview) => void;
-  closeEntries?: () => void;
+  refreshEntries?: () => void;
   reportDeletedCleanup?: (cleaned: ExtensionCleanupEntry[]) => void;
 }
 
@@ -830,10 +848,17 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   const incoming = action === 'install' ? sourceForInstall(options, root, registrations) : undefined;
   const id = incoming?.id ?? options.ability;
   if (!id || !TOKEN.test(id)) throw new Error(`用法：${action} <插件ID>${action === 'uninstall' ? '' : ' [绑定ID]'}`);
+  if (binding && !BINDING_ID.test(binding)) throw new Error(`绑定 ID 无效：${binding}`);
+  if (incoming && options.reportDeletedCleanup && hasDeletedPluginCandidates(bundle)) {
+    options.reportDeletedCleanup(cleanupDeleted(projectRoot, bundle, observeWrite));
+  }
   const registered = own(registrations, id);
   const target = ordinaryPath(root, id, '插件安装目录');
-  if (binding && !BINDING_ID.test(binding)) throw new Error(`绑定 ID 无效：${binding}`);
   result.abilities.push(id);
+  const registeredManifestHash = own(mapping(mapping(registered).files), MANIFEST);
+  if (registered !== undefined && isCommittedUpgrade(stagedRoot(root, id), registeredManifestHash)) {
+    clearCommittedUpgrade(root, id, options.refreshEntries);
+  }
   if (incoming && registered !== undefined && fs.existsSync(backupRoot(root, id))) {
     recoverInterruptedReplacement(root, incoming, parseExtensionRegistration(registered, target), observeWrite);
     bundle = load();
@@ -844,7 +869,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     ? selectionWithMissingManifest(registered, target, incoming) : undefined);
   const previousSteps = own(bundle.activations, id) ?? (installed ? undefined : incoming?.steps) ?? [];
   if (!incoming && registered !== undefined) {
-    const pendingUpgrade = pendingUpgradeReason(root, id, previous?.version);
+    const pendingUpgrade = pendingUpgradeReason(root, id, registeredManifestHash, previous?.version);
     if (pendingUpgrade) throw new Error(pendingUpgrade);
   }
   if (!previous && registered !== undefined) throw new Error(`已登记插件 ${id} 的包清单或目录不可用，保留原文件与选择`);
@@ -904,13 +929,9 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     const candidate = doc.clone();
     if (!sameVersion) writePluginSelection(candidate, id, selection);
 
-    if (options.reportDeletedCleanup && hasDeletedPluginCandidates(bundle)) {
-      options.reportDeletedCleanup(cleanupDeleted(projectRoot, bundle, observeWrite));
-    }
-
     if (upgrade) {
       saveStage(root, incoming);
-      options.closeEntries?.();
+      options.refreshEntries?.();
       if (pending(previous)) return result;
       if (!stop(previous, previousSteps)) return result;
       backupReplacements(root, id, replacements);
@@ -949,7 +970,8 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
       ].filter(Boolean).join('；'), activation: activated });
       return result;
     }
-    if (upgrade || cancelUpgrade) clearUpgrade(root, id);
+    if (upgrade) clearCommittedUpgrade(root, id, options.refreshEntries);
+    else if (cancelUpgrade) clearUpgrade(root, id);
     if (cancelUpgrade) result.changed = true;
     if (upgrade && previous.source !== incoming.source) {
       result.upgrade = { previousSource: previous.source, newSource: incoming.source,
@@ -1007,7 +1029,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   else selection.enabled = false;
   writePluginSelection(doc, id, selection);
   save();
-  options.closeEntries?.();
+  options.refreshEntries?.();
   if (pending(previous, binding)) return result;
   if (!binding && !stop(previous, previousSteps)) return result;
   if (action === 'disable') {
