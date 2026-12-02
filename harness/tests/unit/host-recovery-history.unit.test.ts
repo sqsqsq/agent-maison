@@ -2,12 +2,16 @@ import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
+import * as YAML from 'yaml';
 import { loadScopeRevisions } from '../../scripts/utils/goal-run-creation';
 import { effectiveScopeView, authorizedScopePhases } from '../../scripts/utils/execution-scope';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
+import { constructionWriteChain } from '../../scripts/utils/design-questioning-construction';
+import { questioningDependencyChanges } from '../../scripts/utils/design-repair-unattended';
 import { auditHostHistory, type HistoryEvent } from '../utils/host-history-audit';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -24,6 +28,75 @@ const acceptanceHistoryText = (name: string): string => fs.readFileSync(path.joi
 const acceptanceHistoryJson = (name: string) => JSON.parse(acceptanceHistoryText(name));
 
 const cases: Array<{ name: string; run(): void }> = [
+  { name: 'open-card original CU writes explain the i14 source and component-index recheck', run() {
+    const history = path.join(historyRoot, '20261201-open-card-recovery');
+    const raw = (file: string) => fs.readFileSync(path.join(history, file), 'utf8');
+    const events = (file: string) => raw(file).trim().split(/\r?\n/).map(line => JSON.parse(line));
+    const manifest = JSON.parse(raw('cu-identity.json'));
+    const cuEvents = events('cu-events.jsonl');
+    const snapshot = JSON.parse(raw('i9-source-baseline.json'));
+    const signing = events('root-events.jsonl').find(event => event.type === 'agent_invoke_start' && event.invoke_id === snapshot.invoke_id);
+    const index = 'doc/component-index.yaml';
+    const { produced: [firstIndexWrite] } = cuEvents.find(event => event.producer === 'component-index');
+    // The capture retained this original preimage in its own file.
+    firstIndexWrite.preimage_base64 = Buffer.from(raw('component-index-before.yaml')).toString('base64');
+    const actual = cuEvents.flatMap(event => event.owned ?? []) as Array<{ path: string; pre_sha256: string | null; post_sha256: string }>;
+    const observed = { sha256: 'excerpt', failureReason: null, entries: [...actual.map(row => ({ path: row.path, kind: 'file' as const, sha256: row.post_sha256 })),
+      { path: index, kind: 'file' as const, sha256: createHash('sha256').update(raw('component-index-after.yaml')).digest('hex') }] };
+    const i14Inputs = JSON.parse(raw('i14-dependencies.md').split('\n\n(actual blueprint changes)')[0].split('\n').slice(1).join('\n'));
+    const refs = [index, ...actual.filter(row => i14Inputs.some((entry: { sha256: string }) => row.post_sha256 === entry.sha256)).map(row => row.path)];
+    assert.equal(refs.length, 3);
+    const blueprint = { blueprint_id: manifest.delivery_origin.feature, discovery: { inputs: { knowledge_assets: [
+      { asset_id: 'knowledge.component-index', path: index, kind: 'component_index', consumed_for: '页面/组件资产选型（reuse/custom）' },
+    ] } } };
+    const previous = { items: [{ evidence_refs: refs }] };
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'open-card-questioning-'));
+    try {
+      fs.mkdirSync(path.join(project, 'doc'));
+      fs.writeFileSync(path.join(project, index), raw('component-index-after.yaml'));
+      fs.writeFileSync(path.join(project, 'doc/module-catalog.yaml'), YAML.stringify({ modules: [
+        { name: 'CommUI', layer: '05-SystemBase', format: 'HAR' }, { name: 'WalletMain', layer: '02-Feature', format: 'HAR' },
+      ] }));
+      const signedBoundary = { projectRoot: project, feature: blueprint.blueprint_id, protectedRoots: ['02-Feature', 'doc'], executionRole: 'verifier' as const,
+        domains: [], diagnostics: [], phaseOrder: [], unresolvedSourcePhases: [] };
+      const compare = (constructionWrites?: ReturnType<typeof constructionWriteChain>,
+        assets: readonly unknown[] = blueprint.discovery.inputs.knowledge_assets) => questioningDependencyChanges(project,
+        { ...blueprint, discovery: { inputs: { knowledge_assets: assets } } }, { ...snapshot.pre_snapshot, failureReason: null }, undefined,
+        observed, previous, { signedBoundary, constructionWrites });
+      assert.deepEqual(new Set(compare().map(dep => path.relative(project, dep.path).replace(/\\/g, '/'))), new Set(refs));
+      const writes = constructionWriteChain([{ manifest, events: cuEvents }], signing.ts);
+      assert.deepEqual(compare(writes), [], 'the real source and index writes should preserve the signed conclusions');
+      assert.deepEqual(compare(writes, [index]), [], 'string registrations keep the same index semantics');
+      assert.deepEqual(compare(writes, []).flatMap(dep => dep.references ?? []), [index], 'an unregistered bare reference still cites full index bytes');
+      const source = actual.find(row => row.pre_sha256 !== null && refs.includes(row.path))!;
+      assert(writes(source.path, source.pre_sha256, source.post_sha256));
+      assert.equal(writes(source.path, source.pre_sha256, 'a'.repeat(64)), undefined, 'a later file change is a different comparison input');
+      const withoutWindow = constructionWriteChain([{ manifest, events: cuEvents.filter(event => event.type !== 'agent_invoke_start') }], signing.ts);
+      assert.equal(withoutWindow(source.path, source.pre_sha256, source.post_sha256), undefined);
+
+      // Keep the writer's continuous index chain but model an externally edited selected component before its refresh.
+      const latest = YAML.parse(raw('component-index-after.yaml'));
+      const external = latest.components.find((asset: { symbol: string }) => asset.symbol === 'buildAddBankCardPage');
+      const explained = latest.components.find((asset: { symbol: string }) => asset.symbol === 'buildAddCardEntryPage');
+      const externalSha = 'b'.repeat(64);
+      external.source_fingerprint = `sha256:${externalSha}`;
+      external.props = ['externalNewRequiredProp'];
+      const generated = YAML.stringify(latest);
+      fs.writeFileSync(path.join(project, index), generated);
+      const indexSha = createHash('sha256').update(generated).digest('hex');
+      const simulated = structuredClone(cuEvents);
+      const indexWrites = simulated.filter(event => event.producer === 'component-index');
+      indexWrites.at(-1).produced[0].post_sha256 = indexSha;
+      for (const event of simulated) if (event.owned) event.owned = event.owned.filter((row: { path: string }) => row.path !== external.file);
+      const current = { ...observed, entries: observed.entries.map(entry => ({ ...entry,
+        sha256: entry.path === index ? indexSha : entry.path === external.file ? externalSha : entry.sha256 })) };
+      const selection = { items: [{ evidence_refs: [`${index}#${external.id}`] }, { evidence_refs: [`${index}#${explained.id}`] }] };
+      const constructionWrites = constructionWriteChain([{ manifest, events: simulated }], signing.ts);
+      const changed = questioningDependencyChanges(project, blueprint, { ...snapshot.pre_snapshot, failureReason: null }, undefined, current,
+        selection, { signedBoundary, constructionWrites });
+      assert.deepEqual(changed.flatMap(dep => dep.references ?? []), [`${index}#${external.id}`]);
+    } finally { fs.rmSync(project, { recursive: true, force: true }); }
+  } },
   { name: 'acceptance history diagnoses repair references promoted to tested code and repeated UT', run() {
     const run = acceptanceHistoryJson('run-identity.json');
     assert.equal(run.run_id, '20261130T145155Z-ddc805');

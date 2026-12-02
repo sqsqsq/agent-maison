@@ -316,7 +316,7 @@ export function describeQuestioningChanges(before: BlueprintRecord, current: Blu
     ...(truncated ? { more: '其余变更核对原件' } : {}) });
 }
 
-export type QuestioningDependencyChange = string | { reference: string; authorOnly?: true };
+export type QuestioningDependencyChange = string | { reference: string };
 
 /** Scope facts and explicit references, rather than shared business nouns, establish the reuse boundary. */
 export function selectQuestioningScopes(before: BlueprintRecord | undefined, current: BlueprintRecord,
@@ -708,7 +708,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     const exact = typeof dependency === 'string' ? undefined : sourceKey(dependency.reference);
     const matches = (source?: string) => !!source && !!file && (source === file || file.startsWith(source + '/'));
     const related = new Set<string>();
-    if (typeof dependency === 'string' || !dependency.authorOnly) for (const item of items) {
+    for (const item of items) {
       if ([...originalRefs(item), String(asRecord(item.review_original)?.path ?? '')].some(ref =>
         !(resolveBlueprintReaderSource(before, ref) && resolveBlueprintReaderSource(current, ref))
         && (exact ? exact === sourceKey(ref) : matches(questioningEvidencePath(ref, projectRoot))))) related.add(String(item.scope_ref));

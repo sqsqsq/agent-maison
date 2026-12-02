@@ -47,7 +47,7 @@ import { buildVerifierMaterialView, collectTestStrengthContext, verifierMaterial
 import { loadVerifierEvidence } from '../../scripts/utils/verifier-evidence';
 import { canProduceVerifierRequest, resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils/verifier-plan';
 import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
-import { prepareFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
+import { parseDeliveredFixtureRequest, prepareFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
 import { readSignedStageVerifier } from '../../scripts/utils/stage-verifier-execution';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { assembleVerifierPhasePrompt, resolvePhaseVerdict, writeRunSummaryBase } from '../../harness-runner';
@@ -801,6 +801,131 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | s
     f.write(source, 'export const value = 42;\n');
     assert(phases.every((_, index) => !equivalent(index) && changed(index)));
   } },
+  ...(['spec', 'plan'] as const).flatMap(phase => (['self-check-pass', 'self-check-fail', 'formal-check-pass'] as const).map(scenario => ({
+    name: `managed ${phase} stage verifier uses the formal check origin for ${scenario}`,
+    materializedAdapter: 'generic' as const,
+    async run(f: ReturnType<typeof fixture>) {
+      fs.symlinkSync(frameworkRoot, path.join(f.root, 'framework'), process.platform === 'win32' ? 'junction' : 'dir');
+      const historyDir = path.join(__dirname, '../fixtures/host-recovery-history/20261201-open-card-recovery');
+      const incident = JSON.parse(fs.readFileSync(path.join(historyDir, 'spec-summary.json'), 'utf8'));
+      const incidentEvents = fs.readFileSync(path.join(historyDir, 'cu-events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert(!incidentEvents.some(event => event.type === 'harness_start' && event.phase === incident.phase));
+      const requirement = phase === 'spec' ? 'Verify current acceptance criteria' : 'Verify current implementation contracts';
+      const location = { projectRoot: f.root, frameworkRoot, feature: 'demo', phase };
+      const selectedWorkflow = loadWorkflowSpec(frameworkRoot, 'obligation-driven');
+      const kind = phase === 'spec' ? 'acceptance-definition' : 'design-decision';
+      const scope = resolveExecutionScope({ request: { completion_target: 'request', requested_results: [requirement], requested_phases: [phase] },
+        facts: [{ id: kind, kind, applicability: 'required', reason: requirement, basis: [] }], contract_fingerprints: [] }, selectedWorkflow);
+      const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: `${phase}-check-origin`, adapter: 'generic',
+        requirement, execution_scope: scope, chain_override: scope.phase_chain,
+        unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root });
+      createGoalRun({ ...location, manifest, chain: scope.phase_chain, forceFresh: true });
+      const input = { ...location, runId: manifest.run_id };
+      const runDir = path.resolve(f.root, manifest.report_dir);
+      const reportsDir = featurePhaseReportsDir(f.root, 'demo', phase, frameworkRoot);
+      const summaryPath = path.join(reportsDir, 'summary.json');
+      const readEvents = () => fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const verifierPlan = resolveVerifierPlan({ phase, track: 'full', runtimeMode: 'goal', policy: { verifier: 'required' },
+        workflowVerifierPrompt: workflowVerifierPrompt(selectedWorkflow, phase) });
+      const publish = (attemptId: string, check: string) => {
+        const entry = resolveCapabilityResolutionEntryInput({ ...input, featuresDir: 'doc/features', goalRunId: manifest.run_id,
+          goalAttemptId: attemptId, purpose: 'bound-verifier' });
+        const resolved = resolveCapabilityInputs({ ...input, track: 'full', ...entry });
+        const report = generateScriptReport(path.join(frameworkRoot, 'harness'), phase, 'demo', f.root, [
+          { id: check, category: 'structure', severity: 'BLOCKER', status: 'PASS',
+            description: 'The current definition is readable', details: 'Current definition and its references resolve' },
+        ], frameworkRoot, resolved.report);
+        const options = { verifierPlan, resolvedInputs: resolved.inputs, factsContext: entry.factsContext,
+          phaseVerdict: resolvePhaseVerdict(f.root, report, frameworkRoot) };
+        const summary = writeRunSummaryBase(f.root, report, frameworkRoot, prepareFixtureVerifierMaterial({ ...input, report, options }));
+        writePhaseEvidenceManifest(f.root, resolvePhaseEvidenceManifest({ ...input, resolvedInputs: resolved.inputs, factsContext: entry.factsContext }));
+        assert(summary.verifier_request && summary.verifier_subject_id);
+        return summary;
+      };
+      const checks = scenario === 'self-check-fail' ? 2 : 1;
+      const checkId = phase === 'spec' ? 'acceptance_testable' : 'acceptance_to_interface';
+      let selfCheckSubject: string | undefined;
+      let repairedSubject: string | undefined;
+      let authorAttempt: string | undefined;
+      const checkedSubjects: string[] = [];
+      const verifiedSubjects: string[] = [];
+      const checkpoint = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      process.env.MAISON_GOAL_RUN_ID = manifest.run_id;
+      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, 'checkpoint');
+      __testing_setInvokeCapabilityGate(() => null);
+      __testing_setRunHarnessPhase(async (_, __, family, _feature, _dryRun, _manifest, round) => {
+        assert.equal(family, phase);
+        assert(round && round.attemptId === authorAttempt, 'formal check uses the actual author attempt');
+        assert(checkedSubjects.length < checks, 'a qualified formal check must not be repeated');
+        const check = repairedSubject ? 'fixture_repaired_definition' : checks === 2 ? 'fixture_definition_references' : 'fixture_definition_read';
+        checkedSubjects.push(publish(round.attemptId, check).verifier_subject_id!);
+        return { exitCode: 0, timedOut: false, currentCheckObserved: true };
+      });
+      try {
+        await withRuntimeTest({ root: f.root, evidenceFiles: [summaryPath] }, () => runGoal({
+          args: ['--feature', 'demo', '--resume', manifest.run_id, '--adapter', 'generic', '--foreground-ok'],
+          layout: { kind: 'standalone', projectRoot: f.root, frameworkRoot, frameworkRel: '' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+          executor: { async execute(context) {
+            if (context.phase === 'work-unit-author') {
+              if (authorAttempt) {
+                assert(checks === 2 && !repairedSubject, 'only an actual independent rejection routes to the author');
+                assert(context.instruction?.includes(checkId));
+                const evidence = loadVerifierEvidence(f.root, 'demo', phase, { frameworkRoot });
+                assert(evidence.ok && evidence.evidence.verdict === 'FAIL' && evidence.evidence.subject_id === checkedSubjects[0]);
+                authorAttempt = context.attemptId;
+                repairedSubject = publish(authorAttempt, 'fixture_repaired_definition').verifier_subject_id;
+              } else if (scenario !== 'formal-check-pass') {
+                authorAttempt = context.attemptId;
+                const summary = publish(authorAttempt, 'fixture_definition_read');
+                assert.equal(summary.verdict, incident.verdict);
+                assert.equal(summary.closure_status, incident.closure_status);
+                assert.equal(summary.report_validity, incident.report_validity);
+                selfCheckSubject = summary.verifier_subject_id;
+                assert(!readEvents().some(event => event.type === 'harness_start' && event.phase === phase));
+              } else authorAttempt = context.attemptId;
+            } else {
+              assert.equal(context.phase, `${phase}-verifier-format-repair`);
+              const signed = readSignedStageVerifier(input);
+              assert(signed && checkedSubjects.length > verifiedSubjects.length, 'the verifier must follow the formal check');
+              const events = readEvents();
+              assert(events.some(event => event.type === 'harness_end' && event.invoke_id === `${phase}-${authorAttempt}`), 'the verifier must use the current formal attempt');
+              const request = parseDeliveredFixtureRequest(signed.requestText, context.instruction ?? '', input);
+              assert.equal(request.subject_id, checkedSubjects.at(-1));
+              const rejection = checks === 2 && !verifiedSubjects.length;
+              verifiedSubjects.push(request.subject_id);
+              const draft = executionRequestForInvoke(runDir, `${context.phase}-${context.attemptId}`)?.request.write_boundary?.verifierResultPath;
+              assert(draft);
+              const reportText = phase === 'spec' && rejection
+                ? fs.readFileSync(path.join(historyDir, 'spec-verifier-return.md'), 'utf8')
+                : `| id | status | severity | 证据 |\n|---|---|---|---|\n| ${checkId} | ${rejection ? 'FAIL' : 'PASS'} | BLOCKER | 当前契约和验收的追溯依据 |\n`;
+              publishFixtureVerifierEvidence({ ...input, reportsDir, subjectId: request.subject_id, verdict: rejection ? 'FAIL' : 'PASS',
+                draftPath: path.resolve(f.root, draft), skipSummaryPatch: true, reportText });
+            }
+            return { phase: context.phase, status: 'passed', exitCode: 0, completion_observed: true, stdout: '', stderr: '', command: 'controlled actual handback' };
+          } },
+        }));
+        const events = readEvents();
+        assert.deepEqual(verifiedSubjects, checkedSubjects, JSON.stringify(events.slice(-5)));
+        assert.equal(events.filter(event => event.type === 'harness_start' && event.phase === phase).length, checks);
+        assert.equal(events.filter(event => event.type === 'agent_invoke_start' && event.phase === `${phase}-verifier-format-repair`).length, checks);
+        if (scenario === 'self-check-pass') assert.equal(selfCheckSubject, checkedSubjects[0], 'same subject must still be consumed after establishing origin');
+        if (checks === 2) {
+          assert(selfCheckSubject && selfCheckSubject !== checkedSubjects[0], 'formal check can publish different current material');
+          assert(repairedSubject && repairedSubject === checkedSubjects[1], 'a new self-check needs the repair attempt even when its subject remains unchanged');
+        }
+        assert.equal(JSON.parse(fs.readFileSync(summaryPath, 'utf8')).closure_status, 'closed');
+        const receipt = fs.readFileSync(resolveReceiptFilePath(f.root, 'demo', phase).path, 'utf8');
+        assert(receipt.includes(`claimed_attempt_id: "${authorAttempt}"`));
+        assert.equal(events.filter(event => event.type === 'run_end').at(-1)?.status, 'CHAIN_SLICE_COMPLETED');
+      } finally {
+        if (checkpoint === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = checkpoint;
+        __testing_setInvokeCapabilityGate(null);
+        __testing_setRunHarnessPhase(null);
+      }
+    },
+  }))),
   ...(['coding', 'ut'] as const).flatMap(phase => (['PASS', 'FAIL', 'framework-gap', ...(phase === 'coding' ? ['same-ID'] as const : [])] as const).map(revisedVerdict => ({
     name: `managed ${phase} verifier rechecks the author's revised version once and consumes ${revisedVerdict}`,
     materializedAdapter: 'generic' as const,

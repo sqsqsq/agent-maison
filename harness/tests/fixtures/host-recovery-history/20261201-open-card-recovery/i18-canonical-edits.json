@@ -1,0 +1,80 @@
+[
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_00_enq6iy0vqhoywdrgr8r78neg",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_00_enq6iy0vqhoywdrgr8r78neg",
+    "status": "completed"
+  },
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_00_lq0asqrdga6g2tz7rd6xju6q",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_00_lq0asqrdga6g2tz7rd6xju6q",
+    "status": "completed"
+  },
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_00_1jpsk21irsjzco7sm44ki479",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_00_1jpsk21irsjzco7sm44ki479",
+    "status": "completed"
+  },
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_01_5enbk33yevpptbo9y6slc126",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_01_5enbk33yevpptbo9y6slc126",
+    "status": "completed"
+  },
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_00_6j878091ej9opqpfyqrf9x92",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_00_6j878091ej9opqpfyqrf9x92",
+    "status": "completed"
+  },
+  {
+    "type": "tool_call",
+    "tool": "edit",
+    "callId": "call_00_un5yoycog1mspervw5e8vchk",
+    "input": {
+      "file_path": "D:\\1.code\\SimulatedWalletForHmos\\doc\\features\\bc-openCard-2\\blueprint\\component-blueprint.yaml"
+    }
+  },
+  {
+    "type": "tool_result",
+    "callId": "call_00_un5yoycog1mspervw5e8vchk",
+    "status": "completed"
+  }
+]

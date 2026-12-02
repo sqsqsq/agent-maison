@@ -12,8 +12,9 @@ import { clearFrameworkConfigCache, featureArtifactPath, loadFrameworkConfig } f
 import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { acceptSessionExecution, executionRequestForInvoke, issueSessionExecution, readSessionExecution } from '../../scripts/utils/session-execution-handoff';
-import { capturePhaseInvocationSnapshot, hasSignedPhaseInputDrift, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke, issueSessionExecution, readSessionExecution, type SessionExecutionReport } from '../../scripts/utils/session-execution-handoff';
+import { capturePhaseInvocationSnapshot, completedInvocationWritePaths, hasSignedPhaseInputDrift, unchangedPhaseFileSha256, unresolvedPhaseWrites, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import { DetachedGoalPhaseExecutor } from '../../scripts/utils/goal-phase-executor';
 import { invokeAgentHeadless } from '../../scripts/utils/agent-invoke';
@@ -43,6 +44,154 @@ type Document = Record<string, any>;
 const requirement = '在已准入账目蓝图的原目标内补齐CU设计引用，再继续账目刷新与恢复的完整交付；不得降低验收或修改框架。';
 const read = (file: string): Document => YAML.parse(fs.readFileSync(file, 'utf8'));
 const write = (file: string, value: unknown): void => fs.writeFileSync(file, YAML.stringify(value));
+
+async function boundBlueprintWriteRecovery(mode: 'process' | 'session' | 'net-change' | 'uncovered' | 'binding-drift' | 'post-handback-drift'): Promise<void> {
+  const host = fixture();
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const feature = 'ledger-app-blueprint';
+  const sample = path.join(__dirname, '../fixtures/host-recovery-history/20261201-open-card-recovery');
+  const originalTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  try {
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(host.root, '.trust');
+    const architecture = loadFrameworkConfig(host.root).architecture;
+    fs.writeFileSync(path.join(host.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0',
+      project_name: 'BoundBlueprintRecovery', project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven',
+      features_dir: 'doc/features', architecture }));
+    clearFrameworkConfigCache();
+    for (const unit of enumerateCanonicalChangeUnits(host.root, feature)) {
+      if (unit.canonicalPath !== host.cuFile) fs.unlinkSync(unit.canonicalPath);
+    }
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: `bound-blueprint-${mode}`, adapter: 'codex', requirement,
+      requirement_source_files: ['requirements/ledger.md'],
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] },
+      budget: { max_total_turns: 12, wall_clock_minutes: 5 }, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: host.root });
+    const born = createGoalRun({ projectRoot: host.root, manifest, chain: [] });
+    const runDir = path.dirname(born.manifestPath);
+    const draft = path.join(runDir, 'design-repair/component-blueprint.yaml');
+    const canonical = fs.readFileSync(host.blueprintFile);
+    const cu = fs.readFileSync(host.cuFile);
+    const relative = path.relative(host.root, host.blueprintFile).replace(/\\/g, '/');
+    const sha = createHash('sha256').update(canonical).digest('hex');
+    const snapshots = JSON.parse(fs.readFileSync(path.join(sample, 'i18-snapshots.json'), 'utf8'));
+    assert([snapshots.preSnapshot, snapshots.bindingSnapshot, snapshots.postSnapshot]
+      .every(snapshot => snapshot.entries[0].sha256 === '2f7521326e8feb3714646efedbff0786cd9d067d2808bfc23fb336abf0624833'));
+    const evidence = { pre: snapshots.preSnapshot, binding: snapshots.bindingSnapshot, post: snapshots.postSnapshot };
+    assert.equal(unchangedPhaseFileSha256(snapshots.preSnapshot.entries[0].path, evidence), snapshots.preSnapshot.entries[0].sha256);
+    assert.equal(unchangedPhaseFileSha256('unobserved.yaml', evidence), undefined);
+    const edits = JSON.parse(fs.readFileSync(path.join(sample, 'i18-canonical-edits.json'), 'utf8')) as Document[];
+    const audit = edits.map(row => JSON.stringify(row.input ? { ...row, input: { file_path: relative } } : row)).join('\n');
+    assert.deepEqual([...completedInvocationWritePaths(host.root, 'deepseek-harness', audit)], [relative]);
+    const denials = JSON.parse(fs.readFileSync(path.join(sample, 'i14-denials.json'), 'utf8')).items as Document[];
+    const passing = read(host.blueprintFile).review_summary.questioning.items as Document[];
+    const denied = passing.map(item => {
+      const original = denials.find(row => row.scope_ref === item.scope_ref);
+      return original ? { ...item, ...original, verification_refs: ['acceptance:AC-1'], evidence_refs: ['requirements/ledger.md#L1'] } : item;
+    });
+    const args = ['--project-root', host.root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok', '--authorize-autonomy'];
+    const events = (): (Document & GoalRunEvent)[] => fs.readFileSync(born.eventsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const editAndReturn = (issued: ReturnType<typeof issueSessionExecution>): void => {
+      assert(issued.request.context.instruction?.includes(denials[0].question));
+      assert(issued.request.context.instruction?.includes(denials[1].question));
+      assert.deepEqual(fs.readFileSync(host.blueprintFile), canonical);
+      assert.deepEqual(fs.readFileSync(host.cuFile), cu);
+      assert.equal(prepareInitialDesignDraft({ projectRoot: host.root, blueprintId: feature, sourceRefs: ['requirements/ledger.md'], observedAt: new Date().toISOString() }).written, false);
+      if (mode === 'binding-drift') fs.appendFileSync(host.blueprintFile, '\n# external pre-binding change\n');
+      if (mode !== 'uncovered') {
+        const { phase, owner } = issued.request.context;
+        fs.appendFileSync(born.eventsPath, JSON.stringify({ type: 'agent_process_bound', ts: new Date().toISOString(), phase,
+          invoke_id: issued.request.invoke_id, owner_id: owner.owner_id, owner_epoch: owner.epoch, binding_snapshot: capturePhaseBinding(runDir, issued) }) + '\n');
+      }
+      fs.appendFileSync(host.blueprintFile, '\n# unauthorized edit\n');
+      if (mode !== 'net-change') fs.writeFileSync(host.blueprintFile, canonical);
+      fs.appendFileSync(draft, '\n# rejected author output\n');
+      fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), JSON.stringify({ type: 'item.completed',
+        item: { type: 'file_change', status: 'completed', changes: [{ path: relative }] } }) + '\n');
+    };
+    const editCandidate = (): void => {
+      assert.deepEqual(fs.readFileSync(host.blueprintFile), canonical);
+      assert.deepEqual(fs.readFileSync(host.cuFile), cu);
+      assert(!fs.readFileSync(draft, 'utf8').includes('rejected author output'));
+      const candidate = read(draft);
+      candidate.review_summary.background = 'Updated design rationale for the requested ledger delivery.';
+      write(draft, candidate);
+    };
+    const authorPhase = 'design-repair-author', questionPhase = 'design-repair-questioning';
+    const calls: string[] = [];
+    if (mode === 'process') {
+      await withRuntimeTest({ root: host.root }, () => new GoalPhaseRuntime({ args, executor: { async execute(context) {
+        const phase = context.phase;
+        calls.push(phase);
+        let details: string | undefined;
+        if (phase === 'initial-design-questioning') details = JSON.stringify({ items: denied });
+        else if (phase === authorPhase && calls.filter(call => call === phase).length === 1) {
+          const issued = executionRequestForInvoke(runDir, context.attemptId);
+          assert(issued);
+          editAndReturn(issued);
+        } else if (phase === authorPhase && calls.filter(call => call === phase).length === 2) editCandidate();
+        else if (phase === questionPhase && calls.filter(call => call === phase).length === 1) details = JSON.stringify({ items: passing });
+        else return { status: 'waiting', phase, exitCode: 1, stdout: '', stderr: '', command: 'controlled-design-recovery', details: 'End the fixture at the next responsibility boundary.' };
+        return { status: 'passed', phase, exitCode: 0, stdout: '', stderr: '', readonly_enforced: !!details, command: 'controlled-design-recovery', details };
+      } } }).run());
+      assert.deepEqual(calls.slice(0, 4), ['initial-design-questioning', authorPhase, authorPhase, questionPhase], JSON.stringify(events().slice(-2)));
+      assert.equal(loadCanonicalBlueprint(host.root, feature).blueprint.revision, 3);
+      const loaded = loadCanonicalChangeUnit(host.root, feature, 'ledger-refresh');
+      const ref = asChangeUnitArtifact(loaded.changeUnit).component_blueprint_ref;
+      assert.deepEqual(ref, { ...ref,
+        ...currentBlueprintIdentity(loadCanonicalBlueprint(host.root, feature)) });
+    } else {
+      const step = async (prior?: ReturnType<typeof issueSessionExecution>, report?: SessionExecutionReport) => {
+        let next: ReturnType<typeof issueSessionExecution> | undefined;
+        await withRuntimeTest({ root: host.root }, () => new GoalPhaseRuntime({ args, sessionHandoff: {
+          ...(prior ? { requestPath: path.resolve(runDir, prior.reference.path), report } : {}), onRequest: issued => { next = issued; },
+        } }).run());
+        return next;
+      };
+      const question = await step();
+      assert.equal(question?.request.context.phase, 'initial-design-questioning', JSON.stringify(events().slice(-2)));
+      const author = await step(question, { status: 'passed', phase: 'initial-design-questioning', details: JSON.stringify({ items: denied }) });
+      assert(author && author.request.context.phase === authorPhase, JSON.stringify(events().slice(-3)));
+      editAndReturn(author);
+      const report = { status: 'passed', phase: authorPhase } as const;
+      if (mode === 'post-handback-drift') {
+        acceptSessionExecution({ runDir, issued: author, report, emit: event => fs.appendFileSync(born.eventsPath,
+          JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n') });
+        fs.appendFileSync(host.blueprintFile, '\n# external post-return change\n');
+      }
+      const next = await (mode === 'post-handback-drift' ? step() : step(author, report));
+      const end = events().find(row => row.type === 'agent_invoke_end' && row.invoke_id === author.request.invoke_id);
+      assert.equal(end?.status, 'failed');
+      assert(end?.write_evidence_rejected);
+      if (mode === 'session') {
+        assert(next && next.request.context.phase === authorPhase && next.request.invoke_id !== author.request.invoke_id, JSON.stringify(events().slice(-3)));
+        editCandidate();
+        const questionNext = await step(next, { status: 'passed', phase: authorPhase });
+        assert.equal(questionNext?.request.context.phase, questionPhase, JSON.stringify(events().slice(-3)));
+        await step(questionNext, { status: 'waiting', phase: questionPhase, details: 'Independent candidate review has not accepted the draft.' });
+      } else {
+        assert.equal(next?.request.context.phase === authorPhase, false);
+        assert(unresolvedPhaseWrites(host.root, events()).has(relative));
+      }
+      assert.deepEqual(fs.readFileSync(host.cuFile), cu);
+      if (mode !== 'net-change' && mode !== 'post-handback-drift') assert.deepEqual(fs.readFileSync(host.blueprintFile), canonical);
+    }
+    const rows = events();
+    const violation = rows.find(row => row.type === 'phase_write_violation' && row.phase === authorPhase);
+    assert(violation);
+    const confirmed = violation.violations.find((row: Document) => row.path === relative && row.authority_confirmed);
+    assert(confirmed);
+    if (mode === 'process' || mode === 'session' || mode === 'post-handback-drift') {
+      assert.equal(confirmed.pre_sha256, sha);
+      assert.equal(confirmed.post_sha256, sha);
+      assert.equal(rows.some(row => row.type === 'agent_invoke_start' && row.phase === authorPhase && row.invoke_id !== violation.invoke_id), mode !== 'post-handback-drift');
+    } else assert(mode === 'net-change' ? confirmed.pre_sha256 !== confirmed.post_sha256 : confirmed.pre_sha256 !== sha);
+    assert.equal(rows.some(row => row.type === 'agent_invoke_start' && row.phase === 'initial-design-author'), mode === 'net-change');
+  } finally {
+    if (originalTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    else process.env.MAISON_GOAL_CHECKPOINT_DIR = originalTrust;
+    clearFrameworkConfigCache();
+    fs.rmSync(host.root, { recursive: true, force: true });
+  }
+}
 
 async function candidateWriteContract(): Promise<void> {
   for (const mode of ['cu', 'blueprint', 'legacy', 'canonical', 'other-cu', 'product', 'draft-input'] as const) {
@@ -962,6 +1111,8 @@ export function getCases() { return [
   { name: 'same scope independent blocker reaches the original author only when its verified target changes', run: sameScopeQuestioningFeedback },
   { name: 'questioning targets resolve named DTO fields and use the parent for ambiguous or unnamed array members', run: ambiguousQuestioningTargets },
   { name: 'a18 questioning rebinds changed signed source in the same repair session without dispatching an author', run: rebindQuestioningAfterSignedDrift },
+  ...(['process', 'session', 'net-change', 'uncovered', 'binding-drift', 'post-handback-drift'] as const)
+    .map(mode => ({ name: `opening card bound revision and author write recovery: ${mode}`, run: () => boundBlueprintWriteRecovery(mode) })),
   ...(['own-words', 'wrong-id', 'two-in-one', 'same-scope', 'no-evidence', 'blank-evidence', 'unsigned', 'changed-reason', 'session-return', 'foreign-blocker', 'bad-quote'] as const)
     .map(mode => ({ name: `design decline questioning binds the current candidate: ${mode}`, run: () => designDeclineQuestioning(mode) })),
   { name: 'P2 initial design machine preparation preserves original Q and reports current full disposition', run: initialMachinePreparation },

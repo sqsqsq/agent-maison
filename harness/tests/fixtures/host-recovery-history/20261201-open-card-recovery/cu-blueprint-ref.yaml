@@ -1,0 +1,10 @@
+component_blueprint_ref:
+  artifact: component-blueprint@1
+  blueprint_id: bc-openCard-2
+  component_id: bc-openCard-2
+  target:
+    kind: blueprint
+    id: bc-openCard-2
+  revision: 2
+  source_fingerprint: sha256:f438ed614e25de4d0c6ebae0de1eeea21c20100f09bfde886554a12fee8c403a
+  artifact_sha256: sha256:92b178225c35bfd46eac1fb4e5bda79f2c825b64bbba0746a00d1bb0bf678d61

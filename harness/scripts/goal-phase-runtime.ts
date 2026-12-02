@@ -75,7 +75,7 @@ import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
-import { findInitialDesignRun, prepareInitialDesignRun, readInitialDesignDelivery, readInitialDesignCompletionDisposition, readInitialDesignWriteEvents, resolveInitialDesignWriteRecovery, projectInitialDesignDelivery, initialDesignAuthorInstruction, initialDesignInvocationLabel, validateInitialDesignInvocation, prepareInitialDesignDraft, initialDesignRequestOptions, readInitialDesignRequest, initialRequestWriteTargets, initialDesignCandidateRejection, readInitialDesignQuestioning, publishInitialDesignQuestioning, recoverInitialDesignAuthorQuestioning, type InitialDesignObservation, type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
+import { findInitialDesignRun, prepareInitialDesignRun, readInitialDesignDelivery, readInitialDesignCompletionDisposition, readInitialDesignWriteEvents, resolveInitialDesignWriteRecovery, projectInitialDesignDelivery, initialDesignAuthorInstruction, initialDesignInvocationLabel, validateInitialDesignInvocation, prepareInitialDesignDraft, initialDesignRequestOptions, readInitialDesignRequest, initialRequestWriteTargets, initialDesignCandidateRejection, readInitialDesignQuestioning, publishInitialDesignQuestioning, recoverInitialDesignAuthorQuestioning, initialDesignRevisionBound, type InitialDesignObservation, type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
 import { deliveryExternalWait, readOriginalDeliveryActivity, readOriginalDeliveryRuns, originalDeliveryForManifest, resolveOriginalDeliveryExecution,
   type DeliveryExternalWait } from './utils/delivery-origin';
 import { writeCanonicalComponentClosure } from './check-component-closure';
@@ -574,7 +574,7 @@ import {
   capturePhaseInvocationSnapshot,
   workUnitProtectedRecordPaths,
   classifyPhaseInvocationChanges,
-  phaseWriteWindows, invocationWriteConflicts, rejectedAuthorWriteObservations, affectsInvocationAuthority, hasConfirmedPhaseWriteViolation, readInvocationWritePaths,
+  phaseWriteWindows, invocationWriteConflicts, rejectedAuthorWriteObservations, affectsInvocationAuthority, hasConfirmedPhaseWriteViolation, hasRestoredPhaseWriteViolation, readInvocationWritePaths,
   readPhaseRecoveryFile,
   diffPhaseInvocationSnapshots,
   renderPhaseWriteBoundaryGuidance,
@@ -4128,7 +4128,8 @@ function liveFeatureLock(projectRoot: string, feature: string): LockRecord | nul
   return record && !isLockStale(record) ? record : null;
 }
 
-function recoverRuntimeGuardians(priorEvents: GoalRunEvent[], runId: string, forceResume: boolean, emit: (event: Record<string, unknown>) => void, stop: (reason: string, detail: string) => void): number {
+function recoverRuntimeGuardians(priorEvents: GoalRunEvent[], runId: string, forceResume: boolean, emit: (event: Record<string, unknown>) => void,
+  stop: (reason: string, detail: string) => void, observeReclaimed?: (invokeId: string, phase: string) => void): number {
   const manifest = { run_id: runId };
   const goalEvents = { emit };
   const concludeStartupBlocker = stop;
@@ -4159,6 +4160,7 @@ function recoverRuntimeGuardians(priorEvents: GoalRunEvent[], runId: string, for
       } else if (reconcile.kind === 'outcomes') {
         for (const item of reconcile.items) {
           if (item.kind === 'guardian_gone') {
+            observeReclaimed?.(item.bound.invoke_id, item.bound.phase);
             goalEvents.emit({
               type: 'orphan_reclaimed',
               run_id: manifest.run_id,
@@ -4182,6 +4184,7 @@ function recoverRuntimeGuardians(priorEvents: GoalRunEvent[], runId: string, for
               concludeStartupBlocker('guardian_termination_failed', msg);
               return 1;
             }
+            observeReclaimed?.(item.bound.invoke_id, item.bound.phase);
             goalEvents.emit({
               type: 'orphan_reclaimed',
               run_id: manifest.run_id,
@@ -4199,6 +4202,38 @@ function recoverRuntimeGuardians(priorEvents: GoalRunEvent[], runId: string, for
         }
       }
   return 0;
+}
+
+/** Capture the old work-unit author before the next invocation can change its returned bytes. */
+function observeReclaimedConstructionWrites(projectRoot: string, manifest: GoalManifest, events: GoalRunEvent[], invokeId: string,
+  phase: string, emit: (event: Record<string, unknown>) => void): void {
+  if (!manifest.delivery_origin || phase !== 'work-unit-author' || events.some(event => event.invoke_id === invokeId
+    && (event.type === 'phase_write_observed' && !('producer' in event) || event.type === 'agent_invoke_end'))) return;
+  const runDir = path.resolve(projectRoot, manifest.report_dir);
+  let observation: Record<string, unknown> | undefined;
+  try {
+    const original = readExecutionRequestOriginal(runDir, invokeId, events);
+    if (!original?.event.handoff_request) return;
+    const { request } = original;
+    const { context, pre_snapshot: pre, write_boundary: boundary, snapshot_options: options } = request;
+    if (request.purpose || !pre || pre.failureReason || boundary?.executionRole !== 'author' || boundary.feature !== manifest.feature
+      || context.phase !== phase || context.runId !== manifest.run_id || context.feature !== manifest.feature || context.owner.kind !== 'process'
+      || path.relative(projectRoot, context.projectRoot) || path.relative(runDir, context.runDir)) return;
+    const binding = readPhaseBinding(runDir, original, events);
+    if (!binding || binding.failureReason) return;
+    const post = capturePhaseInvocationSnapshot(boundary, options);
+    const invocation = { projectRoot, phase, invokeId, events, owner: context.owner } as const;
+    const windows = phaseWriteWindows(pre, binding, post, invocation);
+    if (windows.kind !== 'checked' || post.failureReason) return;
+    const disturbed = new Set(windows.beforeBinding.map(change => change.path));
+    const links = new Set([...binding.entries, ...post.entries].filter(entry => entry.kind === 'symlink').map(entry => entry.path));
+    const eligible = windows.returned.filter(change => !disturbed.has(change.path) && !links.has(change.path));
+    const writes = classifyPhaseInvocationChanges(boundary, phase, eligible, invocation);
+    const owned = writes.allowed.map(write => ({ path: write.path, how: write.how, owner: write.owner,
+      pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles }));
+    if (owned.length) observation = { type: 'phase_write_observed', phase, invoke_id: invokeId, pre_snapshot: pre.sha256, post_snapshot: post.sha256, owned };
+  } catch { /* Unknown request or snapshot evidence leaves the ordinary dependency comparison in charge. */ }
+  if (observation) emit(observation);
 }
 
 function rejectsResumeRequirementFile(argv: minimist.ParsedArgs): boolean {
@@ -4684,7 +4719,7 @@ export class GoalPhaseRuntime {
       const questioningObservation = () => {
         try {
           const loaded = loadCanonicalBlueprint(projectRoot, manifest.feature);
-          return { ...readInitialDesignQuestioning(projectRoot, manifest, loaded.canonicalPath, loaded.blueprint, undefined, frameworkRoot), blueprintSha: loaded.artifactSha256 };
+          return { ...readInitialDesignQuestioning(projectRoot, manifest, loaded.canonicalPath, loaded.blueprint), blueprintSha: loaded.artifactSha256 };
         } catch { return undefined; }
       };
       emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [] });
@@ -4766,7 +4801,25 @@ export class GoalPhaseRuntime {
               try { archiveIndependentQuestioningOutput(state.blueprintPath, path.join(invocationDir, 'questioning-output.json'), returned ?? ''); }
               catch { /* The existing checker reports absent or invalid independent questioning; no PASS is synthesized. */ }
             }
-            const violation = readonlyQuestioning ? null : validateInitialDesignInvocation(purpose, before, output);
+            let boundAuthorHandback = false;
+            if (purpose === 'author' && handback.phase === 'initial-design-author') {
+              const revision = (text: string): unknown => {
+                try { return asRecord(YAML.parse(text))?.revision; } catch { return undefined; }
+              };
+              boundAuthorHandback = [revision(before), revision(output)].some(value => value !== undefined && initialDesignRevisionBound(projectRoot, manifest.feature, value));
+              if (boundAuthorHandback) {
+                const currentBytes = fs.existsSync(state.blueprintPath) ? fs.readFileSync(state.blueprintPath, 'utf8') : '';
+                if (currentBytes !== before && currentBytes === output) {
+                  const relative = path.relative(projectRoot, state.blueprintPath).replace(/\\/g, '/');
+                  const preimages = authorWritePreimages(beforeAuthorInvocation(latest ? writeHistory(handbackEvents) : handbackEvents, handback.invoke_id), projectRoot);
+                  const sha = currentBytes ? createHash('sha256').update(currentBytes).digest('hex') : null;
+                  if (!preimages.has(relative) || preimages.get(relative) !== sha) return conclude('unauthorized_source_mutation',
+                    '已绑定 CU 的蓝图正本不接受初稿作者写入，保全现场并核对其原发布身份。');
+                }
+                completed = false;
+              }
+            }
+            const violation = readonlyQuestioning || boundAuthorHandback ? null : validateInitialDesignInvocation(purpose, before, output);
             if (violation) {
               let recovered;
               try {
@@ -5113,10 +5166,17 @@ export class GoalPhaseRuntime {
         bindExtensionAuthorMaterials(extensionSelection, signedExtensionResourcePaths(label, segments), segments);
         const promptFile = path.join(invocationDir, 'prompt.md');
         const beforeBlueprint = fs.existsSync(observed.blueprintPath) ? fs.readFileSync(observed.blueprintPath, 'utf8') : '';
+        const blueprintRelative = path.relative(projectRoot, observed.blueprintPath).replace(/\\/g, '/');
+        let boundBlueprint = false;
+        if (label === 'initial-design-author' && !restoration.has(blueprintRelative) && beforeBlueprint) {
+          try { boundBlueprint = initialDesignRevisionBound(projectRoot, manifest.feature, asRecord(YAML.parse(beforeBlueprint))?.revision); }
+          catch (error) { if (!(error instanceof YAML.YAMLParseError)) throw error; }
+        }
         const resolution = { projectRoot, executionRole: workUnitExecutionRole({ phase: label }, purpose),
           ...(purpose === 'questioning' ? { verifierResultPath: path.join(invocationDir, 'questioning-output.json') } : {}),
           extensionControlRoot: workUnitExtensionControlRoot(projectRoot),
-          immutableInputPaths: [...workUnitProtectedRecordPaths(projectRoot, manifest.feature, runDir), ...signedExtensionResourcePaths(label, segments)],
+          immutableInputPaths: [...workUnitProtectedRecordPaths(projectRoot, manifest.feature, runDir), ...signedExtensionResourcePaths(label, segments),
+            ...(boundBlueprint ? [blueprintRelative] : [])],
           protectedRoots: fs.readdirSync(projectRoot).filter(name => name !== '.git') };
         const questioningSources = purpose === 'questioning'
           ? [observed.blueprintPath, ...questioningInputs, ...blueprintSourceRefFiles(projectRoot, blueprintAuthorContent(asRecord(YAML.parse(beforeBlueprint)) ?? {}), true)]
@@ -5255,13 +5315,15 @@ export class GoalPhaseRuntime {
         if (hardCli || containmentError) { recordEnd(); return conclude('adapter_cli_hard_failure', hardCli ?? containmentError!); }
         const post = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
         const writeEvents = history();
-        const windows = phaseWriteWindows(pre, original ? readPhaseBinding(runDir, original, writeEvents) : null, post,
-          label === 'initial-design-author' && purpose === 'author' ? { projectRoot, events: writeEvents, invokeId, owner: context.owner, phase: label } : undefined);
+        const bindingSnapshot = original ? readPhaseBinding(runDir, original, writeEvents) : null;
+        const authorPhase = label === 'initial-design-author' && purpose === 'author';
+        const windows = phaseWriteWindows(pre, bindingSnapshot, post,
+          authorPhase ? { projectRoot, events: writeEvents, invokeId, owner: context.owner, phase: label } : undefined);
         if (windows.kind === 'unverifiable') emit({ type: 'phase_write_boundary_degraded', phase: label, invoke_id: invokeId, detail: windows.reason });
         const returnedChanges = windows.kind === 'checked' ? windows.returned : [];
         const violations = invocationWriteConflicts(writeBoundary, windows, snapshotOptions,
           readInvocationWritePaths(projectRoot, context.adapter, agentEventsLogPath(path.join(invocationDir, 'agent-output.log'))),
-          { phase: label, events: writeEvents, invokeId });
+          { phase: label, events: writeEvents, invokeId, snapshots: authorPhase ? { pre, binding: bindingSnapshot, post } : undefined });
         if (violations.length) {
           if (purpose === 'questioning') recordDesignRepairInvocation(runDir, 'questioning', invokeId, {
             started: true, ok: false, status: result.status, detail: result.details ?? result.status,
@@ -5370,10 +5432,14 @@ export class GoalPhaseRuntime {
     acceptedInvokeId = this.acceptedSessionInvokeId): Promise<DesignRepairInvokeOutcome> {
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     const label = designRepairInvokeLabel(purpose);
-    if (purpose === 'questioning' && acceptedInvokeId && loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'))
-      .some(event => isDesignQuestioningWriteRecovery(event, label, acceptedInvokeId))) {
-      if (this.acceptedSessionInvokeId === acceptedInvokeId) this.acceptedSessionInvokeId = undefined;
-      acceptedInvokeId = undefined;
+    if (acceptedInvokeId) {
+      const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+      const rejected = purpose === 'questioning' ? events.some(event => isDesignQuestioningWriteRecovery(event, label, acceptedInvokeId))
+        : hasRestoredPhaseWriteViolation(events, acceptedInvokeId);
+      if (rejected) {
+        if (this.acceptedSessionInvokeId === acceptedInvokeId) this.acceptedSessionInvokeId = undefined;
+        acceptedInvokeId = undefined;
+      }
     }
     if (acceptedInvokeId && guard) {
       try {
@@ -5407,6 +5473,7 @@ export class GoalPhaseRuntime {
     if (guard?.evaluation) {
       const history = loadEventsJsonlStrict(path.join(runDir, 'events.jsonl')).events;
       const returned = [...history].reverse().find(event => event.type === 'agent_invoke_end' && 'purpose' in event && event.purpose === 'author'
+        && event.invoke_id && !hasConfirmedPhaseWriteViolation(history, event.invoke_id)
         && invocationCompleted({ ...event, exitCode: event.exit_code }));
       const delivered = returned?.invoke_id ? executionRequestForInvoke(runDir, returned.invoke_id)?.request.context : undefined;
       const prior = guard.history?.at(-1);
@@ -7553,7 +7620,8 @@ Goal runner — original request design and construction runtime
     // 任一匹配但杀不死 → 拒绝续跑（真冲突，勿自动覆盖）。
     // 所有拒绝路径经 concludeStartupBlocker 优雅收口（run_start 已落，直接 return
     // 会留僵尸 RUNNING 投影）。非 Windows 平台不启用（无 Job 语义，零变化）。
-    if (argv.resume && !dryRun && process.platform === 'win32' && recoverRuntimeGuardians(priorEvents, manifest.run_id, forceResume, goalEvents.emit, concludeStartupBlocker)) return 1;
+    if (argv.resume && !dryRun && process.platform === 'win32' && recoverRuntimeGuardians(priorEvents, manifest.run_id, forceResume, goalEvents.emit, concludeStartupBlocker,
+      (invokeId, phase) => observeReclaimedConstructionWrites(projectRoot, manifest, priorEvents, invokeId, phase, goalEvents.emit))) return 1;
 
     let halted = false;
     const runDir = path.resolve(projectRoot, manifest.report_dir);
@@ -8982,15 +9050,32 @@ Goal runner — original request design and construction runtime
         if (summary?.verifier_subject_id) selectedVerifierSubjects.add(summary.verifier_subject_id);
         const problems = phaseCompletionProblems(current.disposition, [family]);
         if (bound && !affected && (!problems.length || problems.every(problem => problem.action === 'repair' || problem.action === 'disclose'))) continue;
+        let needsVerifierOrigin = false;
         if (bound && !verifierInputsChanged && summary?.verifier_request) {
           const signed = readSignedStageVerifier({ projectRoot, frameworkRoot, feature: manifest.feature, phase: family }, summary);
-          if (signed && (!affected || problems.some(problem => problem.phase === family && problem.id === 'attestation_present'
-            && problem.action === 'verify' && problem.files?.some(file => path.resolve(projectRoot, file) === signed.reportPath)))) {
+          const findPendingVerifier = (pending: typeof problems) => signed ? pending.find(problem => problem.phase === signed.request.phase
+            && problem.id === 'attestation_present' && problem.action === 'verify'
+            && problem.files?.some(file => path.resolve(projectRoot, file) === signed.reportPath)) : undefined;
+          const pendingSignedVerifier = findPendingVerifier(problems);
+          let verifierOrigin: ReturnType<typeof executionRequestForInvoke> = null;
+          if (signed && (!affected || pendingSignedVerifier)) {
+            const { observation } = current === workBeforeVerifier ? currentConditions : checkWorkConditions(family, current);
+            const generatedAt = asRecord(bound.summary)?.generated_at;
+            const publishedAfterCheck = typeof generatedAt === 'string' && !!observation.end?.ts
+              && Date.parse(generatedAt) > Date.parse(observation.end.ts);
+            if (observation.returned && !observation.unpublished && !publishedAfterCheck && !missingCheckOrigin(family, current, observation)) {
+              const producer = phaseInvocationStart(loadAuthoritativeEvents(eventsPath), family);
+              if (producer?.invoke_id) {
+                const original = executionRequestForInvoke(runDir, producer.invoke_id);
+                if (original && (observation.start?.author_tool_invoke_id === producer.invoke_id
+                  || observation.start?.invoke_id === `${family}-${original.request.context.attemptId}`)) verifierOrigin = original;
+              }
+            }
+          }
+          needsVerifierOrigin = !!pendingSignedVerifier && !verifierOrigin;
+          if (signed && verifierOrigin) {
             const { request, requestText, reportRel: pendingReport, reportPath: pendingReportPath } = signed;
             const pendingSubject = request.subject_id;
-            const findPendingVerifier = (pending: typeof problems) => pending.find(problem => problem.phase === request.phase
-              && problem.id === 'attestation_present' && problem.action === 'verify'
-              && problem.files?.some(file => path.resolve(projectRoot, file) === pendingReportPath));
             const qualification = { projectRoot, frameworkRoot, feature: manifest.feature, phase: family, runId: manifest.run_id,
               currentSubject: pendingSubject, resolvedInputs: boundVerifierInputs ?? bound.resolvedInputs, phaseIssues: bound.phaseIssues,
               testStrengthCheck: current.facts.phases.find(result => result.phase === family)?.checks?.find(check =>
@@ -9000,7 +9085,7 @@ Goal runner — original request design and construction runtime
               findings: problems.filter(problem => (problem.source_phase ?? problem.phase) === request.phase
                 && problem.action === 'verify' && problem.id.startsWith('open_finding:'))
                 .map(problem => ({ id: problem.id.slice('open_finding:'.length), files: problem.files })) };
-            let pendingVerifier = findPendingVerifier(problems);
+            let pendingVerifier = pendingSignedVerifier;
             if (pendingVerifier && restoreStageVerifierReport(runDir, request, pendingReportPath, pendingReport, qualification, { retainIncomplete: true })) {
               current = readWork(boundVerifierInputs);
               pendingVerifier = findPendingVerifier(phaseCompletionProblems(current.disposition, [family]));
@@ -9036,11 +9121,8 @@ Goal runner — original request design and construction runtime
                 restoreStageVerifierReport(runDir, request, pendingReportPath, pendingReport, qualification, { retainIncomplete: true });
               }
             }
-            const producer = phaseInvocationStart(loadAuthoritativeEvents(eventsPath), family);
-            const original = producer?.invoke_id ? executionRequestForInvoke(runDir, producer.invoke_id) : null;
-            if (!original) { wait(family, '独立核验已交回，但原检查作者request/attempt原件缺失；恢复该原件后接回，不能猜检查身份。'); break; }
             try { finalizePhaseClosure({ projectRoot, frameworkRoot, feature: manifest.feature, phase: family, goalRunId: manifest.run_id,
-              goalAttemptId: original.request.context.attemptId, factsContext: original.request.context.factsContext,
+              goalAttemptId: verifierOrigin.request.context.attemptId, factsContext: verifierOrigin.request.context.factsContext,
               resolvedInputs: boundVerifierInputs, persistPhaseState: () => undefined }); }
             catch { /* The same reader reports the actual independent rejection or missing evidence. */ }
             reviseCurrentScope(family);
@@ -9052,14 +9134,14 @@ Goal runner — original request design and construction runtime
         }
         const producerContinued = continuationAvailable() && phaseCompletionProblems(current.disposition, [family])
           .some(problem => problem.action === 'verify' || problem.action === 'wait');
-        if (bound && !affected && !producerContinued) continue; // A completed current unknown waits unless a real continuation observes this pending producer once.
+        if (bound && !affected && !producerContinued && !needsVerifierOrigin) continue; // A completed current unknown waits unless a real continuation observes this pending producer once.
         const actor = lastAuthor();
         if (!actor?.original) { wait(family, '缺原工作单元作者的真实请求/交回，不能虚构检查身份；恢复该原件后接回。'); break; }
         const authorAttemptId = actor.original.request.context.attemptId;
         const conditions = current === workBeforeVerifier ? currentConditions : checkWorkConditions(family, current, actor);
         const checkObservation = conditions.observation;
         if (!hasNewWorkConditions({ returned: checkObservation.returned, explicitlyContinued: producerContinued,
-          materialChanged: checkObservation.changed || checkObservation.retryUnpublished || conditions.producerReturned || verifierInputsChanged,
+          materialChanged: checkObservation.changed || checkObservation.retryUnpublished || conditions.producerReturned || verifierInputsChanged || needsVerifierOrigin,
           productChanged: conditions.productChanged, scopeChanged: conditions.scopeChanged })) {
           // An unchanged returned check is reusable observation, not an external wait.
           continue;
@@ -9168,7 +9250,8 @@ Goal runner — original request design and construction runtime
         reviseCurrentScope(family);
         if (halted) break;
         if (consumeCompletedBoundaryHandoff()) return 0;
-        if ((family === 'spec' || family === 'plan') && currentReport?.verifier_request && pendingDefinitionVerification(readWork())) continue currentWork;
+        if (currentReport?.verifier_request && (needsVerifierOrigin && returnedInputs
+          || (family === 'spec' || family === 'plan') && pendingDefinitionVerification(readWork()))) continue currentWork;
       }
       if (halted) break;
       if (consumeCompletedBoundaryHandoff()) return 0;

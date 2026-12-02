@@ -51,8 +51,13 @@ import { validateComponentClosure } from './component-closure-validator';
 import { independentVerificationContext } from './verifier-material';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './design-extension-preparation';
 import { ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch } from './change-unit-provider-boundary';
-import { constructionQuestioningEvidence } from './design-questioning-construction';
+import { constructionQuestioningEvidence, constructionWriteChain } from './design-questioning-construction';
 import { predecessorQuestioningSources } from './design-questioning-sources';
+
+export function initialDesignRevisionBound(projectRoot: string, blueprintId: string, revision: unknown,
+  units = enumerateCanonicalChangeUnits(projectRoot, blueprintId)): boolean {
+  return revision !== undefined && units.some(unit => asRecord(unit.changeUnit.component_blueprint_ref)?.revision === revision);
+}
 
 /** The caller places this existing writer outside the native invocation's attribution window. */
 export function prepareInitialDesignDraft(input: {
@@ -67,14 +72,18 @@ export function prepareInitialDesignDraft(input: {
     try { original = asRecord(YAML.parse(before)); } catch { return { blueprintPath, written: false }; }
     if (!original) return { blueprintPath, written: false };
   }
+  let earlier = original;
+  if (input.beforeBlueprint !== undefined) {
+    try { earlier = asRecord(YAML.parse(input.beforeBlueprint)); } catch { earlier = undefined; }
+  }
+  if ([original?.revision, earlier?.revision].some(revision => revision !== undefined
+    && initialDesignRevisionBound(input.projectRoot, input.blueprintId, revision))) return { blueprintPath, blueprint: original, written: false };
   const declaredScope = asRecords(asRecord(asRecord(original?.discovery)?.inputs)?.current_scope_items);
   const blueprint = prepareBlueprintDesignDraft(original, { blueprintId: input.blueprintId,
     sourceRef: input.sourceRef ?? input.sourceRefs[0], observedAt: input.observedAt,
     // Existing scope items are authored business coverage. A run's request is context, not another requirement item.
     currentScopeItems: declaredScope.length ? [] : prepareBlueprintSourceItems(input.projectRoot, input.sourceRefs, input.observedAt) });
-  let earlier = original;
   if (input.beforeBlueprint !== undefined) {
-    try { earlier = asRecord(YAML.parse(input.beforeBlueprint)); } catch { earlier = undefined; }
     if (earlier?.blueprint_id === input.blueprintId) {
       for (const key of ['component_id', 'blueprint_id', 'revision']) if (earlier[key] !== undefined) blueprint[key] = earlier[key];
     }
@@ -294,7 +303,7 @@ export interface InitialDesignQuestioning {
 
 /** The current decision and the next signed request use the same verified original and scope comparison. */
 export function readInitialDesignQuestioning(projectRoot: string, manifest: InitialDesignGoalManifest,
-  blueprintPath: string, blueprint: BlueprintRecord, runs: readonly DeliveryRunFacts[] = readOriginalDeliveryRuns(projectRoot, manifest), frameworkRoot?: string): InitialDesignQuestioning {
+  blueprintPath: string, blueprint: BlueprintRecord, runs: readonly DeliveryRunFacts[] = readOriginalDeliveryRuns(projectRoot, manifest)): InitialDesignQuestioning {
   let unavailable = false;
   let usable: (QuestioningHistory & { run: DeliveryRunFacts; publishedRepair?: ReturnType<typeof publishedDesignQuestioning> }) | undefined;
   for (const run of runs.filter(run => isInitialDesignManifest(run.manifest))) {
@@ -315,18 +324,19 @@ export function readInitialDesignQuestioning(projectRoot: string, manifest: Init
   const original = usable?.original ?? null;
   const previous = usable?.result ?? null;
   const denied = !!previous && independentQuestioningBlockers({ review_summary: { questioning: previous } }).length > 0;
-  const authorReturned = denied && usable && (() => {
+  const authorReturned = denied && usable && !initialDesignRevisionBound(projectRoot, manifest.feature, blueprint.revision) && (() => {
     const answer = usable.run.events.find(event => event.type === 'agent_invoke_end' && event.invoke_id === original?.invokeId);
     return runs.some(run => isInitialDesignManifest(run.manifest) && run.events.some(event => event.type === 'agent_invoke_end'
       && event.phase === 'initial-design-author' && String(event.ts) > String(answer?.ts)
+      && event.invoke_id && !hasConfirmedPhaseWriteViolation(run.events, event.invoke_id) && !hasSignedPhaseInputDrift(run.events, event.invoke_id)
       && invocationCompleted({ ...event, exitCode: event.exit_code })));
   })();
-  // The first accepted CU is born after this original was signed. The canonical blueprint retains its published receipt.
-  const publishedInitial = !denied && original?.providerId === 'initial-design-questioning' && original.completed
-    && stableStringify(asRecord(blueprint.review_summary)?.questioning) === stableStringify(previous);
-  const assessment = original && previous ? assessDesignQuestioning({ projectRoot, frameworkRoot, blueprintPath, blueprint,
+  const questioningStart = usable?.run.events.find(event => event.type === 'agent_invoke_start' && event.invoke_id === original?.invokeId)?.ts;
+  const constructionWrites = !denied && questioningStart && asRecord(asRecord(blueprint.review_summary)?.admission)?.status === 'pass'
+    && runs.some(run => !isInitialDesignManifest(run.manifest)) ? constructionWriteChain(runs, questioningStart) : undefined;
+  const assessment = original && previous ? assessDesignQuestioning({ projectRoot, blueprintPath, blueprint,
     beforeDocument: original.beforeDocument, beforeSnapshot: original.preSnapshot, previous, signedBoundary: original.signedBoundary,
-    snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair, publishedInitial }) : undefined;
+    snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair, constructionWrites }) : undefined;
   const selectedScopes = assessment?.selectedScopes;
   // A denial is feedback to the author. Ask again once that author has changed its basis.
   const questioningCurrent = !!previous && (denied && !authorReturned || selectedScopes?.length === 0);
@@ -523,8 +533,7 @@ function writeInitialDesignProjection(projectRoot: string, file: string, before:
 export function publishInitialDesignQuestioning(projectRoot: string, blueprintId: string, result: BlueprintRecord, expectedBlueprintSha?: string): boolean | 'stale' {
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
   if (expectedBlueprintSha && loaded.artifactSha256 !== expectedBlueprintSha) return 'stale';
-  if (enumerateCanonicalChangeUnits(projectRoot, blueprintId).some(unit =>
-    asRecord(unit.changeUnit.component_blueprint_ref)?.revision === loaded.blueprint.revision)) return false;
+  if (initialDesignRevisionBound(projectRoot, blueprintId, loaded.blueprint.revision)) return false;
   const before = stableStringify(loaded.blueprint);
   loaded.blueprint.review_summary = { ...asRecord(loaded.blueprint.review_summary), questioning: result };
   writeBackAdmission(loaded.blueprint, { projectRoot, canonicalPath: loaded.canonicalPath });
@@ -567,8 +576,7 @@ export function recoverInitialDesignAuthorQuestioning(input: {
   if (!preimage || !postimage || !priorBlueprint || !prior.result
     || stableStringify(blueprintAuthorContent(priorBlueprint)) !== stableStringify(blueprintAuthorContent(preimage))) return null;
   for (const key of ['blueprint_id', 'component_id', 'revision']) if (preimage[key] !== postimage[key]) return null;
-  if (typeof postimage.blueprint_id !== 'string' || enumerateCanonicalChangeUnits(projectRoot, postimage.blueprint_id).some(unit =>
-    asRecord(unit.changeUnit.component_blueprint_ref)?.revision === postimage.revision)) return null;
+  if (typeof postimage.blueprint_id !== 'string' || initialDesignRevisionBound(projectRoot, postimage.blueprint_id, postimage.revision)) return null;
   const current = readPhaseRecoveryFile(projectRoot, blueprintPath).bytes;
   if (!current) return null;
   const doc = asRecord(YAML.parse(current.toString('utf8')));
@@ -654,6 +662,18 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
       const readySet = deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature);
       const progression = deriveChangeUnitProgressionDecision(readySet, inspection);
       return { ...state, kind: 'construction', progression, issues: [...feedback, ...progression.reasons] };
+    }
+    if (initialDesignRevisionBound(input.projectRoot, input.manifest.feature, loaded.blueprint.revision, units)) {
+      const items = disposition.completionBlocking.filter(problem => problem.action === 'repair').map(problem => {
+        const finding = denied.find(item => problem.id === `open_finding:questioning:${item.scope_ref}`);
+        return { class: 'B2' as const, check: finding ? 'initial-design:questioning' : 'initial-design:blueprint', codes: [problem.id],
+          artifacts: [...problem.files ?? []],
+          basis: finding ? `${problem.detail}；verification_refs=${JSON.stringify(finding.verification_refs ?? [])}；evidence_refs=${JSON.stringify(finding.evidence_refs ?? [])}`
+            : problem.detail,
+          needs: [...problem.evidence ?? []] };
+      });
+      if (items.length) return { ...state, kind: 'author', issues: feedback,
+        designRepair: { feature: input.manifest.feature, brief: { class: 'B2', items } } };
     }
     if (!units.length && !disposition.completionBlocking.length) return { ...state, kind: 'decompose', issues: ['已准入蓝图尚无canonical CU，提出ChangeUnitCandidate[]供原consumer原子接受。'] };
     const readySet = deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature);
@@ -750,7 +770,7 @@ function previousDesignWork(input: { projectRoot: string; frameworkRoot: string;
     let actualDiff: import('./types').ContextFileEntry[] | null = null;
     try {
       const current = loadCanonicalBlueprint(input.projectRoot, input.manifest.feature).blueprint;
-      questioning ??= readInitialDesignQuestioning(input.projectRoot, input.manifest, input.observation.blueprintPath, current, runs, input.frameworkRoot);
+      questioning ??= readInitialDesignQuestioning(input.projectRoot, input.manifest, input.observation.blueprintPath, current, runs);
       const previous = questioning.original;
       input.questioningInputs?.push(...questioningRunInputs(input.projectRoot, current, questioning.previous ?? undefined));
       if (previous?.beforeDocument) actualDiff = [{ label: '(actual blueprint changes)',

@@ -8,6 +8,8 @@ import { loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded } from '
 import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, parseChangeUnitFeatureId } from './change-unit-path';
 import { retiredChangeUnitIds } from './component-closure-inputs';
 import { type DeliveryRunFacts } from './delivery-origin';
+import { isInitialDesignManifest } from './goal-manifest';
+import { filterAuthoritativeEvents, type GoalRunEvent } from './goal-runner-phase';
 import { readExecutionRequestOriginal } from './session-execution-handoff';
 import { loadPhaseEvidenceManifest, phaseEvidenceManifestPath } from './phase-evidence-manifest';
 import { readPhaseRecoveryFile } from './phase-write-boundary';
@@ -16,6 +18,56 @@ const constructionChecks = {
   coding: ['diff_within_scope', 'coding_compile'],
   ut: ['ut_tsc_compiles'],
 } as const;
+
+/** Match the observed source bytes from the previous independent request to this comparison. */
+export function constructionWriteChain(runs: readonly DeliveryRunFacts[], questioningStart?: string) {
+  type Write = { before: unknown; after: unknown; producer: unknown; preimage: unknown; run: DeliveryRunFacts; time: number; windowKnown: boolean };
+  const byPath = new Map<string, Write[]>();
+  const since = Date.parse(questioningStart ?? '');
+  const key = (file: string) => process.platform === 'win32' ? file.replace(/\\/g, '/').toLowerCase() : file;
+  const hash = (value: unknown) => value === null || typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  if (Number.isFinite(since)) for (const run of runs) {
+    if (isInitialDesignManifest(run.manifest)) continue;
+    const starts = new Map<string, GoalRunEvent>();
+    const lastByPath = new Map<string, number>();
+    for (const event of filterAuthoritativeEvents(run.events)) {
+      if (event.type === 'agent_invoke_start' && event.invoke_id) starts.set(event.invoke_id, event);
+      if (event.type !== 'phase_write_observed') continue;
+      const time = Date.parse(event.ts ?? '');
+      const start = event.invoke_id && starts.get(event.invoke_id);
+      const startTime = Date.parse((start && start.ts) || '');
+      const windowKnown = !!start && event.phase === start.phase && startTime > since && time >= startTime
+        && (!event.run_id || event.run_id === run.manifest.run_id);
+      const record = asRecord(event);
+      for (const [rows, producer] of [[record?.owned, undefined], [record?.produced, record?.producer]]) {
+        for (const row of asRecords(rows)) {
+          if (typeof row.path !== 'string') continue;
+          const file = key(row.path);
+          if (time < since && !(startTime >= since) && !lastByPath.has(file)) continue;
+          const writes = byPath.get(file) ?? [];
+          writes.push({ before: row.pre_sha256, after: row.post_sha256, producer, preimage: row.preimage_base64, run, time,
+            windowKnown: windowKnown && time >= (lastByPath.get(file) ?? since) });
+          byPath.set(file, writes);
+          lastByPath.set(file, time);
+        }
+      }
+    }
+  }
+  for (const writes of byPath.values()) writes.sort((left, right) => left.time - right.time);
+  return (relative: string, before: string | null, after: string | null): readonly Write[] | undefined => {
+    const writes = byPath.get(key(relative));
+    if (!writes?.length) return;
+    let current: unknown = before;
+    let previous: Write | undefined;
+    for (const write of writes) {
+      if (!write.windowKnown || !hash(write.after) || write.before !== current || write.before === write.after
+        || previous?.time === write.time && previous.run !== write.run) return;
+      current = write.after;
+      previous = write;
+    }
+    if (current === after) return writes;
+  };
+}
 
 /** Read the existing CU request and machine report together. A check remains a fact about its own inputs. */
 export function constructionQuestioningEvidence(projectRoot: string, frameworkRoot: string, blueprintId: string,

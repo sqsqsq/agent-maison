@@ -542,7 +542,7 @@ interface SessionReportMaterial {
   draft_outputs?: Record<string, string>;
 }
 
-export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
+function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
   events: readonly GoalRunEvent[]) {
   if (!issued.request.pre_snapshot) return null;
   try {
@@ -550,10 +550,17 @@ export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExe
     const { phase, projectRoot, owner } = request.context;
     const authorPhase = (phase === 'initial-design-author' && request.purpose === 'author')
       || (phase === 'work-unit-author' && !request.purpose && request.write_boundary?.executionRole === 'author');
-    return phaseWriteWindows(request.pre_snapshot!, readPhaseBinding(runDir, issued, events), post,
+    const binding = readPhaseBinding(runDir, issued, events);
+    const windows = phaseWriteWindows(request.pre_snapshot!, binding, post,
       authorPhase ? { projectRoot, events, invokeId: request.invoke_id, owner, phase } : undefined);
+    return { windows, binding };
   }
-  catch (error) { return { kind: 'unverifiable' as const, reason: (error as Error).message }; }
+  catch (error) { return { windows: { kind: 'unverifiable' as const, reason: (error as Error).message }, binding: null }; }
+}
+
+export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
+  events: readonly GoalRunEvent[]) {
+  return readSessionWriteWindowEvidence(runDir, issued, post, events)?.windows ?? null;
 }
 
 function reportArchivePath(runDir: string, issued: IssuedSessionExecution): string {
@@ -668,12 +675,16 @@ export function acceptSessionExecution(input: {
   let rejectedWrites: string | undefined;
   if (boundary && post) {
     const events = sessionEvents(runDir);
-    const windows = readSessionWriteWindows(runDir, issued, post, events)
+    const evidence = readSessionWriteWindowEvidence(runDir, issued, post, events);
+    const windows = evidence?.windows
       ?? { kind: 'unverifiable', reason: '历史调用没有写入前像' } as const;
+    const snapshots = pre && evidence?.binding && issued.request.purpose === 'author'
+      && (report.phase === 'initial-design-author' || report.phase === 'design-repair-author')
+      ? { pre, binding: evidence.binding, post } : undefined;
     const native = draftOutputs['agent-events.jsonl'];
     const violations = invocationWriteConflicts(boundary, windows, issued.request.snapshot_options,
       completedInvocationWritePaths(boundary.projectRoot, issued.request.context.adapter, native ? Buffer.from(native, 'base64') : undefined),
-      { phase: report.phase, events, invokeId: issued.request.invoke_id });
+      { phase: report.phase, events, invokeId: issued.request.invoke_id, snapshots });
     if (violations.length) {
       rejectedWrites = `签发输入或写界发生变化，原交回不能采信。对应责任方核对文件：${[...new Set(violations.map(write => write.path))].join('、')}`;
       if (!events.some(event => event.type === 'phase_write_violation' && event.invoke_id === issued.request.invoke_id)) input.emit({

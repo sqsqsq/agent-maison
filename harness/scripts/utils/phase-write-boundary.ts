@@ -279,6 +279,24 @@ export function phaseWriteWindows(pre: PhaseInvocationSnapshot, binding: PhaseIn
   return { kind: 'checked', beforeBinding: changes(prior, 'before_binding'), returned: changes(returned, window), window };
 }
 
+export function unchangedPhaseFileSha256(file: string,
+  { pre, binding, post }: { pre: PhaseInvocationSnapshot; binding: PhaseInvocationSnapshot | null; post: PhaseInvocationSnapshot }): string | undefined {
+  if (!binding || pre.failureReason || binding.failureReason || post.failureReason) return;
+  const entry = (snapshot: PhaseInvocationSnapshot) => snapshot.entries.find(row => row.path === file && row.kind === 'file');
+  const sha = entry(pre)?.sha256;
+  if (sha && /^[0-9a-f]{64}$/.test(sha) && entry(binding)?.sha256 === sha && entry(post)?.sha256 === sha) return sha;
+}
+
+export function hasRestoredPhaseWriteViolation(events: readonly GoalRunEvent[], invokeId: string): boolean {
+  return events.some(event => {
+    if (event.type !== 'phase_write_violation' || event.invoke_id !== invokeId) return false;
+    const rows = (event as { violations?: unknown }).violations;
+    return Array.isArray(rows) && rows.length > 0 && rows.every(row => row?.authority_confirmed === true
+      && row.window === 'execution_window' && typeof row.pre_sha256 === 'string' && /^[0-9a-f]{64}$/.test(row.pre_sha256)
+      && row.pre_sha256 === row.post_sha256);
+  });
+}
+
 /** A window can invalidate signed inputs without attributing the edit to the caller. */
 export function affectsInvocationAuthority(
   resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'immutableInputPaths'>,
@@ -297,7 +315,7 @@ export function invocationWriteConflicts(
   observed: ReturnType<typeof phaseWriteWindows>,
   options?: { includeFiles?: readonly string[]; ownedPrefixes?: readonly string[] },
   observedWrites: ReadonlySet<string> = new Set(),
-  invocation?: { phase: string; events: readonly GoalRunEvent[]; invokeId: string },
+  invocation?: { phase: string; events: readonly GoalRunEvent[]; invokeId: string; snapshots?: Parameters<typeof unchangedPhaseFileSha256>[1] },
 ) {
   const windows: Pick<Extract<ReturnType<typeof phaseWriteWindows>, { kind: 'checked' }>, 'beforeBinding' | 'returned' | 'window'> =
     observed.kind === 'checked' ? observed : { beforeBinding: [], returned: [], window: 'unverified' };
@@ -313,7 +331,9 @@ export function invocationWriteConflicts(
     if (!resolution.executionRole && !affectsInvocationAuthority(resolution, file)) continue;
     if (workUnitMayWritePath(resolution, file, options)) continue;
     const delta = windows.returned.find(change => change.path === file);
-    changed.push({ ...(delta ?? { path: file, how: 'modified', preSha256: null, postSha256: null }),
+    const unchanged = !delta && observed.kind === 'checked' && invocation?.snapshots
+      ? unchangedPhaseFileSha256(file, invocation.snapshots) : undefined;
+    changed.push({ ...(delta ?? { path: file, how: 'modified', preSha256: unchanged ?? null, postSha256: unchanged ?? null }),
       ...resolvePhasePathOwnership(resolution, file), violation: 'outside_authority', authority_confirmed: true, window: windows.window });
   }
   return changed;
@@ -664,9 +684,11 @@ function recordedPhaseWriteConflicts(events: readonly GoalRunEvent[], projectRoo
         const selfViolation = row.violation === 'outside_authority' || row.violation === 'wrong_phase' && ownRecoveries.has(event.invoke_id);
         if (!row.window && !selfViolation) continue;
         const restorable = row.authority_confirmed === true && selfViolation && row.window === 'execution_window' && author && !uncertain.has(row.path)
-          && typeof row.pre_sha256 === 'string';
+          && typeof row.pre_sha256 === 'string' && row.pre_sha256 !== row.post_sha256;
         const previous = conflicts.get(row.path);
-        if (!previous || !!start && previous.start === start && row.window === 'before_binding') {
+        const enteredFromRestoredBytes = previous && typeof previous.before === 'string' && previous.before === previous.after
+          && previous.before === row.pre_sha256 && !!start && previous.start !== start;
+        if (!previous || enteredFromRestoredBytes || !!start && previous.start === start && row.window === 'before_binding') {
           conflicts.set(row.path, { before: row.pre_sha256,
             after: row.post_sha256 === null || typeof row.post_sha256 === 'string' ? row.post_sha256 : undefined, restorable, start,
             owner: typeof row.owner === 'string' ? row.owner : undefined, observedAt: event.ts });

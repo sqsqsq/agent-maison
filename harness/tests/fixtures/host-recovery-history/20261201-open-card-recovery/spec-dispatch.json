@@ -1,0 +1,23 @@
+{
+  "invoke_id": "spec-verifier-format-repair-i2",
+  "purpose": "verifier_format_repair",
+  "context": {
+    "runId": "20261201T124209Z-0adef0",
+    "phase": "spec-verifier-format-repair",
+    "attemptId": "i2"
+  },
+  "problems": [
+    {
+      "phase": "spec",
+      "id": "attestation_present",
+      "action": "verify",
+      "affects": "completion",
+      "severity": "BLOCKER",
+      "owner": "spec",
+      "files": [
+        "doc/features/bc-openCard-2/open-card-flow/spec/reports/verifier.report.83ad512f85eec6630023a12f06da613b03a9b1c49db69453a7474950ff236fd8.md"
+      ],
+      "detail": "当前独立核验结果待补：83ad512f85eec6630023a12f06da613b03a9b1c49db69453a7474950ff236fd8"
+    }
+  ]
+}

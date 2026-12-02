@@ -16,6 +16,8 @@ import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as YAML from 'yaml';
 import {
   enumerateFeatures,
@@ -45,6 +47,7 @@ import { evaluateChangeUnitCarryForward } from '../../scripts/utils/change-unit-
 import {
   resolveGoalReportDir,
   buildGoalManifestFromInput,
+  buildInitialDesignGoalManifest,
   loadGoalManifestFile,
 } from '../../scripts/utils/goal-manifest';
 import {
@@ -52,7 +55,11 @@ import {
   resolveRunnerLockPath,
 } from '../../scripts/utils/goal-progress';
 import { resolveFactsAbsPath } from '../../scripts/utils/context-facts';
-import { casAcquireRunOwner, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { acceptSessionExecution, issueSessionExecution } from '../../scripts/utils/session-execution-handoff';
+import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { appendGoalEventFenced } from '../../scripts/utils/goal-in-session-evidence';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { loadEventsJsonl } from '../../scripts/utils/goal-runner-phase';
@@ -750,6 +757,106 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     } finally {
       fs.rmSync(temp2, { recursive: true, force: true });
     }
+  }));
+
+  results.push(test('root delivery keeps signed questioning after completed CUs and rechecks external breaks', () => {
+    withCompleteProject(projectRoot => {
+      const frameworkRoot = path.resolve(projectRoot, 'framework');
+      const { canonicalPath, blueprint } = loadCanonicalBlueprint(projectRoot, BLUEPRINT_ID);
+      const answer = structuredClone((blueprint.review_summary as Record<string, any>).questioning);
+      const usedSource = 'src/construction-evidence/Product.ts', stableSource = 'src/construction-evidence/Stable.ts';
+      answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:logical').evidence_refs.push(usedSource + '#L1');
+      answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:development').evidence_refs.push(stableSource + '#L1');
+      const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+      const source = path.join(projectRoot, usedSource), stable = path.join(projectRoot, stableSource);
+      const writeSource = (text: string) => execFileSync(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], process.argv[2])', source, text], { windowsHide: true });
+      const original = 'export const revision = 0;\n', first = 'export const revision = 1;\n', second = 'export const revision = 2;\n';
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      fs.writeFileSync(source, original);
+      fs.writeFileSync(stable, 'export const stable = true;\n');
+      const rootManifest = (run_id: string) => buildInitialDesignGoalManifest({ feature: BLUEPRINT_ID, run_id, adapter: 'claude', requirement: 'Deliver the ledger',
+        initial_design: { completion_target: 'feature', requested_results: ['Deliver the ledger'], requested_phases: [] } }, { projectRoot });
+      const root = rootManifest('construction-questioning'), foreign = rootManifest('foreign-questioning');
+      const birth = (manifest: Parameters<typeof createGoalRun>[0]['manifest'], chain: string[]) => createGoalRun({ projectRoot, manifest, chain });
+      const born = birth(root, []);
+      birth(foreign, []);
+      const runDir = path.dirname(born.manifestPath), phase = 'initial-design-questioning', invokeId = phase + '-i1';
+      const owner = casAcquireRunOwner(runDir, root.run_id, ensureRunControl(runDir, root.run_id).current_epoch,
+        { kind: 'session', owner_id: 'questioning-fixture', lease_ms: 60_000 });
+      assert(owner.ok, 'cannot acquire initial questioning owner');
+      const boundary = { projectRoot, protectedRoots: fs.readdirSync(projectRoot), executionRole: 'verifier', domains: [], diagnostics: [],
+        unresolvedSourcePhases: [], phaseOrder: [], feature: BLUEPRINT_ID } satisfies PhaseWriteBoundaryResolution;
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(born.eventsPath, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+      emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
+      const issued = issueSessionExecution({ context: { runId: root.run_id, feature: BLUEPRINT_ID, workflowId: 'spec-driven', track: 'full', chain: [],
+        phase, attemptId: 'i1', owner: { ...owner.token, kind: 'session' }, projectRoot, frameworkRoot, runDir, reportDir: root.report_dir,
+        adapter: 'claude', runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} },
+        invokeId, purpose: 'questioning', gateTimeoutMs: 30_000, cleanupReserveMs: 0, writeBoundary: boundary,
+        preSnapshot: capturePhaseInvocationSnapshot(boundary), emit });
+      acceptSessionExecution({ runDir, issued, report: { phase, status: 'passed', details: JSON.stringify(answer) }, emit });
+      const readQuestioning = () => readInitialDesignQuestioning(projectRoot, root, canonicalPath, blueprint);
+      assert(readQuestioning().questioningCurrent, 'the original independent result must be reusable before the CU writes');
+
+      const unitWriter = (unitId: string, requestId: string, moments: number, preimage?: string, postimage?: string) => {
+        const feature = deriveChangeUnitFeatureId(BLUEPRINT_ID, unitId);
+        const expected = resolveChangeUnitExpectedExecution(projectRoot, feature);
+        const chain = expected.expectedChain;
+        const manifest = buildGoalManifestFromInput({ feature, run_id: `${requestId}-${unitId}`, adapter: 'claude', requirement: 'Deliver the ledger',
+          start_phase: chain[0], end_phase: chain.at(-1), chain_override: chain,
+          delivery_origin: { feature: BLUEPRINT_ID, run_id: requestId } }, { projectRoot });
+        const child = birth(manifest, chain);
+        const created = fs.readFileSync(child.eventsPath, 'utf8');
+        const now = () => new Date(Date.now() + moments);
+        if (requestId === root.run_id) seedCleanCompletionChain({ projectRoot, feature, chain, runId: manifest.run_id, now });
+        const shared = { phase: 'work-unit-author', invoke_id: 'work-unit-author-i1' };
+        const rows = [
+          { type: 'run_start', chain },
+          { type: 'agent_invoke_start', ...shared },
+          { type: 'agent_invoke_end', ...shared, exit_code: 0 },
+          ...(preimage === undefined ? [] : [{ type: 'phase_write_observed', ...shared }]),
+          ...chain.map(phase => ({ type: 'phase_start', phase })),
+          { type: 'run_end', status: 'CHAIN_SLICE_COMPLETED' },
+        ];
+        const start = now().getTime();
+        const eventLog = (writtenPreimage?: string) => created + rows.map((row, idx) => JSON.stringify({ ts: new Date(start + idx).toISOString(), ...row,
+          ...(row.type === 'phase_write_observed' && writtenPreimage !== undefined
+            ? { owned: [{ path: usedSource, pre_sha256: hash(writtenPreimage), post_sha256: hash(postimage!) }] } : {}) })).join('\n') + '\n';
+        fs.writeFileSync(child.eventsPath, eventLog(preimage));
+        if (requestId === root.run_id) generateFeatureCompletion({ projectRoot, feature, chain, workflowTrack: expected.expectedTrack,
+          runId: manifest.run_id, runDirAbs: path.dirname(child.eventsPath), phaseRunIds: {}, now });
+        return (writtenPreimage: string) => fs.writeFileSync(child.eventsPath, eventLog(writtenPreimage));
+      };
+      // Canonical enumeration is alphabetical; the same-ID invocation in ledger-summary finishes before ledger-consumer.
+      writeSource(first);
+      unitWriter('ledger-summary', root.run_id, 10_000, original, first);
+      writeSource(second);
+      const recordSecond = unitWriter('ledger-consumer', root.run_id, 20_000, first, second);
+      for (const unitId of ['ledger-recovery', 'ledger-refresh']) unitWriter(unitId, root.run_id, 30_000);
+      for (const unit of enumerateCanonicalChangeUnits(projectRoot, BLUEPRINT_ID)) {
+        const completion = observeChangeUnitCompletion(projectRoot, asChangeUnitArtifact(unit.changeUnit));
+        assert(completion.state === 'VALID', completion.reasons.join(' | '));
+      }
+      const reused = readQuestioning();
+      assert(reused.questioningCurrent && reused.selectedScopes?.length === 0, JSON.stringify(reused.affectedDependencies));
+      const next = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest: root, questioning: reused });
+      assert(next.progression?.action === 'ready_for_component_closure' && next.kind === 'construction', JSON.stringify(next.issues));
+      const checkScope = () => {
+        const read = readQuestioning();
+        assert(!read.questioningCurrent && read.selectedScopes?.join() === 'view:logical', JSON.stringify({
+          scopes: read.selectedScopes, dependencies: read.affectedDependencies,
+          basis: (read.previous?.items as Array<Record<string, unknown>>).find(item => item.scope_ref === 'view:logical')?.evidence_refs,
+        }));
+      };
+      const externalPreimage = 'export const revision = 10;\n';
+      writeSource(externalPreimage);
+      recordSecond(externalPreimage);
+      writeSource(second);
+      checkScope();
+      recordSecond(first);
+      writeSource('export const revision = 3;\n');
+      unitWriter('ledger-summary', foreign.run_id, 40_000, second, 'export const revision = 3;\n');
+      checkScope();
+    });
   }));
 
   // proof 12：自定义 paths.features_dir 下蓝图/CU/closure/Feature 全链完整运行

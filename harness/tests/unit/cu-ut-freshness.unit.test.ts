@@ -1,38 +1,46 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { featurePhaseReportsDir } from '../../config';
 import { agentEventsLogPath } from '../../scripts/utils/agent-invoke';
 import { writeRunSummaryBase } from '../../harness-runner';
 import * as runtime from '../../scripts/goal-phase-runtime';
-import { asChangeUnitArtifact, changeUnitPath, deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
+import { asChangeUnitArtifact, changeUnitPath, deriveChangeUnitFeatureId, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
 import { observeChangeUnitCompletion } from '../../scripts/utils/change-unit-completion';
 import { readCuUtFreshness } from '../../scripts/utils/cu-ut-freshness';
 import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
 import { computeRunRequirementSha } from '../../scripts/utils/fidelity-shared';
 import type { ArtifactSnapshot } from '../../scripts/utils/goal-failure-classifier';
-import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
+import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
-import { releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
+import { findUnclosedGuardianBounds } from '../../scripts/utils/goal-containment-reconcile';
 import { beginManagedAuthorCheck, finishManagedAuthorCheck } from '../../scripts/utils/managed-goal-invocation';
 import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
 import { loadPhaseEvidenceManifest, resolvePhaseEvidenceManifest, sha256File, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
 import { generateScriptReport } from '../../scripts/utils/report-generator';
-import { unresolvedPhaseWrites } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, unresolvedPhaseWrites, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
-import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke,
+import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke, issueSessionExecution,
   type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { generateFeatureCompletion, readCurrentCheckObservation, readCurrentDispositionInput, readReusableCheckResult,
   resolveCompletionDisposition, resolvePhaseRunIds } from '../../scripts/utils/verify-feature-completion';
-import { BLUEPRINT_ID, CU_REQUIREMENT, CU_SOURCE, CU_TEST, withFreshCuHost, writeHostFile } from '../utils/real-chain-host';
+import { BLUEPRINT_ID, CU_REQUIREMENT, CU_SOURCE, CU_TEST, SOURCE_REPO_ROOT, withFreshCuHost, writeHostFile } from '../utils/real-chain-host';
+import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
+import { readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
+import { readOriginalDeliveryRuns } from '../../scripts/utils/delivery-origin';
+import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
 const feature = deriveChangeUnitFeatureId(BLUEPRINT_ID, 'ledger-refresh');
 const helper = 'src/ledger/NativeHelper.ets';
 const outside = 'src/sibling/Foreign.ets';
+const unattended = { write_mode: 'full-access', approval_mode: 'never' } as const;
+const isolatedModel = { adapter: 'codex', value: 'gpt-6.1-terra' } as const;
 
 function setup(root: string, frameworkRoot: string, requestedPhases: Array<'coding' | 'ut'> = ['ut'],
   completionTarget: 'request' | 'feature' = 'request') {
@@ -40,12 +48,14 @@ function setup(root: string, frameworkRoot: string, requestedPhases: Array<'codi
   const { scope } = prepareFeatureScopeCandidate({ ...base, completionTarget, requestedResults: ['验证账本领域服务'],
     requestedPhases, requirement: CU_REQUIREMENT, overwrite: true,
     impact: { userVisibleBehaviorChange: false, reason: '只复验账本领域服务', basisPaths: [CU_SOURCE] } });
-  assert(scope.phase_chain.includes('ut'), JSON.stringify(scope));
+  assert(requestedPhases.every(phase => scope.phase_chain.includes(phase)), JSON.stringify(scope));
   let offset = 0;
   const origin = Date.parse('2026-11-29T12:00:00Z');
-  const startRun = (runId: string, successorOf?: string) => {
+  const startRun = (runId: string, successorOf?: string, delivery?: { runId: string; session?: boolean }) => {
     const manifest = buildGoalManifestFromInput({ feature, run_id: runId, adapter: 'codex', requirement: CU_REQUIREMENT,
       execution_scope: scope, chain_override: scope.phase_chain,
+      ...(delivery ? { delivery_origin: { feature: BLUEPRINT_ID, run_id: delivery.runId }, unattended,
+        ...(delivery.session ? { adapter_model_pin: isolatedModel } : {}) } : {}),
     }, { projectRoot: root });
     if (successorOf) manifest.successor_of = successorOf;
     const run = createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: scope.phase_chain });
@@ -359,8 +369,180 @@ async function adoptedCompletionAfterExternalEdits(): Promise<void> {
   }, { inProcessOnly: true });
 }
 
+async function interruptedConstructionQuestioning(mode: 'process' | 'external-before-bind' | 'unverifiable-binding' | 'session'): Promise<void> {
+  if (process.platform !== 'win32') return; // Windows process continuation uses the real Job guardian.
+  await withFreshCuHost(async ({ root, frameworkRoot }) => {
+    for (const unit of enumerateCanonicalChangeUnits(root, BLUEPRINT_ID)) {
+      if (unit.changeUnit.change_unit_id !== 'ledger-refresh') fs.unlinkSync(unit.canonicalPath);
+    }
+    const session = mode === 'session';
+    const original = buildInitialDesignGoalManifest({ feature: BLUEPRINT_ID, run_id: 'construction-origin', adapter: 'codex', requirement: CU_REQUIREMENT, unattended,
+      ...(session ? { adapter_model_pin: isolatedModel } : {}),
+      initial_design: { completion_target: 'feature', requested_results: [CU_REQUIREMENT], requested_phases: [] } }, { projectRoot: root });
+    const born = createGoalRun({ projectRoot: root, frameworkRoot, manifest: original, chain: [] });
+    const runDir = path.dirname(born.manifestPath), phase = 'initial-design-questioning', invokeId = phase + '-i1';
+    const owner = casAcquireRunOwner(runDir, original.run_id, ensureRunControl(runDir, original.run_id).current_epoch,
+      { kind: 'session', owner_id: 'construction-questioning', lease_ms: 60_000 });
+    assert(owner.ok);
+    const { canonicalPath, blueprint } = loadCanonicalBlueprint(root, BLUEPRINT_ID);
+    const answer = structuredClone((blueprint.review_summary as Record<string, any>).questioning);
+    answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:logical').evidence_refs.push(CU_SOURCE + '#L1');
+    const boundary = { projectRoot: root, protectedRoots: fs.readdirSync(root), executionRole: 'verifier', domains: [], diagnostics: [],
+      unresolvedSourcePhases: [], phaseOrder: [], feature: BLUEPRINT_ID } satisfies PhaseWriteBoundaryResolution;
+    const emit = (event: Record<string, unknown>) => fs.appendFileSync(born.eventsPath, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+    emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
+    const issued = issueSessionExecution({ context: { runId: original.run_id, feature: BLUEPRINT_ID, workflowId: 'obligation-driven', track: 'full', chain: [],
+      phase, attemptId: 'i1', owner: { ...owner.token, kind: 'session' }, projectRoot: root, frameworkRoot, runDir, reportDir: original.report_dir,
+      adapter: 'codex', runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} },
+      invokeId, purpose: 'questioning', gateTimeoutMs: 30_000, cleanupReserveMs: 0, writeBoundary: boundary,
+      preSnapshot: capturePhaseInvocationSnapshot(boundary), emit });
+    acceptSessionExecution({ runDir, issued, report: { phase, status: 'passed', details: JSON.stringify(answer) }, emit });
+    releaseRunOwner(runDir, owner.token);
+    const questioning = () => readInitialDesignQuestioning(root, original, canonicalPath, blueprint);
+    assert(questioning().questioningCurrent, 'the signed root questioning must be current before any CU edits');
+    const run = setup(root, frameworkRoot, ['coding']).startRun('construction-writer', undefined, { runId: original.run_id, session });
+    const absolute = path.join(root, CU_SOURCE);
+    const pre = sha256File(absolute);
+    const write = fs.readFileSync(absolute, 'utf8').replace('return 0', 'return 7');
+    const marker = path.join(path.dirname(run.eventsPath), 'isolated-author-wrote');
+    const harness = path.join(SOURCE_REPO_ROOT, 'harness');
+    const args = ['--feature', feature, '--resume', run.options.runId, '--foreground-ok'];
+    const layout = { kind: 'consumer' as const, projectRoot: root, frameworkRoot, frameworkRel: 'framework' };
+    const authorization = { mode: 'goal_mode' as const, autonomyAuthorized: true };
+    const checkpoint = path.join(root, 'checkpoint');
+    let requested: IssuedSessionExecution | undefined;
+    if (session) {
+      const saved = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      process.env.MAISON_GOAL_CHECKPOINT_DIR = checkpoint;
+      runtime.__testing_setInvokeCapabilityGate(() => null);
+      try {
+        assert.equal(await runtime.main({ args, layout, authorization, executor: { async execute() { throw new Error('expected signed handoff'); } },
+          sessionHandoff: { onRequest: value => { requested = value; } } }), 3);
+      } finally {
+        runtime.__testing_setInvokeCapabilityGate(null);
+        if (saved === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = saved;
+      }
+      assert(requested?.request.context.phase === 'work-unit-author');
+    }
+    const action = requested && { projectRoot: root, frameworkRoot, feature, runId: run.options.runId, adapter: 'codex', runMode: 'attended' as const,
+      action: 'execute' as const, requestPath: path.resolve(requested.request.context.runDir, requested.reference.path) };
+    const authorProgram = 'const fs=require("fs"); fs.writeFileSync(process.argv[1],process.argv[2]); fs.writeFileSync(process.argv[3],"wrote"); setInterval(()=>{},1000);';
+    const program = `const agent=require('./scripts/utils/agent-invoke'), native=agent.invokeAgentHeadless;
+      agent.probeAdapterVersion=async()=> 'isolated construction writer';
+      const isolated=(_plan,cwd,opts)=>{
+        ${mode === 'external-before-bind' ? `require('fs').appendFileSync(${JSON.stringify(absolute)},${JSON.stringify('\n// independently observed before binding')});` : ''}
+        return native({ argv:${JSON.stringify([process.execPath, '-e', authorProgram, absolute, write, marker])}, label:'isolated construction writer' },cwd,opts);
+      };
+      ${action ? `agent.invokeAgentHeadless=isolated; require('./scripts/goal-mode-entry').runGoalModeSessionStep(${JSON.stringify(action)})`
+        : `const runtime=require('./scripts/goal-phase-runtime'); runtime.__testing_setInvokeCapabilityGate(()=>null); runtime.__testing_setInvokeAgent(isolated);
+        runtime.main(${JSON.stringify({ args, layout, authorization })})`}
+        .then(result=>{if(typeof result==='number') process.exitCode=result; else console.log(JSON.stringify(result));})
+        .catch(error=>{console.error(error);process.exitCode=1;});`;
+    const register = process.env.MAISON_TEST_BUILD_DIR ? path.join(harness, 'tests/compiled-register.cjs') : require.resolve('ts-node/register/transpile-only');
+    const child = spawn(process.execPath, ['-r', register, '-e', program], { cwd: harness, windowsHide: true,
+      env: { ...process.env, MAISON_GOAL_CHECKPOINT_DIR: checkpoint }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout!.on('data', bytes => { output += bytes; });
+    child.stderr!.on('data', bytes => { output += bytes; });
+    const exited = once(child, 'exit');
+    const history = () => loadAuthoritativeEvents(run.eventsPath);
+    const bound = () => history().find(event => event.type === 'agent_process_bound' && event.phase === 'work-unit-author' && 'binding_snapshot' in event);
+    try {
+      const deadline = Date.now() + 12_000;
+      while ((!fs.existsSync(marker) || !bound()) && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert(fs.existsSync(marker) && bound()?.invoke_id, output);
+      assert.notEqual(sha256File(absolute), pre, 'the isolated native author did not edit the signed source');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) assert(child.kill('SIGKILL'));
+      await exited;
+    }
+    const binding = bound() as GoalRunEvent & { binding_snapshot: { path: string } };
+    const interrupted = binding.invoke_id;
+    assert(!history().some(event => event.invoke_id === interrupted && ['agent_invoke_end', 'phase_write_observed'].includes(event.type ?? '')),
+      'the first process must die before publishing any author handback');
+    const observed = () => history().filter(event => event.type === 'phase_write_observed' && event.invoke_id === interrupted && !('producer' in event)) as
+      Array<GoalRunEvent & { owned?: Array<{ path: string; pre_sha256: string; post_sha256: string }> }>;
+    const verifyOwned = () => assert.deepEqual(observed().flatMap(event => event.owned ?? []).filter(entry => entry.path === CU_SOURCE)
+      .map(({ pre_sha256, post_sha256 }) => [pre_sha256, post_sha256]), [[pre, sha256File(absolute)]]);
+    if (action) {
+      const resumed = await runGoalModeSessionStep(action);
+      assert.equal(resumed.type, 'goal_session_report_received', JSON.stringify(resumed));
+      assert.equal(resumed.status, 'failed');
+      assert.equal((await runGoalModeSessionStep(action)).duplicate, true);
+      verifyOwned();
+      assert(questioning().questioningCurrent);
+      return;
+    }
+    if (mode === 'unverifiable-binding') fs.unlinkSync(path.resolve(path.dirname(run.eventsPath), binding.binding_snapshot.path));
+    const savedCheckpoint = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = checkpoint;
+    runtime.__testing_setInvokeCapabilityGate(() => null);
+    runtime.__testing_setRunHarnessPhase(async (_root, _framework, check, _feature, _dry, manifest, round) => {
+      assert.equal(manifest?.run_id, run.options.runId);
+      assert(round);
+      return publishGate(run.options, round.attemptId, 'PASS', check);
+    });
+    const executor = { async execute(context: { phase: string }) {
+      assert.equal(context.phase, 'work-unit-author');
+      return { status: 'passed' as const, phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'isolated continuation author' };
+    } };
+    try {
+      assert.equal(await runtime.main({ args, layout, authorization, executor }), 0, JSON.stringify(history().filter(event => event.type === 'phase_halt')));
+      const completedHistory = history();
+      assert(completedHistory.some(event => event.type === 'orphan_reclaimed' && event.invoke_id === interrupted), 'formal resume must settle the original process');
+      assert.equal(completedHistory.at(-1)?.status, 'CHAIN_SLICE_COMPLETED');
+      // Seal the remaining fixture objective for the same CU and original request with the production writers.
+      const sealed = setup(root, frameworkRoot, ['ut'], 'feature').startRun('construction-completion', undefined, { runId: original.run_id });
+      const ut = { ...sealed.options, phase: 'ut' } as const;
+      sealed.append({ type: 'phase_start', phase: 'ut' });
+      sealed.beginUt('ut-i1');
+      publishGate(sealed.options, 'i1');
+      const inputs = readCurrentCheckObservation(ut).publishedInputs;
+      assert(inputs?.[CU_SOURCE]?.contentHash === sha256File(absolute));
+      sealed.endUt('ut-i1', 'PASS', inputs);
+      sealed.append({ type: 'phase_verdict', phase: 'ut', invoke_id: 'ut-i1', verdict: 'PASS', stale_summary: false });
+      finalizePhaseClosure({ ...ut, goalRunId: sealed.options.runId, goalAttemptId: 'i1', persistPhaseState: () => undefined });
+      const { runIds: phaseRunIds, attempts: phaseAttempts } = resolvePhaseRunIds(root, feature, ['ut']);
+      generateFeatureCompletion({ ...sealed.options, workflowTrack: 'full', runDirAbs: path.dirname(sealed.eventsPath), phaseRunIds, phaseAttempts });
+      sealed.append({ type: 'run_end', status: 'CHAIN_SLICE_COMPLETED' });
+      const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(root, BLUEPRINT_ID, 'ledger-refresh').changeUnit);
+      const completion = observeChangeUnitCompletion(root, unit);
+      assert.equal(completion.state, 'VALID', completion.reasons.join(' | '));
+      const rootDecision = questioning();
+      const delivery = readInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest: original, questioning: rootDecision });
+      const expectedCurrent = mode === 'process';
+      assert(rootDecision.questioningCurrent === expectedCurrent && delivery.kind === (expectedCurrent ? 'construction' : 'questioning'), JSON.stringify({ invoke: interrupted, kind: delivery.kind,
+        issues: delivery.issues, scopes: rootDecision.selectedScopes, dependencies: rootDecision.affectedDependencies,
+        observations: observed() }));
+      if (expectedCurrent) {
+        verifyOwned();
+        assert.equal(observed().length, 1, 'resume must record the recovered observation exactly once');
+        assert(!findUnclosedGuardianBounds(completedHistory).some(item => item.invoke_id === interrupted),
+          'the saved reconciliation must exclude the original call from subsequent takeover');
+        const incompleteHistory = readOriginalDeliveryRuns(root, original).map(facts => facts.manifest.run_id === run.options.runId
+          ? { ...facts, events: facts.events.filter(event => event.type !== 'phase_write_observed' || event.invoke_id !== interrupted) } : facts);
+        const without = readInitialDesignQuestioning(root, original, canonicalPath, blueprint, incompleteHistory);
+        assert.equal(readInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest: original, questioning: without }).kind, 'questioning',
+          'the same completed CU bytes need re-questioning when the recovered observation is absent');
+      } else assert(!observed().some(event => event.owned?.some(entry => entry.path === CU_SOURCE)), 'unconfirmed bytes cannot be credited');
+    } finally {
+      runtime.__testing_setInvokeCapabilityGate(null);
+      runtime.__testing_setRunHarnessPhase(null);
+      if (savedCheckpoint === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      else process.env.MAISON_GOAL_CHECKPOINT_DIR = savedCheckpoint;
+    }
+  }, { inProcessOnly: true });
+}
+
 export function runAll() {
   return runUnitCasesAsync([
+    ...(['process', 'external-before-bind', 'unverifiable-binding', 'session'] as const).map(mode => ({
+      name: `a killed construction runner recovers its original signed write before the root questioning decision (${mode})`,
+      run: () => interruptedConstructionQuestioning(mode),
+    })),
     { name: 'the runner adopts a managed UT that covers an authorized unlisted module edit',
       run: () => managedAuthorDispatch(false) },
     { name: 'a module file edited between managed UT and author handback still dispatches one formal UT',

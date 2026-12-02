@@ -3890,6 +3890,245 @@
         "entire file (selected keys)"
       ],
       "transformation": "Native execution key and digest fields, excluding device/session metadata/environment; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/root-identity.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/manifest.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "f3d3abf12fb29d7082992bd66a8357ead9ad4ae62fa428355350019dbbdf4208",
+      "bytes": 328,
+      "source_sha256": "67c5106c3338a8f5976b3124108c49cd0115830c9719ae81f856a218ea2a60b1",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Run and birth identity only; omit execution environment and free text; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/cu-identity.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/goal-runs/20261201T124209Z-0adef0/manifest.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "740727d625c82bba6aa6aee0b1c621bab2ea5dad9cdc5b456c0019f538a36112",
+      "bytes": 506,
+      "source_sha256": "4fbc9cc591c007abe4b1c2fc6b804b615992dfb83e23e04cbad95a293c774a99",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Run and birth identity only; omit execution environment and free text; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/package-identity.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/framework/RELEASE-MANIFEST.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "9de596560289a8ae93c5adaae2f03d50c48ff060cbdfab8fa74571453b8abec1",
+      "bytes": 130,
+      "source_sha256": "ae7f4cc16101deea2cc317fc2f35001d741c780a241d9d04cec2d3218c03aa5d",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Release identity only; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/root-events.jsonl",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/events.jsonl",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "0ca903f6d188f0d3fe827ac9eefa6383f1e9e675fadf8fde295c9786357646d5",
+      "bytes": 26534,
+      "source_sha256": "ebedc733526a97f6fc4d15652e8312f92f3b2117ecf974916f4def239dce8f14",
+      "source_lines": [
+        "all non-heartbeat rows, in source order"
+      ],
+      "transformation": "Every non-heartbeat event retained with its original type and ID; select routing, verdict, violation and relevant write fields. Omit raw output, environment, and unrelated file deltas; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/cu-events.jsonl",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/goal-runs/20261201T124209Z-0adef0/events.jsonl",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "8e5c8bdf90bea4ea581f83d93035fec144ae108ec91c57b90517bc3b632f9786",
+      "bytes": 21165,
+      "source_sha256": "27094482e504cda67bc0abb54ea5e8a81edf1e62994cbc9cb3e03b127f495f9a",
+      "source_lines": [
+        "all non-heartbeat rows, in source order"
+      ],
+      "transformation": "Every non-heartbeat event retained with its original type and ID; select routing, verdict, violation and relevant write fields. Omit raw output, environment, and unrelated file deltas; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/component-index-before.yaml",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/goal-runs/20261201T124209Z-0adef0/events.jsonl",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "4fd792c5cd51b4c918474fd0e39d002f7c80b7f0e98576de48c3e8465403824d",
+      "bytes": 4128,
+      "source_sha256": "27094482e504cda67bc0abb54ea5e8a81edf1e62994cbc9cb3e03b127f495f9a",
+      "source_lines": [
+        "252"
+      ],
+      "transformation": "Decode first component-index producer preimage_base64; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/component-index-after.yaml",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/component-index.yaml",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "0f136ced55c8938a60f35de2845d15876494fc9fe062d92a6a02bc6ad8ef6e94",
+      "bytes": 5184,
+      "source_sha256": "0f136ced55c8938a60f35de2845d15876494fc9fe062d92a6a02bc6ad8ef6e94",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "Current index bytes; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/spec-summary.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/spec/reports/summary.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "230db21927210ed7089cf283b32269f51bfbb8c4562cd871f1ad6447c50aa217",
+      "bytes": 694,
+      "source_sha256": "adb0a477f8639c25435c4a23626e7d63b80ce45d077e213e7c6c2d26adb98d48",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Open self-check and pending subject; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/spec-verifier-request.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/spec/reports/verifier.request.83ad512f85eec6630023a12f06da613b03a9b1c49db69453a7474950ff236fd8.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "51b28d7e28d132cb0f2308001cfcf4827adc07d246c511e64ebb2978d9c1d68f",
+      "bytes": 644,
+      "source_sha256": "51b28d7e28d132cb0f2308001cfcf4827adc07d246c511e64ebb2978d9c1d68f",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "Signed subject/material identifiers; JSON indentation and LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/spec-verifier-return.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/goal-runs/20261201T124209Z-0adef0/phases/spec-verifier-format-repair/spec-verifier-format-repair-i2/independent-verdict.md",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "b3b428bbd6a07f0e91409fd5c749b7608033cbde4de0e8339d8801748fe4497d",
+      "bytes": 593,
+      "source_sha256": "e78c84956a1bd58738d5a18970485a5f72534302b5c0e70ed542d180c3c5c1f4",
+      "source_lines": [
+        "1-5"
+      ],
+      "transformation": "Actual returned verdict excerpt, including the first failed item; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/i14-dependencies.md",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/phases/initial-design-questioning/initial-design-questioning-i14/prompt.md",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "aaffe786fab7aede3ea4928a1fc3b38526067ca7c48800c09ffc5fb38347bc60",
+      "bytes": 1994,
+      "source_sha256": "c89389c04519b3206105cd1bf4e6b3a568e780d663127e67f7a9c66a77a7a940",
+      "source_lines": [
+        "42-80"
+      ],
+      "transformation": "Contiguous runner-issued dependencies, blueprint comparison and selected scopes; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/cu-blueprint-ref.yaml",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/change-unit.yaml",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "0e2c6972e0f192c05cfd4800d042a5f7dea37691154127fd9bcb9197ac800014",
+      "bytes": 370,
+      "source_sha256": "09a892ddb07ebafe3143da43582a7706da83f220dbf1db9acfba8dfec7598512",
+      "source_lines": [
+        "7-16"
+      ],
+      "transformation": "The complete component_blueprint_ref block; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/i9-source-baseline.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/phases/design-repair-questioning/design-repair-questioning-i9/request-e1.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "1ea70a620ac9f841a776dff38013263fc2c6ff440fb7d680586d0fdc73532eb2",
+      "bytes": 1423,
+      "source_sha256": "17c8797d603a388b60b72b7f51b57c03f565b7530d8f06da6b95330942fd40d3",
+      "source_lines": [
+        "pre_snapshot.entries (selected paths)"
+      ],
+      "transformation": "Snapshot digest names the complete source snapshot. Entries restricted to incident source paths; new files absent at signing; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/canonical-revision.yaml",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "ea8e486ba259cd252ee99d956f79978f6efc3989aa9ddd35cd22faf8c663c2b3",
+      "bytes": 12,
+      "source_sha256": "2f7521326e8feb3714646efedbff0786cd9d067d2808bfc23fb336abf0624833",
+      "source_lines": [
+        "4"
+      ],
+      "transformation": "Final canonical revision; source_sha256 is the whole-file identity; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/i18-snapshots.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/phases/design-repair-author/design-repair-author-i18/design-result.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "00989380ee1cb3f21a25f7df7c6dd65522f9fc3e65a516dace51e150cb1b507d",
+      "bytes": 1068,
+      "source_sha256": "905238b59d6daa238251557e872a73cfe8cce37a9c503ccfd1b01eb2d6672b08",
+      "source_lines": [
+        "outcome.{preSnapshot,bindingSnapshot,postSnapshot}.entries (canonical blueprint)"
+      ],
+      "transformation": "Three complete snapshot digests with the canonical file entry; exclude draft payloads; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/i18-canonical-edits.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/phases/design-repair-author/design-repair-author-i18/agent-events.jsonl",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "2f5200b3931f3399cadb56002a9736b1e87252d647a7385015451e8cbde247af",
+      "bytes": 2163,
+      "source_sha256": "8934746e1d413cf88f70b1512498c6c19e7dca1c5314eb07585d724e4d4e550e",
+      "source_lines": [
+        "14",
+        "15",
+        "25",
+        "26",
+        "30",
+        "31",
+        "32",
+        "33",
+        "36",
+        "37",
+        "40",
+        "41"
+      ],
+      "transformation": "Canonical edit calls and paired results, limited to tool, path, call ID and result status; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/testing-summary.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/testing/reports/summary.json",
+      "acquired_at": "2026-12-02T03:18:25Z",
+      "sha256": "6ba22d24cc36ec053825cf06cbdbbe8376ddda6422e10af01eb4ad83ada6ca4b",
+      "bytes": 2177,
+      "source_sha256": "963a53231c09fc27ba40a604930568f4479ad62885e6b200be706f141828d41c",
+      "source_lines": [
+        "entire file (selected keys)"
+      ],
+      "transformation": "Recorded incomplete acceptance, with the actual P0 gaps; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/spec-dispatch.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/open-card-flow/goal-runs/20261201T124209Z-0adef0/phases/spec-verifier-format-repair/spec-verifier-format-repair-i2/request-e1.json",
+      "acquired_at": "2026-12-02T03:19:08Z",
+      "sha256": "5da5c3aea8c93f154e654a02a9ab12e5b4970db9d571d97af73a12efa4316707",
+      "bytes": 708,
+      "source_sha256": "8333788634a0a8ca675f16140190eba5eca880b2d690ce3c4aaf78c52b4134e8",
+      "source_lines": [
+        "entire file (selected keys and rows)"
+      ],
+      "transformation": "Invocation identity and exact signed spec attestation problem at dispatch; exclude other evaluation inputs and child environment; LF"
+    },
+    {
+      "file": "20261201-open-card-recovery/i14-denials.json",
+      "source": "D:/1.code/SimulatedWalletForHmos/doc/features/bc-openCard-2/goal-runs/20261201T111215Z-ec2a26/phases/initial-design-questioning/initial-design-questioning-i14/questioning-output.json",
+      "acquired_at": "2026-12-02T03:19:08Z",
+      "sha256": "015e3561e43ab01206c7780e19b1e6f5c8645343981d5210f9d83c5c5b3a4516",
+      "bytes": 5821,
+      "source_sha256": "3354b40a26f08bccbaed4896d864209fc6ea2f53fcf5d90ba441b867208edf73",
+      "source_lines": [
+        "entire file (selected keys and rows)"
+      ],
+      "transformation": "Both blocker answers in original order; omit unrelated scopes and fields; LF"
     }
   ]
 }

@@ -1,0 +1,24 @@
+{
+  "run_id": "20261201T124209Z-0adef0",
+  "phase": "testing",
+  "verdict": "FAIL",
+  "closure_status": "open",
+  "blocker_count": 3,
+  "blockers": [
+    {
+      "id": "visual_diff",
+      "status": "FAIL",
+      "details_excerpt": "screens=4；pass=0；warn=0；fail=0；skipped=0；pending=4；must_fix=0；p0=4；defects=0\n[fingerprints] ineligible（本轮整体不参与熔断比较）：capture_not_run：本轮未执行视觉采集（build/install/run 或静态门禁提前返回），旧视觉状态不得参与熔断\nP0 屏/overlay 未覆盖或被 skipped/pending：bank_card_select, add_card_result, card_type_sheet__overlay__cts_root, sms_code_sheet__overlay__otp_root\n所有屏 verdict=pending（VL 未完成判定），无有效视觉对照；不得作为视觉保真 PASS\n边缘哨兵：超阈 tile 有结构差异但未被 defect.bbox 登记，VL 须复核区域：bank_card_select[3,3 7,0 7,1 7,2 7,3 7,4 7,5]\n【T8 布局结构观测（WARN 档，档位见 layout-oracle-calibration.md）】bank_card_select: T8截图/build绑定尚未核实，保留观察，须按当前输入复验 | add_card_result: T8截图/build绑定尚未核实，保留观察，须按当前输入复验 | card_type_sheet__overlay__cts_root: T8截图/build绑定尚未核实，保留观察，须按当前输入复验 | sms_code_sheet__overlay__otp_root: T8截图/build绑定尚未核实，保留观察，须按当前输入复验\n文本块观测 per-element 素材（advisory，VL 终判须折算进 scree..."
+    },
+    {
+      "id": "p0_coverage_integrity",
+      "status": "FAIL",
+      "details_excerpt": "P0 total 12 / verified_pass 11 / unsupported_gap 0 / failed 1 / verified_coverage 91.7%\n缺口分类：explicit skip 0，trace skip 0，无执行记录 0，执行了但证据不足 1\n  - TC-010：AC-19 缺同一触发窗口内按顺序通过的可见值断言 ac_page_title=\"添加卡片\""
+    },
+    {
+      "id": "p0_semantic_coverage_integrity",
+      "status": "FAIL",
+      "details_excerpt": "P0 acceptance coverage 未成立（1 项）：\n  - AC-19：AC-19 缺同一触发窗口内按顺序通过的可见值断言 ac_page_title=\"添加卡片\""
+    }
+  ]
+}

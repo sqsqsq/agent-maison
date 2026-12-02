@@ -1,0 +1,35 @@
+{
+  "started": true,
+  "ok": true,
+  "status": "passed",
+  "preSnapshot": {
+    "sha256": "5bbd518240b2166be2708b60ff0d5d513f89695254c13c191348d5706a8c2e2a",
+    "entries": [
+      {
+        "path": "doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+        "kind": "file",
+        "sha256": "2f7521326e8feb3714646efedbff0786cd9d067d2808bfc23fb336abf0624833"
+      }
+    ]
+  },
+  "bindingSnapshot": {
+    "sha256": "5bbd518240b2166be2708b60ff0d5d513f89695254c13c191348d5706a8c2e2a",
+    "entries": [
+      {
+        "path": "doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+        "kind": "file",
+        "sha256": "2f7521326e8feb3714646efedbff0786cd9d067d2808bfc23fb336abf0624833"
+      }
+    ]
+  },
+  "postSnapshot": {
+    "sha256": "5bbd518240b2166be2708b60ff0d5d513f89695254c13c191348d5706a8c2e2a",
+    "entries": [
+      {
+        "path": "doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+        "kind": "file",
+        "sha256": "2f7521326e8feb3714646efedbff0786cd9d067d2808bfc23fb336abf0624833"
+      }
+    ]
+  }
+}

@@ -434,7 +434,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     }),
   },
   {
-    name: 'daily design Q: canonical CU plans own historical code outputs while independent authority remains live',
+    name: 'daily design Q: a canonical CU plan cannot account for unobserved source changes',
     run: () => withProject((root, fixture) => {
       const source = 'src/ledger/Feature.ts', other = 'src/ledger/Other.ts', authority = 'src/ledger/Schema.yaml';
       const external = 'src/ledger/External.ts', dualUse = 'src/ledger/StateOwner.ts';
@@ -471,20 +471,12 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const input = { projectRoot: root, blueprintPath: fixture.blueprintFile, blueprint, beforeDocument: blueprint,
         previous, beforeSnapshot, signedBoundary, revisitFindings: false };
       fs.writeFileSync(path.join(root, source), 'built');
-      assert.deepEqual(assessDesignQuestioning(input).selectedScopes, []);
-      assert.deepEqual(assessDesignQuestioning({ ...input, observedSnapshot: capturePhaseInvocationSnapshot(signedBoundary) }).selectedScopes, []);
+      assert(assessDesignQuestioning(input).selectedScopes.includes('view:development'));
+      assert(assessDesignQuestioning({ ...input, observedSnapshot: capturePhaseInvocationSnapshot(signedBoundary) })
+        .selectedScopes.includes('view:development'));
       fs.writeFileSync(path.join(root, dualUse), 'changed shared source');
-      assert.deepEqual(assessDesignQuestioning(input).selectedScopes, ['app_lens:state_owners']);
+      assert(assessDesignQuestioning(input).selectedScopes.includes('app_lens:state_owners'));
       fs.writeFileSync(path.join(root, dualUse), 'before');
-      const withoutUnit = { ...beforeSnapshot, entries: beforeSnapshot.entries.filter(entry => entry.path !== path.relative(root, fixture.cuFile).replace(/\\/g, '/')) };
-      assert(assessDesignQuestioning({ ...input, beforeSnapshot: withoutUnit }).selectedScopes.includes('view:development'));
-      const draft = structuredClone(blueprint);
-      delete draft.review_summary.questioning;
-      draft.review_summary.admission.status = 'blocker';
-      const draftHash = createHash('sha256').update(YAML.stringify(draft)).digest('hex');
-      const beforeFirstAcceptance = { ...withoutUnit, entries: withoutUnit.entries.map(entry => entry.path === path.relative(root, fixture.blueprintFile).replace(/\\/g, '/')
-        ? { ...entry, sha256: draftHash } : entry) };
-      assert.deepEqual(assessDesignQuestioning({ ...input, beforeDocument: draft, beforeSnapshot: beforeFirstAcceptance, publishedInitial: true }).selectedScopes, []);
       fs.writeFileSync(path.join(root, other), 'another canonical CU touch without a matching accepted contract');
       fs.writeFileSync(path.join(root, external), 'external change');
       fs.writeFileSync(path.join(root, authority), 'changed authority');
@@ -493,9 +485,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert(affected.includes(path.join(root, other)));
       assert(affected.includes(path.join(root, external)));
       assert(affected.includes(path.join(root, authority)));
-      assert(!affected.includes(path.join(root, source)));
-      write(fixture.cuFile, { ...active, revision: Number(active.revision) + 1 });
-      assert(assessDesignQuestioning(input).affectedDependencies.some(item => item.path === path.join(root, source)));
+      assert(affected.includes(path.join(root, source)));
     }),
   },
   {

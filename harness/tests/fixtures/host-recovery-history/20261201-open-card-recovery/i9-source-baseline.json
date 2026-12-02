@@ -1,0 +1,38 @@
+{
+  "invoke_id": "design-repair-questioning-i9",
+  "pre_snapshot": {
+    "sha256": "92ae3a03a9d7df4e336ea39bfc1c73b36ac0c520e7adda568cc85a508ec62756",
+    "entries": [
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/data/model/BankInfo.ets",
+        "kind": "file",
+        "sha256": "0415c01bfcae5b62cce9f754965729515a5d6ea9f675ff1730bdeddc45376222"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+        "kind": "file",
+        "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AddCardEntryPage.ets",
+        "kind": "file",
+        "sha256": "b06696e280d9aac073ab7fc546bc7eb4d6cfa324119aed3cfa19792923598e9a"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets",
+        "kind": "file",
+        "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/HomeTabPage.ets",
+        "kind": "file",
+        "sha256": "492ba2d6abcdfb25a43b032c3113b2a21ecbd25649a6e8cb3c295b8c1a82b6b8"
+      },
+      {
+        "path": "doc/component-index.yaml",
+        "kind": "file",
+        "sha256": "4fd792c5cd51b4c918474fd0e39d002f7c80b7f0e98576de48c3e8465403824d"
+      }
+    ]
+  }
+}

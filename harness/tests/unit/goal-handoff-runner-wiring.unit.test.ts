@@ -19,10 +19,15 @@ export function runAll() {
     const verdict = source.indexOf('goalEvents.emitPhaseVerdict({ phase: family');
     const poll = source.indexOf('consumeCompletedBoundaryHandoff()', verdict);
     assert(verdict >= 0 && poll > verdict, 'handoff must poll after a real check-family result');
-    const verifier = source.indexOf('if (bound && !affected && summary?.verifier_request');
-    const verifierPoll = source.indexOf('consumeCompletedBoundaryHandoff()', verifier);
-    const reusable = source.indexOf('if (bound && !affected && !producerContinued) continue;', verifier);
-    assert(verifier >= 0 && verifierPoll > verifier && reusable > verifierPoll,
+    const verifier = source.indexOf('if (signed && verifierOrigin) {');
+    const reusable = source.indexOf('const producerContinued =', verifier);
+    const independent = source.slice(verifier, reusable);
+    const recovered = independent.lastIndexOf('restoreStageVerifierReport(');
+    const closed = independent.indexOf('finalizePhaseClosure(');
+    const verifierPoll = independent.indexOf('consumeCompletedBoundaryHandoff()');
+    const resumeWork = independent.indexOf('if (pendingVerifier || !continuationAvailable()) continue;');
+    assert(verifier >= 0 && reusable > verifier && recovered >= 0 && closed > recovered && verifierPoll > closed
+      && resumeWork > verifierPoll && independent.indexOf('current = readWork();', resumeWork) > resumeWork,
       'independent result recovery must poll before returning to reusable work');
     assert(helper.includes("type: 'handoff_requested'"), 'current owner authors requested event');
     assert(source.includes("type: 'handoff_accepted'"), 'new owner authors accepted event');
