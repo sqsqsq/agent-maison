@@ -2,10 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as YAML from 'yaml';
-import { resolveFeatureArtifact, loadFrameworkConfig, featureFilePath, catalogPath, type ArchitectureDsl } from '../../config';
+import { resolveFeatureArtifact, loadFrameworkConfig, featureFilePath, type ArchitectureDsl } from '../../config';
 import { loadWorkflowSpec } from '../../workflow-loader';
-import { loadResolvedProfile } from '../../profile-loader';
-import { tryLoadUtSourceRootResolver } from '../../profile-host-loader';
 import { loadEffectiveExecutionScope, resolveEffectiveScopeSource } from './goal-run-creation';
 import { resolveExecutionScope, findSubtractedRequiredObligations, readScopeRevisionUserControl, applyScopeUserControl, type ExecutionScope, type ExecutionScopeInput } from './execution-scope';
 import { readScopeAcceptance, collectResolvedScopeFacts, resolveChangeUnitImpactFacts, recomputeDefinitionFacts, featureTrackDeclPath } from './feature-track';
@@ -20,9 +18,8 @@ import { validateChangeUnitDesign } from './change-unit-design-gate';
 import { blueprintRefAddress } from './change-unit-model';
 import { currentScopeItems, requirementTraceability, resolveCurrentScopeSource } from './blueprint-requirement-traceability';
 import { validateChangeUnit } from './change-unit-validator';
-import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues, deriveModifiableModules } from './change-unit-feature-projection';
-import { projectImplementationModules } from './diff-scope';
-import { loadCatalog } from './catalog-parser';
+import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues } from './change-unit-feature-projection';
+import { completeModuleFields, resolveCuConstructionModules } from './cu-construction-modules';
 import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
 import { acceptanceLinkedUseCaseFailure, acceptanceUnitDeviceFocusConflict, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
@@ -42,60 +39,6 @@ import { blueprintMethodProjection, isBlueprintMethodRef, type BlueprintMethodIs
 export type BlueprintProjectionKind = 'acceptance' | 'contracts';
 /** Author-produced temporary mapping; canonical identity is filled by the accepting writer. */
 export type ChangeUnitConstructionMapping = Omit<NonNullable<ContractsSpec['change_unit']>, 'change_unit_ref'>;
-
-/** Deterministic copies never replace an authored value, including an explicit invalid one. */
-function completeModuleFields(module: BlueprintRecord, inferred: BlueprintRecord): void {
-  for (const field of ['name', 'layer', 'format', 'change_type', 'package_path']) {
-    if (module[field] === undefined && inferred[field] !== undefined) module[field] = inferred[field];
-  }
-}
-
-/** Complete module metadata only where frozen construction paths identify an authorized real module. */
-function completeConstructionModules(projectRoot: string, frameworkRoot: string, contracts: BlueprintRecord, cu: ChangeUnitArtifact,
-  resolveRef: typeof resolveComponentBlueprintRef, depend: (file: string) => void): void {
-  const originalModules = contracts.modules;
-  if (originalModules !== undefined && !Array.isArray(originalModules)) return; // The original schema reports malformed declarations.
-  const declared = asRecords(originalModules);
-  const files = new Set(resolveContractFileReferences(projectRoot, contracts as unknown as ContractsSpec).planned_files);
-  for (const rows of Object.values(asRecord(contracts.change_unit) ?? {})) for (const row of asRecords(rows)) {
-    for (const key of ['implementation_refs', 'test_refs', 'verification_refs']) for (const ref of asStrings(row[key])) {
-      files.add(ref.replace(/^planned:/, '').split('#')[0]);
-    }
-  }
-  const modules = projectImplementationModules(projectRoot).filter(module =>
-    [...files].some(file => file.startsWith(module.package_path + '/')));
-  if (!modules.length) return; // Flat software inputs have no module contract to manufacture.
-  const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
-  const utRoots = (tryLoadUtSourceRootResolver(profile.profileDir)?.(projectRoot, modules) ?? [])
-    .map(root => path.relative(projectRoot, root).replace(/\\/g, '/') + '/');
-  if (![...files].some(file => utRoots.some(root => file.startsWith(root)))) return;
-  const allowed = new Set(deriveModifiableModules(projectRoot, cu, resolveRef));
-  const catalog = loadCatalog(projectRoot);
-  depend(catalogPath(projectRoot));
-  const additions: BlueprintRecord[] = [];
-  for (const name of new Set(modules.map(module => module.name))) {
-    if (!allowed.has(name)) continue; // The existing CU write-domain check owns unauthorized paths.
-    const candidates = modules.filter(module => module.name === name);
-    const current = declared.filter(module => module.name === name
-      || module.name === undefined && candidates.some(candidate => module.package_path === candidate.package_path));
-    const cards = catalog.ok ? catalog.catalog.modules.filter(module => module.name === name) : [];
-    const missing = (why: string): never => { throw new BlueprintContentError('authority_construction_content_incomplete',
-      `plan: contracts.modules 的 ${name} 无法确定：${why}；原契约写方须在同次候选补明 name/layer/format/change_type/package_path，保持本 CU 的已授权文件范围。`); };
-    if (candidates.length !== 1 || current.length > 1 || cards.length > 1) missing(`模块归属不唯一（${candidates.map(module => module.package_path).join(', ')}）`);
-    const module = candidates[0], existing = current[0], card = cards[0];
-    if (existing && existing.package_path !== undefined && existing.package_path !== module.package_path) missing(`已有 package_path=${String(existing.package_path)} 与冻结路径所在 ${module.package_path} 错配；不得静默覆盖`);
-    if (existing) {
-      if (card && (existing.layer !== undefined && existing.layer !== card.layer
-        || existing.format !== undefined && card.format && String(existing.format).toUpperCase() !== card.format.toUpperCase())) missing('已有声明与当前模块画像不一致；由原写方核对');
-      completeModuleFields(existing, { name, layer: card?.layer, format: card?.format, change_type: 'modify', package_path: module.package_path });
-      continue;
-    }
-    if (!card?.layer || !card.format) missing(`缺少当前模块画像的 layer/format（实际路径 ${module.package_path}）`);
-    if (!module.package_path.startsWith(card.layer + '/')) missing(`模块画像 layer=${card.layer} 与实际路径 ${module.package_path} 不一致`);
-    additions.push({ name, layer: card.layer, format: card.format, change_type: 'modify', package_path: module.package_path });
-  }
-  if (additions.length) contracts.modules = [...(originalModules ?? []), ...additions];
-}
 
 function constructionMapping(projectRoot: string, feature: string, cu: ChangeUnitArtifact,
   sha: string, selected: BlueprintContentTarget[], authored?: ChangeUnitConstructionMapping, refresh?: ProjectionRefresh): ContractsSpec['change_unit'] | undefined {
@@ -815,7 +758,6 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     if (bundle.contracts) {
       const mapping = attempt(() => constructionMapping(projectRoot, feature, cu, loaded.artifactSha256, selected, authoredMapping, refreshMapping));
       if (mapping) bundle.contracts.change_unit = mapping;
-      attempt(() => completeConstructionModules(projectRoot, frameworkRoot, bundle.contracts!, cu, resolveRef, depend));
     }
     const source = `derive.blueprint-${kind}:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`;
     const acceptance = bundle.acceptance;
@@ -842,7 +784,9 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     }
     if (useCases) { useCases.feature = feature; useCases.source = `derive.blueprint-contracts:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`; }
     const artifacts: Record<string, unknown> = { ...(acceptance ? { 'acceptance@1': acceptance } : {}), ...(construction ? { 'contracts@1': construction } : {}), ...(useCases ? { 'use-cases@1': useCases } : {}) };
-    const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, { context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts });
+    const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
+      context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts,
+    }, contracts => attempt(() => resolveCuConstructionModules(projectRoot, frameworkRoot, contracts, cu, resolveRef, depend)));
     for (const issue of parsed.shape_issues ?? []) {
       fail('authority_projection_shape_invalid', issue, [], !!authoredMapping && issue.includes('$.change_unit'));
     }

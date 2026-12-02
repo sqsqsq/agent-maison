@@ -12,6 +12,8 @@
 
 import * as fs from 'fs';
 import { implementationFiles } from './diff-scope';
+import type { CuModuleProjection } from './cu-construction-modules';
+import { asRecord } from './component-blueprint-model';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { TextDecoder } from 'util';
@@ -185,8 +187,8 @@ export class SpecLoader {
   // 功能级规约
   // --------------------------------------------------------------------------
 
-  loadFeatureSpec(feature: string, resolved?: ResolvedPhaseInputs): FeatureSpec {
-    return this.loadArtifacts(feature, resolved) as FeatureSpec;
+  loadFeatureSpec(feature: string, resolved?: ResolvedPhaseInputs, projectModules?: CuModuleProjection): FeatureSpec {
+    return this.loadArtifacts(feature, resolved, projectModules) as FeatureSpec;
   }
 
   loadRequestArtifacts(resolved: ResolvedPhaseInputs): Omit<FeatureSpec, 'feature'> {
@@ -194,7 +196,7 @@ export class SpecLoader {
     return this.loadArtifacts(undefined, resolved);
   }
 
-  private loadArtifacts(feature: string | undefined, resolved?: ResolvedPhaseInputs): Omit<FeatureSpec, 'feature'> & { feature?: string } {
+  private loadArtifacts(feature: string | undefined, resolved?: ResolvedPhaseInputs, projectModules?: CuModuleProjection): Omit<FeatureSpec, 'feature'> & { feature?: string } {
     if (resolved && ('feature' in resolved.context.subject ? resolved.context.subject.feature !== feature : !!feature)) {
       throw new Error('[spec-loader] resolved input subject mismatch');
     }
@@ -202,10 +204,23 @@ export class SpecLoader {
     const read = <T>(name: string, artifact: string, issues: string[]): T | null => {
       const ownOutput = feature !== undefined && resolved?.context.required_outputs.includes(name);
       const file = path.join(featureDir, name);
-      const raw = !resolved || ownOutput
+      let raw = !resolved || ownOutput
         ? (fs.existsSync(file) ? this.loadYamlMappingOrNull<unknown>(file, issues) : null)
         : resolved.artifacts[artifact];
       if (raw === undefined || raw === null) return null;
+      // Resolve raw CU contracts before validation. Already bound inputs carry the
+      // producer's result, including the candidate's unpublished module ownership.
+      if (artifact === 'contracts@1' && feature && (projectModules || ownOutput || !resolved?.values.contracts)) {
+        const record = asRecord(raw);
+        if (record && (projectModules || record.change_unit)) {
+          try {
+            const modules = projectModules ? projectModules(record)
+              : (require('./cu-construction-modules') as typeof import('./cu-construction-modules'))
+                .resolveBoundCuModules(this.projectRoot, this.frameworkRoot, feature, record);
+            if (modules !== undefined) raw = { ...record, modules };
+          } catch (error) { issues.push(`${name}: ${(error as Error).message}`); }
+        }
+      }
       const parsed = resolveArtifactContent(artifact, raw, { frameworkRoot: this.frameworkRoot });
       issues.push(...parsed.issues.map(issue => `${name} ${issue.path}: ${issue.message}`));
       return (parsed.value ?? null) as T | null;

@@ -224,7 +224,19 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const test = '02-Feature/ledger/src/ohosTest/ets/test/ledger.test.ets';
     fs.mkdirSync(path.dirname(path.join(f.root, test)), { recursive: true });
     fs.writeFileSync(path.join(f.root, test), '// frozen test target\n');
-    (contracts.files as string[]).push(test);
+    const source = '02-Feature/ledger/src/main/ets/LedgerFeature.ets';
+    // The design may precede implementation. Only the package directory and the unit
+    // obligation exist when the CU's construction contract is first projected.
+    const originalMapping = structuredClone(contracts.change_unit);
+    const originalFiles = [...contracts.files as string[]];
+    contracts.files = [...originalFiles.filter(file => !file.startsWith('test/')), source];
+    const mapping = asRecord(contracts.change_unit)!;
+    for (const group of ['predicate_mappings', 'provide_mappings', 'design_ref_mappings']) {
+      for (const row of asRecords(mapping[group])) {
+        const field = group === 'design_ref_mappings' ? 'verification_refs' : 'test_refs';
+        row[field] = ['planned:doc/testing/test-plan.md'];
+      }
+    }
     const catalogFile = path.join(f.root, 'doc/module-catalog.yaml');
     const catalog = YAML.parse(fs.readFileSync(catalogFile, 'utf8'));
     Object.assign(catalog.modules[0], { format: 'HAR', entry_file: '02-Feature/ledger/src/main/ets/index.ets' });
@@ -235,6 +247,24 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const generated = read();
     assert.equal(generated.state, 'resolved', generated.detail);
     assert.deepEqual((generated.value as ContractsSpec).modules, [{ name: 'ledger', layer: '02-Feature', format: 'HAR', change_type: 'modify', package_path: '02-Feature/ledger' }]);
+    assert(asRecords(asRecord(generated.artifacts?.['acceptance@1'])?.criteria).some(item => item.ut_layer === 'unit'));
+    const loader = new SpecLoader(f.root, undefined, undefined, frameworkRoot);
+    for (const phase of ['coding', 'ut']) {
+      const materialized = { ...(generated.value as ContractsSpec), modules: [] };
+      const inputs = { phase, context: { schema_version: '1.1' as const, subject: { feature: f.feature },
+        obligations: {}, required_outputs: [] }, values: {}, artifacts: { ...generated.artifacts, 'contracts@1': materialized } };
+      const spec = loader.loadFeatureSpec(f.feature, inputs);
+      assert.deepEqual(spec.shape_issues ?? [], []);
+      assert.deepEqual(spec.contracts?.modules, (generated.value as ContractsSpec).modules, phase);
+      assert.deepEqual(materialized.modules, [], 'resolution must leave the supplied contract intact');
+    }
+    contracts.change_unit = originalMapping;
+    const predicate = asRecords(asRecord(originalMapping)?.predicate_mappings)[0];
+    predicate.test_refs = [`planned:${test}`];
+    contracts.files = [...originalFiles, source, test]; save();
+    const withExplicitTest = read();
+    assert.equal(withExplicitTest.state, 'resolved', withExplicitTest.detail);
+    assert.deepEqual((withExplicitTest.value as ContractsSpec).modules, (generated.value as ContractsSpec).modules);
     contracts.modules = [{ name: 'ledger', package_path: '02-Feature/ledger', change_type: 'add' }]; save();
     const authoredBytes = fs.readFileSync(f.blueprintFile);
     const partial = read(); assert.equal(partial.state, 'resolved', partial.detail);

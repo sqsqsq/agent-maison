@@ -1,3 +1,4 @@
+import { tryParseCuFeatureId } from '../../../harness/scripts/utils/feature-identity';
 import { implementationFiles, projectImplementationModules } from '../../../harness/scripts/utils/diff-scope';
 // hmos-app / ArkTS 宿主：coding 阶段结构/追溯中与工具链绑定的规则（根 check-coding 仅编排）。
 
@@ -1204,7 +1205,7 @@ function buildCompileFailDetails(
 /** profile 侧：真实编译闭环 + 失败归因 + 依赖自动安装（原根目录 checkCodingHvigorBuild）。 */
 function checkCodingCompile(ctx: CheckContext): CheckResult[] {
   const contracts = ctx.featureSpec.contracts;
-  const modules = actualConstructionModules(ctx);
+  const modules = constructionModules(ctx);
   if (modules.length === 0 && !isCapabilitySkipped(ctx.resolvedProfile, 'coding.compile')) {
     const desc =
       ruleDesc(ctx, 'structure_checks', 'coding_compile') ||
@@ -1403,8 +1404,10 @@ export function compileProject(ctx: ProjectCompileContext): ProjectCompileResult
   }), execution: res };
 }
 
-function actualConstructionModules(ctx: CheckContext): ContractsSpec['modules'] {
+function constructionModules(ctx: CheckContext): ContractsSpec['modules'] {
   const contracts = ctx.featureSpec.contracts;
+  // The bound CU contract already includes the owners of its frozen construction files.
+  if (tryParseCuFeatureId(ctx.feature)) return contracts?.modules ?? [];
   const files = implementationFiles(ctx.projectRoot, ctx.feature, contracts, process.env.MAISON_GOAL_RUN_ID?.trim());
   return projectImplementationModules(ctx.projectRoot, contracts?.modules)
     .filter(module => contracts?.modules?.some(hint => hint.package_path === module.package_path)
@@ -1422,7 +1425,7 @@ function actualConstructionModules(ctx: CheckContext): ContractsSpec['modules'] 
 
 function runStructureChecks(ctx: CheckContext, analyses: FileAnalysis[]): CheckResult[] {
   if (ctx.featureSpec.contracts) ctx = { ...ctx, featureSpec: { ...ctx.featureSpec,
-    contracts: { ...ctx.featureSpec.contracts, modules: actualConstructionModules(ctx) } } };
+    contracts: { ...ctx.featureSpec.contracts, modules: constructionModules(ctx) } } };
   const out: CheckResult[] = [];
   out.push(...checkNoHardcodedStrings(ctx, analyses));
   // resource_integrity 已退役：资源合法性唯一真源=coding_compile 真实构建
