@@ -5,13 +5,17 @@ import * as path from 'path';
 import * as os from 'os';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
+import { gunzipSync } from 'zlib';
 import * as YAML from 'yaml';
 import { loadScopeRevisions } from '../../scripts/utils/goal-run-creation';
 import { effectiveScopeView, authorizedScopePhases } from '../../scripts/utils/execution-scope';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { constructionWriteChain } from '../../scripts/utils/design-questioning-construction';
-import { questioningDependencyChanges } from '../../scripts/utils/design-repair-unattended';
+import { assessDesignQuestioning, questioningDependencyChanges, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
+import { mandatoryQuestioningScopes, readSignedQuestioningScopes, selectQuestioningScopes } from '../../scripts/utils/blueprint-questioning';
+import { blueprintIdentityIssues } from '../../scripts/utils/blueprint-addressing';
+import { parseIssueVerificationBlock } from '../../scripts/utils/repair-candidates';
 import { auditHostHistory, type HistoryEvent } from '../utils/host-history-audit';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -26,8 +30,157 @@ export function readHostHistory(suffix: string, group = '20261016') {
 const acceptanceHistoryRoot = path.join(historyRoot, '20261130-acceptance-closure');
 const acceptanceHistoryText = (name: string): string => fs.readFileSync(path.join(acceptanceHistoryRoot, name), 'utf8');
 const acceptanceHistoryJson = (name: string) => JSON.parse(acceptanceHistoryText(name));
+const december2Root = path.join(historyRoot, '20261202-open-card-recovery');
+const december2Bytes = (name: string) => fs.readFileSync(path.join(december2Root, name));
+const december2Json = (name: string) => JSON.parse(december2Bytes(name).toString('utf8'));
+const december2Events = (name: string) => december2Bytes(name).toString('utf8').trim().split('\n').map(line => JSON.parse(line));
+const designRoutingRoot = path.join(historyRoot, '20261202-523706-design-routing');
+const designRoutingJson = (name: string) => JSON.parse(fs.readFileSync(path.join(designRoutingRoot, name), 'utf8'));
 
 const cases: Array<{ name: string; run(): void }> = [
+  { name: '523706 authority collision locates both original records and a clean unchanged answer is reusable', run() {
+    const facts = YAML.parse(fs.readFileSync(path.join(designRoutingRoot, 'duplicate-home-card-mode.yaml'), 'utf8'));
+    const local = { node_id: 'same-local', acceptance: { criteria: [{ id: 'AC-01' }] } };
+    const before = { blueprint_id: 'bc-openCard-2', discovery: { facts }, design_views: [
+      { view_id: 'logical', applicability: 'applicable', nodes: [local] },
+      { view_id: 'development', applicability: 'applicable', nodes: [structuredClone(local)] },
+    ] };
+    const [collision, ...unrelated] = blueprintIdentityIssues(before);
+    assert.equal(unrelated.length, 0);
+    assert.equal(collision.id, 'blueprint_address_duplicate');
+    assert.match(collision.message, /facts\[0\]\.fact_id.*来源\/引用=.*HomeRepository\.ets.*facts\[1\]\.fact_id.*来源\/引用=.*HomeRepository\.ets/);
+    assert.deepEqual(collision.evidence, ['bc-openCard-2/fact:fact.code.home-card-mode']);
+    assert.equal(blueprintIdentityIssues({ data_domains: [
+      { data_domain_id: 'ledger' }, { data_domain_id: 'data_domain:ledger' },
+    ] }).length, 1, 'the selector compares equivalent data-domain aliases in one authority domain');
+    const clean = structuredClone(before);
+    clean.discovery.facts[1].fact_id = 'fact.code.home-card-mode-source';
+    assert.deepEqual(blueprintIdentityIssues(clean), []);
+    const previous = { items: mandatoryQuestioningScopes(clean).map(scope_ref => ({
+      scope_ref, scope_kind: 'view', disposition: 'open_decision', question: '原术语待定', answer: '保留约束',
+      evidence_refs: ['design.yaml'], verification_refs: ['doc/original.md'],
+    })) };
+    assert(previous.items.length > 0);
+    assert(selectQuestioningScopes(before, clean, previous).length > 0, 'ambiguous old identity cannot sign the repaired blueprint');
+    assert.deepEqual(selectQuestioningScopes(clean, clean, previous), []);
+  } },
+  { name: '523706 pending candidate refers to the blueprint bytes written by the same recorded design author', run() {
+    const pending = designRoutingJson('candidate-blueprint-ref.json');
+    const author = designRoutingJson('author-candidate-handback.json');
+    const source = JSON.parse(fs.readFileSync(path.join(historyRoot, 'sources.json'), 'utf8')).files.find((entry: { file: string }) =>
+      entry.file === '20261202-523706-design-routing/candidate-blueprint-ref.json');
+    const [candidate, blueprint] = author.owned;
+    assert.equal(author.invoke_id, 'initial-design-author-i20');
+    assert(candidate.path.endsWith('/change-unit-candidates.json') && candidate.post_sha256 === source.source_sha256);
+    assert(blueprint.path.endsWith('/component-blueprint.yaml') && `sha256:${blueprint.post_sha256}` === pending.component_blueprint_ref.artifact_sha256);
+    assert.equal(pending.component_blueprint_ref.revision, 2);
+  } },
+  { name: '12-02 field refusals and point verdicts preserve the actual scope and failed terminal', run() {
+    const phases = ['spec', 'plan', 'testing'];
+    const refusals = phases.map(phase => december2Events(phase + '-refusal.jsonl')[0]);
+    assert.deepEqual(refusals.map(row => row.phase), phases);
+    assert(refusals.every(row => row.decision.startsWith('declined:') && row.must_review));
+    const verdicts = parseIssueVerificationBlock(december2Bytes('i9-verdicts.md').toString('utf8'));
+    assert(verdicts.ok, verdicts.reason);
+    assert.equal(verdicts.entries.filter(row => row.issue === 'open_finding:CR-001').length, 5);
+    assert.equal(verdicts.entries.filter(row => row.issue === 'open_finding:CR-003').length, 1);
+    assert(verdicts.entries.every(row => row.verdict === 'confirmed' && row.repair_owner === undefined));
+    for (const refusal of refusals) {
+      assert.equal(verdicts.entries.filter(row => row.evidence?.includes(refusal.gate_id.split(':')[1])).length, 1);
+    }
+    const field = december2Events('field-scope-revisions.jsonl');
+    const [controlled] = december2Events('controlled-scope-revision-6.jsonl');
+    assert.deepEqual(field.map(row => [row.revision_index, row.trigger.phase]), [[5, 'review'], [6, 'spec'], [7, 'review']]);
+    assert.deepEqual(controlled.trigger, { phase: 'plan', check_id: 'design_scope_facts' });
+    assert.equal(controlled.revision_index, 6);
+    assert.equal(controlled.previous_scope_fingerprint, field[1].previous_scope_fingerprint);
+    assert.deepEqual(controlled.reused_phases[0].obligation_ids, ['design-context:candidate', 'design-decision:CR-003']);
+    assert.notEqual(controlled.relevant_obligations[0].contracts[0], field[1].relevant_obligations[0].contracts[0]);
+    const [halt, childEnd] = december2Events('field-cu-terminal.jsonl');
+    const [rootEnd] = december2Events('field-root-terminal.jsonl');
+    assert.equal(halt.phase, 'spec');
+    assert.equal(halt.design_authority, undefined);
+    assert([halt, childEnd, rootEnd].every(row => row.halt_reason === 'declared_product_layer_missing'));
+    assert([childEnd, rootEnd].every(row => row.status === 'HALTED'));
+  } },
+  { name: '12-02 original construction writes leave only real design and dependency changes in repair questioning', run() {
+    const signing = december2Json('i10-signing.json');
+    const pre = december2Json('i10-snapshot.json');
+    const observation = december2Json('control-comparison-signing.json');
+    const observed = december2Json('control-comparison-snapshot.json');
+    const manifest = december2Json('questioning-cu-identity.json');
+    assert.equal(manifest.delivery_origin.run_id, signing.run_id);
+    const events: GoalRunEvent[] = december2Events('r5-construction-writes.jsonl');
+    const original = YAML.parse(gunzipSync(december2Bytes('i10-preimage.yaml.gz')).toString('utf8'));
+    const previous = JSON.parse(gunzipSync(december2Bytes('published-questioning.json.gz')).toString('utf8'));
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'open-card-repair-questioning-'));
+    const index = 'doc/component-index.yaml';
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'doc'));
+      fs.writeFileSync(path.join(projectRoot, index), gunzipSync(december2Bytes('component-index.yaml.gz')));
+      fs.writeFileSync(path.join(projectRoot, 'doc/module-catalog.yaml'), YAML.stringify({ modules: [
+        { name: 'CommUI', layer: '05-SystemBase', format: 'HAR' }, { name: 'WalletMain', layer: '02-Feature', format: 'HAR' },
+      ] }));
+      const writes = constructionWriteChain([{ manifest, events }], signing.ts, observation.ts);
+      const anchors = structuredClone(original);
+      const ac29 = anchors.design_views[0].nodes[0].acceptance.criteria.find((row: { id: string }) => row.id === 'AC-29');
+      assert(ac29);
+      assert.equal(ac29.checkpoint.forbidden_element_ids, undefined);
+      ac29.checkpoint.forbidden_element_ids = december2Json('control-ac29-anchor.json');
+      const moduleBoundaries = structuredClone(original);
+      moduleBoundaries.app_lens.module_boundaries.answer += '（受控的独立变化）';
+      const blueprintPath = path.join(projectRoot, 'doc/design-repair/component-blueprint.yaml');
+      const priorBoundary = { signedBoundary: { ...pre.boundary, projectRoot }, snapshotOptions: pre.options,
+        observedSnapshotBoundary: { ...observed.boundary, projectRoot }, observedSnapshotOptions: observed.options };
+      const compare = (blueprint: typeof original, constructionWrites?: typeof writes, observedSnapshot = observed.snapshot) =>
+        assessDesignQuestioning({ projectRoot, blueprintPath,
+          blueprint, beforeDocument: original, previous, beforeSnapshot: pre.snapshot, observedSnapshot,
+          ...priorBoundary, constructionWrites });
+      const oldComparison = compare(original);
+      const oldAnchorScopes = compare(anchors).selectedScopes;
+      assert.equal(oldComparison.selectedScopes.length, 20);
+      assert.equal(oldAnchorScopes.length, 21);
+      assert.equal(oldComparison.affectedDependencies.length, 8);
+      for (const dependency of oldComparison.affectedDependencies) {
+        const relative = path.relative(projectRoot, dependency.path).replace(/\\/g, '/');
+        const earlier = pre.snapshot.entries.find((row: { path: string }) => row.path === relative);
+        assert(writes(relative, earlier.sha256, dependency.sha256), relative);
+      }
+      const unchanged = compare(original, writes);
+      assert.deepEqual(unchanged.affectedDependencies.flatMap(dep => dep.references ?? []), [index]);
+      assert.deepEqual(unchanged.selectedScopes, ['view:development']);
+      const six = compare(anchors, writes).selectedScopes;
+      assert.deepEqual(six, ['view:logical', 'view:runtime', 'flow:open-card-persist',
+        'view:development', 'relation:rel.flow-to-result-page', 'app_lens:data_producers_consumers']);
+      assert.deepEqual(compare(moduleBoundaries, writes, pre.snapshot).selectedScopes, ['app_lens:module_boundaries']);
+
+      type Answer = { scope_ref: string };
+      const answers: Answer[] = previous.items;
+      const replay = { projectRoot, blueprintPath, blueprint: anchors, beforeDocument: anchors,
+        beforeBlueprint: YAML.stringify(anchors), previousBlueprint: original, previousSnapshot: pre.snapshot, previous,
+        preSnapshot: observed.snapshot, postSnapshot: observed.snapshot, observedSnapshot: observed.snapshot,
+        providerId: 'design-repair-questioning', completed: true, previousComparison: { ...priorBoundary, constructionWrites: writes },
+        output: JSON.stringify({ items: answers.filter(item => six.includes(item.scope_ref)) }) };
+      const replayed = reusableDesignQuestioning(replay);
+      assert((replayed?.items as Answer[]).some(item => item.scope_ref === 'view:deployment'));
+      const signedOldRequest = readSignedQuestioningScopes(observed.signedScopesMaterial);
+      assert(signedOldRequest);
+      assert.deepEqual([...signedOldRequest.keys()], oldAnchorScopes);
+      const signedReplay = reusableDesignQuestioning({ ...replay, signedScopes: signedOldRequest });
+      assert(!(signedReplay?.items as Answer[]).some(item => item.scope_ref === 'view:deployment'));
+
+      const file = oldComparison.affectedDependencies.find(dep => !dep.references)!;
+      const relative = path.relative(projectRoot, file.path).replace(/\\/g, '/');
+      const earlier = pre.snapshot.entries.find((row: { path: string }) => row.path === relative);
+      const future = [...events,
+        { type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'control-after-request', ts: '2026-12-02T12:00:00.000Z' },
+        { type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'control-after-request', ts: '2026-12-02T12:01:00.000Z',
+          owned: [{ path: relative, pre_sha256: file.sha256, post_sha256: 'a'.repeat(64) }] },
+      ] as GoalRunEvent[];
+      assert.equal(constructionWriteChain([{ manifest, events: future }], signing.ts)(relative, earlier.sha256, file.sha256), undefined);
+      assert(constructionWriteChain([{ manifest, events: future }], signing.ts, observation.ts)(relative, earlier.sha256, file.sha256));
+    } finally { fs.rmSync(projectRoot, { recursive: true, force: true }); }
+  } },
   { name: 'open-card original CU writes explain the i14 source and component-index recheck', run() {
     const history = path.join(historyRoot, '20261201-open-card-recovery');
     const raw = (file: string) => fs.readFileSync(path.join(history, file), 'utf8');

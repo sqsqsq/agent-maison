@@ -14,7 +14,7 @@ import { loadFrameworkConfig } from '../../config';
 import { validateProjectRelativePath } from './project-relative-path';
 import { VALID_UT_LAYERS } from './acceptance-layering';
 import { validateLiteSchema } from './lite-json-schema';
-import { stableAddressIndex } from './blueprint-addressing';
+import { blueprintIdentityIssues, stableAddressIndex } from './blueprint-addressing';
 import { validateBlueprintProvenance } from './blueprint-provenance';
 import { validateBlueprintViews } from './blueprint-views';
 import { validateBlueprintContracts } from './blueprint-contracts';
@@ -76,11 +76,7 @@ export function validateComponentBlueprintUpstream(
   if (blueprint.artifact !== BLUEPRINT_ARTIFACT) {
     out.push(issue('component_blueprint_artifact_invalid', '$.artifact', `artifact 必须为 ${BLUEPRINT_ARTIFACT}。`));
   }
-  try {
-    stableAddressIndex(blueprint);
-  } catch (error) {
-    out.push(issue('blueprint_address_duplicate', '$', (error as Error).message));
-  }
+  out.push(...blueprintIdentityIssues(blueprint));
   const discovery = asRecord(blueprint.discovery);
   const computedSourceFingerprint = fingerprintDiscoverySources(asRecords(discovery?.facts), currentScopeItems(blueprint));
   if (discovery?.source_fingerprint !== computedSourceFingerprint || blueprint.source_fingerprint !== computedSourceFingerprint) {

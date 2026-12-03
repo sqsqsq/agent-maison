@@ -10,6 +10,7 @@ export interface BlueprintIssue {
   severity: BlueprintSeverity;
   path: string;
   message: string;
+  evidence?: string[];
 }
 
 export type BlueprintRecord = Record<string, unknown>;

@@ -4129,6 +4129,266 @@
         "entire file (selected keys and rows)"
       ],
       "transformation": "Both blocker answers in original order; omit unrelated scopes and fields; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/spec-refusal.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/spec/headless-assumptions.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "d8164ab960a88654b91309fee4faaf2bd28dc828f83d22731b291486bc22b4f4",
+      "bytes": 1739,
+      "source_sha256": "d8164ab960a88654b91309fee4faaf2bd28dc828f83d22731b291486bc22b4f4",
+      "source_lines": [
+        "1"
+      ],
+      "transformation": "Entire field ledger for this phase (one refusal); LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/plan-refusal.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/plan/headless-assumptions.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "96da37df676a766261e6a04fc7b209fdda02c93937c77c9fdc31e40f056cdd50",
+      "bytes": 1468,
+      "source_sha256": "96da37df676a766261e6a04fc7b209fdda02c93937c77c9fdc31e40f056cdd50",
+      "source_lines": [
+        "1"
+      ],
+      "transformation": "Entire field ledger for this phase (one refusal); LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/testing-refusal.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/testing/headless-assumptions.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "356ddb6f2f344231dc1000b42d254a7d9a05119f127edf4f302b98cdbbc91b3c",
+      "bytes": 1445,
+      "source_sha256": "356ddb6f2f344231dc1000b42d254a7d9a05119f127edf4f302b98cdbbc91b3c",
+      "source_lines": [
+        "1"
+      ],
+      "transformation": "Entire field ledger for this phase (one refusal); LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/i9-verdicts.md",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/phases/review/review-i9/independent-review-report.md",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "36ae866287a33eb74c70c0cc72c49907ddecfcdf52e617dbcd9d98ae5a4efb61",
+      "bytes": 14977,
+      "source_sha256": "37eb781726bec9bf4af6b5011a76d48c188028fb6b9775b5432a8566a69cd9e5",
+      "source_lines": [
+        "317-394"
+      ],
+      "transformation": "Exact i9 summary and full issue-verification block; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/field-scope-revisions.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "0c3d0378368640d455d2efbd495685ccb40295619d8b555f8685852fa3a664d0",
+      "bytes": 3203,
+      "source_sha256": "45c6bd5884fb0612acca47c00a19651ed972ed803bfeaef05af6cce7cf4daebd",
+      "source_lines": [
+        "1034",
+        "1357",
+        "1501"
+      ],
+      "transformation": "Field scope revisions 5, 6 and 7. Keep triggers, phase chain, reuse and relevant obligations/fingerprints; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/controlled-scope-revision-6.jsonl",
+      "source": "D:/maison-audit-o3uq4mm8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "ca049a89d6d05f83365ca946842731bed4763b40e659e4e6f2a9ca332626909e",
+      "bytes": 1356,
+      "source_sha256": "02c299b71878a5a3804cea454464c2785cec075dcac8b7f67f4c66ab854d81e4",
+      "source_lines": [
+        "1035"
+      ],
+      "transformation": "Isolated CR-003 module control produced by the real scope writer. Keep trigger, phase chain, reuse and relevant obligations/fingerprints; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/field-cu-terminal.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "98302585fca2fdace4011940567e7e75fa3a5953ffc580bfb489cde04dfd9e74",
+      "bytes": 572,
+      "source_sha256": "45c6bd5884fb0612acca47c00a19651ed972ed803bfeaef05af6cce7cf4daebd",
+      "source_lines": [
+        "1513-1514"
+      ],
+      "transformation": "Exact field halt and run end; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/field-root-terminal.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "f47c9f532c2791e9af98d10c3e86f45370d33880726527e6dd034e2c601e5171",
+      "bytes": 373,
+      "source_sha256": "a6491de7e93746f9c018b89ff810d3d387413b8a59f8fc07fb8b1441fa394093",
+      "source_lines": [
+        "54"
+      ],
+      "transformation": "Exact field root run end; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/i10-preimage.yaml.gz",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/phases/initial-design-questioning/initial-design-questioning-i10/blueprint-before.yaml",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "e626589e906b0dcb62a877de0fe9d5e2d1544e6ec560f5edfc25068b8d33c440",
+      "bytes": 66931,
+      "source_sha256": "445634b06a64d216dccd0924b01c7c78f15c6b1465ae576ecbd3734037fef26a",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "Signed independent blueprint preimage, gzip of exact source bytes"
+    },
+    {
+      "file": "20261202-open-card-recovery/i10-snapshot.json",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/phases/initial-design-questioning/initial-design-questioning-i10/request-e1.json",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "016100267827cbe5b7d779223f0b74b72d55cc8c99329c8c9eb0a257d3333d90",
+      "bytes": 6790,
+      "source_sha256": "486d1e23eb72346bbed370b270c8fa695bedb4aebd5269db7705ce00d72a951e",
+      "source_lines": [
+        "pre_snapshot.entries (27 comparison paths)",
+        "write_boundary.{executionRole,protectedRoots,immutableInputPaths}",
+        "snapshot_options"
+      ],
+      "transformation": "i10 field signature subject, filtered to comparison dependency entries. Whole snapshot digest remains the original; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/published-questioning.json.gz",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "8dc11a8e3d1d668dd908da9bec65704a9c8ff9776fa3d74089e8e4cb388db5e1",
+      "bytes": 14445,
+      "source_sha256": "445634b06a64d216dccd0924b01c7c78f15c6b1465ae576ecbd3734037fef26a",
+      "source_lines": [
+        "review_summary.questioning"
+      ],
+      "transformation": "Published independent answers extracted from canonical blueprint; gzip of LF JSON"
+    },
+    {
+      "file": "20261202-open-card-recovery/control-comparison-snapshot.json",
+      "source": "D:/maison-audit-o3uq4mm8/design-wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/phases/design-repair-questioning/design-repair-questioning-i19/request-e3.json",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "ad32d68e2aada6e0e36e9864246840e95cdd794ce5da9275f1a04b6b04f3a306",
+      "bytes": 11437,
+      "source_sha256": "5a4b3e297ced2ccf768bfe24c752c197ef5ecf0c2d6972c3842e932fa8d897c6",
+      "source_lines": [
+        "pre_snapshot.entries (27 comparison paths)",
+        "write_boundary.{executionRole,protectedRoots,immutableInputPaths}",
+        "snapshot_options"
+      ],
+      "transformation": "Earlier isolated design repair request i19. Keep actual signed scopes; filter snapshot to comparison dependency entries and preserve whole snapshot digest; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/component-index.yaml.gz",
+      "source": "D:/maison-audit-o3uq4mm8/design-wallet/doc/component-index.yaml",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "59d7236d44f87bf7b8346ce9590452ff2800828d90f5e12de03f034d2becf43c",
+      "bytes": 1130,
+      "source_sha256": "1c8f7554ec3ca8f7226b0f508bd52dfffe19eb38dc983eec754fbfff8c6e2e6f",
+      "source_lines": [
+        "entire file"
+      ],
+      "transformation": "Isolated R5 observation, gzip of exact index bytes to preserve the signed digest"
+    },
+    {
+      "file": "20261202-open-card-recovery/control-ac29-anchor.json",
+      "source": "D:/maison-audit-o3uq4mm8/design-wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/design-repair/component-blueprint.yaml",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "eff68de1ef8c5a718774030d45f7e370cf1ac2ce99d41dd8940f21fec86c57c6",
+      "bytes": 32,
+      "source_sha256": "9b4f7775bb5e42320693fe0cdd67c9dc9ee35ce8430c5a0073d0412c5235dabd",
+      "source_lines": [
+        "1381-1382"
+      ],
+      "transformation": "AC-29 controlled forbidden_element_ids only. Placeholder is a comparison input; no independent result or publication"
+    },
+    {
+      "file": "20261202-open-card-recovery/questioning-cu-identity.json",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/manifest.json",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "9cb94e0df7d2c2e63f1817952635290a3e83ccfbe7fd8cf3e6925e1b7f5847d8",
+      "bytes": 204,
+      "source_sha256": "cdbfa3113f6025924c1eddcfc035f980679c2dbe78004f2d679dfa4cde0ae000",
+      "source_lines": [
+        "run_id",
+        "feature",
+        "delivery_origin"
+      ],
+      "transformation": "Immutable root/child relationship, omit unrelated manifest and the original requirement; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/i10-signing.json",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "92d5c2b7ec4007792073bc4548141baa4bbe38d3beeea3d581ba35797686d8fc",
+      "bytes": 405,
+      "source_sha256": "a6491de7e93746f9c018b89ff810d3d387413b8a59f8fc07fb8b1441fa394093",
+      "source_lines": [
+        "44"
+      ],
+      "transformation": "Original initial questioning identity, request and timestamp; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/control-comparison-signing.json",
+      "source": "D:/maison-audit-o3uq4mm8/design-wallet/doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "207cc2e0571fa31f2faa800ff56d6bb387ad3cab143ff450ba4fa3476372677c",
+      "bytes": 362,
+      "source_sha256": "df85567ceb2d28940f2081137d07d81b85014da1ca4349ced6e4c414bc27c2a2",
+      "source_lines": [
+        "56"
+      ],
+      "transformation": "Isolated repair questioning identity, request and timestamp; LF"
+    },
+    {
+      "file": "20261202-open-card-recovery/r5-construction-writes.jsonl",
+      "source": "D:/1.code/.maison-41d07c6b-3f8524e8/wallet/doc/features/bc-openCard-2/cu-open-card-flow/goal-runs/20261202T061411Z-22b99c/events.jsonl",
+      "acquired_at": "2026-12-02T14:07:02.862Z",
+      "sha256": "07567bfa487899a6b05fad5f353b1293f3d36884f452451cdb51c34052396012",
+      "bytes": 24618,
+      "source_sha256": "45c6bd5884fb0612acca47c00a19651ed972ed803bfeaef05af6cce7cf4daebd",
+      "source_lines": [
+        "1-1034 (session boundaries and selected writes/invocations)"
+      ],
+      "transformation": "Rooted field CU write windows through R5 for seven source files and component-index. Retain original writer preimages and hashes, omit unrelated rows; LF"
+    },
+    {
+      "file": "20261202-523706-design-routing/duplicate-home-card-mode.yaml",
+      "source": "D:/maison-audit-523706-eqrerh76/wallet/doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+      "sha256": "320201e96cd50c8b9578ac26ef1176bde9ec7ce3074565536a50e5f20fde63ee",
+      "bytes": 1201,
+      "source_sha256": "35e46686ad991c62ae6b9b23a7f5dc7755597e89d87a1b016f538d2e521b955e",
+      "source_lines": ["1421-1433", "1807-1820"],
+      "transformation": "Both complete conflicting discovery facts in original order; common sequence indentation removed, LF"
+    },
+    {
+      "file": "20261202-523706-design-routing/ac-11.yaml",
+      "source": "D:/maison-audit-523706-eqrerh76/wallet/doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+      "sha256": "2f0da951db00e8414f485713da70bd7518a76c95862eff472fabd2c5d9348dde",
+      "bytes": 982,
+      "source_sha256": "35e46686ad991c62ae6b9b23a7f5dc7755597e89d87a1b016f538d2e521b955e",
+      "source_lines": ["3806-3831"],
+      "transformation": "AC-11 criterion and checkpoint, common mapping indentation and sequence prefix removed, LF"
+    },
+    {
+      "file": "20261202-523706-design-routing/candidate-blueprint-ref.json",
+      "source": "D:/maison-audit-523706-eqrerh76/wallet/doc/features/bc-openCard-2/blueprint/change-unit-candidates.json",
+      "sha256": "1dfd9f38386bf68f6a3d44d9f392a695029f2da30b35ddce31c2aadb065be980",
+      "bytes": 490,
+      "source_sha256": "c3604a103ee26d20b339aa9c915e5f34848b641ccd23d9341975c6c805d3557d",
+      "source_lines": ["8", "11-22"],
+      "transformation": "Keep original CU identifier and complete component_blueprint_ref, re-indent as standalone JSON object, LF"
+    },
+    {
+      "file": "20261202-523706-design-routing/author-candidate-handback.json",
+      "source": "D:/maison-audit-523706-eqrerh76/wallet/doc/features/bc-openCard-2/goal-runs/20261202T122131Z-523706/events.jsonl",
+      "sha256": "8b7ef2cc8d451818064ae7c248c69107da4046c3d9401a51c4eebfc43ed09c6b",
+      "bytes": 1096,
+      "source_sha256": "76b04f66d48198e23d213a736f61dec5f9d8b2973ea03cdc862f7a4b51bdb86c",
+      "source_lines": ["101"],
+      "transformation": "Keep the original author write event and its blueprint and pending-candidate writes; omit the review projection write from owned, LF"
     }
   ]
 }

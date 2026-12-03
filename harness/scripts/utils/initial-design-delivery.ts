@@ -34,7 +34,7 @@ import { deriveChangeUnitProgressionDecision, inspectActiveChangeUnitRuns } from
 import { profileHasDesignLens } from './blueprint-provider-boundary';
 import { loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, sessionReportInputPath, sessionExecutionForInvoke, type SessionExecutionReport } from './session-execution-handoff';
-import { readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
+import { deliveryDesignHalt, readChildDesignRepairResults, readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
 import { independentQuestioningBlockers } from './blueprint-questioning';
 import { describeQuestioningChanges, renderQuestioningResultInstructions, QUESTIONING_REPAIR_SOURCE_ORDER } from './blueprint-questioning';
 import { extractProviderFinalText } from './codex-terminal-events';
@@ -53,6 +53,7 @@ import { prepareDesignExtensions, renderDesignExtensionPreparation } from './des
 import { ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch } from './change-unit-provider-boundary';
 import { constructionQuestioningEvidence, constructionWriteChain } from './design-questioning-construction';
 import { predecessorQuestioningSources } from './design-questioning-sources';
+import { blueprintIdentityIssues } from './blueprint-addressing';
 
 export function initialDesignRevisionBound(projectRoot: string, blueprintId: string, revision: unknown,
   units = enumerateCanonicalChangeUnits(projectRoot, blueprintId)): boolean {
@@ -334,12 +335,13 @@ export function readInitialDesignQuestioning(projectRoot: string, manifest: Init
   const questioningStart = usable?.run.events.find(event => event.type === 'agent_invoke_start' && event.invoke_id === original?.invokeId)?.ts;
   const constructionWrites = !denied && questioningStart && asRecord(asRecord(blueprint.review_summary)?.admission)?.status === 'pass'
     && runs.some(run => !isInitialDesignManifest(run.manifest)) ? constructionWriteChain(runs, questioningStart) : undefined;
-  const assessment = original && previous ? assessDesignQuestioning({ projectRoot, blueprintPath, blueprint,
+  const ambiguous = blueprintIdentityIssues(blueprint).length > 0;
+  const assessment = !ambiguous && original && previous ? assessDesignQuestioning({ projectRoot, blueprintPath, blueprint,
     beforeDocument: original.beforeDocument, beforeSnapshot: original.preSnapshot, previous, signedBoundary: original.signedBoundary,
     snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair, constructionWrites }) : undefined;
   const selectedScopes = assessment?.selectedScopes;
   // A denial is feedback to the author. Ask again once that author has changed its basis.
-  const questioningCurrent = !!previous && (denied && !authorReturned || selectedScopes?.length === 0);
+  const questioningCurrent = !ambiguous && !!previous && (denied && !authorReturned || selectedScopes?.length === 0);
   return { original, previous, questioningResult: questioningCurrent ? previous : null, questioningCurrent,
     selectedScopes, affectedDependencies: assessment?.affectedDependencies ?? [], unavailable };
 }
@@ -533,7 +535,7 @@ function writeInitialDesignProjection(projectRoot: string, file: string, before:
 export function publishInitialDesignQuestioning(projectRoot: string, blueprintId: string, result: BlueprintRecord, expectedBlueprintSha?: string): boolean | 'stale' {
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
   if (expectedBlueprintSha && loaded.artifactSha256 !== expectedBlueprintSha) return 'stale';
-  if (initialDesignRevisionBound(projectRoot, blueprintId, loaded.blueprint.revision)) return false;
+  if (blueprintIdentityIssues(loaded.blueprint).length || initialDesignRevisionBound(projectRoot, blueprintId, loaded.blueprint.revision)) return false;
   const before = stableStringify(loaded.blueprint);
   loaded.blueprint.review_summary = { ...asRecord(loaded.blueprint.review_summary), questioning: result };
   writeBackAdmission(loaded.blueprint, { projectRoot, canonicalPath: loaded.canonicalPath });
@@ -598,6 +600,59 @@ export function recoverInitialDesignAuthorQuestioning(input: {
   return written && { path: relative, pre_sha256: written.before, post_sha256: written.after };
 }
 
+/** Read the first matching author handback from the original delivery, never from the mutable current draft. */
+export function readInitialDesignCandidateAuthorBasis(input: {
+  projectRoot: string; manifest: InitialDesignGoalManifest; blueprintPath: string; candidatesPath: string;
+  blueprintSha256: string; candidatesSha256: string; questionedAt: string;
+}): Buffer | undefined {
+  const { projectRoot, manifest } = input;
+  const blueprint = path.relative(projectRoot, input.blueprintPath).replace(/\\/g, '/');
+  const candidates = path.relative(projectRoot, input.candidatesPath).replace(/\\/g, '/');
+  const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+  const fileSha = (snapshot: import('./phase-write-boundary').PhaseInvocationSnapshot | null | undefined, file: string) =>
+    snapshot && !snapshot.failureReason ? snapshot.entries.find(entry => entry.kind === 'file' && entry.path === file)?.sha256 : undefined;
+  for (const run of readOriginalDeliveryRuns(projectRoot, manifest).filter(run => isInitialDesignManifest(run.manifest))) {
+    const runDir = path.resolve(projectRoot, run.manifest.report_dir);
+    for (const end of [...run.events].reverse()) {
+      if (end.type !== 'agent_invoke_end' || end.phase !== 'initial-design-author' || !end.invoke_id || !end.ts || end.ts > input.questionedAt) continue;
+      try {
+        const issued = readExecutionRequestOriginal(runDir, end.invoke_id, run.events);
+        if (!issued?.event.handoff_request || issued.event.handoff_request.sha256 !== issued.reference.sha256
+          || issued.request.purpose !== 'author' || issued.request.context.feature !== manifest.feature
+          || issued.request.context.runId !== run.manifest.run_id || issued.request.write_boundary?.executionRole !== 'author'
+          || !handbackInvocationCompleted(runDir, issued, end, run.events)) continue;
+        const dir = path.join(runDir, path.dirname(issued.reference.path));
+        const before = readPhaseRecoveryFile(projectRoot, path.join(dir, 'blueprint-before.yaml')).bytes;
+        const pre = issued.request.pre_snapshot;
+        if (!before || digest(before) !== fileSha(pre, blueprint)) continue;
+
+        let output: Buffer | null;
+        if (end.handoff_report) {
+          const accepted = acceptedSessionReport(runDir, issued, run.events);
+          if (accepted?.event !== end || fileSha(accepted.postSnapshot, blueprint) !== input.blueprintSha256
+            || fileSha(accepted.postSnapshot, candidates) !== input.candidatesSha256) continue;
+          const saved = readHandoffMaterial<{ draft_outputs?: Record<string, string> }>(runDir, end.handoff_report);
+          const archived = saved.draft_outputs?.['initial-design-blueprint.yaml'];
+          output = archived ? Buffer.from(archived, 'base64') : null;
+        } else {
+          const evidence = asRecord(run.events.find(event => event.type === 'phase_write_observed' && event.phase === end.phase
+            && event.invoke_id === end.invoke_id && !('producer' in event)));
+          const writes = asRecords(evidence?.owned), observations = asRecords(evidence?.observations);
+          const postSha = (file: string) => {
+            const beforeSha = fileSha(pre, file);
+            const write = writes.find(row => row.path === file);
+            if (write) return (write.pre_sha256 ?? undefined) === beforeSha ? write.post_sha256 : undefined;
+            return observations.some(row => row.path === file) ? undefined : beforeSha;
+          };
+          if (postSha(blueprint) !== input.blueprintSha256 || postSha(candidates) !== input.candidatesSha256) continue;
+          output = readPhaseRecoveryFile(projectRoot, path.join(dir, 'draft-output.yaml')).bytes;
+        }
+        if (output && digest(output) === input.blueprintSha256) return output;
+      } catch { /* An unavailable original gives the decomposition writer the current identity mismatch. */ }
+    }
+  }
+}
+
 /** Observation only; admission, candidate acceptance and P3 writes remain runtime-owned. */
 export function initialDesignCandidateRejection(observed: InitialDesignObservation, error: unknown, rootFeature: string): InitialDesignObservation {
   const findings = error instanceof ChangeUnitCandidateRejected ? error.designAuthority : undefined;
@@ -651,8 +706,10 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
     const blueprintIssues = [...validateComponentBlueprint(loaded.blueprint, { projectRoot: input.projectRoot, canonicalPath: blueprintPath }),
       ...(!units.length && !fs.existsSync(candidatesPath)
         ? blueprintDeclaredAcceptanceIssues(input.projectRoot, input.manifest.feature, loaded.blueprint) : [])];
+    const identityIssues = blueprintIssues.filter(issue => issue.id === 'blueprint_address_duplicate' && issue.evidence?.length);
     const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot: input.projectRoot,
-      blueprintPath, blueprint: loaded.blueprint, blueprintIssues, questioningFindings: denied,
+      blueprintPath, blueprint: loaded.blueprint, blueprintIssues: identityIssues.length ? identityIssues : blueprintIssues,
+      questioningFindings: identityIssues.length ? [] : denied,
       phase: 'component-design', providerState: input.providerState ?? 'unknown' }));
     const state = { ...base, blueprintIssues, disposition, ...(input.questioning ? { questioning: input.questioning } : {}) };
     const feedback = [...blueprintIssues.filter(issue => issue.severity === 'BLOCKER').map(issue => `${issue.id} ${issue.path}: ${issue.message}`),
@@ -675,6 +732,7 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
       if (items.length) return { ...state, kind: 'author', issues: feedback,
         designRepair: { feature: input.manifest.feature, brief: { class: 'B2', items } } };
     }
+    if (identityIssues.length) return { ...state, kind: 'author', issues: feedback };
     if (!units.length && !disposition.completionBlocking.length) return { ...state, kind: 'decompose', issues: ['已准入蓝图尚无canonical CU，提出ChangeUnitCandidate[]供原consumer原子接受。'] };
     const readySet = deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature);
     const progression = deriveChangeUnitProgressionDecision(readySet, inspection);
@@ -684,36 +742,69 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
         artifacts: [path.relative(input.projectRoot, blueprintPath).replace(/\\/g, '/')], basis: issue.message,
         needs: ['原设计作者通过既有CU候选批次为缺失义务选择责任单元；关系/决定/契约和变更目标须明确认领，保留原请求及未变依赖边界。不得让机器补写依赖，也不得降低验收或代写完成原件。'],
       }));
-    const designCandidates = readySet.units.filter(item => item.completion.state !== 'VALID');
     const deliveryRuns = readOriginalDeliveryRuns(input.projectRoot, input.manifest);
-    for (const candidate of designCandidates) {
+    const latestChild = (feature: string) => deliveryRuns.filter(run => run.manifest.feature === feature)
+      .sort((a, b) => String(a.events.at(-1)?.ts).localeCompare(String(b.events.at(-1)?.ts))).at(-1);
+    const designCandidates = readySet.units.filter(item => item.completion.state !== 'VALID').map(candidate => {
       const selected = candidate.changeUnit;
       const feature = deriveChangeUnitFeatureId(selected.blueprint_id, selected.change_unit_id);
+      const child = latestChild(feature);
+      return { candidate, feature, child, handoff: child && deliveryDesignHalt(child.events) };
+    }).sort((a, b) => Number(!!b.handoff) - Number(!!a.handoff));
+    for (const { candidate, feature, child, handoff } of designCandidates) {
+      const selected = candidate.changeUnit;
       const frameworkRoot = input.frameworkRoot ?? resolveProbeFrameworkRoot(input.projectRoot, __dirname);
       const phases = new Set(candidate.completion.currentDisposition?.completionBlocking
         .filter(problem => problem.owner === 'external' && problem.action === 'repair').map(problem => problem.source_phase ?? problem.phase));
       // An unfinished CU has no completion record yet; its real handoff still identifies the source to re-diagnose.
-      const child = deliveryRuns.filter(run => run.manifest.feature === feature)
-        .sort((a, b) => String(a.events.at(-1)?.ts).localeCompare(String(b.events.at(-1)?.ts))).at(-1);
-      if (child && resolveEffectiveRunEnd(child.events)) {
-        const handoff = [...child.events].reverse().find(event => event.type === 'phase_halt' && asRecord((event as Record<string, unknown>).design_authority)?.items);
-        for (const item of asRecords(asRecord((handoff as Record<string, unknown> | undefined)?.design_authority)?.items)) {
-          const phase = typeof item.check === 'string' ? item.check.split(':')[0] : '';
+      const handedOff = new Set<string>();
+      const answered = new Set<string>();
+      const published = new Set<string>();
+      if (child && !isInitialDesignManifest(child.manifest) && handoff) {
+        for (const item of handoff.brief.items) {
+          const phase = item.refusal?.phase ?? item.check.split(':')[0];
           if (featurePhasesFromWorkflow(resolveWorkflowSpec(input.projectRoot, { frameworkRoot })).some(family => family === phase)) phases.add(phase);
+          if (item.refusal) handedOff.add(item.refusal.fingerprint);
+        }
+        if (handedOff.size) for (const { result, halt, brief } of readChildDesignRepairResults(input.projectRoot, child.manifest, deliveryRuns)) {
+          if (halt !== handoff.halt) continue;
+          const returned = asRecord(result)!;
+          if (returned.stage === 'published' && (returned.outcome === 'recovered' || returned.failed_step === 'probe')) {
+            for (const item of brief.items) if (item.refusal) {
+              if (returned.outcome === 'recovered') answered.add(item.refusal.fingerprint);
+              else published.add(item.refusal.fingerprint);
+            }
+          }
+          if (returned.stage === 'failed' && Array.isArray(returned.declined_candidates)) {
+            for (const id of returned.declined_candidates) answered.add(String(id).replace(/^repair_candidate:/, ''));
+          }
         }
       }
-      const findings = [...diagnoseBlueprintSkillAuthority(input.projectRoot, frameworkRoot, feature).findings, ...ownershipFindings];
+      const findings: import('./blueprint-skill-projection').DesignAuthorityFinding[] = [
+        ...diagnoseBlueprintSkillAuthority(input.projectRoot, frameworkRoot, feature).findings, ...ownershipFindings,
+      ];
       for (const phase of phases) {
         let runId: string | undefined;
         try { runId = JSON.parse(fs.readFileSync(path.join(featurePhaseReportsDir(input.projectRoot, feature, phase, frameworkRoot), 'summary.json'), 'utf8')).run_id; }
         catch { /* The shared diagnosis retains unavailable source facts as unresolved. */ }
-        findings.push(...diagnoseDesignAuthority(input.projectRoot, frameworkRoot, feature, phase, runId).findings);
+        findings.push(...diagnoseDesignAuthority(input.projectRoot, frameworkRoot, feature, phase, child?.manifest.run_id ?? runId).findings
+          .filter(item => !item.refusal || handedOff.has(item.refusal.fingerprint) && !answered.has(item.refusal.fingerprint)));
+      }
+      for (const item of findings) if (item.refusal) published.delete(item.refusal.fingerprint);
+      for (const fp of published) answered.add(fp);
+      if (child && handedOff.size && [...handedOff].every(fp => answered.has(fp))
+        && !findings.some(item => item.refusal)) {
+        return { ...state, kind: 'construction', progression: { action: 'resume_active', readySet,
+          activeRun: { featureId: feature, runId: child.manifest.run_id }, reasons: ['原根已交回当前子停机所列设计裁定。'] },
+          issues: feedback };
       }
       const diagnosis = { findings: [...new Map(findings.map(finding => [stableStringify(finding), finding])).values()] };
       if (diagnosis.findings.length) {
         const cuPath = path.relative(input.projectRoot, changeUnitPath(input.projectRoot, selected.blueprint_id, selected.change_unit_id)).replace(/\\/g, '/');
         const designRepair = { feature: diagnosis.findings.some(item => item.artifacts.includes(cuPath)) ? feature : input.manifest.feature,
-          brief: { class: diagnosis.findings.some(item => item.class === 'B2') ? 'B2' as const : 'B1' as const, items: diagnosis.findings } };
+          brief: { class: diagnosis.findings.some(item => item.class === 'B2') ? 'B2' as const : 'B1' as const, items: diagnosis.findings,
+            ...(child && handoff && diagnosis.findings.some(item => item.refusal)
+              ? { childHalt: { feature, runId: child.manifest.run_id, eventIndex: handoff.eventIndex } } : {}) } };
         return { ...state, kind: 'author', designRepair, progression, issues: diagnosis.findings.map(item => item.basis) };
       }
     }

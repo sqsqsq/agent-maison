@@ -20,13 +20,14 @@ const constructionChecks = {
 } as const;
 
 /** Match the observed source bytes from the previous independent request to this comparison. */
-export function constructionWriteChain(runs: readonly DeliveryRunFacts[], questioningStart?: string) {
+export function constructionWriteChain(runs: readonly DeliveryRunFacts[], questioningStart?: string, observationTime?: string) {
   type Write = { before: unknown; after: unknown; producer: unknown; preimage: unknown; run: DeliveryRunFacts; time: number; windowKnown: boolean };
   const byPath = new Map<string, Write[]>();
   const since = Date.parse(questioningStart ?? '');
+  const until = observationTime === undefined ? Infinity : Date.parse(observationTime);
   const key = (file: string) => process.platform === 'win32' ? file.replace(/\\/g, '/').toLowerCase() : file;
   const hash = (value: unknown) => value === null || typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
-  if (Number.isFinite(since)) for (const run of runs) {
+  if (Number.isFinite(since) && until > since) for (const run of runs) {
     if (isInitialDesignManifest(run.manifest)) continue;
     const starts = new Map<string, GoalRunEvent>();
     const lastByPath = new Map<string, number>();
@@ -34,6 +35,7 @@ export function constructionWriteChain(runs: readonly DeliveryRunFacts[], questi
       if (event.type === 'agent_invoke_start' && event.invoke_id) starts.set(event.invoke_id, event);
       if (event.type !== 'phase_write_observed') continue;
       const time = Date.parse(event.ts ?? '');
+      if (time >= until) continue;
       const start = event.invoke_id && starts.get(event.invoke_id);
       const startTime = Date.parse((start && start.ts) || '');
       const windowKnown = !!start && event.phase === start.phase && startTime > since && time >= startTime

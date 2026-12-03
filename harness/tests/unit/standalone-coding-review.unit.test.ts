@@ -30,11 +30,11 @@ import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { runCorrectionInit } from '../../scripts/utils/correction-commands';
 import { assessFeature } from '../../scripts/utils/assess';
 import { formatAssessNextStep } from '../../scripts/utils/assess-renderer';
-import { checkFactsArtifact, factsPhaseFingerprint } from '../../scripts/utils/context-facts';
+import { checkFactsArtifact, factsPhaseFingerprint, resolveFactsAbsPath } from '../../scripts/utils/context-facts';
 import { checkUpstreamVerdictGate } from '../../scripts/utils/upstream-verdict-gate';
 import { collectCleanPassIssues, executionScopeEvidenceIssues, readCurrentCheckObservation, readCurrentDispositionInput,
   readReusableCheckResult, hasChangedVerifierMaterialInputs } from '../../scripts/utils/verify-feature-completion';
-import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
+import { resolveCurrentDisposition, type CurrentDispositionProblem } from '../../scripts/utils/check-disposition';
 import { main as runGoal, renderWorkUnitAuthorFeedback, workUnitHasUndeliveredConfirmedProductRepair,
   __testing_setInvokeCapabilityGate, __testing_setRunHarnessPhase } from '../../scripts/goal-phase-runtime';
 import { evaluateCompletionProgress } from '../../scripts/utils/goal-failure-classifier';
@@ -60,6 +60,8 @@ import { codingTestPreservation, independentArtifactRepairs } from '../../script
 import { writePhaseSummary } from '../utils/completion-chain-seed';
 import { withRunDisposition } from '../../scripts/utils/adjudication';
 import { headlessLedgerPath } from '../../scripts/utils/headless-assumptions';
+import { provisionFrameworkUnder } from '../utils/real-chain-host';
+import { testCliArgs } from '../utils/test-cli-args';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 /** Fixture closures bind the actual invoking run's requirement, as the production finalizer does. */
@@ -199,7 +201,7 @@ export function recordInvocation(f: ReturnType<typeof fixture>, phase: 'ut' | 'c
     observations: classified.observed.map(item => ({ path: item.path, how: item.how, disposition: item.disposition, owner: item.owner, pre_sha256: item.preSha256, post_sha256: item.postSha256 })),
     observed_count: classified.observed.length }, eventsPath);
 }
-function appendRunEvent(f: ReturnType<typeof fixture>, event: Record<string, unknown>, eventsPath?: string): void {
+function appendRunEvent(f: Pick<ReturnType<typeof fixture>, 'root' | 'manifest'>, event: Record<string, unknown>, eventsPath?: string): void {
   const target = eventsPath ?? path.join(f.root, f.manifest.report_dir, 'events.jsonl');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.appendFileSync(target, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
@@ -245,7 +247,7 @@ function priorResearchBaseline(f: ReturnType<typeof fixture>, fw: string): void 
   writePhaseEvidenceManifest(f.root, resolvePhaseEvidenceManifest({ projectRoot: f.root, frameworkRoot: fw, feature: 'demo', phase: 'coding',
     factsContext: entry.factsContext, resolvedInputs: resolved.inputs, requirementSha: computeRunRequirementSha(f.root, 'demo', origin.run_id) }));
 }
-function reviewFindingBody(row: { id: string; files: string; fix: string; classification?: string; verdict?: string; severity?: string }): string {
+export function reviewFindingBody(row: { id: string; files: string; fix: string; classification?: string; verdict?: string; severity?: string }): string {
   return ['# Review 报告', '> **模块标识**: demo', '> **审查日期**: 2026-10-30', '> **审查版本**: 1.0', '> **审查人**: isolated test reviewer',
     '## 审查范围', '模块 demo；src/demo/value.ts；doc/features/demo/contracts.yaml；doc/features/demo/acceptance.yaml。',
     '## 审查方法', '仅对照当前实际文件；未执行的运行行为仍未验证。',
@@ -275,22 +277,26 @@ async function currentReviewFinding(f: ReturnType<typeof fixture>, row: Paramete
   return { report, summary };
 }
 
-function recordIndependentReview(f: ReturnType<typeof fixture>, invokeId = 'review-native-original', workInput?: WorkUnitInput,
+export function recordIndependentReview(f: Pick<ReturnType<typeof fixture>, 'root' | 'manifest' | 'profileDir'>, invokeId = 'review-native-original', workInput?: WorkUnitInput,
   includeFiles: string[] = [], transport: 'process' | 'session' = 'process', writesReport = true): string {
-  const file = 'doc/features/demo/review/review-report.md', bytes = fs.readFileSync(path.join(f.root, file));
+  const feature = f.manifest.feature;
+  const file = path.relative(f.root, resolveFeatureArtifact(f.root, feature, 'review-report.md').actualPath);
+  const bytes = fs.readFileSync(path.join(f.root, file));
   if (writesReport) fs.unlinkSync(path.join(f.root, file));
   const runId = f.manifest.run_id, runDir = path.join(f.root, f.manifest.report_dir);
   const control = ensureRunControl(runDir, runId);
   const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: transport, owner_id: 'independent-review-fixture', pid: process.pid });
   assert(owner.ok);
-  const context: WorkUnitExecutionContext = { runId, feature: 'demo', workflowId: 'obligation-driven', track: 'full', chain: ['review'], phase: 'review',
+  const context: WorkUnitExecutionContext = { runId, feature, workflowId: 'obligation-driven', track: 'full', chain: ['review'], phase: 'review',
     attemptId: invokeId, owner: { ...owner.token, kind: transport }, projectRoot: f.root, frameworkRoot, runDir, reportDir: f.manifest.report_dir,
     adapter: 'generic', instruction: 'Independently read the current objects and write the actual review report.',
     ...(workInput ? { workInput } : {}),
     runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} };
-  const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot, feature: 'demo', runId,
+  const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot, feature, runId,
     phaseOrder: workflow.auto_chain!, track: 'full', profileDir: f.profileDir, productLayerDirs: ['src'], executionRole: 'verifier', verifierResultPath: file });
-  const snapshotOptions = { runtimeExcluded: [f.manifest.report_dir], includeFiles: ['doc/features/demo/context/facts.md', ...includeFiles] };
+  const snapshotOptions = { runtimeExcluded: [f.manifest.report_dir], includeFiles: [
+    path.relative(f.root, resolveFactsAbsPath(f.root, feature)), ...includeFiles,
+  ] };
   const pre = capturePhaseInvocationSnapshot(boundary, snapshotOptions);
   const request = { context, invokeId, purpose: 'review', gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: pre,
     writeBoundary: boundary, snapshotOptions };
@@ -560,7 +566,7 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | s
         + '\n```issue-verification\n' + YAML.stringify([{ issue: problem.id, verdict,
           evidence: `item_fingerprint: ${problem.item_fingerprint}；${specificObservation}逐条核对 \`${product}:1\`。` }]) + '```\n';
       const reviewCalls: string[] = [];
-      const otherCalls: unknown[] = [];
+      const otherCalls: Array<{ phase: string; work?: readonly CurrentDispositionProblem[] }> = [];
       const runReview = async (reason: string, specificObservation: string, markClosed = false) => {
         const expectedCalls = reviewCalls.length + 1;
         let reviewInstruction = '';
@@ -602,6 +608,11 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | s
         assert.equal(reviewCalls.length, expectedCalls, JSON.stringify(otherCalls));
         const quotedReason = reason.split('\n').map(line => `> ${line}`).join('\n');
         assert.equal(reviewInstruction.split(quotedReason).length - 1, 1, 'the Review prompt supplies the full argument once');
+        if (verdict === 'confirmed') {
+          assert(otherCalls.some(call => call.phase === 'work-unit-author' && call.work?.some(item =>
+            item.item_fingerprint === problem.item_fingerprint && item.owner === 'coding' && item.action === 'repair')), JSON.stringify(otherCalls));
+          assert(!otherCalls.some(call => call.phase.startsWith('design-repair-')));
+        }
       };
       const readAnswer = (specificObservation: string) => {
         const current = currentFindings();
@@ -772,6 +783,117 @@ const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | s
     const finding = result.completionBlocking.find(item => item.id === 'review_context_source_files' || item.id === 'open_finding:review_context_source_files');
     assert(finding?.action === 'repair' && finding.owner === 'coding', JSON.stringify(result.completionBlocking));
   } },
+  { name: 'signed local plan checks its new contract before the scope writer and UT consumes only the re-signed binding',
+    materializedAdapter: 'generic' as const,
+    async run(f) {
+      const { frameworkRoot: installed, harnessDir } = provisionFrameworkUnder(f.root, { inProcessOnly: true });
+      const feature = 'demo', base = 'doc/features/demo';
+      const options = { projectRoot: f.root, frameworkRoot: installed, feature, requirement: 'make value 42' };
+      const acceptance = YAML.parse(fs.readFileSync(path.join(f.root, base, 'acceptance.yaml'), 'utf8'));
+      acceptance.criteria[0].ut_focus = 'value is 42';
+      f.write(`${base}/acceptance.yaml`, YAML.stringify(acceptance));
+      f.write('src/helper/marker.ts', 'export const marker = 0;\n');
+      const { scope } = prepareFeatureScopeCandidate({ ...options, completionTarget: 'feature', requestedResults: ['delivery'],
+        requestedPhases: ['plan', 'ut'], impact: { userVisibleBehaviorChange: false, reason: 'Only computation', basisPaths: ['src/demo/value.ts'] } });
+      assert.deepEqual(scope.phase_chain, ['ut']);
+      const fingerprint = (value: ExecutionScope) => value.obligations.find(fact => fact.kind === 'design-context')?.basis[0]?.content_fingerprint;
+      const prior = fingerprint(scope);
+      assert(prior);
+      const manifest = buildGoalManifestFromInput({ feature, run_id: 'signed-local-plan', adapter: 'generic', requirement: options.requirement,
+        execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, options);
+      createGoalRun({ ...options, manifest, chain: scope.phase_chain, forceFresh: true });
+      const runDir = path.resolve(f.root, manifest.report_dir);
+      const events = () => fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const reportsDir = featurePhaseReportsDir(f.root, feature, 'plan', installed);
+      const readReport = (phase: string) => JSON.parse(fs.readFileSync(path.join(
+        featurePhaseReportsDir(f.root, feature, phase, installed), 'script-report.json'), 'utf8'));
+      const currentFingerprint = () => fingerprint(loadEffectiveExecutionScope(f.root, feature, manifest.run_id)!);
+      const checkEntry = (phase: string, goalAttemptId?: string) => {
+        const entry = resolveCapabilityResolutionEntryInput({ ...options, phase, featuresDir: 'doc/features', goalRunId: manifest.run_id, goalAttemptId });
+        return resolveCapabilityInputs({ ...options, ...entry, phase, track: 'full' }).inputs?.values.contracts;
+      };
+      const phases: string[] = [];
+      const stop = new AbortController();
+      let consumedContracts: string | undefined;
+      const priorCheckpoint = process.env.MAISON_GOAL_CHECKPOINT_DIR, priorTranspile = process.env.TS_NODE_TRANSPILE_ONLY;
+      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, 'checkpoint');
+      process.env.TS_NODE_TRANSPILE_ONLY = '1';
+      __testing_setInvokeCapabilityGate(() => null);
+      try {
+        await withRuntimeTest({ root: f.root, evidenceFiles: [path.join(reportsDir, 'summary.json')] }, () => runGoal({
+          args: ['--feature', feature, '--resume', manifest.run_id, '--adapter', 'generic', '--foreground-ok'],
+          layout: { kind: 'consumer', projectRoot: f.root, frameworkRoot: installed, frameworkRel: 'framework' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+          executionControls: { signal: stop.signal },
+          onScopeRevision() {
+            if (events().at(-1)?.trigger?.check_id !== 'design_scope_facts') return;
+            __testing_setRunHarnessPhase(async (projectRoot, root, phase, checkedFeature, _dry, _manifest, round) => {
+              assert.equal(phase, 'ut');
+              assert.equal(checkedFeature, feature);
+              assert.equal(projectRoot, f.root);
+              assert.equal(root, installed);
+              assert.equal(round?.runId, manifest.run_id);
+              const contracts = checkEntry(phase, round?.attemptId);
+              assert(contracts?.state === 'resolved', JSON.stringify(contracts));
+              consumedContracts = contracts.binding.content_fingerprint;
+              stop.abort();
+              return { exitCode: 0, timedOut: false, currentCheckObserved: false };
+            });
+          },
+          executor: { async execute(context) {
+            phases.push(context.phase);
+            if (context.phase === 'work-unit-author') {
+              assert.deepEqual(phases, ['work-unit-author']);
+              assert(context.instruction?.includes('plan 的普通阶段检查入口'));
+              f.facts();
+              const facts = fs.readFileSync(path.join(f.root, base, 'context/facts.md'), 'utf8')
+                .replace(f.manifest.run_id, manifest.run_id).replace('established_by: coding', 'established_by: ut');
+              f.write(`${base}/context/facts.md`, facts);
+              f.write(`${base}/contracts.yaml`, YAML.stringify({ ...f.contracts, modules: [...f.contracts.modules,
+                { name: 'helper', layer: 'src', package_path: 'src/helper' }] }));
+              for (const phase of ['plan', 'ut']) {
+                const unissued = checkEntry(phase);
+                assert(unissued?.state === 'invalid' && /input binding stale.*contracts.yaml.*由 plan.*重签/.test(unissued.detail));
+              }
+              const result = spawnSync(process.execPath, [...testCliArgs(path.join(harnessDir, 'harness-runner.ts'), ['-r', 'ts-node/register/transpile-only']),
+                '--feature', feature, '--phase', 'plan', '--summary'],
+              { cwd: harnessDir, env: { ...process.env, ...context.childEnv }, encoding: 'utf8', timeout: 15_000 });
+              assert(readReport('plan').checks.some((check: CheckResult) => check.id === 'design_scope_facts' && check.scope_revision_input),
+                result.stdout + result.stderr);
+              assert.equal(currentFingerprint(), prior, 'author check cannot revise the scope');
+            } else {
+              assert.equal(context.phase, 'plan-verifier-format-repair');
+              assert.equal(currentFingerprint(), prior, 'verification must precede the revision');
+              assert(events().some(event => event.type === 'harness_end' && event.phase === 'plan' && event.exit_code === 1),
+                'formal plan check returns its pending independent request');
+              const signed = readSignedStageVerifier({ ...options, phase: 'plan' });
+              assert(signed);
+              const request = parseDeliveredFixtureRequest(signed.requestText, context.instruction ?? '', { ...options, phase: 'plan' });
+              const draft = executionRequestForInvoke(runDir, `${context.phase}-${context.attemptId}`)?.request.write_boundary?.verifierResultPath;
+              assert(draft);
+              publishFixtureVerifierEvidence({ ...options, phase: 'plan', reportsDir, subjectId: request.subject_id,
+                draftPath: path.resolve(f.root, draft), skipSummaryPatch: true, reportText:
+                  '| id | status | severity | 证据 |\n|---|---|---|---|\n| acceptance_to_interface | PASS | BLOCKER | Existing source and declared module |\n' });
+            }
+            return { phase: context.phase, status: 'passed', exitCode: 0, completion_observed: true, stdout: '', stderr: '', command: 'controlled handback' };
+          } },
+        }));
+        assert.deepEqual(phases, ['work-unit-author', 'plan-verifier-format-repair']);
+        const records = events();
+        const revision = records.findIndex(event => event.type === 'scope_revised' && event.trigger?.check_id === 'design_scope_facts');
+        assert(revision > records.findIndex(event => event.type === 'agent_invoke_end' && event.phase === 'plan-verifier-format-repair'));
+        assert(records.findIndex(event => event.type === 'harness_start' && event.phase === 'ut') > revision);
+        assert.notEqual(currentFingerprint(), prior);
+        assert.equal(consumedContracts, currentFingerprint());
+      } finally {
+        if (priorCheckpoint === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorCheckpoint;
+        if (priorTranspile === undefined) delete process.env.TS_NODE_TRANSPILE_ONLY;
+        else process.env.TS_NODE_TRANSPILE_ONLY = priorTranspile;
+        __testing_setInvokeCapabilityGate(null);
+        __testing_setRunHarnessPhase(null);
+      }
+    } },
   { name: 'verifier comparison ignores report and HAP refresh but observes only related authored changes', run(f) {
     const base = 'doc/features/demo';
     const source = 'src/demo/value.ts';

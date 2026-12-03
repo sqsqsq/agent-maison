@@ -1,0 +1,1 @@
+{"type":"run_end","status":"HALTED","halt_reason":"declared_product_layer_missing","error":"当前CU未完成，沿同一原始请求和该CU正式记录恢复。","halt_guidance":"当前CU未完成，沿同一原始请求和该CU正式记录恢复。","run_disposition":"WAITING","run_wait_kind":"human","ts":"2026-12-02T10:27:00.774Z","run_id":"20261202T043036Z-b9cba3"}

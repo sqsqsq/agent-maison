@@ -21,7 +21,7 @@ import { validateProvenanceRecord } from './blueprint-provenance';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
 import { stableStringify } from './phase-evidence-manifest';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
-import { blueprintAcceptanceAddress, blueprintReviewAnchor, stableAddressIndex } from './blueprint-addressing';
+import { BLUEPRINT_COMPARISON_AUTHORITIES, blueprintAcceptanceAddress, blueprintComparisonAuthorities, blueprintComparisonReference, blueprintReviewAnchor, normalizeBlueprintAuthorityReference, stableAddressIndex } from './blueprint-addressing';
 import { evaluateDerivedConclusionFreshness } from './derived-conclusion-freshness';
 import { componentBlueprintPath } from './component-blueprint-path';
 import { blueprintMethodRef } from './blueprint-method-projection';
@@ -330,20 +330,6 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   const addresses = (doc: BlueprintRecord) => new Map([...stableAddressIndex(doc)].map(([key, value]) => [value, key]));
   try { beforeAddresses = addresses(before); currentAddresses = addresses(current); }
   catch { return [...required.keys()]; }
-  const authorities = [
-    { section: 'decisions_and_gaps', key: 'decisions', id: 'decision_id' },
-    { section: 'decisions_and_gaps', key: 'gaps', id: 'gap_id' },
-    { key: 'contracts', id: 'contract_id' },
-    { section: 'discovery', key: 'facts', id: 'fact_id' },
-    { key: 'quality_attributes', id: 'qa_id' },
-    { key: 'data_domains', id: 'data_domain_id' },
-  ];
-  const normalizeReference = (ref: string): string => ref.replace(/^data_domain:/, 'data-domain:');
-  const address = (key: string, id: string): string => {
-    id = normalizeReference(id);
-    const kind = key.slice(0, -3).replace(/_/g, '-');
-    return id.startsWith(kind + ':') ? id : `${kind}:${id}`;
-  };
   const oldContent = blueprintAuthorContent(before), nextContent = blueprintAuthorContent(current);
   let duplicateAuthority = false;
   const authorityRefs = new Set<string>();
@@ -356,15 +342,10 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     for (const relation of asRecords(content.relations)) out.set(`relation:${relation.relation_id}`, relation);
     for (const question of APP_LENS_QUESTIONS) out.set(`app_lens:${question}`, asRecord(content.app_lens)?.[question]);
     out.set('terminology:current_scope_items', asRecord(content.discovery)?.inputs);
-    for (const { section, key, id } of authorities) {
-      for (const row of asRecords(section ? asRecord(content[section])?.[key] : content[key])) {
-        if (nonEmptyString(row[id])) {
-          const ref = address(id, row[id]);
-          authorityRefs.add(ref);
-          if (out.has(ref)) duplicateAuthority = true;
-          out.set(ref, row);
-        }
-      }
+    for (const { ref, row } of blueprintComparisonAuthorities(content)) {
+      authorityRefs.add(ref);
+      if (out.has(ref)) duplicateAuthority = true;
+      out.set(ref, row);
     }
     return out;
   };
@@ -444,7 +425,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     if (Object.keys(app).length) copy.app_lens = app;
     // Derived graph bytes do not add business authority; compare their source entries instead.
     delete copy.generated_graphs;
-    for (const { section, key } of authorities) {
+    for (const { section, key } of BLUEPRINT_COMPARISON_AUTHORITIES) {
       if (section) { const record = asRecord(copy[section]); if (record) delete record[key]; }
       else delete copy[key];
     }
@@ -454,17 +435,17 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   };
   if (!sameQuestioningFact(global(before), global(current))) return [...required.keys()];
   const changedAuthorities = new Set<string>();
-  for (const { section, key, id } of authorities) {
+  for (const { section, key, id } of BLUEPRINT_COMPARISON_AUTHORITIES) {
     const rows = (doc: BlueprintRecord): unknown => section ? asRecord(doc[section])?.[key] : doc[key];
     const oldRows = rows(oldContent), nextRows = rows(nextContent);
     if (stableStringify(oldRows) === stableStringify(nextRows)) continue;
     for (const values of [oldRows, nextRows]) {
       if (values === undefined) continue;
       if (!Array.isArray(values) || values.some(row => !asRecord(row) || !nonEmptyString(row[id]))) return [...required.keys()];
-      const ids = values.map(row => address(id, String(row[id])));
+      const ids = values.map(row => blueprintComparisonReference(id, String(row[id])));
       if (new Set(ids).size !== ids.length) return [...required.keys()];
     }
-    const refs = [...asRecords(oldRows), ...asRecords(nextRows)].map(row => address(id, String(row[id])));
+    const refs = [...asRecords(oldRows), ...asRecords(nextRows)].map(row => blueprintComparisonReference(id, String(row[id])));
     for (const ref of refs) if (!sameQuestioningFact(old.get(ref), next.get(ref))) {
       changedAuthorities.add(ref); changedBusiness.add(ref);
     }
@@ -572,7 +553,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
       if (Array.isArray(input)) { input.forEach(visit); return; }
       const record = asRecord(input); if (!record) return;
       for (const [key, child] of Object.entries(record)) {
-        if (key.endsWith('_id') && nonEmptyString(child)) ids.add(address(key, child));
+        if (key.endsWith('_id') && nonEmptyString(child)) ids.add(blueprintComparisonReference(key, child));
         else visit(child);
       }
     }; visit(value); return ids;
@@ -597,7 +578,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     const visit = (input: unknown, field = '', depth = 0): void => {
       if (typeof input === 'string') {
         const local = knownLinkedFacts.has(input) ? new Set([input]) : new Set([...input.matchAll(/(?:^|[^\p{L}\p{N}._:-])([a-z][a-z0-9_-]*:[\p{L}\p{N}][\p{L}\p{N}._:-]*(?:\/[a-z][a-z0-9_-]*:[\p{L}\p{N}][\p{L}\p{N}._:-]*)*)/gu)]
-          .flatMap(match => precise ? [match[1]] : match[1].split('/')).map(normalizeReference));
+          .flatMap(match => precise ? [match[1]] : match[1].split('/')).map(normalizeBlueprintAuthorityReference));
         if (field === 'calls' && knownLinkedFacts.has(`method:${input}`)) local.add(`method:${input}`);
         if (field === 'ref' || /_refs?$/.test(field) || ['files', 'decisions_and_gaps', 'needed_by', 'landing'].includes(field)) {
           const pointer = input.startsWith('/') ? input : '/' + input;
@@ -614,8 +595,8 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
               for (let length = parts.length; !located && length > 1; length--) {
                 const owner = asRecord(resolveBlueprintReaderSource(doc, parts.slice(0, length).join('/'))?.value);
                 const id = owner && Object.entries(owner).find(([key, value]) => key.endsWith('_id') && nonEmptyString(value));
-                if (id && knownIds.has(address(id[0], String(id[1])))) {
-                  local.add(address(id[0], String(id[1]))); located = true; break;
+                if (id && knownIds.has(blueprintComparisonReference(id[0], String(id[1])))) {
+                  local.add(blueprintComparisonReference(id[0], String(id[1]))); located = true; break;
                 }
               }
               if (!located) unresolved = true;

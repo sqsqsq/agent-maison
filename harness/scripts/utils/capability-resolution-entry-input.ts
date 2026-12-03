@@ -39,6 +39,7 @@ import { compareRequestContent, readRequestRevision } from './content-impact';
 import { computeGateFingerprint } from './gate-fingerprint';
 import type { CheckResult } from './types';
 import type { InputBinding } from './capability-resolution';
+import type { SessionExecutionRequest } from './session-execution-handoff';
 import { readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 
 const DEVICE_EVIDENCE_BASIS_KINDS = new Set(['device-evidence', 'visual-evidence']);
@@ -460,7 +461,8 @@ type FactsInvocationLookup = {
 };
 
 /** Formal-tool observation against its signed author; it never changes the author's research. */
-export function loadFormalFactsObservation(options: FactsInvocationLookup, returned = false): {
+export function loadFormalFactsObservation(options: FactsInvocationLookup, returned = false,
+  onAuthor?: (request: SessionExecutionRequest) => void): {
   context: FactsInvocationContext; sources: Map<string, { sha256: string; written: boolean }>;
 } | undefined {
   try {
@@ -515,6 +517,7 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup, retur
     const anchor = records.find(record => record.original.context.attemptId === options.attemptId && record.completed
       && record.original.context.chain.includes(options.phase));
     if (!anchor || returned && anchor.start.phase !== 'work-unit-author') return undefined;
+    onAuthor?.(anchor.original);
     if (anchor.start.phase === 'work-unit-author' && !anchor.original.context.factsContext?.baseline) {
       return completedFactsBaselineFromHistory({ ...options,
         featuresDir: options.featuresDir ?? relFeaturesDir(options.projectRoot), goalAttemptId: options.attemptId },
@@ -536,8 +539,9 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup, retur
 }
 
 /** Same-attempt runtime admission, never reconstructed from authored facts or a label invocation. */
-export function loadFactsInvocationContext(options: FactsInvocationLookup): FactsInvocationContext | undefined {
-  const formal = loadFormalFactsObservation(options);
+export function loadFactsInvocationContext(options: FactsInvocationLookup,
+  onAuthor?: (request: SessionExecutionRequest) => void): FactsInvocationContext | undefined {
+  const formal = loadFormalFactsObservation(options, false, onAuthor);
   if (formal) return formal.context;
   if (!options.attemptId) return undefined;
   const manifest = loadGoalManifestFromRun(options.projectRoot, options.runId, { feature: options.feature, featuresDir: options.featuresDir });
@@ -548,6 +552,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
   const runDir = path.resolve(options.projectRoot, manifest.report_dir);
   let actorInvokeId = `${actorPhase}-${options.attemptId}`;
   let actorOwner: import('./goal-run-control').RunFenceToken | undefined;
+  let signedActor: SessionExecutionRequest | undefined;
   if (actorPhase !== options.phase) {
     const { executionRequestForInvoke, sessionExecutionDeadlineMs } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
     const { assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
@@ -562,6 +567,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
     actorOwner = request.context.owner;
     assertFencedOwner(runDir, actorOwner, 'check_family_facts');
     actorInvokeId = request.invoke_id;
+    signedActor = request;
   }
   if (!scope || actorPhase === options.phase && !executionCompletionPhases(scope).includes(actorPhase)) return undefined;
   const events = eventsWithScopeRevocations(manifest.execution_scope,
@@ -573,6 +579,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
     || (actorOwner && event.type === 'agent_invoke_end' && event.invoke_id === actorInvokeId)
     || (event.type === 'phase_backtrack_requested' && Array.isArray((event as { invalidated_phases?: string[] }).invalidated_phases)
       && (event as { invalidated_phases: string[] }).invalidated_phases.includes(actorPhase)))) return undefined;
+  if (signedActor) onAuthor?.(signedActor);
   const context = events[index].facts_context;
   if (!context || !('run_id' in context.subject) || context.subject.feature !== options.feature || context.subject.run_id !== options.runId
     || typeof context.first_phase !== 'string' || !Array.isArray(context.source_paths)) return undefined;
@@ -880,9 +887,12 @@ export function resolveCapabilityResolutionEntryInput(
       const factsLookup = { projectRoot: options.projectRoot, frameworkRoot, feature: options.feature,
         phase: options.phase, runId: goalRunId, attemptId: options.goalAttemptId, featuresDir: options.featuresDir, authorityReaders: options.authorityReaders };
       // A scope revision can revoke a phase proof while the same signed CU author still supplies its next formal check.
-      const returned = goalRunId && options.purpose === 'bound-verifier' ? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId }, true) : undefined;
+      let signedAuthor: SessionExecutionRequest | undefined;
+      const onAuthor = (request: SessionExecutionRequest) => { signedAuthor = request; };
+      const returned = goalRunId && options.purpose === 'bound-verifier'
+        ? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId }, true, onAuthor) : undefined;
       const admitted = goalRunId && options.purpose !== 'design-authority-probe'
-        ? returned?.context ?? loadFactsInvocationContext({ ...factsLookup, runId: goalRunId })
+        ? returned?.context ?? loadFactsInvocationContext({ ...factsLookup, runId: goalRunId }, onAuthor)
           ?? loadCompletedFactsBaseline(options, goalRunId, frameworkRoot)
         : undefined;
       let factsRebuildReason: string | undefined;
@@ -1017,14 +1027,23 @@ export function resolveCapabilityResolutionEntryInput(
           && !obligation.satisfied_by?.length))
       ));
       const inventory = loadArtifactInventory(frameworkRoot);
-      const originalOwner = !!admitted || authority?.source === 'feature';
-      const ownsDesignOutput = (binding: import('./capability-resolution').InputBinding): boolean =>
-        phaseOwnsDesignOutput(indexed.phase.produces, scope, options.phase, binding)
-        || originalOwner && binding.dependencies.some(dependency => {
-          const file = resolveDependencyPath(options.projectRoot, dependency.path, inferLegacyProjectRoot(options.projectRoot, scope));
-          return isInsideProjectRoot(options.projectRoot, file) && sha256File(file) !== dependency.sha256;
-        }) && phaseOwnsDesignOutput(indexed.phase.produces,
-          { obligations: scope.obligations.map(obligation => ({ ...obligation, satisfied_by: [] })) }, options.phase, binding);
+      const ownsDesignOutput = (binding: InputBinding): boolean => {
+        if (phaseOwnsDesignOutput(indexed.phase.produces, scope, options.phase, binding)) return true;
+        const artifact = binding.source.kind === 'artifact' ? binding.source.artifact
+          : binding.source.provider_id === 'derive.blueprint-acceptance' ? 'acceptance@1'
+            : binding.source.provider_id === 'derive.blueprint-contracts' ? 'contracts@1' : undefined;
+        if (artifact !== 'contracts@1' && artifact !== 'acceptance@1' || !phaseOwnsDesignOutput(indexed.phase.produces,
+          { obligations: scope.obligations.map(obligation => ({ ...obligation, satisfied_by: [] })) }, options.phase, artifact)) return false;
+        const local = resolveFeatureArtifact(options.projectRoot, options.feature, artifact === 'contracts@1' ? 'contracts.yaml' : 'acceptance.yaml');
+        if (!local.exists || !isInsideProjectRoot(options.projectRoot, local.actualPath)) return false;
+        const prior = binding.dependencies.find(dependency => resolveDependencyPath(options.projectRoot, dependency.path, legacyRoot) === local.actualPath);
+        if (prior?.sha256 === sha256File(local.actualPath)) return false;
+        if (authority?.source === 'feature') return true;
+        const boundary = signedAuthor?.write_boundary;
+        return !!signedAuthor && boundary?.executionRole === 'author' && signedAuthor.context.chain.includes(options.phase)
+          && resolvePhasePathOwnership(boundary, local.actualPath).owner === options.phase
+          && workUnitMayWritePath(boundary, local.actualPath);
+      };
       const projectedUseCases = options.phase === 'plan'
         ? deriveBlueprintSkillInput(options.projectRoot, options.feature, frameworkRoot, 'contracts', options.authorityReaders).artifacts?.['use-cases@1']
         : undefined;

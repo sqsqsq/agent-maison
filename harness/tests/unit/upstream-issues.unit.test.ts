@@ -23,7 +23,7 @@ import { sha256File } from '../../scripts/utils/phase-evidence-manifest';
 import { makeVerifierProject, writeFile } from '../utils/verifier-project-fixture';
 import type { CheckResult, HarnessRunSummary, Phase } from '../../scripts/utils/types';
 import type { UnitCaseResult } from '../run-unit';
-import { designRepairSignature, designRepairAttempted } from '../../scripts/utils/design-repair-unattended';
+import { designRepairSignature } from '../../scripts/utils/design-repair-unattended';
 import { probeDesignAuthorityRecovered } from '../../scripts/utils/condition-wait';
 import { hasChangedVerifierMaterialInputs } from '../../scripts/utils/verify-feature-completion';
 
@@ -357,7 +357,6 @@ export function runAll(): UnitCaseResult[] {
         const signature = designRepairSignature(FEATURE, 'coding', findings, 'same-authority');
         const renamedSignature = designRepairSignature(FEATURE, 'coding', renamed, 'same-authority');
         assert.strictEqual(renamedSignature, signature);
-        assert(designRepairAttempted([{ type: 'design_authority_repair', action: 'content_repair', stage: 'attempted', signature }], renamedSignature));
       }
     })],
     ['a late verified upstream proposal survives actual finalizer publication', () => withProject(root => {

@@ -638,6 +638,20 @@ export function artifactBindingMatches(options: Pick<CapabilityResolutionOptions
   return matches(legacy);
 }
 
+function staleBindingDetail(binding: InputBinding, sourceConflict = false): string {
+  const source = binding.source.kind === 'artifact' ? binding.source.artifact : binding.source.provider_id;
+  const local = binding.source.kind === 'artifact' && ['contracts@1', 'acceptance@1'].includes(source);
+  const file = binding.source_refs[0] ?? source;
+  if (source === 'contracts@1' || source === 'derive.blueprint-contracts'
+    || source === 'acceptance@1' || source === 'derive.blueprint-acceptance') {
+    const owner = source.includes('contracts') ? 'plan' : 'spec';
+    const detail = `input binding stale: ${file} (${source})`;
+    if (!local || sourceConflict) return `${detail}；交 ${owner} 核对冻结输入的来源或权威内容，按当前处置提交实际缺口和具体改法。`;
+    return `${detail}；由 ${owner} 完成适用的阶段正式检查并交回原运行器重签，再重跑当前消费者。来源或权威内容冲突时，按当前处置提交实际缺口和具体改法。`;
+  }
+  return `input binding stale: ${file} (${source})；交原输入责任阶段核验后重跑。`;
+}
+
 /**
  * Re-read a selected source using the same P1 parsers/providers and binding contract.
  * `legacyRoot`（plan b2d7f4e9 t4）：记录的绑定写于另一个工程根时，由调用方从同一份记录推出旧根，
@@ -675,7 +689,8 @@ export function readBoundInput(options: CapabilityResolutionOptions, binding: In
     || binding.dependencies.some(existenceDrift)
     || result.dependencies.some(dep => !boundSame(dep))
     || (isSourceFileSet(binding.source) ? !sourceSetMatches : !artifactBindingMatches(options, binding, result.value, result.rawValue))) {
-    throw new Error(`input binding stale; return to scope owner: ${result.detail ?? binding.input_id}`);
+    const sourceConflict = binding.dependencies.some(existenceDrift) || result.dependencies.some(dep => !boundSame(dep));
+    throw new Error(`${staleBindingDetail(binding, sourceConflict)}${result.detail ? ` ${result.detail}` : ''}`);
   }
   return result.value;
 }
@@ -757,6 +772,7 @@ function resolveInput(
   const currentAuthority = (source: ContractInputSource): boolean => source.kind === 'derive' && source.provider_id.startsWith('derive.blueprint-');
   const sources = options.purpose === 'design-authority-probe'
     ? [...input.sources.filter(currentAuthority), ...input.sources.filter(source => !currentAuthority(source))] : input.sources;
+  const expected = options.inputContext?.expected_bindings?.find(binding => binding.input_id === input.id);
   for (const source of sources) {
     const sourceId = source.kind === 'artifact' ? source.artifact : source.provider_id;
     const invalidation = options.inputContext?.invalidated_sources?.[sourceId];
@@ -785,7 +801,6 @@ function resolveInput(
     let binding: InputBinding | undefined;
     if (result.state === 'resolved' && resolved) {
       const full = fullFingerprint(result.value);
-      const expected = options.inputContext?.expected_bindings?.find(b => b.input_id === input.id);
       const cuDependencies: ResolutionDependency[] = [];
       if (source.kind === 'artifact' && source.artifact === 'contracts@1' && options.feature?.startsWith('cu-')) {
         const identity = parseChangeUnitFeatureId(options.feature);
@@ -805,7 +820,7 @@ function resolveInput(
         : stableStringify(expected) !== stableStringify(binding)
           && !legacyRequirementResupply && !isLedgerOnlyBindingDrift(expected, binding,
             artifactBindingMatches(options, expected, result.value, result.rawValue) ? expected.content_fingerprint : full))) {
-        result = { ...result, state: 'invalid', detail: 'input binding stale; return to scope owner' };
+        result = { ...result, state: 'invalid', detail: staleBindingDetail(expected, stableStringify(expected.source) !== stableStringify(source)) };
         attempt.state = 'invalid'; attempt.detail = result.detail;
       } else {
         resolved.values[input.id] = { state: 'resolved', value: result.value, binding };
@@ -832,8 +847,8 @@ function resolveInput(
       return { id: input.id, state: result.state, selected_source: null, selected_source_fingerprint: null, attempts };
     }
   }
-  if (resolved && options.inputContext?.expected_bindings?.some(binding => binding.input_id === input.id)) {
-    const detail = 'input binding stale: previously bound input is absent';
+  if (resolved && expected) {
+    const detail = `${staleBindingDetail(expected, true)} previously bound input is absent`;
     if (attempts.length) attempts[attempts.length - 1].detail = detail;
     resolved.values[input.id] = { state: 'invalid', attempts, detail };
     return { id: input.id, state: 'invalid', selected_source: null, selected_source_fingerprint: null, attempts };

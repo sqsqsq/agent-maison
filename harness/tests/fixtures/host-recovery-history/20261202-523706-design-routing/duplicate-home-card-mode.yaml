@@ -1,0 +1,27 @@
+- fact_id: fact.code.home-card-mode
+  subject: code:首页卡展示态
+  value:
+    file: 02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets
+    behavior: getCardDisplayMode 只读静态 launchOverride 或
+      HomeConstants.SHOW_HAS_CARD_MOCK，未接任何真实卡片真源；HomeTabPage 以此决定
+      CardGuideSection / CardStackSection
+  provenance:
+    source_kind: code
+    source_ref: 02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets
+    observed_at: 2026-12-02T12:21:36.944Z
+    evidence_strength: authoritative
+    extraction_method: source_read
+- fact_id: fact.code.home-card-mode
+  subject: code:首页卡展示态来源
+  value:
+    file: 02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets
+    lines: 14-20
+    behavior: getCardDisplayMode 先读静态 launchOverride，否则读
+      HomeConstants.SHOW_HAS_CARD_MOCK；loadHomeData 会用该结果覆盖 HomeTabPage 的
+      cardMode
+  provenance:
+    source_kind: code
+    source_ref: 02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets
+    observed_at: 2026-12-02T12:21:36.944Z
+    evidence_strength: authoritative
+    extraction_method: source_read

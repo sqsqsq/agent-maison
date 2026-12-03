@@ -1,0 +1,29 @@
+{
+  "type": "phase_write_observed",
+  "phase": "initial-design-author",
+  "invoke_id": "initial-design-author-i20",
+  "pre_snapshot": "e943173c4fd1e16edddd18538a1d238f464e16bf69c5161639e79bc963e43399",
+  "post_snapshot": "4551d1d86884c1aeeb4d542325dd0f4e0ba6250afaf1ca3fe0245f7cba25941b",
+  "owned": [
+    {
+      "path": "doc/features/bc-openCard-2/blueprint/change-unit-candidates.json",
+      "how": "modified",
+      "owner": null,
+      "pre_sha256": "f222c1fa49e4deff196ce8be9130740afc324f950d6b88f2c087616dabc68748",
+      "post_sha256": "c3604a103ee26d20b339aa9c915e5f34848b641ccd23d9341975c6c805d3557d",
+      "roles": []
+    },
+    {
+      "path": "doc/features/bc-openCard-2/blueprint/component-blueprint.yaml",
+      "how": "modified",
+      "owner": null,
+      "pre_sha256": "480d4995c170d4c16c67e2ef98ffc45dc426ffeb616c21b3e2da13d52e84fa8e",
+      "post_sha256": "8fb0a9c8e3315dd793b63fcb34e034a2b5f4caea6c4ba7d93d5161143330b303",
+      "roles": []
+    }
+  ],
+  "observations": [],
+  "observed_count": 0,
+  "ts": "2026-12-02T14:47:30.398Z",
+  "run_id": "20261202T122131Z-523706"
+}

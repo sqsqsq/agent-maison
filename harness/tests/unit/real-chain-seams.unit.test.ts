@@ -72,10 +72,8 @@ test('RC-2 runless：修订后 implementation basis 随新契约刷新、重解�
   // 缺的是设计：`contracts.yaml` 尚未产出 → design-context 是 plan 名下的出生缺口，
   // implementation 因此拿不到任何 basis。这就是 W2 那格的出生态。
   //
-  // 为什么缺口必须在**设计**而不是验收：产物在冻结时已满足时，事后再改它不是修订路径——
-  // `resolveCapabilityInputs` 判 `state=invalid / "input binding stale; return to scope owner"`，
-  // `designScopeRevisionChecks`（blueprint-skill-projection.ts:51）因 `state !== 'resolved'`
-  // 早退、根本不发提案（本条末尾 ④ 把这条真实行为一并锁住）。
+  // 冻结时已有验收，因此本轮出生缺口在 plan。验收后续发生变化时，
+  // spec 负责读取当前内容、正式检查并交回重签，下游遇到 stale 须等新绑定后重验（见 ④）。
   writeSpecMaterials(project);
   // 共用的作者材料里带一份 `established_by: spec` 的研究事实；本条是 runless，盘上没有
   // spec 阶段证据，留着它会让**另一条**新鲜度判据（facts baseline stale）先抛，把本条
@@ -205,7 +203,7 @@ test('RC-2 runless：修订后 implementation basis 随新契约刷新、重解�
   const reviewBridge = resolveCapabilityResolutionEntryInput({ projectRoot: root, frameworkRoot, feature, phase: 'review', featuresDir: relFeaturesDir(root) });
   const review = resolveCapabilityInputs({ projectRoot: root, frameworkRoot, feature, phase: 'review', track: 'full', ...reviewBridge }).inputs!.values.acceptance;
   assert(
-    review?.state === 'invalid' && review.detail === 'input binding stale; return to scope owner',
+    review?.state === 'invalid' && /input binding stale:.*acceptance\.yaml.*由 spec .*正式检查.*重签.*重跑当前消费者/.test(review.detail),
     `review 必须等待原责任方重签已变更的验收：${JSON.stringify(review)}`,
   );
   assert(JSON.stringify(featureEffectiveScope(readFeatureFrozenScope(root, feature)!)) === JSON.stringify(after),

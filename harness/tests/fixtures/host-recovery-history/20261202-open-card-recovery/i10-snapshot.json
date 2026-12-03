@@ -1,0 +1,190 @@
+{
+  "snapshot": {
+    "sha256": "b3cb3a666da29d5f623861813479a749081d2cd75585101ae56f8718e16e4a1b",
+    "entries": [
+      {
+        "path": "01-Product/Phone/src/main/ets/pages/index.ets",
+        "kind": "file",
+        "sha256": "21b852d52466892915b81dbf64e79429c9de1074e8f50a3b3e504d04d9e2dba0"
+      },
+      {
+        "path": "01-Product/Phone/src/main/module.json5",
+        "kind": "file",
+        "sha256": "cdd69fb607b6abceae142a25343b23f5a83b087a1d218c2d41424f1ae10a3f20"
+      },
+      {
+        "path": "01-Product/Phone/src/main/resources/base/profile/backup_config.json",
+        "kind": "file",
+        "sha256": "467a97321341fba6872a6c79a25d89b16eded554c94dae3d4a2faa0d99e59358"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/data/repository/BankRepository.ets",
+        "kind": "file",
+        "sha256": "b5e92f1a6f3b4256747f9ae6d38face63a1420bf64616f14d3751c473f5f6ade"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/components/CardCategoryList.ets",
+        "kind": "file",
+        "sha256": "327feee21757fe45aba70ecfcc85a4047fdc4eb1566e07a3b4762c12b92e7853"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/components/ManageNonLocalSheet.ets",
+        "kind": "file",
+        "sha256": "0e45e2ba0fa8c082e7d474fc165a0550a27c675eff169cc1e2a76d593d5f2b97"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets",
+        "kind": "file",
+        "sha256": "5f636c6081094d08660774afa9ecdccabbcb7cb751ecfd474b540877cc08e754"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AddCardEntryPage.ets",
+        "kind": "file",
+        "sha256": "b06696e280d9aac073ab7fc546bc7eb4d6cfa324119aed3cfa19792923598e9a"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/AllBanksPage.ets",
+        "kind": "file",
+        "sha256": "0c7ee06f6bf8e8a23fc0de0b566a4014b36f3816ab97cbeee2eb10031b7411c4"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/CardPackPage.ets",
+        "kind": "file",
+        "sha256": "3326dedfc930f8aba0d2874d7c5ac305994e23f1420f1a4ab537a83cddb31c68"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/ets/presentation/pages/HomeTabPage.ets",
+        "kind": "file",
+        "sha256": "492ba2d6abcdfb25a43b032c3113b2a21ecbd25649a6e8cb3c295b8c1a82b6b8"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/main/resources/base/profile/route_map.json",
+        "kind": "file",
+        "sha256": "ca935a9057ceaa18f11d2e23f7505ca1c670cdbd4697538a4b270bb8899e8955"
+      },
+      {
+        "path": "02-Feature/WalletMain/src/ohosTest/ets/test/bank_open_card_ut.test.ets",
+        "kind": "file",
+        "sha256": "27a003f80dee91bd5f8c84062da7c21900ded46ca76336b53b9cfdc99a436fa6"
+      },
+      {
+        "path": "04-BusinessBase/AccountManager/src/main/ets/domain/service/AccountService.ets",
+        "kind": "file",
+        "sha256": "3af42a0b6baa6895bb91a6d66817c9546db2ef605d1b7e96a861d9c349c3be2b"
+      },
+      {
+        "path": "05-SystemBase/CommFunc/src/main/ets/shared/utils/MaskUtil.ets",
+        "kind": "file",
+        "sha256": "558cc9e5fd0a3cbf3afb5818447d6e9e22192dfe1bcdde0acbdd74e179d997d9"
+      },
+      {
+        "path": "doc/architecture.md",
+        "kind": "file",
+        "sha256": "3317c4d9cdd793772b80274a8093b62534deaf18466c31d49f2c4fee4347abec"
+      },
+      {
+        "path": "doc/component-index.yaml",
+        "kind": "file",
+        "sha256": "4fd792c5cd51b4c918474fd0e39d002f7c80b7f0e98576de48c3e8465403824d"
+      },
+      {
+        "path": "doc/extensions/knowledge/codebase-facts.md",
+        "kind": "file",
+        "sha256": "745cc35011dfe83ce77d0951b402cbb8e6b23622950076fa42d255f23ef8a30b"
+      },
+      {
+        "path": "doc/features/原始需求/1-2-银行卡/3-点击任意银行拉起添卡选卡半模态.jpg",
+        "kind": "file",
+        "sha256": "66d2652dc31d35c1c245e5ec05c3dd2892aefa0b2ef31c21af33ed3524c16f73"
+      },
+      {
+        "path": "doc/features/原始需求/1-2-银行卡/4-点击信用卡或储蓄卡后拉起选卡页面.jpg",
+        "kind": "file",
+        "sha256": "7dfac78e3e30f2891264875b70800638435c15b1bbcd3f23590b6ef43d8bd4bc"
+      },
+      {
+        "path": "doc/features/原始需求/1-2-银行卡/原始需求.md",
+        "kind": "file",
+        "sha256": "2a6bbd10d4ff297ad9b23670ba0e302f5feef7cc0757e43dd7b04ae909052300"
+      },
+      {
+        "path": "doc/features/原始需求/1-3-银行卡/原始需求.md",
+        "kind": "file",
+        "sha256": "c1fa203014c0c3f14dd60bf9f13d6552328c2a171ae6ae927fd41057ef0bb9b3"
+      },
+      {
+        "path": "doc/features/bc-openCard-2/blueprint/internal-contracts.yaml",
+        "kind": "file",
+        "sha256": "765519b12c2289a38fbaae9bcb4fbf058dc49d23ef96113b4be6f3e01d9a60cb"
+      },
+      {
+        "path": "doc/features/bc-openCard-2/cu-open-card-flow/change-unit.yaml",
+        "kind": "file",
+        "sha256": "86f33367c90ee79bbc5bb1a697fb42f9cc9fb356c33a28c5a055d56c54132625"
+      },
+      {
+        "path": "doc/glossary.yaml",
+        "kind": "file",
+        "sha256": "4e4499a377aa79c8474d61c81b1ccaa71b721832e11637647fd851baf121724a"
+      },
+      {
+        "path": "doc/module-catalog.yaml",
+        "kind": "file",
+        "sha256": "1b1d96bd492e81757d642d6ad0e28456a9bd7db7b7b0ebfc19e29dc23d1607a7"
+      },
+      {
+        "path": "framework.config.json",
+        "kind": "file",
+        "sha256": "94ba8ce5f0164e36f665469af5bd20b519b5b8dd4869c6deb722f2828c9c50da"
+      }
+    ],
+    "failureReason": null
+  },
+  "boundary": {
+    "executionRole": "verifier",
+    "protectedRoots": [
+      ".agents",
+      ".cac",
+      ".claude",
+      ".codex",
+      ".cursor",
+      ".dsh",
+      ".gitattributes",
+      ".gitignore",
+      ".opencode",
+      "01-Product",
+      "02-Feature",
+      "04-BusinessBase",
+      "05-SystemBase",
+      "AGENTS.md",
+      "AppScope",
+      "build-profile.json5",
+      "CLAUDE.md",
+      "code-linter.json5",
+      "doc",
+      "framework",
+      "framework.config.json",
+      "framework.local.json",
+      "hvigor",
+      "hvigorfile.ts",
+      "oh-package-lock.json5",
+      "oh-package.json5",
+      "oh_modules",
+      "README.md",
+      "scripts"
+    ],
+    "immutableInputPaths": [
+      "doc/features/bc-openCard-2/feature-completion.json",
+      "doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3/feature-completion.json"
+    ]
+  },
+  "options": {
+    "ownedPrefixes": [
+      "doc/features/bc-openCard-2/blueprint/component-blueprint.yaml"
+    ],
+    "runtimeExcluded": [
+      "doc/features/bc-openCard-2/goal-runs/20261202T043036Z-b9cba3"
+    ],
+    "includeFiles": []
+  }
+}

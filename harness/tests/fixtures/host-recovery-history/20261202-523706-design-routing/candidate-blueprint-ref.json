@@ -1,0 +1,15 @@
+{
+  "change_unit_id": "cu-card-open-flow",
+  "component_blueprint_ref": {
+    "artifact": "component-blueprint@1",
+    "component_id": "bc-openCard-2",
+    "blueprint_id": "bc-openCard-2",
+    "revision": 2,
+    "source_fingerprint": "sha256:3424e77b6f0acb5eb92ca2620f1e7066a6350265a1b44d2454ed492dc95b4e50",
+    "artifact_sha256": "sha256:8fb0a9c8e3315dd793b63fcb34e034a2b5f4caea6c4ba7d93d5161143330b303",
+    "target": {
+      "kind": "blueprint",
+      "id": "bc-openCard-2"
+    }
+  }
+}

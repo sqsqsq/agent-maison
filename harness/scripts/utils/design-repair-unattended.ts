@@ -1,4 +1,4 @@
-import { featureFilePath } from '../../config';
+import { featureFilePath, resolveFeatureArtifact } from '../../config';
 import { deriveChangeUnitFeatureId } from './change-unit-path';
 import { deriveChangeUnitBlockers } from './change-unit-blockers';
 import { BLUEPRINT_RECONCILE_LOCK_NAME } from './change-unit-design-preparation';
@@ -22,9 +22,9 @@ import { evaluateCompletionProgress, compareRelatedInputSnapshots, type Completi
 import { reconcileP1DerivedResults } from './blueprint-reconciliation';
 import { describeQuestioningChanges, renderQuestioningResultInstructions, independentQuestioningBlockers, applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, normalizeQuestioningItems, readSignedQuestioningScopes, hasQuestioningCounterexampleSourceRule, requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning, questioningEvidencePath, QUESTIONING_REPAIR_SOURCE_ORDER, type QuestioningDependencyChange } from './blueprint-questioning';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
-import { constructionQuestioningEvidence, type constructionWriteChain } from './design-questioning-construction';
+import { constructionQuestioningEvidence, constructionWriteChain } from './design-questioning-construction';
 import { predecessorQuestioningSources } from './design-questioning-sources';
-import { resolveBlueprintTarget } from './blueprint-addressing';
+import { blueprintIdentityIssues, resolveBlueprintTarget } from './blueprint-addressing';
 import { blueprintDeclaredAcceptanceIssues, blueprintCandidateAuthorityFindings, blueprintSourceRefFiles, deriveBlueprintCandidateSkillInput, checkAuthoritativeContentAligned,
   type BlueprintProjectionKind, type DesignAuthorityFinding, type DesignRepairClass } from './blueprint-skill-projection';
 import {
@@ -75,9 +75,9 @@ import {
   unresolvedPhaseWrites,
 } from './phase-write-boundary';
 import { stableStringify } from './phase-evidence-manifest';
-import { readableIssueEvidence, verifiedDeclineBasis } from './repair-candidates';
+import { readableIssueEvidence, REPAIR_DECLINE_GATE_PREFIX, verifiedDeclineBasis } from './repair-candidates';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './goal-manifest';
-import { readOriginalDeliveryActivity } from './delivery-origin';
+import { readOriginalDeliveryActivity, type DeliveryRunFacts } from './delivery-origin';
 import { readSupersededAncestorRuns, type GoalRunEvent } from './goal-runner-phase';
 import { relFeaturesDir } from '../../config';
 import { retiredChangeUnitIds } from './component-closure-inputs';
@@ -98,7 +98,17 @@ export const DESIGN_REPAIR_QUESTIONING_PROVIDER = 'design-repair-questioning';
 export type DesignRepairPurpose = 'author' | 'questioning';
 export const designRepairInvokeLabel = (purpose: DesignRepairPurpose): string => `design-repair-${purpose}`;
 
-export interface DesignRepairBriefLike { class: DesignRepairClass; items: DesignAuthorityFinding[]; candidateFeedback?: string }
+export interface DesignRepairBriefLike {
+  class: DesignRepairClass;
+  items: DesignAuthorityFinding[];
+  candidateFeedback?: string;
+  childHalt?: { feature: string; runId: string; eventIndex: number };
+}
+
+export function designRepairCandidateIds(items: readonly DesignAuthorityFinding[]): string[] {
+  return [...new Set(items.flatMap(item => item.refusal ? [REPAIR_DECLINE_GATE_PREFIX + item.refusal.fingerprint]
+    : item.basis.match(/repair_candidate:[a-f0-9]{64}/g) ?? []))];
+}
 
 function declineAnswerCandidate(item: BlueprintRecord): string | undefined {
   const ids = [...new Set(asStrings(item.verification_refs).filter(ref => /^repair_candidate:[a-f0-9]{64}$/.test(ref)))];
@@ -244,6 +254,7 @@ export function reusableDesignQuestioning(input: {
   providerId: string; completed: boolean; preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; previous?: BlueprintRecord;
   previousBlueprint?: BlueprintRecord; previousSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; source?: string;
+  previousComparison?: QuestioningComparisonBoundary;
   observedSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   /** Archived legacy write-in-place output, never a postimage sampled from current files. */
   afterBlueprint?: string;
@@ -282,7 +293,7 @@ export function reusableDesignQuestioning(input: {
     const selected = input.signedScopes ? [...input.signedScopes.keys()]
       : assessDesignQuestioning({ projectRoot: input.projectRoot, blueprintPath: input.blueprintPath, blueprint: before,
         beforeDocument: input.previousBlueprint, beforeSnapshot: input.previousSnapshot,
-        previous: input.previous, observedSnapshot: input.preSnapshot }).selectedScopes;
+        previous: input.previous, observedSnapshot: input.preSnapshot, ...input.previousComparison }).selectedScopes;
     const readSignedFile = (file: string): string | null | undefined => {
       if (!isInsideProjectRoot(input.projectRoot, file)) return undefined;
       const relative = path.relative(input.projectRoot, file).replace(/\\/g, '/');
@@ -406,6 +417,11 @@ interface QuestioningComparisonBoundary extends Pick<QuestioningOriginal, 'signe
   publishedRepair?: PublishedQuestioningDraft;
   beforeDocument?: BlueprintRecord;
   constructionWrites?: ReturnType<typeof constructionWriteChain>;
+}
+
+function questioningComparisonBoundary(original: QuestioningOriginal, runs?: readonly DeliveryRunFacts[], observationTime?: string): QuestioningComparisonBoundary {
+  return { signedBoundary: original.signedBoundary, snapshotOptions: original.snapshotOptions,
+    constructionWrites: runs && original.startedAt ? constructionWriteChain(runs, original.startedAt, observationTime) : undefined };
 }
 
 function changedComponentIndexReferences(projectRoot: string, file: string, currentSha: string, originalSha: string,
@@ -744,36 +760,31 @@ function businessKnowledgeFiles(projectRoot: string, blueprint: BlueprintRecord)
   return declared.filter(file => writers.has(file));
 }
 
-/**
- * @deprecated Read-only historical event query; never grants or denies another execution.
- */
-export function designRepairAttempted(events: ReadonlyArray<object>, signature: string): boolean {
-  return (events as ReadonlyArray<Record<string, unknown>>).some(event => event.type === 'design_authority_repair' && event.action === 'content_repair'
-    && event.stage === 'attempted' && event.signature === signature);
-}
-
 /** Confirmed candidate IDs and actual author requests own the single rebuttal, independent of the transaction bundle. */
+type DesignDeclineRecipient = { runId?: string; invokeId?: string; instruction?: string; workInput?: import('./goal-phase-executor').WorkUnitInput };
 export function deriveDesignDeclineFeedback(events: ReadonlyArray<object>, candidates: readonly string[],
-  author?: { invokeId?: string; instruction?: string; workInput?: import('./goal-phase-executor').WorkUnitInput }): { feedback: string; delivered: string[] } {
+  author?: DesignDeclineRecipient | DesignDeclineRecipient[]): { feedback: string; delivered: string[]; pending: string[] } {
   const current = new Set(candidates), declines = new Map<string, { first: number; reason: string }>();
   events.forEach((value, index) => {
     const event = value as Record<string, unknown>;
     if (event.type !== 'design_authority_repair' || event.stage !== 'failed' || event.failed_step !== 'declined'
       || !Array.isArray(event.declined_candidates) || typeof event.reason !== 'string') return;
     for (const id of event.declined_candidates) if (typeof id === 'string' && current.has(id))
-      declines.set(id, { first: declines.get(id)?.first ?? index, reason: event.reason });
+      declines.set(id, { first: declines.get(id)?.first ?? index, reason: String(asRecord(event.declined_reasons)?.[id] ?? event.reason) });
   });
-  const actor = author?.invokeId ? events.findIndex(value => {
+  const authors = Array.isArray(author) ? author : author ? [author] : [];
+  const recipients = authors.map(actor => ({ actor, at: actor.invokeId ? events.findIndex(value => {
     const event = value as Record<string, unknown>;
-    return event.type === 'agent_invoke_start' && event.invoke_id === author.invokeId;
-  }) : -1;
+    return event.type === 'agent_invoke_start' && event.invoke_id === actor.invokeId && (!actor.runId || event.run_id === actor.runId);
+  }) : -1 }));
   const marker = (id: string) => `设计拒修反馈：${id}`;
-  const delivered = [...declines].filter(([id, record]) => actor > record.first
-    && (author?.workInput?.material ? author.workInput.material.designDeclines?.includes(id) : author?.instruction?.includes(marker(id)))).map(([id]) => id);
+  const delivered = [...declines].filter(([id, record]) => recipients.some(({ actor, at }) => at > record.first
+    && (actor.workInput?.material ? actor.workInput.material.designDeclines?.includes(id) : actor.instruction?.includes(marker(id))))).map(([id]) => id);
   const pending = [...declines].filter(([id]) => !delivered.includes(id));
-  const feedback = pending.length ? pending.map(([id]) => marker(id)).join('\n') + '\n'
-    + `设计 owner 经独立质询拒修，权威产物未发布：${[...new Set(pending.map(([, record]) => record.reason))].join('；')}。原工作单元作者须据理由修自身产物或补真实新事实；同一条只给一轮反驳，旧核实不得重派。` : '';
-  return { feedback, delivered };
+  const feedback = pending.length ? pending.map(([id, record]) =>
+    `${marker(id)}\n设计 owner 经独立质询拒修，权威产物未发布：${record.reason}`).join('\n')
+    + '\n原工作单元作者须据理由修自身产物或补真实新事实；同一条只给一轮反驳，旧核实不得重派。' : '';
+  return { feedback, delivered, pending: pending.map(([id]) => id) };
 }
 
 /** `containmentUnresolved`：子进程收容绑定失败且没能证明它已消失——不是普通失败，由运行时走既有 agent_containment_unresolved 处置。 */
@@ -818,11 +829,12 @@ export function isDesignQuestioningWriteRecovery(event: GoalRunEvent, phase: str
 }
 
 type QuestioningOriginal = {
-  invokeId: string; beforeBlueprint: string; beforeSource: string; beforeDocument?: BlueprintRecord; output: string; source: string; completed: boolean; providerId: string;
+  invokeId: string; startedAt?: string; blueprintPath?: string; beforeBlueprint: string; beforeSource: string; beforeDocument?: BlueprintRecord; output: string; source: string; completed: boolean; providerId: string;
   preSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; postSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>;
   afterBlueprint?: string;
   previous?: BlueprintRecord; previousBlueprint?: BlueprintRecord;
   previousSnapshot?: ReturnType<typeof capturePhaseInvocationSnapshot>; additionalInputs: Record<string, string>;
+  previousComparison?: QuestioningComparisonBoundary;
   signedScopes?: ReturnType<typeof readSignedQuestioningScopes>;
   requireCounterexampleSources: boolean;
   signedBoundary?: import('./phase-write-boundary').PhaseWriteBoundaryResolution;
@@ -926,7 +938,8 @@ function loadQuestioningOriginal(runDir: string, start: GoalRunEvent, history: Q
         }
       }
     }
-    let previousBlueprint: BlueprintRecord | undefined, previousSnapshot: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
+    let previousBlueprint: BlueprintRecord | undefined, previousSnapshot: PhaseInvocationSnapshot | undefined;
+    let previousComparison: QuestioningComparisonBoundary | undefined;
     // Only partial returns need the earlier original chain; full legacy results retain their existing cost.
     const root = projectRoot ?? issued?.request.write_boundary?.projectRoot;
     const signedMaterial = signedDesignQuestioningMaterial(issued);
@@ -935,25 +948,34 @@ function loadQuestioningOriginal(runDir: string, start: GoalRunEvent, history: Q
     if (root && doc && returned && [...requiredQuestioningScopes(doc).keys()].some(ref => returned.filter(item => item.scope_ref === ref).length !== 1)) {
       const sources = [root === projectRoot ? history.before(position)
         : openDesignQuestioningHistory(runDir, events.slice(0, position), root)];
-      if (initial && issued) {
-        const { isInitialDesignManifest, loadGoalRunManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+      let deliveryRuns: DeliveryRunFacts[] | undefined;
+      if (issued && (initial || !signedScopes && start.ts)) try {
         const { readOriginalDeliveryRuns } = require('./delivery-origin') as typeof import('./delivery-origin');
         const context = issued.request.context;
         const manifest = loadGoalRunManifestFromRun(root, context.runId, { feature: context.feature });
-        if (isInitialDesignManifest(manifest) && manifest.successor_of) {
-          sources.push(...readOriginalDeliveryRuns(root, manifest).filter(run => isInitialDesignManifest(run.manifest) && run.manifest.run_id !== manifest.run_id)
-            .map(run => openDesignQuestioningHistory(path.resolve(root, run.manifest.report_dir), run.events, root)));
+        if (isInitialDesignManifest(manifest) && (manifest.successor_of || !signedScopes && start.ts)) {
+          deliveryRuns = readOriginalDeliveryRuns(root, manifest);
+          sources.push(...deliveryRuns.filter(run => isInitialDesignManifest(run.manifest) && run.manifest.run_id !== manifest.run_id)
+            .map(run => openDesignQuestioningHistory(path.resolve(root, run.manifest.report_dir), run.events.filter(event =>
+              !start.ts || !!event.ts && event.ts < start.ts), root)));
         }
-      }
+      } catch { /* The local signed originals remain usable without proved delivery-family writes. */ }
       for (const source of sources) {
         const { original: prior, result } = latestQuestioningInHistory(source,
           ['initial-design-questioning', designRepairInvokeLabel('questioning')], root);
         if (!prior?.beforeDocument || prior.beforeDocument.blueprint_id !== doc.blueprint_id || !result) continue;
         previous = result; previousBlueprint = prior.beforeDocument; previousSnapshot = prior.preSnapshot;
+        if (!signedScopes) previousComparison = {
+          ...questioningComparisonBoundary(prior, deliveryRuns, start.ts),
+          observedSnapshotBoundary: issued?.request.write_boundary ?? undefined, observedSnapshotOptions: issued?.request.snapshot_options,
+        };
         break;
       }
     }
-    return { invokeId: start.invoke_id, beforeBlueprint,
+    const blueprintPath = initial
+      ? root && typeof doc?.blueprint_id === 'string' ? componentBlueprintPath(root, doc.blueprint_id) : undefined
+      : path.join(runDir, 'design-repair', 'component-blueprint.yaml');
+    return { invokeId: start.invoke_id, startedAt: start.ts, blueprintPath, beforeBlueprint,
       beforeSource: fs.existsSync(beforeFile) ? beforeFile : accepted?.event.handoff_report ? path.resolve(runDir, accepted.event.handoff_report.path) : resultFile,
       ...(doc ? { beforeDocument: doc } : {}), output, source: fs.existsSync(path.join(directory, 'questioning-output.json')) ? path.join(directory, 'questioning-output.json')
       : accepted?.event.handoff_report ? path.resolve(runDir, accepted.event.handoff_report.path)
@@ -963,7 +985,7 @@ function loadQuestioningOriginal(runDir: string, start: GoalRunEvent, history: Q
       providerId: initial ? 'initial-design-questioning' : DESIGN_REPAIR_QUESTIONING_PROVIDER,
       preSnapshot: issued?.request.pre_snapshot ?? (initial ? undefined : outcome?.preSnapshot), postSnapshot: saved.post_snapshot ?? outcome?.postSnapshot,
       ...(issued?.request.write_boundary ? { signedBoundary: issued.request.write_boundary, snapshotOptions: issued.request.snapshot_options } : {}),
-      ...(afterBlueprint ? { afterBlueprint } : {}), previous, previousBlueprint, previousSnapshot, signedScopes,
+      ...(afterBlueprint ? { afterBlueprint } : {}), previous, previousBlueprint, previousSnapshot, previousComparison, signedScopes,
       requireCounterexampleSources: hasQuestioningCounterexampleSourceRule(signedMaterial),
       additionalInputs: Object.fromEntries(['change-unit.yaml', 'change-unit-candidates.json', 'architecture.json'].filter(name => typeof outputs[name] === 'string')
         .map(name => [path.join(runDir, 'design-repair', name), Buffer.from(outputs[name], 'base64').toString('utf8')])),
@@ -1041,23 +1063,48 @@ export function latestUsableDesignQuestioning(runDir: string, phases: readonly s
   return latestQuestioningInHistory(openDesignQuestioningHistory(runDir, originalEvents ?? sessionEvents(runDir), projectRoot), phases, projectRoot);
 }
 
-function latestQuestioningInHistory(history: QuestioningHistory, phases: readonly string[], projectRoot: string): {
+function latestQuestioningInHistory(history: QuestioningHistory, phases: readonly string[], projectRoot: string,
+  options: { from?: number; accepts?: (original: QuestioningOriginal, result: BlueprintRecord) => boolean } = {}): {
   original: QuestioningOriginal | null; result: BlueprintRecord | null; unavailable: boolean;
 } {
   let unavailable = false;
-  for (const start of [...history.events].reverse()) {
+  for (const start of history.events.slice(options.from).reverse()) {
     if (start.type !== 'agent_invoke_start' || !phases.includes(String(start.phase))) continue;
     const original = history.read(start);
     if (!original?.completed) continue;
     try {
       const blueprint = original.beforeDocument;
       const result = blueprint && reusableDesignQuestioning({ ...original, additionalInputs: {}, observedSnapshot: original.preSnapshot,
-        projectRoot, blueprintPath: '', blueprint });
-      if (result) return { original, result, unavailable };
+        projectRoot, blueprintPath: original.blueprintPath ?? '', blueprint });
+      if (result) {
+        if (!options.accepts || options.accepts(original, result)) return { original, result, unavailable };
+        continue;
+      }
     } catch { /* An unusable return is not a new public Q baseline. */ }
     unavailable = true;
   }
   return { original: null, result: null, unavailable };
+}
+
+function publishedQuestioningBaseline(projectRoot: string, canonicalPath: string, canonical: BlueprintRecord, runs?: readonly DeliveryRunFacts[]) {
+  if (!runs || asRecord(reviewOf(canonical).admission)?.status !== 'pass') return;
+  const canonicalContent = stableStringify(blueprintAuthorContent(canonical));
+  for (const run of runs) {
+    if (!isInitialDesignManifest(run.manifest)) continue;
+    const runDir = path.resolve(projectRoot, run.manifest.report_dir);
+    let publishedRepair: PublishedQuestioningDraft | undefined;
+    const usable = latestQuestioningInHistory(openDesignQuestioningHistory(runDir, run.events, projectRoot),
+      ['initial-design-questioning', designRepairInvokeLabel('questioning')], projectRoot, { accepts: (original, result) => {
+        if (result.status !== 'complete' || independentQuestioningBlockers({ review_summary: { questioning: result } }).length) return false;
+        if (original.providerId === DESIGN_REPAIR_QUESTIONING_PROVIDER) {
+          publishedRepair = publishedDesignQuestioning(runDir, run.events, original, canonicalPath, canonical, projectRoot);
+          return !!publishedRepair;
+        }
+        const before = original.beforeDocument;
+        return !!before && before.revision === canonical.revision && stableStringify(blueprintAuthorContent(before)) === canonicalContent;
+      } });
+    if (usable.original) return { ...usable, publishedRepair };
+  }
 }
 
 export interface DesignRepairInvocationGuard {
@@ -1127,7 +1174,7 @@ export interface UnattendedDesignRepairInput {
   /** 开始记录运行时经唯一发射口写出的事件行；返回的函数停止记录并交回记下的行（原顺序）。 */
   recordEventLines: () => () => Array<{ file: string; line: string }>;
   /** Root requests return to the existing P1/P2 readiness reader instead of probing a fictional CU run. */
-  recheckReadiness?: () => { ready: boolean; reason?: string };
+  recheckReadiness?: (publication: Record<string, unknown>) => { ready: boolean; reason?: string };
   /** Trusted existing force-resume input; never inferred from transport or elapsed time. */
   forceResume?: boolean;
 }
@@ -1327,6 +1374,7 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
     '## 修复简报',
     '在验收原条目保留可单独核对的用户义务、预期结果、生产触发和观察通道；具体测试入口、数据前置、可运行用例和断言由原施工/核验职责落实。设计仍须修正实际的产品交接、证据归属和契约冲突。',
     ...input.brief.items.map(item => `- 检查 ${item.check}［${item.codes.join(', ')}］→ 产物 ${item.artifacts.join('、') || '蓝图'}；${input.requirement ? '定位线索' : '只许改的位置'}：${(item.locations ?? []).map(at => `${at.target.kind}:${at.target.view_id ? `${at.target.view_id}/` : ''}${at.target.id}.${at.field}`).join('、') || (input.requirement ? '按原需求和本条证据定位，不扩大产品目标' : '（未定位：本次不能改蓝图）')}；修法：${item.needs.join('；')}；依据：${item.basis}`),
+    ...input.brief.items.flatMap(item => item.refusal ? [`原 ${item.refusal.owner} 提案和独立签发/答复原件（逐项完整读取）：${item.refusal.originals.join('、')}`] : []),
     ...(input.brief.candidateFeedback ? [`同次准入反馈，待接受候选问题交候选写方继续，上述定位定义本次设计任务。\n${input.brief.candidateFeedback}`] : []),
     '提案与目标冲突或事实不成立时可拒修：仅在草稿既有 decisions_and_gaps.decisions 追加 decision_id=依据中的 repair_candidate:<指纹>、rationale="declined: <依据>"。目标冲突用「」引目标原文；事实误判引用当前 `工程相对路径:行号` 与合法做法。独立质询确认后丢弃草稿，将理由交回原阶段；不得伪造发布成功。',
     '',
@@ -1341,13 +1389,20 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
   ].join('\n');
 }
 
-function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string, draft: BlueprintRecord, auxiliaryDrafts: readonly string[], transactionTiming: readonly string[], material: unknown[], knowledgeOriginals: Readonly<Record<string, string>>, runInputs: string[], deliveryRuns?: ReturnType<typeof readOriginalDeliveryActivity>): string {
+function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string, draft: BlueprintRecord, auxiliaryDrafts: readonly string[], transactionTiming: readonly string[], material: unknown[], knowledgeOriginals: Readonly<Record<string, string>>, runInputs: string[],
+  deliveryRuns?: readonly DeliveryRunFacts[], published?: ReturnType<typeof publishedQuestioningBaseline>): string {
   const runDir = path.resolve(input.projectRoot, input.reportDir);
-  const knowledgeAttempt = [...sessionEvents(runDir)].reverse().find(event => event.type === 'design_authority_repair'
+  const events = sessionEvents(runDir);
+  const knowledgeAttempt = [...events].reverse().find(event => event.type === 'design_authority_repair'
     && 'stage' in event && event.stage === 'attempted' && 'signature' in event && event.signature === input.signature);
   const knowledgeBaseline = asRecord(asRecord(knowledgeAttempt)?.handoff_context);
-  const usable = latestUsableDesignQuestioning(runDir, [designRepairInvokeLabel('questioning'), 'initial-design-questioning'], input.projectRoot);
+  const phases = [designRepairInvokeLabel('questioning'), 'initial-design-questioning'];
+  const history = openDesignQuestioningHistory(runDir, events, input.projectRoot);
+  const inAttempt = knowledgeAttempt && latestQuestioningInHistory(history, phases, input.projectRoot, { from: events.indexOf(knowledgeAttempt) + 1 });
+  const usable = inAttempt?.original ? inAttempt : published ?? latestQuestioningInHistory(history, phases, input.projectRoot);
   runInputs.push(...questioningRunInputs(input.projectRoot, draft, usable.result ?? undefined));
+  const refusedFindings = input.brief.items.flatMap(item => item.refusal ? [item] : []);
+  runInputs.push(...refusedFindings.flatMap(item => item.refusal!.originals.map(file => path.resolve(input.projectRoot, file))));
   const previous = usable.original;
   const checkerResultPath = path.join(runDir, 'design-repair', 'checker-result.json');
   fs.writeFileSync(checkerResultPath, JSON.stringify({ blueprint_sha256: sha256Hex(fs.readFileSync(draftFile)),
@@ -1356,7 +1411,8 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
   const { selectedScopes: selected, affectedDependencies: changedDependencies } = assessDesignQuestioning({
     projectRoot: input.projectRoot, blueprintPath: draftFile, blueprint: draft, beforeDocument: previous?.beforeDocument,
     beforeSnapshot: previous?.preSnapshot, previous: usable.result ?? undefined,
-    signedBoundary: previous?.signedBoundary, snapshotOptions: previous?.snapshotOptions,
+    ...(previous && questioningComparisonBoundary(previous, published ? deliveryRuns : undefined)),
+    publishedRepair: usable === published ? published?.publishedRepair : undefined,
   });
   let actualDiff: import('./types').ContextFileEntry[] | null = null;
   if (previous?.completed && previous.beforeDocument && usable.result) {
@@ -1367,10 +1423,10 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
     ? { label: previous.source, kind: 'path', content: '上轮独立原件；只定向读取本轮范围的结论及来源，未变项由机器保留；不继承作者私有上下文。' } : null,
     actualDiff, affectedDependencies: changedDependencies,
     currentEvidence: auxiliaryDrafts.map(file => ({ label: file, kind: 'path', content: '当前真实候选；独立核对受影响的契约与依赖。' })) });
-  const constructionEvidence = constructionQuestioningEvidence(input.projectRoot, input.frameworkRoot, String(draft.blueprint_id), deliveryRuns?.runs);
+  const constructionEvidence = constructionQuestioningEvidence(input.projectRoot, input.frameworkRoot, String(draft.blueprint_id), deliveryRuns);
   if (constructionEvidence) runInputs.push(...constructionEvidence.files);
   const predecessor = predecessorQuestioningSources(input.projectRoot, String(draft.blueprint_id), draft, input.requirement,
-    deliveryRuns?.runs.find(run => run.manifest.feature === draft.blueprint_id)?.manifest.requirement_source_files, previous ? 'excerpts' : 'locations');
+    deliveryRuns?.find(run => run.manifest.feature === draft.blueprint_id)?.manifest.requirement_source_files, previous ? 'excerpts' : 'locations');
   if (predecessor) runInputs.push(...predecessor.files);
   const parts = [
     '# 蓝图独立质询',
@@ -1398,6 +1454,7 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
       }), null, 2),
       '逐条独立核对资产新增/改动仅归位既有 decided_with_authority 结论且含义一致，未涉及条目未被改写；新含义或未有原确认覆盖的决定必须保留真实blocker，回原确认点，不因本次写界而放行。',
     ] : []),
+    ...refusedFindings.flatMap(item => [item.basis, `原签发、作者提案和独立答复（逐项完整读取）：${item.refusal!.originals.join('、')}`]),
     '本次实际只读，不写草稿或工程文件。最终只返回既有questioning形状的JSON对象；框架保留本次原件并在调用完成与只读核对后回填review_summary.questioning。',
     ...(constructionEvidence ? [constructionEvidence.instruction] : []),
     ...renderQuestioningResultInstructions(draft, DESIGN_REPAIR_QUESTIONING_PROVIDER, selected),
@@ -1466,7 +1523,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const architectureDraftFile = path.join(draftDir, 'architecture.json');
     const lastDesignRound = currentEvents.map(event => event.type === 'agent_invoke_start' && event.phase === designRepairInvokeLabel('author')
       || event.type === 'design_authority_repair' && 'stage' in event && event.stage === 'attempted').lastIndexOf(true);
-    const returningToQuestioning = !roleRepairEnded && latestRole?.phase === designRepairInvokeLabel('questioning')
+    let returningToQuestioning = !roleRepairEnded && latestRole?.phase === designRepairInvokeLabel('questioning')
       && currentEvents.indexOf(latestRole) > lastDesignRound
       && (recheckQuestioning || currentEvents.some(event => isDesignQuestioningWriteRecovery(event, designRepairInvokeLabel('questioning'), latestRole.invoke_id)));
     const recordedWrites = sessionEvents(runDir);
@@ -1583,6 +1640,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (original.config && (resetDrafts || !fs.existsSync(architectureDraftFile))) fs.writeFileSync(architectureDraftFile, JSON.stringify(JSON.parse(Buffer.from(original.config, 'base64').toString('utf8')).architecture, null, 2) + '\n');
     }
     const baseDoc = YAML.parse(baseline.toString('utf8')) as BlueprintRecord;
+    const publishedQuestion = publishedQuestioningBaseline(projectRoot, canonicalPath, baseDoc, family?.runs);
     const knowledgeRepair = Boolean(input.requirement) && input.brief.items.some(item => item.codes.some(code => code.startsWith('component_closure_knowledge_')));
     const knowledgeAssets = knowledgeWriterAssets(input, baseDoc);
     if (knowledgeAssets.some(file => !Object.prototype.hasOwnProperty.call(original.knowledgeOriginals ?? {}, path.relative(projectRoot, file).replace(/\\/g, '/')))) {
@@ -1730,7 +1788,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           .some(issue => issue.id !== 'blueprint_admission_false_pass');
         const inputsCurrent = saved && blueprint && reused && !assessDesignQuestioning({ projectRoot, blueprintPath: draftFile,
           blueprint, beforeDocument: saved.beforeDocument, beforeSnapshot: saved.preSnapshot, previous: reused,
-          signedBoundary: saved.signedBoundary, snapshotOptions: saved.snapshotOptions, revisitFindings: false }).selectedScopes.length;
+          ...questioningComparisonBoundary(saved, publishedQuestion ? family?.runs : undefined), revisitFindings: false }).selectedScopes.length;
         if (saved && blueprint && reused && locallyComplete && inputsCurrent && !denialHandedBack
           && (!saved.afterBlueprint || stableStringify(asRecord(reviewOf(blueprint).questioning)) === stableStringify(reused))) {
           if (!saved.afterBlueprint) applyIndependentQuestioningOutput(draftFile, path.join(runDir, 'phases', String(prior!.phase), prior!.invoke_id!, 'questioning-output.json'), saved.output, saved.providerId, projectRoot);
@@ -1773,11 +1831,14 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const reviewedCurrentWork = saved && compareRelatedInputSnapshots(designWorkSnapshot(repairWorkFiles,
           { ...saved.additionalInputs, [draftFile]: saved.beforeBlueprint }), currentWork) === 'unchanged';
         const cu = originalCu && fs.existsSync(cuDraftFile) ? asChangeUnitArtifact(YAML.parse(fs.readFileSync(cuDraftFile, 'utf8'))) : undefined;
+        const identityIssues = purpose === 'author' ? blueprintIdentityIssues(current) : [];
+        const signedPredecessor = identityIssues.length && afterInvokeId
+          ? readExecutionRequestOriginal(runDir, afterInvokeId, roleEvents)?.request.context.workInput?.evaluation : undefined;
         result = await input.invoke(purpose, prompt, { pre, resolution, options: snapshotOptions,
           material,
-          evaluation: evaluationOf(current, currentWork, !!verified && !authorAfterQuestion && !!reviewedCurrentWork, pre, cu),
-          history: [...comparableHistory, ...(previousEvaluation ? [previousEvaluation] : [])],
-          feedbackDelivered: !!reviewedCurrentWork && (feedbackDelivered || authorFeedback.length > 0) });
+          evaluation: evaluationOf(current, currentWork, !!verified && !authorAfterQuestion && !!reviewedCurrentWork, pre, cu, identityIssues),
+          history: [...comparableHistory, ...(previousEvaluation ? [previousEvaluation] : []), ...(signedPredecessor ? [signedPredecessor] : [])],
+          feedbackDelivered: !!signedPredecessor || !!reviewedCurrentWork && (feedbackDelivered || authorFeedback.length > 0) });
       } finally {
         written = stopRecording();
       }
@@ -1950,12 +2011,14 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       }
       return checks;
     };
-    const evaluationOf = (doc: BlueprintRecord, work: ArtifactSnapshot, completed: boolean, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, candidateCu?: ChangeUnitArtifact): CompletionEvaluation => {
-      const blueprintIssues = [...validateComponentBlueprint(doc, context),
+    const evaluationOf = (doc: BlueprintRecord, work: ArtifactSnapshot, completed: boolean, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, candidateCu?: ChangeUnitArtifact,
+      identityIssues = blueprintIdentityIssues(doc)): CompletionEvaluation => {
+      const blueprintIssues = identityIssues.length ? identityIssues : [...validateComponentBlueprint(doc, context),
         ...(input.phase === 'initial-design' && !changeUnitId && !pendingIds.size
           ? blueprintDeclaredAcceptanceIssues(projectRoot, blueprintId, doc) : [])];
       const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: canonicalPath,
-        blueprint: doc, blueprintIssues, checks: contentChecks(doc, candidateCu), questioningFindings: asRecord(reviewOf(doc).questioning)?.status === 'complete' ? independentQuestioningBlockers(doc) : [],
+        blueprint: doc, blueprintIssues, checks: identityIssues.length ? [] : contentChecks(doc, candidateCu),
+        questioningFindings: !identityIssues.length && asRecord(reviewOf(doc).questioning)?.status === 'complete' ? independentQuestioningBlockers(doc) : [],
         phase: 'component-design', providerState: completed ? 'available' : 'unknown' }));
       const inputs = { ...work };
       let known = !!pre && !pre.failureReason;
@@ -1965,7 +2028,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         const entry = pre?.entries.find(item => item.path === relative && item.kind === 'file');
         inputs[`dependency:${relative}`] = entry ? { exists: true, contentHash: entry.sha256 } : { exists: false, contentHash: '' };
       }
-      return { acceptanceKey, inputs, disposition, completed: completed && known, checkFamilies: ['component-design'] };
+      return { acceptanceKey, inputs, disposition, completed: (completed || identityIssues.length > 0) && known, checkFamilies: ['component-design'] };
     };
     let previousEvaluation: CompletionEvaluation | undefined;
     let reviewedBlueprint: BlueprintRecord | undefined;
@@ -2075,7 +2138,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (!continuing) writeDraft(authorPreimage);
       afterQuestioning = repairEvents.slice(0, pausedAt).filter(event => event.type === 'agent_invoke_start' && (event.phase === designRepairInvokeLabel('author') || event.phase === designRepairInvokeLabel('questioning'))).at(-1)?.invoke_id ?? null;
     }
-    {
+    for (;;) {
       const resumedEvents = sessionEvents(runDir);
       const resumedStart = repairRoleStart(resumedEvents, 'author', afterQuestioning);
       const resumedEnd = resumedStart && [...resumedEvents].reverse().find(event => event.type === 'agent_invoke_end' && event.invoke_id === resumedStart.invoke_id);
@@ -2105,6 +2168,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         }
       }
       const currentDraft = readDraft('author');
+      const identityIssues = blueprintIdentityIssues(currentDraft);
+      if (identityIssues.length) returningToQuestioning = false;
       authorPreimage = prepareDraft(currentDraft);
       if (!returningToQuestioning) writeDraft(authorPreimage);
       // Re-entry replays prior rounds from their real role archives, never from the author's output as preimage.
@@ -2164,13 +2229,15 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         && !repairRoleStart(sessionEvents(runDir).slice(transactionAt + 1), 'author');
       let preAuthor: ReturnType<typeof capturePhaseInvocationSnapshot>;
       let authorStart: GoalRunEvent | undefined;
-      if (!returningToQuestioning && (retryRestoredAuthor || !supplementQuestioningFormat
+      if (!returningToQuestioning && (identityIssues.length > 0 || retryRestoredAuthor || !supplementQuestioningFormat
         && (preparedDisposition.completionBlocking.some(problem => problem.action === 'repair') || cuNeedsAuthor || verifiedTriggerUndelivered))) {
         const authorBase = authorPrompt(input, draftFile, canonicalRel, authorDrafts, transactionTiming, currentCuInput ?? undefined, knowledgeAssets);
         const authorMaterial = [authorBase,
           ...preparedDisposition.completionBlocking.map(problem => `${problem.id}: ${problem.detail}\n对象与证据：${(problem.evidence ?? []).join('、')}`), ...authorFeedback,
           ...(roleWriteRejected ? [`设计调用 ${latestRole?.invoke_id} 的越界回包已拒收，相关写入冲突已解除。基于当前重建的候选完成本次编写，随后由独立质询重新核验。`] : [])];
-        const invoked = await guarded('author', authorMaterial.join('\n\n'), currentRefs, afterQuestioning, authorMaterial);
+        const precedingAuthor = resumedComplete && identityIssues.length ? resumedStart?.invoke_id : undefined;
+        const invoked = await guarded('author', authorMaterial.join('\n\n'),
+          [...new Set([...currentRefs, ...input.brief.items.flatMap(item => item.refusal?.originals ?? [])])], precedingAuthor ?? afterQuestioning, authorMaterial);
         if ('handoff' in invoked) { release(); return { outcome: 'handoff', reason: 'session execution request committed' }; }
         preAuthor = invoked;
         authorStart = usedInvocation;
@@ -2198,14 +2265,33 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       for (const field of ['questioning'] as const) {
         if (canon(reviewOf(causalAuthorOutput ?? authored)[field]) !== canon(reviewOf(authorPreimage)[field])) throw new AttemptFailure('self_reported', `编写调用改了 review_summary.${field}（自报，不予采信）`);
       }
-      const declineGates = new Set(input.brief.items.flatMap(item => item.basis.match(/repair_candidate:[a-f0-9]{64}/g) ?? []));
+      const collisions = blueprintIdentityIssues(authored);
+      const declineGates = new Set(designRepairCandidateIds(input.brief.items));
       const declined = asRecords(asRecord(authored.decisions_and_gaps)?.decisions).filter(decision =>
         declineGates.has(String(decision.decision_id)) && typeof decision.rationale === 'string' && decision.rationale.startsWith('declined:'));
+      const draftRefs = blueprintSourceRefFiles(projectRoot, authored).map(relOf);
+      if (!declined.length || collisions.length) {
+        const unverified = draftRefs.filter(ref => !currentRefs.includes(ref) && !preAuthor.entries.some(entry => entry.path === ref));
+        if (unverified.length) {
+          throw new AttemptFailure('author', `编写调用新引用了调用前未核对的输入文件，调用期间是否被改无从核实：${unverified.join('、')}`,
+            { changes: [], preSnapshot: preAuthor.sha256, postSnapshot: preAuthor.sha256 });
+        }
+        const outside = input.requirement
+          ? ['artifact', 'component_id', 'blueprint_id'].filter(key => authored[key] !== baseDoc[key])
+          : outOfScopePaths(authorPreimage, authored, blueprintId, input.brief.items);
+        if (outside.length) {
+          throw new AttemptFailure('author_scope', `编写调用改了本次 B1 发现项定位之外的蓝图内容（越权，不发布）：${outside.slice(0, 20).join('、')}${outside.length > 20 ? ` 等 ${outside.length} 处` : ''}`);
+        }
+      }
+      if (collisions.length) {
+        afterQuestioning = questioningAfter ?? null;
+        continue;
+      }
       if (declined.length) {
         const before = structuredClone(authored); delete asRecord(before.review_summary)?.questioning;
         const declineMaterial: unknown[] = [];
         const runInputs: string[] = [];
-        const declinePrompt = questioningPrompt(input, draftFile, authored, auxiliaryDrafts, transactionTiming, declineMaterial, original.knowledgeOriginals ?? {}, runInputs, family);
+        const declinePrompt = questioningPrompt(input, draftFile, authored, auxiliaryDrafts, transactionTiming, declineMaterial, original.knowledgeOriginals ?? {}, runInputs, family?.runs, publishedQuestion);
         const declineReason = '\n本次作者拒修理由：\n'
           + declined.map(decision => `${decision.decision_id}：${decision.rationale}`).join('\n')
           + '\n逐条读取所引当前产物，在既有 questioning.items 为每条拒修分开回答，填写实际 scope_kind 与 scope_ref。普通 scope 答复保留，同一 scope 可另列多条拒修答复。每条拒修答复在 verification_refs 填本题的完整 decision_id。依据成立才用 answered_with_evidence，answer 用自己的话说明判断，evidence_refs 引用实际核过的原件。不要为了发布而改设计。';
@@ -2244,23 +2330,9 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         release();
         const reason = reasons.join('；');
         input.emit({ ...base, stage: 'failed', failed_step: 'declined', reason,
-          declined_candidates: [...candidates] });
+          declined_candidates: [...candidates],
+          declined_reasons: Object.fromEntries(declined.map(item => [String(item.decision_id), item.rationale])) });
         return { outcome: 'failed', step: 'declined', reason };
-      }
-      // 编写调用新引用的输入文件：调用前没有进核对（位于通常排除的目录），它在调用期间是否被改无从核实——不当作干净继续。
-      const draftRefs = blueprintSourceRefFiles(projectRoot, authored).map(relOf);
-      const unverified = draftRefs.filter(ref => !currentRefs.includes(ref) && !preAuthor.entries.some(entry => entry.path === ref));
-      if (unverified.length) {
-        throw new AttemptFailure('author', `编写调用新引用了调用前未核对的输入文件，调用期间是否被改无从核实：${unverified.join('、')}`,
-          { changes: [], preSnapshot: preAuthor.sha256, postSnapshot: preAuthor.sha256 });
-      }
-      // 自报：编写调用不得写准入、不得写质询结果（与基线比对，字节语义不变）。
-      // 授权边界：只许改本次 B1 发现项定位到的字段；越权 = 尝试失败、丢弃草稿、不发布（canonical 未变，不走越界违规出口）。
-      const outside = input.requirement
-        ? ['artifact', 'component_id', 'blueprint_id'].filter(key => authored[key] !== baseDoc[key])
-        : outOfScopePaths(authorPreimage, authored, blueprintId, input.brief.items);
-      if (outside.length) {
-        throw new AttemptFailure('author_scope', `编写调用改了本次 B1 发现项定位之外的蓝图内容（越权，不发布）：${outside.slice(0, 20).join('、')}${outside.length > 20 ? ` 等 ${outside.length} 处` : ''}`);
       }
       authored = prepareDraft(authored);
       if (stableStringify(blueprintAuthorContent(authorPreimage)) !== stableStringify(blueprintAuthorContent(authored))) {
@@ -2320,7 +2392,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         try {
           const material: unknown[] = [];
           const runInputs: string[] = [];
-          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, [...transactionTiming, ...questioningPreparation], material, original.knowledgeOriginals ?? {}, runInputs, family);
+          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, [...transactionTiming, ...questioningPreparation], material, original.knowledgeOriginals ?? {}, runInputs, family?.runs, publishedQuestion);
           questioningStep = await guarded('questioning', prompt, [...new Set([...baselineRefs, ...draftRefs, ...runInputs.map(relOf)])], questioningAfter, material);
           break;
         } catch (error) {
@@ -2360,11 +2432,19 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         release();
         return { outcome: 'failed', step: 'questioning', reason: authorFeedback[0], evaluation: currentEvaluation };
       }
+      break;
     }
     fs.writeFileSync(draftFile, text);
     // ⑥ 发布：单写者，先复核 canonical 字节仍等于基线（两层锁约束不了所有手工写入者）；rename 成功即发布边界。
     const alreadyPublished = fs.readFileSync(canonicalPath).equals(Buffer.from(text));
     if (!alreadyPublished && !fs.readFileSync(canonicalPath).equals(baseline)) throw new AttemptFailure('publish', 'canonical 蓝图在尝试期间被别处改动，不发布');
+    const acceptancePath = (id: string): string =>
+      resolveFeatureArtifact(projectRoot, deriveChangeUnitFeatureId(blueprintId, id), 'acceptance.yaml').actualPath;
+    const unitBefore = new Map(allChangeUnits.map(id => {
+      const unit = loadCanonicalChangeUnit(projectRoot, blueprintId, id);
+      return [id, { canonical: sha256Hex(unit.bytes), acceptance: readPhaseRecoveryFile(projectRoot, acceptancePath(id)).bytes,
+        source: `derive.blueprint-acceptance:${unit.artifactSha256}:${String(asRecord(unit.changeUnit.component_blueprint_ref)?.artifact_sha256)}` }];
+    }));
     if (architectureChanged && !alreadyPublished) {
       if (!fs.readFileSync(configFile).equals(configBaseline!)) throw new AttemptFailure('publish', '架构配置在尝试期间被别处修改，不发布');
       publishArchitectureRevision(projectRoot, context.architecture as unknown as Record<string, unknown>);
@@ -2487,7 +2567,37 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       reconciled = !result.busy && !own && (!changeUnitId || reconciled || result.bumped.some(item => item.change_unit_id === changeUnitId));
       reconcileNote = result.busy ?? (own ? `本 CU 被调和器跳过：${own.reasons.join('；')}` : reconciled ? '设计发布已交原调和器；各CU的真实差异由P1/P2重评' : '本 CU 未被升版');
       if (candidateRemainder) reconcileNote += `；${candidateRemainder}`;
-      Object.assign(evidence, { bumped: result.bumped, skipped: result.skipped });
+      const revisedIds = asStrings(evidence.revised_change_units);
+      const rebound = new Set([...revisedIds,
+        ...result.bumped.map(row => row.change_unit_id)]);
+      const { projectPublishedAcceptance } = require('./feature-track') as typeof import('./feature-track');
+      const reboundChangeUnits = [...rebound].flatMap(id => {
+        const before = unitBefore.get(id);
+        if (!before) return [];
+        const afterCanonical = sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes);
+        const file = acceptancePath(id);
+        let afterAcceptance = readPhaseRecoveryFile(projectRoot, file).bytes;
+        if (revisedIds.includes(id) && before.acceptance && afterAcceptance?.equals(before.acceptance)) {
+          const next = projectPublishedAcceptance({ projectRoot, frameworkRoot, feature: deriveChangeUnitFeatureId(blueprintId, id) },
+            before.acceptance, before.source);
+          if (next) {
+            const tmp = `${file}.design-repair-${crypto.randomUUID()}`;
+            try {
+              fs.writeFileSync(tmp, next, { flag: 'wx' });
+              fs.renameSync(tmp, file);
+            } finally { fs.rmSync(tmp, { force: true }); }
+            afterAcceptance = Buffer.from(next);
+          }
+        }
+        return [{
+          change_unit_id: id, before_sha256: before.canonical, after_sha256: afterCanonical,
+          ...(before.acceptance && afterAcceptance && !before.acceptance.equals(afterAcceptance) ? {
+            acceptance_preimage: before.acceptance.toString('base64'), acceptance_sha256: sha256Hex(afterAcceptance),
+          } : {}),
+        }];
+      });
+      Object.assign(evidence, { bumped: result.bumped, skipped: result.skipped,
+        published_blueprint_sha256: sha256Hex(Buffer.from(text)), rebound_change_units: reboundChangeUnits });
     } catch (error) {
       reconciled = false;
       reconcileNote = `调和失败：${(error as Error).message}`;
@@ -2515,7 +2625,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       return { outcome: 'published', recovered: false, step: 'reconcile', revision, reason };
     }
     // ⑧ 探针：与停放后的探针同一判定，显式传入本次真实阻断。
-    const probe = input.recheckReadiness ? input.recheckReadiness()
+    const probe = input.recheckReadiness ? input.recheckReadiness(common)
       : input.designTarget && (!changeUnitId || deriveChangeUnitFeatureId(blueprintId, changeUnitId) !== input.feature) ? { ready: false, reason: '原请求须用既有P1/P2 readiness重评；不存在目标CU的root run身份。' }
       : probeDesignAuthorityRecovered(projectRoot, input.feature, input.phase, input.brief.items.map(item => item.check), input.runId);
     if (!probe.ready) {

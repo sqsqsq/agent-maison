@@ -176,30 +176,32 @@ export function expandChangeUnitCandidate(input: ChangeUnitCandidateInput): Chan
     } : {}) };
 }
 
-/** The runtime supplies the exact draft and candidate bytes bound to the independent questioning request. */
+/** The runtime verifies the candidate's draft basis and the current independent questioning before calling this. */
 export function rebindQuestionedChangeUnitCandidates(beforeBlueprint: Buffer, current: ReturnType<typeof loadCanonicalBlueprint>,
   candidates: readonly ChangeUnitCandidateInput[]): ChangeUnitCandidate[] {
   const before = asRecord(YAML.parse(beforeBlueprint.toString('utf8')));
+  const beforeSha = 'sha256:' + createHash('sha256').update(beforeBlueprint).digest('hex');
   const rejected = (message: string) => new ChangeUnitCandidateRejected('change_unit_candidate_blueprint_mismatch', message);
   if (!before || before.blueprint_id !== current.blueprint.blueprint_id || before.component_id !== current.blueprint.component_id
     || before.revision !== current.blueprint.revision || stableJson(blueprintAuthorContent(before)) !== stableJson(blueprintAuthorContent(current.blueprint))) {
-    throw rejected('独立质询前像与当前蓝图设计内容不一致，请原作者核对当前候选和精确蓝图身份。');
+    throw rejected(`候选原件 rev${String(before?.revision)}=${beforeSha} 与当前已独立质询蓝图 rev${String(current.blueprint.revision)}=${current.artifactSha256} 的设计内容不一致，或不是同一版本。请原分解写方按当前蓝图核对设计引用并重验同批候选。`);
   }
   const rootRef = { artifact: 'component-blueprint@1' as const, blueprint_id: String(before.blueprint_id), component_id: String(before.component_id),
     target: { kind: 'blueprint' as const, id: String(before.blueprint_id) } };
-  const previous = { ...rootRef, ...currentBlueprintIdentity({ ...current, blueprint: before,
-    artifactSha256: 'sha256:' + createHash('sha256').update(beforeBlueprint).digest('hex') }) };
+  const previous = { ...rootRef, ...currentBlueprintIdentity({ ...current, blueprint: before, artifactSha256: beforeSha }) };
   const identity = currentBlueprintIdentity(current);
   const next = { ...rootRef, ...identity };
   return candidates.map(input => {
     const candidate = expandChangeUnitCandidate(structuredClone(input));
-    const owner = candidate.artifact.component_blueprint_ref;
-    if (!asRecord(owner)) throw rejected(`${candidate.artifact.change_unit_id}: 缺少候选蓝图绑定。`);
+    const owner = candidate.artifact?.component_blueprint_ref;
+    if (!asRecord(owner) || candidate.artifact.blueprint_id !== rootRef.blueprint_id) {
+      throw rejected(`${String(candidate.artifact?.change_unit_id)}: 候选缺少蓝图绑定或不属于 ${rootRef.blueprint_id}。`);
+    }
     const refs = [...blueprintIdentityPointers(candidate.artifact as unknown as Record<string, unknown>),
       ...(candidate.construction_mapping?.design_ref_mappings ?? []).map(row => asRecord(row.design_ref)).filter(ref => ref?.artifact !== undefined)];
     const basis = sameBlueprintIdentity(owner, previous) ? previous : next;
     if (refs.some(ref => !ref || !sameBlueprintIdentity(ref as unknown as ComponentBlueprintRef, basis))) {
-      throw rejected(`${candidate.artifact.change_unit_id}: 候选含未绑定到已质询前像或当前蓝图的引用，请原候选作者重验。`);
+      throw rejected(`${candidate.artifact.change_unit_id}: component_blueprint_ref、design_refs、touches 与完整施工映射须统一绑定 ${basis.artifact_sha256}。请原分解写方核对混合或失配的引用。`);
     }
     for (const ref of refs) Object.assign(ref!, identity);
     return candidate;

@@ -34,7 +34,6 @@ import { validateChangeUnitCandidate } from '../../scripts/utils/change-unit-pro
 import { diagnoseDesignAuthority, selectBlueprintSkillContent, compareAuthoritativeContent, checkAuthoritativeContentAligned, designWriteSetExpansion } from '../../scripts/utils/blueprint-skill-projection';
 import { existingProjectPathSpelling } from '../../scripts/utils/project-relative-path';
 import { probeDesignAuthorityRecovered } from '../../scripts/utils/condition-wait';
-import { designOwnerBlockers } from '../../scripts/goal-phase-runtime';
 import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
 import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
 import { checkCanonicalComponentBlueprint, checkHostSeamMaterials } from '../../scripts/check-component-blueprint';
@@ -360,7 +359,7 @@ test('66457a08 selection closure reports exact addresses and old CU uses design-
   assert(frozen.record, JSON.stringify(frozen.checks));
   const checks = checkChangeUnitFeatureProjection(context(root, value), 'plan');
   const own = checks.find(c => c.id === 'change_unit_design_closure_incomplete')!;
-  assert.equal(designOwnerBlockers([own]).length, 1);
+  assert.equal(own.repair_owner, 'external');
   const diagnosis = diagnoseDesignAuthority(root, FRAMEWORK, value.feature, 'plan');
   const finding = diagnosis.findings.find(f => f.check === own.id);
   assert(finding, JSON.stringify(diagnosis));

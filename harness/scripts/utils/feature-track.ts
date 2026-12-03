@@ -877,18 +877,12 @@ function artifactAcceptanceBindings(facts: ExecutionScopeInput['facts']): InputB
   return facts.flatMap(fact => fact.basis).filter(binding => binding.source.kind === 'artifact' && binding.source.artifact === 'acceptance@1');
 }
 
-export function hasStaleContractsScopeProof(ctx: { projectRoot: string; frameworkRoot: string; feature: string }, previous: ExecutionScope): boolean {
-  const legacyRoot = inferLegacyProjectRoot(ctx.projectRoot, previous);
-  return previous.obligations.some(fact => fact.kind === 'design-context' && fact.satisfied_by?.some(ref => 'input_id' in ref
-    && !verifySatisfiedByBinding(ctx.projectRoot, ctx.frameworkRoot, ctx.feature, fact.owner_phase, ref, legacyRoot).ok));
-}
-
-/** A proposal from an unrelated correction must not launder a changed acceptance file. */
+/** Validate the proposed binding and report whether applying it requires the current acceptance handback. */
 export function assertScopeAcceptanceRevision(ctx: { projectRoot: string; frameworkRoot: string; feature: string },
-  previous: ExecutionScope, next: ExecutionScope, owned: ExecutionScopeInput | undefined, checkedSpec?: ExecutionScopeInput): void {
-  if (!ctx.feature.startsWith('cu-')) return;
+  previous: ExecutionScope, next: ExecutionScope, owned: ExecutionScopeInput | undefined, checkedSpec?: ExecutionScopeInput): boolean {
+  if (!ctx.feature.startsWith('cu-')) return false;
   const before = artifactAcceptanceBindings(previous.obligations)[0];
-  if (!before) return;
+  if (!before) return false;
   const after = artifactAcceptanceBindings(next.obligations)[0];
   const legacyRoot = inferLegacyProjectRoot(ctx.projectRoot, previous);
   const admitted = owned && artifactAcceptanceBindings(owned.facts)[0];
@@ -901,13 +895,14 @@ export function assertScopeAcceptanceRevision(ctx: { projectRoot: string; framew
       throw new Error('[execution-scope] spec 的验收提案与当前 CU 已签发交回的验收绑定不一致，责任方 spec');
     }
   }
-  if (after && before.content_fingerprint === after.content_fingerprint) return;
-  if (after && admitted && matchesAdmitted(after)) return;
+  if (after && before.content_fingerprint === after.content_fingerprint) return false;
+  if (after && admitted && matchesAdmitted(after)) return true;
   try {
     readBoundInput({ ...ctx, phase: 'spec', track: 'full' }, before, legacyRoot);
   } catch {
     throw new Error('[execution-scope] 验收内容变化缺少当前 CU 已签发责任方的适用交回');
   }
+  return false;
 }
 
 /** An author can add structural evidence anchors. Replacing an approved value requires the current design authority. */
@@ -940,9 +935,35 @@ function keepsAcceptanceCommitments(previous: AcceptanceSpec, current: unknown, 
   return true;
 }
 
+/** Apply the newly published fields to a prior materialized definition, preserving local amendments. */
+export function projectPublishedAcceptance(ctx: { projectRoot: string; frameworkRoot: string; feature: string },
+  before: Buffer, oldSource: string): string | undefined {
+  const raw = asRecord(YAML.parse(before.toString('utf8')));
+  if (raw?.source !== oldSource) return undefined;
+  const { projectRoot, frameworkRoot, feature } = ctx;
+  const authority = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'acceptance');
+  const approved = asRecord(authority.value);
+  if (authority.state !== 'resolved' || !approved) return undefined;
+  const current = { ...raw, ...approved };
+  for (const field of ['criteria', 'boundaries', 'performance']) {
+    if (!Array.isArray(approved[field])) continue;
+    const rows = asRecords(approved[field]);
+    const old = new Map(asRecords(raw[field]).map(row => [row.id, row]));
+    current[field] = rows.map(row => ({ ...old.get(row.id), ...row }));
+  }
+  const read = (value: unknown) => new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
+    context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
+    phase: 'spec', values: {}, artifacts: { 'acceptance@1': value },
+  });
+  const prior = read(raw), next = read(current);
+  if (!prior.acceptance || !next.acceptance || prior.shape_issues?.length || next.shape_issues?.length
+    || !keepsAcceptanceCommitments(prior.acceptance, next.acceptance, approved)) return undefined;
+  return YAML.stringify(current);
+}
+
 /** Reparse the current acceptance against the CU's original design authority, then let the scope writer re-sign. */
 export function refreshOwnedAcceptanceScopeInput(ctx: { projectRoot: string; frameworkRoot: string; feature: string; requirement?: string; runId: string; runDir: string },
-  previous: ExecutionScope, events: readonly GoalRunEvent[]): ExecutionScopeInput | undefined {
+  previous: ExecutionScope, events: readonly GoalRunEvent[]): { input: ExecutionScopeInput; published: boolean } | undefined {
   if (!ctx.feature.startsWith('cu-')) return undefined;
   const prior = artifactAcceptanceBindings(previous.obligations)[0];
   if (!prior) return undefined;
@@ -965,53 +986,84 @@ export function refreshOwnedAcceptanceScopeInput(ctx: { projectRoot: string; fra
       const absolute = resolveDependencyPath(projectRoot, dep.path, legacyRoot);
       return (absolute === blueprint.canonicalPath || absolute === unit.canonicalPath) && sha256File(absolute) !== dep.sha256;
     });
+    const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+    const oldBytes = (image: unknown): Buffer | undefined => {
+      if (typeof image !== 'string') return undefined;
+      const bytes = Buffer.from(image, 'base64');
+      return digest(bytes) === before ? bytes : undefined;
+    };
+    let publishedPreimage: Buffer | undefined;
     if (designInputs.length) {
-      const designEvents = events.filter(event => event.type === 'design_authority_repair') as Array<GoalRunEvent & {
-        blueprint_id?: string; stage?: string; new_revision?: number; outcome?: string; failed_step?: string; signature?: string;
-        handoff_context?: import('./session-execution-handoff').HandoffReference;
-      }>;
-      const publication = [...designEvents].reverse().find(event => event.blueprint_id === blueprintId
-        && event.stage === 'published' && event.new_revision === blueprint.blueprint.revision
-        && (event.outcome === 'recovered' || event.failed_step === 'probe'));
-      const attempt = publication && designEvents.slice(0, designEvents.indexOf(publication)).reverse().find(event =>
-        event.signature === publication.signature && event.stage === 'attempted' && event.handoff_context);
-      if (!attempt?.handoff_context || sha256File(path.join(runDir, 'design-repair/component-blueprint.yaml')) !== sha256File(blueprint.canonicalPath)) return undefined;
-      const previousDesign = readHandoffMaterial<{ baseline: string; cu?: string }>(runDir, attempt.handoff_context);
-      if (designInputs.some(dep => {
-        const bytes = resolveDependencyPath(projectRoot, dep.path, legacyRoot) === blueprint.canonicalPath ? previousDesign.baseline : previousDesign.cu;
-        return !bytes || createHash('sha256').update(Buffer.from(bytes, 'base64')).digest('hex') !== dep.sha256;
-      })) return undefined;
+      const { loadGoalManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+      const { originalDeliveryForManifest, readOriginalDeliveryRuns } = require('./delivery-origin') as typeof import('./delivery-origin');
+      const { filterAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
+      const manifest = loadGoalManifestFromRun(projectRoot, ctx.runId, { feature });
+      const root = originalDeliveryForManifest(projectRoot, manifest);
+      const sources = [{ runDir, events }, ...(root ? readOriginalDeliveryRuns(projectRoot, root)
+        .filter(run => run.manifest.feature === root.feature).map(run => ({
+          runDir: path.resolve(projectRoot, run.manifest.report_dir), events: filterAuthoritativeEvents(run.events),
+        })) : [])];
+      const designMatches = sources.some(source => {
+        const records = source.events.map(event => asRecord(event)!);
+        const publication = [...records].reverse().find(event => event.type === 'design_authority_repair'
+          && event.stage === 'published' && event.blueprint_id === blueprintId
+          && event.new_revision === blueprint.blueprint.revision && event.admission_after_questioning === 'pass'
+          && (event.outcome === 'recovered' || event.failed_step === 'probe')
+          && event.published_blueprint_sha256 === sha256File(blueprint.canonicalPath));
+        if (!publication) return false;
+        const rebound = asRecords(publication.rebound_change_units).find(row => row.change_unit_id === changeUnitId);
+        if (!rebound || rebound.after_sha256 !== sha256File(unit.canonicalPath)) return false;
+        const attempt = records.slice(0, records.indexOf(publication)).reverse().find(event => event.type === 'design_authority_repair'
+          && event.stage === 'attempted' && event.blueprint_id === blueprintId && event.signature === publication.signature);
+        if (!attempt?.handoff_context) return false;
+        const original = readHandoffMaterial<{ baseline: string }>(source.runDir, attempt.handoff_context as import('./session-execution-handoff').HandoffReference);
+        if (designInputs.some(dep => dep.sha256 !== (resolveDependencyPath(projectRoot, dep.path, legacyRoot) === blueprint.canonicalPath
+          ? digest(Buffer.from(original.baseline, 'base64')) : rebound.before_sha256))) return false;
+        if (rebound.acceptance_sha256 === after) publishedPreimage = oldBytes(rebound.acceptance_preimage);
+        return true;
+      });
+      if (!designMatches) return undefined;
     }
     const authority = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'acceptance');
     if (authority.state !== 'resolved') return undefined;
-    let priorAcceptance = authority.value as AcceptanceSpec;
-    let foundOriginal = false;
+    let preimage = publishedPreimage;
     for (const event of events) {
-      if (event.type !== 'agent_invoke_start' || !event.invoke_id) continue;
+      if (preimage || event.type !== 'agent_invoke_start' || !event.invoke_id) continue;
       try {
         const original = readExecutionRequestOriginal(runDir, event.invoke_id, events)?.request;
         if (original?.context.feature !== feature || original.context.runId !== ctx.runId || !original.acceptance_preimage) continue;
-        const bytes = Buffer.from(original.acceptance_preimage, 'base64');
-        if (createHash('sha256').update(bytes).digest('hex') !== before) continue;
-        const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
-          context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
-          phase: 'spec', values: {}, artifacts: { 'acceptance@1': YAML.parse(bytes.toString('utf8')) },
-        });
-        if (!parsed.acceptance || parsed.shape_issues?.length || !artifactBindingMatches(ctx, prior, parsed.acceptance)) return undefined;
-        priorAcceptance = parsed.acceptance;
-        foundOriginal = true;
-        break;
+        preimage = oldBytes(original.acceptance_preimage);
       } catch { /* Historical writer material is optional when the original canonical design is still bound. */ }
     }
-    if ((!foundOriginal && designInputs.length && !artifactBindingMatches(ctx, prior, priorAcceptance))
+    const parsed = preimage ? new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
+      context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
+      phase: 'spec', values: {}, artifacts: { 'acceptance@1': YAML.parse(preimage.toString('utf8')) },
+    }) : undefined;
+    const priorAcceptance = parsed?.acceptance ?? authority.value as AcceptanceSpec;
+    // 已发布设计使旧来源戳无法按当前 canonical 重算。旧字节已直接命中冻结依赖哈希。
+    if (parsed?.shape_issues?.length || !(designInputs.length && preimage) && !artifactBindingMatches(ctx, prior, priorAcceptance)
       || !keepsAcceptanceCommitments(priorAcceptance, current.value, authority.value) || sha256File(file) !== after) return undefined;
     const facts = structuredClone(previous.obligations);
     for (const fact of facts) {
+      // An existing direct projection still derives from the exact published before/after canonical pair.
+      if (publishedPreimage && fact.kind === 'design-context') {
+        const old = fact.satisfied_by?.find(ref => 'input_id' in ref && ref.source.kind === 'derive' && ref.source.provider_id === 'derive.blueprint-contracts');
+        const next = old && candidateBinding(ctx, 'plan', 'contracts');
+        if (old && 'input_id' in old && next && projectionContentEqual(next.source, old.source)
+          && old.dependencies.every(dep => {
+            const resolved = resolveDependencyPath(projectRoot, dep.path, legacyRoot);
+            const original = resolved === blueprint.canonicalPath || resolved === unit.canonicalPath ? prior : next;
+            return original.dependencies.some(current => resolveDependencyPath(projectRoot, current.path, legacyRoot) === resolved
+              && current.role === dep.role && current.exists === dep.exists && current.sha256 === dep.sha256);
+          })) fact.satisfied_by = [next];
+      }
       if (!artifactAcceptanceBindings([fact]).length) continue;
       fact.basis = fact.basis.map(binding => binding.source.kind === 'artifact' && binding.source.artifact === 'acceptance@1' ? current.binding : binding);
-      delete fact.satisfied_by;
+      if (publishedPreimage && fact.kind === 'acceptance-context'
+        && fact.satisfied_by?.some(ref => 'input_id' in ref && ref.input_id === 'acceptance')) fact.satisfied_by = [current.binding];
+      else delete fact.satisfied_by;
     }
-    return scopeWithRefreshedBindings(previous, facts);
+    return { input: scopeWithRefreshedBindings(previous, facts), published: !!publishedPreimage };
   } catch { return undefined; }
 }
 

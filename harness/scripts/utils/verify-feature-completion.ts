@@ -920,6 +920,8 @@ function readRegisteredFindings(summary: unknown, responsibility: import('./repa
     for (const item of s.blockers) {
       const row = item as { id?: unknown; source?: unknown; details_excerpt?: unknown; affected_files?: string[]; repair_owner?: string };
       if (row?.source !== 'issue-verification' || typeof row.id !== 'string') continue;
+      // Signed refusal findings are recomputed against their full originals below.
+      if (/^review:.+:[0-9a-f]{64}$/.test(row.id)) continue;
       const owner = resolveRepairResponsibility({ ...responsibility, target: { files: row.affected_files, owner: row.repair_owner } }).owner;
       out.push({ id: row.id, ...(owner ? { owner } : {}), detail: String(row.details_excerpt ?? row.id),
         ...(row.affected_files?.length ? { files: row.affected_files } : {}),
@@ -1028,7 +1030,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       const action = providers.has(issue.id) ? opts.providerState === 'unavailable' ? 'wait' : 'verify' : independentFormat ? 'verify' : 'repair';
       problems.push({ phase, id: `open_finding:${issue.id}@${issue.path}`, action, affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `${issue.id} ${issue.path}: ${issue.message}`, files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')],
-        evidence: blueprintIssueReferences(opts.blueprint, issue.path) });
+        evidence: issue.evidence ?? blueprintIssueReferences(opts.blueprint, issue.path) });
     }
     const targets = opts.blueprint ? questioningRepairTargets(opts.blueprint, opts.projectRoot, opts.blueprintPath, opts.questioningFindings ?? []) : undefined;
     for (const item of opts.questioningFindings ?? []) {
@@ -1397,7 +1399,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
         currentCollected.add(known ?? finding);
       }
       if (phaseIssues?.independentReviewRows !== undefined) {
-        for (const design of repairs.verifiedPhaseDesignFindings({ phaseIssues, verifierReportText, responsibility })) {
+        for (const design of repairs.verifiedPhaseDesignFindings({ phaseIssues, verifierReportText, responsibility, signedRefusals: [] })) {
           if (registered.some(row => row.id === design.check && row.detail === design.basis)) continue;
           const finding = { id: design.check, owner: 'external', files: design.artifacts, detail: design.basis, evidence: [phaseIssues.reportPath] };
           registered.push(finding);

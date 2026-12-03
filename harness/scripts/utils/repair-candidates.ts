@@ -28,6 +28,7 @@ import type { ExecutionScopeInput } from './execution-scope';
 import type { GoalRunEvent } from './goal-runner-phase';
 import { isBlockingCheck, resultBasisOwner, type CurrentDisposition } from './check-disposition';
 import type { FidelityIntentSsot } from './fidelity-shared';
+import type { DesignAuthorityFinding } from './blueprint-skill-projection';
 import { currentRepairObject, resolveRepairResponsibility, repairResponsibilityContext, repairOwnerArtifactTargets, repairOwnerSourceTargets, workUnitMayWritePath, workUnitWriteDomains, factsRepairResponsibility, type RepairResponsibilityContext, type RepairResponsibility } from './repair-responsibility';
 
 /** 与现有 correction 类别一致，具体负责方由真实对象解析。 */
@@ -612,7 +613,8 @@ function independentReviewRows(projectRoot: string, feature: string, runId: stri
 }
 
 type IndependentReviewFinding = { id: string; item_fingerprint: string; owner: string; files: string[]; detail: string;
-  evidence: string[]; verificationRequired?: boolean };
+  evidence: string[]; verificationRequired?: boolean; design?: import('./blueprint-skill-projection').DesignAuthorityFinding };
+type ReviewedAuthority = Pick<DesignAuthorityFinding, 'codes' | 'class' | 'artifacts' | 'needs' | 'locations'>;
 
 function authorReviewDeclineDetail(basis: string): string {
   return `\n作者拒修原文：\n${basis.split('\n').map(line => `> ${line}`).join('\n')}\n\n`;
@@ -633,17 +635,37 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
   const { projectRoot, feature, runId } = input;
   const report = resolveFeatureArtifact(projectRoot, feature, 'review-report.md');
   const featureRoot = featureFilePath(projectRoot, feature, '');
+  const authorityPaths = new Set<string>();
+  if (feature.startsWith('cu-')) {
+    const { parseChangeUnitFeatureId, changeUnitPath } = require('./change-unit-path') as typeof import('./change-unit-path');
+    const { componentBlueprintPath } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
+    const { blueprintId, changeUnitId } = parseChangeUnitFeatureId(feature);
+    authorityPaths.add(componentBlueprintPath(projectRoot, blueprintId));
+    authorityPaths.add(changeUnitPath(projectRoot, blueprintId, changeUnitId));
+    authorityPaths.add(path.resolve(projectRoot, 'framework.config.json'));
+  }
   const fidelity = loadFidelityIntentSsot(projectRoot, feature);
   const currentVerification = parseIssueVerificationBlock(input.verifierReportText ?? '').entries.map(entry => ({ ...entry, issue: reviewIssueId(entry.issue) }));
   const history = input.readReviewHistory?.() ?? readRepairDeclineHistory(projectRoot, feature, runId);
   const declines = readAuthorReviewDeclines(projectRoot, feature, runId, input.frameworkRoot, history);
+  const publications = new Map<string, ReturnType<typeof import('./delivery-origin').childDesignReviewPublications>[number]>();
+  if (declines.size && authorityPaths.size) try {
+    const { loadGoalManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+    const { childDesignReviewPublications } = require('./delivery-origin') as typeof import('./delivery-origin');
+    const manifest = loadGoalManifestFromRun(projectRoot, runId, { feature });
+    for (const publication of childDesignReviewPublications(projectRoot, manifest)) publications.set(publication.fingerprint, publication);
+  } catch { /* An unavailable parent result cannot replace the current signed Review. */ }
+  let responsibility: RepairResponsibilityContext | undefined;
+  let reviewResponsibility: RepairResponsibilityContext | undefined;
   const seen = new Set<string>();
   const closed = new Set<string>();
   const out = new Map<string, IndependentReviewFinding>();
   let currentHash: string | undefined;
   try { currentHash = sha256Hex(fs.readFileSync(report.actualPath)); } catch { /* Archived originals may still be available. */ }
-  const rechecks = new Map<string, { entry: IssueVerificationEntry; originals: string[] }>();
+  const rechecks = new Map<string, { entry: IssueVerificationEntry; originals: string[]; authority?: ReviewedAuthority }>();
   const reviewGaps = new Map<string, string>();
+  const contestedAuthority = new Set<string>();
+  let diagnosedAuthority: DesignAuthorityFinding[] | undefined;
   const rel = (file: string): string => path.relative(projectRoot, file).replace(/\\/g, '/');
   const originals = [...independentReviewInvocations(projectRoot, feature, runId, report.actualPath, history)].flatMap((invocation, index) => {
     const original = readIndependentReviewReport(invocation, report.actualPath);
@@ -680,7 +702,7 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
         continue;
       }
       const fp = matches[0].item_fingerprint!;
-      if (rechecks.has(fp)) continue;
+      if (rechecks.has(fp) || contestedAuthority.has(fp)) continue;
       assigned.set(fp, [...assigned.get(fp) ?? [], { entry, problem: matches[0] }]);
     }
     const currentFiles = assigned.size ? invocation.signedFiles.filter(file => !isReviewArchive(file)) : [];
@@ -691,6 +713,11 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
       const decline = declines.get(fp);
       if (decline && !reviewFindingIncludesCurrentDecline(problem.detail, decline.basis)) {
         gaps.set(fp, '独立答复签发时所列拒修理由与当前作者理由不同');
+        continue;
+      }
+      const publication = publications.get(fp);
+      if (publication && !(Date.parse(invocation.request.issued_at) >= Date.parse(publication.publishedAt))) {
+        gaps.set(fp, `原根已发布并调和 rev ${publication.revision}，由原 Review 核对该原指纹`);
         continue;
       }
       const stale = [...problem.files!, ...entry.production_paths ?? []].filter(file => !invocation.matchesCurrent(file));
@@ -706,8 +733,49 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
       if (!referenced) { gaps.set(fp, diagnostics.join('；')); continue; }
       const changed = referenced.filter(file => !historical.has(file) && !invocation.matchesCurrent(file));
       if (changed.length) { gaps.set(fp, `所引当前证据已变动：${changed.map(rel).join('、')}`); continue; }
+      if (publication && (!publication.publishedFiles.every(invocation.matchesCurrent)
+        || !publication.publishedFiles.some(file => referenced.includes(path.resolve(projectRoot, file))))) {
+        gaps.set(fp, `请引用本次已签发的设计发布原件：${publication.publishedFiles.join('、')}`);
+        continue;
+      }
+      const confirmedDecline = decline && entry.verdict === 'confirmed';
+      const targets = confirmedDecline && problem.action === 'verify' && entry.evidence.includes(fp)
+        ? referenced.filter(file => authorityPaths.has(file) && !historical.has(file)) : [];
+      const located = targets.length ? readableIssueEvidence(projectRoot, entry.evidence, { feature })
+        .filter(file => targets.includes(path.resolve(projectRoot, file.label))) : [];
+      let authority: ReviewedAuthority | undefined;
+      if (located.length) {
+        const { blueprintAuthorityLocationLines, diagnoseBlueprintSkillAuthority } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+        const { componentBlueprintPath } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
+        const citations = [...entry.evidence.matchAll(ISSUE_EVIDENCE_LINE_REF)];
+        diagnosedAuthority ??= diagnoseBlueprintSkillAuthority(projectRoot, input.frameworkRoot ?? path.resolve(__dirname, '../../..'), feature).findings;
+        const machine = diagnosedAuthority.find(finding => finding.locations?.length && finding.locations.every(location => {
+          const file = componentBlueprintPath(projectRoot, location.blueprint_id);
+          if (!located.some(ref => path.resolve(projectRoot, ref.label) === file)) return false;
+          const lines = blueprintAuthorityLocationLines(file, location);
+          return !!lines && citations.some(([, name, from, to]) => {
+            const sameFile = [projectRoot, featureRoot].some(root => path.resolve(root, name) === file);
+            const start = Number(from), end = Number(to ?? from);
+            return sameFile && start >= lines[0] && end >= start && end <= lines[1];
+          });
+        }));
+        if (machine && entry.repair_owner && entry.repair_owner !== 'external') {
+          contestedAuthority.add(fp);
+          gaps.set(fp, `复核称由 ${entry.repair_owner} 负责，当前机器诊断已定位同一权威字段（${machine.codes.join('、')}）。请核对该字段仍有缺口，还是本地已有可用修法或反证。`);
+          continue;
+        }
+        authority = machine ?? (entry.repair_owner === 'external' ? {
+          class: 'B2', codes: ['change_unit_blueprint_reconciliation_required'],
+          artifacts: located.map(file => file.label),
+          needs: ['由原设计责任方裁定复核明确指出的条款，依据原提案修订权威产物或逐指纹给出可复核的拒修。'],
+        } : undefined);
+      }
+      if (confirmedDecline && entry.repair_owner === 'external' && !authority) {
+        gaps.set(fp, '请引用本次签发的完整指纹，定位已签的原请求 canonical 权威产物及需设计方裁定的条款');
+        continue;
+      }
       gaps.delete(fp);
-      rechecks.set(fp, { entry, originals: [rel(original.file), ...referenced.map(rel)] });
+      rechecks.set(fp, { entry, authority, originals: [rel(invocation.requestPath), rel(original.file), ...referenced.map(rel)] });
     }
     for (const [fp, reason] of gaps) if (!reviewGaps.has(fp)) reviewGaps.set(fp, reason);
     for (const row of findings) {
@@ -716,27 +784,44 @@ export function readIndependentReviewFindings(input: RepairResponsibilityContext
         signedIssueIds: input.phaseIssues?.reportText === original.text ? input.phaseIssues.signedIssueIds : undefined,
       })
         ? uniqueIssueVerification(currentVerification, row.id) : undefined;
-      for (const { category, files } of issueResponsibilityGroups(row, input, currentResponse?.repair_owner)) {
+      if (!responsibility) try {
+        responsibility = repairResponsibilityContext({ frameworkRoot: path.resolve(__dirname, '../../..'), ...input });
+      } catch { continue; }
+      for (const { category, files } of issueResponsibilityGroups(row, responsibility, currentResponse?.repair_owner)) {
         const fp = itemFingerprintOf(row.id, files, row.summary);
         if (seen.has(fp)) continue;
         const recheck = rechecks.get(fp);
         const decline = declines.get(fp);
+        const publication = publications.get(fp);
         const response = recheck?.entry ?? (decline ? undefined : currentResponse);
         if (response?.verdict === 'refuted' || !decline && evidence !== null && reviewIssueClosed(row.state)) {
           seen.add(fp); closed.add(fp); out.delete(fp); continue;
         }
         const confirmed = (recheck?.entry.verdict === 'confirmed' || !decline && evidence !== null) && response?.verdict !== 'unclear';
-        const owner = confirmed ? resolveRepairResponsibility({ ...input, currentPhase: 'review', target: { files, category } }).owner : 'review';
+        if (confirmed && !reviewResponsibility) try {
+          reviewResponsibility = repairResponsibilityContext({ frameworkRoot: path.resolve(__dirname, '../../..'), ...input, currentPhase: 'review' });
+        } catch { continue; }
+        const owner = confirmed ? resolveRepairResponsibility({ ...reviewResponsibility, target: { files, category } }).owner : 'review';
         if (!owner) continue;
+        const design = decline && recheck?.authority ? {
+          ...recheck.authority,
+          check: `review:${row.id}`,
+          basis: `${REPAIR_DECLINE_GATE_PREFIX}${fp}；原发现：${row.summary}；${row.evidence ?? ''}${authorReviewDeclineDetail(decline.basis)}独立裁决：${recheck.entry.evidence}`,
+          refusal: { fingerprint: fp, phase: 'review', owner, files, evidence: recheck.entry.evidence!,
+            originals: [...new Set([rel(invocation.requestPath), rel(original.file), decline.ledger, ...recheck.originals])] },
+        } : undefined;
         // A newer unverified observation does not supersede a still-current independent original.
         if (confirmed) seen.add(fp);
         if (!confirmed && out.has(fp)) continue;
-        out.set(fp, { id: row.id, item_fingerprint: fp, owner, files,
+        out.set(fp, { id: row.id, item_fingerprint: fp, owner: design ? 'external' : owner, files,
           detail: [row.evidence, row.summary, response?.evidence,
-            !recheck && reviewGaps.has(fp) ? `上次复核未采用：${reviewGaps.get(fp)}` : undefined].filter(Boolean).join('；')
+            !recheck && reviewGaps.has(fp) ? `上次复核未采用：${reviewGaps.get(fp)}` : undefined,
+            !recheck && publication ? `当前已发布并调和的设计 rev ${publication.revision}：${publication.publishedFiles.join('、')}。逐项对照新设计，引用所核的当前权威文件。原独立裁决：${publication.evidence}。原件：${publication.originals.join('、')}` : undefined].filter(Boolean).join('；')
             + (decline && !recheck ? authorReviewDeclineDetail(decline.basis) : ''),
           evidence: [...new Set([rel(original.file), ...(evidence ?? []).map(rel), ...recheck?.originals ?? [],
-            ...(decline && !recheck ? [decline.ledger] : [])])],
+            ...(!recheck && publication ? publication.publishedFiles : []),
+            ...(decline ? [decline.ledger] : [])])],
+          ...(design ? { design } : {}),
           ...(!confirmed ? { verificationRequired: true } : {}) });
       }
     }
@@ -1220,12 +1305,16 @@ export function verifiedPhaseRepairIssues(input: {
 
 /** Projection of the same verified rows into the existing external/design-authority finding contract. */
 export function verifiedPhaseDesignFindings(input: Parameters<typeof verifiedPhaseRepairIssues>[0] & {
-  responsibility?: Pick<RepairResponsibilityContext, 'projectRoot' | 'feature'>;
+  responsibility?: RepairResponsibilityContext;
+  signedRefusals?: readonly import('./blueprint-skill-projection').DesignAuthorityFinding[];
 }): import('./blueprint-skill-projection').DesignAuthorityFinding[] {
-  return verifiedPhaseRepairIssues(input).flatMap(row => {
+  const { projectRoot, feature, runId } = input.responsibility ?? {};
+  const signedRefusals = input.signedRefusals ?? (input.phaseIssues?.phase === 'review' && projectRoot && feature?.startsWith('cu-') && runId
+    ? readIndependentReviewFindings({ ...input.responsibility, projectRoot, feature, runId, phaseIssues: input.phaseIssues,
+      verifierReportText: input.verifierReportText }).findings.flatMap(finding => finding.design ? [finding.design] : []) : []);
+  return [...signedRefusals, ...verifiedPhaseRepairIssues(input).flatMap(row => {
     const artifacts = row.files.filter(isDesignAuthorityRepairFile);
     if (!artifacts.length) return [];
-    const { projectRoot, feature } = input.responsibility ?? {};
     const nativeReview = input.phaseIssues?.phase === 'review' && !input.verifierReportText;
     const codeFiles = nativeReview ? issueResponsibilityGroups(row, input.responsibility)
       .filter(group => group.category === 'coding').flatMap(group => group.files) : [];
@@ -1245,7 +1334,7 @@ export function verifiedPhaseDesignFindings(input: Parameters<typeof verifiedPha
     return [{ check: `${input.phaseIssues!.phase}:${row.id}`, codes: ['change_unit_blueprint_reconciliation_required'], class: 'B2' as const,
       artifacts, basis: `${input.phaseIssues?.reportPath} → ${row.id}（${REPAIR_DECLINE_GATE_PREFIX}${itemFingerprintOf(row.id, row.files, row.summary)}）：${row.summary}；${row.evidence ?? ''}`,
       needs: ['设计 owner 对照当前提案与所引事实修订权威产物，或给出有依据的拒修理由。'] }];
-  });
+  })];
 }
 
 /** Verified findings are summary facts, never invented script execution results. */
@@ -1253,11 +1342,15 @@ export function projectDesignFindingsIntoSummary(summary: import('./types').Harn
   findings: readonly import('./blueprint-skill-projection').DesignAuthorityFinding[]): void {
   if (!findings.length) return;
   for (const finding of findings) {
-    if (summary.blockers.some(blocker => blocker.id === finding.check)) continue;
-    summary.blockers.push({ id: finding.check, status: 'FAIL', severity: 'BLOCKER', repair_owner: 'external',
+    const id = finding.refusal ? `${finding.check}:${finding.refusal.fingerprint}` : finding.check;
+    if (summary.blockers.some(blocker => blocker.id === id)) continue;
+    summary.blockers.push({ id, status: 'FAIL', severity: 'BLOCKER', repair_owner: 'external',
       details_excerpt: finding.basis, affected_files: finding.artifacts,
       suggestion: finding.needs.join('；'), source: 'issue-verification' });
   }
+  const routed = new Set(findings.flatMap(finding => finding.refusal ? [finding.refusal.fingerprint] : []));
+  if (routed.size && summary.repair_candidates) summary.repair_candidates =
+    summary.repair_candidates.filter(candidate => !routed.has(candidate.item_fingerprint));
   summary.blocker_count = summary.blockers.length;
   summary.verdict = 'FAIL'; summary.closure_status = 'open'; summary.release_readiness = 'BLOCKED';
   summary.completion_status = 'INCOMPLETE'; summary.next_action = 'fix_blockers_then_rerun';
@@ -1270,14 +1363,17 @@ export function projectDesignFindingsIntoSummary(summary: import('./types').Harn
 export function readVerifiedPhaseDesignFindings(projectRoot: string, frameworkRoot: string, feature: string, phase: string, runId?: string): import('./blueprint-skill-projection').DesignAuthorityFinding[] {
   const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
   const { loadVerifierReportTextOrNull } = require('./verifier-evidence') as typeof import('./verifier-evidence');
+  const signedRefusals = phase === 'review' && feature.startsWith('cu-') && runId
+    ? readIndependentReviewFindings({ projectRoot, frameworkRoot, feature, runId }).findings.flatMap(finding => finding.design ? [finding.design] : []) : undefined;
   try {
     const summary = JSON.parse(fs.readFileSync(path.join(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), 'summary.json'), 'utf8'));
     if (summary.report_validity === 'FAIL' && phase !== 'review') return [];
     const phaseIssues = phaseIssuesForVerifierSubject(projectRoot, feature, phase, summary.verifier_subject_id ?? null, frameworkRoot, undefined, runId ?? summary.run_id);
-    return verifiedPhaseDesignFindings({ phaseIssues, responsibility: { projectRoot, feature },
+    return verifiedPhaseDesignFindings({ phaseIssues, responsibility: { projectRoot, frameworkRoot, feature, runId: runId ?? summary.run_id },
+      signedRefusals,
       verifierReportText: summary.report_validity === 'FAIL' ? null : loadVerifierReportTextOrNull(projectRoot, feature, phase, { frameworkRoot }),
       ...reviewRepairVerificationContext(projectRoot, feature, runId ?? summary.run_id, Boolean(summary.verifier_request)) });
-  } catch { return []; }
+  } catch { return signedRefusals ?? []; }
 }
 
 // ---------------------------------------------------------------------------

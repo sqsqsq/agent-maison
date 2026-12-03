@@ -71,7 +71,7 @@ import { featureRequirementBinding, collectResolvedScopeFacts, prepareFeatureSco
 import { uiSpecAbsPath } from '../../scripts/utils/ui-spec-shared';
 import * as os from 'os';
 import type { AcceptanceSpec, CheckContext } from '../../scripts/utils/types';
-import { authorizedScopePhases, resolveExecutionScope, validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, hasNoTestingObligation, readScopeRevisionUserControl, applyScopeUserControl, findSubtractedRequiredObligations, assertRevisionKeepsRequiredObligations, hasNewSourcedFact, effectiveScopeView, scopeProofHistory, projectScopeSchedule, affectedScopePhases, isExecutionSourceBasis, type ScopeHistoryEvent, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from '../../scripts/utils/execution-scope';
+import { authorizedScopePhases, resolveExecutionScope, validateExecutionScope, executionScopeFingerprint, executionCompletionPhases, hasNoTestingObligation, readScopeRevisionUserControl, applyScopeUserControl, findSubtractedRequiredObligations, assertRevisionKeepsRequiredObligations, hasNewSourcedFact, effectiveScopeView, scopeProofHistory, projectScopeSchedule, affectedScopePhases, isExecutionSourceBasis, hasOnlyPendingVisualDefinition, type ScopeHistoryEvent, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from '../../scripts/utils/execution-scope';
 import { applyScopeRevisions, resolveRunBaseline, revokedPhasesByRevision, eventsWithScopeRevocations } from '../../scripts/utils/goal-run-creation';
 import { isClosureOnlyRetryPending, loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { SCOPE_REVISION_FIELDS } from '../../scripts/utils/goal-manifest';
@@ -519,6 +519,7 @@ cases.push({ name: 'D0.1 pixel_1to1 without visual acceptance opens a spec defin
   assert(gap.unresolved.some(u => u.obligation_id === 'acceptance-definition:visual' && u.owner === 'spec'), JSON.stringify(gap.unresolved));
   assert(gap.phase_chain.includes('spec'), 'spec must be executable to fill the gap it owns');
   assert(!gap.phase_chain.includes('testing'), 'testing must not be executable before the gap is filled');
+  assert.equal(hasOnlyPendingVisualDefinition(gap), false, 'unit-only acceptance leaves a genuine device impact gap');
   assert(!pixel(true).unresolved.some(u => u.obligation_id === 'acceptance-definition:visual'), 'an existing visual acceptance is not a gap');
 } });
 // plan e7a2c4f1 §3.4（G30）：`visual_acceptance_present` 的判据是"在场**且可读**"。
@@ -563,6 +564,8 @@ cases.push({ name: 'D0.1 the visual definition gap is cleared once the artifact 
   birthReq.request.impact = sourced(true, 'visible change');
   const birth = resolveExecutionScope(birthReq, wf, acc('unit'), gapFacts(false));
   assert(birth.unresolved.some(u => u.obligation_id === 'acceptance-definition:visual'), 'the gap must exist while the artifact is missing');
+  assert.deepEqual(birth.phase_chain, ['spec']);
+  assert(hasOnlyPendingVisualDefinition(birth), 'a valid scope can proceed to the visual definition owner');
   assert(!birth.phase_chain.includes('testing'), 'testing is not executable while the gap is open');
   // spec fills the gap. The revision carries the PREVIOUS obligations forward verbatim — exactly
   // what the checker-side proposal does — so the inherited `unknown` is what must be cleared.

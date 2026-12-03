@@ -1,0 +1,2 @@
+{"ts":"2026-12-02T10:27:00.741Z","type":"phase_halt","phase":"spec","halt_reason":"declared_product_layer_missing","verdict":"FAIL","reason":"配置声明的产品层目录不存在：03-CommonBusiness","declared_layers":["01-Product","02-Feature","03-CommonBusiness","04-BusinessBase","05-SystemBase"],"run_disposition":"WAITING","run_wait_kind":"human"}
+{"ts":"2026-12-02T10:27:00.741Z","type":"run_end","status":"HALTED","halt_reason":"declared_product_layer_missing","session_started_at":"2026-12-02T10:27:00.707Z","run_disposition":"WAITING","run_wait_kind":"human"}

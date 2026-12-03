@@ -3,6 +3,7 @@ import * as path from 'path';
 import {
   BlueprintIssue,
   BlueprintRecord,
+  ComponentBlueprintResolutionError,
   asRecord,
   asRecords,
   asStrings,
@@ -103,7 +104,12 @@ export function validateRequirementTraceability(
   const out: BlueprintIssue[] = [];
   const items = currentScopeItems(blueprint);
   const mappings = requirementTraceability(blueprint);
-  const addresses = stableAddressIndex(blueprint);
+  let addresses: ReturnType<typeof stableAddressIndex> | undefined;
+  try { addresses = stableAddressIndex(blueprint); }
+  catch (error) {
+    if (!(error instanceof ComponentBlueprintResolutionError) || error.code !== 'blueprint_address_duplicate') throw error;
+    // The blueprint validator reports both ambiguous declarations. Other traceability checks still run.
+  }
   const itemIds = new Set<string>();
   const mappingIds = new Set<string>();
 
@@ -123,7 +129,7 @@ export function validateRequirementTraceability(
     if (!itemIds.has(mapping.item_id)) out.push(issue('blueprint_requirement_traceability_extra', `${base}.item_id`, `traceability 的 ${mapping.item_id} 不在 current_scope_items。`));
     if (mapping.blueprint_refs.length === 0) out.push(issue('blueprint_requirement_traceability_empty', `${base}.blueprint_refs`, '每个 current-scope item 至少映射一个蓝图稳定地址。'));
     for (const address of mapping.blueprint_refs) {
-      if (!addresses.has(address)) out.push(issue('blueprint_requirement_traceability_dangling', `${base}.blueprint_refs`, `稳定地址不存在于当前蓝图：${address}`));
+      if (addresses && !addresses.has(address)) out.push(issue('blueprint_requirement_traceability_dangling', `${base}.blueprint_refs`, `稳定地址不存在于当前蓝图：${address}`));
     }
   });
   for (const itemId of itemIds) {

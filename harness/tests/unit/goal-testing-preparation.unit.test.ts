@@ -17,16 +17,17 @@ import * as hdc from '../../../profiles/hmos-app/harness/hdc-runner';
 import { snapshotDeviceTestBuildInputs } from '../../../profiles/hmos-app/harness/device-test-build-reuse';
 
 async function runPreparation(scenario: 'dispatch' | 'success' | 'failure' | 'device-assertions' | 'device-preparation' | 'device-only-questions' | 'report-refresh' | 'summary-refresh'
-  | 'device-performance' | 'ut-layer-conflict' | 'ut-product-drift' | 'ut-publish-retry' | 'ut-unpublished') {
+  | 'device-back-observation' | 'device-performance' | 'ut-layer-conflict' | 'ut-product-drift' | 'ut-publish-retry' | 'ut-unpublished') {
   const dispatchOnly = scenario === 'dispatch';
   const failDevice = scenario === 'failure';
   const reportRefresh = scenario === 'report-refresh' || scenario === 'summary-refresh';
   const prepareDeviceAssertions = scenario === 'device-preparation';
   const devicePerformance = scenario === 'device-performance';
   const deviceAssertions = scenario === 'device-assertions' || prepareDeviceAssertions || reportRefresh || devicePerformance;
-  const deviceAcceptance = devicePerformance ? 'AC-9' : 'AC-1';
+  const deviceBack = scenario === 'device-back-observation';
+  const deviceAcceptance = deviceBack ? 'AC-11' : devicePerformance ? 'AC-9' : 'AC-1';
   const activationTarget = devicePerformance ? 'scs_next' : 'open_card_title';
-  const deviceOnly = scenario === 'device-only-questions';
+  const deviceOnly = scenario === 'device-only-questions' || deviceBack;
   const reviewUt = scenario.startsWith('ut-');
   const layerConflict = scenario === 'ut-layer-conflict';
   const productDrift = scenario === 'ut-product-drift';
@@ -182,6 +183,12 @@ async function runPreparation(scenario: 'dispatch' | 'success' | 'failure' | 'de
         handling: '打开列表', expected_behavior: '显示空态', ut_layer: 'device', device_focus: '观察页面提示' }];
       acceptance.performance = [{ id: 'NFR-READY', metric: '页面出现耗时', threshold: '<= 500', unit: 'ms',
         description: '页面进入耗时', ut_layer: 'device', device_focus: '真机测量到页面出现的耗时' }];
+      if (deviceBack) {
+        const original = path.join(__dirname, '../fixtures/host-recovery-history/20261202-523706-design-routing/ac-11.yaml');
+        acceptance.criteria = [YAML.parse(fs.readFileSync(original, 'utf8'))];
+        delete acceptance.boundaries;
+        delete acceptance.performance;
+      }
       write(acceptanceRel, YAML.stringify(acceptance));
     }
     const plan = (derived: boolean, corrected = false, performanceGap = false) => [
@@ -319,12 +326,17 @@ async function runPreparation(scenario: 'dispatch' | 'success' | 'failure' | 'de
     if (deviceOnly) {
       const multi = (content: string) => content.replace('P0 | AC-1', 'P0 | AC-1, BD-1, NFR-READY').split('\n')
         .filter(line => !line.startsWith('| TC-002')).join('\n');
-      write(`${base}/testing/test-plan.md`, multi(plan(false)));
+      const focused = (derived: boolean) => deviceBack ? plan(derived).split('\n').filter(line => !line.startsWith('| TC-002'))
+        .map(line => !line.startsWith('| TC-001') ? line : derived
+          ? '| TC-001 | 结果页左滑 | 结果页 | {"back":{"mode":"swipe","side":"LEFT"}}; {"wait_for":{"by_id":"bc_result_title"}}; {"wait_for":{"by_id":"bc_result_finish_btn"}} | 留在结果页 | P0 | AC-11 |'
+          : '| TC-001 | 结果页左滑 | 结果页 | 左滑后检查结果标题和完成键 | 留在结果页 | P0 | AC-11 | hylyre |').join('\n') : multi(plan(derived));
+      write(`${base}/testing/test-plan.md`, focused(false));
       assert(readDeviceAcceptanceStrength(input).every(item => 'gap' in item && item.gap.owner === 'testing'));
-      write(`${base}/testing/reports/20261130T000000Z/hylyre/test-plan.hylyre.md`, multi(plan(true)));
+      write(`${base}/testing/reports/20261130T000000Z/hylyre/test-plan.hylyre.md`, focused(true));
       assert.deepEqual(readTaggedAcceptanceStrength(input), []);
       deviceOnlyQuestions = readDeviceAcceptanceStrength(input);
-      assert.deepEqual(deviceOnlyQuestions.map(item => item.issue), [deviceIssue, 'acceptance_test_strength_device_BD-1', 'acceptance_test_strength_device_NFR-READY']);
+      assert.deepEqual(deviceOnlyQuestions.map(item => item.issue), deviceBack ? [deviceIssue]
+        : [deviceIssue, 'acceptance_test_strength_device_BD-1', 'acceptance_test_strength_device_NFR-READY']);
       assert(deviceOnlyQuestions.every(item => !('gap' in item) && item.tests[0]?.id === 'TC-001' && !item.passed));
     }
     const control = ensureRunControl(runDir, runId);
@@ -403,8 +415,13 @@ async function runPreparation(scenario: 'dispatch' | 'success' | 'failure' | 'de
           assert.deepEqual(Object.keys(request.context.workInput?.material.acceptanceReview ?? {}), topics);
           assert(context.instruction?.includes('仅确认存在不能证明按钮启用'));
           assert(context.instruction?.includes('TC-001'));
+          if (deviceBack) for (const text of ['系统返回键和边缘滑动', '控件额外出现', 'bc_result_title', 'bc_result_finish_btn', '"mode":"swipe"']) {
+            assert(context.instruction?.includes(text), text);
+          }
           write(reviewRel, [reviewReport, '```issue-verification', YAML.stringify(topics.map(issue => ({
-            issue, verdict: 'confirmed', evidence: 'TC-001 只观察目标出现。补当前题要求的状态、边界提示或实际原生计时。',
+            issue, verdict: deviceBack ? 'unclear' : 'confirmed', evidence: deviceBack
+              ? '当前只看到 TC-001 的左滑及两个正向控件。缺少系统返回窗口及错误时真实出现的系统箭头可用观察。'
+              : 'TC-001 只观察目标出现。补当前题要求的状态、边界提示或实际原生计时。',
           }))).trimEnd(), '```', ''].join('\n'));
           stop.abort();
           return { phase: context.phase, status: 'passed', exitCode: 0, stdout: '', stderr: '', command: 'controlled first Review return', completion_observed: true };
@@ -412,8 +429,11 @@ async function runPreparation(scenario: 'dispatch' | 'success' | 'failure' | 'de
       });
       assert.deepEqual(calls, ['review']);
       assert.equal(nativeRuns, 0);
-      assert(resolveCompletionDisposition(input).completionBlocking.some(problem => problem.id === deviceIssue
-        && problem.owner === 'testing' && problem.action === 'repair'));
+      const problems = resolveCompletionDisposition(input).completionBlocking;
+      assert(problems.some(problem => problem.id === deviceIssue && (deviceBack
+        ? problem.owner === 'review' && problem.action === 'verify' && problem.detail.includes('系统箭头可用观察')
+        : problem.owner === 'testing' && problem.action === 'repair')));
+      if (deviceBack) assert(!problems.some(problem => problem.owner === 'external'));
       return;
     }
     if (deviceAssertions) {
@@ -839,6 +859,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     { name: 'refreshing only the testing report does not redispatch a work unit with bound device evidence', run: () => runPreparation('report-refresh') },
     { name: 'refreshing only the testing summary does not redispatch a work unit with bound device evidence', run: () => runPreparation('summary-refresh') },
     { name: 'normal first Review issues distinct device AC, BD and NFR questions with UT disabled and no native result', run: () => runPreparation('device-only-questions') },
+    { name: '523706 AC-11 asks Review for separate return actions and a distinguishing arrow observation', run: () => runPreparation('device-back-observation') },
     { name: 'device Review accepts AC-9 observations and discloses unmeasured product latency without blaming Coding for driver overhead',
       run: () => runPreparation('device-performance') },
     { name: 'an independently diagnosed unit layer mismatch returns the approved page behavior to its original definition owner',

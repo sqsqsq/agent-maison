@@ -709,7 +709,8 @@ export function acceptSessionExecution(input: {
       if ((observations.length || owned.length) && !sessionEvents(runDir).some(event => event.type === 'phase_write_observed'
         && event.invoke_id === issued.request.invoke_id && !(event as Record<string, unknown>).producer)) input.emit({
         type: 'phase_write_observed', phase: report.phase, invoke_id: issued.request.invoke_id,
-        owned: owned.map(write => ({ path: write.path, how: write.how, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
+        owned: owned.map(write => ({ path: write.path, how: write.how, owner: write.owner,
+          pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
         observations: observations.map(write => ({ path: write.path, how: write.how, disposition: write.disposition,
           owner: write.owner, owner_candidates: write.ownerCandidates, window: windows.window, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
         observed_count: observations.length, pre_snapshot: pre?.sha256, post_snapshot: post.sha256,

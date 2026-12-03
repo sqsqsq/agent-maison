@@ -1,0 +1,26 @@
+id: AC-11
+priority: P0
+description: 结果页全屏无标题无返回箭头，系统返回与左滑都被拦截
+testable: true
+ut_layer: both
+ut_focus: 结果页 onBackPressed 恒返回 true，标题栏与返回按钮被隐藏，除完成按钮外没有退出路径
+device_focus: 结果页无标题与箭头；执行系统返回手势与左滑后页面不变
+verification_steps:
+  - 到达结果页
+  - 检查标题栏与返回箭头
+  - 触发系统返回
+  - 从屏幕左缘右滑
+expected_result: 无标题、无返回箭头；系统返回与左滑后仍停留在结果页，页面栈深度不变
+requirement_ref:
+  source_path: doc/features/原始需求/1-2-银行卡/原始需求.md
+  snippet: 添加结果页是个全屏页面，没有左滑箭头，也禁止左滑事件
+checkpoint:
+  pre_screen: card_open_result
+  action:
+    type: back
+    mode: swipe
+    side: LEFT
+  post_screen: card_open_result
+  required_element_ids:
+    - bc_result_title
+    - bc_result_finish_btn

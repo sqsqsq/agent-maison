@@ -418,6 +418,16 @@ const DERIVED_EVIDENCE_KINDS: ReadonlyArray<{ kind: string; provider: string }> 
   { kind: 'device-evidence', provider: 'obligations.testing' },
   { kind: 'visual-evidence', provider: 'obligations.testing' },
 ]);
+const VISUAL_ACCEPTANCE_DEFINITION = 'acceptance-definition:visual';
+
+/** A generated scope can already dispatch its sole unresolved visual definition to its own phase. */
+export function hasOnlyPendingVisualDefinition(scope: ExecutionScope): boolean {
+  const gap = scope.obligations.find(item => item.id === VISUAL_ACCEPTANCE_DEFINITION
+    && item.kind === 'acceptance-definition' && item.applicability === 'unknown');
+  return !!gap && scope.phase_chain.length === 1 && scope.phase_chain[0] === gap.owner_phase
+    && scope.obligations.every(item => item.applicability !== 'unknown' || item === gap)
+    && scope.unresolved.every(item => item.owner === gap.owner_phase);
+}
 
 /** One pure resolver shared by interactive entry and Goal birth. Execution results are not inputs. */
 export function resolveExecutionScope(input: ExecutionScopeInput, workflow: WorkflowSpec, acceptance?: { value: AcceptanceSpec; binding: InputBinding }, resolved?: ResolvedScopeFacts): ExecutionScope {
@@ -580,7 +590,7 @@ export function resolveExecutionScope(input: ExecutionScopeInput, workflow: Work
     const missing = resolved.fidelity.visual_acceptance_present === false
       && input.facts.some(fact => fact.kind === 'visual-evidence' && fact.applicability === 'required')
       && workflow.artifacts.some(a => a.obligation_provider_id === 'obligations.spec');
-    const gap = { id: 'acceptance-definition:visual', kind: 'acceptance-definition', applicability: 'unknown' as const, reason: 'pixel_1to1 定档缺视觉验收条目', basis: [] };
+    const gap = { id: VISUAL_ACCEPTANCE_DEFINITION, kind: 'acceptance-definition', applicability: 'unknown' as const, reason: 'pixel_1to1 定档缺视觉验收条目', basis: [] };
     const declared = input.facts.find(fact => fact.id === gap.id);
     if (missing && declared) Object.assign(declared, gap);
     else if (missing) input.facts.push(gap);

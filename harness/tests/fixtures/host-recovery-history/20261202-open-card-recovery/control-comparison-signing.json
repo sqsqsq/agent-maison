@@ -1,0 +1,10 @@
+{
+  "type": "agent_invoke_start",
+  "phase": "design-repair-questioning",
+  "invoke_id": "design-repair-questioning-i19",
+  "ts": "2026-12-02T11:33:50.499Z",
+  "handoff_request": {
+    "path": "phases/design-repair-questioning/design-repair-questioning-i19/request-e3.json",
+    "sha256": "5a4b3e297ced2ccf768bfe24c752c197ef5ecf0c2d6972c3842e932fa8d897c6"
+  }
+}

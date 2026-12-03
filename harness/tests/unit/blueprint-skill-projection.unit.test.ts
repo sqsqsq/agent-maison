@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { createHash } from 'crypto';
-import { deriveBlueprintSkillInput, deriveBlueprintCandidateSkillInput, materializeBlueprintSkillInputs, BlueprintContentError, BlueprintProjectionPreparationError, designScopeRevisionChecks, checkTypedConstructionContent, checkAuthoritativeContentAligned, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority, selectBlueprintSkillContent, resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { deriveBlueprintSkillInput, deriveBlueprintCandidateSkillInput, materializeBlueprintSkillInputs, BlueprintContentError, BlueprintProjectionPreparationError, designScopeRevisionChecks, checkTypedConstructionContent, checkAuthoritativeContentAligned, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority, mergeBlueprintTargetContent, selectBlueprintSkillContent, resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { asRecord, asRecords, type BlueprintRecord, type ComponentBlueprintRef } from '../../scripts/utils/component-blueprint-model';
 import { resolveFeatureArtifact, clearFrameworkConfigCache, loadFrameworkConfig, loadArchitectureDsl } from '../../config';
@@ -16,8 +16,6 @@ import { resolveCapabilityInputs, readBoundInput } from '../../scripts/utils/cap
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import checkSpec from '../../scripts/check-spec';
 import checkPlan, { checkContractFileReferenceClosure } from '../../scripts/check-plan';
-import { designOwnerBlockers, buildDesignOwnerGuidance } from '../../scripts/goal-phase-runtime';
-import { buildSummaryBlockers } from '../../scripts/utils/summary-blockers';
 import { checkChangeUnitFeatureProjection, architectureImpactIssues } from '../../scripts/utils/change-unit-feature-projection';
 import { checkDesignToCode } from '../../scripts/check-coding';
 import type { CheckContext, ContractsSpec } from '../../scripts/utils/types';
@@ -694,6 +692,30 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert(diagnostics.some(error => (error as { code?: string }).code === 'blueprint_address_duplicate'));
     assert.deepEqual(continued.acceptance, original.acceptance);
   } },
+  { name: 'typed content merge locates only contributors involved in an identity or key conflict', run() {
+    const locations = (documents: BlueprintRecord[]) => {
+      const findings: BlueprintContentError[] = [];
+      const merged = mergeBlueprintTargetContent(documents.map((acceptance, index) => ({
+        ref: { blueprint_id: 'ledger', target: { kind: 'node', view_id: 'logical', id: `source-${index}` } },
+        target: { acceptance, provenance: { evidence_strength: 'authoritative' } },
+      })), 'acceptance', error => {
+        assert(error instanceof BlueprintContentError);
+        findings.push(error);
+      });
+      assert.equal(merged, undefined);
+      assert.deepEqual(findings.map(finding => finding.code), ['authority_content_conflict']);
+      return findings[0].locations.map(location => [location.target.id, location.field]);
+    };
+    const original = { id: 'AC-01', expected_result: 'agreed' };
+    assert.deepEqual(locations([
+      { criteria: [original] }, { criteria: [{ ...original, expected_result: 'different' }] },
+      { criteria: [original] }, { criteria: [{ id: 'AC-92' }] }, { boundaries: [] },
+    ]), ['source-0', 'source-1', 'source-2'].map(source => [source, 'acceptance.criteria']));
+    assert.deepEqual(locations([
+      { flows: { refresh: ['start'] } }, { flows: { refresh: ['finish'] } },
+      { flows: { refresh: ['start'] } }, { boundaries: [] },
+    ]), ['source-0', 'source-1', 'source-2'].map(source => [source, 'acceptance.flows']));
+  } },
   { name: 'typed method projection preserves legacy async returns and reports real conflicts without losing independent content', run(f) {
     const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
     const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', 'ledger-refresh').changeUnit);
@@ -789,6 +811,12 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const changed = structuredClone(final);
     asRecord(changed.blueprint.review_summary)!.summary = '改变了已质询的设计';
     assert.throws(() => rebindQuestionedChangeUnitCandidates(before, changed, [candidate]), /设计内容不一致/);
+    const mixed = structuredClone(candidate);
+    (mixed.artifact.design_refs[0] as ComponentBlueprintRef).artifact_sha256 = final.artifactSha256;
+    assert.throws(() => rebindQuestionedChangeUnitCandidates(before, final, [mixed]), /混合或失配/);
+    const wrongOwner = structuredClone(candidate);
+    wrongOwner.artifact.blueprint_id = 'another-blueprint';
+    assert.throws(() => rebindQuestionedChangeUnitCandidates(before, final, [wrongOwner]), /不属于 ledger-app-blueprint/);
     acceptChangeUnitCandidate(f.root, rebound);
     assert(fs.existsSync(f.cuFile) && resolveFeatureArtifact(f.root, f.feature, 'contracts.yaml').exists);
     assert(matchesAcceptedChangeUnitCandidate(f.root, rebound));
@@ -1153,7 +1181,6 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     actual.files.push('src/ledger/ExtraService.ets');
     const checks = checkAuthoritativeContentAligned(context(actual), 'contracts');
     assert(!checks.some(check => check.status === 'FAIL'), JSON.stringify(checks));
-    assert.equal(designOwnerBlockers(buildSummaryBlockers(checks, (value, max) => value.slice(0, max), () => undefined)).length, 0);
   } },
   { name: '28e31f53 shared projection rejects existing case mismatch and accepts author-corrected binding', run(f) {
     assert.equal(deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'contracts').state, 'resolved', 'planned output need not exist');
