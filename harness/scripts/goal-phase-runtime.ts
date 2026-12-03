@@ -152,6 +152,7 @@ import {
   designWorkSnapshot,
   reusableDesignQuestioning,
   readDesignQuestioningOriginal,
+  designQuestioningValidationStall,
   recordDesignRepairInvocation,
   DESIGN_REPAIR_CONTRACT_DOC,
   runUnattendedDesignRepair,
@@ -562,14 +563,9 @@ import {
   parseHeadlessApiError,
   parseHeadlessInteractionSentinel,
 } from './utils/goal-headless-sentinel';
-// plan d8c5f3a7 T4：testing 零写入 enforcement 用的**精确**源码快照（不是轻量
-// computeProductWorktreeDigest——后者仅 16 hex 且对二进制走文本 diff，恰好在本 plan
-// 要保护的 PNG 素材上失明）
 import {
   computeProductSourceSnapshotDetail,
-  diffProductSourceSnapshots,
   isUsableSnapshot,
-  type ProductSourceSnapshotDetail,
 } from './utils/product-source-snapshot';
 import {
   capturePhaseInvocationSnapshot,
@@ -4517,9 +4513,9 @@ export class GoalPhaseRuntime {
       return 1;
     };
     const repairStop = (result: UnattendedDesignRepairResult): number => {
+      if (result.reason.startsWith('no_progress_guard:')) return conclude('no_progress_guard', result.reason);
       return conclude(result.outcome === 'containment_unresolved' ? 'agent_containment_unresolved'
         : result.outcome === 'violation' ? 'unauthorized_source_mutation'
-        : result.reason.startsWith('no_progress_guard:') ? 'no_progress_guard'
         : result.outcome === 'waiting' ? 'executor_waiting'
         : 'execution_scope_unresolved', result.reason, result.outcome === 'waiting' ? { run_disposition: 'WAITING', run_wait_kind: 'external' } : undefined);
     };
@@ -4972,6 +4968,7 @@ export class GoalPhaseRuntime {
         }
         const spent = readOriginalDeliveryActivity(projectRoot, manifest)!;
         const purpose = observed.kind === 'questioning' ? 'questioning' : 'author';
+        const question = observed.questioning;
         const previousEvaluation: CompletionEvaluation | null = previousDesignEvaluation;
         const evaluationCount = designEvaluations.length;
         if (observed.kind === 'author' && !observed.request && !restoration.size) prepareInitialDesignDraft({ projectRoot, blueprintId: manifest.feature,
@@ -5128,6 +5125,19 @@ export class GoalPhaseRuntime {
           diagnostics: [], unresolvedSourcePhases: [] };
         const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
         if (pre.failureReason) return conclude('framework_bug', pre.failureReason);
+        if (purpose === 'questioning' && !explicitlyContinued && question?.original && question.validationIssues.length) {
+          const latest = [...history()].reverse().find(event => event.type === 'agent_invoke_start'
+            && /^(?:initial-design-|design-repair-)/.test(String(event.phase)));
+          const issued = latest?.phase === label && latest.invoke_id === question.original.invokeId
+            ? executionRequestForInvoke(runDir, latest.invoke_id) : null;
+          if (issued?.request.context.adapter === (manifest.adapter ?? 'generic')
+            && issued.request.context.adapterModel === adapterModelBinding(manifest.adapter_model_pin)) {
+            const stall = designQuestioningValidationStall({ original: question.original, issued, blueprint: YAML.parse(beforeBlueprint),
+              inputs: pre, sources: questioningSources, material: segments, issues: question.validationIssues,
+              affectedDependencies: question.affectedDependencies });
+            if (stall) return conclude('no_progress_guard', stall);
+          }
+        }
         const timeoutMs = 0;
         if (!token) throw new Error('[initial-design] no original author window after CU handoff');
         const childEnv: Record<string, string> = { MAISON_GOAL_RUN_ID: manifest.run_id, MAISON_GOAL_ATTEMPT: invokeId, MAISON_GOAL_ATTEMPT_PHASE: label,
@@ -5164,10 +5174,20 @@ export class GoalPhaseRuntime {
           fs.mkdirSync(invocationDir, { recursive: true });
           fs.writeFileSync(promptFile, instruction);
           fs.writeFileSync(path.join(invocationDir, 'blueprint-before.yaml'), beforeBlueprint, { flag: 'wx' });
-          if (purpose === 'questioning') fs.writeFileSync(checkerResultPath, JSON.stringify({
-            blueprint_sha256: createHash('sha256').update(beforeBlueprint).digest('hex'),
-            issues: observed.blueprintIssues ?? [], disposition: observed.disposition,
-          }) + '\n', { encoding: 'utf8', flag: 'wx' });
+          if (purpose === 'questioning') {
+            const validationIssues = question?.validationIssues ?? [];
+            const blueprintIssues = observed.blueprintIssues ?? [];
+            const stale = new Set(validationIssues.length ? blueprintIssues.filter(problem =>
+              problem.id === 'component_blueprint_schema_invalid' && /^\$\.review_summary\.questioning\.items(?:\[|$)/.test(problem.path)) : []);
+            const staleIds = new Set([...stale].map(problem => `open_finding:${problem.id}@${problem.path}`));
+            const disposition = staleIds.size && observed.disposition ? resolveCurrentDisposition({ endpoint: 'request', phases: [],
+              additionalProblems: observed.disposition.problems.filter(problem => !staleIds.has(problem.id)) }) : observed.disposition;
+            fs.writeFileSync(checkerResultPath, JSON.stringify({
+              blueprint_sha256: createHash('sha256').update(beforeBlueprint).digest('hex'),
+              issues: [...blueprintIssues.filter(problem => !stale.has(problem)), ...validationIssues], disposition,
+              ...(validationIssues.length ? { questioning_original: question?.original?.source } : {}),
+            }) + '\n', { encoding: 'utf8', flag: 'wx' });
+          }
         } catch (error) {
           return conclude('execution_scope_unresolved', `设计调用准备原件暂不可写：${(error as Error).message}；保留当前成果，恢复该目录访问后明确继续，不覆盖已有调用原件。`);
         }
@@ -7167,17 +7187,7 @@ Goal runner — original request design and construction runtime
 
     const eventsPath = path.join(projectRoot, manifest.report_dir, 'events.jsonl');
 
-    // openspec device-readiness-and-completion t5：outer_layers 声明与文件系统对账**前移**。
-    //
-    // 事故（07-28）：framework.config.json 声明的 03-CommonBusiness 目录不存在，但该校验
-    // 只在 testing 的 pre-invoke 跑，于是跑满 2.7 小时、烧完 spec/plan/coding/ut 才 HALT。
-    //
-    // 时点：run/manifest 已建（有可监控 run、能表达 --resume）→ **整个 run 的第一个 phase
-    // agent invocation 之前**。不是"testing 自己的 invoke 前"——那等于没前移。
-    // 条件：仅当链路含 testing（或确需 product snapshot）。无条件早检会让 spec-only /
-    // plan-only / ut-only 任务因一个**永不访问**的目录失败。
-    // 判据复用 computeProductSourceSnapshotDetail，与 testing pre-invoke 处**同源**，
-    // 避免早晚两套规则漂移；后者保留作纵深防御（防运行期目录被删）。
+    // 含 testing 的链在首次调用前核实产品快照。执行前后的写界快照继续覆盖全部声明路径。
     if (!dryRun && chain.includes('testing' as FeaturePhase)) {
       const declaredLayers = productLayerDirsOf(projectRoot);
       const earlySnap = computeProductSourceSnapshotDetail(projectRoot, declaredLayers, manifest.feature);
@@ -7198,8 +7208,8 @@ Goal runner — original request design and construction runtime
           '\n===== declared_product_layer_missing =====\n' +
             `${earlySnap.failureReason ?? earlySnap.sha256}\n` +
             `framework.config.json 的 architecture.outer_layers 声明：${declaredLayers.join('、') || '(空)'}\n` +
-            '本链路含 testing，须对产品源码层做快照保护——声明的目录必须真实存在。\n' +
-            '处置：修正配置声明或补建目录后重新发起同一请求，由框架选择恢复方式（本检查会重做）。\n',
+            '本链路含 testing，至少一个声明的产品层目录须存在，已有层须可读取。\n' +
+            '处置：核对目录声明和上述快照失败原因，修复后重新发起同一请求。\n',
         );
         return 1;
       }
@@ -8679,7 +8689,7 @@ Goal runner — original request design and construction runtime
           affectedCheck(result.phase, before, checkWorkConditions(result.phase, before, author)))) {
           const repaired = await runUnattendedDesignRepair({ projectRoot, frameworkRoot, feature: manifest.feature,
             designTarget: designRepairTarget(projectRoot, manifest.feature), phase, runId: manifest.run_id, reportDir: manifest.report_dir,
-            requirement: manifest.requirement, brief, signature, heldFeatureLock: featureLock,
+            requirement: manifest.requirement, brief, signature, heldFeatureLock: featureLock, forceResume: continuationAvailable(),
             runtimeWrites: [manifest.report_dir, ...(featureLock ? [path.relative(projectRoot, featureLock.path)] : [])], emit: goalEvents.emit,
             invoke: async (purpose, prompt, guard) => {
               const explicitlyContinued = continuationAvailable();

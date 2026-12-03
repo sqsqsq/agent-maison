@@ -89,12 +89,13 @@
     },
     "questioningItem": {
       "type": "object",
-      "required": ["question", "owner"],
+      "required": ["question", "owner", "provenance"],
       "properties": {
         "question_id": { "readOnly": true },
-          "review_original": { "readOnly": true, "type": "object", "properties": { "path": { "type": "string" }, "sha256": { "type": "string" } } },
+        "review_original": { "readOnly": true, "type": "object", "properties": { "path": { "type": "string" }, "sha256": { "type": "string" } } },
         "frontier_fingerprint": { "readOnly": true, "deprecated": true },
-        "question": { "type": "string" }, "owner": { "type": "string" }
+        "question": { "type": "string" }, "owner": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/provenance" }
       }
     },
     "stableId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },

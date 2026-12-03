@@ -1013,17 +1013,19 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     const problems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
     const providers = new Set(['blueprint_questioning_provider_missing', 'blueprint_required_provider_missing', 'blueprint_conventions_provider_unreadable']);
     const items = asRecord(asRecord(opts.blueprint?.review_summary)?.questioning)?.items;
+    const scopeIdentity = (item: BlueprintRecord) => JSON.stringify([item.scope_kind, item.scope_ref]
+      .map(value => typeof value === 'string' ? value : null));
     const unattachedScopes = new Set(opts.blueprintIssues.flatMap(issue => {
       if (!['blueprint_questioning_scope_invalid', 'blueprint_questioning_scope_duplicate'].includes(issue.id)) return [];
       const index = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.scope_ref$/.exec(issue.path)?.[1];
       const item = index !== undefined && Array.isArray(items) ? asRecord(items[Number(index)]) : undefined;
-      return item ? [String(item.scope_ref ?? '')] : [];
+      return item ? [scopeIdentity(item)] : [];
     }));
     for (const issue of opts.blueprintIssues) {
       if (issue.severity !== 'BLOCKER') continue;
       const itemIndex = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.disposition$/.exec(issue.path)?.[1];
       const item = itemIndex !== undefined && Array.isArray(items) ? asRecord(items[Number(itemIndex)]) : undefined;
-      const realNegative = item?.disposition === 'blocker' && !unattachedScopes.has(String(item.scope_ref ?? ''));
+      const realNegative = item?.disposition === 'blocker' && !unattachedScopes.has(scopeIdentity(item));
       // The explicit Q finding below already names this scope; array positions are not another defect.
       if (realNegative && opts.questioningFindings?.some(finding => finding.scope_ref === item.scope_ref)) continue;
       const independentFormat = issue.path.startsWith('$.review_summary.questioning') && !realNegative;
@@ -1034,7 +1036,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     }
     const targets = opts.blueprint ? questioningRepairTargets(opts.blueprint, opts.projectRoot, opts.blueprintPath, opts.questioningFindings ?? []) : undefined;
     for (const item of opts.questioningFindings ?? []) {
-      if (unattachedScopes.has(String(item.scope_ref ?? ''))) continue;
+      if (unattachedScopes.has(scopeIdentity(item))) continue;
       const scope = typeof item.scope_ref === 'string' ? item.scope_ref : '';
       problems.push({ phase, id: `open_finding:questioning:${scope}`, action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `独立质询否定 ${scope}：${String(item.question ?? '')}；${String(item.answer ?? '')}`,

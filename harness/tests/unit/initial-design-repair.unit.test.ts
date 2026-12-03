@@ -29,6 +29,7 @@ import { blueprintSourceRefFiles, materializeBlueprintSkillInputs } from '../../
 import { initialDesignCandidateRejection, initialDesignRequestOptions, prepareInitialDesignDraft, publishInitialDesignQuestioning, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { withRuntimeTest } from '../utils/runtime-test-control';
+import { seedLedgerQuestioningInput } from '../utils/initial-questioning-fixture';
 import { readDesignQuestioningOriginal, recordDesignRepairInvocation, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { fixture, planContracts } from './blueprint-skill-projection.unit.test';
 import { recordIndependentReview, reviewFindingBody } from './standalone-coding-review.unit.test';
@@ -40,7 +41,7 @@ import { readIndependentReviewFindings, REPAIR_DECLINE_GATE_PREFIX } from '../..
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { readBoundInput } from '../../scripts/utils/capability-resolution';
 import { DISPOSITIONS } from '../../scripts/utils/component-blueprint-model';
-import { questioningRepairTargets, renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { mandatoryQuestioningScopes, questioningRepairTargets, readSignedQuestioningScopes, renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import { blueprintAcceptanceAddress, blueprintReviewAnchor } from '../../scripts/utils/blueprint-addressing';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
 import { validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
@@ -1073,7 +1074,7 @@ async function rebindQuestioningAfterSignedDrift(): Promise<void> {
 }
 
 async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in-one' | 'same-scope' | 'no-evidence'
-  | 'blank-evidence' | 'unsigned' | 'changed-reason' | 'session-return' | 'foreign-blocker' | 'bad-quote'): Promise<void> {
+  | 'blank-evidence' | 'unsigned' | 'changed-reason' | 'session-return' | 'foreign-blocker' | 'bad-quote' | 'format-repaired' | 'format-repeat'): Promise<void> {
   const f = fixture(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'design-decline-'))));
   const canonical = fs.readFileSync(f.blueprintFile);
   let release: (() => void) | null = null;
@@ -1086,7 +1087,8 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
     clearFrameworkConfigCache();
     const first = `repair_candidate:${'a'.repeat(64)}`;
     const second = `repair_candidate:${'b'.repeat(64)}`;
-    const ids = mode === 'two-in-one' || mode === 'same-scope' ? [first, second] : [first];
+    const format = mode === 'format-repaired' || mode === 'format-repeat';
+    const ids = mode === 'two-in-one' || mode === 'same-scope' || format ? [first, second] : [first];
     const reference = 'requirements/ledger.md';
     const initialReason = mode === 'bad-quote' ? 'declined: 「目标里从来没有这句话」'
       : `declined: The existing ledger contract wins. See \`${reference}:1\`.\n**Keep the approved scope.**`;
@@ -1113,7 +1115,8 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
     let questioningCalls = 0;
     const answers = () => {
       questioningCalls++;
-      const { items } = read(draft).review_summary.questioning;
+      const originalItems = read(draft).review_summary.questioning.items as Document[];
+      const items = format ? originalItems.filter(item => !item.verification_refs.some((ref: string) => ids.includes(ref))) : originalItems;
       const at = items.findIndex((item: Document) => item.scope_ref === 'view:logical');
       const base = items[at];
       assert(base);
@@ -1123,7 +1126,9 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
           : 'The approved scope already fixes the boundary at the ledger handoff.', disposition: 'answered_with_evidence',
         verification_refs: mode === 'wrong-id' ? [second] : mode === 'two-in-one' ? ids : [first],
         evidence_refs: mode === 'no-evidence' ? [] : mode === 'blank-evidence' ? [' '] : [`${reference}#L1`] };
-      if (mode === 'same-scope') items.push(answer, { ...answer, question: 'Does the second finding require changing the contract?', verification_refs: [second] });
+      if (mode === 'same-scope' || format) items.push(
+        format && (questioningCalls === 1 || mode === 'format-repeat') ? { ...answer, provenance: 'i18-string' } : answer,
+        { ...answer, question: 'Does the second finding require changing the contract?', verification_refs: [second] });
       else if (mode !== 'changed-reason' || questioningCalls === 1) items[at] = answer;
       if (mode === 'foreign-blocker') items.push({ ...answer, disposition: 'blocker', verification_refs: [second] });
       return JSON.stringify({ items });
@@ -1140,6 +1145,12 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
         const issued = executionRequestForInvoke(runDir, context.attemptId);
         assert(issued && issued.request.purpose === 'questioning');
         for (const id of ids) assert(context.instruction?.includes(id));
+        if (format && questioningCalls > 0) {
+          assert.equal(questioningCalls, 1, 'an unchanged signed rejection check must not dispatch a third call');
+          assert.match(context.instruction ?? '', /blueprint_provenance_missing[\s\S]*\.provenance[\s\S]*provenance 必须是对象/);
+          const checker = JSON.parse(fs.readFileSync(path.join(path.dirname(draft), 'checker-result.json'), 'utf8'));
+          assert(fs.existsSync(checker.questioning_original));
+        }
         if (mode === 'changed-reason' && questioningCalls === 1) assert(context.instruction?.includes(changedReason));
         details = answers();
       }
@@ -1189,11 +1200,13 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
       result = await runUnattendedDesignRepair(input);
       assert.equal(questioningCalls, 2, JSON.stringify(result));
     }
-    const accepted = mode === 'own-words' || mode === 'same-scope' || mode === 'session-return';
-    assert.equal(result.outcome, 'failed', JSON.stringify(result));
+    const accepted = mode === 'own-words' || mode === 'same-scope' || mode === 'session-return' || mode === 'format-repaired';
+    if (format) assert.equal(questioningCalls, 2, JSON.stringify(result));
+    assert.equal(result.outcome, mode === 'format-repeat' ? 'waiting' : 'failed', JSON.stringify(result));
     assert.equal('step' in result && result.step, accepted ? 'declined' : 'questioning', JSON.stringify(result));
     assert.deepEqual(emitted.find(row => row.failed_step === 'declined')?.declined_candidates, accepted ? ids : undefined);
     if (accepted) assert(result.reason.includes(initialReason));
+    if (mode === 'format-repeat') assert.match(result.reason, /^no_progress_guard:[\s\S]*blueprint_provenance_missing/);
     if (mode === 'bad-quote') assert(result.reason.includes('拒修依据缺可核对的目标原文'));
     assert.deepEqual(fs.readFileSync(f.blueprintFile), canonical);
     releaseRunOwner(runDir, owner.token);
@@ -1205,7 +1218,7 @@ async function designDeclineQuestioning(mode: 'own-words' | 'wrong-id' | 'two-in
   }
 }
 
-async function initialCandidateClaimAfterRepair(introduceCollision = false): Promise<void> {
+async function initialCandidateClaimAfterRepair(introduceCollision = false, repeatQuestioning = false): Promise<void> {
   const f = fixture();
   const frameworkRoot = path.resolve(__dirname, '../../..');
   const feature = 'ledger-app-blueprint';
@@ -1218,6 +1231,7 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
     fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'FirstClaim',
       project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
     clearFrameworkConfigCache();
+    if (repeatQuestioning) seedLedgerQuestioningInput(f.root);
     const doc = read(f.blueprintFile);
     const priorSpec = featureArtifactPath(f.root, 'earlier-ledger', 'spec.md');
     const priorSpecRel = path.relative(f.root, priorSpec).replace(/\\/g, '/');
@@ -1266,6 +1280,28 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
       },
       async invoke(role, prompt, guard) {
         calls.push(role);
+        if (repeatQuestioning && role === 'questioning') {
+          assert(guard);
+          if (calls.length === 3) {
+            assert.match(prompt, /blueprint_provenance_missing[\s\S]*items\[\d+\]\.provenance[\s\S]*view:logical/);
+            const report = JSON.parse(fs.readFileSync(path.join(path.dirname(draft), 'checker-result.json'), 'utf8'));
+            assert(fs.existsSync(report.questioning_original));
+          }
+          const control = ensureRunControl(runDir, manifest.run_id);
+          const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch,
+            { kind: 'session', owner_id: 'repair-questioning-test', lease_ms: 60_000 });
+          assert(owner.ok);
+          try {
+            const runtime = new GoalPhaseRuntime({ executor: { async execute(context) {
+              assert.equal(context.executionRole, 'verifier');
+              const items = (doc.review_summary.questioning.items as Document[]).map(item => item.scope_ref === 'view:logical'
+                ? { ...item, provenance: 'independent_readonly_questioning:previous-i18' } : item);
+              return { phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'controlled-repair-questioning',
+                status: 'passed', readonly_enforced: true, details: JSON.stringify({ items }) };
+            } } });
+            return await runtime.invokeDesignOwner(manifest, f.root, frameworkRoot, owner.token, role, prompt, guard, emit);
+          } finally { releaseRunOwner(runDir, owner.token); }
+        }
         const phase = `design-repair-${role}`, invokeId = `${phase}-i${calls.length}`;
         fs.mkdirSync(path.join(runDir, 'phases', phase, invokeId), { recursive: true });
         emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId });
@@ -1304,6 +1340,13 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
       },
     };
     const result = await runUnattendedDesignRepair(input);
+    if (repeatQuestioning) {
+      assert.deepEqual(calls, ['author', 'questioning', 'questioning']);
+      assert.equal(result.outcome, 'waiting');
+      assert.match(result.reason, /^no_progress_guard:[\s\S]*blueprint_provenance_missing/);
+      assert.equal(loadCanonicalBlueprint(f.root, feature).artifactSha256, current.artifact_sha256);
+      return;
+    }
     assert(result.outcome === 'published' && result.recovered, JSON.stringify(result));
     const expectedRepair = introduceCollision ? ['author', 'author', 'questioning'] : ['author', 'questioning'];
     assert.deepEqual(calls, expectedRepair);
@@ -1642,7 +1685,143 @@ async function duplicateContractReturnsToAuthor(): Promise<void> {
   }
 }
 
+const questioningRecoveryModes = ['fixed', 'unchanged', 'partial', 'partial-full', 'orphan', 'orphan-reword', 'revision-fixed', 'revision-repeat', 'denial', 'denial-empty-question'] as const;
+
+async function recoverQuestioningValidation(mode: typeof questioningRecoveryModes[number]): Promise<void> {
+  const host = fixture();
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const feature = 'ledger-app-blueprint';
+  try {
+    clearFrameworkConfigCache();
+    seedLedgerQuestioningInput(host.root);
+    const original = read(host.blueprintFile);
+    const items = original.review_summary.questioning.items as Document[];
+    for (const unit of enumerateCanonicalChangeUnits(host.root, feature)) fs.unlinkSync(unit.canonicalPath);
+    // The exact invalid value in the December 3 i18 view:logical row.
+    const provenance = 'independent_readonly_questioning:doc/features/bc-openCard-2/blueprint/component-blueprint.yaml@revision-1';
+    const required = mandatoryQuestioningScopes(original);
+    const bad = items.filter(item => required.includes(item.scope_ref)).map(item => ({ ...item, provenance }));
+    const logical = items.find(item => item.scope_ref === 'view:logical')!;
+    const revision = mode === 'revision-fixed' || mode === 'revision-repeat';
+    const revisionIssue = /component_blueprint_schema_invalid[\s\S]*items\[\d+\]\.provenance\.source_revision[\s\S]*类型不符：期望 string，实际 integer/;
+    const retained = items.find(item => item.scope_ref === 'view:runtime')!;
+    const retainedAnswer = '上一轮核对通过的运行时结论。';
+    if (mode === 'partial-full') write(host.blueprintFile, { ...original, review_summary: { ...original.review_summary,
+      questioning: { ...original.review_summary.questioning, items: items.map(item => item === retained ? { ...item, provenance } : item) },
+    } });
+    const orphan = { ...logical, question_id: undefined, scope_ref: 'view:unknown', question: '没有绑定的质询行' };
+    const rewordedOrphan = { ...orphan, question: '质询行没有绑定范围' };
+    const wrongKind = { ...logical, question_id: undefined, scope_kind: 'flow' };
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'questioning-validation', adapter: 'codex', requirement,
+      requirement_source_files: ['requirements/ledger.md'], budget: { max_total_turns: 8, wall_clock_minutes: 1 },
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] },
+    }, { projectRoot: host.root });
+    createGoalRun({ projectRoot: host.root, manifest, chain: [] });
+    const runDir = path.join(host.root, manifest.report_dir);
+    const phases: string[] = [];
+    let questionings = 0;
+    await withRuntimeTest({ root: host.root }, () => new GoalPhaseRuntime({
+      args: ['--project-root', host.root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
+      executor: { async execute(context) {
+        phases.push(context.phase);
+        const result = { phase: context.phase, exitCode: 0, stdout: '', stderr: '', command: 'controlled-questioning-validation' };
+        if (context.phase !== 'initial-design-questioning') {
+          return { ...result, status: 'waiting', details: 'fixture dispatch boundary' };
+        }
+        assert.equal(context.executionRole, 'verifier');
+        const round = ++questionings;
+        assert(round <= 3, phases.join(','));
+        const instruction = context.instruction ?? '';
+        const scopes = readSignedQuestioningScopes(context.workInput?.material.segments);
+        assert(scopes);
+        assert.match(instruction, /provenance 必须是 JSON 对象.*source_kind .* source_ref .* observed_at .* evidence_strength .* extraction_method/);
+        if (round > 1) {
+          const checker = JSON.parse(fs.readFileSync(path.join(runDir, 'phases', context.phase, context.attemptId, 'checker-result.json'), 'utf8'));
+          assert(fs.existsSync(checker.questioning_original));
+          if (mode === 'partial-full') {
+            assert(!checker.issues.some((issue: Document) => issue.id === 'component_blueprint_schema_invalid'
+              && issue.path.startsWith('$.review_summary.questioning.items')));
+            assert(!checker.disposition.completionBlocking.some((problem: Document) =>
+              problem.id.startsWith('open_finding:component_blueprint_schema_invalid@$.review_summary.questioning.items')));
+          }
+          if (mode === 'orphan' || mode === 'orphan-reword') {
+            assert.equal(scopes.size, 0);
+            assert.match(instruction, /blueprint_questioning_scope_invalid[\s\S]*items\[\d+\]\.scope_ref[\s\S]*view:unknown/);
+            if (round === 2) assert(instruction.includes(orphan.question));
+          } else if (revision && round === 3) {
+            assert.deepEqual([...scopes.keys()], [logical.scope_ref]);
+            const errors = checker.issues.filter((issue: Document) => issue.path.startsWith('$.review_summary.questioning.items'));
+            assert.equal(errors.length, 1);
+            assert.equal(errors[0].scope_ref, logical.scope_ref);
+            assert.match(instruction, revisionIssue);
+          } else {
+            const errors = checker.issues.filter((issue: Document) => issue.id === 'blueprint_provenance_missing');
+            assert.equal(errors.length, round === 2 ? bad.length : 1);
+            assert(errors.every((issue: Document) => issue.path.endsWith('.provenance') && issue.message === 'provenance 必须是对象。'
+              && scopes.has(issue.scope_ref)));
+            assert.match(instruction, /blueprint_provenance_missing[\s\S]*items\[\d+\]\.provenance[\s\S]*provenance 必须是对象。/);
+            if (round === 3) assert.deepEqual([...scopes.keys()], [logical.scope_ref]);
+          }
+        }
+        let returned: Document[] = items;
+        if (mode === 'orphan-reword') returned = round === 1 ? [...items, orphan] : [rewordedOrphan];
+        else if (round === 1) returned = mode === 'orphan' ? [...items, orphan, wrongKind] : bad;
+        else if (mode === 'unchanged') returned = bad;
+        else if (mode === 'orphan') returned = [];
+        else if (revision) {
+          const updated = { ...logical, provenance: { ...logical.provenance,
+            source_revision: round === 3 && mode === 'revision-fixed' ? '1' : 1 } };
+          returned = round === 2 ? items.map(item => item === logical ? updated : item) : [updated];
+        }
+        else if (mode === 'partial') returned = round === 2 ? items.map(item => item === logical ? { ...item, provenance } : item) : [logical];
+        else if (mode === 'partial-full') returned = items.map(item => {
+          if (round === 2 && item === logical) return { ...item, provenance };
+          if (item === retained) return { ...item, answer: round === 2 ? retainedAnswer : '本轮未签发的额外回答。' };
+          return item;
+        });
+        else if (mode === 'denial' || mode === 'denial-empty-question') returned = [...items.map(item => item === logical ? { ...item, disposition: 'blocker',
+          question: mode === 'denial' ? '验收未证明读回刷新后的值。' : '',
+          answer: mode === 'denial' ? undefined : '验收未证明读回刷新后的值。', verification_refs: ['acceptance:AC-1'],
+          evidence_refs: ['requirements/ledger.md#L1'] } : item), wrongKind];
+        return { ...result, status: 'passed', readonly_enforced: true, details: JSON.stringify({ items: returned }) };
+      } },
+    }).run());
+    const events = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+    const last = events.at(-1);
+    assert.equal(last.type, 'run_end');
+    if (mode === 'unchanged' || mode === 'orphan-reword' || mode === 'revision-repeat') {
+      assert.deepEqual(phases, Array(mode === 'revision-repeat' ? 3 : 2).fill('initial-design-questioning'));
+      assert.equal(last.halt_reason, 'no_progress_guard');
+      assert.match(last.halt_guidance, /同一蓝图及相关输入仍出现同组错误/);
+      if (mode === 'orphan-reword') assert.match(last.halt_guidance, /blueprint_questioning_scope_invalid[\s\S]*质询行没有绑定范围/);
+      else if (mode === 'revision-repeat') assert.match(last.halt_guidance, revisionIssue);
+      else assert.match(last.halt_guidance, /blueprint_provenance_missing/);
+    } else if (mode === 'denial' || mode === 'denial-empty-question') {
+      assert.deepEqual(phases, ['initial-design-questioning', 'initial-design-questioning', 'initial-design-author']);
+    } else {
+      assert.deepEqual(phases, [...Array(mode === 'partial' || mode === 'partial-full' || revision ? 3 : 2)
+        .fill('initial-design-questioning'), 'initial-design-decomposition']);
+      const checked = read(host.blueprintFile);
+      assert.equal(checked.review_summary.admission.status, 'pass');
+      assert.equal(checked.review_summary.questioning.items.length, items.length);
+      assert.deepEqual(validateBlueprintQuestioning(checked, host.root), []);
+      if (revision) assert.equal(checked.review_summary.questioning.items.find((item: Document) => item.scope_ref === logical.scope_ref).provenance.source_revision, '1');
+      if (mode === 'partial-full') {
+        const answer = checked.review_summary.questioning.items.find((item: Document) => item.scope_ref === retained.scope_ref);
+        assert.equal(answer.answer, retainedAnswer);
+        assert.match(answer.review_original.path, /initial-design-questioning-i2\/questioning-output\.json$/);
+      }
+    }
+  } finally {
+    fs.rmSync(host.root, { recursive: true, force: true });
+    clearFrameworkConfigCache();
+  }
+}
+
 export function getCases() { return [
+  ...questioningRecoveryModes.map(mode => ({
+    name: `bc-openCard-2 i18 structured questioning recovery: ${mode}`, run: () => recoverQuestioningValidation(mode),
+  })),
   { name: '523706 duplicate canonical contract blocks admission and the signed author repairs it before questioning', run: duplicateContractReturnsToAuthor },
   { name: 'signed refusal follows the current machine authority field without an owner word and rechecks conflicts', run: signedMachineAuthorityReview },
   ...(['published', 'declined', 'configuration evidence'] as const).map(mode => ({ name: `signed child design handoff returns ${mode} through the original request and fingerprint`,
@@ -1654,7 +1833,7 @@ export function getCases() { return [
   { name: 'a18 questioning rebinds changed signed source in the same repair session without dispatching an author', run: rebindQuestioningAfterSignedDrift },
   ...(['process', 'session', 'net-change', 'uncovered', 'binding-drift', 'post-handback-drift'] as const)
     .map(mode => ({ name: `opening card bound revision and author write recovery: ${mode}`, run: () => boundBlueprintWriteRecovery(mode) })),
-  ...(['own-words', 'wrong-id', 'two-in-one', 'same-scope', 'no-evidence', 'blank-evidence', 'unsigned', 'changed-reason', 'session-return', 'foreign-blocker', 'bad-quote'] as const)
+  ...(['own-words', 'wrong-id', 'two-in-one', 'same-scope', 'no-evidence', 'blank-evidence', 'unsigned', 'changed-reason', 'session-return', 'foreign-blocker', 'bad-quote', 'format-repaired', 'format-repeat'] as const)
     .map(mode => ({ name: `design decline questioning binds the current candidate: ${mode}`, run: () => designDeclineQuestioning(mode) })),
   { name: 'P2 initial design machine preparation preserves original Q and reports current full disposition', run: initialMachinePreparation },
   { name: 'root accepts a same-revision candidate from the signed author handback after independent questioning', run: () => acceptSameRevisionAuthorCandidate('proven') },
@@ -1663,6 +1842,7 @@ export function getCases() { return [
   { name: 'b42e13ad signed future questioning decision reuses unchanged evidence and reopens only on new facts', run: parkedQuestioningDecisionReuse },
   { name: '9f6c2e41 repair candidate sets use actual transaction authority and reject canonical foreign CU and product writes', run: candidateWriteContract },
   { name: '9f54a0c7 first pending CU claim follows blueprint repair publication through original decomposition', run: initialCandidateClaimAfterRepair },
+  { name: 'design repair questioning pauses after the same signed validation feedback returns unchanged', run: () => initialCandidateClaimAfterRepair(false, true) },
   { name: '523706 design repair sends an introduced authority collision back to the writer before questioning and decomposition', run: () => initialCandidateClaimAfterRepair(true) },
   { name: 'd18f6c42 machine admission preserves old IDs real gaps and public Q without false admission', run: machineAdmissionCompatibility },
   { name: 'd18f6c42 actual candidate comparison ignores machine metadata and preserves known missing files', run: actualWorkComparison },

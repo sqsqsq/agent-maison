@@ -337,6 +337,66 @@ async function scopeCheck(f: ReturnType<typeof fixture>) {
 
 
 const cases: Array<{ name: string; newFile?: boolean; baselineTest?: boolean | string[]; extraContractFiles?: string[]; requirement?: string; materializedAdapter?: 'generic'; run(f: ReturnType<typeof fixture>): Promise<void> | void }> = [
+  ...(['one absent', 'all absent', 'file only'] as const).map(scenario => ({
+    name: `testing chain startup with five declared product layers: ${scenario}`,
+    materializedAdapter: 'generic' as const,
+    async run(f: ReturnType<typeof fixture>) {
+      const layers = ['01-Product', '02-Feature', '03-CommonBusiness', '04-BusinessBase', '05-SystemBase'];
+      const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+      f.write('framework.config.json', JSON.stringify({ ...config, architecture: { ...config.architecture,
+        outer_layers: layers.map(id => ({ id, can_depend_on: [] })) } }));
+      clearFrameworkConfigCache();
+      if (scenario === 'one absent') {
+        for (const layer of layers.filter(id => id !== '03-CommonBusiness')) fs.mkdirSync(path.join(f.root, layer));
+        f.write('02-Feature/ledger.ts', 'export const balance = 1;\n');
+      } else if (scenario === 'file only') f.write('03-CommonBusiness', 'not a directory');
+      const feature = 'demo', requirement = 'Verify the device shows the ledger balance';
+      const project = { projectRoot: f.root, frameworkRoot, feature, requirement };
+      const acceptance = YAML.parse(fs.readFileSync(resolveFeatureArtifact(f.root, feature, 'acceptance.yaml').actualPath, 'utf8'));
+      Object.assign(acceptance.criteria[0], { ut_layer: 'device', device_focus: 'ledger balance on screen' });
+      delete acceptance.criteria[0].ut_focus;
+      f.write('doc/features/demo/acceptance.yaml', YAML.stringify(acceptance));
+      const { scope } = prepareFeatureScopeCandidate({ ...project, completionTarget: 'request', requestedResults: [requirement],
+        requestedPhases: ['testing'], impact: { userVisibleBehaviorChange: true, reason: requirement, basisPaths: ['src/demo/value.ts'] } });
+      assert(scope.phase_chain.includes('testing'));
+      const runId = 'declared-layer-startup';
+      const manifest = buildGoalManifestFromInput({ feature, requirement, run_id: runId, adapter: 'generic',
+        execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, project);
+      const { eventsPath } = createGoalRun({ ...project, manifest, chain: scope.phase_chain });
+      const previousCheckpoint = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, 'checkpoints');
+      process.env.MAISON_GOAL_RUN_ID = runId;
+      let calls = 0;
+      __testing_setInvokeCapabilityGate(() => null);
+      try {
+        const code = await withRuntimeTest({ root: f.root }, () => runGoal({
+          args: ['--feature', feature, '--resume', runId, '--adapter', 'generic', '--foreground-ok'],
+          layout: { kind: 'standalone', projectRoot: f.root, frameworkRoot, frameworkRel: '' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+          executor: { async execute(context) {
+            calls++;
+            return { phase: context.phase, status: 'waiting', exitCode: 0, stdout: '', stderr: '', command: 'observe first dispatch' };
+          } },
+        }));
+        const events = fs.readFileSync(eventsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        const halt = events.find(event => event.type === 'phase_halt' && event.halt_reason === 'declared_product_layer_missing');
+        if (scenario === 'one absent') {
+          assert(!halt, JSON.stringify(halt));
+          assert.equal(calls, 1, JSON.stringify(events.at(-1)));
+        } else {
+          assert.equal(code, 1);
+          assert.equal(calls, 0);
+          assert.deepEqual(halt?.declared_layers, layers);
+          assert.equal(events.at(-1)?.status, 'HALTED');
+          if (scenario === 'file only') assert.match(halt?.reason ?? '', /不是目录：03-CommonBusiness/);
+        }
+      } finally {
+        __testing_setInvokeCapabilityGate(null);
+        if (previousCheckpoint === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = previousCheckpoint;
+      }
+    },
+  })),
   { name: 'optional path line drift remains advisory in the actual Review checker', async run(f) {
     const { report } = await currentReviewFinding(f, { id: 'CR-042', files: 'src/demo/value.ts',
       fix: '读取实际值与当前契约。`src/demo/value.ts:1` 仍可定位，附注 `src/demo/value.ts:4000` 已漂移。' });

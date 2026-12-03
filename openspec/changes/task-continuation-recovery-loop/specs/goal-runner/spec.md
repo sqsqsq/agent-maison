@@ -285,10 +285,14 @@ env 三条路径）。
 
 ### Requirement: Conditional early validation of declared product layers
 
-当 phase chain 含 testing（或确需 product snapshot）时，goal-runner MUST 在 run/manifest 创建之后、**整个 run 的第一个 phase agent invocation 之前**校验 `architecture.outer_layers` 声明目录与文件系统的一致性，并复用 `computeProductSourceSnapshotDetail` 单一校验器。校验失败 MUST 写 `phase_halt` 与 `run_end=HALTED`（MUST NOT 在建 run 前裸退，否则无可监控 run 且无法表达 resume）。恢复旧 run 时本检查同样执行；重新接入 MUST 重检，修好之后重新发起同一请求，由接续决策选择恢复方式：从未正式开始过的 run 走附着、在同一 run 上重检（显式 `--resume` 因缺正式 `run_start` 会被拒绝），曾正式开始过的 run 走恢复（显式恢复也可以）。testing pre-invoke 处既有校验 MUST 保留作纵深防御。
+当 phase chain 含 testing（或确需 product snapshot）时，goal-runner MUST 在 run/manifest 创建之后、**整个 run 的第一个 phase agent invocation 之前**用 `computeProductSourceSnapshotDetail` 检查产品层快照。至少一个声明层存在且快照可读时，缺失层按空层处理；全部缺失时快照不可核实。校验失败 MUST 写 `phase_halt` 与 `run_end=HALTED`（MUST NOT 在建 run 前裸退，否则无可监控 run 且无法表达 resume）。恢复旧 run 时本检查同样执行；重新接入 MUST 重检，修好之后重新发起同一请求，由接续决策选择恢复方式：从未正式开始过的 run 走附着、在同一 run 上重检（显式 `--resume` 因缺正式 `run_start` 会被拒绝），曾正式开始过的 run 走恢复（显式恢复也可以）。调用前后的写界快照 MUST 继续覆盖全部声明层路径，以发现新增和删除的源码。
 
-#### Scenario: 缺目录在首个 invoke 前即暴露
-- **WHEN** chain 含 testing 且声明的产品层目录不存在
+#### Scenario: 部分声明层缺失
+- **WHEN** chain 含 testing，五个声明层中一个目录缺失，其余四个可读取
+- **THEN** 启动快照可用，运行器继续派发；缺失层后来新增的文件参与快照比较
+
+#### Scenario: 全部声明层缺失
+- **WHEN** chain 含 testing 且所有声明的产品层目录都不存在
 - **THEN** run 建立后、spec 的 agent invocation 之前即 `run_end=HALTED`
 
 #### Scenario: 无 testing 的链路不受影响

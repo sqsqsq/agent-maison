@@ -35,8 +35,8 @@ import { profileHasDesignLens } from './blueprint-provider-boundary';
 import { loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, sessionReportInputPath, sessionExecutionForInvoke, type SessionExecutionReport } from './session-execution-handoff';
 import { deliveryDesignHalt, readChildDesignRepairResults, readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
-import { independentQuestioningBlockers } from './blueprint-questioning';
-import { describeQuestioningChanges, renderQuestioningResultInstructions, QUESTIONING_REPAIR_SOURCE_ORDER } from './blueprint-questioning';
+import { attachedQuestioningBlockers, independentQuestioningBlockers, describeQuestioningChanges, questioningValidationIssues,
+  renderQuestioningResultInstructions, renderQuestioningValidationFeedback, QUESTIONING_REPAIR_SOURCE_ORDER, QUESTIONING_VALIDATION_REPAIR } from './blueprint-questioning';
 import { extractProviderFinalText } from './codex-terminal-events';
 import { invocationCompleted } from './invocation-completion';
 import { dispositionFacts } from './goal-failure-classifier';
@@ -299,6 +299,7 @@ export interface InitialDesignQuestioning {
   questioningCurrent: boolean;
   selectedScopes?: string[];
   affectedDependencies: ReturnType<typeof assessDesignQuestioning>['affectedDependencies'];
+  validationIssues: ReturnType<typeof questioningValidationIssues>;
   unavailable: boolean;
 }
 
@@ -324,7 +325,9 @@ export function readInitialDesignQuestioning(projectRoot: string, manifest: Init
   }
   const original = usable?.original ?? null;
   const previous = usable?.result ?? null;
-  const denied = !!previous && independentQuestioningBlockers({ review_summary: { questioning: previous } }).length > 0;
+  const before = original?.beforeDocument;
+  const denied = !!previous && !!before && attachedQuestioningBlockers(before, previous).length > 0;
+  const validationIssues = before && previous ? questioningValidationIssues(before, previous, projectRoot) : [];
   const authorReturned = denied && usable && !initialDesignRevisionBound(projectRoot, manifest.feature, blueprint.revision) && (() => {
     const answer = usable.run.events.find(event => event.type === 'agent_invoke_end' && event.invoke_id === original?.invokeId);
     return runs.some(run => isInitialDesignManifest(run.manifest) && run.events.some(event => event.type === 'agent_invoke_end'
@@ -341,9 +344,10 @@ export function readInitialDesignQuestioning(projectRoot: string, manifest: Init
     snapshotOptions: original.snapshotOptions, revisitFindings: !denied, publishedRepair: usable?.publishedRepair, constructionWrites }) : undefined;
   const selectedScopes = assessment?.selectedScopes;
   // A denial is feedback to the author. Ask again once that author has changed its basis.
-  const questioningCurrent = !ambiguous && !!previous && (denied && !authorReturned || selectedScopes?.length === 0);
+  const questioningCurrent = !ambiguous && !!previous
+    && (denied && !authorReturned || selectedScopes?.length === 0 && (denied || !validationIssues.length));
   return { original, previous, questioningResult: questioningCurrent ? previous : null, questioningCurrent,
-    selectedScopes, affectedDependencies: assessment?.affectedDependencies ?? [], unavailable };
+    selectedScopes, validationIssues, affectedDependencies: assessment?.affectedDependencies ?? [], unavailable };
 }
 
 /** Existing report carrier for this original Goal, independent of later native message ids. */
@@ -701,7 +705,8 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
       if (questioning) questioning.status = 'incomplete';
     }
     writeBackAdmission(loaded.blueprint, { projectRoot: input.projectRoot, canonicalPath: blueprintPath });
-    const denied = asRecord(asRecord(loaded.blueprint.review_summary)?.questioning)?.status === 'complete' ? independentQuestioningBlockers(loaded.blueprint) : [];
+    const questionResult = asRecord(asRecord(loaded.blueprint.review_summary)?.questioning);
+    const denied = questionResult?.status === 'complete' ? attachedQuestioningBlockers(loaded.blueprint, questionResult) : [];
     const units = enumerateCanonicalChangeUnits(input.projectRoot, input.manifest.feature);
     const blueprintIssues = [...validateComponentBlueprint(loaded.blueprint, { projectRoot: input.projectRoot, canonicalPath: blueprintPath }),
       ...(!units.length && !fs.existsSync(candidatesPath)
@@ -810,7 +815,7 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
     }
     if (disposition.completionBlocking.some(problem => problem.action === 'repair')) return { ...state, kind: 'author', issues: feedback };
     if (disposition.completionBlocking.length) {
-      if (input.questioning?.selectedScopes?.length) return { ...state, kind: 'questioning', issues: feedback };
+      if (input.questioning?.selectedScopes?.length || input.questioning?.validationIssues.length) return { ...state, kind: 'questioning', issues: feedback };
       if (!units.length && fs.existsSync(candidatesPath)) {
         const precheck = inspectChangeUnitCandidateBatch({ projectRoot: input.projectRoot, blueprintId: input.manifest.feature, candidatesPath });
         if (precheck.issues.length) {
@@ -841,7 +846,7 @@ export function initialDesignInvocationLabel(observation: InitialDesignObservati
     : `initial-design-${observation.kind === 'questioning' ? 'questioning' : 'author'}`;
 }
 
-function previousDesignWork(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; deliveryRuns?: readonly DeliveryRunFacts[]; questioningInputs?: string[] }): { lines: string[]; questioned: boolean; formatRepair?: boolean; selectedScopes?: string[] } {
+function previousDesignWork(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; deliveryRuns?: readonly DeliveryRunFacts[]; questioningInputs?: string[] }): { lines: string[]; questioned: boolean; formatRepair?: boolean; selectedScopes?: string[]; validationFeedback?: string } {
   const directory = path.dirname(input.observation.blueprintPath);
   const files = fs.existsSync(directory) ? fs.readdirSync(directory, { withFileTypes: true })
     .filter(item => item.isFile() && /\.(md|yaml|json)$/.test(item.name)).map(item => path.join(directory, item.name)) : [];
@@ -879,7 +884,8 @@ function previousDesignWork(input: { projectRoot: string; frameworkRoot: string;
       parts.push(`本轮相关旧结论与未决项位置：${previous?.source}。scope=${relevant.map(item => item.scope_ref).join('、')}；依原件定向核实，不复制全部旧回答。`);
     }
     if (questioning?.unavailable) parts.push('上次质询未交回可用对象，请按既有格式返回。');
-    return { lines: parts, questioned: !!previous, selectedScopes, formatRepair: questioning?.unavailable };
+    return { lines: parts, questioned: !!previous, selectedScopes, formatRepair: questioning?.unavailable,
+      validationFeedback: questioning && renderQuestioningValidationFeedback(questioning.validationIssues) };
   }
   const previous = runs.filter(run => run.manifest.feature === input.manifest.feature).flatMap(run => run.events
     .filter(event => event.type === 'agent_invoke_end' && event.phase === label && event.invoke_id).map(event => ({ run, event })))
@@ -1055,6 +1061,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
         : '只在本次签发写集内完成前述候选或范围输入；蓝图设计缺口交原设计责任方，不自行补改蓝图，不扩大当前写集或删除真实义务。',
     ...(predecessors ? [predecessors.instruction] : []),
     ...(questioning ? prior.lines : []),
+    ...(questioning && prior.validationFeedback ? [prior.validationFeedback, QUESTIONING_VALIDATION_REPAIR] : []),
     ...(constructionEvidence ? [constructionEvidence.instruction] : []),
     ...(observation.kind === 'questioning' ? renderQuestioningResultInstructions(loadCanonicalBlueprint(input.projectRoot, manifest.feature).blueprint, 'initial-design-questioning', prior.selectedScopes) : []),
     `蓝图位置：${observation.blueprintPath}；候选位置：${observation.candidatesPath}。候选形状为[{providerId,artifact,construction_mapping}]；construction_mapping不含change_unit_ref，由接受方填真实身份。已有CU不重复创建。`,

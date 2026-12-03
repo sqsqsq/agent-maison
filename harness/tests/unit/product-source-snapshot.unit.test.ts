@@ -6,7 +6,7 @@ import { beginUnitCase } from '../utils/unit-cases';
 //   · 三集合范围：产品层 + feature SSOT（canonical/legacy 双路径）+ 根构建配置；
 //   · 五类变化可检出：新增/删除/内容/路径(=删+增)/类型；
 //   · 不跟随 symlink/junction（身份=链接本身）；
-//   · 声明的产品层缺失/不可枚举 = 快照失败（unverifiable，消费点不得调 agent）；
+//   · 缺失层按空层处理；全部缺失或已有层不可读时快照失败；
 //   · 与 git 无关（宿主忽略这些路径、或 docs_committed:false 时同样全覆盖——旧 git 实现
 //     在真实宿主上半盲，是 v22 推倒的根因之一）。
 // ============================================================================
@@ -24,6 +24,7 @@ import {
   isUsableSnapshot,
 } from '../../scripts/utils/product-source-snapshot';
 import { clearFrameworkConfigCache } from '../../config';
+import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from '../../scripts/utils/phase-write-boundary';
 import type { UnitCaseResult } from '../run-unit';
 
 const LAYERS = ['02-Feature'];
@@ -133,12 +134,70 @@ export function runAll(): UnitCaseResult[] {
       `构建配置变化须检出：${JSON.stringify(d)}`);
   });
 
-  run(results, 'F2 fail-closed：声明的产品层目录不存在 → unverifiable（不得当"无变化"，不得调 agent）', () => {
+  run(results, '缺失层与空目录快照相同；该层新建文件和整层删除都被发现', () => {
     const root = mkHost();
+    const layer = '03-CommonBusiness', file = layer + '/Ledger.ets';
+    const layers = [...LAYERS, layer];
+    const snapshot = () => computeProductSourceSnapshotDetail(root, layers, FEATURE);
+    const invocation = () => capturePhaseInvocationSnapshot({ projectRoot: root, protectedRoots: layers });
+    const missing = snapshot();
+    assert(isUsableSnapshot(missing.sha256) && missing.fileCount === 1, JSON.stringify(missing));
+    fs.mkdirSync(path.join(root, layer));
+    assert(snapshot().sha256 === missing.sha256, '建立空目录不改变文件快照');
+    const empty = computeProductSourceSnapshotDetail(root, [layer, '04-BusinessBase'], FEATURE);
+    assert(isUsableSnapshot(empty.sha256) && empty.fileCount === 0, '唯一存在的层可以是空目录');
+    w(root, file, 'export const balance = 1;');
+    const populated = snapshot(), beforeDeletion = invocation();
+    const added = diffProductSourceSnapshots(missing, populated);
+    assert(added.kind === 'mutated' && added.changed.length === 1 && added.changed[0].path === file && added.changed[0].how === 'added',
+      JSON.stringify(added));
+    fs.rmSync(path.join(root, layer), { recursive: true });
+    const removed = diffProductSourceSnapshots(populated, snapshot());
+    assert(removed.kind === 'mutated' && removed.changed.length === 1 && removed.changed[0].path === file && removed.changed[0].how === 'removed',
+      JSON.stringify(removed));
+    const duringInvocation = diffPhaseInvocationSnapshots(beforeDeletion, invocation());
+    assert(duringInvocation.kind === 'changed' && duringInvocation.changes.some(change => change.path === file && change.how === 'removed'),
+      JSON.stringify(duringInvocation));
+  });
+
+  run(results, '全部声明层缺失时，即使有需求和根构建文件也返回 unverifiable', () => {
+    const root = mkHost();
+    w(root, `doc/features/${FEATURE}/acceptance.yaml`, 'criteria: []\n');
+    w(root, 'build-profile.json5', '{}');
     const d = computeProductSourceSnapshotDetail(root, ['03-NotExist'], FEATURE);
     assert(d.sha256 === PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `实得 ${d.sha256}`);
     assert(!!d.failureReason && d.failureReason.includes('03-NotExist'), `须点名缺失目录：${d.failureReason}`);
     assert(!isUsableSnapshot(d.sha256), '哨兵不得用于身份绑定');
+  });
+
+  run(results, '声明层被普通文件占用时，存在其他目录也不能通过', () => {
+    const root = mkHost();
+    const layer = '03-CommonBusiness';
+    w(root, layer, 'not a directory');
+    for (const layers of [[layer, '04-BusinessBase'], [...LAYERS, layer]]) {
+      const snapshot = computeProductSourceSnapshotDetail(root, layers, FEATURE);
+      assert(snapshot.sha256 === PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, JSON.stringify(snapshot));
+      assert(/不是目录：03-CommonBusiness/.test(snapshot.failureReason ?? ''), JSON.stringify(snapshot));
+    }
+  });
+
+  run(results, '声明层目录链接只记录自身；目标缺失或被文件替换时快照失败', () => {
+    const root = mkHost();
+    const target = path.join(root, LAYERS[0]);
+    const layer = '03-CommonBusiness';
+    fs.symlinkSync(target, path.join(root, layer), process.platform === 'win32' ? 'junction' : 'dir');
+    const linked = computeProductSourceSnapshotDetail(root, [layer], FEATURE);
+    assert(isUsableSnapshot(linked.sha256), JSON.stringify(linked));
+    assert(linked.entries.length === 1 && linked.entries[0].path === layer && linked.entries[0].kind === 'dir-symlink', JSON.stringify(linked));
+    const other = 'moved-product-layer';
+    fs.renameSync(target, path.join(root, other));
+    const broken = computeProductSourceSnapshotDetail(root, [other, layer], FEATURE);
+    assert(broken.sha256 === PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, JSON.stringify(broken));
+    assert(/链接目标不可访问：03-CommonBusiness/.test(broken.failureReason ?? ''), JSON.stringify(broken));
+    fs.writeFileSync(target, 'not a directory');
+    const fileTarget = computeProductSourceSnapshotDetail(root, [other, layer], FEATURE);
+    assert(fileTarget.sha256 === PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, JSON.stringify(fileTarget));
+    assert(!!fileTarget.failureReason?.includes(layer), JSON.stringify(fileTarget));
   });
 
   run(results, 'F2 fail-closed：无产品层声明 → no-layers；文件持续不可读 → unverifiable', () => {
@@ -149,8 +208,9 @@ export function runAll(): UnitCaseResult[] {
     );
     try {
       __testing_setSnapshotReadFile(() => { throw new Error('EACCES'); });
-      const d = computeProductSourceSnapshotDetail(root, LAYERS, FEATURE);
+      const d = computeProductSourceSnapshotDetail(root, ['03-NotExist', ...LAYERS], FEATURE);
       assert(d.sha256 === PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `不可读须 unverifiable，实得 ${d.sha256}`);
+      assert(!!d.failureReason?.includes('EACCES'), `已有层的读取失败须保留：${d.failureReason}`);
     } finally {
       __testing_setSnapshotReadFile(null);
     }

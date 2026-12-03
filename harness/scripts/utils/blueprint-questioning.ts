@@ -18,6 +18,7 @@ import {
 } from './component-blueprint-model';
 import { extractJsonObjectFromText } from './json-object-from-text';
 import { validateProvenanceRecord } from './blueprint-provenance';
+import { validateLiteSchema } from './lite-json-schema';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
 import { stableStringify } from './phase-evidence-manifest';
 import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
@@ -406,17 +407,20 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     }
   }
   const items = normalizeQuestioningItems(before, asRecords(previous.items));
-  const invalid = validateBlueprintQuestioning({ ...before, review_summary: { ...asRecord(before.review_summary), questioning: previous } }, projectRoot)
-    .filter(error => error.id !== 'blueprint_admission_false_pass' && error.id !== 'blueprint_questioning_coverage_missing');
-  const invalidIndexes = new Set(invalid.flatMap(error => {
-    const index = /\.items\[(\d+)\]/.exec(error.path); return index ? [Number(index[1])] : [];
+  const originalItems = asRecords(previous.items);
+  const invalidScopes = new Set(questioningValidationIssues(before, previous, projectRoot).flatMap(error => {
+    const at = /\.items\[(\d+)\]/.exec(error.path);
+    const item = at && originalItems[Number(at[1])];
+    if (!error.scope_ref || error.id === 'blueprint_admission_false_pass'
+      || item && required.get(error.scope_ref) !== item.scope_kind) return [];
+    return [error.scope_ref];
   }));
   for (const [ref, kind] of required) {
-    const candidates = items.filter(item => item.scope_ref === ref);
+    const candidates = items.filter(item => item.scope_ref === ref && item.scope_kind === kind);
     // A stable open decision is still the independent answer. Existing admission handles current owner work.
     if (revisitFindings && (candidates.length !== 1 && (candidates.length > 1 || questioningAnswerRequired(current, ref, kind))
       || candidates.some(item => item.disposition === 'blocker')
-      || asRecords(previous.items).some((item, index) => invalidIndexes.has(index) && item.scope_ref === ref))) affected.add(ref);
+      || invalidScopes.has(ref))) affected.add(ref);
   }
   const global = (doc: BlueprintRecord): BlueprintRecord => {
     const copy = blueprintAuthorContent(doc);
@@ -763,7 +767,8 @@ export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, 
   const lens = APP_LENS_QUESTIONS.filter(question => !assigned.has(`app_lens:${question}`));
   return [
     `质询方标识 provider_id：${providerId}`,
-    `只返回现有 questioning JSON 的 items[]。每项业务必填：${BLUEPRINT_SCHEMA.$defs.questioningItem.required.join(' / ')}，另给 scope_kind / scope_ref / disposition / verification_refs / provenance；answered_with_evidence 另需 answer 与 evidence_refs。`,
+    `只返回现有 questioning JSON 的 items[]。每项业务必填：${BLUEPRINT_SCHEMA.$defs.questioningItem.required.join(' / ')}，另给 scope_kind / scope_ref / disposition / verification_refs；answered_with_evidence 另需 answer 与 evidence_refs。`,
+    `provenance 必须是 JSON 对象，必填 ${BLUEPRINT_SCHEMA.$defs.provenance.required.join(' / ')}；evidence_strength 取 ${BLUEPRINT_SCHEMA.$defs.provenance.properties.evidence_strength.enum.join(' / ')}。依据本次实际核过的原件填写来源和证据强度。`,
     renderBlueprintFieldResponsibilities(),
     `disposition只能使用以下合法值：${DISPOSITIONS.join(' / ')}；不要用open等其它拼写。`,
     '',
@@ -919,7 +924,8 @@ export function mergeIndependentQuestioningResult(blueprint: BlueprintRecord, re
     }
     return [original ? { ...copy, review_original: original } : copy];
   });
-  const current = new Set(fresh.map(item => String(item.scope_ref)));
+  const current = new Set(fresh.filter(item => scopes.get(String(item.scope_ref)) === item.scope_kind)
+    .map(item => String(item.scope_ref)));
   const retained = prior.filter(item => scopes.get(String(item.scope_ref)) === item.scope_kind
     && !selected.includes(String(item.scope_ref)) && !current.has(String(item.scope_ref)));
   const positions = new Map(prior.map((item, index) => [item.scope_ref, index]));
@@ -983,6 +989,15 @@ export function applyIndependentQuestioningOutput(
 /** A complete report can still explicitly deny the design; schema success is not acceptance. */
 export function independentQuestioningBlockers(blueprint: BlueprintRecord): BlueprintRecord[] {
   return asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items).filter(item => item.disposition === 'blocker');
+}
+
+export function attachedQuestioningBlockers(blueprint: BlueprintRecord, result: BlueprintRecord): BlueprintRecord[] {
+  const scopes = requiredQuestioningScopes(blueprint);
+  const items = asRecords(result.items);
+  return items.filter(item => item.disposition === 'blocker' && nonEmptyString(item.scope_ref) && scopes.get(item.scope_ref) === item.scope_kind
+    && nonEmptyString(item.scope_kind) && (nonEmptyString(item.question) || nonEmptyString(item.answer)
+      && (asStrings(item.evidence_refs).length > 0 || asStrings(item.verification_refs).length > 0))
+    && items.filter(other => other.scope_ref === item.scope_ref && other.scope_kind === item.scope_kind).length === 1);
 }
 
 function questioningRowId(value: unknown): string | undefined {
@@ -1060,8 +1075,10 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
   return result;
 }
 
-export function validateBlueprintQuestioning(blueprint: BlueprintRecord, projectRoot?: string): BlueprintIssue[] {
-  const out: BlueprintIssue[] = [];
+type QuestioningValidationIssue = BlueprintIssue & { scope_ref?: string; item_question?: string };
+
+export function validateBlueprintQuestioning(blueprint: BlueprintRecord, projectRoot?: string): QuestioningValidationIssue[] {
+  const out: QuestioningValidationIssue[] = [];
   const review = asRecord(blueprint.review_summary);
   const questioning = asRecord(review?.questioning);
   if (!questioning || questioning.status !== 'complete') {
@@ -1083,11 +1100,11 @@ export function validateBlueprintQuestioning(blueprint: BlueprintRecord, project
   items.forEach((item, index) => {
     const base = `$.review_summary.questioning.items[${index}]`;
     for (const field of BLUEPRINT_SCHEMA.$defs.questioningItem.required as string[]) {
-      if (!nonEmptyString(item[field])) out.push(issue('blueprint_questioning_item_incomplete', `${base}.${field}`, `质询项缺 ${field}。`));
+      if (field !== 'provenance' && !nonEmptyString(item[field])) out.push(issue('blueprint_questioning_item_incomplete', `${base}.${field}`, `质询项缺 ${field}。`));
     }
     const scopeKind = String(item.scope_kind ?? '');
     const scopeRef = String(item.scope_ref ?? '');
-    if (!['view', 'relation', 'flow', 'app_lens', 'terminology'].includes(scopeKind) || requiredScopes.get(scopeRef) !== scopeKind) {
+    if (!nonEmptyString(item.scope_kind) || !nonEmptyString(item.scope_ref) || requiredScopes.get(scopeRef) !== scopeKind) {
       out.push(issue('blueprint_questioning_scope_invalid', `${base}.scope_ref`, `质询 scope 无法映射到当前蓝图：kind=${scopeKind}, ref=${scopeRef}。`));
     } else if (covered.has(scopeRef)) {
       out.push(issue('blueprint_questioning_scope_duplicate', `${base}.scope_ref`, `质询 scope 重复：${scopeRef}。`));
@@ -1137,11 +1154,48 @@ export function validateBlueprintQuestioning(blueprint: BlueprintRecord, project
   });
   for (const [scopeRef, scopeKind] of requiredScopes) {
     if (!covered.has(scopeRef) && questioningAnswerRequired(blueprint, scopeRef, scopeKind)) {
-      out.push(issue('blueprint_questioning_coverage_missing', '$.review_summary.questioning.items', `缺少 ${scopeKind} 质询覆盖：${scopeRef}。`));
+      out.push({ ...issue('blueprint_questioning_coverage_missing', '$.review_summary.questioning.items', `缺少 ${scopeKind} 质询覆盖：${scopeRef}。`),
+        scope_ref: scopeRef });
     }
   }
   if (questioning.writes_ssot === true) {
     out.push(issue('blueprint_questioning_parallel_ssot', '$.review_summary.questioning.writes_ssot', '质询报告是过程证据，不能成为新 SSOT。'));
   }
   return out;
+}
+
+export function questioningValidationIssues(blueprint: BlueprintRecord, result: BlueprintRecord, projectRoot?: string): QuestioningValidationIssue[] {
+  const items = asRecords(result.items);
+  const scopes = requiredQuestioningScopes(blueprint);
+  const issues = validateBlueprintQuestioning({ ...blueprint, review_summary: { ...asRecord(blueprint.review_summary), questioning: result } }, projectRoot);
+  const validatedPaths = new Set(issues.map(problem => problem.path));
+  const schema = BLUEPRINT_SCHEMA.properties.review_summary.properties.questioning;
+  const schemaIssues = validateLiteSchema(result, schema, BLUEPRINT_SCHEMA, '$.review_summary.questioning')
+    .filter(problem => !validatedPaths.has(problem.path))
+    .map(problem => issue('component_blueprint_schema_invalid', problem.path, problem.message));
+  return [...issues, ...schemaIssues]
+    .map(problem => {
+      const at = /\.items\[(\d+)\]/.exec(problem.path);
+      if (!at) return problem;
+      const item = items[Number(at[1])];
+      return { ...problem, ...(nonEmptyString(item?.scope_ref) ? { scope_ref: item.scope_ref } : {}),
+        ...(item && scopes.get(String(item.scope_ref)) !== item.scope_kind && nonEmptyString(item.question) ? { item_question: item.question } : {}) };
+    });
+}
+
+const QUESTIONING_VALIDATION_FEEDBACK = '上次独立答卷的完整校验结果（路径基于合并已保留条目后的答卷）：\n';
+export const QUESTIONING_VALIDATION_REPAIR = '在上轮原件中按 scope_ref 和问题定位，修复校验指出的具体问题并保留成立的结论和证据。本轮核源发现相关事实变化时，复核受影响的结论。纠正或移除无法附着的行；若无重选范围且无新发现，交回空 items，由框架保留有效条目。';
+
+export function renderQuestioningValidationFeedback(issues: readonly QuestioningValidationIssue[]): string {
+  return issues.some(issue => issue.id !== 'blueprint_admission_false_pass') ? QUESTIONING_VALIDATION_FEEDBACK + JSON.stringify(issues, null, 2) : '';
+}
+
+export function repeatedQuestioningValidation(issues: readonly QuestioningValidationIssue[], material: readonly unknown[], instruction: string): boolean {
+  const delivered = material.find((part): part is string => typeof part === 'string' && part.startsWith(QUESTIONING_VALIDATION_FEEDBACK));
+  if (!issues.length || !delivered || !instruction.includes(delivered)) return false;
+  // Row indexes and question text locate feedback in the answer. The validator's facts identify the error.
+  const facts = (rows: readonly QuestioningValidationIssue[]) => rows.map(({ id, severity, path, message, scope_ref, evidence }) =>
+    stableStringify({ id, severity, path: path.replace(/\.items\[\d+\]/, '.items[]'), message, scope_ref, evidence })).sort();
+  try { return stableStringify(facts(issues)) === stableStringify(facts(JSON.parse(delivered.slice(QUESTIONING_VALIDATION_FEEDBACK.length)))); }
+  catch { return false; }
 }

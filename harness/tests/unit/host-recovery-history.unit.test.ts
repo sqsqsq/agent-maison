@@ -13,7 +13,7 @@ import { loadWorkflowSpec } from '../../workflow-loader';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { constructionWriteChain } from '../../scripts/utils/design-questioning-construction';
 import { assessDesignQuestioning, questioningDependencyChanges, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
-import { mandatoryQuestioningScopes, readSignedQuestioningScopes, selectQuestioningScopes } from '../../scripts/utils/blueprint-questioning';
+import { createIndependentQuestioningResult, mandatoryQuestioningScopes, questioningValidationIssues, readSignedQuestioningScopes, selectQuestioningScopes } from '../../scripts/utils/blueprint-questioning';
 import { blueprintIdentityIssues } from '../../scripts/utils/blueprint-addressing';
 import { parseIssueVerificationBlock } from '../../scripts/utils/repair-candidates';
 import { auditHostHistory, type HistoryEvent } from '../utils/host-history-audit';
@@ -41,9 +41,10 @@ const cases: Array<{ name: string; run(): void }> = [
   { name: '523706 authority collision locates both original records and a clean unchanged answer is reusable', run() {
     const facts = YAML.parse(fs.readFileSync(path.join(designRoutingRoot, 'duplicate-home-card-mode.yaml'), 'utf8'));
     const local = { node_id: 'same-local', acceptance: { criteria: [{ id: 'AC-01' }] } };
-    const before = { blueprint_id: 'bc-openCard-2', discovery: { facts }, design_views: [
-      { view_id: 'logical', applicability: 'applicable', nodes: [local] },
-      { view_id: 'development', applicability: 'applicable', nodes: [structuredClone(local)] },
+    const authoredBy = 'design-author';
+    const before = { blueprint_id: 'bc-openCard-2', discovery: { facts }, review_summary: { authored_by: authoredBy }, design_views: [
+      { view_id: 'logical', applicability: 'applicable', evolution_impact: 'changed', nodes: [local] },
+      { view_id: 'development', applicability: 'applicable', evolution_impact: 'changed', nodes: [structuredClone(local)] },
     ] };
     const [collision, ...unrelated] = blueprintIdentityIssues(before);
     assert.equal(unrelated.length, 0);
@@ -56,11 +57,14 @@ const cases: Array<{ name: string; run(): void }> = [
     const clean = structuredClone(before);
     clean.discovery.facts[1].fact_id = 'fact.code.home-card-mode-source';
     assert.deepEqual(blueprintIdentityIssues(clean), []);
-    const previous = { items: mandatoryQuestioningScopes(clean).map(scope_ref => ({
-      scope_ref, scope_kind: 'view', disposition: 'open_decision', question: '原术语待定', answer: '保留约束',
-      evidence_refs: ['design.yaml'], verification_refs: ['doc/original.md'],
-    })) };
-    assert(previous.items.length > 0);
+    const items = mandatoryQuestioningScopes(clean).map(scope_ref => ({
+      scope_ref, scope_kind: 'view', disposition: 'open_decision', question: '原术语待定', answer: '保留约束', owner: authoredBy,
+      evidence_refs: ['duplicate-home-card-mode.yaml'], verification_refs: ['duplicate-home-card-mode.yaml'],
+      provenance: { ...facts[0].provenance },
+    }));
+    assert(items.length > 0);
+    const previous = createIndependentQuestioningResult({ items, providerId: 'independent-questioning', authoredBy });
+    assert.deepEqual(questioningValidationIssues(clean, previous), [], 'the reusable answer must pass the normal questioning checks');
     assert(selectQuestioningScopes(before, clean, previous).length > 0, 'ambiguous old identity cannot sign the repaired blueprint');
     assert.deepEqual(selectQuestioningScopes(clean, clean, previous), []);
   } },

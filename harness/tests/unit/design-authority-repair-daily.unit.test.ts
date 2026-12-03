@@ -405,7 +405,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const recheck = dispatch({ original: { invokeId: 'initial-design-questioning-i1', beforeBlueprint: YAML.stringify(blueprint),
         beforeSource: fixture.blueprintFile, output: JSON.stringify(answer), source: path.join(root, 'prior-questioning.json'),
         completed: true, providerId: 'initial-design-questioning', additionalInputs: {}, requireCounterexampleSources: true },
-        previous: answer, questioningCurrent: false, questioningResult: null, affectedDependencies: [], unavailable: false });
+        previous: answer, questioningCurrent: false, questioningResult: null, affectedDependencies: [], validationIssues: [], unavailable: false });
       for (const visible of [recheck.prompt, recheck.material]) assert(visible.includes('spec.md#L6 · | 分组入口 | 导航链中的已有入口 |'));
       assert(recheck.questioningInputs.includes(spec));
       assert(!resolve(blueprint, [])?.instruction.includes('#L6'), 'an unmatched term stays in the source');
