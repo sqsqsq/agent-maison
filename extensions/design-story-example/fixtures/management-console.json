@@ -1,0 +1,8 @@
+{
+  "observed_for": "DEMO-42",
+  "key": "wallet.entry.enabled",
+  "type": "boolean",
+  "allowed_values": [true, false],
+  "current_default": false,
+  "source": "演示管理台当前配置"
+}

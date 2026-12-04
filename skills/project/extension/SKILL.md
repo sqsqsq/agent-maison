@@ -47,7 +47,7 @@ npx ts-node scripts/extension.ts <操作及其参数> --project-root "<宿主工
 ## 维护操作及手写声明
 
 - `init / materialize / verify` 可用原 `--action` 参数。初始化为干净的根补齐骨架，物化按项目 `materialized_adapters[]` 刷新生成入口。校验也由 `harness-runner.ts --phase extensions --feature _global` 消费。
-- 修改自有包时，在包清单的 `bindings.<绑定ID>` 维护时点，并按需要升版。项目常驻知识用 `project.entry@1`，设计前输入用 `component-design.before_discovery@1`，Feature 和 harness 时点按有效阶段选择。[Extension 接入协议](../../../docs/evolution/extension-protocol-v1.md)
+- 修改自有包时，在包清单的 `bindings.<绑定ID>` 维护时点，并按需要升版。项目常驻知识用 `project.entry@1`。单据取材用 `component-design.before_source_binding@1`；既有作者知识和动作使用 `component-design.before_discovery@1`；按请求编写、归档 Story 使用 `component-design.after_design_completion@1`。Feature 和 harness 时点按有效阶段选择。[Extension 接入协议](../../../docs/evolution/extension-protocol-v1.md)
 - 根项目入口与分流见 [project-entry](../../../docs/operations/project-entry.md)。
 
 ### 按描述接入裸 Skill 或静态资源

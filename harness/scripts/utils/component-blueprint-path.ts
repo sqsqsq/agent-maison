@@ -87,7 +87,7 @@ export function validateComponentBlueprintRefShape(value: unknown): ComponentBlu
 
 /** M5A §4.1：resolver 以 ref.blueprint_id 定位演进工作区；loader 同时核对参数与
  * YAML 根 blueprint_id 一致（防范“请求 A 工作区、YAML 自我声明 B”的静默重绑定）。 */
-export function loadCanonicalBlueprint(projectRoot: string, blueprintId: string): {
+export function loadCanonicalBlueprint(projectRoot: string, blueprintId: string, options: { allowUnboundDraft?: boolean } = {}): {
   canonicalPath: string;
   bytes: Buffer;
   artifactSha256: string;
@@ -114,7 +114,7 @@ export function loadCanonicalBlueprint(projectRoot: string, blueprintId: string)
   if (!blueprint) {
     throw new ComponentBlueprintResolutionError('component_blueprint_root_invalid', 'canonical YAML 根对象必须是 map。');
   }
-  if (blueprint.blueprint_id !== blueprintId) {
+  if (blueprint.blueprint_id !== blueprintId && !(options.allowUnboundDraft && blueprint.blueprint_id === undefined)) {
     throw new ComponentBlueprintResolutionError(
       'component_blueprint_identity_mismatch',
       `blueprint identity 不一致：path=${blueprintId}, yaml=${String(blueprint.blueprint_id)}。`,

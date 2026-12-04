@@ -68,8 +68,8 @@ deployment 是否适用依据部件固有的运行拓扑：平台、进程、独
 
 云服务、HA、配置台等外部节点只记录当前事实，`current_state = target_state`，不声明变化。蓝图根级 contracts 只登记本部件实际消费/提供的接口，由消费 CU 的 `design_refs` 认领契约及指向外部节点的 relation，并承担本部件这一侧的证据。外部方自己的施工中本部件不消费的部分，阻挡切片时用既有 gap 与 CU blocker 说明解除条件，其余写 `coordination/rollout`，不建根级 contract、不冒充本部件 CU 已完成外部施工。rollout 表示配套顺序，不转成 `requires` 或执行授权。
 
-**Maison 明确不关心、也不应知道**：内网需求单号、访问 token、内网 URL、评审系统 API、归档
-接口、你们的权限模型、归档时点。这些全部留在宿主侧。Maison 只认：
+Maison 从真实用户请求运输不透明单据定位符，决定本请求何时取材及交付。单据语义、凭据、
+端点、外部系统权限和实际归档协议由宿主解释。Maison 核对以下项目材料：
 
 - **项目内相对路径**的 `source_ref`（可带 `#fragment`）
 - 该路径下文件的**原始字节 sha256**
@@ -85,20 +85,14 @@ deployment 是否适用依据部件固有的运行拓扑：平台、进程、独
 
 | # | 接缝 | 方向 | 触发时点 | 生产者 | 消费者 | required/optional |
 |---|---|---|---|---|---|---|
-| 1 | `requirement-source-materialization` | **宿主 → Maison** | 建立 / 更新蓝图**之前** | 宿主 story 类扩展 | Maison 蓝图 builder（`discovery.inputs.current_scope_items`） | 来源来自宿主/外部 provider 时 **required**（见 §3.0） |
-| 2 | `blueprint-review-publication` | **Maison → 宿主** | 蓝图 admitted **之后**、需要人读评审或归档时 | Maison 确定性 renderer | 宿主 Story Document / 归档件装配方 | **optional** |
+| 1 | `requirement-source-materialization` | **宿主 → Maison** | 本请求首次选路和绑定来源前 | 宿主取材脚本 | Maison 统一前门和蓝图 builder | 外部来源 **required**（见 §3.0） |
+| 2 | `blueprint-review-publication` | **Maison → 宿主** | 完整设计准入后交付同版 review，短设计正式绑定或完整设计准入后按请求交付 Story | Maison 确定性 renderer、受限 Story 作者与归档协调器 | 设计读者、宿主归档适配器 | 外部归档按请求选择 |
 | 3 | `blueprint-review-feedback` | **宿主 → Maison** | 评审产生结论**之后** | 宿主评审系统 / 评审人 adapter | Maison 既有 reconciliation | **optional** |
 
 ```text
-        ┌──────────────────────────── 宿主 ────────────────────────────┐
-        │  需求系统 ──①物化──▶ 项目内文件                              │
-        │                          │                                   │
-        │  Story Document ◀──②投影─┤                                   │
-        │        │                 │                                   │
-        │  评审结论 ──③反馈────────▶│                                   │
-        └──────────────────────────┼───────────────────────────────────┘
-                                   ▼
-                     Maison：蓝图 admitted → 1..N canonical CU
+原用户请求 → ① 取材物化 → 统一前门判档 → 短设计正式绑定／完整设计准入
+  → ② 本地设计交付；按请求成文和归档读回 → 按原终点结束或开始施工
+  → ③ 宿主评审反馈 → Maison 原设计责任方调和
 ```
 
 ---
@@ -107,7 +101,7 @@ deployment 是否适用依据部件固有的运行拓扑：平台、进程、独
 
 ### 3.0 什么时候必须用这条接缝
 
-先按 [统一前门](project-entry.md) 判断本请求。以下来源物化规则适用于实际进入蓝图设计的请求；特别简单沿自动 request 保留真实用户来源，不因此强造 currentScopeItem 或 provider manifest。小型使用同协议短蓝图、原 request 与验收来源，不建 CU/独立质询/评审文件；完整设计及已有 CU 保留原准入和三条宿主接缝的适用责任。
+先由统一前门按真实用户原话定位请求和外部单据，再执行本请求的取材绑定。验证材料后才依据七项事实决定短设计或完整设计。小型保留已绑定的原 request 与验收来源；完整设计沿原质询和准入处理。特别简单的本地请求依既有入口保留原用户来源。[统一前门](project-entry.md)
 
 **单一判据**：每项进入蓝图的当前需求最终必须形成**至少一个合法 `currentScopeItem`**（项目内可解析
 `source_ref` + 原始字节 hash + provenance + authority）。达成方式有两条，**都合法、产出同一
@@ -157,8 +151,8 @@ npm run check:component-blueprint -- \
 
 > `provenance.source_ref` 必须与顶层 `source_ref` 逐字一致。
 >
-> `authority.formality` = `formal_requirement` 时，**上游分类具有权威性**——Maison 不会用本地
-> 启发式把它降级。填 `unspecified` 表示"上游没分类"，入口会**问人**，不会猜。
+> `authority.formality` 为 `formal_requirement` 时，上游分类具有权威性。`unspecified`
+> 始终保留原值。原用户明确指定该单做设计时已确认用途；只有仍会影响范围或交付的缺口才需要确认。
 
 ### 3.3 失败行为（照此实现你的 adapter）
 
@@ -262,12 +256,12 @@ designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectio
 
 ### 4.4 铁律：投影相对蓝图与 CU 零新事实
 
-- 投影是 canonical 蓝图与 CU 的单向确定性派生物。宿主自由重排/翻译的 Story Document 是外部附件，不交给 canonical 投影一致性校验，不反向成为设计权威。
+- 投影由 canonical 蓝图和 CU 单向确定性派生。Story 采用业务文体，交付时核对本次设计依据、文稿和读回，保留原设计权威。
 - 宿主仍可附 spec 等附件；部件设计权威继续在蓝图，CU 保持施工契约职责。
 - 同一收集/renderer 全文比对，蓝图变化为 `publication_derived_from_mismatch`，CU 集合/内容变化为 `publication_change_units_mismatch`，旧格式为 `publication_projection_format_stale`；可同时报告。相同来源/格式正文不同为 `publication_projection_content_mismatch`，不推断新增事实或格式升级。来源缺口为 `publication_change_units_unresolved`，不能声称来源完整。
-- 上述差异从当前 canonical 重建即可；旧 @1 格式不用修改 canonical revision。宿主没接外部接缝时，本地文档仍默认交付，外部归档诚实降级。
+- 上述差异从当前 canonical 重建即可；旧 @1 格式不用修改 canonical revision。归档适配不可用时，本地文档仍默认交付；用户明确要求归档时保留本单待办与续办条件。
 
-**归档时点由宿主决定**，Maison 不管。
+Maison 在短设计正式绑定或完整设计准入后按原请求派发 Story 交付。宿主负责目标系统的备份、条件写及读回。[Story 类扩展的职责映射](#7-story-类扩展的职责映射)
 
 ### 4.5 随包样例
 
@@ -352,19 +346,17 @@ revision N（被评审）
 ### 6.1 单 CU 正式需求（最常见）
 
 ```text
-1. 宿主：拉取需求 → 脱敏 → 写入 doc/requirements/<name>.md
-2. 宿主：产出 materialization 清单（1 项，authority.formality=formal_requirement）
-3. 校验：check:component-blueprint --materialization …            ← 接缝 1
-4. Maison：/component-design <blueprint-id>
-     · 正式性确认（上游已标 formal_requirement → 直接采信）
+1. 请求：/component-design <blueprint-id> 用 <提供方> 的单号 <定位符> 做设计
+2. 前门选择提供方 → 宿主拉取/脱敏/物化 → Maison 核身份、条目和哈希    ← 接缝 1
+3. Maison 结合已验证的来源判档
+4. 本例需要完整设计
      · 完成 4+1 与目标上的 acceptance/contracts/use_cases → 独立质询 → 调和 → admitted
        （按真实影响展开必要细节；未触发的义务是空集，不用空章节凑）
      · 设计准备子流程：0 CU 入口 → 1 个候选 → validator 原子写 1 个 canonical CU
      · 默认只读 readiness 完整校验 → 返回当前人读文档链接与独立交接结论
-5. 施工：/change-unit-progression（该 CU 按实际义务范围施工）
-6. 闭环：/component-closure（跨单元组装边为空集合法，退化为追溯核对）
-7. Maison：默认本地文档已生成并链接；（可选）宿主装配 Story Document                      ← 接缝 2
-8.（可选）宿主：评审结论回灌，授权裁决生成新 revision              ← 接缝 3
+5. 按原请求交付，同版评审稿默认本地生成；明确归档时先成文、回传和核读回   ← 接缝 2
+6. 本单还有施工授权时，按实际义务范围施工并核对闭环
+7. 本单另有评审结论时由宿主反馈，已采纳的权威修改产生新 revision     ← 接缝 3
 ```
 
 ### 6.2 多 CU 正式需求
@@ -384,45 +376,35 @@ revision N（被评审）
 
 ## 7. Story 类扩展的职责映射
 
-如果你们已经有一个自制的 `/story` 类扩展，按下表改接，不要保留平行的设计语义：
-
-| 原扩展里的逻辑 | 改接到 |
+| 宿主能力 | Maison 接入 |
 |---|---|
-| 上游拉料 / 脱敏 / 落盘 | **接缝 1** 的 requirement-source provider |
-| Story 设计文档的**设计部分**（方案、取舍、被否方案、部件级决策） | 由 **`/component-design` + 部件演进蓝图**取代——这是唯一 canonical 设计产物 |
-| Story 归档 / 发布到评审系统 | **接缝 2** 的 publication consumer（读 admitted revision 的投影后装配） |
-| 评审意见拉回 / 落到设计文档 | **接缝 3** 的 review-feedback provider（四类分类 + authority 门槛） |
-| “先写 spec 再反向装配设计文档”的 spec 入口 | **改接蓝图生成的 CU**——正式需求的 spec 一律位于蓝图与 CU 之后 |
+| 需求系统、管理台、接口平台取材和脱敏 | `component-design.before_source_binding@1` 的包内 action。原用户点名单据后由统一前门调用 |
+| 通用设计、配置和指标语义、验收、施工 | `/component-design` 的正式蓝图和有权决定，施工沿短设计或正式 CU 投影 |
+| 归档文体、模板与外网回传 | `component-design.after_design_completion@1` 的 knowledge 和 action，由既有协调器分别派发 |
+| 独立评审反馈 | `blueprint-review-feedback@1` 经 `--feedback` 交回同版设计调和 |
 
-> **为什么要换**：把设计语义留在评审载体里，会让评审文档同时是"派生物"又是"有判断的设计
-> 真源"，形成平行真源。蓝图承担设计权威后，Story Document 可以安心做零新事实的投影。
+### 7.1 从原生入口带单
 
-### 7.1 用 extension 承载三条接缝
+在隔离宿主用 `/extension install <design-story-example 包目录>` 从本地安装独立分发样例。宿主真实用户可以发 `/component-design wallet-entry 用 design-story-example 的单号 DEMO-42 做设计并归档`，也可用原 Goal 入口要求有人在场或无人值守完成同一请求。WalletMain 卡包空态的短设计使用 `DEMO-7`，本地对照直接提供需求原件。主 Agent 在原请求入口用 `--design-intent` 运输单据指认和出版选择，机器从原生用户消息核对同单原话。[统一入口](project-entry.md)
 
-Maison 3.1 的 `/extension` 管理承载这三条接缝的宿主能力。宿主把自己的 Story Skill 放在插件包内自选目录，在包清单的 `provides.skills` 下将 Skill ID 映射到相对包根的 `SKILL.md` 路径，再经 `/extension install` 登记。
-该 Skill 按宿主规则调用已可用的工具、脱敏并落盘，随后显式调用 `/component-design`。
+| 原请求终点 | 正常执行 |
+|---|---|
+| 只设计或直接实现 | 交付原生设计，有施工授权时按原链推进 |
+| 只要本地 Story | 短设计绑定或完整设计准入后，由受限作者写正文并本地交回 |
+| 要求归档 | 成文后协调器复核目标与基线，调用宿主回传并核验项目内读回回执。只要求设计和归档时到此结束；还要求施工时首次读回后方派发施工 |
 
-```text
-extension Skill
-  → 宿主工具获取 / 脱敏 / 项目内落盘
-  → mcp_actions.produces: requirement-source-materialization@1
-  → check:component-blueprint --materialization …
-  → /component-design
-  → 读取 component-blueprint.review.md 装配 Story Document
-  →（可选）mcp_actions.produces: blueprint-review-feedback@1
-  → check:component-blueprint --feedback …
-```
+完整设计的写作输入包括准入 YAML 与整份同版 `component-blueprint.review.md`，短设计读源请求绑定的 YAML 和验收。业务稿按正文文体讲清条件、场景、责任、异常恢复与验收编号，可单篇阅读。施工从原设计与正式 CU 的 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml` 取事实。配置、指标、数据存续与专项设计的落点见 [P1 作者与质询指引](../../skills/reference/app-component-blueprint-workflow.md#2-写入同一蓝图)。
 
-- manifest 只写 `tool / required / severity / produces / usage`，不写 server、URL、token、command
-  或登录配置；工具执行与凭据均归宿主，Maison 只验证仓内产物。
-- 用 `bindings.<绑定ID>` 声明扩展知识和动作。Feature 时机见随包时点表，设计前绑定使用 `component-design.before_discovery@1`。
-- 直接和受管初设在已绑定蓝图 ID、需求来源和写集后准备扩展内容。直接本地材料沿原需求 builder 规范化。宿主需求系统或外部 provider 向蓝图交付正式需求时，仍按 §3.0 物化原件、记录 authority 并经原 checker 核对。本轮 AI 推导的 UX 带实际出处、证据强度和待决项供设计采用，产品裁决沿既有责任链。
-- `/extension inspect` 只在产物实际 `artifact` 被识别且通过既有 validator 后，才把 materialization /
-  feedback 标成 `evidenced` 并显示 `/component-design` 与接缝名；`usage` 文本不参与判断。工具可见性
-  只标 `agent_self_report`，不冒充完成证据。
-- 最小 manifest 见 [`samples/extension-m7-manifest.yaml`](samples/extension-m7-manifest.yaml)。其中路径与
-  tool id 是示例，接入时须替换为真实项目值。
-- 直接安装 [design-notes](samples/design-notes/) 可验证设计前知识和作者动作。[样例清单](samples/design-notes/manifest.yaml)声明指南和生成核对记录的 Skill，安装与自测见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
+### 7.2 授权、回传与恢复
+
+- 配置启用只决定有哪些可用绑定。用户在原请求或已受理更正中指明本单并要求归档，才授权覆盖该单据正文。首次以取材记录的版本为基线，之后以本请求最近一次成功读回的版本为基线。第三方修改触发有权人处理，重新取材不自动授予覆盖权。
+- 插件凭据从宿主已有安全设施提供给平台适配进程。脚本应按授权条件写，先保全旧正文再写、逐件读回。凭据、原始异常和端点信息留在宿主安全边界，写作输入与回执只含脱敏信息。若平台无法提供可核验的条件写与恢复查询，保留本地稿和归档待办。
+- 受理时绑定缺失或禁用，报告具体原因和续办入口，有材料支持的设计继续。首次回传失败、凭据缺失或平台只给未知结果时，等待解除条件。恢复先读回，确认未写且仍获授权时才重传。脚本交回后释放本次执行；由原请求保留交付意图。
+- 已受理的归档可沿 `/component-design <id> 继续本单归档` 接回，受管执行沿原 Goal 续接。机器入口为 `check:component-blueprint --blueprint <id> --request-file <原请求路径> --deliver-publication`。用户新增批准、更正或撤回时，前门先沿同一 request 受理带单号的真实用户原话。首次放行后并行的设计修订和施工按原流程，收口只比较最终正文。需要更新时补传一次，补传失败时保留已完成的设计与施工并报告未完成的归档。
+
+`/extension inspect` 只说明声明、配置与准备状态；成功的物化由本次来源校验证明，成功的归档由本次目标读回证明。安装、脚本及回执字段见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
+
+发布件内另附 [design-notes](samples/design-notes/) 验证 `before_discovery` 的既有作者知识和动作，以及 [extension-m7-manifest.yaml](samples/extension-m7-manifest.yaml) 演示 MCP 材料与评审反馈声明。两份样例分别对应各自消费者。
 
 ---
 
@@ -433,14 +415,15 @@ extension Skill
 - [ ] 物化清单通过 `--materialization` 校验（正例 PASS）
 - [ ] 故意改一个 `source_sha256` → 校验 FAIL 且**同时报告声明值与实际值**
 - [ ] 故意让同一 `item_id` 出现两份不同字节 → fail-closed，不是后写取胜
-- [ ] 正式需求缺物化材料时，你的流程会**停下**并报 blocker，而不是凭转述继续
+- [ ] 带单请求首次选路前实际完成取材。必需材料失败时报告责任与恢复条件，本地需求仍沿原入口
 - [ ] 评审投影通过 `--projection` 校验（正例 PASS）
 - [ ] 新需求实读 4+1 各视图与模型/接口/步骤/分支/验收子表，七问能由实际内容回答，图表关系与 CU 一致
 - [ ] 两 CU 引用共享/专属目标时，各自实际继承的验收与 files 可核对，对象冲突没有被逐键拼接或隐藏
 - [ ] readiness 的默认完整检查与文档声明集合分别报告；后续 spec/plan 实际消费同源 typed 内容，来源戳与规范化物化内容可核对
 - [ ] 适用的 P0 真机 UI 关联来自真实 ui-spec，只补缺键且保留原验收预期；表达夹具不代替这项真实宿主证据
 - [ ] 在投影里加一句 canonical 中不存在的设计结论 → 校验 FAIL
-- [ ] 投影装配出的 Story Document **没有**成为下一轮设计的输入
+- [ ] 未要求归档时无成文和回传，明确归档并施工时有首个读回后才开工，收口只更新最终有变化的正文
+- [ ] Story 可独立阅读；后续设计和施工从正式蓝图、验收与 CU 投影读取依据
 - [ ] 反馈清单通过 `--feedback` 校验（正例 PASS）
 - [ ] 去掉 `authority` 后仍标 `authoritative_ruling` → 校验 FAIL
 - [ ] 把 `source_revision` 改成旧 revision → 校验 FAIL
@@ -477,7 +460,7 @@ npm run check:component-closure -- --project-root <root> --blueprint <id>
 | `materialization_source_unresolvable` | `source_ref` 用了绝对路径、项目外路径，或 `#fragment` 在文件里不存在 | 改成项目内相对路径；fragment 必须是文件内真实出现的文本 |
 | `materialization_source_hash_mismatch` | 物化后又改了文件，hash 没重算 | 重算 hash；不要用 `source_revision` 顶替内容 hash |
 | `materialization_authority_missing` | 只填了 `formality` 没填 `owner` | 两者都要——`owner` 是"谁负责"，`formality` 是"上游怎么分类" |
-| `publication_projection_content_mismatch` | 相同来源/格式的投影正文不同 | 从 canonical 蓝图/CU 重建；自由 Story Document 作为外部附件 |
+| `publication_projection_content_mismatch` | 相同来源和格式的评审投影正文不同 | 从 canonical 蓝图和 CU 重建 Maison 评审稿 |
 | `publication_change_units_mismatch` / `publication_projection_format_stale` | CU 内容/集合或 renderer 格式变更 | 执行 --write-review，无需改 canonical revision |
 | `publication_derived_from_mismatch` | 用了旧 revision 的投影，或手改了 frontmatter | 重新生成投影 |
 | `review_feedback_authority_insufficient` | 评审系统只给了"同意/不同意"，没有 owner+role 或没有 rationale | 补齐；补不齐就老实标成 `opinion` |
@@ -490,11 +473,7 @@ npm run check:component-closure -- --project-root <root> --blueprint <id>
 
 ## 11. 明确不在本文范围
 
-- **不涉及任何内网敏感实现**：需求单号、token、URL、评审系统 API、归档接口都留在宿主侧，
-  Maison 既不需要也不接收；
-- 不规定你们的评审系统、权限机制或归档时点；
-- 不提供把宿主 Story 扩展改造成 adapter 的具体代码——本文给的是契约、失败语义与验证方式，
-  实现由宿主自己按语言与工程习惯完成。
+本文不涉及任何内网敏感实现。内网单据的格式和关联规则、访问 token、URL、真实归档接口和平台权限机制由宿主维护。Maison 运输不透明定位符并核对本单交付证据。
 
 组件库存接入沿 [组件资产 SSOT](../concepts/component-assets.md)：所有蓝图增加静态 optional component-assets Seam Card，changed development 的 UI 节点经五级选型 decision 接入原 CU design_refs。宿主只提供可选 index/catalog 输入，不另建 provider registry；无资产时按 UI 维度和 needed_by 如实保留 unknown/gap。
 

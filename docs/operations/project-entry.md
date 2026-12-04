@@ -6,6 +6,40 @@
 
 调查 Agent 根据原请求、已确认范围、既有权威归属与实际代码，为每项提供值、具体理由及项目内可读路径。共有来源可以合写，有疑问时写清缺哪项证据。入口核实引用可读并从七项派生起步深度，缺少可读来源的判断保留未知。已有可读来源的判断由调查者解释，即使宿主没有部件 catalog。无需先留下配对的 Read 或 shell 记录。新请求可以在首次选路前补齐影响选路的事实；真实用户已核实的固定档位照用。新请求使用 `obligation-driven`，四档共用同一执行器。
 
+外部单据由原请求入口的主 Agent 读真实用户原话，在同一步指认取哪张单和出版选择。既有蓝图检查器使用 `--prepare-source --session-ref <原生用户来源> --design-intent <JSON>`，新开 Goal 也运输同一份指认。“按 DEMO-42 的需求做设计并归档”传 `{"user_id":"<原生消息 ID>","source":{"locator":"DEMO-42"},"publication":"archive","archive_locator":"DEMO-42"}`，交付终点沿原请求。`publication` 为 `none`、`local` 或 `archive`，分别对应本次无 Story 出版、只交本地 Story、写回已指认的同一外部单。`archive_locator` 单独表达用户要归档的单，须与取材目标相同。用户点名提供方时可用 `source.plugin_id` 传原名，未点名且仅有一个启用的取材提供方时自动选择，`--external-source` 若提供须与已核选择完全相同。
+
+普通“做设计”沿原交付终点，即使用户列举了本次设计范围。只有原话明确限制交付止于设计，例如“只做设计”或“出蓝图，不要实现”，才提交 `design_only: true`。`source_only: true` 同样只用于用户明确止于取材的请求。只有原话明确要求未经批准不能开工，才提交 `construction_waits_for_approval: true`。归档待批只暂停归档，独立且已获授权的施工沿原请求继续。同单用户随后明确批准施工时提交 `construction_waits_for_approval: false`，省略该字段沿用原值。
+
+机器校验原生消息、当前请求、本单原文及绑定。外部单号须逐字出现在用户正文，可直接写出，也可用成对的行内引号或反引号只包住单号，例如“取单「DEMO-42」做设计”。整句引文、包含单号的行内代码命令、代码块和块引用都不能作为取材依据。归档另须有未引用的“归档”或“送审”。示例、讨论、否定和仍有条件的归档由主 Agent 据上下文判为 `none`，功能词本身不触发。缺明确指认或证据时，沿本地可查范围推进并报告缺口。受管作者、插件、检查和交付命令消费已受理选择。入口在 `publication` 回显判断、交付终点和真实用户依据。
+
+更正或撤回沿 `--prepare-source --request-file <原请求路径>` 提交较新的同单真实用户消息。外层 `--session-ref` 可省略，也可仍传原请求引用。`--design-intent` JSON 的 `user_id` 指向更正消息，`session_ref` 可显式传更正消息的精确引用，跨会话更正须提供该引用。普通归档沿已绑定的远端基线。远端正文有并发修改时，只有用户明确同意覆盖才能再提交 `archive_override`，其 `revision` 和 `sha256` 须出现在真实原话中，实际回传仍核该单当前冲突值。先受理再续办原请求或原 Goal。
+
+原生引用优先用当前客户端交给前门的准确 `session_ref`，或用已有原请求回显的引用。需要从客户端定位时，同一会话调用 `goal-mode-entry --prepare-scope --feature <蓝图ID> --completion-target feature --requested-phases plan --requirement <本次原请求>` 读取设计入口返回的 `materials.session_ref`。`user_id` 取该引用最后一个 `#` 之后的值。补充或更正独立核当前真实用户引用。PowerShell 7 可在 `framework/harness` 用 `node -r ts-node/register scripts/check-component-blueprint.ts` 调同一入口，`--design-intent` 传由 `ConvertTo-Json -Compress` 生成的单个字符串参数。
+
+取材完成后读 `source_refs` 和 `material_sources`，在同一原生对话按本批材料、用户补充和工程事实公开七项及出处，再继续同一个 request 或 Goal。缺必需来源时报依赖和续办条件。用户明确说用该单做设计即已确认用途，保留上游 `unspecified`，仅澄清仍会改变范围或交付的缺口。复核已有请求读取已绑定的原件，本地需求沿原来源路径。[宿主取材与归档](component-design-host-adaptation.md#7-story-类扩展的职责映射)
+
+### 前台调用取材与归档
+
+在宿主工程根运行同一条 Maison 命令。取材使用 `--prepare-source` 并传本次原生来源与设计指认，归档使用 `--deliver-publication` 并传已受理的原请求路径。命令可运行数分钟。若前台工具支持继续等待同一次调用，保留其会话或任务 ID，直至取得退出码和结果。若返回 `waiting`，保留原因与解除条件，条件满足后沿原请求续办。
+
+```sh
+npm --prefix framework/harness run check:component-blueprint -- --project-root "<宿主工程绝对路径>" --blueprint "<蓝图 ID>" --prepare-source --session-ref "<原生用户引用>" --design-intent '<本次 JSON>' --json
+npm --prefix framework/harness run check:component-blueprint -- --project-root "<宿主工程绝对路径>" --blueprint "<蓝图 ID>" --deliver-publication --request-file "<原请求路径>" --json
+```
+
+表中的 `1860000` 毫秒用于示例，覆盖一次最长 30 分钟的取材脚本，以及启动和收尾。外层等待应覆盖本次入口的全部工作。`--deliver-publication` 还可能需要模型成文、核查先前写入并再次回传，需按本次工作留足时间，或使用可持续等待的终端。原请求的绝对截止仍然生效。
+
+| Adapter | 运行数分钟的直接命令 |
+|---|---|
+| Codex | Shell 工具返回 `session_id` 时继续等待同一会话。有 `write_stdin` 的宿主用空输入轮询，直至拿到终态。首次等待时长只控制何时交回会话。 |
+| Claude Code | `Bash` 工具可设 `run_in_background: true`，并显式设定 `timeout`，例如 `timeout: 1860000`。保留本次后台任务并读取退出结果。单次 `claude -p` 的默认后台窗口为 10 分钟，后台被禁用或不可用时用可保持的终端。 [Claude Code 工具说明](https://code.claude.com/docs/en/tools-reference#background-commands) |
+| OpenCode | OpenCode 1.18.14 的 `bash` 工具可显式设定毫秒限时，例如 `timeout: 1860000`。其默认限时为 120 秒。 [OpenCode 1.18.14 工具实现](https://github.com/anomalyco/opencode/blob/v1.18.14/packages/opencode/src/tool/shell.ts#L615-L638) |
+| DeepSeek Harness | 0.2.2-rc.5 默认 shell profile 的普通前台限时默认为 120 秒，上限为 600 秒。Windows 的 `pwsh` 工具使用 `run_in_background: true`，保持原 headless 会话，用 `job_output` 传原 `job_id` 和 `wait: true`，直至取得终态。采用其他 profile 时先核对其工具和作业支持。 |
+| Cursor | CLI 本机未登录。工具若返回后台任务或终端 ID，就沿该任务或终端等到退出，长调用接续待实测。也可在保持打开的宿主终端执行并读取退出结果。 |
+| CodeAgent、Chrys、generic | 可在保持打开的宿主终端执行并读取退出结果。这些 adapter 的工具限时和任务接续未实测。 |
+
+宿主工具有自己的时限和任务生命周期。若改在宿主终端接续，保持同一工程工作目录，取材沿用原 `--session-ref`，已有 `request_file` 时沿用同一原请求路径。用 `--json` 读取终态、等待原因或归档回执。前台工具若提前终止调用，先核对原请求已留下的结果，再从同一取材或归档入口恢复本次动作。脚本内部的兜底见 [扩展脚本接口](../evolution/extension-protocol-v1.md#设计单据与-story-的脚本接口)。
+
 ### 唯一四档规则
 
 三问均按风险方向判断，答案为是/否/未知；未知不能当否：
@@ -51,6 +85,8 @@
 首次授权设计准备复用本来要执行的 `check:component-blueprint`，同次取得已核原生 user 来源、判档事实、用户覆盖和原 request 路径，不先编译、不造 Feature/CU、不另跑分类/准备命令或借 review 假 phase。已有权威项目内需求文件优先复用；仅有 inline 原话且需要项目内源时，原 writer 在原报告目录机械保存本请求所需的稳定原文输入，先生成来源路径/字节哈希，再做蓝图内容校验。它是原始输入底稿，不是第二份可编辑需求或设计真源；原生出处绑定仍在同一 request，不用可变 request 整文件哈希冒充稳定原文，不修改现有 `source_ref` 片段/原始字节哈希语义。
 
 只读查看与检查使用真实原话、附件和当前蓝图。准备缺失的设计地址时可先运行原 `check:component-blueprint --prepare-source`，沿返回的原 request 编写草稿。修改既有蓝图的机器来源须有原绑定、用户明确指向或已受理的设计范围。全零来源指纹、另一单绑定和已有正式 CU 仍拒绝接管。
+
+本单要求 Story 时，短设计正式绑定后或完整设计准入后派受限作者。仅要求本地稿时交本地正文。明确要求归档且还授权施工时，等本单首次读回通过后再进行第一次施工派发。已放行后按正常设计修订和施工推进，收口只比较最终稿，必要时补一次归档。回传在等待中会退出，本单可从原入口续办；只读查看和未要求 Story 的请求沿原路径。[宿主交付与续办](component-design-host-adaptation.md#7-story-类扩展的职责映射)
 
 短设计完成后，同一请求作者继续实现。专项 review 按原 request 的 `requested_result`、已核更正及真实附件对照每项验收和契约。当前条件、预期行为或验收层级有缺失、放宽或越权豁免时，记录具体条目和差异，拒绝签发这一代。澄清后沿同一专项 review 重核，按当前字节重新绑定。UT 的预期指向当前具体验收 ID，载体和明确的测试写权在首次测试写入前准备。
 

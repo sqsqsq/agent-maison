@@ -94,7 +94,13 @@ provider 固定内置并消费同一协议；id 必须唯一，requirement 只�
 | 失败与中断 | 逐项核真实依赖失败及返回、取消、selection 丢失、OTP 中断后的状态/恢复。先把已有说明归回正文主责位置，真实缺失才补；mock/本地场景不编外部故障或新业务 | acceptance.boundaries、flow.failure_recovery 及用例分支；已有失败/恢复责任不改 |
 | 错误与幂等 | 约定错误与恢复动作是什么，幂等键及作用范围是什么？涉及跨会话重复卡时，策略、主键/唯一约束及重复提交结果是否一致？缺外部权威不编错误码 | 既有 errors/idempotency、triggers、table_schema、boundaries/use_cases；保持外部契约权威 |
 | 质量 | 兼容、安全隐私、UX（深浅色/无障碍）、打点、性能分别有何结论/落点？不涉及给实际理由，不为凑量化而造阈值 | quality_attributes；安全/清理关联 data_domains，精确阈值/预期仍在 acceptance |
+| 业务规则与状态 | 核目标、数值规则、状态生产者和获知时机。区分正常受限、明确失败、部分副作用与结果未知。未知写入循原请求身份查询权威结果，记录允许/禁止动作 | 负责的场景、runtime flow、契约、决定及可观察 `acceptance`／`use_cases` |
+| 配置 | 管理台原件提供真实键、值域和默认值；设计写谁读、何时生效、缺省、关闭与回退。具体登记文件交拥有该落点的 CU | 相关节点、部署约束或状态契约，配置分支进对应 `acceptance`／`use_cases` |
+| 埋点与指标 | 依据权威需求写统计窗口、分子、分母、排除及去重。端侧只记录可观察的真实事件；权威服务确认的终态由实际取数方提供 | 事件所在 flow／契约、`quality_attributes` 和可观察验收；平台点位表留作原件，注册和调用由相应 CU 实施 |
+| 数据策略与专项设计 | 沿生产、传输、消费、失效及接管核实出处。写清权威源、持有者、存续、账号隔离、清理和恢复。云调用超时按真实调用 flow，部署和上线协调按外部责任；未决项给负责方和解锁条件 | 数据域、安全约束、接口和 `contracts.state_management`，涉及存储用根契约 `table_schema`；恢复、部署和 NFR 归现有目标及验收 |
 | 页面与完成后去向 | 哪些真实页面/交互承担场景，已有截图如何对应，完成/返回后的 J5/JR1/JR2 等去向文本是否可读且保留？不把文字去向或共享动作当路由依据 | components.kind/useCases.ui_bindings、已登记图片引用和 journey_steps；不新增导航字段 |
+
+独立质询按本单影响对照原件与责任承载。配置关停、未知写结果、指标去重和数据清理的施工义务分别落在 typed 目标，由相应 CU 明确用 `design_refs` 选入，检查目标进入实际 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml`。业务归档稿、纯叙述和依赖闭包不建立施工承诺。
 
 App lens 的十个现有问题分别承接上述关切：module_boundaries/capability_seams 核真实职责与错误边界；feature_flags 核已有兼容策略；data_producers_consumers/state_owners/initialization 核存储、安全与幂等；lifecycle_triggers/process_recovery 核真实中断与恢复；publication_subscription/ui_refresh 核页面、更新、UX 与已有打点/性能结论。按真实关联回答，不为每个根问题复制整张表；不涉及说明理由，不能因此豁免原根问题的证据与 disposition。
 

@@ -1271,6 +1271,7 @@ function priorRepairFeedback(projectRoot: string, runs: readonly { manifest: { r
 export interface UnattendedDesignRepairInput {
   /** Original unattended task, supplied by the runner, not a draft or a new requirement. */
   requirement?: string;
+  requestSource?: Pick<import('./automatic-request').PreparedDesignRequest, 'sourceRefs' | 'materialSources' | 'currentScopeItems' | 'replacedSourceItems'>;
   projectRoot: string;
   frameworkRoot: string;
   feature: string;
@@ -1493,6 +1494,8 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
       '先按各资产原职责和当前内容归位对应已批准稳定结论，再由P1 owner在蓝图候选中补真实、可解析的knowledge_refs。不能新建平行知识文件，不能只插无语义标记、伪造授权或改未涉及的原有结论；架构/职责变化仍须已有语义授权。不能把候选引用写成已完成或自行升CU指针；随后由原design preparation处理。',
     ] : []),
     `canonical 蓝图（只读，禁止写入，发布由框架完成）：${canonicalRel}`,
+    ...(input.requestSource ? [`原请求需求原件：${input.requestSource.sourceRefs.join('、')}`,
+      `同批辅助材料：${input.requestSource.materialSources?.join('、') || '无'}`] : []),
     ...transactionTiming,
     `只允许修改上述明确列出的候选${knowledgeAssets.length ? '及本次原资产writer明确列出的既有知识资产' : ''}；所有canonical蓝图、canonical Change Unit、需求、契约、产品源码、配置原件和manifest/events/receipt等机器运行记录均只读，不因同名或位于同一工作区取得写权。其它文件改了即判越界写入，本次修复作废。`,
     ...(currentCu ? [
@@ -1570,13 +1573,17 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
   const constructionEvidence = constructionQuestioningEvidence(input.projectRoot, input.frameworkRoot, String(draft.blueprint_id), deliveryRuns);
   if (constructionEvidence) runInputs.push(...constructionEvidence.files);
   const predecessor = predecessorQuestioningSources(input.projectRoot, String(draft.blueprint_id), draft, input.requirement,
-    deliveryRuns?.find(run => run.manifest.feature === draft.blueprint_id)?.manifest.requirement_source_files, previous ? 'excerpts' : 'locations');
+    input.requestSource?.sourceRefs ?? deliveryRuns?.find(run => run.manifest.feature === draft.blueprint_id)?.manifest.requirement_source_files, previous ? 'excerpts' : 'locations');
+  if (input.requestSource) runInputs.push(...[...input.requestSource.sourceRefs, ...input.requestSource.materialSources ?? []]
+    .map(ref => path.resolve(input.projectRoot, ref.split('#', 1)[0])));
   if (predecessor) runInputs.push(...predecessor.files);
   const parts = [
     '# 蓝图独立质询',
     '你是独立质询方，与蓝图编写方隔离。输入只有：草稿蓝图、下面的结构化证据包，以及蓝图里已登记的外部输入（项目内实际来源、需求与契约引用）。',
     previous ? QUESTIONING_REPAIR_SOURCE_ORDER : '本事务尚无可用的独立质询原件。先核本轮原始需求和相关宿主事实，再对照当前候选及发现。',
     ...(predecessor ? [predecessor.instruction] : []),
+    ...(input.requestSource ? [`原请求需求原件：${input.requestSource.sourceRefs.join('、')}`,
+      `同批辅助材料：${input.requestSource.materialSources?.join('、') || '无'}`] : []),
     '',
     `草稿文件：${draftFile}。核过来源后读本轮受影响的评审正文、图及直接依赖，核对真实分支终态和恢复责任。`,
     `机器checker由原owner执行；UTF-8结构化结果：${checkerResultPath}。读结果及必要证据，输入过期才重算；不要自行发现命令、重定向、转码或写临时结果。`,
@@ -1871,8 +1878,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const prepareDraft = (doc: BlueprintRecord): BlueprintRecord => {
       const declared = currentScopeItems(doc).map(item => item.source_ref);
       const prepared = prepareBlueprintDesignDraft(doc, { blueprintId, observedAt: original.startedAt,
-        sourceRef: input.requirement ? `${input.reportDir}/manifest.json#requirement` : undefined,
-        currentScopeItems: prepareBlueprintSourceItems(projectRoot, declared.length ? declared : sourceRefs, original.startedAt) });
+        currentScopeItems: input.requestSource?.currentScopeItems ?? prepareBlueprintSourceItems(projectRoot, declared.length ? declared : sourceRefs, original.startedAt),
+        preserveScopeItems: !!input.requestSource, replacedScopeItems: input.requestSource?.replacedSourceItems });
       delete asRecord(prepared.review_summary)?.questioning;
       refreshBlueprintFingerprints(prepared);
       writeBackAdmission(prepared, context);

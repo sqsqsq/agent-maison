@@ -1,4 +1,4 @@
-import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
+import { runUnitCasesAsync } from '../utils/unit-cases';
 import { testCliArgs } from '../utils/test-cli-args';
 // ============================================================================
 // adapter-bridge — 包内 Skill 登记与 bridge id 冲突解析
@@ -41,12 +41,6 @@ function minimalArch(): Record<string, unknown> {
   };
 }
 
-export interface UnitCaseResult {
-  name: string;
-  ok: boolean;
-  error?: string;
-}
-
 function write(p: string, body: string): void {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, body, 'utf8');
@@ -58,7 +52,7 @@ function putSkill(root: string, id: string, content: string) {
   putPlugin(root, 'provider-' + id, { declaration: { provides: { skills: { [id]: relative } } }, files: { [relative]: content } });
 }
 
-const cases: Array<{ name: string; run: () => void }> = [
+const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   {
     name: '--all-materialized-adapters 只读项目数组并去重，不回退 personal agent_adapter',
     run: () => {
@@ -392,7 +386,7 @@ const cases: Array<{ name: string; run: () => void }> = [
   },
   {
     name: '按实际冲突逐文件覆盖、整批预检零写入，含空格路径的回执命令可原样执行',
-    run: () => {
+    run: async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ext-overwrite-'));
       try {
         const { frameworkRoot, harnessDir } = provisionFrameworkUnder(root, { linkDependencies: true });
@@ -499,7 +493,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert.strictEqual(read(manual), '# New host entry, never authorized\n');
         assert.strictEqual(read(oldOrphan), malformed);
       } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
         clearFrameworkConfigCache();
       }
     },
@@ -662,15 +656,6 @@ const cases: Array<{ name: string; run: () => void }> = [
   },
 ];
 
-export function runAll(): UnitCaseResult[] {
-  return cases.map(c => {
-    const endUnitCase = beginUnitCase(c.name);
-    if (!endUnitCase) return discoveryResult(c.name);
-    try {
-      c.run();
-      return { name: c.name, ok: true };
-    } catch (err) {
-      return { name: c.name, ok: false, error: (err as Error).stack ?? (err as Error).message };
-    } finally { endUnitCase(); }
-  });
+export function runAll() {
+  return runUnitCasesAsync(cases);
 }

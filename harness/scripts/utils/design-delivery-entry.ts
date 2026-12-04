@@ -9,7 +9,56 @@ import * as YAML from 'yaml';
 import { decideRunContinuation, inspectGoalRunCreation } from './goal-run-creation';
 import { loadGoalRunManifestFromRun, isInitialDesignManifest } from './goal-manifest';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
-import { readRequestIntake } from './request-intake';
+import { readRequestIntake, type DesignIntentProposal } from './request-intake';
+import { prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesignRequest } from './automatic-request';
+import { checkDesignSourceTransport } from './design-source-acquisition';
+import { designPublicationSummary } from './design-publication';
+import * as path from 'path';
+
+export async function prepareDesignDeliverySource(input: {
+  projectRoot: string; frameworkRoot: string; feature: string; sessionRef?: string;
+  designIntent?: string | DesignIntentProposal;
+  externalSourceTransport?: string; requirementSourceFiles?: string[]; deadline?: string; signal?: AbortSignal;
+}): Promise<PreparedDesignRequest | undefined> {
+  const supplied = input.designIntent !== undefined || input.externalSourceTransport !== undefined;
+  if (!designSubjectAvailable(input.projectRoot, input.feature)) {
+    if (supplied) throw new Error('设计意图须从具备设计能力的原请求入口受理。');
+    return undefined;
+  }
+  const request = { ...input, blueprintId: input.feature, requirementSources: input.requirementSourceFiles };
+  if (!supplied) try { readRequestIntake(input); } catch { return undefined; }
+  const known = prepareDesignRequest({ ...request, readonly: true });
+  if (!supplied && !known.intake?.design_intent) return undefined;
+  if (known.originRequest && input.designIntent === undefined) {
+    checkDesignSourceTransport(input.externalSourceTransport, known.intake?.design_intent?.source);
+    return known;
+  }
+  return prepareDesignRequestWithSource(request);
+}
+
+function designSubjectAvailable(projectRoot: string, feature: string): boolean {
+  if (!profileHasDesignLens(loadFrameworkConfig(projectRoot).project_profile.name)) return false;
+  try {
+    const identity = parseChangeUnitFeatureId(feature);
+    loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
+    return false;
+  } catch { /* A name alone is not a canonical CU. */ }
+  return !readFeatureFrozenScope(projectRoot, feature);
+}
+
+export function designSourceFrontDoorResult(root: string, prepared?: PreparedDesignRequest) {
+  if (!prepared || !prepared.externalSource && !prepared.originGap) return undefined;
+  const designRequested = prepared.intake?.design_intent?.source_only !== true;
+  const needsJudgments = Object.values(prepared.intake?.facts ?? {}).some(fact => fact.reason === '需沿当前取材批次核实');
+  if (!prepared.originGap && !needsJudgments && designRequested) return undefined;
+  return { type: prepared.originGap ? 'design_source_waiting' : 'design_source_prepared',
+    request_file: path.relative(root, prepared.requestFile).replace(/\\/g, '/'),
+    source_refs: prepared.sourceRefs, material_sources: prepared.materialSources, formal_requirement_items: prepared.formalRequirementItems,
+    external_source: prepared.externalSource, design_policy: prepared.intake?.policy, publication: designPublicationSummary(prepared),
+    reason: prepared.originGap ?? (designRequested
+      ? '读取本单原件和工程事实，在本次原生会话以现有格式给出七项带出处的判断，再用同一命令继续原请求。'
+      : '已取得本单原件。原用户请求到取材为止。') };
+}
 
 /** Read-only entry projection. The Goal runtime owns the subsequent design and CU calls. */
 export function designDeliveryNextStep(input: {
@@ -17,17 +66,13 @@ export function designDeliveryNextStep(input: {
   completionTarget?: 'request' | 'feature'; requestedPhases?: string[];
   startPhase?: string; endPhase?: string; requirement?: string; requirementSourceFiles?: string[];
   sessionRef?: string;
+  externalRequest?: PreparedDesignRequest;
 }) {
   const { projectRoot, frameworkRoot, feature } = input;
-  if (!profileHasDesignLens(loadFrameworkConfig(projectRoot).project_profile.name)) return null;
-  try {
-    const identity = parseChangeUnitFeatureId(feature);
-    loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
-    return null;
-  } catch { /* A name alone is not a canonical CU. */ }
-  if (readFeatureFrozenScope(projectRoot, feature)) return null;
+  if (!designSubjectAvailable(projectRoot, feature)) return null;
   let intake: ReturnType<typeof readRequestIntake> | undefined;
   try { intake = readRequestIntake({ projectRoot, frameworkRoot, sessionRef: input.sessionRef?.trim() || undefined }); } catch { /* Unavailable origin cannot authorize a direct frame; existing design/recovery remains. */ }
+  intake = input.externalRequest?.intake ?? intake;
   const { findInitialDesignRun } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const managed = findInitialDesignRun({ projectRoot, feature, requirement: input.requirement });
   const continuation = managed ? null : decideRunContinuation({ projectRoot, frameworkRoot, feature, call: {
@@ -39,7 +84,7 @@ export function designDeliveryNextStep(input: {
     if (!isInitialDesignManifest(manifest) && (creation.state === 'complete' || creation.state === 'legacy')) return null;
   }
   if (continuation?.kind === 'hold') return null; // Existing recovery owns this decision.
-  if (intake?.control.exempt || !managed && intake?.policy.blueprint === 'none') return {
+  if (intake?.control.exempt || !input.externalRequest && !managed && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
     materials: { requirement: intake.user.text, session_ref: intake.session_ref },
@@ -47,7 +92,7 @@ export function designDeliveryNextStep(input: {
     steps: intake.control.exempt ? [] : [{ command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` }],
   };
 
-  if (!managed && intake?.policy.blueprint === 'compact') return {
+  if (!input.externalRequest && !managed && intake?.policy.blueprint === 'compact') return {
     type: 'compact_design_required' as const, feature,
     reason: '同源判定为小型；在同一蓝图完成本请求设计，不创建 CU 或初始设计 Goal。',
     materials: { requirement: intake.user.text, session_ref: intake.session_ref, requirement_source_files: input.requirementSourceFiles ?? [] },
@@ -78,6 +123,7 @@ export function designDeliveryNextStep(input: {
     reason: unknown + '原始完整交付进入同一 Goal runtime 的完整设计，CU 边界待定。设计准入后按真实交付、消费与分批验收边界提出候选，经原接收器接受再施工。',
     materials: { requirement: input.requirement, requirement_source_files: input.requirementSourceFiles ?? [], features_dir: relFeaturesDir(projectRoot),
       ...(intake ? { session_ref: intake.session_ref } : {}) },
+    publication: designPublicationSummary(input.externalRequest),
     next: transport === 'unattended' ? '按原始用户选择接入无人值守；启动后在本对话执行回执的 wait_command，直到正式终点或真实等待条件。'
       : '在当前会话领取并执行准确返回的受管请求，直到正式终点或真实等待条件。',
     launch: { transport, command: launch, parameters: { requirement_arguments: requirementArguments, ...(intake ? { session_ref: intake.session_ref } : {}) } },

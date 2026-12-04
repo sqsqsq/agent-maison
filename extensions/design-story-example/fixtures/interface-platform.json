@@ -1,0 +1,7 @@
+{
+  "observed_for": "DEMO-42",
+  "producer": "演示申请服务",
+  "request_identity": "request_id",
+  "query_states": ["accepted", "rejected", "not_received"],
+  "source": "演示接口平台现状"
+}

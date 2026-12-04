@@ -1,0 +1,581 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as YAML from 'yaml';
+import { prepareCanonicalBlueprintSource } from '../../scripts/check-component-blueprint';
+import { bindDesignRequestBlueprint, prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesignRequest } from '../../scripts/utils/automatic-request';
+import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
+import { questioningOriginalRef } from '../../scripts/utils/blueprint-questioning';
+import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
+import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { deliverDesignPublication, describeDesignPublication, publicationConstructionReleased } from '../../scripts/utils/design-publication';
+import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseBinding, readSessionExecution, sessionReportInputPath } from '../../scripts/utils/session-execution-handoff';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import type { DesignIntentProposal } from '../../scripts/utils/request-intake';
+import { isInitialDesignManifest, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
+import { prepareGoalModeRun, runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
+import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
+import { withRuntimeTest } from '../utils/runtime-test-control';
+import { runUnitCasesAsync } from '../utils/unit-cases';
+
+const frameworkRoot = path.resolve(__dirname, '../../..');
+const blueprintId = 'publication-demo';
+const pluginId = 'design-story-example';
+const locator = 'DEMO-42';
+const sessionId = '11111111-2222-4333-8444-555555555555';
+const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
+const user = (text: string) => ({ id: 'user-publication', line: 1, text });
+
+function write(root: string, file: string, bytes: string) {
+  const target = path.join(root, file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, bytes);
+}
+
+function writeCompactDesign(root: string, request: PreparedDesignRequest) {
+  const items = request.currentScopeItems;
+  const provenance = items[0]!.provenance;
+  const blueprint = { artifact: 'component-blueprint@1', blueprint_id: blueprintId, component_id: blueprintId, revision: 1,
+    discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },
+    design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner', current_state: '现有钱包入口',
+      target_state: '钱包入口展示最近使用', provenance, verification_refs: ['AC-1'],
+      acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '显示最近使用状态', testable: true,
+        verification_steps: ['打开钱包入口'], expected_result: '最近使用状态可见', ut_layer: 'unit', ut_focus: '入口状态' }] },
+      contracts: { files: ['src/title.ts'] } }] }] };
+  const canonical = relative(root, componentBlueprintPath(root, blueprintId));
+  const update = () => { refreshBlueprintFingerprints(blueprint); write(root, canonical, YAML.stringify(blueprint)); };
+  update();
+  return { blueprint, canonical, update };
+}
+
+const developmentRequests = [
+  '帮我做设计和开发', '做设计，然后把代码写完', '完成设计，随后开发并测试', '给卡包页加空态，做设计和开发',
+  '用单号 DEMO-42 做设计，然后写代码', '用单号 DEMO-42 做设计和开发',
+];
+
+async function withManagedCompact(requirement: string, behavior: (fixture: {
+  root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
+  run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
+  const oldHome = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+  try {
+    fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+    write(root, 'src/title.ts', 'export const title = "";\n');
+    const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+    const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
+      message: { role: 'user', content: requirement + (delivery.withoutIntent ? '。' : '。按小型处理。') + '目标文件 src/title.ts。' } };
+    write(root, nativeFile, JSON.stringify(record) + '\n');
+    const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
+    const external = requirement.includes(locator);
+    if (external) withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
+      projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+    const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter: 'claude',
+      runId: 'managed-publication-endpoint', sessionRef };
+    const externalRequest = await prepareDesignDeliverySource({ ...options, ...(delivery.withoutIntent ? {} : { designIntent: {
+      user_id: record.uuid, publication: delivery.archive ? 'archive' : 'none',
+      ...(external ? { source: { locator } } : {}), ...(delivery.archive ? { archive_locator: locator } : {}),
+      ...(delivery.designOnly ? { design_only: true } : {}),
+    } }) });
+    if (delivery.withoutIntent) assert.equal(externalRequest, undefined);
+    else assert(externalRequest && !externalRequest.originGap, externalRequest?.originGap);
+    const formalRequirement = requirement + '。按既有交付范围完成。';
+    const normalizedOutcome = '目标文件才是实现范围，保留其它入口。';
+    const explicitOutcome = '目标文件 src/title.ts';
+    const prepared = prepareGoalModeRun({ ...options, requirement: formalRequirement, externalRequest,
+      requestedResults: [explicitOutcome, normalizedOutcome], requestedPhases: ['plan'] });
+    const { manifest } = prepared;
+    assert(isInitialDesignManifest(manifest));
+    assert.equal(manifest.initial_design.request_file, externalRequest && relative(root, externalRequest.requestFile));
+    assert.equal(manifest.requirement, external ? record.message.content : formalRequirement);
+    assert.deepEqual(manifest.initial_design.requested_results, external ? [explicitOutcome] : [explicitOutcome, normalizedOutcome]);
+    assert.deepEqual(manifest.initial_design.requested_phases, ['plan']);
+    const requestOptions = initialDesignRequestOptions(root, frameworkRoot, manifest);
+    const requestFile = requestOptions.requestFile;
+    let scopeRef = sessionRef;
+    if (delivery.withoutIntent) {
+      const correction = { ...record, timestamp: '2026-11-11T12:01:00Z', uuid: 'small-scope',
+        message: { role: 'user', content: '继续原请求 ' + record.uuid + '。按小型处理。' } };
+      fs.appendFileSync(path.join(root, nativeFile), JSON.stringify(correction) + '\n');
+      scopeRef = path.join(root, nativeFile) + '#' + correction.uuid;
+    }
+    const original = prepareDesignRequest({ ...requestOptions, readonly: true });
+    if (delivery.withoutIntent) assert.equal(original.intake?.design_intent, undefined);
+    writeCompactDesign(root, original);
+    prepareCanonicalBlueprintSource(root, blueprintId, { requestIntake: original.intake,
+      requestSourceItems: original.currentScopeItems, requestExternalSource: external }, { requestFile: original.requestFile });
+    assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId, requestFile }));
+    const ticket = path.join(root, 'doc/design-story-example-simulator', locator + '.json');
+    const events = () => fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const run = (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) =>
+      withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, sessionRef: scopeRef, runMode: 'attended', ...extra }));
+    await behavior({ root, manifest, ticket, events, run });
+  } finally {
+    if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = oldHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const cases = [
+  { name: '本单入口受理五种主动归档，三种产品功能清单和六种开发请求沿原交付', run: async () => {
+    const archive = [
+      '用单号 DEMO-42 做设计，需要归档',
+      '请用单号 DEMO-42 做设计，记得归档',
+      '用单号 DEMO-42 完成设计和归档',
+      '用单号 DEMO-42 做设计，并把 Story 归档',
+      '取单 DEMO-42 做设计，做完帮我归档一下',
+    ];
+    const productActions = [
+      '用单号 DEMO-42 做设计。这个需求是给消息列表加置顶、归档、删除三个操作',
+      '用单号 DEMO-42 做设计，补充：列表项长按后支持置顶，归档，删除',
+      '用单号 DEMO-42 做设计，范围包含：置顶；归档；删除',
+    ];
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-routing-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+      const installed = () => withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
+        projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      let index = 0;
+      async function check(requirement: string, publication: 'archive' | 'none', designOnly = false) {
+        const userId = 'native-route-' + ++index;
+        const id = blueprintId + '-' + index;
+        write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+          uuid: userId, message: { role: 'user', content: '按小型处理。' + requirement } }) + '\n');
+        const sessionRef = path.join(root, nativeFile) + '#' + userId;
+        const designIntent: DesignIntentProposal | undefined = requirement.includes(locator) || designOnly ? {
+          user_id: userId, publication, ...(requirement.includes(locator) ? { source: { locator } } : {}),
+          ...(publication === 'archive' ? { archive_locator: locator } : {}), ...(designOnly ? { design_only: true } : {}),
+        } : undefined;
+        const prepared = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId: id, sessionRef, designIntent });
+        assert(!prepared.originGap, prepared.originGap);
+        const requestFile = relative(root, prepared.requestFile);
+        const input = { projectRoot: root, frameworkRoot, blueprintId: id, requestFile };
+        const routed = describeDesignPublication(input);
+        assert(routed, requirement);
+        assert.equal(routed.mode, publication, requirement);
+        assert.equal(routed.design_only, designOnly, requirement);
+        assert(routed.summary.includes(requirement), JSON.stringify(routed));
+        assert(routed.summary.includes(designOnly ? '交付止于设计' : '沿原交付终点'), JSON.stringify(routed));
+        if (publication === 'archive') assert.equal(routed.bindings_ready, true, requirement);
+        else {
+          assert.equal(routed.command, undefined, JSON.stringify(routed));
+          const result = await deliverDesignPublication(input, 'construction', async () => assert.fail('未要求归档不应派发业务写作'));
+          assert.equal(result.status, 'skipped', JSON.stringify(result));
+        }
+      }
+      for (const requirement of developmentRequests.slice(0, 4)) await check(requirement, 'none');
+      await check('只做设计，不要实现。', 'none', true);
+      installed();
+      for (const requirement of [...productActions, ...developmentRequests.slice(4)]) await check(requirement, 'none');
+      for (const requirement of archive) await check(requirement, 'archive');
+      await check('用单号 DEMO-42，只做设计并归档。', 'archive', true);
+      assert.equal(fs.existsSync(path.join(root, 'doc/design-story-example-simulator', locator + '.json')), false);
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
+  { name: '短设计正式绑定才派业务稿，未知写只读恢复，首次读回放行后收口冲突保留施工', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const requirement = '按小型处理。用 design-story-example 的单号 DEMO-42 完成设计并归档。随后施工。';
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z',
+        type: 'user', uuid: user('').id, message: { role: 'user', content: requirement } }) + '\n');
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
+        source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      const sessionRef = path.join(root, nativeFile) + '#' + user('').id;
+      const source = { plugin_id: pluginId, locator };
+      const originalIntent: DesignIntentProposal = { user_id: user('').id, source, publication: 'archive', archive_locator: locator };
+      const frontDoor = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId, sessionRef, designIntent: originalIntent });
+      assert(!frontDoor.originGap, frontDoor.originGap);
+      const input = { projectRoot: root, frameworkRoot, blueprintId, requestFile: relative(root, frontDoor.requestFile) };
+      write(root, 'src/title.ts', 'export const title = "";\n');
+      const { blueprint, canonical, update } = writeCompactDesign(root, frontDoor);
+      const story = relative(root, path.resolve(root, canonical, '../../AR/story.md'));
+      let authorCalls = 0;
+      let body = '# 钱包首页入口\n\n验收 AC-1。\n';
+      const author: Parameters<typeof deliverDesignPublication>[2] = async (instruction, guard) => {
+        authorCalls++;
+        assert(instruction.includes('独立业务 Story 写作者'));
+        assert(instruction.includes('AC-1'));
+        assert.deepEqual(guard.options?.ownedPrefixes, [story]);
+        write(root, story, body);
+        return { started: true, ok: true, detail: 'test handback', preSnapshot: guard.pre,
+          postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+      };
+      assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'waiting');
+      assert.equal(authorCalls, 0);
+      assert(bindDesignRequestBlueprint(input));
+      const original = JSON.parse(fs.readFileSync(path.join(root, nativeFile), 'utf8'));
+      const append = (id: string, text: string) => fs.appendFileSync(path.join(root, nativeFile),
+        JSON.stringify({ ...original, uuid: id, message: { role: 'user', content: text } }) + '\n');
+      const accept = (id: string, publication: 'archive' | 'none', archiveOverride?: DesignIntentProposal['archive_override']) =>
+        prepareDesignRequestWithSource({ ...input, sessionRef, designIntent: { user_id: id, source, publication,
+          ...(publication === 'archive' ? { archive_locator: locator } : {}), ...(archiveOverride ? { archive_override: archiveOverride } : {}) } });
+      append('another-request', '请归档。');
+      await assert.rejects(accept('another-request', 'archive'), /指向本单/);
+      assert.equal(authorCalls, 0);
+      const simulator = 'doc/design-story-example-simulator';
+      const ticket = path.join(root, simulator, locator + '.json');
+      append('older-publication', '产品已批准。请归档 DEMO-42。');
+      append('conditional-publication', '请归档 DEMO-42，但要等我批准');
+      await accept('conditional-publication', 'none');
+      for (const stage of ['direct', 'closeout', 'direct'] as const) {
+        const repeated = await deliverDesignPublication(input, stage, author);
+        assert.equal(repeated.status, 'skipped', JSON.stringify(repeated));
+      }
+      await assert.rejects(accept('older-publication', 'archive'), /最新的真实用户消息/);
+      append('another-ticket', '产品已批准。请归档 DEMO-7。');
+      await assert.rejects(accept('another-ticket', 'archive'), /指向本单/);
+      const afterInvalid = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(afterInvalid.status, 'skipped');
+      assert(!fs.existsSync(ticket));
+      assert.equal(authorCalls, 0);
+
+      append('approved-publication', '产品已批准。请归档 DEMO-42。');
+      await accept('approved-publication', 'archive');
+      write(root, simulator + '/controls.json', '{"disconnect_after_write":true}');
+      const first = await deliverDesignPublication(input, 'construction', author);
+      assert.equal(first.status, 'waiting', JSON.stringify(first));
+      assert.equal(first.reason, 'demo_write_unconfirmed');
+      assert.equal(publicationConstructionReleased(input), false);
+      assert.equal(authorCalls, 1);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+
+      const resumed = await deliverDesignPublication(input, 'construction', author);
+      assert.equal(resumed.status, 'archived', JSON.stringify(resumed));
+      assert.equal(publicationConstructionReleased(input), true);
+      assert.equal(authorCalls, 1);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+
+      const revise = async () => {
+        blueprint.revision++;
+        update();
+        assert.equal((await deliverDesignPublication(input, 'closeout', author)).status, 'waiting');
+        // This case exercises the publication consumer after the compact design owner has re-signed.
+        const request = JSON.parse(fs.readFileSync(frontDoor.requestFile, 'utf8'));
+        delete request.blueprint;
+        fs.writeFileSync(frontDoor.requestFile, JSON.stringify(request));
+        assert(bindDesignRequestBlueprint(input));
+      };
+      await revise();
+      const unchanged = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(unchanged.status, 'archived', JSON.stringify(unchanged));
+      assert.equal(unchanged.receipt, resumed.receipt);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      await revise();
+      body += '\n验收期间保留原入口。\n';
+      write(root, simulator + '/controls.json', '{}');
+      const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
+      fs.writeFileSync(ticket, JSON.stringify({ ...remote, revision: 'v3', body: '第三方正文' }));
+      assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'released');
+      assert.equal(authorCalls, 2);
+      const closeout = await deliverDesignPublication(input, 'closeout', author);
+      assert.equal(closeout.reason, 'version_conflict', JSON.stringify(closeout));
+      assert.equal(publicationConstructionReleased(input), true);
+      assert.equal(authorCalls, 3);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, '第三方正文');
+      const sha = createHash('sha256').update('第三方正文').digest('hex');
+      const correction = closeout.unlock_condition?.split('\n').at(-1);
+      assert.equal(correction, `DEMO-42 确认归档覆盖远端版本 "v3" SHA-256 ${sha}。`);
+      append('user-deny-overwrite', 'DEMO-42 继续归档，但不同意覆盖第三方正文。');
+      await accept('user-deny-overwrite', 'archive');
+      const refused = await deliverDesignPublication(input, 'closeout', author);
+      assert.equal(refused.reason, 'version_conflict', JSON.stringify(refused));
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, '第三方正文');
+      append('same-approval-other-wording', '我同意用本单 Story 覆盖远端。DEMO-42 的归档基线为 v3，摘要 ' + sha + '。');
+      const alternative = await accept('same-approval-other-wording', 'archive', { revision: 'v3', sha256: sha });
+      assert.deepEqual(alternative.intake?.design_intent?.archive_override, { revision: 'v3', sha256: sha });
+      append('wrong-remote-version', correction!.replace('"v3"', '"v4"'));
+      await accept('wrong-remote-version', 'archive', { revision: 'v4', sha256: sha });
+      assert.equal((await deliverDesignPublication(input, 'closeout', author)).reason, 'version_conflict');
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, '第三方正文');
+      append('user-overwrite', correction!);
+      await accept('user-overwrite', 'archive', { revision: 'v3', sha256: sha });
+      const corrected = await deliverDesignPublication(input, 'closeout', author);
+      assert.equal(corrected.status, 'archived', JSON.stringify(corrected));
+      assert.equal(authorCalls, 3);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, body);
+      prepareDesignRequest({ ...input, userDeadlineAt: '2025-01-01T00:00:00Z' });
+      const expired = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(expired.status, 'waiting', JSON.stringify(expired));
+      assert.match(expired.reason ?? '', /截止/);
+      assert.equal(authorCalls, 3);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 2);
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
+  { name: '零 CU 完整设计须准入，业务稿取得整份同版评审而且仅本地交付', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-full-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const id = 'ledger-app-blueprint';
+      const requirement = 'requirements/ledger.md#REQ-LEDGER-REFRESH';
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+        uuid: user('').id, message: { role: 'user', content: `按复杂处理。使用 ${requirement} 完成设计，只生成本地 Story。` } }) + '\n');
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
+        source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      const request = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId: id, requirementSources: [requirement],
+        sessionRef: path.join(root, nativeFile) + '#' + user('').id, designIntent: { user_id: user('').id, publication: 'local' } });
+      assert(!request.originGap, request.originGap);
+      const file = componentBlueprintPath(root, id);
+      const feature = path.dirname(path.dirname(file));
+      for (const entry of fs.readdirSync(feature, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== 'blueprint') fs.rmSync(path.join(feature, entry.name), { recursive: true });
+      }
+      const draft = YAML.parse(fs.readFileSync(file, 'utf8'));
+      draft.discovery.inputs.current_scope_items = request.currentScopeItems;
+      draft.discovery.requirement_traceability[0].item_id = request.currentScopeItems[0]!.item_id;
+      const questioning = path.join(path.dirname(request.requestFile), 'questioning-output.json');
+      const answer = JSON.stringify(ledgerQuestioningFixture()) + '\n';
+      write(root, relative(root, questioning), answer);
+      draft.review_summary.questioning = questioningOriginalRef(root, questioning);
+      refreshBlueprintFingerprints(draft);
+      const admitted = YAML.stringify(draft);
+      draft.review_summary.admission.status = 'blocker';
+      fs.writeFileSync(file, YAML.stringify(draft));
+      const input = { projectRoot: root, frameworkRoot, blueprintId: id, requestFile: relative(root, request.requestFile) };
+      let calls = 0;
+      let writeOutside = true;
+      const author: Parameters<typeof deliverDesignPublication>[2] = async (instruction, guard) => {
+        calls++;
+        const review = blueprintReviewPath(root, id);
+        assert(instruction.includes(relative(root, review)));
+        const text = fs.readFileSync(review, 'utf8');
+        assert.match(text, /revision: 2/);
+        assert.match(text, /change_units: \[\]/);
+        write(root, relative(root, path.join(feature, 'AR/story.md')), '# 账本交付\n');
+        if (writeOutside) write(root, 'outside.md', '未经授权的新根文件\n');
+        return { started: true, ok: true, detail: 'test handback', preSnapshot: guard.pre,
+          postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+      };
+      assert.equal((await deliverDesignPublication(input, 'direct', author)).status, 'waiting');
+      assert.equal(calls, 0);
+      fs.writeFileSync(file, admitted);
+      fs.appendFileSync(questioning, ' ');
+      const invalidQuestioning = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(invalidQuestioning.status, 'waiting');
+      assert.match(invalidQuestioning.reason ?? '', /blueprint_questioning_provider_missing/);
+      assert.equal(calls, 0);
+      fs.writeFileSync(questioning, answer);
+      const rejected = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(rejected.status, 'waiting', JSON.stringify(rejected));
+      assert.match(rejected.reason ?? '', /本单正文以外的变化.*outside\.md/);
+      fs.unlinkSync(path.join(root, 'outside.md'));
+      writeOutside = false;
+      const full = await deliverDesignPublication(input, 'direct', author);
+      assert.equal(full.status, 'local', JSON.stringify(full));
+      assert.equal(calls, 2);
+      assert.equal(fs.existsSync(path.join(root, 'doc/design-story-example-simulator')), false);
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
+  ...developmentRequests.map((requirement, index) => ({
+    name: '原交付签发实际源码施工 — ' + requirement,
+    run: () => withManagedCompact(requirement, async ({ ticket, events, run }) => {
+      const next = await run();
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const signed = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
+      assert.equal(signed.context.phase, 'initial-design-author');
+      assert(signed.write_boundary.domains.some((domain: { path: string; kind: string }) => domain.path === 'src/title.ts' && domain.kind === 'source'));
+      assert(events().every(event => event.type !== 'run_end' || event.status !== 'COMPLETED'));
+      assert.equal(fs.existsSync(ticket), false);
+    }, index === 0 ? { withoutIntent: true } : {}),
+  })),
+  { name: '受管只做设计并归档等待首次真实读回后结束，零施工', run: () =>
+    withManagedCompact('用单号 DEMO-42，只做设计并归档', async ({ root, manifest, ticket, events, run }) => {
+      const controls = 'doc/design-story-example-simulator/controls.json';
+      write(root, controls, '{"disconnect_after_write":true}');
+      const first = await run();
+      assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
+      const requestPath = (first.request as { path: string }).path;
+      const runDir = path.resolve(root, manifest.report_dir);
+      const issued = readSessionExecution(runDir, requestPath);
+      const boundary = issued?.request.write_boundary;
+      assert(issued && boundary);
+      const signed = issued.request;
+      assert.equal(signed.context.phase, 'design-publication-author');
+      const domains = boundary.domains;
+      assert(!domains.some(domain => domain.kind === 'source' || domain.path === 'src/title.ts'));
+      const story = domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
+      assert(story);
+      const body = '# 钱包入口\n\n验收 AC-1。\n';
+      const bindingSnapshot = capturePhaseBinding(runDir, issued);
+      assert(bindingSnapshot);
+      const log = path.join(runDir, 'events.jsonl');
+      const { owner } = signed.context;
+      fs.appendFileSync(log, JSON.stringify({ type: 'agent_process_bound', run_id: manifest.run_id, phase: signed.context.phase,
+        invoke_id: signed.invoke_id, owner_id: owner.owner_id, owner_epoch: owner.epoch, binding_snapshot: bindingSnapshot }) + '\n');
+      write(root, story, body);
+      fs.writeFileSync(sessionReportInputPath(runDir, issued), JSON.stringify({ status: 'passed', phase: signed.context.phase }));
+      const handback = await run({ requestPath, action: 'execute' });
+      assert.equal(handback.type, 'goal_session_report_received', JSON.stringify(handback));
+      assert.equal(handback.status, 'passed', JSON.stringify(handback));
+      assert.match(String(handback.next_command), /--next/);
+      assert(!fs.existsSync(path.join(path.dirname(requestPath), 'design-result.json')));
+      assert.equal(fs.existsSync(ticket), false);
+
+      const continuation = await run();
+      assert.equal(continuation.type, 'goal_session_result', JSON.stringify(continuation));
+      assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED' && event.publication?.reason === 'demo_write_unconfirmed'), JSON.stringify(events()));
+      assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      write(root, controls, '{}');
+      await run();
+      assert(events().some(event => event.type === 'run_end' && event.status === 'COMPLETED' && event.completion_target === 'design'
+        && event.publication?.status === 'archived' && fs.existsSync(path.join(root, event.publication.receipt))), JSON.stringify(events()));
+      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase), ['design-publication-author']);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, body);
+      assert.equal(fs.readFileSync(path.join(root, 'src/title.ts'), 'utf8'), 'export const title = "";\n');
+      assert.equal(projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).complete, true);
+    }, { archive: true, designOnly: true }) },
+  { name: '受管要求归档并施工时等待首次读回，恢复后签发真正源码施工', run: () =>
+    withManagedCompact('用单号 DEMO-42 做设计并归档，然后实现', async ({ root, ticket, events, run }) => {
+      const controls = 'doc/design-story-example-simulator/controls.json';
+      write(root, controls, '{"disconnect_after_write":true}');
+      const first = await run();
+      assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
+      const requestPath = (first.request as { path: string }).path;
+      const signed = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+      assert.equal(signed.context.phase, 'design-publication-author');
+      const story = signed.write_boundary.domains.find((domain: { path: string }) => domain.path.endsWith('/AR/story.md'))?.path;
+      assert(story);
+      write(root, story, '# 钱包入口\n\n验收 AC-1。\n');
+      await run({ requestPath, report: { status: 'passed', phase: signed.context.phase } });
+      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase), ['design-publication-author']);
+      assert(events().some(event => event.publication?.reason === 'demo_write_unconfirmed'), JSON.stringify(events()));
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+
+      write(root, controls, '{}');
+      const next = await run();
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const implementation = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
+      assert.equal(implementation.context.phase, 'initial-design-author');
+      assert(implementation.write_boundary.domains.some((domain: { path: string; kind: string }) =>
+        domain.path === 'src/title.ts' && domain.kind === 'source'));
+      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase),
+        ['design-publication-author', 'initial-design-author']);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+    }, { archive: true }) },
+  { name: '原 Goal 固定特别简单又要求正式设计归档时等待真实裁决，零施工派发', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-goal-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      const requirement = '按特别简单处理。只做设计并归档本单。';
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+        uuid: user('').id, message: { role: 'user', content: requirement } }) + '\n');
+      const sessionRef = path.join(root, nativeFile) + '#' + user('').id;
+      const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter: 'claude', sessionRef, runId: 'trivial-publication' };
+      const original = await prepareDesignRequestWithSource({ ...options, blueprintId, designIntent: {
+        user_id: user('').id, publication: 'none', design_only: true } });
+      const prepared = prepareInitialDesignRun({ ...options, requirement, sourceRequestFile: relative(root, original.requestFile) });
+      assert.equal(prepared.manifest.feature, blueprintId);
+      await withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, runMode: 'attended' }));
+      const events = fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert(!events.some(event => event.type === 'agent_invoke_start'), JSON.stringify(events));
+      assert(events.some(event => event.type === 'run_end' && event.status === 'HALTED' && /固定为特别简单/.test(event.halt_guidance)), JSON.stringify(events));
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
+  { name: '原 Goal 已绑定短设计时按原用户顺序签发独立施工，依赖归档的施工等待首次读回', run: async () => {
+    const requests = [
+      { dependent: true, instruction: '请先归档再开始施工，但要等我批准。' },
+      { dependent: false, instruction: '先编码，请归档本单，等我批准。' },
+    ];
+    for (const { dependent, instruction } of requests) {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-order-')));
+      const oldHome = process.env.CLAUDE_CONFIG_DIR;
+      process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+      try {
+        fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+        write(root, 'src/title.ts', 'export const title = "";\n');
+        const requirement = '按小型处理。用 design-story-example 的单号 DEMO-42 做设计。施工目标 src/title.ts。' + instruction;
+        const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+        const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+          uuid: user('').id, message: { role: 'user', content: requirement } };
+        write(root, nativeFile, JSON.stringify(record) + '\n');
+        const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
+        withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
+          source: path.join(frameworkRoot, 'extensions', pluginId) }));
+        const source = { plugin_id: pluginId, locator };
+        const frontDoor = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId, sessionRef,
+          designIntent: { user_id: record.uuid, source, publication: 'none', ...(dependent ? { construction_waits_for_approval: true } : {}) } });
+        assert(!frontDoor.originGap, frontDoor.originGap);
+        const requestFile = relative(root, frontDoor.requestFile);
+        const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter: 'claude', runId: 'compact-publication-order' };
+        const prepared = prepareInitialDesignRun({ ...options, sessionRef, requirement, sourceRequestFile: requestFile });
+        const original = prepareDesignRequest({ projectRoot: root, frameworkRoot, blueprintId, requestFile, readonly: true });
+        writeCompactDesign(root, original);
+        prepareCanonicalBlueprintSource(root, blueprintId, { requestIntake: original.intake,
+          requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
+        assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId, requestFile }));
+
+        const ticket = path.join(root, `doc/design-story-example-simulator/${locator}.json`);
+        const events = () => fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        const invocations = () => events().filter(event => event.type === 'agent_invoke_start');
+        const run = (ref: string) => withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, sessionRef: ref, runMode: 'attended' }));
+        const first = await run(sessionRef);
+        assert.equal(fs.existsSync(ticket), false);
+        if (!dependent) {
+          assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
+          assert.deepEqual(invocations().map(event => event.phase), ['initial-design-author']);
+          const signed = JSON.parse(fs.readFileSync((first.request as { path: string }).path, 'utf8'));
+          assert(signed.write_boundary.domains.some((domain: { path: string; kind: string }) => domain.path === 'src/title.ts' && domain.kind === 'source'));
+          continue;
+        }
+        const unexpected = first.request as { path: string } | undefined;
+        assert.equal(first.type, 'goal_session_result', unexpected ? JSON.parse(fs.readFileSync(unexpected.path, 'utf8')).context.instruction : JSON.stringify(first));
+        assert.equal(invocations().length, 0);
+        assert(events().some(event => event.publication?.wait_kind === 'human' && /批准条件/.test(event.publication.reason)
+          && /construction_waits_for_approval:false.*原 Goal/.test(event.publication.unlock_condition) && event.publication.next_command === undefined), JSON.stringify(events()));
+
+        const approval = { ...record, uuid: 'approved-archive', timestamp: '2026-11-11T12:01:00Z',
+          message: { role: 'user', content: '已批准归档 DEMO-42，完成读回后可以开工。' } };
+        fs.appendFileSync(path.join(root, nativeFile), JSON.stringify(approval) + '\n');
+        await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId, sessionRef, requestFile,
+          designIntent: { user_id: approval.uuid, source, publication: 'archive', archive_locator: locator, construction_waits_for_approval: false } });
+        const approved = await run(sessionRef);
+        assert.equal(approved.type, 'phase_execute_request', JSON.stringify(approved));
+        assert.deepEqual(invocations().map(event => event.phase), ['design-publication-author']);
+        assert.equal(fs.existsSync(ticket), false);
+      } finally {
+        if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+        else process.env.CLAUDE_CONFIG_DIR = oldHome;
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  } },
+];
+
+export function runAll() { return runUnitCasesAsync(cases); }

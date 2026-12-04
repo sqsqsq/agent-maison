@@ -9,7 +9,7 @@ import {
   issue,
   nonEmptyString,
 } from './component-blueprint-model';
-import { currentScopeItems, resolveCurrentScopeSource, type CurrentScopeItem } from './blueprint-requirement-traceability';
+import { currentScopeItems, resolveCurrentScopeSource, sameCurrentScopeItem, type CurrentScopeItem } from './blueprint-requirement-traceability';
 import { blueprintEvidencePath, blueprintSourceReferences, isDeclaredBlueprintFile, isOwnBlueprintSource } from './blueprint-provenance';
 import { resolveAdmittedModules } from './component-assets';
 import { loadGlossary, lookupTerm } from './glossary-parser';
@@ -69,6 +69,8 @@ export function prepareBlueprintSourceItems(projectRoot: string, sourceRefs: rea
 export function prepareBlueprintDesignDraft(blueprint: BlueprintRecord | undefined, context: {
   blueprintId: string; componentId?: string; sourceRef?: string; observedAt?: string;
   currentScopeItems?: readonly CurrentScopeItem[];
+  preserveScopeItems?: boolean;
+  replacedScopeItems?: readonly CurrentScopeItem[];
 }): BlueprintRecord {
   const draft = structuredClone(blueprint ?? {});
   if (draft.artifact === undefined) draft.artifact = 'component-blueprint@1';
@@ -92,8 +94,15 @@ export function prepareBlueprintDesignDraft(blueprint: BlueprintRecord | undefin
     if (discovery.inputs === undefined) discovery.inputs = { current_scope_items: [] };
     const inputsRecord = asRecord(discovery.inputs);
     if (inputsRecord && (inputsRecord.current_scope_items === undefined || Array.isArray(inputsRecord.current_scope_items))) {
-      const items = inputsRecord.current_scope_items === undefined ? [] : inputsRecord.current_scope_items as unknown[];
+      const previousItems = inputsRecord.current_scope_items === undefined ? [] : inputsRecord.current_scope_items as unknown[];
+      const items = previousItems.filter(item => !context.replacedScopeItems?.some(earlier => sameCurrentScopeItem(earlier, item as CurrentScopeItem)));
       for (const item of context.currentScopeItems ?? []) {
+        if (context.preserveScopeItems) {
+          const index = items.findIndex(existing => asRecord(existing)?.item_id === item.item_id);
+          if (index >= 0) items[index] = structuredClone(item);
+          else items.push(structuredClone(item));
+          continue;
+        }
         const current = asRecords(items).find(existing => existing.source_ref === item.source_ref);
         if (current) {
           if (current.source_sha256 === undefined && item.source_sha256) current.source_sha256 = item.source_sha256;

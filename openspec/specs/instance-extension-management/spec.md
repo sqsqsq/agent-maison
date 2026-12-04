@@ -84,7 +84,7 @@ Each mcp action MUST declare a tool id, required flag, one or more project-relat
 
 ### Requirement: M7 seam outputs reuse component blueprint validators
 
-When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. It MUST NOT introduce a parallel schema, checker, lifecycle slot, server configuration, or Story extension implementation. The host adaptation guide and packaged sample MUST show the extension-skill → materialization → `/component-design` → publication consumer → optional feedback flow.
+When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. The host adaptation guide and independently installable sample MUST show the native design request selecting the source provider, the request-bound materialization, the optional Story delivery, and the distinct feedback seam.
 
 #### Scenario: source hash mutation fails the existing seam
 - **WHEN** a declared materialization output passes and its `source_sha256` is then changed
@@ -118,7 +118,22 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** a read-only preparation emits knowledge and action instructions for the authorized author without writing business artifacts
 - **AND** knowledge delivered by pointer requires the author to read the relevant original, and the existing handoff records action reuse, output, skip, or failure
 
-> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
+#### Scenario: The native request selects source acquisition before its first route
+
+- **WHEN** a direct or managed request establishes that the user pointed to an external ticket and selects an enabled provider
+- **THEN** the native entry MUST invoke that provider's package-local `.mjs` action at `component-design.before_source_binding@1` before binding design sources or selecting the initial design depth
+- **AND** the entry MUST validate the returned materialization against the current request and validate all project paths before granting source trust
+- **AND** install, inspect, or a repeated read-only design check MUST NOT trigger platform I/O or establish a business result
+
+#### Scenario: A requested host delivery is dispatched at either valid design endpoint
+
+- **WHEN** the original request asks for a Story and its compact design is formally bound or its full design is admitted
+- **THEN** `component-design.after_design_completion@1` MUST deliver the selected package's writing guide to the Story writer within the signed scope for the single declared `document` path
+- **AND** only the coordinator MAY invoke the selected package's `.mjs` action for authorized archival after verifying the handoff, original request and target baseline
+- **AND** the framework MUST verify a project-local receipt proving readback before reporting archival success; activation and script exit alone MUST NOT count as delivery
+- **AND** when a dependency is missing the script MUST return sanitized disposition and exit so the original request may resume separately
+
+> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
 
 ### Requirement: Local installation is scoped, repeatable, and safe to remove
 

@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import * as YAML from 'yaml';
-import { adapterModelBinding, parseAdapterModelBinding, decodeDshSession, readFrontendModelRequest, launchModelPin, launchStageVerifierModelPin, assertModelReplay, rebindTaskModel, modelMismatchInEvents, nativeOpenCodeModelMismatch, nativeDshModelMismatch, freezeModelPin } from '../../scripts/utils/adapter-model';
+import { adapterModelBinding, parseAdapterModelBinding, decodeDshSession, readFrontendModelRequest, launchModelPin, launchStageVerifierModelPin, launchDesignPublicationModelPin, assertModelReplay, rebindTaskModel, modelMismatchInEvents, nativeOpenCodeModelMismatch, nativeDshModelMismatch, freezeModelPin } from '../../scripts/utils/adapter-model';
 import { defaultHeadlessInvokePlan, invokeAgentHeadless, buildAgentSpawnEnv, agentEventsLogPath, withFrozenModelArguments } from '../../scripts/utils/agent-invoke';
 import { buildGoalManifestFromInput, writeGoalManifest, computeManifestIdentityFields, type AdapterModelPin } from '../../scripts/utils/goal-manifest';
 import { GoalPhaseRuntime, parseGoalRuntimeArgs, buildDetachedChildArgv } from '../../scripts/goal-phase-runtime';
@@ -81,14 +81,25 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       const tool = (id: string, model: string, feature = 'model-test', extra: object = {}) => row('assistant', [], {
         message: { role: 'assistant', model, content: [{ type: 'tool_use', id, name: 'PowerShell',
           input: { command: `cd framework/harness && npx ts-node harness-runner.ts --execute-verifier --phase spec --feature "${feature}"` } }] }, ...extra });
+      const publication = { blueprintId: 'model-test', requestFile: path.join(f.root, 'native request', 'request.json') };
+      fs.mkdirSync(path.dirname(publication.requestFile), { recursive: true });
+      fs.writeFileSync(publication.requestFile, '{}');
+      const publicationTool = (id: string, model: string, request: string, blueprint = publication.blueprintId) => row('assistant', [], {
+        message: { role: 'assistant', model, content: [{ type: 'tool_use', id, name: 'PowerShell', input: {
+          command: `npm run check:component-blueprint -- --blueprint ${blueprint} --request-file "${request}" --deliver-publication --json`,
+        } }] } });
       const rows = [row('user', 'earlier'), tool('old', 'earlier-model'), row('user', [{ type: 'tool_result', tool_use_id: 'old' }]),
         row('user', 'current'), tool('selected', 'claude-formal'), tool('sidechain', 'auxiliary-model', 'model-test', { isSidechain: true }),
-        tool('other-stage', 'another-model', 'different-feature')];
+        tool('other-stage', 'another-model', 'different-feature'), publicationTool('publication', 'claude-story', publication.requestFile),
+        publicationTool('another-request', 'another-model', 'other/request.json'),
+        publicationTool('another-blueprint', 'another-model', publication.requestFile, 'different-blueprint')];
       fs.writeFileSync(file, rows.map(record => JSON.stringify(record) + '\n').join('') + '{');
       const selected = launchStageVerifierModelPin({ phase: 'spec', feature: 'model-test' }, 'claude', f.root);
       assert.deepEqual(selected, { adapter: 'claude', value: 'claude-formal', provider: endpoint,
         reasoning_effort: 'high', config_source: source, source: 'frontend' });
       assertModelReplay(selected);
+      assert.equal(launchDesignPublicationModelPin({}, 'claude', f.root, publication)?.value, 'claude-story');
+      assert.throws(() => launchDesignPublicationModelPin({}, 'claude', f.root, { ...publication, requestFile: path.join(f.root, 'missing.json') }), /原生主模型回合/);
       assert.throws(() => launchStageVerifierModelPin({ phase: 'plan', feature: 'model-test' }, 'claude', f.root), /原生主模型回合/);
       assert.throws(() => launchStageVerifierModelPin({ phase: 'spec', feature: 'model-test' }, 'claude', frameworkRoot), /准确主 session/);
       const releaseRoute = setModelEnv({ ANTHROPIC_BASE_URL: 'http://new-route.invalid' });
@@ -153,6 +164,8 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       const selected = launchStageVerifierModelPin({}, 'opencode', f.root);
       assert.deepEqual(selected, { adapter: 'opencode', value: 'fixture/current-model', provider: 'fixture', reasoning_effort: 'high',
         config_source: path.join(f.root, '.config', 'opencode'), source: 'frontend' });
+      assert.deepEqual(launchDesignPublicationModelPin({}, 'opencode', f.root,
+        { blueprintId: 'model-test', requestFile: path.join(f.root, 'request.json') }), selected);
       assert.deepEqual(launchStageVerifierModelPin({ 'frontend-request-file': file, 'frontend-session-id': sid,
         'frontend-request-id': 'msg-active-user', 'adapter-model-config': selected?.config_source }, 'opencode', f.root), selected);
       process.env.MAISON_OPENCODE_CALL_ID = 'wrong-call';
@@ -234,6 +247,8 @@ throw Error('model invocation forbidden');`);
       fs.writeFileSync(file, Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
       Object.assign(process.env, { DSH_SESSION_ID: sid, DSH_HOME: path.join(f.root, 'native-home'), DSH_PROFILE_DIR: path.dirname(source) });
       const selected = launchStageVerifierModelPin({}, 'deepseek-harness', f.root)!;
+      assert.deepEqual(launchDesignPublicationModelPin({}, 'deepseek-harness', f.root,
+        { blueprintId: 'model-test', requestFile: path.join(f.root, 'request.json') }), selected);
       assert.equal(selected.provider, 'volcengine'); assert.equal(selected.value, 'volcengine/deepseek-v4.1-flash');
       assert.equal(selected.reasoning_effort, 'high'); assert.equal(selected.config_source, source); assert.match(selected.route_identity!, /^[a-f0-9]{64}$/);
       assert.match(nativeDshModelMismatch({ ...selected, provider: 'wrong-route' }, sid, f.root, process.env, 7)!, /model_binding_mismatch/);

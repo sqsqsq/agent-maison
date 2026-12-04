@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -6,7 +6,7 @@ import { featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
 import { readInvokeFinalText } from './agent-invoke';
 import { classifyGoalRunsDir } from './fidelity-shared';
 import { assertFencedOwner, readRunControl } from './goal-run-control';
-import { FEATURE_LOCK_NAME, isLockStale, readLockRecord, RUN_LOCK_NAME, type LockRecord } from './goal-run-lock';
+import { FEATURE_LOCK_NAME, isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME, tryAcquireLock, type LockRecord } from './goal-run-lock';
 import { ordinaryFile, relativeExtensionPath, type ExtensionFileChange, type ObserveExtensionWrite } from './extension-files';
 import { invocationOutputLogPath, loadAuthoritativeEvents, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { realProjectPath } from './project-relative-path';
@@ -151,6 +151,34 @@ interface ExtensionRequestUsage {
   inactiveRequests: InactiveExtensionRequest[];
 }
 
+const actionLockPrefix = '.manifest.lock.action.';
+
+/** Called while the manifest lock fences the binding check and child launch. */
+export function registerExtensionActionUse(pluginRoot: string, ability: string, bindingId: string, pid: number): () => void {
+  const file = ordinaryFile(path.dirname(pluginRoot), `${actionLockPrefix}${ability}.${bindingId}.${randomUUID()}`);
+  const lock = tryAcquireLock(file, { pid });
+  if (!lock) throw new Error('无法登记扩展动作占用');
+  return () => releaseLock(file, lock.ownerId);
+}
+
+function extensionActionUses(projectRoot: string, ability: string, bindingId?: string): string[] {
+  const root = path.join(projectRoot, loadFrameworkConfig(projectRoot).paths.extension_dir ?? 'doc/extensions');
+  if (!fs.existsSync(root)) return [];
+  const prefix = `${actionLockPrefix}${ability}.${bindingId === undefined ? '' : bindingId + '.'}`;
+  return fs.readdirSync(root).flatMap(name => {
+    if (!name.startsWith(prefix) || !/\.[a-f0-9-]{36}$/.test(name)) return [];
+    const file = ordinaryFile(root, name);
+    const lock = readLockRecord(file);
+    if (!lock) return [];
+    if (isLockStale(lock)) {
+      // Each file is written once and never reused by another invocation.
+      releaseLock(file, lock.ownerId);
+      return [];
+    }
+    return [`action:${name.slice(actionLockPrefix.length)}`];
+  });
+}
+
 function extensionRequestUsage(active: AuthorRequest[], inactiveRequests: InactiveExtensionRequest[]): ExtensionRequestUsage {
   const requestIds = active.map(request => active.some(other => request.requestId === other.requestId && request.runId !== other.runId)
     ? request.runId + ':' + request.requestId : request.requestId);
@@ -166,7 +194,10 @@ export function extensionRequestsUsingAbility(projectRoot: string, ability: stri
     if (reason) inactive.push({ requestId: request.requestId, runId: request.runId, requestFile: request.requestFile, reason });
     else active.push(request);
   }
-  return extensionRequestUsage(active, inactive);
+  const usage = extensionRequestUsage(active, inactive);
+  usage.requestIds.push(...extensionActionUses(projectRoot, ability, bindingId));
+  usage.requestIds.sort();
+  return usage;
 }
 
 export function extensionRequestsUsingResources(projectRoot: string, paths: readonly string[], recursive = false): ExtensionRequestUsage & { paths: string[] } {

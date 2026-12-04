@@ -14,6 +14,7 @@ import { stableAddressIndex } from './blueprint-addressing';
 import { sha256Bytes } from './component-blueprint-path';
 import { validateProjectRelativePath } from './project-relative-path';
 import { validateProvenanceRecord } from './blueprint-provenance';
+import { stableStringify } from './phase-evidence-manifest';
 
 export interface CurrentScopeItem {
   item_id: string;
@@ -33,6 +34,10 @@ export function currentScopeItems(blueprint: BlueprintRecord): CurrentScopeItem[
   const discovery = asRecord(blueprint.discovery);
   const inputs = asRecord(discovery?.inputs);
   return asRecords(inputs?.current_scope_items) as unknown as CurrentScopeItem[];
+}
+
+export function sameCurrentScopeItem(left: CurrentScopeItem, right: CurrentScopeItem): boolean {
+  return stableStringify(left) === stableStringify(right);
 }
 
 export function requirementTraceability(blueprint: BlueprintRecord): RequirementTraceability[] {

@@ -286,8 +286,9 @@ Consumer MUST NOT 绕过接缝直接依赖具体实现，且绕过 MUST 可被�
 
 1. **上游权威**：上游（产品/SE/组织流程）显式把事项标为正式需求时，该分类 MUST 具有权威
    性，Maison MUST NOT 用自己的启发式把它降级为非正式维护动作；
-2. **信息不足由人确认**：入口信息不足以判定时 MUST 询问人并等待确认，MUST NOT 猜测、
-   MUST NOT 默认按任一侧处理；
+2. **先消费本次真实指示**：上游标为 `unspecified` 时 MUST 保持原分类。原用户明确要求以该单
+   为来源完成设计，已确认本次用途。只有核对已取得的材料和原用户指示后仍有会改变范围或
+   交付的缺口，入口才 MUST 向人确认；不猜测上游分类。
 3. **不新增机器门**：MUST NOT 为正式性判定新增 `track_scoring` 条目、新档位或机器
    BLOCKER；判定结果 MUST NOT 成为可手改的持久状态字段。
 
@@ -306,6 +307,11 @@ MUST NOT 冒充完整实现交付或绕过正式实现需求的蓝图准入。
 
 - **WHEN** 事项描述不足以判断它是否改变部件行为、外部契约、数据/NFR、运行语义或架构责任
 - **THEN** 入口 MUST 向人提出判定问题并等待确认，MUST NOT 自行择一继续
+
+#### Scenario: 用户明确要求对上游未分类的单据做设计
+
+- **WHEN** 物化条目的 `authority.formality` 为 `unspecified`，原请求明确指定该单为本次设计的来源
+- **THEN** 入口 MUST 复用这个用途裁决并保持物化清单的原分类，根据本次范围和七项事实选择设计深度
 
 #### Scenario: 首个实际 Skill 兜底不依赖 spec
 
@@ -410,8 +416,8 @@ MUST NOT 合并：
 | `blueprint-review-feedback` | 宿主 → Maison | optional | authority 不足只能记为意见/建议 |
 
 - `requirement-source-materialization`：宿主负责获取/脱敏/物化来源材料；Maison MUST 只消费
-  **项目内可解析**的 `source_ref`、原始字节 sha256、provenance 与 authority。Maison MUST NOT
-  知道内网标识、token、URL 或归档 API。
+  **项目内可解析**的 `source_ref`、原始字节 sha256、provenance 与 authority。统一前门 MUST
+  在首次选路和来源绑定前取得这批原件，平台脚本接收不透明的单据定位符，平台凭据与 API 由宿主管理。
 
   **口径统一（单一判据）**：每项正式需求最终 MUST 形成至少一个合法 `currentScopeItem`。达成
   方式有两条，两条都合法且产出同一形状：来源来自**宿主/外部 provider** 时 MUST 走
@@ -419,8 +425,10 @@ MUST NOT 合并：
   blueprint builder 直接规范化为同一 `currentScopeItem`，MUST NOT 强制额外制造一份 provider
   manifest。无论哪条路径，MUST NOT 无来源、凭模型转述生成 scope item。
 - `blueprint-review-publication`：输出**指定 admitted blueprint revision** 的评审投影，供宿主
-  装配 Story Document / 归档件。投影 `derived_from` MUST 精确指向该 revision，内容 MUST 相对 canonical 蓝图与 CU 零新
-  设计事实；Maison 派生同页 CU 拆分，宿主仍可附 spec 等附件，但附件 MUST NOT 成为部件内设计的事实来源。
+  交付完整设计时用于阅读，由同一 renderer 从 canonical 蓝图与最新有效 CU 内容确定性派生，
+  `derived_from` 精确指向该 revision。用户另行要求 Story 时，完整设计读取 YAML 和该整份投影，
+  短设计读取原请求绑定的 YAML 和验收，都由同一受限写作职责产出业务稿；明确授权归档时由宿主脚本写入并读回。
+  Story、远端回读和附送材料均 MUST NOT 成为部件内设计的事实来源。
 - `blueprint-review-feedback`：结构化评审反馈 MUST 区分**意见 / 事实补充 / 建议 / 授权裁决**
   四类。只有同时具备 authority、source revision 与明确决策语义的反馈才 MAY 进入
   `decided_with_authority`；合法反馈 MUST 经既有 reconciliation 生成**新** revision，

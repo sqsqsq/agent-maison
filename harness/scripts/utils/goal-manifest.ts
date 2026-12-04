@@ -176,7 +176,7 @@ export interface GoalManifest {
 /** A request may be managed before a canonical CU or construction scope exists. */
 export type InitialDesignGoalManifest = Omit<GoalManifest,
   'start_phase' | 'end_phase' | 'phase_chain' | 'chain_override' | 'execution_scope' | 'run_base_sha'> & {
-  initial_design: ExecutionScopeInput['request'];
+  initial_design: ExecutionScopeInput['request'] & { request_file?: string };
   /** Initial-request domain boundaries, not a running construction phase. Legacy roots omit both. */
   start_phase?: GoalManifest['start_phase'];
   end_phase?: GoalManifest['end_phase'];
@@ -208,15 +208,16 @@ export function validateDeliveryOrigin(value: unknown): { feature: string; run_i
   return { feature: origin.feature, run_id: origin.run_id };
 }
 
-function validateInitialDesignRequest(value: unknown): ExecutionScopeInput['request'] {
+function validateInitialDesignRequest(value: unknown): InitialDesignGoalManifest['initial_design'] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('[goal-manifest] initial_design request missing');
   const request = value as Record<string, unknown>;
   if (request.completion_target !== 'feature' || !Array.isArray(request.requested_results) || !request.requested_results.length
     || !Array.isArray(request.requested_phases)
+    || request.request_file !== undefined && (typeof request.request_file !== 'string' || !request.request_file.trim())
     || [...request.requested_results, ...request.requested_phases].some(item => typeof item !== 'string' || !item.trim())) {
     throw new Error('[goal-manifest] invalid initial_design request boundary');
   }
-  return structuredClone(request) as ExecutionScopeInput['request'];
+  return structuredClone(request) as InitialDesignGoalManifest['initial_design'];
 }
 
 export function buildInitialDesignGoalManifest(input: Record<string, unknown>, opts: GoalManifestParseOptions): InitialDesignGoalManifest {

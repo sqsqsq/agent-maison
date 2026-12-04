@@ -3,19 +3,22 @@ import { beginUnitCase } from '../utils/unit-cases';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as YAML from 'yaml';
 import { execFileSync, spawnSync } from 'child_process';
 import { fixture, facts, review } from './request-entry.unit.test';
 import { resolveDeliveryPolicy, readScopeUserControlSource, type DeliveryFacts } from '../../scripts/utils/execution-scope';
-import { readRequestIntake, requestStartFromReflog } from '../../scripts/utils/request-intake';
-import { automaticRequestChecks, prepareAutomaticRequest, prepareDesignRequest, retainRequestFailures } from '../../scripts/utils/automatic-request';
+import { designIntentHasToken, readRequestIntake, requestStartFromReflog } from '../../scripts/utils/request-intake';
+import { automaticRequestChecks, prepareAutomaticRequest, prepareDesignRequest, prepareDesignRequestWithSource, retainRequestFailures } from '../../scripts/utils/automatic-request';
+import { changeExtension } from '../../scripts/utils/extension-lifecycle';
 import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
 import { runExplicitRequest } from '../../scripts/utils/request-phase';
 import { deriveContentImpact } from '../../scripts/utils/content-impact';
 import { extractExportSurface } from '../../scripts/utils/export-surface';
 import { clearFrameworkConfigCache } from '../../config';
 import { runCompile } from '../../scripts/compile';
-import { designDeliveryNextStep } from '../../scripts/utils/design-delivery-entry';
-import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { designDeliveryNextStep, designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
+import { resolveDesignSourceSelection } from '../../scripts/utils/design-source-acquisition';
+import { prepareInitialDesignRun, initialDesignRequestOptions, readInitialDesignRequest, prepareInitialDesignDraft } from '../../scripts/utils/initial-design-delivery';
 import { featureTrackDeclPath } from '../../scripts/utils/feature-track';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -68,6 +71,306 @@ exports.profileCodingHost={sourceFileSuffixes:['.js'],runStructureChecks:()=>[],
 compileProject(ctx){const run=cp.spawnSync(process.execPath,['--check',path.join(ctx.projectRoot,'src/value.js')],{encoding:'utf8'});fs.writeFileSync(path.join(ctx.reportDir,'node-check.log'),run.stdout+run.stderr);return{checks:[{id:'coding_compile',category:'structure',severity:'BLOCKER',status:run.status===0?'PASS':'FAIL',description:'Node syntax',details:run.stdout+run.stderr}],execution:{executed:true,exitCode:run.status,command:'node --check src/value.js'}}}};`);
 }
 const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Promise<void> }> = [
+  { name: 'external design preserves original scope identities and reuses one request before Goal routing', async run(f) {
+    const s = setup(f);
+    const plugin = 'design-story-example';
+    const locator = 'DEMO-7';
+    const requirement = '用 design-story-example 的单号 DEMO-7 做设计并归档。保留现有入口。';
+    const settings = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+    settings.project_profile = { name: 'hmos-app' };
+    fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify(settings));
+    clearFrameworkConfigCache();
+    changeExtension('install', { projectRoot: f.root, frameworkRoot: repo, source: path.join(repo, 'extensions', plugin) });
+    s.add({ type: 'user', uuid: 'external-request', message: { role: 'user', content: requirement } });
+    s.flush();
+    const source = { projectRoot: f.root, frameworkRoot: repo, blueprintId: 'example-wallet', sessionRef: `${s.file}#external-request` };
+    const designIntent = { user_id: 'external-request', source: { plugin_id: plugin, locator }, publication: 'archive', archive_locator: locator, design_only: true } as const;
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...source, designIntent, allowExternalAcquisition: false }), /独立 --prepare-source/);
+    assert(!fs.existsSync(path.join(f.root, 'doc/reports/request')), 'combined source preparation and review cannot acquire or bind an unprepared external source');
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...source, designIntent, externalSourceTransport: plugin + ':DEMO-42' }), /不一致/);
+
+    const controls = path.join(f.root, 'doc/design-story-example-simulator/controls.json');
+    fs.mkdirSync(path.dirname(controls), { recursive: true });
+    fs.writeFileSync(controls, '{"read_credential":false}');
+    const pending = await prepareDesignRequestWithSource({ ...source, designIntent, externalSourceTransport: plugin + ':' + locator });
+    assert.equal(pending.externalSource?.waiting?.reason, 'demo_read_credential_missing');
+    assert.match(pending.originGap ?? '', /解除条件/);
+    assert.equal(pending.externalSource?.materialization, undefined);
+    fs.writeFileSync(controls, '{}');
+    const prepared = await prepareDesignDeliverySource({ ...source, feature: source.blueprintId });
+    assert(prepared?.externalSource?.materialization);
+    assert.equal(prepared.requestFile, pending.requestFile);
+    const materialItem = prepared.currentScopeItems[0];
+    assert.equal(prepared.componentId, source.blueprintId);
+    assert.equal(materialItem.item_id, 'DEMO-7-request');
+    assert.equal(materialItem.source_revision, 'original-v1');
+    assert.deepEqual(prepared.formalRequirementItems, []);
+    assert.deepEqual(prepared.materialSources, []);
+    assert(prepared.sourceRefs.some(ref => /user-/.test(ref)));
+    assert.equal(designSourceFrontDoorResult(f.root, prepared)?.type, 'design_source_prepared');
+    assert(!fs.existsSync(path.join(f.root, 'doc/features', source.blueprintId)));
+
+    s.add({ type: 'assistant', message: { role: 'assistant',
+      content: `- Q1=否，依据 \`src/value.js\`。\n- Q2=否；Q3=否；依赖结果=否；跨部件=否。\n- 预期明确=是，依据 \`original-requirement.md\`。\n- 做法唯一=否，依据 \`original-requirement.md\`。\n\n共同依据：\`${materialItem.source_ref}\`。` } });
+    s.flush();
+    const requestFile = path.relative(f.root, prepared.requestFile).replace(/\\/g, '/');
+    const readonly = () => prepareDesignRequest({ ...source, requestFile, readonly: true });
+    assert.equal(readonly().intake?.policy.selected, 'small');
+    assert.deepEqual(readonly().intake?.facts.design_tradeoff.sources, ['src/value.js']);
+    assert.deepEqual(readonly().intake?.facts.expectations_clear.sources, [materialItem.source_ref]);
+    assert.equal(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8')).intake_context.policy.selected, 'unknown');
+    fs.writeFileSync(controls, '{"read_credential":false}');
+    const recovered = await prepareDesignRequestWithSource({ ...source, requestFile });
+    assert.deepEqual(recovered.externalSource, prepared.externalSource);
+    const reusedWithoutAcquisition = await prepareDesignRequestWithSource({ ...source, requestFile, allowExternalAcquisition: false });
+    assert.deepEqual(reusedWithoutAcquisition.externalSource, prepared.externalSource);
+    assert.equal(reusedWithoutAcquisition.originGap, undefined);
+    assert.equal(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8')).intake_context.policy.selected, 'small');
+    const transportOnly = '修改外部单未提到的支付模块，然后同时完成施工。';
+    const origin = prepareInitialDesignRun({ ...source, feature: source.blueprintId, adapter: 'claude',
+      requirement: transportOnly, requestedResults: [transportOnly], requestedPhases: ['coding'], sourceRequestFile: requestFile }).manifest;
+    assert.equal(origin.requirement, requirement);
+    assert.deepEqual(origin.initial_design.requested_results, [requirement]);
+    assert.deepEqual(origin.initial_design.requested_phases, ['coding']);
+    assert.equal(initialDesignRequestOptions(f.root, repo, origin).requestFile, requestFile);
+    const small = readInitialDesignRequest(f.root, repo, origin);
+    assert.equal(small?.frame, 'small');
+    assert.deepEqual(small?.prepared.currentScopeItems[0], materialItem);
+    const { componentBlueprintPath } = require('../../scripts/utils/component-blueprint-path') as typeof import('../../scripts/utils/component-blueprint-path');
+    const blueprintPath = componentBlueprintPath(f.root, source.blueprintId);
+    fs.mkdirSync(path.dirname(blueprintPath), { recursive: true });
+    fs.writeFileSync(blueprintPath, 'title: 本请求初稿\n');
+    assert.equal(readonly().originGap, undefined, 'first author draft still awaits its machine blueprint identity');
+    const draft = prepareInitialDesignDraft({ projectRoot: f.root, blueprintId: source.blueprintId,
+      sourceRefs: recovered.sourceRefs, requestSourceItems: recovered.currentScopeItems, observedAt: new Date().toISOString() });
+    const { currentScopeItems } = require('../../scripts/utils/blueprint-requirement-traceability') as typeof import('../../scripts/utils/blueprint-requirement-traceability');
+    assert.deepEqual(currentScopeItems(draft.blueprint!)[0], materialItem);
+
+    const original = path.join(f.root, materialItem.source_ref);
+    fs.appendFileSync(original, '\nChanged independently.\n');
+    assert.match(readonly().originGap ?? '', /hash|sha256/i);
+    assert(fs.readFileSync(original, 'utf8').includes('Changed independently.'));
+    const originalRequest = fs.readFileSync(prepared.requestFile);
+    const noAcquisition = await prepareDesignRequestWithSource({ ...source, requestFile, allowExternalAcquisition: false });
+    assert.match(noAcquisition.originGap ?? '', /hash|sha256/i);
+    assert(fs.readFileSync(prepared.requestFile).equals(originalRequest), 'review leaves an unverified external batch and request untouched');
+    const guard = await prepareDesignRequestWithSource({ ...source, requestFile });
+    assert.match(guard.originGap ?? '', /hash|sha256/i, 'checker cannot acquire for the bound Goal');
+    fs.writeFileSync(controls, '{}');
+    const reopen = () => prepareDesignRequestWithSource({ ...source, ...initialDesignRequestOptions(f.root, repo, origin) });
+    const firstAttempt = await reopen();
+    fs.appendFileSync(path.join(f.root, firstAttempt.currentScopeItems[0].source_ref), '\nLost before the blueprint rebind.\n');
+    fs.writeFileSync(controls, '{"read_credential":false}');
+    const interrupted = await reopen();
+    assert.equal(interrupted.externalSource?.waiting?.reason, 'demo_read_credential_missing');
+    assert.equal(interrupted.externalSource?.replaced_materialization?.path, prepared.externalSource.materialization);
+    fs.writeFileSync(controls, '{}');
+    const fresh = await reopen();
+    assert.equal(fresh.currentScopeItems[0].item_id, materialItem.item_id);
+    assert.notEqual(fresh.externalSource?.materialization, recovered.externalSource?.materialization);
+    assert.deepEqual(fresh.externalSource?.remote_baseline, recovered.externalSource?.remote_baseline);
+    assert.equal(designSourceFrontDoorResult(f.root, fresh)?.type, 'design_source_prepared');
+
+    s.add({ type: 'assistant', message: { role: 'assistant',
+      content: `Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=否。依据 ${fresh.currentScopeItems[0].source_ref}` } });
+    s.flush();
+    const rebound = readonly();
+    s.add({ type: 'user', uuid: 'external-full', message: { role: 'user', content: '用单号 DEMO-42 把这个需求做完' } });
+    s.flush();
+    const fullInput = { ...source, blueprintId: 'example-full', sessionRef: `${s.file}#external-full` };
+    fs.writeFileSync(controls, '{"fetch_delay_ms":10000}');
+    const cancellation = new AbortController();
+    const timer = setTimeout(() => cancellation.abort(), 400);
+    try {
+      const cancelled = await prepareDesignRequestWithSource({ ...fullInput, signal: cancellation.signal,
+        designIntent: { user_id: 'external-full', publication: 'none', source: { locator: 'DEMO-42' } } });
+      assert.equal(cancelled.externalSource?.waiting?.reason, 'action_cancelled');
+    } finally { clearTimeout(timer); }
+    fs.writeFileSync(controls, '{}');
+    const full = await prepareDesignRequestWithSource(fullInput);
+    assert.deepEqual(full.formalRequirementItems, ['DEMO-42-request']);
+    assert.equal(full.materialSources?.length, 2);
+    assert(full.materialSources?.every(file => !full.sourceRefs.includes(file)));
+
+    const context = { requestIntake: rebound.intake, requestSourceItems: rebound.currentScopeItems, requestExternalSource: true,
+      replacedSourceItems: rebound.replacedSourceItems };
+    const { prepareCanonicalBlueprintSource } = require('../../scripts/check-component-blueprint') as typeof import('../../scripts/check-component-blueprint');
+    assert.deepEqual(context.replacedSourceItems, [materialItem]);
+    const contaminated = structuredClone(draft.blueprint!);
+    const items = ((contaminated.discovery as Record<string, any>).inputs.current_scope_items as any[]);
+    items.push(full.currentScopeItems[0]);
+    fs.writeFileSync(blueprintPath, YAML.stringify(contaminated));
+    assert.throws(() => prepareCanonicalBlueprintSource(f.root, source.blueprintId, context, { requestFile: rebound.requestFile }), /其它请求的来源/);
+    fs.writeFileSync(blueprintPath, YAML.stringify(draft.blueprint));
+    assert.deepEqual(prepareCanonicalBlueprintSource(f.root, source.blueprintId, context, { requestFile: rebound.requestFile }), [blueprintPath]);
+    const ordered = (scope: typeof fresh.currentScopeItems) => [...scope].sort((left, right) => left.item_id.localeCompare(right.item_id));
+    assert.deepEqual(ordered(currentScopeItems(YAML.parse(fs.readFileSync(blueprintPath, 'utf8')))), ordered(fresh.currentScopeItems));
+
+    fs.appendFileSync(path.join(f.root, fresh.currentScopeItems[0].source_ref), '\nChanged after the first successful rebind.\n');
+    fs.writeFileSync(controls, '{"read_credential":false}');
+    const interruptedAgain = await reopen();
+    assert.equal(interruptedAgain.externalSource?.waiting?.reason, 'demo_read_credential_missing');
+    assert.equal(interruptedAgain.externalSource?.replaced_materialization?.path, fresh.externalSource?.materialization);
+    fs.writeFileSync(controls, '{}');
+    const newest = await reopen();
+    assert.deepEqual(newest.replacedSourceItems, [fresh.currentScopeItems[0]]);
+    assert.notEqual(newest.externalSource?.materialization, fresh.externalSource?.materialization);
+    s.add({ type: 'user', uuid: 'external-related', message: { role: 'user', content: '继续 external-request 的原请求。' } });
+    s.add({ type: 'assistant', message: { role: 'assistant',
+      content: `Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=否。依据 ${newest.currentScopeItems[0].source_ref}` } });
+    s.flush();
+    const rebinding = await reopen();
+    const nextContext = { ...context, requestIntake: rebinding.intake, requestSourceItems: rebinding.currentScopeItems,
+      replacedSourceItems: rebinding.replacedSourceItems };
+    assert.deepEqual(prepareCanonicalBlueprintSource(f.root, source.blueprintId, nextContext, { requestFile: rebinding.requestFile }), [blueprintPath]);
+    assert.deepEqual(ordered(currentScopeItems(YAML.parse(fs.readFileSync(blueprintPath, 'utf8')))), ordered(rebinding.currentScopeItems));
+
+    s.add({ type: 'user', uuid: 'external-expired', message: { role: 'user', content: '另开本单，用 design-story-example 的单号 DEMO-7 做设计。' } });
+    s.flush();
+    const expiredInput = { ...source, blueprintId: 'example-expired', sessionRef: `${s.file}#external-expired` };
+    const deadline = '2000-01-01T00:00:00.000Z';
+    const expired = await prepareDesignRequestWithSource({ ...expiredInput, deadline,
+      designIntent: { user_id: 'external-expired', publication: 'none', source: { locator }, design_only: true } });
+    assert.equal(expired.externalSource?.waiting?.reason, 'request_deadline');
+    for (const proposed of [undefined, '2099-01-01T00:00:00.000Z']) {
+      const attempted = await prepareDesignRequestWithSource({ ...expiredInput, deadline: proposed });
+      assert.equal(attempted.requestFile, expired.requestFile);
+      assert.equal(attempted.externalSource?.waiting?.reason, 'request_deadline');
+      assert.equal(attempted.userDeadlineAt, deadline);
+      assert.equal(JSON.parse(fs.readFileSync(attempted.requestFile, 'utf8')).user_deadline_at, deadline);
+    }
+  } },
+  { name: 'Public design intake materializes explicit natural requests and leaves unverified choices without external I/O', async run(f) {
+    const s = setup(f);
+    const plugin = 'design-story-example';
+    const locator = 'DEMO-42';
+    const configFile = path.join(f.root, 'framework.config.json');
+    const settings = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...settings, project_profile: { name: 'hmos-app' } }));
+    clearFrameworkConfigCache();
+    changeExtension('install', { projectRoot: f.root, frameworkRoot: repo, source: path.join(repo, 'extensions', plugin) });
+    const addUser = (id: string, content: string) => s.add({ type: 'user', uuid: id, message: { role: 'user', content } });
+    const input = (user: string) => ({ projectRoot: f.root, frameworkRoot: repo, blueprintId: user, sessionRef: `${s.file}#${user}` });
+    const proposal = (user: string) => ({ user_id: user, source: { locator }, publication: 'none' as const });
+    const archive = (user: string) => ({ ...proposal(user), publication: 'archive' as const, archive_locator: locator });
+    const originals = [
+      ['design-direct', 'DEMO-42 这张单做个设计', { ...proposal('design-direct'), design_only: true }],
+      ['design-archive', '按 DEMO-42 的需求做设计并归档', { ...archive('design-archive'), design_only: true }],
+      ['complete-direct', '用单号 DEMO-42 把这个需求做完', proposal('complete-direct')],
+      ['code-locator', '用单号 `DEMO-42` 做设计并归档', archive('code-locator')],
+      ['double-quote-locator', '取单“DEMO-42”做设计并归档', archive('double-quote-locator')],
+      ['corner-quote-locator', '取单「DEMO-42」做设计', proposal('corner-quote-locator')],
+    ] as const;
+    for (const [id, wording] of originals) addUser(id, wording);
+    const inlineLocators = ["请看'DEMO-42'这个文本", '请看“DEMO-42”', '请看「DEMO-42」', '请看`DEMO-42`'];
+    const rejectedLocators = ['> “DEMO-42”', '~~~text\n`DEMO-42`\n~~~~', '    「DEMO-42」', 'DEMO-421',
+      '“用单号 DEMO-42 做设计”', '请看 `fetch DEMO-42` 命令', '请看 `fetch ``` “DEMO-42”` 命令',
+      '取单“DEMO-421”做设计', '取单 `DEMO-42`` 做设计', '取单“DEMO-42 做设计'];
+    for (const [index, wording] of [...inlineLocators, ...rejectedLocators].entries()) addUser(`quoted-${index}`, wording);
+    addUser('quoted-archive', "`DEMO-42` 请实现'归档'按钮");
+    addUser('code-archive', '“DEMO-42” 请实现`送审`按钮');
+    addUser('mixed-target', '用 DEMO-42 做设计，归档 DEMO-7');
+    addUser('unselected', 'DEMO-42 这张单做个设计');
+    addUser('local-blueprint', '请做一个本地设计。');
+    s.flush();
+    const run = (id: string, args: string[], env: NodeJS.ProcessEnv = process.env) => spawnSync(process.execPath,
+      [...testCliArgs(path.join(repo, 'harness/scripts/check-component-blueprint.ts')), '--project-root', f.root, '--framework-root', repo,
+        '--blueprint', id, '--session-ref', input(id).sessionRef, '--json', ...args],
+      { cwd: path.join(repo, 'harness'), encoding: 'utf8', env: { ...env, TS_NODE_PROJECT: path.join(repo, 'harness/tsconfig.json') } });
+    for (const [id, wording, intent] of originals) {
+      assert(designIntentHasToken(wording, locator), wording);
+      const result = run(id, ['--prepare-source', '--design-intent', JSON.stringify(intent)]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const body = JSON.parse(result.stdout);
+      assert.equal(body.status, 'PREPARED');
+      assert.equal(body.publication.evidence.quote, wording);
+      assert.equal(body.publication.mode, intent.publication);
+      assert.equal(body.publication.source.plugin_id, plugin);
+      assert.equal(body.external_source.locator, locator);
+      assert(fs.existsSync(path.resolve(f.root, body.external_source.materialization)));
+    }
+    assert(designIntentHasToken('用 ` 表示代码标记。取单 DEMO-42 做设计', locator));
+    const noSelection = await prepareDesignRequestWithSource(input('unselected'));
+    assert.equal(noSelection.externalSource, undefined);
+    assert(!fs.existsSync(path.join(noSelection.reportDir, 'external-source')));
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...input('unselected'), externalSourceTransport: `${plugin}:${locator}` }), /不一致/);
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...input('unselected'), designIntent: proposal('design-direct') }), /真实用户消息指认/);
+    for (const [index, wording] of inlineLocators.entries()) {
+      const id = `quoted-${index}`;
+      const prepared = await prepareDesignRequestWithSource({ ...input(id), designIntent: proposal(id) });
+      assert.equal(prepared.externalSource?.locator, locator, wording);
+    }
+    for (const [index, wording] of rejectedLocators.entries()) {
+      const id = `quoted-${inlineLocators.length + index}`;
+      assert(!designIntentHasToken(wording, locator), wording);
+      await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: proposal(id) }), /未在正文逐字写出同一单号/);
+    }
+    for (const id of ['quoted-archive', 'code-archive']) {
+      await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: archive(id) }), /缺少未引用/);
+    }
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...input('mixed-target'), designIntent: { ...archive('mixed-target'), archive_locator: 'DEMO-7' } }), /归档指认与本请求/);
+    const providerContext = { projectRoot: f.root, frameworkRoot: repo };
+    const otherProvider = { plugin_id: 'other-provider', locator };
+    assert.throws(() => resolveDesignSourceSelection(providerContext, otherProvider, '取单 `DEMO-42`（示例提供方“other-provider”）'), /已核提供方不一致/);
+    assert.deepEqual(resolveDesignSourceSelection(providerContext, otherProvider,
+      `用 other-provider 取单“DEMO-42”（示例提供方“${plugin}”）`), otherProvider);
+    for (const env of [{ MAISON_GOAL_ATTEMPT: 'managed' }, { MAISON_EXTENSION_ROOT: f.root }]) {
+      const result = run('unselected', ['--prepare-source', '--design-intent', JSON.stringify(proposal('unselected'))], { ...process.env, ...env });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /独立 --prepare-source/);
+    }
+    assert(!fs.existsSync(path.join(noSelection.reportDir, 'external-source')));
+    const original = prepareDesignRequest({ ...input('design-archive'), readonly: true });
+    assert.equal(original.intake?.design_intent?.archive_override, undefined, 'ordinary archive carries no changed-baseline overwrite permission');
+    const sha256 = 'a'.repeat(64);
+    const overwrite = (user_id: string) => ({ ...archive(user_id), archive_override: { revision: 'v3', sha256 } });
+    const readyToOverride = prepareDesignRequest({ ...input('complete-direct'), readonly: true });
+    const overrideInput = { ...input('complete-direct'), requestFile: path.relative(f.root, readyToOverride.requestFile) };
+    addUser('refuse-override', `DEMO-42 继续归档，不同意覆盖远端 v3 SHA-256 ${sha256}。`);
+    s.flush();
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...overrideInput, designIntent: overwrite('refuse-override') }), /覆盖冲突须/);
+    assert.equal(prepareDesignRequest({ ...overrideInput, readonly: true }).intake?.design_intent?.publication, 'none');
+    addUser('quoted-override', `DEMO-42 继续归档，基线为 v3 和 ${sha256}。引用“我同意覆盖远端正文”。`);
+    s.flush();
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...overrideInput, designIntent: overwrite('quoted-override') }), /覆盖冲突须/);
+    addUser('approve-override', `继续 complete-direct 的原请求。归档基线取“v3”和“${sha256}”。我同意用本单 Story 覆盖“DEMO-42”的远端正文。`);
+    s.flush();
+    const approved = await prepareDesignRequestWithSource({ ...overrideInput, designIntent: overwrite('approve-override') });
+    assert.deepEqual(approved.intake?.design_intent?.archive_override, { revision: 'v3', sha256 });
+    addUser('withdraw-override', '继续 complete-direct 的原请求。DEMO-42 请撤回本单归档。');
+    s.flush();
+    const withdrawn = await prepareDesignRequestWithSource({ ...overrideInput, designIntent: proposal('withdraw-override') });
+    assert.equal(withdrawn.intake?.design_intent?.archive_override, undefined);
+    addUser('resume-archive', '继续 complete-direct 的原请求。DEMO-42 仍需归档。');
+    s.flush();
+    const resumed = await prepareDesignRequestWithSource({ ...overrideInput, designIntent: archive('resume-archive') });
+    assert.deepEqual(resumed.sourceRefs, readyToOverride.sourceRefs, 'previous publication controls do not return as business material');
+    assert.deepEqual(prepareDesignRequest({ ...overrideInput, readonly: true }).sourceRefs, readyToOverride.sourceRefs);
+    const laterFile = path.join(path.dirname(s.file), 'intake-correction.jsonl');
+    const withdrawal = 'DEMO-42 请撤回本单归档。';
+    fs.writeFileSync(laterFile, JSON.stringify({ type: 'user', uuid: 'withdrawal', sessionId: 'intake-correction', cwd: f.root,
+      timestamp: new Date(Date.now() + 1_000).toISOString(), message: { role: 'user', content: withdrawal } }) + '\n');
+    const requestFile = path.relative(f.root, original.requestFile);
+    const correction = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile,
+      designIntent: { user_id: 'withdrawal', session_ref: `${laterFile}#withdrawal`, publication: 'none' } });
+    assert.equal(correction.intake?.design_intent?.evidence.quote, withdrawal);
+    assert.equal(correction.intake?.design_intent?.publication, 'none');
+    assert.equal(correction.externalSource?.materialization, original.externalSource?.materialization);
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'none');
+    const acceptedRequest = fs.readFileSync(original.requestFile);
+    fs.renameSync(laterFile, laterFile + '.unavailable');
+    const unavailable = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile });
+    assert.match(unavailable.originGap ?? '', /已受理意图的原生用户原件暂不可核/);
+    assert(fs.readFileSync(original.requestFile).equals(acceptedRequest));
+    fs.renameSync(laterFile + '.unavailable', laterFile);
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'none');
+    const localInput = input('local-blueprint');
+    const local = await prepareDesignRequestWithSource({ ...localInput, designIntent: { user_id: 'local-blueprint', publication: 'none' } });
+    addUser('quoted-blueprint', '请给“local-blueprint”写本地 Story。');
+    s.flush();
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...localInput, requestFile: path.relative(f.root, local.requestFile),
+      designIntent: { user_id: 'quoted-blueprint', publication: 'local' } }), /未引用.*蓝图 ID/);
+  } },
   { name: 'Ordinary review accepts dirty user changes and shell writes while disclosing a concurrent request', async run(f) {
     const s = setup(f, true);
     const shell = 'src/other.js';
@@ -209,7 +512,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.equal(readRequestIntake({ projectRoot: f.root, frameworkRoot: f.framework, sessionRef: s.ref }).user.id, 'user-1');
     assert.equal(readRequestIntake({ projectRoot: f.root, frameworkRoot: f.framework, previous }).user.id, 'user-1', '已有锚不依赖冲突自动定位');
   } },
-  { name: 'Cursor historical role/content and line references are conditional and never grant unverified controls', run(f) {
+  { name: 'Cursor historical role/content and line references are conditional and never grant unverified controls', async run(f) {
     const nodeOs = require('os') as typeof import('os'), originalHomedir = nodeOs.homedir;
     nodeOs.homedir = () => path.join(f.root, '.native-cursor-home');
     try {
@@ -232,6 +535,10 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const intake = readRequestIntake({ projectRoot: f.root, frameworkRoot: f.framework, sessionRef: `${file}#line:2` });
     assert.equal(intake.control.exempt, false); assert.equal(intake.control.fixed, undefined);
     assert.throws(() => readScopeUserControlSource({ session_ref: `${file}#line:2`, feature: 'cursor', run_id: 'cursor-run' }, { projectRoot: f.root, feature: 'cursor', runId: 'cursor-run' }), /用户控制授权未核/);
+    rows.push({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>用 design-story-example 的单号 DEMO-7 做设计并归档。</user_query>' }] } });
+    fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    await assert.rejects(() => prepareDesignRequestWithSource({ projectRoot: f.root, frameworkRoot: f.framework, blueprintId: 'cursor',
+      sessionRef: `${file}#line:5`, designIntent: { user_id: 'line:5', publication: 'archive', archive_locator: 'DEMO-7', source: { locator: 'DEMO-7' } } }), /未核到本次原请求的真实用户消息/);
     } finally { nodeOs.homedir = originalHomedir; }
   } },
   { name: 'same native database part uses real completion time without a fabricated result row', run() {

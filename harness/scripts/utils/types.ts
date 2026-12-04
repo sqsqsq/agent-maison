@@ -989,6 +989,8 @@ export interface ExtensionBinding {
   absPath?: string;
   action?: ExtensionMcpAction;
   summary?: string;
+  /** 相对本需求目录的归档正文路径。 */
+  document?: string;
   enabled: boolean;
   selected: boolean;
   localOutput?: true;

@@ -168,6 +168,44 @@ function checkCuImpactAfterOwnEdit(f: ReturnType<typeof fixture>, includePage: b
 }
 
 const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Promise<void> }> = [
+  { name: '配置关停、未知写结果、指标去重与数据清理进入实际施工投影', run(f) {
+    const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+    const cu = YAML.parse(fs.readFileSync(f.cuFile, 'utf8'));
+    const flowRef = cu.design_refs.find((row: ComponentBlueprintRef) => row.target.kind === 'flow');
+    const flow = resolveBlueprintTarget(blueprint, flowRef.target);
+    const expected = [
+      { id: 'AC-2', branch: 'disabled', result: 'ledger.entry.enabled 关闭时沿原入口' },
+      { id: 'AC-3', branch: 'unknown-write', result: '以原请求 ID 查权威结果，未确认则不重复写入' },
+      { id: 'AC-4', branch: 'confirmed-metric', result: '按请求 ID 去重，只有权威成功状态计入成功数' },
+      { id: 'AC-5', branch: 'logout-cleanup', result: '退出账号后清理待恢复 ID，新账号无法读取' },
+    ];
+    const state = (flow.contracts as { state_management: BlueprintRecord[] }).state_management[0];
+    state.ordered_steps = expected.map(item => item.result);
+    const writer = resolveBlueprintTarget(blueprint, cu.design_refs[0].target);
+    const acceptance = writer.acceptance as { criteria: BlueprintRecord[] };
+    const originalCriterion = acceptance.criteria[0];
+    for (const item of expected) acceptance.criteria.push({
+      ...originalCriterion, id: item.id, description: item.result, expected_result: item.result,
+      verification_steps: [item.result],
+    });
+    const useCase = (writer.use_cases as { use_cases: Array<{ branches: BlueprintRecord[] }> }).use_cases[0];
+    for (const item of expected) useCase.branches.push({
+      id: item.branch, scenario: item.result, expected_phase_seq: ['start', 'done'], linked_acceptance: [item.id],
+    });
+    fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint)); f.bind();
+
+    for (const file of ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml']) {
+      fs.rmSync(resolveFeatureArtifact(f.root, f.feature, file).actualPath, { force: true });
+    }
+    const files = materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
+    assert.deepEqual(files.map(file => path.basename(file)).sort(), ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml']);
+    const read = (file: string) => YAML.parse(fs.readFileSync(resolveFeatureArtifact(f.root, f.feature, file).actualPath, 'utf8'));
+    assert.deepEqual(read('contracts.yaml').state_management[0].ordered_steps, expected.map(item => item.result));
+    assert.deepEqual(read('acceptance.yaml').criteria.slice(1).map((row: BlueprintRecord) => [row.id, row.expected_result]),
+      expected.map(item => [item.id, item.result]));
+    assert.deepEqual(read('use-cases.yaml').use_cases[0].branches.slice(1).map((row: BlueprintRecord) => [row.id, row.linked_acceptance]),
+      expected.map(item => [item.branch, [item.id]]));
+  } },
   { name: '7d2c49e8 authoritative UI checkpoints and distinct app-test obligations project without inventing screen or requirement facts', run(f) {
     const doc = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
     const unit = YAML.parse(fs.readFileSync(f.cuFile, 'utf8'));

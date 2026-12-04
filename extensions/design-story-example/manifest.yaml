@@ -1,0 +1,23 @@
+schema_version: "2.0"
+kind: plugin
+name: design-story-example
+version: "1.0.2"
+framework_compat: ">=3.1.0"
+description: 从本地模拟单据取材，按本次请求成文并归档读回。
+bindings:
+  fetch-source:
+    at: component-design.before_source_binding@1
+    kind: action
+    ref: scripts/fetch-source.mjs
+    enabled_by_default: true
+  story-writing:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: story-writing.md
+    enabled_by_default: true
+  archive-story:
+    at: component-design.after_design_completion@1
+    kind: action
+    ref: scripts/archive-story.mjs
+    document: AR/story.md
+    enabled_by_default: true

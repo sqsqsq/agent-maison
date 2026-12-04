@@ -67,11 +67,23 @@ contribution_timings:
     description: Feature 检查后、收口前，由原 receipt gate 检查 MCP 的声明产物。
     consumer: check-receipt
     resources: [mcp]
+  - id: component-design.before_source_binding@1
+    scope: project
+    description: 原生设计前门核实本请求单据与来源选择后，在首次选择设计深度及绑定来源之前准备材料。
+    consumer: component-design 统一前门（直接或受管入口）
+    resources: [hook_script]
   - id: component-design.before_discovery@1
     scope: project
     description: 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。
     consumer: component-design 作者（直接或受管入口）
     resources: [knowledge_file, skill]
+  - id: component-design.after_design_completion@1
+    scope: project
+    description: 本单要求故事稿或归档时，在短设计正式绑定或完整设计准入后交付。
+    consumers:
+      knowledge_file: 受限的 Story 写作作者
+      hook_script: 设计交付协调器核权后调用
+    resources: [knowledge_file, hook_script]
 
 hook_ctx:
   type: object

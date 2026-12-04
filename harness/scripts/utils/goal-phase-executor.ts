@@ -175,6 +175,7 @@ function stoppedBeforeExecution(context: WorkUnitExecutionContext, controls?: Wo
 
 /** Derive the actual author unit from existing requests and design transaction originals. */
 export function authorUnit(context: WorkUnitExecutionContext, events: ReturnType<typeof loadAuthoritativeEvents>, before: number): string | undefined {
+  if (context.phase === 'design-publication-author') return `story:${context.feature}`;
   if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author') return 'implementation';
   try {
     const manifest = loadGoalRunManifestFromRun(context.projectRoot, context.runId, { feature: context.feature });

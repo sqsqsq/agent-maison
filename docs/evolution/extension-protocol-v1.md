@@ -119,8 +119,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `bindings.<绑定ID>.at` | 是 | — | 使用时点表中已发布且带版本的 ID。 |
 | `bindings.<绑定ID>.phase` | Feature 和 harness 时点必填，项目时点省略 | — | 使用当前 workflow 中的有效阶段。 |
 | `bindings.<绑定ID>.kind` | 是 | — | 按时点选择知识或动作。 |
-| `bindings.<绑定ID>.ref` | 是 | — | 知识和 lifecycle hook 填插件根相对路径。作者 Skill 或 checker MCP 贡献填对应 ID。 |
+| `bindings.<绑定ID>.ref` | 是 | — | 知识、lifecycle hook 及设计取材和归档动作填插件根相对路径。设计取材和归档脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。 |
 | `bindings.<绑定ID>.summary` | 可选 | — | 显示在知识索引中的摘要。 |
+| `bindings.<绑定ID>.document` | 仅 component-design.after_design_completion@1 的 action 必填 | — | 归档动作声明的单一 Markdown 正文路径，相对本需求目录。其他绑定不可声明。 |
 | `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关。 |
 | `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。 |
 | `activation` | 可选 | — | 由提供方定义准备、显式启用和退出的步骤。 |
@@ -149,7 +150,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `feature.before_phase_work@1` | Feature 作者动笔前准备输入，已声明 MCP 的产物随后由原 harness 检查。 | Feature，填有效 `phase` | Feature 作者 / harness checker | `knowledge_file`、`skill`、`mcp` |
 | `feature.before_phase_verify@1` | 普通 Feature checker 运行前，由原 harness 检查 MCP 的声明产物。 | Feature，填有效 `phase` | Feature harness checker | `mcp` |
 | `feature.after_phase_verify_before_close@1` | Feature 检查后、收口前，由原 receipt gate 检查 MCP 的声明产物。 | Feature，填有效 `phase` | check-receipt | `mcp` |
+| `component-design.before_source_binding@1` | 原生设计前门核实本请求单据与来源选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
 | `component-design.before_discovery@1` | 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。 | 项目，省略 `phase` | component-design 作者（直接或受管入口） | `knowledge_file`、`skill` |
+| `component-design.after_design_completion@1` | 本单要求故事稿或归档时，在短设计正式绑定或完整设计准入后交付。 | 项目，省略 `phase` | `knowledge_file`：受限的 Story 写作作者；`hook_script`：设计交付协调器核权后调用 | `knowledge_file`、`hook_script` |
 | `harness.pre_phase@1` | 普通检查分支开始时，阶段状态写为 running 之后。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.pre_check@1` | 普通检查开始时，在 checker 及其扩展产物检查之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.post_check@1` | 阶段 checker 结束后，违规分类之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
@@ -180,6 +183,25 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 ```
 
 `ability` 与 `binding` 使用本次发放的 ID。`status` 使用 `read`、`reused`、`generated`、`skipped` 或 `failed`。`artifacts` 填确已使用或生成的宿主根相对路径，无产物填写 `[]`。`reason` 说明实际动作、业务结果或具体缺口。准备输出列出本次已发放的输入，原签发请求及实际交回提供消费证据。由 checker 消费的贡献使用原 checker 报告。
+
+### 设计单据与 Story 的脚本接口
+
+通过 `/extension install <本地包目录>` 登记。取材提供方用 `component-design.before_source_binding@1` 声明一条 action。交付提供方用 `component-design.after_design_completion@1` 声明一条 knowledge 和一条 action。回传 action 的 `document` 指向本需求目录内唯一的正文 Markdown，例如 `AR/story.md`。知识指向包内 Markdown 写作说明，可链接包内模板。两类 action 的 `ref` 必须指向包内普通 `.mjs`，仅按当前真实时点执行，宿主不得覆盖成其他时点。现有 `component-design.before_discovery@1` 仍在来源与写集绑定后向设计作者提供原有知识和适用动作。
+
+脚本通过默认导出接收标准输入的 JSON 对象，可以异步返回一个 JSON 对象。脚本工作目录为插件根，子进程继承宿主环境变量，并由 runner 设置 `MAISON_EXTENSION_ROOT` 为插件根。凭据由宿主设施提供。stdout 由 runner 写单个结果，脚本日志、原始异常与凭据不可进入结果、项目材料和回执。
+
+Maison 为每次取材或归档脚本子进程设置 30 分钟（1,800,000 毫秒）的防挂死兜底。原请求有更早的绝对截止时以该截止为准，收到取消时中止脚本。默认兜底到期时返回 `waiting`，原因为 `action_timeout`。扩展宜为每次网络请求设置独立超时，远端平台不可达或缺少所需条件时，及时返回 `waiting`、脱敏的 `reason` 和 `unlock_condition` 并退出，由 Maison 从原请求恢复。管理器在脚本执行期间保留本包资源，脚本退出后可继续清理或升级。
+
+| 时点 | 输入 | 成功结果 |
+|---|---|---|
+| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
+| 回传 | `project_root`、`feature_dir`、`locator`、`blueprint_id`、`component_id`、`request_file`、`design`、`document`、`baseline`、`receipt_path`、`recover_only` | `{status:"success", receipt}`，其中 `receipt` 指向指定路径的脱敏读回回执 |
+
+除 `project_root` 外，所有传输路径相对宿主项目。物化条目中的 `source_sha256` 沿物化 schema 使用 `sha256:<64 hex>`，脚本归档往来的摘要使用 64 位小写十六进制。回传片段 `design` 带 `kind`（`compact` 或 `full`）、`revision`、`sha256`，完整设计另带 `review_sha256`；`document` 带 `path` 和 `sha256`。回执原样关联 `locator`、`blueprint_id`、`component_id`、`request_file`、`design`、`document`、`baseline`，并带已核实的 `readback: {revision, sha256}`。读回摘要与本次正文摘要一致才算完成。
+
+失败返回 `{status:"waiting"|"failed", reason, unlock_condition}`，`reason` 用短错误码。回传先核实际远端版本，保存备份后条件写，再读回。收到 `recover_only:true` 时仅查询之前的操作，已写成则补本地回执，确认未写返回 `reason:"not_written"`，远端版本冲突返回 `reason:"version_conflict"`、脱敏的解除条件及当前 `remote_version: {revision, sha256}`。Maison 用本单单号和这组读回事实显示可复制的覆盖确认语。恢复查询只使用此前已登记的正文摘要，当前稿变化不影响该查询。
+
+安装及检视反映声明和绑定选择。取材必须由本请求校验来源，归档必须从本次协调器和回执核对读回。完整运行与原生入口示例见 [宿主适配指南](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 
 ## 4. 生命周期里谁执行，怎样退出？
 

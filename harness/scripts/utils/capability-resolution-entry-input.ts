@@ -6,7 +6,7 @@ import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 import type { PhaseInputContext } from './capability-resolution';
 import { isExecutionSourceBasis, executionCompletionPhases } from './execution-scope';
 import type { FactsInvocationContext } from './context-facts';
-import { loadGoalManifestFromRun, resolveRequirementInput } from './goal-manifest';
+import { loadGoalManifestFromRun, resolveRequirementInput, parseUserDeadlineAt } from './goal-manifest';
 import { featureRequirementBinding } from './feature-track';
 import type { WorkflowSpec } from '../../workflow-loader';
 import * as fs from 'fs';
@@ -107,7 +107,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const raw = JSON.parse(fs.readFileSync(requestFile, 'utf8')) as Record<string, unknown>;
   const object = (value: unknown, label: string): Record<string, unknown> => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`); return value as Record<string, unknown>; };
   const keys = (value: Record<string, unknown>, allowed: string[], label: string): void => { for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${label}: unknown field ${key}`); };
-  object(raw, 'request'); keys(raw, ['schema_version', 'phase', 'requested_result', 'targets', 'baseline', 'inputs', 'allowed_test_writes', 'intake_context', 'origin_gap', 'requirement_sources', 'origin_request', 'blueprint', 'design_target'], 'request');
+  object(raw, 'request'); keys(raw, ['schema_version', 'phase', 'requested_result', 'targets', 'baseline', 'inputs', 'allowed_test_writes', 'intake_context', 'origin_gap', 'requirement_sources', 'origin_request', 'blueprint', 'design_target', 'external_source', 'user_deadline_at'], 'request');
   if (raw.origin_gap !== undefined && (typeof raw.origin_gap !== 'string' || !raw.origin_gap.trim() || raw.intake_context !== undefined)) throw new Error('origin_gap只表示无法定位原生来源的局部请求');
   let intake: import('./request-intake').RequestIntake | undefined;
   let submitted: import('./request-intake').RequestIntake | undefined;
@@ -124,6 +124,11 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     }
   }
   const design = options.phase === 'component-design';
+  if (!design && raw.user_deadline_at !== undefined) throw new Error('user_deadline_at belongs to the original component design request');
+  const userDeadlineAt = parseUserDeadlineAt(raw.user_deadline_at);
+  if (!design && raw.external_source !== undefined) throw new Error('external_source belongs to the original component design request');
+  const externalSource = raw.external_source === undefined ? undefined
+    : (require('./design-source-acquisition') as typeof import('./design-source-acquisition')).readExternalDesignSource(raw.external_source);
   if (raw.design_target !== undefined) {
     if (!design || typeof raw.design_target !== 'string') throw new Error('design_target requires a project-relative component design path');
     realRequestPath(root, raw.design_target, 'design_target');
@@ -316,6 +321,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     targets: requestedTargets, baseline, inputs: Object.fromEntries(Object.entries(inputs).map(([id, file]) => [id, path.relative(root, file).replace(/\\/g, '/')])),
     allowed_test_writes: allowed,
     ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}),
+    ...(externalSource ? { external_source: externalSource } : {}),
+    ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
     ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
   const hash = (request: object, paths: string[]) => crypto.createHash('sha256').update(stableStringify({
     request, bindings: bindings.filter(binding => paths.includes(binding.path) && !allowed.includes(binding.path)), inputBindings,

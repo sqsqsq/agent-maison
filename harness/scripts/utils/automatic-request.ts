@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import * as crypto from 'crypto';
-import { readRequestIntake, resolveRequestSessionReference, intakeIdentity, type RequestIntake } from './request-intake';
+import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake } from './request-intake';
 import { compareRequestContent, deriveContentImpact, type RequestComparison } from './content-impact';
 import { standaloneReportDir } from './standalone-report-dir';
 import { realProjectPath } from './project-relative-path';
@@ -17,6 +17,8 @@ import { componentBlueprintPath } from './component-blueprint-path';
 import { loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
+import { parseUserDeadlineAt } from './goal-manifest';
+import { acquireExternalDesignSource, checkDesignSourceTransport, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, type ExternalDesignSource } from './design-source-acquisition';
 
 /** Project original request obligations from the same acceptance and current product impact. */
 export function requestTestingScope(projectRoot: string, intake: RequestIntake | undefined, acceptance: AcceptanceSpec, acceptanceIds: readonly string[], comparison?: RequestComparison) {
@@ -60,7 +62,7 @@ export function applyDesignGoalControl(intake: RequestIntake, controls: readonly
 
 export function resumeAcceptedDesignIntake(projectRoot: string, submitted: RequestIntake | undefined,
   origin: ReturnType<typeof readDesignGoalOrigin>): RequestIntake | undefined {
-  if (!submitted) return undefined;
+  if (!submitted || submitted.design_intent) return undefined;
   const verified = origin.controls.find(source => source.session_ref === submitted.session_ref && source.user?.id === submitted.user?.id
     && source.user.text === submitted.user.text);
   if (!verified?.user || !submitted.session_id || typeof submitted.session_ref !== 'string') return undefined;
@@ -132,14 +134,78 @@ export interface DesignRequestOptions {
   requirementSources?: string[]; readonly?: boolean;
   write?: DesignPreparationWrite;
   originRequest?: string;
+  externalSource?: ExternalDesignSource;
+  userDeadlineAt?: string;
 }
 export interface PreparedDesignRequest {
   requestFile: string; reportDir: string; intake?: RequestIntake;
   sourceRefs: string[]; currentScopeItems: CurrentScopeItem[]; originGap?: string;
+  componentId?: string;
+  originRequest?: string;
+  userDeadlineAt?: string;
+  externalSource?: ExternalDesignSource; materialSources?: string[]; formalRequirementItems?: string[];
+  replacedSourceItems?: CurrentScopeItem[];
+  intentOnly?: true;
+}
+
+/** External I/O belongs to the front door. Ordinary checks only revalidate the accepted batch. */
+export async function prepareDesignRequestWithSource(options: DesignRequestOptions & {
+  designIntent?: string | DesignIntentProposal;
+  externalSourceTransport?: string; deadline?: string; signal?: AbortSignal;
+  allowExternalAcquisition?: boolean;
+}): Promise<PreparedDesignRequest> {
+  options = { ...options, userDeadlineAt: earliestDesignDeadline(options.userDeadlineAt, options.deadline) };
+  const located = prepareDesignRequest({ ...options, readonly: true });
+  const managed = require('../../../agents/shared/goal-execution-signal.cjs').hasGoalExecutionSignal(process.env)
+    || Boolean(process.env.MAISON_EXTENSION_ROOT);
+  if (options.allowExternalAcquisition === false || managed && !options.originRequest) {
+    if (options.designIntent !== undefined || options.externalSourceTransport !== undefined) throw new Error('指认须由原请求的独立 --prepare-source 受理。');
+    if (located.externalSource && located.originGap) return located;
+    if (located.externalSource && located.userDeadlineAt && Date.parse(located.userDeadlineAt) <= Date.now()) {
+      return { ...located, originGap: '原请求硬截止已到' };
+    }
+    return prepareDesignRequest({ ...options, readonly: false });
+  }
+  const proposed = parseDesignIntent(options.designIntent);
+  if (proposed && (managed || options.originRequest || !located.intake)) throw new Error('未核到独立原请求入口的真实用户消息指认。');
+  const accepted = proposed && located.intake ? acceptDesignIntent({ ...options, intake: located.intake, proposal: proposed,
+    resolveSource: quote => resolveDesignSourceSelection(options, proposed.source, quote, located.intake?.design_intent?.source),
+  }) : located.intake?.design_intent;
+  if (accepted?.blueprint_id !== undefined && accepted.blueprint_id !== options.blueprintId) throw new Error('本次设计意图已绑定其它蓝图。');
+  checkDesignSourceTransport(options.externalSourceTransport, accepted?.source);
+  const root = fs.realpathSync(options.projectRoot);
+  const stable = { ...options, projectRoot: root, requestFile: path.relative(root, located.requestFile),
+    reportDir: path.relative(root, located.reportDir), readonly: false };
+  const sameSource = accepted?.source?.locator === located.externalSource?.locator
+    && accepted?.source?.plugin_id === located.externalSource?.plugin_id;
+  if (proposed && located.intake?.design_intent && sameSource && (!located.externalSource || located.componentId)) {
+    return { ...prepareDesignRequestInternal(stable, accepted), intentOnly: true };
+  }
+  if (located.originRequest && !options.originRequest) {
+    if (proposed && !sameSource) throw new Error('本单已进入原 Goal，由其协调器准备变更的外部来源；沿原 Goal 续办。');
+    return prepareDesignRequestInternal(stable, accepted);
+  }
+  if (!accepted?.source || !located.intake) return prepareDesignRequestInternal(stable, accepted);
+  const intake = { ...located.intake, design_intent: accepted };
+  const externalSource = await acquireExternalDesignSource({ ...located, intake, projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId }, {
+    retained: located.externalSource, deadline: located.userDeadlineAt, signal: options.signal,
+    persist: source => { prepareDesignRequestInternal({ ...stable, write: undefined, externalSource: source }, accepted); },
+  });
+  const prepared = prepareDesignRequestInternal({ ...stable, write: undefined, externalSource }, accepted);
+  return prepared.userDeadlineAt && Date.parse(prepared.userDeadlineAt) <= Date.now() && !prepared.originGap
+    ? { ...prepared, originGap: '原请求硬截止已到' } : prepared;
+}
+
+function earliestDesignDeadline(...values: unknown[]): string | undefined {
+  return values.map(parseUserDeadlineAt).filter((value): value is string => value !== undefined).sort()[0];
 }
 
 /** Same request carrier, genuine design subject; no verification phase or Feature is invented. */
 export function prepareDesignRequest(options: DesignRequestOptions): PreparedDesignRequest {
+  return prepareDesignRequestInternal(options);
+}
+
+function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: AcceptedDesignIntent): PreparedDesignRequest {
   const root = fs.realpathSync(options.projectRoot);
   const existingFile = options.requestFile ? realProjectPath(root, options.requestFile, 'design request') : undefined;
   let previous = existingFile && fs.existsSync(existingFile) ? JSON.parse(fs.readFileSync(existingFile, 'utf8')) as Record<string, unknown> : undefined;
@@ -182,7 +248,11 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
     intake = resumeAcceptedDesignIntake(root, previous?.intake_context as RequestIntake | undefined, origin);
     if (intake) originGap = undefined;
   } else if (intake && origin) intake = applyDesignGoalControl(intake, origin.controls);
+  if (intake && accepted) intake = { ...intake, design_intent: accepted };
+  const userDeadlineAt = earliestDesignDeadline(previous?.user_deadline_at, options.userDeadlineAt, origin?.manifest.user_deadline_at);
   const retained = previous?.intake_context as RequestIntake | undefined;
+  const retainedIntentUnverified = Boolean(retained?.design_intent && !intake);
+  if (retainedIntentUnverified) options = { ...options, readonly: true };
   if (intake?.policy.selected === 'unknown' && previous?.blueprint && retained?.policy.blueprint === 'compact'
     && !Object.values(intake.facts).some(fact => fact.value === 'unknown' && fact.sources.length)
     && retained.session_id === intake.session_id && retained.user.id === intake.user.id) {
@@ -190,29 +260,59 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
   }
   const sourceRefs: string[] = [];
   const sourceGaps: string[] = [];
+  if (retainedIntentUnverified) sourceGaps.push(`已受理意图的原生用户原件暂不可核，保留原请求：${originGap ?? '原话不可用'}`);
   const nativeUsers = intake ? intake.user_messages ?? [intake.user] : [];
+  const nativeSourceName = (message: RequestIntake['user']) => `user-${crypto.createHash('sha256').update(message.id + '\n' + message.text).digest('hex').slice(0, 24)}.txt`;
+  const externalSource = options.externalSource ?? readExternalDesignSource(previous?.external_source);
+  const canonicalBlueprint = componentBlueprintPath(root, options.blueprintId);
+  const designTargetPath = path.relative(root, canonicalBlueprint).replace(/\\/g, '/');
+  if (intake?.design_intent && intake.design_intent.blueprint_id !== options.blueprintId
+    || externalSource && previous?.design_target && previous.design_target !== designTargetPath) {
+    throw new Error('本次取材已绑定其它蓝图，须用原请求的蓝图地址');
+  }
+  let verifiedExternal: ReturnType<typeof verifyExternalDesignSource> | undefined;
+  const externalContext = { projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId, requestFile, reportDir, intake };
+  if (externalSource) try {
+    verifiedExternal = verifyExternalDesignSource(externalContext, externalSource);
+  } catch (error) { sourceGaps.push((error as Error).message); }
+  if (intake && verifiedExternal && !intake.control.fixed && !hasCurrentSourceJudgments(intake, externalSource!, verifiedExternal)) {
+    const { resolveDeliveryPolicy } = require('./execution-scope') as typeof import('./execution-scope');
+    const facts = Object.fromEntries(Object.keys(intake.facts).map(key => [key,
+      { value: 'unknown', reason: '需沿当前取材批次核实', sources: [] }])) as unknown as RequestIntake['facts'];
+    intake = { ...intake, facts, policy: resolveDeliveryPolicy(facts) };
+  }
   const declared = options.requirementSources ?? previous?.requirement_sources as string[] | undefined
-    ?? (origin ? origin.manifest.requirement_source_files?.length ? origin.manifest.requirement_source_files : [origin.reference + '#requirement'] : undefined);
+    ?? (origin ? origin.manifest.requirement_source_files?.length ? origin.manifest.requirement_source_files
+      : externalSource ? undefined : [origin.reference + '#requirement'] : undefined);
+  const correctedId = intake?.design_intent?.evidence.user_id;
+  const correction = nativeUsers.find(message => message.id === correctedId && message.id !== intake?.user.id);
+  const correctionName = correction && nativeSourceName(correction);
   if (declared?.length) for (const source of declared) {
     const [sourcePath, ...fragment] = source.split('#');
     const file = realProjectPath(root, sourcePath, 'requirement source');
     const relative = path.relative(root, file).replace(/\\/g, '/') + (fragment.length ? '#' + fragment.join('#') : '');
     const generated = isInsideReport(reportDir, file) && path.basename(file).startsWith('user-');
-    const nativeInput = generated ? nativeUsers.find(message => path.basename(file) === `user-${crypto.createHash('sha256').update(message.id + '\n' + message.text).digest('hex').slice(0, 24)}.txt`) : undefined;
+    if (generated && path.basename(file) === correctionName) continue;
+    const nativeInput = generated ? nativeUsers.find(message => path.basename(file) === nativeSourceName(message)) : undefined;
     if (!options.readonly && nativeInput && !fs.existsSync(file)) { fs.mkdirSync(path.dirname(file), { recursive: true }); publish(file, nativeInput.text); }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { sourceGaps.push(`需求原始输入尚不可读：${relative}`); continue; }
     if (!options.readonly && nativeInput && fs.readFileSync(file, 'utf8') !== nativeInput.text) publish(file, nativeInput.text);
     if (generated && intake && !nativeUsers.some(message => fs.readFileSync(file, 'utf8') === message.text)) sourceGaps.push(`稳定原文与已核user不一致：${relative}`);
-    else if (!generated && intake && !origin && !previous && !nativeUsers.some(user => user.text.replace(/\\/g, '/').includes(relative))) {
+    else if (!generated && intake && (!origin && !previous || externalSource) && !nativeUsers.some(user => user.text.replace(/\\/g, '/').includes(relative))) {
       sourceGaps.push(`需求文件未由本请求真实用户指向：${relative}`);
     }
     sourceRefs.push(relative);
   }
   // Preserve exact, immutable native input bytes; later user corrections add their own input,
   // whereas changing facts/targets never rewrites the requirement or hashes mutable request JSON.
-  const inlineUsers = origin ? [] : sourceRefs.length ? nativeUsers.filter(message => message.id !== intake?.user.id) : nativeUsers;
+  const knownUsers = new Set(retained?.design_intent ? (retained.user_messages ?? []).map(user => user.id) : []);
+  const retainedInlineNames = new Set(sourceRefs.map(source => path.posix.basename(source)));
+  const businessUsers = nativeUsers.filter(message => message.id === intake?.user.id || message.id !== correctedId
+    && (!knownUsers.has(message.id) || retainedInlineNames.has(nativeSourceName(message))));
+  const inlineUsers = externalSource ? businessUsers
+    : origin ? [] : sourceRefs.length ? businessUsers.filter(message => message.id !== intake?.user.id) : businessUsers;
   for (const message of inlineUsers) {
-    const name = `user-${crypto.createHash('sha256').update(message.id + '\n' + message.text).digest('hex').slice(0, 24)}.txt`;
+    const name = nativeSourceName(message);
     const source = realProjectPath(root, path.relative(root, path.join(reportDir, name)), 'native user input');
     if (!options.readonly) { fs.mkdirSync(reportDir, { recursive: true }); if (!fs.existsSync(source) || fs.readFileSync(source, 'utf8') !== message.text) publish(source, message.text); }
     if (!fs.existsSync(source)) sourceGaps.push('稳定原文尚未准备；在同一check调用中准备来源后重验');
@@ -221,15 +321,18 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
     if (!sourceRefs.includes(relative)) sourceRefs.push(relative);
   }
   if (sourceGaps.length) originGap = sourceGaps.join('；');
+  const localItems = prepareBlueprintSourceItems(root, sourceRefs, intake?.user.at
+    ?? (verifiedExternal ? String(verifiedExternal.items[0].provenance.observed_at) : new Date().toISOString()));
+  if (verifiedExternal?.items.some(item => localItems.some(local => item.item_id === local.item_id))) throw new Error('物化条目 ID 与本请求本地来源冲突');
   if (!options.readonly) {
     fs.mkdirSync(reportDir, { recursive: true });
-    const canonicalBlueprint = componentBlueprintPath(root, options.blueprintId);
-    const relativeBlueprint = path.relative(root, canonicalBlueprint).replace(/\\/g, '/');
-    const namedByUser = nativeUsers.some(user => user.text.replace(/\\/g, '/').includes(relativeBlueprint));
-    const designTarget = previous?.design_target ?? (!fs.existsSync(canonicalBlueprint) || namedByUser ? relativeBlueprint : undefined);
+    const namedByUser = nativeUsers.some(user => user.text.replace(/\\/g, '/').includes(designTargetPath));
+    const designTarget = previous?.design_target ?? (intake?.design_intent || externalSource || namedByUser || !fs.existsSync(canonicalBlueprint) ? designTargetPath : undefined);
     const raw = { schema_version: '1.0', phase: 'component-design', requested_result: origin?.manifest.requirement ?? intake?.user.text ?? '设计原请求来源未核',
       targets: { files: intake?.targets ?? options.targets ?? [], tests: [] }, baseline: previous?.baseline ?? { head: 'WORKTREE' },
       inputs: {}, allowed_test_writes: [], requirement_sources: sourceRefs, ...(designTarget ? { design_target: designTarget } : {}), ...(origin ? { origin_request: origin.reference } : {}),
+      ...(externalSource ? { external_source: externalSource } : {}),
+      ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
       ...(intake ? { intake_context: intake } : { origin_gap: originGap ?? '原生用户来源未核' }), ...(previous?.blueprint ? { blueprint: previous.blueprint } : {}) };
     const old = fs.existsSync(requestFile) ? fs.readFileSync(requestFile) : undefined;
     try {
@@ -238,7 +341,20 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
       prepareRequestInput({ projectRoot: root, frameworkRoot: options.frameworkRoot, phase: 'component-design', requestFile: path.relative(root, requestFile), reportDir: path.relative(root, reportDir) });
     } catch (error) { if (old) fs.writeFileSync(requestFile, old); else if (fs.existsSync(requestFile)) fs.unlinkSync(requestFile); throw error; }
   } else if (!previous) originGap = originGap ?? '原component-design request尚不存在';
-  return { requestFile, reportDir, intake, sourceRefs, currentScopeItems: prepareBlueprintSourceItems(root, sourceRefs, intake?.user.at ?? new Date().toISOString()), ...(originGap ? { originGap } : {}) };
+  const items = [...verifiedExternal?.items ?? [], ...localItems];
+  return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])],
+    currentScopeItems: items, ...(originGap ? { originGap } : {}), ...(origin ? { originRequest: origin.reference } : {}),
+    ...(userDeadlineAt ? { userDeadlineAt } : {}),
+    ...(externalSource ? { externalSource } : {}),
+    ...(verifiedExternal ? { componentId: verifiedExternal.componentId, materialSources: verifiedExternal.materialSources, formalRequirementItems: verifiedExternal.formalItems,
+      replacedSourceItems: replacedMaterializationItems(externalContext, externalSource!) } : {}) };
+}
+
+function hasCurrentSourceJudgments(intake: RequestIntake, source: ExternalDesignSource, material: NonNullable<ReturnType<typeof verifyExternalDesignSource>>): boolean {
+  const references = new Set([source.materialization, ...material.materialSources, ...material.items.map(item => item.source_ref.split('#', 1)[0])]);
+  const judgments = Object.values(intake.facts);
+  return judgments.every(fact => !fact.reason.endsWith('尚无带来源的调研判断'))
+    && judgments.some(fact => fact.sources.some((file: string) => references.has(file)));
 }
 function isInsideReport(root: string, file: string): boolean { const relative = path.relative(root, file); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 
@@ -255,7 +371,8 @@ export function bindDesignRequestBlueprint(options: { projectRoot: string; frame
   const ref = { artifact: 'component-blueprint@1' as const, component_id: String(blueprint.component_id), blueprint_id: options.blueprintId,
     revision: Number(blueprint.revision), source_fingerprint: String(blueprint.source_fingerprint), artifact_sha256: loaded.artifactSha256,
     target: { kind: 'blueprint' as const, id: options.blueprintId } };
-  resolveComponentBlueprintRef(options.projectRoot, ref, loaded, { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems });
+  resolveComponentBlueprintRef(options.projectRoot, ref, loaded, { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems,
+    requestExternalSource: !!prepared.externalSource });
   const content = selectBlueprintRequestContent(blueprint);
   const criteria = (content.acceptance?.criteria ?? []) as Array<{ id?: string }>;
   const available = criteria.map(criterion => criterion.id).filter((id): id is string => typeof id === 'string');

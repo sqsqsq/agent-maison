@@ -50,6 +50,7 @@ import {
   type GoalBudget,
   type UnattendedContract,
   computeManifestIdentityFields,
+  parseUserDeadlineAt,
   diffManifestIdentityFields,
   type AdapterModelPin,
   type RunAdapterProvenance,
@@ -83,7 +84,8 @@ import { resolveFeatureTrack } from './utils/runtime-policy';
 import { validateMinimumAssurance } from './utils/skill-contract';
 import { loadGoalCapability, routeGoalCapability } from './utils/goal-adapter-capability';
 import { loadInertLegacyFidelityIntentSsot } from './utils/fidelity-shared';
-import { designDeliveryNextStep, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
+import { designDeliveryNextStep, designSourceFrontDoorResult, prepareDesignDeliverySource, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
+import { designPublicationSummary } from './utils/design-publication';
 import { findInitialDesignRun, InitialDesignBirthBusy, prepareInitialDesignRun, projectInitialDesignDelivery, initialDesignPhasePolicy, initialDesignRequestOptions, initialDesignScopeActionIssues, readInitialDesignWriteEvents, resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
 import { unresolvedPhaseWrites } from './utils/phase-write-boundary';
 import type { ProviderRef } from './utils/types';
@@ -115,6 +117,7 @@ export async function runGoalModeInSession(
   });
 }
 export interface PrepareGoalModeRunOptions {
+  externalRequest?: Awaited<ReturnType<typeof prepareDesignDeliverySource>>;
   projectRoot: string;
   frameworkRoot: string;
   feature: string;
@@ -200,6 +203,8 @@ export function prepareGoalModeRun(options: PrepareGoalModeRunOptions): {
   if (initial || previousInitial || next) {
     const prepared = prepareInitialDesignRun({ ...options, feature,
       sessionRef: (next?.type === 'design_preparation_required' ? next.materials.session_ref : options.sessionRef?.trim()) || undefined,
+      ...(options.externalRequest?.intake?.design_intent && !options.externalRequest.originRequest
+        ? { sourceRequestFile: path.relative(options.projectRoot, options.externalRequest.requestFile).replace(/\\/g, '/') } : {}),
       visualProviderPin: options.visualProviderPin ?? (!previousInitial ? resolveUnattendedVisualProviderPin(loadLocalConfig(options.projectRoot), options.frameworkRoot).pin : undefined) });
     const continuation: RunContinuationDecision = prepared.created
       ? prepared.continuation ?? { kind: 'fresh', explicit: false, reason: '原始正式请求进入同一受管设计段' }
@@ -1067,7 +1072,7 @@ async function main(): Promise<void> {
       'impact-behavior-change', 'impact-reason', 'impact-basis',
       // f9c2e6b4 t4：与 goal-runner 同名同义，共用同一读取函数（相对路径按 projectRoot 解析）
       'requirement-file', 'manifest', 'supersede', 'session-ref',
-      'user-deadline-at', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id',
+      'user-deadline-at', 'design-intent', 'external-source', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id',
       'visual-adapter', 'visual-model', 'visual-provider', 'visual-reasoning', 'visual-model-config',
     ],
     boolean: ['force', 'force-takeover', 'prepare-run', 'prepare-scope', 'overwrite', 'help', 'next', 'authorize-autonomy', 'override-manifest', 'override-start', 'override-end', 'execute-request', 'observe', 'interrupt'],
@@ -1076,7 +1081,7 @@ async function main(): Promise<void> {
     console.log(
       'Usage: goal-mode-entry.ts --feature <f> --run-id <id> --adapter <name> ' +
       '--run-mode attended [--project-root <root>] [--framework-root <framework>] [--force-takeover]\n' +
-      'Fresh attended run: add --prepare-run --requirement "<text>" (optionally --run-id/--start/--end; --force records an operator override).\n' +
+      'Fresh attended run: add --prepare-run --requirement "<text>" (optionally --design-intent <json>, --external-source <plugin-id>:<locator>, --run-id/--start/--end; --force records an operator override).\n' +
       'Original request continuation: --prepare-run --supersede <current-run-id> preserves the audited request, real results and explicit user deadline.\n' +
       'Fresh full delivery needs no feature.yaml: --prepare-scope projects design/CU preparation; --prepare-run enters the same original-request runtime.\n' +
       'Run from the selected project framework/harness; --requirement-file paths are relative to --project-root.\n' +
@@ -1122,6 +1127,9 @@ async function main(): Promise<void> {
   const runMode = String(argv['run-mode'] ?? '').trim();
   const prepareRun = Boolean(argv['prepare-run']);
   const prepareScope = Boolean(argv['prepare-scope']);
+  if (!prepareRun && (argv['design-intent'] !== undefined || argv['external-source'] !== undefined)) {
+    throw new Error('--design-intent 和 --external-source 只用于原请求新开的 --prepare-run。');
+  }
   // 两件事、两步走：候选生成在出生**前**，创建 run 在出生**时**。同时给出即拒绝——
   // 否则 prepare-run 先执行、prepare-scope 被静默忽略，用户以为只生成了候选却已经建了 run。
   if (prepareRun && prepareScope) throw new Error('[goal-mode-entry] --prepare-scope 与 --prepare-run 互斥：先生成候选、核对投影后再单独创建 run');
@@ -1186,17 +1194,34 @@ async function main(): Promise<void> {
       supersede: (Array.isArray(argv.supersede) ? argv.supersede : argv.supersede ? [argv.supersede] : []).map(String),
       autonomyAuthorized: Boolean(argv['authorize-autonomy']),
     };
-    let prepared: ReturnType<typeof prepareGoalModeRun>;
-    const until = Date.now() + 10_000;
-    for (;;) {
-      try { prepared = prepareGoalModeRun(prepareOptions); break; }
-      catch (error) {
-        if (!(error instanceof InitialDesignBirthBusy) || Date.now() >= until) throw error;
-        await new Promise(resolve => setTimeout(resolve, 50));
+    const afterInitialBirth = async <T>(operation: () => T): Promise<T> => {
+      const until = Date.now() + 10_000;
+      for (;;) {
+        try { return operation(); }
+        catch (error) {
+          if (!(error instanceof InitialDesignBirthBusy) || Date.now() >= until) throw error;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      }
+    };
+    const existingDesign = await afterInitialBirth(() => findInitialDesignRun({ projectRoot, feature, requirement: prepareOptions.requirement }));
+    if (!existingDesign || prepareOptions.supersede?.length) {
+      const externalRequest = await prepareDesignDeliverySource({ ...prepareOptions, externalSourceTransport: argv['external-source'], designIntent: argv['design-intent'],
+        deadline: parseUserDeadlineAt(prepareOptions.userDeadlineAt) });
+      const frontDoor = !externalRequest?.originRequest ? designSourceFrontDoorResult(projectRoot, externalRequest) : undefined;
+      if (frontDoor) { console.log(JSON.stringify(frontDoor, null, 2)); return; }
+      if (externalRequest?.intake?.design_intent) {
+        prepareOptions.externalRequest = externalRequest;
+        prepareOptions.sessionRef = externalRequest.intake?.session_ref;
+        if (externalRequest.externalSource || !prepareOptions.requirement.trim()) {
+          prepareOptions.requirement = externalRequest.intake.user.text;
+        }
+        prepareOptions.userDeadlineAt = externalRequest.userDeadlineAt;
       }
     }
+    const prepared = await afterInitialBirth(() => prepareGoalModeRun(prepareOptions));
     const launch = { projectRoot, frameworkRoot, feature: prepared.manifest.feature, runId: prepared.manifest.run_id,
-      adapter, runMode, sessionRef: argv['session-ref'], overrideManifest: Boolean(argv['override-manifest']),
+      adapter, runMode, sessionRef: prepareOptions.sessionRef, overrideManifest: Boolean(argv['override-manifest']),
       authorization: { mode: 'goal_mode' as const, autonomyAuthorized: Boolean(argv['authorize-autonomy']) } };
     const detached = await detachFromGoalMode(launch, prepared.manifest, goalTransportSelection(launch, prepared.manifest));
     if (detached) {
@@ -1211,6 +1236,7 @@ async function main(): Promise<void> {
       run_dir: prepared.runDir,
       // plan 4e6fb3b6 §7：fresh = 新出生；rejoin = 同一任务的未终局 run，附着它继续（条件是否解除由原检查判断）
       continuation: prepared.continuation.kind,
+      publication: designPublicationSummary(prepareOptions.externalRequest),
       next: 'rerun with --next and this run id; re-pass any still-valid explicit launch authorization',
     }));
     return;

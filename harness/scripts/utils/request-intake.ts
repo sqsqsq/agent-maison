@@ -28,10 +28,12 @@ const native = require('../../../agents/shared/native-request.cjs') as {
 };
 
 export interface RequestIntake {
+  user_control_verified?: false;
   session_ref: string;
   session_id: string;
   user: { id: string; text: string; at?: string; line: number };
   user_messages?: Array<{ id: string; text: string; at?: string; line: number }>;
+  design_intent?: AcceptedDesignIntent;
   boundary: { origin_user_id: string; explanation: string; source_line: number };
   /** Readable on old carriers. Ordinary intake no longer collects a read inventory. */
   front_door_loaded?: boolean;
@@ -48,6 +50,170 @@ export interface RequestIntake {
   source_results?: Array<{ detail: string; paths: string[] }>;
   content_fingerprint: string;
   gaps: string[];
+}
+
+export interface DesignIntentProposal {
+  user_id: string;
+  session_ref?: string;
+  source?: { plugin_id?: string; locator: string };
+  publication: 'none' | 'local' | 'archive';
+  archive_locator?: string;
+  archive_override?: { revision: string; sha256: string };
+  design_only?: true;
+  source_only?: true;
+  construction_waits_for_approval?: boolean;
+}
+
+export interface AcceptedDesignIntent extends Omit<DesignIntentProposal, 'user_id' | 'session_ref' | 'source' | 'archive_locator' | 'construction_waits_for_approval'> {
+  blueprint_id: string;
+  source?: { plugin_id: string; locator: string };
+  construction_waits_for_approval?: true;
+  evidence: { session_ref: string; user_id: string; quote: string };
+}
+
+const designPluginId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const nonblank = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+
+export function parseDesignIntent(value: unknown): DesignIntentProposal | undefined {
+  if (value === undefined) return undefined;
+  const input = (typeof value === 'string' ? JSON.parse(value) : value) as DesignIntentProposal;
+  if (!input || typeof input !== 'object' || !nonblank(input.user_id) || /[#\r\n\0]/.test(input.user_id)
+    || input.session_ref !== undefined && (!nonblank(input.session_ref) || !input.session_ref.includes('#'))
+    || !['none', 'local', 'archive'].includes(input.publication)
+    || (input.publication === 'archive' ? !nonblank(input.archive_locator) : input.archive_locator !== undefined)
+    || input.archive_override !== undefined && (input.publication !== 'archive' || !input.archive_override
+      || !nonblank(input.archive_override.revision) || /[\r\n\0]/.test(input.archive_override.revision)
+      || typeof input.archive_override.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.archive_override.sha256))
+    || input.source !== undefined && (!input.source || !nonblank(input.source.locator) || input.source.locator !== input.source.locator.trim()
+      || /[\r\n\0]/.test(input.source.locator) || input.source.plugin_id !== undefined && (!nonblank(input.source.plugin_id) || !designPluginId.test(input.source.plugin_id)))
+    || input.design_only !== undefined && input.design_only !== true
+    || input.source_only !== undefined && (input.source_only !== true || input.publication !== 'none' || input.design_only || input.construction_waits_for_approval)
+    || input.construction_waits_for_approval !== undefined && typeof input.construction_waits_for_approval !== 'boolean') {
+    throw new Error('--design-intent 需要原生 user_id、publication 及本单的合法来源指认。');
+  }
+  return input;
+}
+
+const designQuoteEnds: Record<string, string> = { '“': '”', '‘': '’', '「': '」', '『': '』', '«': '»', '＂': '＂', '"': '"', "'": "'" };
+const designQuotedSpans = /(?<backticks>`+)[\s\S]*?\k<backticks>|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|«[^»]*(?:»|$)|＂[^＂]*(?:＂|$)|"(?:\\.|[^"\\\r\n])*(?:"|$)|(?<![A-Za-z])'(?:\\.|[^'\\\r\n])*(?:'|$)/gmu;
+// For locator evidence, a longer run inside a code span cannot close the span.
+const designLocatorQuotedSpans = new RegExp(
+  /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|/.source + designQuotedSpans.source, designQuotedSpans.flags);
+
+function unquotedDesignText(text: string, locator?: string): string {
+  const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '\n')
+    .replace(/^[\x20\t]*(?:>|&gt;).*|^(?: {4}|\t).*/gm, '\n');
+  if (locator === undefined) return prose.replace(designQuotedSpans, '\n');
+  return prose.replace(designLocatorQuotedSpans, (span: string, backticks?: string) => {
+    const open = backticks ?? span[0];
+    const close = backticks ?? designQuoteEnds[open];
+    return close && span === `${open}${locator}${close}` ? span : '\n';
+  });
+}
+
+function hasExactDesignToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9_-])(?<![A-Za-z0-9_-]\\.)${escaped}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`, 'u').test(text);
+}
+
+export function designIntentHasUnquotedToken(text: string, token: string): boolean {
+  return hasExactDesignToken(unquotedDesignText(text), token);
+}
+
+export function designIntentHasToken(text: string, locator: string): boolean {
+  return hasExactDesignToken(unquotedDesignText(text, locator), locator);
+}
+
+function designIntentUser(session: NativeSession, origin: NativeMessage, userId: string): NativeMessage | undefined {
+  if (session.userControlVerified === false || session.gaps?.some(gap => gap.includes('history_base'))) return undefined;
+  const matches = session.messages.filter(message => message.role === 'user' && message.id === userId && message.line >= origin.line);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function validateDesignIntentQuote(proposal: DesignIntentProposal, quote: string, locator?: string, blueprintId?: string): void {
+  if (locator && !designIntentHasToken(quote, locator)) {
+    throw new Error('已核用户原话未在正文逐字写出同一单号，无法指向本单。请沿原请求在真实用户正文中直接写出单号，或用成对的行内引号或反引号只包住单号。');
+  }
+  if (!locator && blueprintId && !designIntentHasUnquotedToken(quote, blueprintId)) {
+    throw new Error('已核用户原话未逐字、未引用地指向本单。请沿原请求使用在正文直接写出同一蓝图 ID 的真实用户消息。');
+  }
+  const prose = unquotedDesignText(quote);
+  if (proposal.publication === 'archive' && !/归档|送审/.test(prose)) {
+    throw new Error('归档指认缺少未引用的用户原话“归档”或“送审”。');
+  }
+  if (proposal.archive_override) {
+    const approval = /(?:同意|确认|授权)[^。！？!?；;]*覆盖|覆盖[^。！？!?；;]*(?:同意|确认|授权)/.test(prose);
+    const refusal = /(?:不(?:再|予)?\s*(?:同意|确认|授权)|拒绝|不要|不得|禁止|未经同意)[^。！？!?；;]*覆盖|覆盖[^。！？!?；;]*(?:不同意|拒绝)/.test(prose);
+    if (!approval || refusal || !hasExactDesignToken(quote, proposal.archive_override.revision)
+      || !hasExactDesignToken(quote, proposal.archive_override.sha256)) {
+      throw new Error('覆盖冲突须在真实用户原话核对明确同意、远端版本和摘要。');
+    }
+  }
+}
+
+function designIntentMessage(root: string, originSession: NativeSession, origin: NativeMessage, userId: string, reference?: string) {
+  const session = reference ? native.readNativeSession(reference, root) : originSession;
+  const sameSession = session.sessionId === originSession.sessionId && native.samePath(session.file, originSession.file);
+  const user = designIntentUser(session, sameSession ? origin : session.request, userId);
+  if (!user || reference && session.request.id !== user.id
+    || !sameSession && !(Date.parse(user.at ?? '') > Date.parse(origin.at ?? ''))) {
+    throw new Error('未核到本次原请求的真实用户消息指认。');
+  }
+  return { session, user, reference: `${session.file}#${user.id}` };
+}
+
+function readAcceptedDesignIntent(root: string, session: NativeSession, origin: NativeMessage, accepted: AcceptedDesignIntent): AcceptedDesignIntent {
+  if (session.userControlVerified === false || !nonblank(accepted.blueprint_id) || !accepted.evidence
+    || accepted.source && (!nonblank(accepted.source.plugin_id) || !designPluginId.test(accepted.source.plugin_id))) {
+    throw new Error('本单已受理意图缺少可核原生用户证据。');
+  }
+  const proposal = parseDesignIntent({ ...accepted, user_id: accepted.evidence.user_id, session_ref: accepted.evidence.session_ref,
+    ...(accepted.publication === 'archive' ? { archive_locator: accepted.source?.locator } : {}) })!;
+  const evidence = designIntentMessage(root, session, origin, proposal.user_id, proposal.session_ref);
+  if (evidence.reference !== accepted.evidence.session_ref || evidence.user.text !== accepted.evidence.quote) {
+    throw new Error('本单已受理意图的原生用户证据与原话不一致。');
+  }
+  const correction = evidence.reference !== `${session.file}#${origin.id}`;
+  validateDesignIntentQuote(proposal, evidence.user.text, accepted.source?.locator, correction ? accepted.blueprint_id : undefined);
+  return accepted;
+}
+
+/** Only the independent request entry calls this. The proposal supplies an interpretation, never the evidence. */
+export function acceptDesignIntent(input: { projectRoot: string; blueprintId: string; intake: RequestIntake; proposal: DesignIntentProposal;
+  resolveSource: (quote: string) => AcceptedDesignIntent['source']; }): AcceptedDesignIntent {
+  const { projectRoot, blueprintId, intake, proposal } = input;
+  const session = native.readNativeSession(intake.session_ref, projectRoot);
+  const prior = intake.design_intent;
+  if (prior && prior.blueprint_id !== blueprintId) throw new Error('设计意图已经受理到其它蓝图，须回到原请求。');
+  const evidence = designIntentMessage(projectRoot, session, session.request, proposal.user_id, proposal.session_ref);
+  const { user } = evidence;
+  if (!prior && evidence.reference !== intake.session_ref) throw new Error('未核到本次原请求的真实用户消息指认。');
+  if (prior && prior.evidence.session_ref !== evidence.reference) {
+    const old = designIntentMessage(projectRoot, session, session.request, prior.evidence.user_id, prior.evidence.session_ref);
+    const after = native.samePath(evidence.session.file, old.session.file) ? user.line > old.user.line
+      : Date.parse(user.at ?? '') > Date.parse(old.user.at ?? '');
+    if (!after || user.id !== evidence.session.messages.filter(message => message.role === 'user').at(-1)?.id) {
+      throw new Error('设计意图更正须指向原请求之后最新的真实用户消息。');
+    }
+    validateDesignIntentQuote(proposal, user.text, prior.source?.locator, blueprintId);
+  }
+  validateDesignIntentQuote(proposal, user.text, proposal.source?.locator ?? prior?.source?.locator);
+  const source = input.resolveSource(user.text);
+  if (proposal.publication === 'archive' && proposal.archive_locator !== source?.locator) throw new Error('归档指认与本请求选用的单号不一致。');
+  if (proposal.archive_override && (!prior?.source || prior.source.locator !== source?.locator || prior.source.plugin_id !== source.plugin_id
+    || prior.evidence.session_ref === evidence.reference && !prior.archive_override)) throw new Error('覆盖确认须沿已受理的同一外部单提交较新的真实用户原话。');
+  validateDesignIntentQuote(proposal, user.text, source?.locator);
+  if (proposal.source_only && !source) throw new Error('仅取材须明确指认外部单。');
+  const accepted: AcceptedDesignIntent = { blueprint_id: blueprintId, publication: proposal.publication,
+    ...(source ? { source } : {}), ...(proposal.design_only ?? prior?.design_only ? { design_only: true } : {}),
+    ...(proposal.source_only ? { source_only: true } : {}),
+    ...(proposal.archive_override ? { archive_override: proposal.archive_override } : {}),
+    ...(proposal.construction_waits_for_approval ?? prior?.construction_waits_for_approval ? { construction_waits_for_approval: true } : {}),
+    evidence: { session_ref: evidence.reference, user_id: user.id, quote: user.text } };
+  if (prior?.evidence.session_ref === evidence.reference && JSON.stringify(prior) !== JSON.stringify(accepted)) {
+    throw new Error('该原生用户消息已经受理，请用新的同单原话更正。');
+  }
+  return accepted;
 }
 const scales: Record<string, DeliveryScale> = { 特别简单: 'trivial', 小型: 'small', 中型: 'medium', 复杂: 'complex' };
 export function nativeFixedScale(value?: string): DeliveryScale | undefined { return value ? scales[value] : undefined; }
@@ -221,12 +387,17 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     const lastEnd = last.index! + last[0].length;
     const sharedStart = /[。；;\n]\s*[*_]*\s*(?:判(?:断|档)依据|共同依据|依据|来源)(?:[（(][^）)]*[）)])?\s*[:：]?/.exec(message.text.slice(lastEnd));
     const common = message.text.slice(0, matches[0].index) + (sharedStart ? message.text.slice(lastEnd + sharedStart.index) : '');
+    const sharedSources = sharedStart ? readableReferences(root, common) : [];
     for (const [index, match] of matches.entries()) {
       const key = factKeys.find(id => labels[id].toLowerCase() === match[1].toLowerCase())!;
       const end = matches[index + 1]?.index ?? (sharedStart ? lastEnd + sharedStart.index : message.text.length);
       const line = message.text.slice(match.index, end);
-      const cited = references(line).length ? line : references(common).length ? common : message.text;
-      const sources = readableReferences(root, cited);
+      const cited = references(line);
+      let sources = readableReferences(root, line);
+      if (!cited.length) sources = readableReferences(root, references(common).length ? common : message.text);
+      else if (!sources.length && cited.every(ref => sharedSources.some(file => path.posix.basename(file) === ref))) {
+        sources = sharedSources.filter(file => cited.includes(path.posix.basename(file)));
+      }
       const raw = match[2].toLowerCase();
       const value = !sources.length || raw === '未知' || raw === 'unknown' ? 'unknown' : raw === '是' || raw === 'true';
       const previous = facts[key];
@@ -267,9 +438,13 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   ];
   const { unresolved: attribution_unknown, disclosures, gaps } = control.full_diff_attribution
     ? compareFullAttribution(root, options.frameworkRoot, origin, tools, targets) : { unresolved: [], disclosures: undefined, gaps: [] };
+  const accepted = options.previous?.design_intent;
+  const designIntent = accepted && readAcceptedDesignIntent(root, session, origin, accepted);
   return { session_ref: `${session.file}#${origin.id}`, session_id: session.sessionId,
+    ...(session.userControlVerified === false ? { user_control_verified: false as const } : {}),
     user: { id: origin.id, text: origin.text, at: origin.at, line: origin.line },
     user_messages: allUsers.filter(message => relatedUsers.has(message.id)).map(message => ({ id: message.id, text: message.text, at: message.at, line: message.line })), boundary,
+    ...(designIntent ? { design_intent: designIntent } : {}),
     control, facts, policy: resolveDeliveryPolicy(facts, control.fixed), baseline, explicit_targets: explicit, targets, attribution_unknown,
     ...(disclosures?.length ? { attribution_disclosures: disclosures } : {}),
     ...(source_results.length ? { source_results } : {}), content_fingerprint: requestTargetFingerprint(root, targets), gaps };

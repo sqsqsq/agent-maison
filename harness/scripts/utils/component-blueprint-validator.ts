@@ -43,6 +43,8 @@ export interface ComponentBlueprintValidationContext {
   requestSourceItems?: readonly CurrentScopeItem[];
   /** Draft readers explicitly supply the current independent answer; published consumers check the issued result. */
   questioning?: { kind: 'draft'; result?: BlueprintRecord } | { kind: 'published' } | { kind: 'deferred' };
+  requestExternalSource?: boolean;
+  replacedSourceItems?: readonly CurrentScopeItem[];
 }
 
 export function isSmallBlueprintRequest(context: ComponentBlueprintValidationContext): boolean {
@@ -100,6 +102,7 @@ export function validateComponentBlueprintUpstream(
       ...validateTerminologyFacts(blueprint, context.projectRoot, context.architecture));
     return out;
   }
+  if (context.requestExternalSource) out.push(...requestSourceIssues(blueprint, context));
   const generatedGraphs = inspectGeneratedBlueprintGraphs(blueprint);
   const upstream = [
     ...validateBlueprintProvenance(blueprint),
@@ -132,6 +135,16 @@ function validateQuestioningContext(blueprint: BlueprintRecord, context: Compone
 }
 
 /** The same typed acceptance/contracts parser is shared with request consumers; no CU is fabricated. */
+function requestSourceIssues(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
+  const actual = currentScopeItems(blueprint);
+  const sourceIdentity = ({ item_id, source_ref, source_sha256, kind, source_revision, provenance }: CurrentScopeItem) =>
+    (require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest')).stableStringify(
+      { item_id, source_ref, source_sha256, ...(context.requestExternalSource ? { kind, source_revision, provenance } : {}) });
+  const ids = new Set(actual.map(sourceIdentity));
+  return (context.requestSourceItems ?? []).filter(item => !ids.has(sourceIdentity(item))).map(item =>
+    issue('component_blueprint_schema_invalid', '$.discovery.inputs.current_scope_items', `原request来源没有完整保留：${item.source_ref}`));
+}
+
 function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const invalid = (at: string, message: string): void => { out.push(issue('component_blueprint_schema_invalid', at, message)); };
@@ -144,9 +157,7 @@ function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: Comp
   }
   const expected = context.requestSourceItems ?? [], actual = currentScopeItems(blueprint);
   if (!expected.length || !actual.length) invalid('$.discovery.inputs.current_scope_items', '小型设计仍须绑定同一原request的真实用户来源。');
-  for (const item of expected) if (!actual.some(value => value.item_id === item.item_id && value.source_ref === item.source_ref && value.source_sha256 === item.source_sha256)) {
-    invalid('$.discovery.inputs.current_scope_items', `原request来源没有完整保留：${item.source_ref}`);
-  }
+  out.push(...requestSourceIssues(blueprint, context));
   for (const item of actual) if (!expected.some(value => value.item_id === item.item_id && value.source_ref === item.source_ref && value.source_sha256 === item.source_sha256)) {
     invalid('$.discovery.inputs.current_scope_items', `来源未绑定到当前原request：${item.source_ref}`);
   }

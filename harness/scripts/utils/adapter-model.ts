@@ -432,7 +432,10 @@ function claudeModelConfig(adapter: string, env: NodeJS.ProcessEnv): string {
   return path.join(home, 'settings.json');
 }
 
-function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, env: NodeJS.ProcessEnv): AdapterModelPin | undefined {
+type PublicationInvocation = { blueprintId: string; requestFile: string };
+
+function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, env: NodeJS.ProcessEnv,
+  publication?: PublicationInvocation): AdapterModelPin | undefined {
   const sessionId = argv['frontend-session-id'] ?? env.CLAUDE_CODE_SESSION_ID;
   if (!sessionId) return undefined;
   if (env.CLAUDE_CODE_SESSION_ID && env.CLAUDE_CODE_SESSION_ID !== sessionId) throw modelSelectionWait('Claude 工具 shell 与前台 session ID 冲突');
@@ -445,9 +448,16 @@ function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, 
   const root = rows.find(row => row.sessionId === sessionId && typeof row.cwd === 'string' && !row.isSidechain && !row.agentId)?.cwd;
   if (!root || !nativeRequest.samePath(root, projectRoot)) throw modelSelectionWait('Claude 前台原件不属于准确主 session / 项目');
   const target = (command: unknown): boolean => {
-    if (typeof command !== 'string' || !/(?:^|\s)--execute-verifier(?:\s|$)/.test(command)) return false;
-    const flag = (key: string) => new RegExp(`(?:^|\\s)--${key}\\s+["']?([^\\s"']+)`).exec(command)?.[1];
-    return flag('phase') === argv.phase && flag('feature') === argv.feature;
+    if (typeof command !== 'string') return false;
+    const flag = (key: string) => {
+      const match = new RegExp(`(?:^|\\s)--${key}(?:\\s+|=)(?:"([^"]*)"|'([^']*)'|([^\\s"';&|]+))`).exec(command);
+      return match?.[1] ?? match?.[2] ?? match?.[3];
+    };
+    if (!publication) return /(?:^|\s)--execute-verifier(?:\s|$)/.test(command) && flag('phase') === argv.phase && flag('feature') === argv.feature;
+    const request = flag('request-file');
+    return /(?:^|\s)(?:check:component-blueprint|(?:[^\s]*[\\/])?check-component-blueprint\.ts)(?:\s|$)/.test(command)
+      && /(?:^|\s)--deliver-publication(?:\s|$)/.test(command) && flag('blueprint') === publication.blueprintId
+      && !!request && nativeRequest.samePath(path.resolve(projectRoot, request), publication.requestFile);
   };
   const requested = argv['frontend-request-id'];
   const calls = new Map<string, any>();
@@ -530,7 +540,8 @@ function openCodeStageFrontendPin(argv: Record<string, any>, projectRoot: string
 }
 
 /** Resolve only a first dispatch. A previous invocation's binding remains authoritative. */
-export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+function launchStandaloneModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin,
+  publication?: PublicationInvocation): AdapterModelPin | undefined {
   if (frozen) {
     if (frozen.adapter !== adapter) throw modelSelectionWait('已冻结模型的 adapter 与本阶段执行者不一致');
     return frozen;
@@ -539,7 +550,7 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
   const explicit = argv['adapter-model'] !== undefined;
   const supplied = ['adapter-provider', 'adapter-reasoning'].some(key => argv[key] !== undefined);
   if (supplied && !explicit) throw modelSelectionWait('显式路由或推理改选须提供正式模型 ID');
-  if (adapter === 'claude' && !explicit) return claudeStageFrontendPin(argv, projectRoot, env);
+  if (adapter === 'claude' && !explicit) return claudeStageFrontendPin(argv, projectRoot, env, publication);
   if (['claude', 'codeagent'].includes(adapter) && explicit) {
     const config = path.resolve(projectRoot, argv['adapter-model-config'] ?? claudeModelConfig(adapter, env));
     return launchModelPin({ ...argv, 'frontend-request-file': undefined, 'adapter-model-config': config,
@@ -554,6 +565,15 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
     if (adapter === 'opencode' && !explicit) return openCodeStageFrontendPin(argv, projectRoot, env);
   }
   return freezeModelPin(launchModelPin(argv, adapter, projectRoot), projectRoot);
+}
+
+export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+  return launchStandaloneModelPin(argv, adapter, projectRoot, frozen);
+}
+
+export function launchDesignPublicationModelPin(argv: Record<string, any>, adapter: string, projectRoot: string,
+  publication: PublicationInvocation, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+  return launchStandaloneModelPin(argv, adapter, projectRoot, frozen, publication);
 }
 
 export function assertModelReplay(pin?: AdapterModelPin, cwd = process.cwd(), env = process.env, deadline = Infinity): asserts pin is AdapterModelPin {
