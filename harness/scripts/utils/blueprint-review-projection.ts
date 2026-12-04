@@ -32,6 +32,14 @@ function words(value: unknown): string {
   return String(value);
 }
 
+function firstWords(...values: unknown[]): string {
+  for (const value of values) {
+    const candidate = Array.isArray(value) ? value.map(item => firstWords(item)).filter(Boolean).join('；') : words(value).trim();
+    if (candidate) return candidate;
+  }
+  return '';
+}
+
 function text(value: unknown): string {
   return words(value).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]!)
     .replace(/[\\`\[\]*_]/g, '\\$&')
@@ -42,9 +50,12 @@ function cell(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
 }
 
-function table(headers: string[], rows: string[][]): string[] {
+function table(headers: string[], rows: string[][], optional: number[] = []): string[] {
+  if (!rows.length) return [];
+  const columns = headers.map((_, index) => index).filter(index => !optional.includes(index) || rows.some(values => values[index]?.trim()));
   const row = (cells: string[]) => `| ${cells.map(cell).join(' | ')} |`;
-  return rows.length ? [row(headers), row(headers.map(() => '---')), ...rows.map(row), ''] : [];
+  return [row(columns.map(index => headers[index]!)), row(columns.map(() => '---')),
+    ...rows.map(values => row(columns.map(index => values[index] ?? ''))), ''];
 }
 
 function heading(title: unknown, level = '###'): string[] {
@@ -66,9 +77,10 @@ function fenced(content: string, language: string): string[] {
   return [mark + language, content, mark, ''];
 }
 
-function localLink(label: string, file: string, line?: number): string {
+function localLink(label: string, file: string, line?: number, title?: string): string {
   const url = file.split('/').map(encodeURIComponent).join('/');
-  return `[${text(label)}](${url}${line ? `#L${line}` : ''})`;
+  const hint = title ? ` "${title.replace(/\r?\n/g, ' ').replace(/[\\"]/g, '\\$&')}"` : '';
+  return `[${text(label)}](${url}${line ? `#L${line}` : ''}${hint})`;
 }
 
 /** Positions come from the loaded byte snapshot, including comments, aliases and hand formatting. */
@@ -90,7 +102,7 @@ function blueprintDetails(blueprint: BlueprintRecord, bytes?: Buffer) {
     };
     walk(blueprint, document.contents);
   }
-  return (label: string, row?: object): string => localLink(label, './component-blueprint.yaml', row && lines.get(row));
+  return (label: string, row?: object, title?: string): string => localLink(label, './component-blueprint.yaml', row && lines.get(row), title);
 }
 
 const labelOf = (row: BlueprintRecord | undefined, fallback?: unknown): string =>
@@ -113,6 +125,29 @@ function decisionText(row: BlueprintRecord): string {
     return words(row.description ?? row.module ?? row.affected_items);
   }
   return words(row.conclusion ?? row.resolution ?? row.decision ?? row.description ?? row.human_decision ?? row.canonical_module ?? row.target_state);
+}
+
+function businessTitle(row: BlueprintRecord | undefined, id: unknown, ...fallbacks: unknown[]): string {
+  return [row?.label, row?.name, row?.title, ...fallbacks].map(value => firstWords(value))
+    .find(value => value && value !== id && !/^(?:decision|gap)[:.][\w:.-]+$/.test(value)) ?? '';
+}
+
+function gapTitle(row: BlueprintRecord, includeUnlock: boolean): string {
+  const title = businessTitle(row, row.gap_id, row.question, row.summary, row.description, row.reason,
+    includeUnlock ? row.unlock_condition : undefined);
+  return title && (includeUnlock || title !== firstWords(row.unlock_condition)) ? title : '待决定事项';
+}
+
+function decisionTitle(row: BlueprintRecord): string {
+  const title = businessTitle(row, row.decision_id);
+  if (title) return title;
+  const choice = row.kind === 'architecture_impact' ? decisionText(row)
+    : firstWords(row.conclusion, row.resolution, row.decision, row.description, row.target_state);
+  return businessTitle(row, row.decision_id, row.question, row.term, row.summary, choice, row.rationale) || '设计取舍';
+}
+
+function decisionExplanation(row: BlueprintRecord): string[] {
+  return [...new Set([decisionText(row).trim(), firstWords(row.rationale)])].filter(Boolean);
 }
 
 function alternativeText(row: BlueprintRecord): string {
@@ -297,20 +332,26 @@ function renderRuntime(
     if (failure) {
       const display = details(`恢复 · ${id} / ${String(failure.recovery_id ?? id)}`, failure);
       const known = [['写入失败', failure.persistence_failure], ['订阅失败', failure.subscription_failure], ['进程重建', failure.process_recreation]] as const;
-      for (const [trigger, response] of known) if (words(response)) {
+      for (const [trigger, response] of known) {
         const value = asRecord(response);
-        recovery.push([text(`${title} · ${trigger}`), text(value?.expected_result ?? value?.handling ?? response), text(value?.retry ?? value?.next_action), display]);
+        const seen = words(value?.expected_result ?? value?.handling ?? response);
+        const next = firstWords(value?.retry, value?.next_action);
+        if (seen.trim() || next) recovery.push([text(`${title} · ${trigger}`), text(seen), text(next), display]);
       }
-      if (words(failure.handling ?? failure.strategy) || words(failure.retry)) {
-        recovery.push([text(failure.trigger ?? failure.label ?? labelOf(failure, failure.recovery_id)), text(failure.handling ?? failure.strategy), text(failure.retry), display]);
+      const seen = words(failure.handling ?? failure.strategy);
+      const next = firstWords(failure.retry);
+      if (seen.trim() || next) {
+        recovery.push([text(failure.trigger ?? failure.label ?? labelOf(failure, failure.recovery_id)), text(seen), text(next), display]);
       }
     }
   }
   for (const node of asRecords(runtime?.nodes)) addInteractions(node, labelOf(node, node.node_id), String(node.node_id));
   for (const scenario of scenarios) {
     for (const variant of asRecords(scenario.path_variants)) {
-      if (!words(variant.difference ?? variant.expected_result ?? variant.next_action)) continue;
-      recovery.push([text(variant.user_type ?? variant.condition), text(variant.expected_result ?? variant.difference), text(variant.next_action),
+      const seen = words(variant.expected_result ?? variant.difference);
+      const next = firstWords(variant.next_action);
+      if (!seen.trim() && !next) continue;
+      recovery.push([text(variant.user_type ?? variant.condition), text(seen), text(next),
         details(`路径 · ${String(scenario.node_id)}${variant.user_type ? ` / ${String(variant.user_type)}` : ''}`, variant)]);
     }
   }
@@ -327,8 +368,8 @@ function renderRuntime(
       const phases = asStrings(branch.expected_phase_seq);
       const terminal = phases.at(-1);
       const outcomes = explicit || [...new Set(linked.map(({ row }) => acceptanceResult(row)).filter(Boolean))].join('；') || terminal;
-      const next = branch.next_action ?? branch.retry ?? branch.handling ?? branch.go_to;
-      if (!outcomes && !words(next)) continue;
+      const next = firstWords(branch.next_action, branch.retry, branch.handling, branch.go_to);
+      if (!outcomes && !next) continue;
       recovery.push([text(branch.scenario ?? branch.label ?? branch.id), text(outcomes), text(next),
         [details(`用例分支 · ${String(value.id)} / ${String(branch.id)}`, branch),
           ...linked.map(({ row }) => details(String(row.id), row))].join(' · ')]);
@@ -337,7 +378,7 @@ function renderRuntime(
   const realInteractions = interactions.filter(row => row[2]);
   if (realInteractions.length) out.push(...heading('关键交互'), ...table(['流程与依据', '顺序或参与方', '动作与结果'], realInteractions));
   if (states.length) out.push(...heading('状态归属'), ...table(['流程', '持有方', '状态', '持久化、缓存与调和'], states));
-  if (recovery.length) out.push(...heading('结果与恢复'), ...table(['触发情形', '用户看到什么', '接下来能做什么', '依据'], recovery));
+  if (recovery.length) out.push(...heading('结果与恢复'), ...table(['触发情形', '用户看到什么', '接下来能做什么', '依据'], recovery, [2]));
   return out;
 }
 
@@ -367,6 +408,8 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
   const view = (id: string) => views.find(row => row.view_id === id);
   const designIndex = stableAddressIndex(blueprint);
   const details = blueprintDetails(blueprint, inputs.canonicalBytes);
+  const decisionLink = (label: string, row: BlueprintRecord): string => details(label, row, words(row.decision_id));
+  const gapLink = (row: BlueprintRecord, includeUnlock: boolean): string => details(gapTitle(row, includeUnlock), row, words(row.gap_id));
   const labels = (value: unknown): string => Array.isArray(value) ? value.map(labels).filter(Boolean).join('、')
     : typeof value === 'string' && designIndex.has(value) ? labelOf(designIndex.get(value), detailId(value)) : words(value);
   const decisionsAndGaps = asRecord(blueprint.decisions_and_gaps);
@@ -418,13 +461,13 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
     if (!detailed.length && !condensed.length) return [];
     return [...heading('设计取舍'),
       ...detailed.flatMap(row => {
-        const id = String(row.decision_id);
-        return [...heading(labelOf(row, id), '####'), ...paragraph(decisionText(row)), ...paragraph(row.rationale),
+        const title = decisionTitle(row);
+        return [...heading(title, '####'), ...decisionExplanation(row).filter(value => value !== title).flatMap(value => paragraph(value)),
           ...list(asRecords(row.alternatives).map(option => text(alternativeText(option)))),
-          details(`取舍依据 · ${id}`, row), ''];
+          decisionLink('取舍依据', row), ''];
       }),
       ...table(['取舍', '选择及理由', '已有被否方案'], condensed.map(row => [
-        details(labelOf(row, row.decision_id), row), text([decisionText(row), words(row.rationale)].filter(Boolean).join(' · ')),
+        decisionLink(decisionTitle(row), row), text(decisionExplanation(row).join(' · ')),
         text(asRecords(row.alternatives).map(alternativeText)),
       ])),
     ];
@@ -440,7 +483,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
   if (words(review.in_scope)) out.push(...heading('本次范围'), ...list((Array.isArray(review.in_scope) ? review.in_scope : [review.in_scope]).map(text)));
   if (words(review.non_goals)) out.push(...heading('范围之外'), ...list((Array.isArray(review.non_goals) ? review.non_goals : [review.non_goals]).map(text)));
   if (gaps.length) out.push(...heading('需要决定'), ...list(gaps.map(gap => [
-    details([...new Set([labelOf(gap, gap.gap_id), String(gap.gap_id)])].join(' · '), gap), GAP_STATES[String(gap.status)], text(whenNeeded(gap)),
+    gapLink(gap, true), GAP_STATES[String(gap.status)], text(whenNeeded(gap)),
   ].filter(Boolean).join(' · '))));
   const assumedTerms = decisions.filter(row => row.kind === 'terminology_mapping' && row.extraction_method === 'headless_assumed');
   if (attention.length || assumedTerms.length) out.push(...heading('需要关注'), ...list([
@@ -477,10 +520,12 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
     const key = words(item.ui);
     if (!key || shownInterfaces.has(key)) return [];
     shownInterfaces.add(key);
+    const entry = firstWords(item.entry_condition, item.preconditions);
+    const destination = firstWords(item.destination, item.next);
     const actions = asRecords(item.user_actions).flatMap(action => [words(action.trigger)].filter(Boolean)).join('；');
-    return [[details(key, item), text(roles[String(item.role)] ?? item.role), text(actions), text(item.entry_condition ?? item.preconditions), text(item.destination ?? item.next)]];
+    return [[details(key, item), text(roles[String(item.role)] ?? item.role), text(actions), text(entry), text(destination)]];
   }));
-  if (interfaces.length) out.push(...heading('界面与入口'), ...table(['界面', '用途', '触发动作', '进入条件', '去向'], interfaces));
+  if (interfaces.length) out.push(...heading('界面与入口'), ...table(['界面', '用途', '触发动作', '进入条件', '去向'], interfaces, [3, 4]));
 
   chapter(VIEW_TITLES.logical, 'logical');
   const logical = view('logical');
@@ -572,10 +617,13 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
       ]));
   }
   const assets = decisions.filter(row => row.kind === 'component_asset_selection');
-  if (assets.length) out.push(...heading('组件选型'), ...table(['目标', '选择', '已有资产', '理由'], assets.map(row => [
-    details(labelOf(row, labels(row.target_ref) || row.decision_id), row), text(ASSET_CHOICES[String(row.asset_resolution)] ?? row.asset_resolution),
-    text(row.component_ref), text(row.rationale),
-  ])));
+  if (assets.length) out.push(...heading('组件选型'), ...table(['目标', '选择', '已有资产', '理由'], assets.map(row => {
+    const ref = words(row.target_ref);
+    const id = detailId(ref);
+    const title = businessTitle(row, row.decision_id) || businessTitle(designIndex.get(ref), id) || id || '组件选型';
+    return [decisionLink(title, row), text(ASSET_CHOICES[String(row.asset_resolution)] ?? row.asset_resolution),
+      text(row.component_ref), text(row.rationale)];
+  })));
 
   chapter(VIEW_TITLES.deployment, 'deployment');
   const deployment = view('deployment');
@@ -610,7 +658,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
       ...list(group.rows.map(({ row }) => [details(String(row.id), row), text(acceptanceResult(row))].filter(Boolean).join(' · '))));
   }
   if (gaps.length) out.push(...heading('待定问题及解锁条件'), ...table(['问题', '状态', '适用时点', '责任方', '解锁条件'], gaps.map(row => [
-    details(labelOf(row, row.gap_id), row), GAP_STATES[String(row.status)], text(whenNeeded(row)), text(labels(row.owner)), text(row.unlock_condition),
+    gapLink(row, false), GAP_STATES[String(row.status)], text(whenNeeded(row)), text(labels(row.owner)), text(row.unlock_condition),
   ])));
   const relativeOriginal = typeof original === 'string' && /^(?![\\/.])[^:\\\u0000]+$/.test(original)
     && !original.split('/').some(part => part === '.' || part === '..') ? original : undefined;

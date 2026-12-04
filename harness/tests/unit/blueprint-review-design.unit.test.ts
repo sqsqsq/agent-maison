@@ -59,6 +59,97 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const withoutUnits = renderBlueprintReviewMarkdown(blueprint(f), 'sha256:no-units');
     assert.match(withoutUnits, /## 7 怎么拆着做\n\n## 8 怎么算做完/);
   } },
+  { name: 'review tables omit only wholly empty optional columns and retain partial values and source links', run(f) {
+    const chapter = (document: string, heading: string) => document.split(`### ${heading}\n`)[1]!.split(/^#{2,3} /m)[0]!;
+    const bindings = (bp: BlueprintRecord) => asRecords(asRecord(target(bp, 'ledger-refresh-flow').use_cases)!.use_cases)[0]!;
+    update(f, bp => {
+      bindings(bp).ui_bindings = [
+        { ui: 'LedgerPage', role: 'entry', user_actions: [{ trigger: '提交账目', calls: 'LedgerRepository.commit' }] },
+        { ui: 'LedgerReportPanel', role: 'passive' },
+      ];
+    });
+    const empty = render(f);
+    assert(chapter(empty, '结果与恢复').includes('| 触发情形 | 用户看到什么 | 依据 |'));
+    assert(chapter(empty, '界面与入口').includes('| 界面 | 用途 | 触发动作 |'));
+    assert(!chapter(empty, '结果与恢复').includes('接下来能做什么'));
+    assert(!chapter(empty, '界面与入口').includes('| 进入条件 |') && !chapter(empty, '界面与入口').includes('| 去向 |'));
+
+    update(f, bp => {
+      Object.assign(asRecords(bindings(bp).ui_bindings)[0]!, { entry_condition: ' ', preconditions: ['当前账号已登录'] });
+      const recovery = asRecord(target(bp, 'ledger-refresh-flow').failure_recovery)!;
+      recovery.persistence_failure = { retry: ' ', next_action: '返回账页后重新提交' };
+    });
+    const withEntry = render(f);
+    assert(chapter(withEntry, '界面与入口').includes('| 界面 | 用途 | 触发动作 | 进入条件 |'));
+    assert.match(chapter(withEntry, '界面与入口'), /\]\(\.\/component-blueprint\.yaml#L\d+\) \| [^|\n]* \| [^|\n]* \| 当前账号已登录 \|/);
+    assert(!chapter(withEntry, '界面与入口').includes('| 去向 |'));
+    const recovery = chapter(withEntry, '结果与恢复');
+    assert(recovery.includes('| 接下来能做什么 | 依据 |'));
+    assert.match(recovery, /\| 账目提交、发布与恢复 · 写入失败 \|  \| 返回账页后重新提交 \| \[恢复 · [^\]]+\]\(\.\/component-blueprint\.yaml#L\d+\) \|/);
+    assert.match(recovery, /\| 账目提交、发布与恢复 · 订阅失败 \| [^|\n]+ \|  \| \[恢复 ·/);
+
+    update(f, bp => {
+      const item = asRecords(bindings(bp).ui_bindings)[0]!;
+      item.preconditions = [' ', '\t'];
+      item.destination = ' ';
+      item.next = '回到账页';
+    });
+    const withDestination = chapter(render(f), '界面与入口');
+    assert(withDestination.includes('| 界面 | 用途 | 触发动作 | 去向 |'));
+    assert(withDestination.includes('| 回到账页 |') && !withDestination.includes('| 进入条件 |'));
+  } },
+  { name: 'readable decision titles preserve conditions, choices and reasons in their own columns', run(f) {
+    update(f, bp => {
+      const design = asRecord(bp.decisions_and_gaps)!;
+      design.gaps = [
+        { gap_id: 'gap.future-card-detail', status: 'open_decision', needed_by: 'card-detail', unlock_condition: '银行卡详情需求准入后确认结果页去向。' },
+        { gap_id: 'gap.contacts-unknown', status: 'unknown', needed_by: 'future-customer-service' },
+      ];
+      design.decisions = [...asRecords(design.decisions),
+        { decision_id: 'decision.write-timing', view_id: 'runtime', resolution: '验证码提交时写入数据库。', rationale: '结果页须等写入返回。' },
+        { decision_id: 'decision.storage', view_id: 'logical', conclusion: '账目仍只在应用沙箱保存。', rationale: '账目仍只在应用沙箱保存。',
+          alternatives: [{ option: '跨应用共享储存', rejected_reason: '超出本次范围' }] },
+        { decision_id: 'decision.only-choice', view_id: 'logical', conclusion: '按月统计只读已提交账目。', alternatives: [{ option: '读取临时快照' }] },
+        { decision_id: 'decision.only-reason', view_id: 'deployment', rationale: '账页运行在现有应用进程。', alternatives: [{ option: '另启进程' }] },
+        { decision_id: 'decision.unlabeled', view_id: 'development', alternatives: [{ option: '后续评估共享实现' }] },
+        { decision_id: 'asset-report', kind: 'component_asset_selection', target_ref: 'view:development/node:ledger-report-module',
+          asset_resolution: 'custom', rationale: '现有索引没有匹配的报表实现。' },
+      ];
+      const reportNode = target(bp, 'ledger-report-module');
+      delete reportNode.label;
+      delete reportNode.name;
+      delete reportNode.title;
+      asRecord(bp.review_summary)!.must_review = [
+        '复核提交和写入的顺序（见 decision.write-timing）',
+        '复核本地存储（见 decision.storage）',
+        'decision:decision.write-timing',
+      ];
+    });
+    const document = render(f);
+    const intro = document.split('## 2 ')[0]!;
+    const shownDecisions = intro.split('### 需要关注')[0]! + document.slice(intro.length);
+    const withoutTitles = shownDecisions.replace(/ "[^"\n]*"\)/g, ')');
+    for (const id of ['gap.future-card-detail', 'gap.contacts-unknown', 'decision.write-timing', 'decision.storage', 'decision.only-choice',
+      'decision.only-reason', 'decision.unlabeled', 'ledger-page-custom', 'asset-report']) {
+      const sameLine = document.split('\n').some(line => line.includes(` "${id}")`) && /#L\d+ /.test(line));
+      assert(sameLine && !withoutTitles.includes(id), id);
+    }
+    assert(intro.includes('[银行卡详情需求准入后确认结果页去向。]') && intro.includes('[待决定事项]'));
+    assert(intro.includes('复核提交和写入的顺序（见 decision.write-timing）'));
+    assert(intro.includes('复核本地存储（见 decision.storage）'));
+    assert(!document.includes('#### 账目仍只在应用沙箱保存。'));
+    const runtime = document.split('## 4 ')[1]!.split('## 5 ')[0]!;
+    assert(runtime.includes('#### 验证码提交时写入数据库。\n\n结果页须等写入返回。'));
+    assert.match(document, /\[账目仍只在应用沙箱保存。\]\(\.\/component-blueprint\.yaml#L\d+ "decision.storage"\) \| 账目仍只在应用沙箱保存。 \|/);
+    assert.match(document, /\[按月统计只读已提交账目。\]\(\.\/component-blueprint\.yaml#L\d+ "decision.only-choice"\) \| 按月统计只读已提交账目。 \|/);
+    assert.match(document, /\[账页运行在现有应用进程。\]\(\.\/component-blueprint\.yaml#L\d+ "decision.only-reason"\) \| 账页运行在现有应用进程。 \|/);
+    assert.match(document, /\[设计取舍\]\(\.\/component-blueprint\.yaml#L\d+ "decision.unlabeled"\)/);
+    assert.match(document, /\[账目刷新模块\]\(\.\/component-blueprint\.yaml#L\d+ "ledger-page-custom"\)/);
+    assert.match(document, /\[ledger-report-module\]\(\.\/component-blueprint\.yaml#L\d+ "asset-report"\) \| 自定义实现 \|  \| 现有索引没有匹配的报表实现。 \|/);
+    const pending = document.split('### 待定问题及解锁条件')[1]!;
+    assert(pending.includes('| 解锁条件 |'));
+    assert.match(pending, /\[待决定事项\]\(\.\/component-blueprint\.yaml#L\d+ "gap.future-card-detail"\) \| 待决 \| card-detail \|  \| 银行卡详情需求准入后确认结果页去向。 \|/);
+  } },
   { name: 'authored graphs follow declared chapter order, preserve branches and groups, and put bad graph source at its original outlet', run(f) {
     update(f, bp => {
       const graphs = asRecords(bp.generated_graphs);

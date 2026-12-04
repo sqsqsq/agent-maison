@@ -48,9 +48,9 @@ bc-openCard-1 已完成银行列表、全部银行页面与既有导航，但点
 
 | 取舍 | 选择及理由 | 已有被否方案 |
 | --- | --- | --- |
-| [single-opening-session](./component-blueprint.yaml#L1137) | 使用单个 BankOpeningSession 贯穿四个 UI 节点，页面不复制完整卡对象。· 统一状态所有权可以避免半模态关闭、页面跳转和保存结果之间产生平行真源。 | 每页独立传散字段（完整卡号、协议态和保存结果会在多个页面重复维护。；容易出现清栈或失败分支丢字段。） |
-| [rdb-private-storage](./component-blueprint.yaml#L1157) | 在 WalletMain 内用 HarmonyOS relationalStore 建立 encrypt=true 的 wallet\_cards.db，以 account\_scope+full\_card\_number 唯一，版本 1 首次建表；事务内查询后 update 或 insert，异常 rollback。· 数据归银行卡 feature 所有，避免把卡片域扩散到账号或宿主壳；加密 store 与关闭备份降低完整卡号泄露面。 | AppStorage 保存卡片（不适合结构化记录、唯一约束与后续详情查询。；进程恢复和数据演进缺少可靠 schema。） |
-| [device-local-account-scope](./component-blueprint.yaml#L1169) | 银行卡属于设备本地钱包作用域 local\_mock\_wallet，与 AccountManager 的登录展示态解耦；logout 不删除卡片，当前无账号切换入口。· 当前工程只有模拟登录且需求未定义多账号钱包。显式固定作用域避免错误地用脱敏手机号作数据库账号键，并为未来真实账号迁移保留字段。 | 以手机号作为 account\_scope（当前手机号是 mock，且登录/未登录都需要完成本地演示。；logout 或 mock 值变化会制造孤儿记录。） |
+| [使用单个 BankOpeningSession 贯穿四个 UI 节点，页面不复制完整卡对象。](./component-blueprint.yaml#L1137 "single-opening-session") | 使用单个 BankOpeningSession 贯穿四个 UI 节点，页面不复制完整卡对象。· 统一状态所有权可以避免半模态关闭、页面跳转和保存结果之间产生平行真源。 | 每页独立传散字段（完整卡号、协议态和保存结果会在多个页面重复维护。；容易出现清栈或失败分支丢字段。） |
+| [在 WalletMain 内用 HarmonyOS relationalStore 建立 encrypt=true 的 wallet\_cards.db，以 account\_scope+full\_card\_number 唯一，版本 1 首次建表；事务内查询后 update 或 insert，异常 rollback。](./component-blueprint.yaml#L1157 "rdb-private-storage") | 在 WalletMain 内用 HarmonyOS relationalStore 建立 encrypt=true 的 wallet\_cards.db，以 account\_scope+full\_card\_number 唯一，版本 1 首次建表；事务内查询后 update 或 insert，异常 rollback。· 数据归银行卡 feature 所有，避免把卡片域扩散到账号或宿主壳；加密 store 与关闭备份降低完整卡号泄露面。 | AppStorage 保存卡片（不适合结构化记录、唯一约束与后续详情查询。；进程恢复和数据演进缺少可靠 schema。） |
+| [银行卡属于设备本地钱包作用域 local\_mock\_wallet，与 AccountManager 的登录展示态解耦；logout 不删除卡片，当前无账号切换入口。](./component-blueprint.yaml#L1169 "device-local-account-scope") | 银行卡属于设备本地钱包作用域 local\_mock\_wallet，与 AccountManager 的登录展示态解耦；logout 不删除卡片，当前无账号切换入口。· 当前工程只有模拟登录且需求未定义多账号钱包。显式固定作用域避免错误地用脱敏手机号作数据库账号键，并为未来真实账号迁移保留字段。 | 以手机号作为 account\_scope（当前手机号是 mock，且登录/未登录都需要完成本地演示。；logout 或 mock 值变化会制造孤儿记录。） |
 
 ## 2 用户怎么走（场景）
 
@@ -67,12 +67,12 @@ bc-openCard-1 已完成银行列表、全部银行页面与既有导航，但点
 
 ### 界面与入口
 
-| 界面 | 用途 | 触发动作 | 进入条件 | 去向 |
-| --- | --- | --- | --- | --- |
-| [CardTypeSheet](./component-blueprint.yaml#L589) | 弹层 | selectType；continue |  |  |
-| [BankCardSelectionPage](./component-blueprint.yaml#L596) | 过程 | selectCard；agree；next |  |  |
-| [OtpVerificationSheet](./component-blueprint.yaml#L605) | 弹层 | inputOtp；resend；submit |  |  |
-| [BankCardResultPage](./component-blueprint.yaml#L614) | 结果 | finish |  |  |
+| 界面 | 用途 | 触发动作 |
+| --- | --- | --- |
+| [CardTypeSheet](./component-blueprint.yaml#L589) | 弹层 | selectType；continue |
+| [BankCardSelectionPage](./component-blueprint.yaml#L596) | 过程 | selectCard；agree；next |
+| [OtpVerificationSheet](./component-blueprint.yaml#L605) | 弹层 | inputOtp；resend；submit |
+| [BankCardResultPage](./component-blueprint.yaml#L614) | 结果 | finish |
 
 ## 3 谁负责什么（逻辑）
 
@@ -393,8 +393,8 @@ UserProfile 增加 phoneNumber 字段，AccountService 的现有 mock 登录与�
 
 | 目标 | 选择 | 已有资产 | 理由 |
 | --- | --- | --- | --- |
-| [WalletMain 开卡页面与协调器](./component-blueprint.yaml#L1200) | 自定义实现 |  | component-index 只有旧银行列表页面和通用 SectionCard/ActionListItem，不含开卡半模态、OTP 或结果清栈组件。 |
-| [Phone 根路由装配](./component-blueprint.yaml#L1210) | 兼容演进共享定义 | WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets#buildAddBankCardPage | 延续现有 Phone navDestinationMap 加 WalletMain builder 的模式，只扩展两个路由，不另造导航系统。 |
+| [WalletMain 开卡页面与协调器](./component-blueprint.yaml#L1200 "wallet-ui-custom") | 自定义实现 |  | component-index 只有旧银行列表页面和通用 SectionCard/ActionListItem，不含开卡半模态、OTP 或结果清栈组件。 |
+| [Phone 根路由装配](./component-blueprint.yaml#L1210 "phone-route-custom") | 兼容演进共享定义 | WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets#buildAddBankCardPage | 延续现有 Phone navDestinationMap 加 WalletMain builder 的模式，只扩展两个路由，不另造导航系统。 |
 
 ## 6 装在哪、跑在哪（部署）
 

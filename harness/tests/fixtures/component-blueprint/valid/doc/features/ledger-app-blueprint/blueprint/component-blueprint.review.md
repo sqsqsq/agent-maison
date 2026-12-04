@@ -30,7 +30,7 @@ Ledger data is persisted by the repository and projected through a replaying sto
 
 ### 需要决定
 
-- [cloud-sync-future](./component-blueprint.yaml#L408) · 待决 · cu-cloud-sync-future
+- [Approved cloud sync contract becomes accessible.](./component-blueprint.yaml#L408 "cloud-sync-future") · 待决 · cu-cloud-sync-future
 
 ## 2 用户怎么走（场景）
 
@@ -87,11 +87,11 @@ flowchart TD
 
 ### 结果与恢复
 
-| 触发情形 | 用户看到什么 | 接下来能做什么 | 依据 |
-| --- | --- | --- | --- |
-| ledger-refresh-flow · 写入失败 | keep prior snapshot and expose retry |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
-| ledger-refresh-flow · 订阅失败 | reload repository snapshot |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
-| ledger-refresh-flow · 进程重建 | rebuild store from repository |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
+| 触发情形 | 用户看到什么 | 依据 |
+| --- | --- | --- |
+| ledger-refresh-flow · 写入失败 | keep prior snapshot and expose retry | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
+| ledger-refresh-flow · 订阅失败 | reload repository snapshot | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
+| ledger-refresh-flow · 进程重建 | rebuild store from repository | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L146) |
 
 ## 5 代码落在哪（开发）
 
@@ -142,7 +142,7 @@ Deliver the ledger-summary vertical slice from the admitted ledger blueprint.
 
 | 问题 | 状态 | 适用时点 | 责任方 | 解锁条件 |
 | --- | --- | --- | --- | --- |
-| [cloud-sync-future](./component-blueprint.yaml#L408) | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
+| [待决定事项](./component-blueprint.yaml#L408 "cloud-sync-future") | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
 
 - [打开设计原件](./component-blueprint.yaml)
 - [独立质询原件](../../../../doc/reports/request/ledger-design/component-design/questioning-output.d3986c2b6e94462c90fb98575eace6de261337172e98f808adef45f80ee13aca.json)

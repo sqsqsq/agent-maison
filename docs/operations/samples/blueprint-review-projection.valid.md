@@ -43,7 +43,7 @@ projection: component-blueprint-review@14
 
 ### 需要决定
 
-- [cloud-sync-future](./component-blueprint.yaml#L1259) · 待决 · cu-cloud-sync-future
+- [Approved cloud sync contract becomes accessible.](./component-blueprint.yaml#L1259 "cloud-sync-future") · 待决 · cu-cloud-sync-future
 
 ### 需要关注
 
@@ -93,7 +93,7 @@ Repository 提交先于发布，重放 Store 统一首次加载与更新；直�
 - 每个页面独立拉取并写缓存（提交与显示顺序不可统一；重启、订阅建立期间可能看到旧余额）
 - 立刻抽出 Maison provider（尚无跨宿主变体证据；增加接缝维护面而没有实际复用）
 
-[取舍依据 · seam-shape](./component-blueprint.yaml#L1218)
+[取舍依据](./component-blueprint.yaml#L1218 "seam-shape")
 
 账目与只读报表各有契约，共享金额和账号隔离约束。
 
@@ -192,21 +192,21 @@ sequenceDiagram
 
 ### 结果与恢复
 
-| 触发情形 | 用户看到什么 | 接下来能做什么 | 依据 |
-| --- | --- | --- | --- |
-| 账目提交、发布与恢复 · 写入失败 | 保留旧快照并提供重试入口 |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
-| 账目提交、发布与恢复 · 订阅失败 | 重载 Repository 快照后重建订阅 |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
-| 账目提交、发布与恢复 · 进程重建 | 从持久账目重建 Store |  | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
-| 报表首次读取与快照更新 · 写入失败 | 本地读取失败时保留旧报表 |  | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
-| 报表首次读取与快照更新 · 订阅失败 | 重新读取并聚合 |  | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
-| 报表首次读取与快照更新 · 进程重建 | 丢弃会话缓存后重新聚合 |  | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
-| 首次使用 | 没有本地数据时显示空状态，等待首次成功提交。 |  | [路径 · add-entry-scenario / 首次使用](./component-blueprint.yaml#L961) |
-| 已有账目 | 离线可查看旧快照，写失败不清空。 |  | [路径 · add-entry-scenario / 已有账目](./component-blueprint.yaml#L963) |
-| 无该月账目 | 返回空报表，不请求外部服务。 |  | [路径 · report-scenario / 无该月账目](./component-blueprint.yaml#L988) |
-| 有效账号与已提交数据 | 提交成功后账页显示新余额，重启后保持一致 |  | [用例分支 · ledger-refresh / success](./component-blueprint.yaml#L351) · [AC-2](./component-blueprint.yaml#L644) |
-| 本地数据不可用或写失败 | 保留旧快照，不发布新余额 |  | [用例分支 · ledger-refresh / failure](./component-blueprint.yaml#L369) · [BD-2](./component-blueprint.yaml#L656) |
-| 当前账号该月存在已提交账目 | 月度报表等于本地已提交账目聚合 |  | [用例分支 · ledger-report / success](./component-blueprint.yaml#L573) · [AC-3](./component-blueprint.yaml#L768) |
-| 该月无账目 | 返回空报表，不修改账目 |  | [用例分支 · ledger-report / empty](./component-blueprint.yaml#L591) · [BD-3](./component-blueprint.yaml#L780) |
+| 触发情形 | 用户看到什么 | 依据 |
+| --- | --- | --- |
+| 账目提交、发布与恢复 · 写入失败 | 保留旧快照并提供重试入口 | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
+| 账目提交、发布与恢复 · 订阅失败 | 重载 Repository 快照后重建订阅 | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
+| 账目提交、发布与恢复 · 进程重建 | 从持久账目重建 Store | [恢复 · ledger-refresh-flow / reload-ledger](./component-blueprint.yaml#L255) |
+| 报表首次读取与快照更新 · 写入失败 | 本地读取失败时保留旧报表 | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
+| 报表首次读取与快照更新 · 订阅失败 | 重新读取并聚合 | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
+| 报表首次读取与快照更新 · 进程重建 | 丢弃会话缓存后重新聚合 | [恢复 · ledger-report-flow / reload-ledger](./component-blueprint.yaml#L463) |
+| 首次使用 | 没有本地数据时显示空状态，等待首次成功提交。 | [路径 · add-entry-scenario / 首次使用](./component-blueprint.yaml#L961) |
+| 已有账目 | 离线可查看旧快照，写失败不清空。 | [路径 · add-entry-scenario / 已有账目](./component-blueprint.yaml#L963) |
+| 无该月账目 | 返回空报表，不请求外部服务。 | [路径 · report-scenario / 无该月账目](./component-blueprint.yaml#L988) |
+| 有效账号与已提交数据 | 提交成功后账页显示新余额，重启后保持一致 | [用例分支 · ledger-refresh / success](./component-blueprint.yaml#L351) · [AC-2](./component-blueprint.yaml#L644) |
+| 本地数据不可用或写失败 | 保留旧快照，不发布新余额 | [用例分支 · ledger-refresh / failure](./component-blueprint.yaml#L369) · [BD-2](./component-blueprint.yaml#L656) |
+| 当前账号该月存在已提交账目 | 月度报表等于本地已提交账目聚合 | [用例分支 · ledger-report / success](./component-blueprint.yaml#L573) · [AC-3](./component-blueprint.yaml#L768) |
+| 该月无账目 | 返回空报表，不修改账目 | [用例分支 · ledger-report / empty](./component-blueprint.yaml#L591) · [BD-3](./component-blueprint.yaml#L780) |
 
 ## 5 代码落在哪（开发）
 
@@ -257,7 +257,7 @@ Host-owned ledger seam
 
 | 目标 | 选择 | 已有资产 | 理由 |
 | --- | --- | --- | --- |
-| [账目刷新模块](./component-blueprint.yaml#L1249) | 自定义实现 |  | 现有共享组件索引无对应账页，本切片实现账户内快照展示与提交入口。 |
+| [账目刷新模块](./component-blueprint.yaml#L1249 "ledger-page-custom") | 自定义实现 |  | 现有共享组件索引无对应账页，本切片实现账户内快照展示与提交入口。 |
 
 ## 6 装在哪、跑在哪（部署）
 
@@ -311,7 +311,7 @@ Host-owned ledger seam
 
 | 问题 | 状态 | 适用时点 | 责任方 | 解锁条件 |
 | --- | --- | --- | --- | --- |
-| [cloud-sync-future](./component-blueprint.yaml#L1259) | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
+| [待决定事项](./component-blueprint.yaml#L1259 "cloud-sync-future") | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
 
 - [打开设计原件](./component-blueprint.yaml)
 - [独立质询原件](../../../../doc/reports/request/ledger-review/component-design/questioning-output.5190989a3027cfbb8649267a39832af9dccb113e5723484e765014d07975ad49.json)

@@ -44,8 +44,8 @@ projection: component-blueprint-review@14
 
 | 取舍 | 选择及理由 | 已有被否方案 |
 | --- | --- | --- |
-| [银行卡持久化采用 WalletMain 端侧 RDB](./component-blueprint.yaml#L1085) | BankCardRepository 创建 WalletMainBankCardStore v1 与 bank\_cards 表，card\_id 为主键；不另建模块或第二份存储真源。· 原始需求明确要求从本需求开始建立卡片数据库；数据只供钱包 feature 后续详情页读取，放在 WalletMain 可保持职责与依赖方向一致。 | AppStorage 保存完整卡片列表（不适合作为结构化持久化数据库，也不满足表字段与后续查询扩展需求。；缺少表级约束与稳定升级边界。） |
-| [一次开卡由单一流程对象持有状态](./component-blueprint.yaml#L1099) | BankCardOpeningSession 单例持有银行、卡类型、完整卡号、验证码与保存结果；页面通过订阅不可变快照渲染，所有退出路径统一 unsubscribe 和 reset。· 双入口、两个半模态和两个全屏页面共享同一状态与清理责任，单一 owner 可避免平行页面状态和重复写库。 | 每个页面用路由参数逐级传递全部状态（完整卡号和验证码会扩散到多个页面参数，清理与重复提交更难集中控制。；敏感数据暴露面和状态分叉更大。） |
+| [银行卡持久化采用 WalletMain 端侧 RDB](./component-blueprint.yaml#L1085 "decision-local-rdb") | BankCardRepository 创建 WalletMainBankCardStore v1 与 bank\_cards 表，card\_id 为主键；不另建模块或第二份存储真源。· 原始需求明确要求从本需求开始建立卡片数据库；数据只供钱包 feature 后续详情页读取，放在 WalletMain 可保持职责与依赖方向一致。 | AppStorage 保存完整卡片列表（不适合作为结构化持久化数据库，也不满足表字段与后续查询扩展需求。；缺少表级约束与稳定升级边界。） |
+| [一次开卡由单一流程对象持有状态](./component-blueprint.yaml#L1099 "decision-single-flow-owner") | BankCardOpeningSession 单例持有银行、卡类型、完整卡号、验证码与保存结果；页面通过订阅不可变快照渲染，所有退出路径统一 unsubscribe 和 reset。· 双入口、两个半模态和两个全屏页面共享同一状态与清理责任，单一 owner 可避免平行页面状态和重复写库。 | 每个页面用路由参数逐级传递全部状态（完整卡号和验证码会扩散到多个页面参数，清理与重复提交更难集中控制。；敏感数据暴露面和状态分叉更大。） |
 
 ## 2 用户怎么走（场景）
 
@@ -63,13 +63,13 @@ projection: component-blueprint-review@14
 
 ### 界面与入口
 
-| 界面 | 用途 | 触发动作 | 进入条件 | 去向 |
-| --- | --- | --- | --- | --- |
-| [AddBankCardPage/AllBanksPage](./component-blueprint.yaml#L701) | 入口 | 点击银行 |  |  |
-| [SelectBankCardTypeSheet](./component-blueprint.yaml#L707) | 过程 | 选择卡类型并继续 |  |  |
-| [BankCardSelectionPage](./component-blueprint.yaml#L713) | 过程 | 选择卡片并点击下一步 |  |  |
-| [OtpVerificationSheet](./component-blueprint.yaml#L719) | 弹层 | 输入六位验证码并点击下一步 |  |  |
-| [BankCardResultPage](./component-blueprint.yaml#L725) | 结果 | 点击完成 |  |  |
+| 界面 | 用途 | 触发动作 |
+| --- | --- | --- |
+| [AddBankCardPage/AllBanksPage](./component-blueprint.yaml#L701) | 入口 | 点击银行 |
+| [SelectBankCardTypeSheet](./component-blueprint.yaml#L707) | 过程 | 选择卡类型并继续 |
+| [BankCardSelectionPage](./component-blueprint.yaml#L713) | 过程 | 选择卡片并点击下一步 |
+| [OtpVerificationSheet](./component-blueprint.yaml#L719) | 弹层 | 输入六位验证码并点击下一步 |
+| [BankCardResultPage](./component-blueprint.yaml#L725) | 结果 | 点击完成 |
 
 ## 3 谁负责什么（逻辑）
 
@@ -342,8 +342,8 @@ sequenceDiagram
 
 | 目标 | 选择 | 已有资产 | 理由 |
 | --- | --- | --- | --- |
-| [wallet-bank-entry-pages](./component-blueprint.yaml#L1113) | 兼容演进共享定义 | WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets#buildAddBankCardPage | 既有 AddBankCardPage 与 AllBanksPage 已是权威银行列表入口，只替换点击行为并接入统一半模态，不复制银行列表页面。 |
-| [wallet-bank-card-flow-ui](./component-blueprint.yaml#L1129) | 自定义实现 |  | 组件索引中没有等价的卡类型选择、银行卡选择、验证码与不可返回结果页组合；新 UI 仍复用项目资源、NavPathContext 与既有页面视觉语言。 |
+| [wallet-bank-entry-pages](./component-blueprint.yaml#L1113 "selection-existing-bank-entry") | 兼容演进共享定义 | WalletMain/src/main/ets/presentation/pages/AddBankCardPage.ets#buildAddBankCardPage | 既有 AddBankCardPage 与 AllBanksPage 已是权威银行列表入口，只替换点击行为并接入统一半模态，不复制银行列表页面。 |
+| [wallet-bank-card-flow-ui](./component-blueprint.yaml#L1129 "selection-new-bank-flow-ui") | 自定义实现 |  | 组件索引中没有等价的卡类型选择、银行卡选择、验证码与不可返回结果页组合；新 UI 仍复用项目资源、NavPathContext 与既有页面视觉语言。 |
 
 ## 6 装在哪、跑在哪（部署）
 
