@@ -37,7 +37,9 @@ import {
 import { buildVerifierMaterialView, writeVerifierMaterial } from '../../scripts/utils/verifier-material';
 import { assembleAIPrompt, generateScriptReport, readVerifierItemReviewPrompt, type VerifierItemReview } from '../../scripts/utils/report-generator';
 import { resolveCompletionDisposition } from '../../scripts/utils/verify-feature-completion';
-import { parseIssueVerificationBlock, verifierSemanticChecks } from '../../scripts/utils/repair-candidates';
+import {
+  parseIssueVerificationBlock, phaseIssuesForVerifierSubject, readPhaseRepairIssues, verifierSemanticChecks, verifiedPhaseRepairIssues,
+} from '../../scripts/utils/repair-candidates';
 import { writeRunSummaryBase } from '../../harness-runner';
 import {
   PHASE_REPORTS_OUTPUT_FILES,
@@ -659,6 +661,7 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       fs.mkdirSync(path.join(root, 'src'));
       fs.writeFileSync(path.join(root, 'src/acceptance.ts'), 'export const acceptance = false;\n');
       fs.writeFileSync(path.join(root, 'src/navigation.ts'), 'export const navigation = "/entry";\n');
+      fs.mkdirSync(path.join(root, 'src/secondary'));
       const acceptance = `doc/features/${FEATURE}/acceptance.yaml`;
       const spec = `doc/features/${FEATURE}/spec/spec.md`;
       fs.writeFileSync(path.join(root, acceptance), 'criteria:\n  - id: AC-1\n    description: Validate the stored acceptance result.\n');
@@ -667,19 +670,22 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       const currentMaterial = (phaseRuleText = rules) => buildVerifierMaterialView({
         projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase: PHASE, gateFingerprint: null,
         phaseRuleText, templateText: template, checks,
-        contextFiles: ['src/acceptance.ts', 'src/navigation.ts', acceptance, spec].map(label => ({ label, content: fs.readFileSync(path.join(root, label), 'utf8') })),
+        contextFiles: ['src/acceptance.ts', 'src/navigation.ts', 'src/secondary/acceptance.ts', acceptance, spec]
+          .filter(label => fs.existsSync(path.join(root, label))).map(label => ({ label, content: fs.readFileSync(path.join(root, label), 'utf8') })),
       });
       const table = '| id | status | severity | 证据 |\n|---|---|---|---|\n';
-      const details = `\`${acceptance}:2\` AC-1 要验证保存结论，\`${spec}:1\` 当前没有可执行的预期。`;
+      const details = `\`${acceptance}:2\` AC-1 要验证保存结论，\`acceptance.ts:1\` 当前没有可执行的预期。`;
       const suggestion = '由 spec 责任方补可执行预期。';
       const originalIssue = { issue: 'acceptance_testable', verdict: 'confirmed', repair_owner: 'spec', evidence: `${spec} | ${details}；${suggestion}` };
       const originalDetail = { id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'], affected_files: [spec], details, suggestion };
+      const navigation = { id: 'scenario_to_page', status: 'FAIL', severity: 'MAJOR', acceptance_ids: ['AC-1'], affected_files: [spec],
+        details: '`src/navigation.ts:1` 原入口，`src/secondary/acceptance.ts:1` 替代入口。', suggestion: '按步骤核对对应入口。' };
       const oldId = issueFixtureVerifierMaterial(root, reportsDir, currentMaterial());
       const original = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir, feature: FEATURE, phase: PHASE, subjectId: oldId,
         verdict: 'FAIL', blockerCount: 1, reportText: table + [
           '| acceptance_testable | FAIL | BLOCKER | src/acceptance.ts:1 当前无法验证预期。 |',
-          '| scenario_to_page | PASS | MAJOR | src/navigation.ts:1 已定位入口。 |',
-        ].join('\n') + '\n\n```yaml\n' + YAML.stringify({ verification_result: { phase: PHASE, feature: FEATURE, checks: [originalDetail] } }) + '```\n'
+          '| scenario_to_page | FAIL | MAJOR | src/navigation.ts:1 已定位入口。 |',
+        ].join('\n') + '\n\n```yaml\n' + YAML.stringify({ verification_result: { phase: PHASE, feature: FEATURE, checks: [originalDetail, navigation] } }) + '```\n'
           + '\n```issue-verification\n' + YAML.stringify([originalIssue]) + '```\n', skipSummaryPatch: true });
       const plan = (view = currentMaterial()) => planVerifierItemReview({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT,
         feature: FEATURE, phase: PHASE, currentMaterial: view, templateText: template });
@@ -687,6 +693,7 @@ const CASES: Array<{ name: string; fn: () => void }> = [
       assert(unlocalized.scope.mode === 'full' && unlocalized.scope.reviewIds.length > 2 && !unlocalized.scope.reusedRows.length,
         'an actual rules-only change must review all applicable items even when every file digest is unchanged');
       fs.writeFileSync(path.join(root, 'src/navigation.ts'), 'export const navigation = "/updated-entry";\n');
+      fs.writeFileSync(path.join(root, 'src/secondary/acceptance.ts'), 'export const alternative = true;\n');
       const view = currentMaterial();
       const itemReview = plan(view);
       assert(itemReview.scope.mode === 'partial' && itemReview.scope.reviewIds.join(',') === 'scenario_to_page',
@@ -726,6 +733,11 @@ const CASES: Array<{ name: string; fn: () => void }> = [
         && inherited?.verdict === originalIssue.verdict && inherited?.evidence === originalIssue.evidence
         && verifierSemanticChecks(interpreted, PHASE, FEATURE).some(row => row.details === details),
       'the original acceptance rationale, denial and responsibility come directly from the matched report row');
+      const signedIssues = phaseIssuesForVerifierSubject(root, FEATURE, PHASE, issued.verifier_subject_id!, FRAMEWORK_ROOT);
+      assert(!!signedIssues?.signedIssueIds?.includes(originalIssue.issue) && !signedIssues.diagnostics?.length
+        && !!signedIssues.evidencePathsByIssue?.get(originalIssue.issue)?.includes('src/acceptance.ts')
+        && !signedIssues.evidencePathsByIssue?.get(originalIssue.issue)?.includes('src/secondary/acceptance.ts'),
+      'a carried short reference stays bound to the original signed file even when the new material gains a duplicate basename');
       const withoutLink = carried.replace(/\[原核验\]\([^\n]+?\)/, '');
       fs.writeFileSync(publicPath, withoutLink);
       const signedReuse = loadVerifierEvidence(root, FEATURE, PHASE, { frameworkRoot: FRAMEWORK_ROOT });
@@ -746,6 +758,117 @@ const CASES: Array<{ name: string; fn: () => void }> = [
         feature: FEATURE, phase: PHASE, currentSubject: issued.verifier_subject_id }, current.evidence)).entries;
       assert(decisions.length === 1 && observe().some(problem => problem.action === 'verify' && problem.detail.includes('不同交回')),
         'a new answer cannot silently replace a carried design finding from another return');
+    });
+  } },
+  { name: 'structured spec evidence scopes two additions and removals in the request and the original-row reader', fn: () => {
+    withHost(({ root, reportsDir }) => {
+      const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase: PHASE };
+      const templateText = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness/prompts/verify-spec.md'), 'utf8');
+      const rules = 'same rules';
+      const acceptance = 'doc/features/demo/acceptance.yaml', target = 'doc/features/demo/spec/spec.md';
+      const retained = 'src/retained.ts', removed = 'src/removed.ts', unrelated = 'src/unrelated.ts';
+      const first = ['src/first-acceptance.ts', 'src/first-reference.ts', 'src/shared.ts'];
+      const second = ['src/next-acceptance.ts', 'src/next-reference.ts'];
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, acceptance), 'criteria:\n  - id: AC-1\n    description: Use the visible evidence.\n');
+      for (const file of [target, removed, retained, unrelated, ...first, ...second]) fs.writeFileSync(path.join(root, file), '# Actual evidence\n');
+      const materialFor = (files: string[], phaseRuleText = rules) => buildVerifierMaterialView({ ...input, phaseRuleText, templateText,
+        checks: [], gateFingerprint: null, contextFiles: [acceptance, target, retained, ...files].map(label => ({ label, kind: 'path', content: '' })) });
+      const header = '| id | status | severity | 证据 |\n|---|---|---|---|\n';
+      const reviewIds = ['acceptance_testable', 'reference_crosscheck'];
+      const carriedIds = ['simulation_scope_awareness', 'business_flow_branch_coverage', 'scenario_to_page', 'visual_handoff_semantics', 'fidelity_capture_governance'];
+      const kept = { id: 'scenario_to_page', status: 'WARN', severity: 'MAJOR', details: '入口仍存在一处轻微说明偏差。', acceptance_ids: [] };
+      const summaryRow = (id: string) => `| ${id} | ${id === kept.id ? 'WARN' : 'PASS'} | MAJOR | ${retained}:1 |`;
+      const bookmark = (file: string) => '`' + file + ':1`';
+      const writeOriginal = (subjectId: string, paths: string[], n: number) => {
+        const checks = reviewIds.map((id, index) => ({ id, status: 'FAIL', severity: index ? 'MAJOR' : 'BLOCKER',
+          acceptance_ids: ['AC-1'], affected_files: [target], suggestion: '核对当前验收依据。',
+          details: [bookmark(paths[index]), ...(paths[2] ? [bookmark(paths[2])] : [])].join('、') }));
+        const reportText = header + [...checks.map(check => `| ${check.id} | FAIL | ${check.severity} | ${retained}:1、${removed}:1 |`),
+          ...carriedIds.map(summaryRow)].join('\n') + '\n\n```yaml\n'
+          + YAML.stringify({ verification_result: { phase: PHASE, feature: FEATURE, checks: [...checks, kept] } }) + '```\n';
+        const report = publishFixtureVerifierEvidence({ ...input, reportsDir, subjectId, reportText, verdict: 'FAIL', skipSummaryPatch: true });
+        fs.utimesSync(report.mdPath, new Date(n * 1000), new Date(n * 1000));
+        return report;
+      };
+      const oldMaterial = materialFor([removed]);
+      let previous = writeOriginal(issueFixtureVerifierMaterial(root, reportsDir, oldMaterial), first, 1);
+      for (const [newFiles, keepOld, step] of [[first, [removed], 2], [second, first, 3]] as const) {
+        const paths = [...newFiles, ...keepOld];
+        const currentMaterial = materialFor(paths);
+        const plan = (view = currentMaterial) => planVerifierItemReview({ ...input, currentMaterial: view, templateText });
+        const itemReview = plan();
+        assert(itemReview.previousReport?.subject_id === previous.subjectId && itemReview.scope.mode === 'partial'
+          && [...itemReview.scope.reviewIds].sort().join(',') === [...reviewIds].sort().join(',')
+          && itemReview.scope.reusedRows.map(row => row.id).join(',') === carriedIds.join(','),
+        'the preceding structured findings account for both additions and the removal and leave five rows reusable');
+        assert(plan(materialFor([...paths, unrelated])).scope.mode === 'full'
+          && plan(materialFor(paths, 'new rules')).scope.mode === 'full',
+        'an unrelated addition or rule change still requires a complete review');
+        const prompt = assembleAIPrompt(path.join(FRAMEWORK_ROOT, 'harness'), root, PHASE, FEATURE, [], '{}',
+          rules, undefined, undefined, FRAMEWORK_ROOT, { templateText, itemReview });
+        const requestScope = readVerifierItemReviewPrompt(prompt);
+        assert(requestScope?.reusedRows.length === 5 && requestScope.reviewIds.length === 2, 'the delivered request carries all five original decisions');
+        const currentSubject = issueFixtureVerifierMaterial(root, reportsDir, currentMaterial);
+        assert(currentSubject !== previous.subjectId, 'expanded materials are written under a new identity');
+        const carriedRows = requestScope!.reusedRows.map(row => `| ${row.id} | ${row.status} | ${row.severity} | ${row.evidence} |`);
+        publishFixtureVerifierEvidence({ ...input, reportsDir, subjectId: currentSubject, skipSummaryPatch: true,
+          reportText: header + [...reviewIds.map(summaryRow), ...carriedRows].join('\n') + '\n' });
+        const result = loadVerifierEvidenceForSubject(root, FEATURE, PHASE, currentSubject, input);
+        assert(result.ok && verifierSemanticChecks(verdictReportTextWithOriginals({ ...input, currentSubject }, result.evidence),
+          PHASE, FEATURE).some(detail => detail.id === kept.id && detail.details === kept.details),
+        'the material-based reader can reuse the original structured WARN when the original locator is the only scope evidence');
+        previous = writeOriginal(currentSubject, second, step);
+      }
+    });
+  } },
+  { name: 'spec and plan short citations only sign a uniquely located current file in their own issued material', fn: () => {
+    withHost(({ root }) => {
+      const acceptance = 'doc/features/demo/acceptance.yaml';
+      const target = 'doc/features/demo/spec/spec.md';
+      const evidence = 'src/authority.ts';
+      const signed = [acceptance, target, evidence, 'src/explicit.ts', 'src/one/duplicate.ts', 'src/two/duplicate.ts'];
+      for (const file of [...signed, 'other/foreign.ts', 'both.ts', 'doc/features/demo/both.ts']) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), 'present\n');
+      }
+      fs.writeFileSync(path.join(root, acceptance), 'criteria:\n  - id: AC-1\n    description: Use observed evidence.\n');
+      for (const phase of ['spec', 'plan'] as const) {
+        const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phase };
+        const reportsDir = featurePhaseReportsDir(root, FEATURE, phase, FRAMEWORK_ROOT);
+        const sign = (paths: string[], phaseRuleText: string) => issueFixtureVerifierMaterial(root, reportsDir, buildVerifierMaterialView({
+          ...input, phaseRuleText, templateText: '', gateFingerprint: null, checks: [],
+          contextFiles: paths.map(label => ({ label, kind: 'path', content: '' })),
+        }), phaseRuleText + '.md');
+        sign([...signed, 'other/foreign.ts'], 'another-request');
+        const subjectId = sign(signed, 'own-request');
+        const reply = (citation: string) => {
+          const details = '`' + citation + '` 是本项实际依据。';
+          const finding = { id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'], affected_files: [target],
+            details, suggestion: '补正确的产品约定。' };
+          const decision = { issue: finding.id, verdict: 'confirmed', repair_owner: 'spec', evidence: target + ' | ' + details };
+          publishFixtureVerifierEvidence({ ...input, reportsDir, subjectId, verdict: 'FAIL', skipSummaryPatch: true, reportText:
+            '```yaml\n' + YAML.stringify({ verification_result: { phase, feature: FEATURE, checks: [finding] } }) + '```\n'
+            + '```issue-verification\n' + YAML.stringify([decision]) + '```\n' });
+          return readPhaseRepairIssues(root, FEATURE, phase, { subjectId, frameworkRoot: FRAMEWORK_ROOT });
+        };
+        const consume = () => {
+          const issues = phaseIssuesForVerifierSubject(root, FEATURE, phase, subjectId, FRAMEWORK_ROOT);
+          return verifiedPhaseRepairIssues({ phaseIssues: issues, verifierReportText: issues?.reportText ?? null });
+        };
+        for (const citation of ['authority.ts:1', 'src/explicit.ts:1', 'spec/spec.md:1']) {
+          const result = reply(citation);
+          assert(result?.rows.length === 1 && !result.diagnostics?.length && consume().length === 1, citation + ' should sign');
+        }
+        for (const citation of ['duplicate.ts:1', 'foreign.ts:1', 'authority.ts:999', '../authority.ts:1', './authority.ts:1', 'other/authority.ts:1', 'both.ts:1']) {
+          const result = reply(citation);
+          assert(!result?.rows.length && !!result?.diagnostics?.length && !consume().length, citation + ' must require correction');
+        }
+        reply('authority.ts:1');
+        fs.writeFileSync(path.join(root, evidence), 'changed but line 1 still exists\n');
+        assert(!consume().length, 'a still-readable short label cannot sign changed evidence');
+        fs.writeFileSync(path.join(root, evidence), 'present\n');
+      }
     });
   } },
   { name: 'outstanding reviewer issue keeps its own answer requirement outside the template check IDs', fn: () => {

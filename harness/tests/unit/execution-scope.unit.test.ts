@@ -2585,6 +2585,10 @@ cases.push({ name: '9e46 standalone Spec restores its signed file requirement an
       frozen_scope_fingerprint: executionScopeFingerprint(featureEffectiveScope(frozen.record!)),
       source_code_paths: ['src/demo/value.ts'], ready_to_produce: true }) + '---\n# Original request facts\n');
     const workflow = resolveWorkflowSpec(root, { frameworkRoot });
+    const otherFile = 'requirements/alternate.md';
+    fs.writeFileSync(path.join(root, otherFile), requirement + '\n');
+    assert.throws(() => resolveFeaturePhaseCapabilityInput({ ...stage, featuresDir: relFeaturesDir(root) }, workflow,
+      { requirementFile: otherFile }), /必须指向已冻结的原始需求文件/);
     const signer = resolveFeaturePhaseCapabilityInput({ ...stage, featuresDir: relFeaturesDir(root) }, workflow, { requirementFile });
     const resolution = resolveCapabilityInputs({ ...stage, track: 'full', ...signer });
     const { inputs: resolvedInputs } = resolution;

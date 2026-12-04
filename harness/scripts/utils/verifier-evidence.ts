@@ -96,6 +96,7 @@ interface VerifierItemReviewInput extends LoadVerifierEvidenceOptions {
 
 function verifierItemQuestions(input: VerifierItemReviewInput, applicableIds: readonly string[], report: VerifierEvidence | null): {
   requiredIds: string[]; recheckIds: string[]; recheckFindings: NonNullable<VerifierItemReviewInput['findings']>; diagnostics: string[];
+  specEvidencePathsById?: ReadonlyMap<string, readonly string[]>;
 } {
   const repairs = require('./repair-candidates') as typeof import('./repair-candidates');
   const { projectRoot, feature, phase, frameworkRoot, runId } = input;
@@ -147,6 +148,7 @@ function verifierItemQuestions(input: VerifierItemReviewInput, applicableIds: re
     .filter(row => diagnostics.some(detail => detail.startsWith(`${row.id}：`) || detail === 'issue-verification')) : [];
   return { requiredIds: applicableIds.filter(id => required.has(id)), recheckIds: [...new Set(diagnosedIds)],
     recheckFindings: [...new Map([...unansweredProposals, ...missingDecisions.map(item => item.finding)].map(item => [item.id, { id: item.id, files: item.files }])).values()],
+    specEvidencePathsById: phase === 'spec' ? issues?.evidencePathsByIssue : undefined,
     diagnostics: [...diagnostics, ...missingDecisions.map(item => item.reason)] };
 }
 
@@ -298,7 +300,9 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
     ? repairs.readPhaseRepairIssues(projectRoot, feature, phase, { frameworkRoot, runId: input.runId, subjectId: null }) : null;
   const externalIds = new Set(externalIssues?.rows.map(row => row.id));
   const originals = new Map<string, LoadVerifierEvidenceResult>();
+  const originalIssues = new Map<string, ReturnType<typeof repairs.readVerifierSemanticIssues>>();
   const originalIssueIds = new Map<string, ReadonlySet<string>>();
+  const reusableIds = new Map<string, ReadonlySet<string>>();
   const reports = resolveReportsDir(projectRoot, feature, phase, frameworkRoot);
   for (const row of rows) {
     const issued = expected?.find(item => sameVerifierSummaryRow(item, row));
@@ -322,7 +326,15 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
       if (issued) missing.push(`${row.id}：找不到相同的原核验行`);
       continue;
     }
-    if (!issued && !carriedVerifierMaterialApplies(input, reports, priorId, original, evidence.subject_id, rows, row.id)) continue;
+    if (design && !originalIssues.has(priorId)) {
+      originalIssues.set(priorId, repairs.readVerifierSemanticIssues(projectRoot, feature, phase, original, link.report, frameworkRoot, input.runId));
+    }
+    const proposals = design ? originalIssues.get(priorId) : externalIssues;
+    if (!issued) {
+      if (!reusableIds.has(priorId)) reusableIds.set(priorId, carriedVerifierMaterialRows(input, reports, priorId, original,
+        evidence.subject_id, rows, proposals?.evidencePathsByIssue));
+      if (!reusableIds.get(priorId)?.has(row.id)) continue;
+    }
     if (issued) originalRows.set(row.line, { ...row, evidence: `${sourceRow.evidence} ${link.marker}` });
     for (const detail of repairs.verifierSemanticChecks(original, phase, feature)) {
       if (detail.id !== row.id || detail.status === 'PASS' || localFindings?.has(row.id)) continue;
@@ -334,9 +346,8 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
     }
     const entries = repairs.parseIssueVerificationBlock(original).entries;
     if ((design && details.has(row.id) || entries.some(entry => externalIds.has(entry.issue))) && !originalIssueIds.has(priorId)) {
-      const originalIssues = design
-        ? repairs.readVerifierSemanticIssues(projectRoot, feature, phase, original, link.report, frameworkRoot, input.runId) : externalIssues;
-      const signed = repairs.phaseIssuesForVerifierSubject(projectRoot, feature, phase, priorId, frameworkRoot, originalIssues, input.runId);
+      const signed = repairs.phaseIssuesForVerifierSubject(projectRoot, feature, phase, priorId, frameworkRoot, proposals, input.runId,
+        { resolvedInputs: input.resolvedInputs });
       originalIssueIds.set(priorId, new Set(signed?.signedIssueIds));
     }
     for (const entry of entries) {
@@ -364,18 +375,19 @@ function carriedVerifierDetails(input: VerifierItemReviewInput, evidence: Verifi
   return { details, issues, originalRows, inPlace, missing };
 }
 
-function carriedVerifierMaterialApplies(input: VerifierItemReviewInput, reports: string, priorId: string, priorText: string,
-  reportedSubject: string, rows: readonly import('./repair-candidates').VerifierSummaryRow[], id: string): boolean {
+function carriedVerifierMaterialRows(input: VerifierItemReviewInput, reports: string, priorId: string, priorText: string,
+  reportedSubject: string, rows: readonly import('./repair-candidates').VerifierSummaryRow[],
+  specEvidencePathsById?: ReadonlyMap<string, readonly string[]>): ReadonlySet<string> {
   const old = readVerifierMaterialOrNull(reports, priorId);
   const current = readVerifierMaterialOrNull(reports, input.currentSubject ?? reportedSubject);
-  if (!old || !current) return false;
-  if (verifierMaterialsEquivalent(old, current, input.projectRoot, input.resolvedInputs)) return true;
+  if (!old || !current) return new Set();
+  if (verifierMaterialsEquivalent(old, current, input.projectRoot, input.resolvedInputs)) return new Set(rows.map(row => row.id));
   const { selectVerifierItemScope, readVerifierUtSourcePaths } = require('./verifier-item-scope') as typeof import('./verifier-item-scope');
   const utSourcePaths = input.phase === 'ut' ? readVerifierUtSourcePaths({ ...input, material: old, reportText: priorText,
     frameworkRoot: input.frameworkRoot ?? path.resolve(__dirname, '../../..') }) : undefined;
   const scope = selectVerifierItemScope({ previousMaterial: verifierStaticMaterial(old, input), currentMaterial: verifierStaticMaterial(current, input), previousReportText: priorText,
-    applicableIds: rows.map(row => row.id), utSourcePaths });
-  return scope.reusedRows.some(row => row.id === id);
+    applicableIds: rows.map(row => row.id), utSourcePaths, specEvidencePathsById });
+  return new Set(scope.reusedRows.map(row => row.id));
 }
 
 /** Reuse readable original non-PASS details without making a new reply reproduce them verbatim. */
@@ -695,6 +707,7 @@ export function loadVerifierReportTextOrNull(
   feature: string,
   phase: string,
   opts?: LoadVerifierEvidenceOptions & {
+    runId?: string;
     /**
      * 显式锚定 subject。**在 base summary 落盘前调用时必须传**——否则读到的是上一轮
      * summary 的 subject，会把旧 verifier 正文算进本轮的 repair_candidates。

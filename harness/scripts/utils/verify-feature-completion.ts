@@ -379,7 +379,7 @@ export interface CleanPassOptions {
     resolvedInputs?: import('./capability-resolution').ResolvedPhaseInputs;
     /** Same synchronous read action only; discard after any write or await. */
     phaseIssues?: import('./repair-candidates').PhaseRepairIssues | null;
-    acceptanceEvidence?: readonly import('./types').ContextFileEntry[] }>;
+    acceptanceEvidence?: readonly import('./types').ContextFileEntry[] | null }>;
   projectRoot: string;
   feature: string;
   chain: string[];
@@ -427,8 +427,11 @@ export function hasChangedVerifierMaterialInputs(opts: Pick<CleanPassOptions,
     if (issues) {
       const design = opts.phase === 'spec' || opts.phase === 'plan';
       const files = [...(design ? [] : [issues.reportPath]), ...issues.evidenceFiles.map(file => file.label)];
-      if (design && issues.rows.length) files.push(...material.collectCurrentAcceptanceEvidence({ ...opts,
-        subjectId: subject, phaseIssues: issues }).filter(file => !file.label.startsWith('(')).map(file => file.label));
+      if (design && issues.rows.length) {
+        const evidence = material.readCurrentAcceptanceEvidence({ ...opts, subjectId: subject, phaseIssues: issues });
+        if (!evidence) return true;
+        files.push(...evidence.filter(file => !file.label.startsWith('(')).map(file => file.label));
+      }
       const issued = files.length ? material.readIssuedVerifierMaterial(featurePhaseReportsDir(opts.projectRoot,
         opts.feature, opts.phase, opts.frameworkRoot), { feature: opts.feature, phase: opts.phase, subjectId: subject }) : null;
       if ([...new Set(files)].some(file => !issued || !material.verifierMaterialFileMatchesCurrent({ ...opts, material: issued, file }))) return true;
@@ -841,6 +844,7 @@ function readDiagnosticFindings(
   subjectId: string | null,
   runId: string | undefined,
   phaseIssues?: import('./repair-candidates').PhaseRepairIssues | null,
+  currentEvidence?: Parameters<typeof import('./repair-candidates').phaseIssuesForVerifierSubject>[7],
 ): Array<{ id: string; detail: string; files?: readonly string[]; evidence?: readonly string[] }> {
   if (!subjectId || (phase !== 'spec' && phase !== 'plan')) return [];
   try {
@@ -854,7 +858,7 @@ function readDiagnosticFindings(
       if (match) out.push({ id: match[1], detail: diagnostic.slice(match[0].length).trim() || diagnostic });
     }
     const verification = parseIssueVerificationBlock(bound.reportText);
-    const signedIssueIds = phaseIssuesForVerifierSubject(projectRoot, feature, phase, subjectId, frameworkRoot, bound, runId)?.signedIssueIds;
+    const signedIssueIds = phaseIssuesForVerifierSubject(projectRoot, feature, phase, subjectId, frameworkRoot, bound, runId, currentEvidence)?.signedIssueIds;
     for (const row of bound.rows) {
       if (reviewIssueDiagnosis(row, verification.entries, { signedIssueIds })
         || uniqueIssueVerification(verification.entries, row.id)?.verdict !== 'refuted') {
@@ -1220,19 +1224,19 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     || !!workflowVerifierPrompt(verifierWorkflow ??= resolveWorkflowSpec(projectRoot, {
       frameworkRoot: opts.frameworkRoot ?? path.resolve(__dirname, '../../..'),
     }), phase);
+  const inputsForPhase = (phase: string) => opts.currentResults?.find(result => result.phase === phase)?.resolvedInputs
+    ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined);
   const independentBody = (phase: string, subject: string, evidence: import('./verifier-evidence').VerifierEvidence): string => {
     const verifier = require('./verifier-evidence') as typeof import('./verifier-evidence');
     return verifier.verdictReportTextWithOriginals({ projectRoot, feature, phase, frameworkRoot: opts.frameworkRoot,
-      runId: opts.runId, currentSubject: subject, resolvedInputs: opts.currentResults?.find(result => result.phase === phase)?.resolvedInputs
-        ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined) }, evidence);
+      runId: opts.runId, currentSubject: subject, resolvedInputs: inputsForPhase(phase) }, evidence);
   };
   const independentEvidence = (phase: string, subject: string): import('./verifier-evidence').VerifierEvidence | null => {
     if (!hasStageVerifier(phase)) return null;
     const key = `${phase}:${subject}`;
     if (independent.has(key)) return independent.get(key)!;
     const verifier = require('./verifier-evidence') as typeof import('./verifier-evidence');
-    const resolvedInputs = opts.currentResults?.find(result => result.phase === phase)?.resolvedInputs
-      ?? (opts.resolvedInputs?.phase === phase ? opts.resolvedInputs : undefined);
+    const resolvedInputs = inputsForPhase(phase);
     const options = { frameworkRoot: opts.frameworkRoot, resolvedInputs };
     const loaded = verifier.loadCurrentVerifierEvidenceForSubject(projectRoot, feature, phase, subject, options);
     let result = loaded.ok ? loaded.evidence : null;
@@ -1354,12 +1358,12 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   const sources = [...new Set([...chain, ...(opts.executionScope ? executionCompletionPhases(opts.executionScope) : []),
     ...(opts.workflow?.artifacts.map(artifact => artifact.id) ?? [])])];
   const isExecutionKey = (require('./verifier-material') as typeof import('./verifier-material')).currentAcceptanceExecutionKeyMatcher(opts);
-  let currentAcceptanceEvidence: import('./types').ContextFileEntry[] | undefined;
   const findings = sources.flatMap(source => {
     if (source === 'review' && !applicableCheckFamilies(opts.executionScope, chain).includes(source)) return [];
     const current = opts.currentResults?.find(result => result.phase === source);
     const summary = readSummaryLattice(projectRoot, feature, source, current?.summary);
     const sourceRunId = opts.runId ?? (typeof asRecord(summary.raw)?.run_id === 'string' ? asRecord(summary.raw)!.run_id as string : undefined);
+    const resolvedInputs = inputsForPhase(source);
     const subject = (summary.raw as { verifier_subject_id?: string } | null)?.verifier_subject_id ?? null;
     const nativeReviewBound = source === 'review' && (!!current || (() => {
       const report = resolveFeatureArtifact(projectRoot, feature, 'review-report.md');
@@ -1369,8 +1373,8 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     })());
     const lateCandidates = nativeReviewBound || subject && independentEvidence(source, subject)
       ? (require('./phase-closure-finalizer') as typeof import('./phase-closure-finalizer')).readCurrentPhaseRepairCandidates({
-        projectRoot, frameworkRoot: responsibility.frameworkRoot, feature, phase: source, goalRunId: opts.runId,
-        resolvedInputs: current?.resolvedInputs ?? opts.resolvedInputs, authorityReaders: opts.authorityReaders,
+        projectRoot, frameworkRoot: responsibility.frameworkRoot, feature, phase: source, goalRunId: sourceRunId,
+        resolvedInputs, authorityReaders: opts.authorityReaders,
         executionScope: opts.executionScope, workflow: opts.workflow, ...runReaders,
       }, featurePhaseReportsDir(projectRoot, feature, source, opts.frameworkRoot),
       (summary.raw ?? {}) as Parameters<typeof import('./phase-closure-finalizer').readCurrentPhaseRepairCandidates>[2]) : undefined;
@@ -1383,7 +1387,7 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       const phaseIssues = current?.phaseIssues ?? repairs.readPhaseRepairIssues(projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, runId: sourceRunId,
         readReviewHistory: runReaders.readReviewHistory });
       const verifierReportText = nativeReviewBound ? (require('./verifier-evidence') as typeof import('./verifier-evidence')).loadVerifierReportTextOrNull(
-        projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, subjectId: subject, resolvedInputs: current?.resolvedInputs ?? opts.resolvedInputs }) : null;
+        projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, subjectId: subject, resolvedInputs }) : null;
       const native = repairs.readIndependentReviewFindings({ ...responsibility, projectRoot, feature, runId: sourceRunId, verifierReportText,
         phaseIssues: verifierReportText && subject ? repairs.phaseIssuesForVerifierSubject(projectRoot, feature, source, subject,
           opts.frameworkRoot, phaseIssues, sourceRunId) : phaseIssues });
@@ -1442,19 +1446,21 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       registered.push(...collected);
     }
     let phaseIssues = current?.phaseIssues;
+    let acceptanceEvidence = current?.acceptanceEvidence;
     if (source === 'spec' || source === 'plan') {
       if (phaseIssues === undefined) phaseIssues = (require('./repair-candidates') as typeof import('./repair-candidates'))
-        .readPhaseRepairIssues(projectRoot, feature, source, { subjectId: subject, frameworkRoot: opts.frameworkRoot, runId: opts.runId });
-      const { collectCurrentAcceptanceEvidence, readVerifierMaterialOrNull, verifierMaterialFileMatchesCurrent } = require('./verifier-material') as typeof import('./verifier-material');
-      const evidence = current?.acceptanceEvidence ?? (currentAcceptanceEvidence ??= collectCurrentAcceptanceEvidence({ ...opts, ...runReaders, phase: source, subjectId: subject, phaseIssues }));
+        .readPhaseRepairIssues(projectRoot, feature, source, { subjectId: subject, frameworkRoot: opts.frameworkRoot, runId: sourceRunId });
+      const { readCurrentAcceptanceEvidence, readVerifierMaterialOrNull, verifierMaterialFileMatchesCurrent } = require('./verifier-material') as typeof import('./verifier-material');
+      if (acceptanceEvidence === undefined && (subject || registered.length)) acceptanceEvidence = readCurrentAcceptanceEvidence({
+        ...opts, ...runReaders, phase: source, subjectId: subject, phaseIssues, runId: sourceRunId, resolvedInputs });
       const reviewed = subject ? readVerifierMaterialOrNull(featurePhaseReportsDir(projectRoot, feature, source, opts.frameworkRoot), subject) : null;
-      if (evidence.filter(file => !file.label.startsWith('(')).some(file => !reviewed || !verifierMaterialFileMatchesCurrent({
+      if (acceptanceEvidence === null || acceptanceEvidence?.filter(file => !file.label.startsWith('(')).some(file => !reviewed || !verifierMaterialFileMatchesCurrent({
         projectRoot, feature, material: reviewed, file: file.label, authorityReaders: opts.authorityReaders }))) {
         // Current counterevidence needs the original verifier; locating it never refutes a finding by itself.
         if (!registered.length && reviewed?.files.some(file => isExecutionKey(file.path))) {
           const { parseIssueVerificationBlock } = require('./repair-candidates') as typeof import('./repair-candidates');
           const { loadVerifierReportTextOrNull } = require('./verifier-evidence') as typeof import('./verifier-evidence');
-          const text = loadVerifierReportTextOrNull(projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, subjectId: subject });
+          const text = loadVerifierReportTextOrNull(projectRoot, feature, source, { frameworkRoot: opts.frameworkRoot, subjectId: subject, runId: sourceRunId, resolvedInputs });
           for (const entry of parseIssueVerificationBlock(text ?? '').entries) if (entry.evidence) registered.push({
             id: entry.issue, detail: `原核实的验收证据已变化或失效，须重核：${entry.evidence}`, owner: source, verificationRequired: true,
           });
@@ -1482,13 +1488,14 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
         finding.verificationRequired = true;
       }
     }
-    const diagnostics = readDiagnosticFindings(projectRoot, feature, source, opts.frameworkRoot, subject, opts.runId, phaseIssues)
+    const diagnostics = readDiagnosticFindings(projectRoot, feature, source, opts.frameworkRoot, subject, sourceRunId, phaseIssues,
+      { authorityReaders: opts.authorityReaders, resolvedInputs, acceptanceEvidence })
       .filter(finding => !registered.some(row => row.id === finding.id || row.id === `${source}:${finding.id}`))
       .map(finding => ({ ...finding, owner: source, verificationRequired: true }));
     if (subject) {
       const verifier = require('./verifier-evidence') as typeof import('./verifier-evidence');
       const material = require('./verifier-material') as typeof import('./verifier-material');
-      const evidenceOptions = { frameworkRoot: opts.frameworkRoot, resolvedInputs: current?.resolvedInputs ?? opts.resolvedInputs };
+      const evidenceOptions = { frameworkRoot: opts.frameworkRoot, resolvedInputs };
       const same = independentEvidence(source, subject);
       if (!same) {
         const previous = verifier.findPriorVerifierEvidence(projectRoot, feature, source, { ...evidenceOptions, excludeSubject: subject });

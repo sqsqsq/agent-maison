@@ -542,6 +542,10 @@ export function readIndependentReviewOutputs(projectRoot: string, feature: strin
   });
 }
 
+function signedFilesWithBasename(signedFiles: readonly string[], name: string): string[] {
+  return signedFiles.filter(file => path.basename(file) === name);
+}
+
 /** File references in a signed diagnosis must resolve in that request's read snapshot. */
 function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosis: string, signedFiles: readonly string[], diagnostics?: string[]): string[] | null {
   const out = new Set<string>();
@@ -564,7 +568,7 @@ function signedReviewEvidence(projectRoot: string, featureRoot: string, diagnosi
     out.add(matches[0]);
   }
   for (const { name, required } of abbreviated) {
-    const matches = signedFiles.filter(file => path.basename(file) === name);
+    const matches = signedFilesWithBasename(signedFiles, name);
     if (!matches.length && !required) continue; // Unlocated inline code such as flowStore.start is not a file reference.
     if (matches.length === 1) { out.add(matches[0]); continue; }
     const local = matches.filter(file => [...out].some(anchor => anchor.startsWith(path.dirname(file) + path.sep)));
@@ -865,6 +869,42 @@ export function verifierSemanticChecks(reportText: string, phase: string, featur
   return findings;
 }
 
+function signedVerifierEvidencePaths(projectRoot: string, feature: string, phase: string, frameworkRoot: string, reportText: string) {
+  const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
+  const { readIssuedVerifierMaterial } = require('./verifier-material') as typeof import('./verifier-material');
+  const { loadVerifierEvidenceForSubject, readVerifierOriginalReference, verifierReportMdPath } = require('./verifier-evidence') as typeof import('./verifier-evidence');
+  const { parseResultBlock } = require('./verifier-subject') as typeof import('./verifier-subject');
+  const subject = parseResultBlock(reportText)?.subject_id;
+  const reports = featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot);
+  const rows = readVerifierSummaryRows(reportText) ?? [];
+  const pathsBySubject = new Map<string, readonly string[]>();
+  let localIds: Set<unknown> | undefined;
+  return (id: string, details: string): readonly string[] => {
+    if (!subject) return [];
+    let owner = subject;
+    const row = rows.find(row => row.id === id);
+    const link = row && readVerifierOriginalReference(row.evidence);
+    const original = link && /^verifier\.report\.([0-9a-f]{64})\.md$/.exec(path.posix.basename(link.report))?.[1];
+    if (link && original && original !== subject) {
+      if (!localIds) {
+        // Only a projected finding inherits the linked answer's material.
+        const current = loadVerifierEvidenceForSubject(projectRoot, feature, phase, subject, { frameworkRoot });
+        localIds = new Set(current.ok ? verifierSemanticChecks(current.evidence.report_text, phase, feature).map(item => item.id) : []);
+      }
+      if (!localIds.has(id) && path.relative(projectRoot, verifierReportMdPath(reports, original)).replace(/\\/g, '/') === link.report) {
+        const source = loadVerifierEvidenceForSubject(projectRoot, feature, phase, original, { frameworkRoot });
+        if (source.ok && readVerifierSummaryRows(source.evidence.report_text)?.some(item => item.id === id && item.line === link.line)
+          && verifierSemanticChecks(source.evidence.report_text, phase, feature).some(item => item.id === id && item.details === details)) owner = original;
+      }
+    }
+    if (!pathsBySubject.has(owner)) {
+      const material = readIssuedVerifierMaterial(reports, { feature, phase, subjectId: owner });
+      pathsBySubject.set(owner, (material?.files ?? []).filter(file => file.sha256 !== null).map(file => file.path));
+    }
+    return pathsBySubject.get(owner) ?? [];
+  };
+}
+
 /** The verifier's structured findings share the existing row-level confirmation and owner route. */
 export function readVerifierSemanticIssues(projectRoot: string, feature: string, phase: string, reportText: string, reportPath: string, frameworkRoot = path.resolve(__dirname, '../../..'), runId = process.env.MAISON_GOAL_RUN_ID?.trim()): PhaseRepairIssues | null {
   if (phase !== 'spec' && phase !== 'plan') return null;
@@ -891,6 +931,7 @@ export function readVerifierSemanticIssues(projectRoot: string, feature: string,
   const required = new Set([...acceptance.criteria, ...(acceptance.boundaries ?? [])].map(row => row.id));
   const rows: ReviewIssueRow[] = [], evidenceFiles = new Map<string, string>(), evidencePathsByIssue = new Map<string, string[]>();
   const diagnostics: string[] = [];
+  const signedPathsFor = signedVerifierEvidencePaths(projectRoot, feature, phase, frameworkRoot, reportText);
   for (const finding of findings) {
     if (finding.status !== 'FAIL' || typeof finding.id !== 'string' || !['MAJOR', 'BLOCKER'].includes(String(finding.severity))) continue;
     // Severity alone cannot turn a suggestion into a mandatory product obligation.
@@ -908,12 +949,15 @@ export function readVerifierSemanticIssues(projectRoot: string, feature: string,
     if (!Array.isArray(finding.affected_files) || !finding.affected_files.length || !finding.affected_files.every(file => typeof file === 'string')) {
       diagnostics.push(`${finding.id}：必需验收问题缺真实 affected_files；由原独立 verifier 补核责任对象。`); continue;
     }
-    const files = normalizeReviewFiles(finding.affected_files as string[]);
-    if (files.some(file => path.isAbsolute(file) || /^[A-Za-z]:/.test(file) || !isInsideProjectRoot(projectRoot, path.resolve(projectRoot, file)))) {
+    const targets = normalizeReviewFiles(finding.affected_files as string[]);
+    if (targets.some(file => path.isAbsolute(file) || /^[A-Za-z]:/.test(file) || !isInsideProjectRoot(projectRoot, path.resolve(projectRoot, file)))) {
       diagnostics.push(`${finding.id}：affected_files 不是合法项目内目标；由原独立 verifier 核对实际责任产物。`); continue;
     }
+    const files = normalizeFiles(targets.map(file => path.relative(projectRoot, path.resolve(projectRoot, file)).replace(/\\/g, '/')));
     const referenceDiagnostics: string[] = [];
-    const evidence = readableIssueEvidence(projectRoot, finding.details, { feature, diagnostics: referenceDiagnostics });
+    const { id, details } = finding;
+    const evidence = readableIssueEvidence(projectRoot, details, { feature, diagnostics: referenceDiagnostics,
+      signedShortPaths: () => signedPathsFor(id, details) });
     diagnostics.push(...referenceDiagnostics.map(message => `${finding.id}：${message}；由原独立 verifier 明确证据引用。`));
     if (!evidence.length) { diagnostics.push(`${finding.id}：必需验收问题缺当前可读的项目相对路径:行号证据；由原独立 verifier 补核，不新增问题文件。`); continue; }
     let readable = true;
@@ -962,13 +1006,17 @@ function verifiedRepairOwnerMatches(result: RepairResponsibility, verifiedOwner?
 }
 
 /** Current project-local evidence; no new evidence protocol or caller-provided freshness flag. */
-export function readableIssueEvidence(projectRoot: string, text: string, context?: { feature?: string; diagnostics?: string[] }): Array<{ label: string; content: string }> {
+export function readableIssueEvidence(projectRoot: string, text: string, context?: {
+  feature?: string; diagnostics?: string[]; signedShortPaths?: () => readonly string[];
+}): Array<{ label: string; content: string }> {
   const out = new Map<string, string>();
   const unlocated: Array<{ label: string; detail: string }> = [];
   const refs = [...text.matchAll(ISSUE_EVIDENCE_LINE_REF)];
   if (!refs.length) return [];
+  let signedShortPaths: readonly string[] | undefined;
   for (const ref of refs) {
-    const rel = ref[1].replace(/\\/g, '/').replace(/^\.\//, '');
+    const citation = ref[1].replace(/\\/g, '/');
+    const rel = citation.replace(/^\.\//, '');
     const fail = (reason: string): void => { context?.diagnostics?.push(`${ref[0]}：${reason}`); };
     if (!isInsideProjectRoot(projectRoot, path.resolve(projectRoot, rel)) || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) {
       fail('证据引用越出项目范围'); continue;
@@ -981,6 +1029,18 @@ export function readableIssueEvidence(projectRoot: string, text: string, context
       if (isInsideProjectRoot(featureRoot, local)) candidates.push(local);
     }
     const existing = [...new Set(candidates)].filter(file => fs.existsSync(file));
+    if (!existing.length && !citation.includes('/') && context?.signedShortPaths) {
+      signedShortPaths ??= context.signedShortPaths();
+      const matches = signedFilesWithBasename(signedShortPaths, rel);
+      if (matches.length > 1) { fail(`证据引用有歧义：${matches.join('、')}`); continue; }
+      if (matches.length === 1) {
+        const signed = matches[0];
+        const absolute = path.resolve(projectRoot, signed);
+        if (path.relative(projectRoot, absolute).replace(/\\/g, '/') !== signed || !isInsideProjectRoot(projectRoot, absolute)
+          || /[:\0]/.test(signed)) { fail('证据引用越出项目范围'); continue; }
+        existing.push(absolute);
+      }
+    }
     if (existing.length !== 1) {
       fail(existing.length ? `证据引用有歧义：${existing.map(file => path.relative(projectRoot, file).replace(/\\/g, '/')).join('、')}` : '证据文件不存在'); continue;
     }
@@ -1107,15 +1167,15 @@ export function isDesignAuthorityRepairFile(file: string): boolean {
 /** The current subject must have read these exact proposal/evidence bytes, including runtime logs. */
 export function phaseIssuesForVerifierSubject(projectRoot: string, feature: string, phase: string, subjectId: string | null,
   frameworkRoot?: string, phaseIssues?: PhaseRepairIssues | null, runId = process.env.MAISON_GOAL_RUN_ID?.trim(),
-  currentEvidence?: { phaseIssues: PhaseRepairIssues | null; acceptanceEvidence: readonly import('./types').ContextFileEntry[];
-    authorityReaders?: import('./identity-neutral-digest').IdentityNeutralDigestReaders }): PhaseRepairIssues | null {
+  currentEvidence?: Pick<import('./verifier-material').CurrentAcceptanceEvidenceInput, 'authorityReaders' | 'factsContext' | 'resolvedInputs' | 'readGoalBaseline'> & {
+    phaseIssues?: PhaseRepairIssues | null; acceptanceEvidence?: readonly import('./types').ContextFileEntry[] | null }): PhaseRepairIssues | null {
   const semantic = phase === 'spec' || phase === 'plan';
-  if (currentEvidence) phaseIssues = currentEvidence.phaseIssues;
+  if (currentEvidence?.phaseIssues !== undefined) phaseIssues = currentEvidence.phaseIssues;
   else if (phaseIssues === undefined) phaseIssues = readPhaseRepairIssues(projectRoot, feature, phase, { ...(semantic ? { subjectId } : {}), frameworkRoot, runId });
   if (!phaseIssues) return null;
   if (!subjectId) return phase === 'review' ? phaseIssues : null;
   const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
-  const { readIssuedVerifierMaterial, collectCurrentAcceptanceEvidence, verifierMaterialFileMatchesCurrent } = require('./verifier-material') as typeof import('./verifier-material');
+  const { readIssuedVerifierMaterial, readCurrentAcceptanceEvidence, verifierMaterialFileMatchesCurrent } = require('./verifier-material') as typeof import('./verifier-material');
   const material = readIssuedVerifierMaterial(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), { feature, phase, subjectId });
   if (phase === 'review') {
     if (!material || !verifierMaterialFileMatchesCurrent({ projectRoot, feature, material, file: phaseIssues.reportPath })) return phaseIssues;
@@ -1137,10 +1197,11 @@ export function phaseIssuesForVerifierSubject(projectRoot: string, feature: stri
   }
   // A verifier report is this subject's output; hashing it as its own input creates a cycle.
   const digestReaders = semantic ? currentEvidence?.authorityReaders ?? (require('./identity-neutral-digest') as typeof import('./identity-neutral-digest')).createIdentityNeutralDigestReaders() : undefined;
-  const acceptanceEvidence = semantic ? (currentEvidence?.acceptanceEvidence ?? collectCurrentAcceptanceEvidence({ projectRoot, feature, phase, frameworkRoot, subjectId, phaseIssues, runId, authorityReaders: digestReaders }))
-    .filter(entry => !entry.label.startsWith('(')) : [];
+  const acceptanceEvidence = !semantic ? [] : currentEvidence?.acceptanceEvidence !== undefined ? currentEvidence.acceptanceEvidence
+    : readCurrentAcceptanceEvidence({ ...currentEvidence, projectRoot, feature, phase, frameworkRoot, subjectId, phaseIssues, runId, authorityReaders: digestReaders });
+  if (!acceptanceEvidence) return null;
   const matches = (file: string) => verifierMaterialFileMatchesCurrent({ projectRoot, feature, material, file, authorityReaders: digestReaders });
-  if (!(semantic ? acceptanceEvidence.map(file => file.label) : [phaseIssues.reportPath]).every(matches)) return null;
+  if (!(semantic ? acceptanceEvidence.filter(file => !file.label.startsWith('(')).map(file => file.label) : [phaseIssues.reportPath]).every(matches)) return null;
   const signedIssueIds = phaseIssues.rows.filter(row =>
     (phaseIssues.evidencePathsByIssue?.get(row.id) ?? phaseIssues.evidenceFiles.map(file => file.label)).every(matches)).map(row => row.id);
   return signedIssueIds.length || !phaseIssues.rows.length ? { ...phaseIssues, signedIssueIds } : null;
@@ -1360,7 +1421,8 @@ export function projectDesignFindingsIntoSummary(summary: import('./types').Harn
 }
 
 /** Diagnose/probe reads the same current proposal, verifier subject and refusal context as the writer. */
-export function readVerifiedPhaseDesignFindings(projectRoot: string, frameworkRoot: string, feature: string, phase: string, runId?: string): import('./blueprint-skill-projection').DesignAuthorityFinding[] {
+export function readVerifiedPhaseDesignFindings(projectRoot: string, frameworkRoot: string, feature: string, phase: string, runId?: string,
+  currentInputs?: Pick<import('./verifier-material').CurrentAcceptanceEvidenceInput, 'resolvedInputs' | 'factsContext' | 'authorityReaders'>): import('./blueprint-skill-projection').DesignAuthorityFinding[] {
   const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
   const { loadVerifierReportTextOrNull } = require('./verifier-evidence') as typeof import('./verifier-evidence');
   const signedRefusals = phase === 'review' && feature.startsWith('cu-') && runId
@@ -1368,11 +1430,13 @@ export function readVerifiedPhaseDesignFindings(projectRoot: string, frameworkRo
   try {
     const summary = JSON.parse(fs.readFileSync(path.join(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), 'summary.json'), 'utf8'));
     if (summary.report_validity === 'FAIL' && phase !== 'review') return [];
-    const phaseIssues = phaseIssuesForVerifierSubject(projectRoot, feature, phase, summary.verifier_subject_id ?? null, frameworkRoot, undefined, runId ?? summary.run_id);
-    return verifiedPhaseDesignFindings({ phaseIssues, responsibility: { projectRoot, frameworkRoot, feature, runId: runId ?? summary.run_id },
+    const sourceRunId = runId ?? summary.run_id;
+    const phaseIssues = phaseIssuesForVerifierSubject(projectRoot, feature, phase, summary.verifier_subject_id ?? null, frameworkRoot, undefined, sourceRunId, currentInputs);
+    return verifiedPhaseDesignFindings({ phaseIssues, responsibility: { projectRoot, frameworkRoot, feature, runId: sourceRunId },
       signedRefusals,
-      verifierReportText: summary.report_validity === 'FAIL' ? null : loadVerifierReportTextOrNull(projectRoot, feature, phase, { frameworkRoot }),
-      ...reviewRepairVerificationContext(projectRoot, feature, runId ?? summary.run_id, Boolean(summary.verifier_request)) });
+      verifierReportText: summary.report_validity === 'FAIL' ? null : loadVerifierReportTextOrNull(projectRoot, feature, phase,
+        { frameworkRoot, runId: sourceRunId, resolvedInputs: currentInputs?.resolvedInputs }),
+      ...reviewRepairVerificationContext(projectRoot, feature, sourceRunId, Boolean(summary.verifier_request)) });
   } catch { return signedRefusals ?? []; }
 }
 

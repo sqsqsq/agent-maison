@@ -5,11 +5,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, featurePhaseReportsDir } from '../../config';
+import { clearFrameworkConfigCache, featurePhaseReportsDir, loadFrameworkConfig, relFeaturesDir } from '../../config';
+import { assembleVerifierPhasePrompt, writeRunSummaryBase } from '../../harness-runner';
+import { loadResolvedProfile } from '../../profile-loader';
+import { resolveWorkflowSpec } from '../../workflow-loader';
 import { readVerifierSemanticIssues, phaseIssuesForVerifierSubject, verifiedPhaseRepairIssues, verifiedPhaseDesignFindings, readVerifiedPhaseDesignFindings, projectDesignFindingsIntoSummary, findUnreadableDiagnosisChecks } from '../../scripts/utils/repair-candidates';
-import { buildVerifierMaterialView, verifierMaterialFileMatchesCurrent } from '../../scripts/utils/verifier-material';
+import { buildVerifierMaterialView, collectTestStrengthContext, verifierMaterialFileMatchesCurrent } from '../../scripts/utils/verifier-material';
 import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
-import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
+import { resolveFeaturePhaseCapabilityInput } from '../../scripts/utils/capability-resolution-entry-input';
 import { evidenceEntryMatchesCurrentFile, IDENTITY_NEUTRAL_EVIDENCE } from '../../scripts/utils/phase-evidence-manifest';
 import type { HarnessRunSummary } from '../../scripts/utils/types';
 import { issueFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
@@ -18,8 +21,16 @@ import { evaluateAcceptanceFlowStructure } from '../../scripts/utils/p0-semantic
 import { canProduceVerifierRequest } from '../../scripts/utils/verifier-plan';
 import { materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
-import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
+import { deriveChangeUnitFeatureId, asChangeUnitArtifact } from '../../scripts/utils/change-unit-path';
 import type { ChangeUnitArtifact } from '../../scripts/utils/change-unit-model';
+import { prepareChangeUnitScopeInput, prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
+import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
+import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { SpecLoader } from '../../scripts/utils/spec-loader';
+import { generateScriptReport } from '../../scripts/utils/report-generator';
+import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
+import { hasChangedVerifierMaterialInputs, readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
 import { fixture as ledgerFixture } from './blueprint-skill-projection.unit.test';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -31,6 +42,22 @@ const blueprint = 'doc/features/ledger-app-blueprint/blueprint/component-bluepri
 const acceptance = featureDir + '/acceptance.yaml';
 const contracts = featureDir + '/contracts.yaml';
 const planFile = featureDir + '/plan/plan.md';
+const requirementFile = 'requirements/ledger.md';
+
+function prepareLedgerScope(root: string, fixture: ReturnType<typeof ledgerFixture>, phase: 'spec' | 'plan') {
+  const requirement = fs.readFileSync(path.join(root, requirementFile), 'utf8');
+  const changeUnit = asChangeUnitArtifact(YAML.parse(fs.readFileSync(fixture.cuFile, 'utf8')));
+  return { requirement, ...prepareFeatureScopeCandidate(prepareChangeUnitScopeInput({ projectRoot: root, frameworkRoot, changeUnit,
+    requirement, requirementSourceFiles: [requirementFile], requestedResults: ['refreshed ledger'], requestedPhases: [phase] })) };
+}
+
+function phaseInputs(projectRoot: string, phase: 'spec' | 'plan', goalRunId?: string) {
+  const input = { projectRoot, frameworkRoot, feature, phase, goalRunId };
+  const entry = resolveFeaturePhaseCapabilityInput({ ...input, featuresDir: relFeaturesDir(projectRoot) }, resolveWorkflowSpec(projectRoot, { frameworkRoot }));
+  const resolvedInputs = resolveCapabilityInputs({ ...input, track: 'full', ...entry }).inputs;
+  assert(resolvedInputs);
+  return { resolvedInputs, factsContext: entry.factsContext };
+}
 
 function historicalFinding(): string {
   const directory = featurePhaseReportsDir(source, historicalFeature, 'plan', frameworkRoot);
@@ -70,7 +97,7 @@ const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof 
         '无实质发现时不应进入不存在工程的配置/派生验收解析');
     }
   } },
-  { name: '7d9c2e41 fe4512 PASS semantic finding reaches the current subject and original design owner', run(root) {
+  { name: '7d9c2e41 fe4512 PASS semantic finding reaches the current subject and original design owner', run(root, fixture) {
     const data = currentFinding(root);
     const original = historicalFinding();
     const parsed = YAML.parse(/```yaml\s*\n([\s\S]*?)```/.exec(original)![1]).verification_result;
@@ -83,9 +110,10 @@ const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof 
     assert(legacy?.diagnostics?.length && findUnreadableDiagnosisChecks('plan', original).length,
       '历史真实发现不能静默丢弃，须回原独立verifier补核');
     const { proposal, text } = confirm(root, data.report);
-    const entry = resolveCapabilityResolutionEntryInput({ purpose: 'design-authority-probe', projectRoot: root, frameworkRoot, feature, phase: 'plan', featuresDir: 'doc/features' });
-    const resolvedInputs = resolveCapabilityInputs({ projectRoot: root, frameworkRoot, feature, phase: 'plan', track: 'full', ...entry,
-      inputContext: entry.inputContext ?? { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] } }).inputs;
+    prepareLedgerScope(root, fixture, 'plan');
+    const frozen = ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot, feature });
+    assert.equal(frozen.status, 'frozen', JSON.stringify(frozen.checks));
+    const { resolvedInputs } = phaseInputs(root, 'plan');
     const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature, phase: 'plan', gateFingerprint: null,
       phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal.evidenceFiles, resolvedInputs });
     assert(!material.files.some(file => file.path.includes('verifier.report.')), '报告不能成为自身材料');
@@ -174,6 +202,9 @@ const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof 
     const authored = YAML.parse(fs.readFileSync(file, 'utf8'));
     assert.match(authored.source, /^derive\.blueprint-acceptance:sha256:[a-f0-9]{64}:sha256:[a-f0-9]{64}$/);
     assert.equal(evaluateAcceptanceFlowStructure(root, feature)[0].status, 'PASS');
+    prepareLedgerScope(root, fixture, 'spec');
+    const frozen = ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot, feature });
+    assert.equal(frozen.status, 'frozen', JSON.stringify(frozen.checks));
     delete authored.criteria.find((row: { id: string }) => row.id === 'AC-1').checkpoint;
     fs.writeFileSync(file, YAML.stringify(authored));
     const [structure] = evaluateAcceptanceFlowStructure(root, feature);
@@ -201,7 +232,7 @@ const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof 
     fs.mkdirSync(reports, { recursive: true });
     fs.writeFileSync(path.join(reports, 'summary.json'), JSON.stringify({ report_validity: 'PASS' }));
     const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature, phase: 'spec', gateFingerprint: null,
-      phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal!.evidenceFiles });
+      phaseRuleText: '', templateText: '', checks: [], contextFiles: proposal!.evidenceFiles, ...phaseInputs(root, 'spec') });
     const subject = issueFixtureVerifierMaterial(root, reports, material);
     const publish = (owner: string) => publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: reports, feature,
       phase: 'spec', subjectId: subject, verdict: 'FAIL', reportText: body(owner) });
@@ -215,6 +246,90 @@ const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof 
     const summary = { blockers: [], blocker_count: 0, verdict: 'PASS' } as unknown as HarnessRunSummary;
     projectDesignFindingsIntoSummary(summary, findings);
     assert.equal(summary.blockers[0].repair_owner, 'external');
+  } },
+  { name: '8c19f4a2 a signed CU Spec finding reaches the design owner after construction', run(root, fixture) {
+    const phase = 'spec', runId = 'cu-spec-handoff';
+    const input = { projectRoot: root, frameworkRoot, feature, phase, runId } as const;
+    const prepared = prepareLedgerScope(root, fixture, phase);
+    const manifest = buildGoalManifestFromInput({ feature, run_id: runId, requirement: prepared.requirement,
+      requirement_source_files: [requirementFile], execution_scope: prepared.scope, chain_override: prepared.scope.phase_chain }, { projectRoot: root });
+    createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: prepared.scope.phase_chain, resolveHead: () => 'f'.repeat(40) });
+
+    const implementation = 'src/ledger/LedgerFeature.ets', test = 'test/ledger/LedgerFeature.test.ets';
+    for (const file of [implementation, test]) fs.writeFileSync(path.join(root, file), 'export const observed = false;\n');
+    assert(fs.existsSync(path.join(root, contracts)));
+    assert(collectTestStrengthContext(input).some(file => file.label === implementation), 'untyped artifact selection reads the constructed contract files');
+    const priorRunId = process.env.MAISON_GOAL_RUN_ID;
+    process.env.MAISON_GOAL_RUN_ID = runId;
+    try {
+      const context = phaseInputs(root, phase, runId);
+      const loader = new SpecLoader(root, undefined, undefined, frameworkRoot);
+      const featureSpec = loader.loadFeatureSpec(feature, context.resolvedInputs);
+      assert(featureSpec.acceptance?.criteria.some(row => row.id === 'AC-1'));
+      assert.equal(featureSpec.contracts, undefined);
+      const harnessRoot = path.join(frameworkRoot, 'harness');
+      const reportsDir = featurePhaseReportsDir(root, feature, phase, frameworkRoot);
+      const report = generateScriptReport(harnessRoot, phase, feature, root, evaluateAcceptanceFlowStructure(root, feature), frameworkRoot);
+      assert.equal(report.summary.verdict, 'PASS');
+      const assembled = assembleVerifierPhasePrompt(harnessRoot, { kind: 'standalone', projectRoot: root, frameworkRoot, frameworkRel: '' }, loader,
+        { phase, feature, phaseRule: loader.loadPhaseRule(phase), featureSpec, ...context }, report, { phaseIssues: null,
+          resolvedProfile: loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot), goalBrief: null });
+      assert(!assembled.material.files.some(file => file.path === implementation), 'Spec did not sign the unrelated construction file');
+      const sign = () => {
+        fs.writeFileSync(path.join(reportsDir, 'ai-prompt.md'), assembled.prompt);
+        return writeRunSummaryBase(root, report, frameworkRoot, { ...context, verifierMaterial: assembled.material,
+          verifierPlan: { mode: 'enabled', reason: 'policy_required', verifier_prompt: 'prompts/verify-spec.md', message: 'fixture' } });
+      };
+      const issued = sign();
+      assert(issued.verifier_subject_id && issued.verifier_request);
+      const line = fs.readFileSync(path.join(root, acceptance), 'utf8').split('\n').findIndex(row => /id:\s*AC-1\b/.test(row)) + 1;
+      assert(line > 0);
+      const finding = { id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'],
+        affected_files: [blueprint, acceptance], details: `\`${acceptance}:${line}\` 的刷新结果无法证明持久余额已更新。`,
+        suggestion: '设计负责人补充真实账目持久化的可观测结果。' };
+      const response = { issue: finding.id, verdict: 'confirmed', repair_owner: 'external', evidence: finding.details };
+      const rows = assembled.itemReview.scope.reviewIds.map(id => id === finding.id
+        ? `| ${id} | FAIL | BLOCKER | ${finding.details} |`
+        : `| ${id} | PASS | ${id === 'fidelity_capture_governance' ? 'BLOCKER' : 'MAJOR'} | ${acceptance}:${line} |`);
+      const table = ['| id | status | severity | 证据 |', '|---|---|---|---|', ...rows].join('\n');
+      publishFixtureVerifierEvidence({ ...input, reportsDir, subjectId: issued.verifier_subject_id, verdict: 'FAIL',
+        reportText: table + '\n\n```yaml\n' + YAML.stringify({ verification_result: { phase, feature, checks: [finding],
+          summary: { total: rows.length, pass: rows.length - 1, fail: 1, warn: 0, blockers: 1, verdict: 'FAIL' } } }) + '```\n\n'
+          + '```issue-verification\n' + YAML.stringify([response]) + '```\n' });
+      const read = () => readVerifiedPhaseDesignFindings(root, frameworkRoot, feature, phase, runId);
+      const designFinding = 'spec:acceptance_testable';
+      assert.deepEqual(read().map(row => row.check), [designFinding]);
+      assert(!hasChangedVerifierMaterialInputs({ ...input, ...context, summary: issued }), 'the active Spec material remains reusable');
+      const closure = { ...input, goalRunId: runId, persistPhaseState: () => {} };
+      assert.throws(() => finalizePhaseClosure(closure), /spec:acceptance_testable/);
+      const projected = (summary: HarnessRunSummary) => summary.blockers.find(row => row.id === designFinding);
+      const closed = JSON.parse(fs.readFileSync(path.join(reportsDir, 'summary.json'), 'utf8')) as HarnessRunSummary;
+      assert.equal(projected(closed)?.repair_owner, 'external');
+      const summarized = sign();
+      assert.equal(projected(summarized)?.repair_owner, 'external');
+      assert.equal(projected(summarized)?.status, 'FAIL');
+      assert(!summarized.readiness_signals.some(signal => signal.id === 'verifier_repair_diagnosis'));
+
+      const plan = phaseInputs(root, 'plan', runId).resolvedInputs;
+      assert(loader.loadFeatureSpec(feature, plan).contracts?.files.includes(implementation));
+      const completion = () => readCurrentDispositionInput({ ...input, chain: ['spec', 'plan'], resolvedInputs: plan }).phases
+        .flatMap(fact => fact.openFindings ?? []).find(row => row.id === designFinding);
+      assert.equal(completion()?.owner, 'external', 'completion uses the source phase, even with Plan inputs in hand');
+
+      const file = path.join(root, acceptance);
+      const actual = fs.readFileSync(file, 'utf8');
+      const edited = YAML.parse(actual) as { criteria: Array<{ id: string; expected_result: string }> };
+      edited.criteria.find(row => row.id === 'AC-1')!.expected_result = '读回持久余额且包含新写入条目';
+      const changed = YAML.stringify(edited);
+      fs.writeFileSync(file, changed);
+      assert.match(changed.split('\n')[line - 1], /AC-1/, 'the old citation still points to the same acceptance row');
+      assert.equal(evaluateAcceptanceFlowStructure(root, feature)[0].status, 'PASS');
+      assert.deepEqual(read(), []);
+      assert.notEqual(completion()?.owner, 'external');
+    } finally {
+      if (priorRunId === undefined) delete process.env.MAISON_GOAL_RUN_ID;
+      else process.env.MAISON_GOAL_RUN_ID = priorRunId;
+    }
   } },
   { name: '7d9c2e41 existing material digest accepts original and identity-only CU but rejects real design change', run(root) {
     const resolvedInputs = resolveCapabilityInputs({ projectRoot: root, frameworkRoot, feature, phase: 'plan', track: 'full',

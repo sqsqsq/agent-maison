@@ -183,6 +183,7 @@ export function selectVerifierItemScope(input: {
   requiredIds?: readonly string[];
   recheckIds?: readonly string[];
   recheckFindings?: readonly { id: string; files?: readonly string[] }[];
+  specEvidencePathsById?: ReadonlyMap<string, readonly string[]>;
   /** Paths selected by the profile from the old binding and the applicable UT cases. */
   utSourcePaths?: Readonly<Record<string, readonly string[]>>;
 }): VerifierItemScope {
@@ -254,12 +255,16 @@ export function selectVerifierItemScope(input: {
   if (oldResult && oldResult.blocker_count !== blockers.size) return full;
 
   const resolvePath = boundPathResolver(previousMaterial.files.filter(file => file.sha256 !== null).map(file => file.path));
+  const addedSpecPaths = currentMaterial.phase === 'spec' && input.specEvidencePathsById
+    ? new Set(currentMaterial.files.filter(file => file.sha256 !== null && !oldFiles.has(file.path)).map(file => file.path))
+    : undefined;
   const issues = readUniqueIssues(previousReportText);
   const refsById = new Map<string, Set<string>>();
   for (const row of rows) {
     if (!applicableIds.has(row.id)) continue;
     const references = [
       ...rowReferences(row, issues, currentMaterial.phase, resolvePath),
+      ...(addedSpecPaths ? (input.specEvidencePathsById?.get(row.id) ?? []).filter(file => addedSpecPaths.has(file)) : []),
       ...(currentMaterial.phase === 'ut' ? (input.utSourcePaths?.[row.id] ?? []).flatMap(resolvePath) : []),
     ];
     refsById.set(row.id, new Set(references));

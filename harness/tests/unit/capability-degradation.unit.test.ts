@@ -457,6 +457,13 @@ cases.push(
       assert(fixture.resolve({ ...fixture.context, expected_bindings: [binding] }).report.assurance === 'full',
         '账本形状漂移（依赖字节/引用清单）被当成内容变化阻断了');
       assert(readBoundInput(options, binding) !== undefined, 'readBoundInput 仍因依赖字节漂移抛错');
+      const oldRoot = root + '-before-move';
+      const moved = { ...binding, dependencies: binding.dependencies.map(dep => ({
+        ...dep, path: path.join(oldRoot, path.relative(root, dep.path)),
+      })) };
+      assert(fixture.resolve({ ...fixture.context, expected_bindings: [moved] }).report.assurance === 'full',
+        're-resolution did not relocate the frozen source');
+      assert(readBoundInput(options, moved, oldRoot) !== undefined, 'direct read did not relocate the frozen source');
       // ①b 反例：**只改 role** 必须拒绝。role 有下游语义（出生时按 derive 认源码观察、
       //     完成侧据此跳过复核、entry-input 按 role 过滤 expected_bindings），同路径同存在性
       //     同指纹下把 artifact 改成 derive 就是换了这条依赖的性质，不是账本漂移。
@@ -477,6 +484,46 @@ cases.push(
       const otherSource = { ...binding, source: { kind: 'artifact' as const, artifact: 'contracts@1' } };
       assert(fixture.resolve({ ...fixture.context, expected_bindings: [otherSource] }).report.assurance === 'blocked',
         '换了 source 仍被当成同一条绑定');
+    }),
+  },
+  {
+    name: '8c19f4a2 frozen requirement tolerates attachment roster changes only while the original dependencies and text still agree',
+    run: () => project(root => {
+      const source = 'requirements/request.md';
+      const attachment = 'requirements/ux.png';
+      const requirement = 'Keep the existing account display while adding card opening.';
+      write(root, source, requirement);
+      fs.writeFileSync(path.join(root, attachment), REAL_CHAIN_PNG_EXISTING_BYTES);
+      const context: PhaseInputContext = { schema_version: '1.1', subject: { feature: 'demo' }, obligations: {}, required_outputs: [] };
+      const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, phase: 'spec', feature: 'demo', track: 'full' as const,
+        requirement, inputContext: context };
+      const resolve = (files: string[], expected?: InputBinding, text = requirement) => resolveCapabilityInputs({
+        ...options, requirement: text, requirementSourceFiles: files, inputContext: { ...context, expected_bindings: expected && [expected] },
+      }).inputs!.values.requirement;
+      const original = resolve([source]);
+      assert(original.state === 'resolved', JSON.stringify(original));
+      if (original.state !== 'resolved') return;
+      const frozen = JSON.stringify(original.binding);
+      const expanded = resolve([source, attachment], original.binding);
+      assert(expanded.state === 'resolved', JSON.stringify(expanded));
+      if (expanded.state !== 'resolved') return;
+      assert(expanded.binding.dependencies.length === 2, 'attachment was not recorded in the current resolution');
+      assert(readBoundInput({ ...options, requirementSourceFiles: [source, attachment] }, original.binding) === requirement,
+        'the same requirement with a new attachment became stale on direct read');
+      assert(resolve([source], expanded.binding).state === 'resolved', 'omitting a still-present attachment was rejected');
+      assert(readBoundInput({ ...options, requirementSourceFiles: [source] }, expanded.binding) === requirement,
+        'omitting a still-present attachment was rejected on direct read');
+      assert(JSON.stringify(original.binding) === frozen, 'the original binding was rewritten');
+
+      const changed = 'Change the existing account display.';
+      assert(resolve([source, attachment], original.binding, changed).state === 'invalid', 'different requirement text was accepted');
+      expectThrow(() => readBoundInput({ ...options, requirement: changed, requirementSourceFiles: [source, attachment] }, original.binding), 'input binding stale');
+      const changedRole: InputBinding = { ...original.binding, dependencies: original.binding.dependencies.map(dep => ({ ...dep, role: 'artifact' })) };
+      assert(resolve([source], changedRole).state === 'invalid', 'different requirement source role was accepted');
+      expectThrow(() => readBoundInput({ ...options, requirementSourceFiles: [source] }, changedRole), 'input binding stale');
+      fs.unlinkSync(path.join(root, attachment));
+      assert(resolve([source], expanded.binding).state === 'invalid', 'a missing frozen attachment was accepted');
+      expectThrow(() => readBoundInput({ ...options, requirementSourceFiles: [source] }, expanded.binding), 'input binding stale');
     }),
   },
   {
@@ -584,8 +631,10 @@ cases.push({
       ]) {
         assert(consume(changed).state === 'invalid', 'binding identity/bytes drift was accepted: ' + JSON.stringify(changed));
       }
-      assert(consume(legacy, ['src/a.ts']).state === 'invalid', 'removed target was accepted');
-      assert(consume(legacy, ['src/a.ts', 'src/z.ts', 'src/extra.ts']).state === 'invalid', 'added target was accepted');
+      for (const targets of [['src/a.ts'], ['src/a.ts', 'src/z.ts', 'src/extra.ts']]) {
+        assert(consume(legacy, targets).state === 'invalid', 'a changed target set was accepted');
+        expectThrow(() => readBoundInput({ ...options, codeTargets: targets, testTargets: targets }, legacy), 'input binding stale');
+      }
       write(root, 'src/a.ts', 'export const a = 9;\n');
       assert(consume(legacy).state === 'invalid', 'changed bytes were accepted');
       expectThrow(() => readBoundInput(options, legacy), 'input binding stale');

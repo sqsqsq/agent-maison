@@ -767,6 +767,10 @@ export function resolveFeaturePhaseCapabilityInput(
   const { text, sources: requirementSourceFiles } = resolveRequirementInput(explicit
     ? { projectRoot, ...explicit } : { projectRoot, requirementFile: sources[0] });
   if (!text?.trim()) throw new Error('spec 阶段缺少原始需求正文');
+  if (binding.dependencies.length && requirementSourceFiles.some(file =>
+    !sources.some(source => path.relative(source, path.resolve(projectRoot, file)) === ''))) {
+    throw new Error('input binding stale: --requirement-file 必须指向已冻结的原始需求文件。');
+  }
   readBoundInput({
     frameworkRoot: frameworkRoot ?? path.resolve(__dirname, '../../..'), projectRoot, feature, phase: 'spec', track: 'full',
     requirement: text,

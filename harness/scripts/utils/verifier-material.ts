@@ -174,6 +174,37 @@ export function collectCurrentAcceptanceEvidence(input: CurrentAcceptanceEvidenc
     ...new Map(entries.map(entry => [entry.label + '\0' + entry.content, entry])).values()] : [];
 }
 
+/** An independent reader must recover the signed phase's input selection before loading its evidence. */
+export function readCurrentAcceptanceEvidence(input: CurrentAcceptanceEvidenceInput): ContextFileEntry[] | null {
+  const { projectRoot, feature, phase, subjectId } = input;
+  const resolvedInputs = input.resolvedInputs?.phase === phase ? input.resolvedInputs : undefined;
+  if (resolvedInputs || !['spec', 'plan'].includes(phase) || !feature || feature === GLOBAL_FEATURE_SENTINEL) {
+    return collectCurrentAcceptanceEvidence({ ...input, resolvedInputs });
+  }
+  const { featurePhaseReportsDir, relFeaturesDir } = require('../../config') as typeof import('../../config');
+  const material = subjectId ? readVerifierMaterialOrNull(featurePhaseReportsDir(projectRoot, feature, phase, input.frameworkRoot), subjectId) : null;
+  // An untyped subject was issued with the legacy artifact selection.
+  if (material && material.input_bindings_sha256 === undefined) return collectCurrentAcceptanceEvidence({ ...input, resolvedInputs });
+  try {
+    const { resolveProbeFrameworkRoot } = require('../../repo-layout') as typeof import('../../repo-layout');
+    const { resolveWorkflowSpec } = require('../../workflow-loader') as typeof import('../../workflow-loader');
+    const { resolveFeaturePhaseCapabilityInput } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
+    const { resolveCapabilityInputs } = require('./capability-resolution') as typeof import('./capability-resolution');
+    const { loadFeatureTrackDecl } = require('./feature-track') as typeof import('./feature-track');
+    const { resolveFeatureTrack } = require('./runtime-policy') as typeof import('./runtime-policy');
+    const frameworkRoot = input.frameworkRoot ?? resolveProbeFrameworkRoot(projectRoot, path.resolve(__dirname, '../..'));
+    const scope = input.factsContext?.subject;
+    const runId = input.runId ?? (scope && 'run_id' in scope ? scope.run_id : process.env.MAISON_GOAL_RUN_ID?.trim());
+    const stage = { projectRoot, frameworkRoot, feature, phase, goalRunId: runId, authorityReaders: input.authorityReaders };
+    const workflow = resolveWorkflowSpec(projectRoot, { frameworkRoot });
+    const entry = resolveFeaturePhaseCapabilityInput({ ...stage, featuresDir: relFeaturesDir(projectRoot), purpose: 'bound-verifier' }, workflow);
+    const track = resolveFeatureTrack(loadFeatureTrackDecl(projectRoot, feature, runId));
+    const resolved = resolveCapabilityInputs({ ...stage, track, ...entry }).inputs;
+    return material && !resolved ? null
+      : collectCurrentAcceptanceEvidence({ ...input, frameworkRoot, runId, resolvedInputs: resolved, factsContext: entry.factsContext });
+  } catch { return null; }
+}
+
 export function collectNativeAcceptanceEvidence(input: CurrentAcceptanceEvidenceInput,
   currentUtCaseReport?: ReturnType<typeof import('./ut-execution-evidence').readCurrentUtCaseReport>): ContextFileEntry[] {
   const { projectRoot, feature, phase } = input;

@@ -51,7 +51,7 @@ import {
   type RepairCandidateCheckInput,
 } from './repair-candidates';
 import { deriveVerifierClosureRecord, loadCurrentVerifierEvidenceForSubject, verdictReportTextWithOriginals } from './verifier-evidence';
-import { collectCurrentAcceptanceEvidence } from './verifier-material';
+import { readCurrentAcceptanceEvidence } from './verifier-material';
 import {
   SUMMARY_ASSURANCE_SCHEMA_VERSIONS,
   SUMMARY_SCHEMA_VERSION_CURRENT,
@@ -101,7 +101,7 @@ export interface FinalizePhaseClosureOptions {
 }
 
 type PhaseRepairFeedbackOptions = Pick<FinalizePhaseClosureOptions,
-  'projectRoot' | 'frameworkRoot' | 'feature' | 'phase' | 'goalRunId' | 'resolvedInputs'>
+  'projectRoot' | 'frameworkRoot' | 'feature' | 'phase' | 'goalRunId' | 'resolvedInputs' | 'factsContext'>
   & Pick<import('./verify-feature-completion').CleanPassOptions, 'authorityReaders' | 'executionScope' | 'workflow'>
   & { readGoalBaseline?: () => import('./goal-run-baseline').GoalRunBaseline;
     readReviewHistory?: () => import('./repair-candidates').ReviewRunHistory };
@@ -694,10 +694,10 @@ export function readCurrentPhaseRepairCandidates(
     const currentEvidence = loaded?.ok && loaded.evidence.subject_id !== subjectId && (phase === 'spec' || phase === 'plan') ? (() => {
       const phaseIssues = readPhaseRepairIssues(opts.projectRoot, opts.feature, phase,
         { frameworkRoot: opts.frameworkRoot, subjectId: loaded.evidence.subject_id, runId });
-      return { phaseIssues, authorityReaders: opts.authorityReaders, acceptanceEvidence: collectCurrentAcceptanceEvidence({
+      return { phaseIssues, authorityReaders: opts.authorityReaders, acceptanceEvidence: readCurrentAcceptanceEvidence({
         ...opts, phase, subjectId, runId, phaseIssues,
       }) };
-    })() : undefined;
+    })() : opts;
     const reviewIssues = phase === 'review' && opts.readReviewHistory
       ? readPhaseRepairIssues(opts.projectRoot, opts.feature, phase, { frameworkRoot: opts.frameworkRoot, runId, readReviewHistory: opts.readReviewHistory }) : undefined;
     const phaseIssues = phaseIssuesForVerifierSubject(opts.projectRoot, opts.feature, phase,
@@ -829,7 +829,7 @@ function finalizePhaseClosureUnlocked(
   if (unresolved.length) {
     // 带本阶段 FAIL 的核验也要把已核实的设计问题交给责任方；已关闭的 summary 证据已绑定，不改写。
     const designFindings = current.parsed.closure_status === 'closed' ? []
-      : readVerifiedPhaseDesignFindings(opts.projectRoot, opts.frameworkRoot, opts.feature, String(opts.phase), opts.goalRunId);
+      : readVerifiedPhaseDesignFindings(opts.projectRoot, opts.frameworkRoot, opts.feature, String(opts.phase), opts.goalRunId, opts);
     if (designFindings.length) {
       projectDesignFindingsIntoSummary(current.parsed, designFindings);
       const pending = `${summaryPath}.tmp-${process.pid}`;
@@ -878,7 +878,7 @@ function finalizePhaseClosureUnlocked(
 
 
   const committedAt = (opts.now ? opts.now() : new Date()).toISOString();
-  const designFindings = readVerifiedPhaseDesignFindings(opts.projectRoot, opts.frameworkRoot, opts.feature, String(opts.phase), opts.goalRunId);
+  const designFindings = readVerifiedPhaseDesignFindings(opts.projectRoot, opts.frameworkRoot, opts.feature, String(opts.phase), opts.goalRunId, opts);
   if (designFindings.length) {
     projectDesignFindingsIntoSummary(current.parsed, designFindings);
     const pending = `${summaryPath}.tmp-${process.pid}`;

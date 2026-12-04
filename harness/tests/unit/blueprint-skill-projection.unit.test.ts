@@ -12,7 +12,7 @@ import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing
 import { asRecord, asRecords, type BlueprintRecord, type ComponentBlueprintRef } from '../../scripts/utils/component-blueprint-model';
 import { resolveFeatureArtifact, clearFrameworkConfigCache, loadFrameworkConfig, loadArchitectureDsl } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
-import { resolveCapabilityInputs, readBoundInput } from '../../scripts/utils/capability-resolution';
+import { resolveCapabilityInputs, readBoundInput, readRunBoundContracts } from '../../scripts/utils/capability-resolution';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import checkSpec from '../../scripts/check-spec';
 import checkPlan, { checkContractFileReferenceClosure } from '../../scripts/check-plan';
@@ -21,7 +21,7 @@ import { checkDesignToCode } from '../../scripts/check-coding';
 import type { CheckContext, ContractsSpec } from '../../scripts/utils/types';
 import { resolveExecutionScope } from '../../scripts/utils/execution-scope';
 import type { ResolvedScopeFacts } from '../../scripts/utils/execution-scope';
-import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { createGoalRun, loadEffectiveExecutionScope, loadFrozenExecutionScope } from '../../scripts/utils/goal-run-creation';
 import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
 import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
 import { resolveWorkflowSpec, type WorkflowSpec } from '../../workflow-loader';
@@ -1538,10 +1538,72 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
     const physical = resolveCapabilityInputs(options);
     assert.deepStrictEqual(physical.inputs?.artifacts, derived.inputs?.artifacts);
+    for (const id of ['acceptance', 'contracts']) {
+      const before = derived.inputs?.values[id];
+      assert(before?.state === 'resolved' && before.binding.source.kind === 'derive');
+      assert(before.binding.dependencies.some(dep => !dep.exists && dep.path.endsWith(`${id}.yaml`)));
+      assert.equal(resolveCapabilityInputs({ ...options, inputContext: { ...options.inputContext, expected_bindings: [before.binding] } })
+        .inputs?.values[id].state, 'invalid', 'new artifact replaced a frozen derived source');
+      assert.throws(() => readBoundInput(options, before.binding), /input binding stale/);
+    }
     fs.appendFileSync(f.cuFile, '\n# changed CU bytes\n');
     const stale = resolveCapabilityInputs(options);
     assert.equal(stale.report.assurance, 'blocked');
     assert(stale.report.capabilities.flatMap(cap => cap.inputs).filter(input => input.state === 'invalid').every(input => input.attempts.length === 1));
+  } },
+  { name: '8c19f4a2 frozen CU acceptance and contracts survive the appearance of planned blueprint evidence files', run(f) {
+    const earlier = path.join(f.root, 'src/ledger/OldEvidence.ets');
+    const later = path.join(f.root, 'src/ledger/NewEvidence.ets');
+    fs.mkdirSync(path.dirname(earlier), { recursive: true });
+    fs.writeFileSync(earlier, 'export const oldEvidence = true;\n');
+    const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+    const cu = asChangeUnitArtifact(YAML.parse(fs.readFileSync(f.cuFile, 'utf8')));
+    const target = asRecord(resolveBlueprintTarget(blueprint, cu.design_refs[0].target))!;
+    target.evidence_refs = [earlier, later].map(file => path.relative(f.root, file).replace(/\\/g, '/'));
+    fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint));
+    f.bind();
+    materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
+    fs.writeFileSync(resolveFeatureArtifact(f.root, f.feature, 'contracts.yaml').actualPath, YAML.stringify(planContracts(f)));
+    const context = { projectRoot: f.root, frameworkRoot, feature: f.feature };
+    const requirement = 'Deliver ledger refresh.';
+    const prepared = prepareFeatureScopeCandidate(prepareChangeUnitScopeInput({ ...context, changeUnit: cu,
+      requirement, requestedResults: [requirement], requestedPhases: ['coding'] }));
+    const manifest = buildGoalManifestFromInput({ feature: f.feature, run_id: 'cu-frozen-projection-inputs',
+      requirement, execution_scope: prepared.scope, chain_override: prepared.scope.phase_chain }, { projectRoot: f.root });
+    const born = createGoalRun({ ...context, manifest, chain: prepared.scope.phase_chain, resolveHead: () => 'f'.repeat(40) });
+    const frozenBytes = fs.readFileSync(born.manifestPath, 'utf8');
+    const frozen = loadFrozenExecutionScope(f.root, f.feature, manifest.run_id)!;
+    const originalBindings = frozen.obligations.flatMap(obligation => obligation.basis);
+    const readPhase = () => {
+      const entry = resolveCapabilityResolutionEntryInput({ ...context, phase: 'coding', featuresDir: 'doc/features', goalRunId: manifest.run_id });
+      return resolveCapabilityInputs({ ...context, phase: 'coding', track: 'full', ...entry }).inputs!;
+    };
+    const readOptions = { ...context, phase: 'coding', track: 'full' as const };
+
+    fs.writeFileSync(later, 'export const newEvidence = true;\n');
+    const current = readPhase();
+    for (const id of ['acceptance', 'contracts']) {
+      const original = originalBindings.find(binding => binding.input_id === id);
+      assert(original?.source.kind === 'artifact');
+      assert(original.dependencies.some(dep => dep.path === earlier && dep.exists));
+      assert(!original.dependencies.some(dep => dep.path === later), 'a future evidence file was already recorded at birth');
+      assert(current.context.expected_bindings?.some(binding => binding.input_id === id), 'phase did not compare the frozen binding');
+      const resolved = current.values[id];
+      assert(resolved?.state === 'resolved', JSON.stringify(resolved));
+      assert(resolved.binding.dependencies.some(dep => dep.path === later && dep.exists));
+      assert.equal(resolved.binding.content_fingerprint, original.content_fingerprint);
+      assert.deepStrictEqual(readBoundInput(readOptions, original), resolved.value);
+    }
+    assert(loadEffectiveExecutionScope(f.root, f.feature, manifest.run_id, frameworkRoot), 'could not open the actual construction scope');
+    assert.deepStrictEqual(readScopeAcceptance(f.root, { facts: frozen.obligations }, context)?.value, current.artifacts['acceptance@1']);
+    assert.deepStrictEqual(readRunBoundContracts(f.root, frameworkRoot, f.feature, manifest.run_id), current.artifacts['contracts@1']);
+    assert.equal(fs.readFileSync(born.manifestPath, 'utf8'), frozenBytes, 'a read rewrote the birth binding');
+
+    fs.unlinkSync(earlier);
+    assert.throws(() => readScopeAcceptance(f.root, { facts: frozen.obligations }, context), /input binding stale/);
+    assert.throws(() => readRunBoundContracts(f.root, frameworkRoot, f.feature, manifest.run_id), /input binding stale/);
+    assert.equal(readPhase().values.acceptance.state, 'invalid', 'a frozen evidence file disappeared');
+    assert.equal(readPhase().values.contracts.state, 'invalid', 'a frozen evidence file disappeared');
   } },
   { name: 'actual spec/plan checkers validate typed content without narrative and retain facts gate', async run(f) {
     const a = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance');

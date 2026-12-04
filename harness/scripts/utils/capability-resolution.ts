@@ -152,6 +152,7 @@ interface ProviderResult {
   state: InputResolutionState;
   dependencies: ResolutionDependency[];
   detail?: string;
+  selectedArtifactPath?: string;
   value?: unknown;
   /** Same parse only; never persisted or trusted independently of successful normalization. */
   rawValue?: unknown;
@@ -269,7 +270,7 @@ function resolveArtifact(
       if (value === undefined || value === null || value === '') return { state: 'invalid', dependencies, detail: 'empty content' };
       if (projectedValue && compareAuthoritativeContent(projectedValue, value).state !== 'aligned') return { state: 'invalid', dependencies, detail: 'blueprint authority content changed; return to responsibility phase' };
       if (artifacts) artifacts[source.artifact] = value;
-      return { state: 'resolved', dependencies, value, rawValue, artifacts, detail: selected.path };
+      return { state: 'resolved', dependencies, value, rawValue, artifacts, detail: selected.path, selectedArtifactPath: selected.path };
     } catch (error) {
       if (error instanceof ArtifactSchemaError) throw error;
       return { state: 'invalid', dependencies, detail: String(error) };
@@ -530,41 +531,20 @@ function resolveDerive(
 }
 
 /**
- * 冻结期解析**没有解析值**的 provider（只产依赖清单）。这类绑定比 `content_fingerprint`
- * 没有意义（`readBoundInput` 必抛），只能按依赖字节判定——`feature-track` 的 basis 校验与
- * `verify-feature-completion` 的完成侧复核共用本表，两边不得各写一份。
+ * 源码和测试目标按集合成员及原始字节判定，解析值本身不足以证明等价。
+ * 范围 basis 校验和完成侧复核共用这份来源分类。
  */
 export const DEPENDENCY_ONLY_PROVIDER_IDS: ReadonlySet<string> = new Set(['derive.codebase', 'derive.test-targets']);
 
-/** 该绑定的来源在冻结期是否产出可比对的解析值（决定能不能用内容等价判据）。 */
+/** 该来源是否用解析值作为冻结内容等价判据。 */
 export function bindingHasParsedValue(binding: InputBinding): boolean {
-  return !(binding.source.kind === 'derive' && DEPENDENCY_ONLY_PROVIDER_IDS.has(binding.source.provider_id));
-}
-
-/**
- * plan e7a2c4f1 §3.4（G02/G04）：冻结绑定与本轮重算绑定的差异**只在账本形状上**——
- * 同一 input_id、同一 source、解析值指纹逐字节相等，差的是 `dependencies` 聚合或
- * `source_refs` 列表。这类差异自动对齐（采用本轮重算的 binding），不判 stale。
- * source 或 `content_fingerprint` 任一不等 = 身份或内容真变了，照旧回 scope owner。
- */
-function isLedgerOnlyBindingDrift(expected: InputBinding, actual: InputBinding, actualFullFingerprint: string): boolean {
-  // `role` 与 `readBoundInput` 同口径：同一路径两侧登记的 role 必须一致——放开的只有
-  // 依赖清单的增删与字节，不含"这条依赖是什么性质"（codex 二轮建议 2）。
-  const actualRoleByPath = new Map(actual.dependencies.map(dep => [dep.path, dep.role]));
-  const roleAgrees = expected.dependencies.every(dep => {
-    const role = actualRoleByPath.get(dep.path);
-    return role === undefined || role === dep.role;
-  });
-  return expected.input_id === actual.input_id
-    && stableStringify(expected.source) === stableStringify(actual.source)
-    && (expected.content_fingerprint === actual.content_fingerprint || expected.content_fingerprint === actualFullFingerprint)
-    && roleAgrees;
+  return !isSourceFileSet(binding.source);
 }
 
 const fullFingerprint = (value: unknown): string => crypto.createHash('sha256').update(stableStringify(value)).digest('hex');
 
 function isSourceFileSet(source: ContractInputSource): boolean {
-  return source.kind === 'derive' && (source.provider_id === 'derive.codebase' || source.provider_id === 'derive.test-targets');
+  return source.kind === 'derive' && DEPENDENCY_ONLY_PROVIDER_IDS.has(source.provider_id);
 }
 
 /** Legacy file arrays are reusable only when their original order reproduces the frozen digest. */
@@ -638,6 +618,43 @@ export function artifactBindingMatches(options: Pick<CapabilityResolutionOptions
   return matches(legacy);
 }
 
+/** A parsed value may gain or lose auxiliary dependencies while the frozen source remains valid. */
+function parsedBindingConflict(
+  options: CapabilityResolutionOptions,
+  expected: InputBinding,
+  actual: Pick<InputBinding, 'input_id' | 'source' | 'dependencies'> & { content_fingerprint?: string },
+  result: ProviderResult,
+  legacyRoot?: string,
+): 'source' | 'content' | undefined {
+  if (expected.input_id !== actual.input_id || stableStringify(expected.source) !== stableStringify(actual.source)) return 'source';
+  const recorded = expected.dependencies.map(dep => ({
+    ...dep, path: path.normalize(resolveDependencyPath(options.projectRoot, dep.path, legacyRoot)),
+  }));
+  if (recorded.some(dep => fs.existsSync(dep.path) !== dep.exists)) return 'source';
+  const { selectedArtifactPath } = result;
+  if (selectedArtifactPath && !recorded.some(dep => dep.role === 'artifact' && dep.exists
+    && path.relative(dep.path, selectedArtifactPath) === '')) return 'source';
+
+  const rolesByPath = (dependencies: ResolutionDependency[]): Map<string, Set<ResolutionDependency['role']>> => {
+    const paths = new Map<string, Set<ResolutionDependency['role']>>();
+    for (const dep of dependencies) {
+      const file = path.normalize(dep.path);
+      const roles = paths.get(file) ?? new Set();
+      roles.add(dep.role);
+      paths.set(file, roles);
+    }
+    return paths;
+  };
+  const currentRoles = rolesByPath(actual.dependencies);
+  for (const [file, roles] of rolesByPath(recorded)) {
+    const current = currentRoles.get(file);
+    if (current && (current.size !== roles.size || [...roles].some(role => !current.has(role)))) return 'source';
+  }
+  if (result.state !== 'resolved' || result.value === undefined
+    || expected.content_fingerprint !== actual.content_fingerprint && !artifactBindingMatches(options, expected, result.value, result.rawValue)) return 'content';
+  return undefined;
+}
+
 function staleBindingDetail(binding: InputBinding, sourceConflict = false): string {
   const source = binding.source.kind === 'artifact' ? binding.source.artifact : binding.source.provider_id;
   const local = binding.source.kind === 'artifact' && ['contracts@1', 'acceptance@1'].includes(source);
@@ -663,34 +680,17 @@ export function readBoundInput(options: CapabilityResolutionOptions, binding: In
   const result = binding.source.kind === 'derive' ? resolveDerive(options.projectRoot, options.feature, binding.source, options)
     : resolveArtifact(options.frameworkRoot, options.projectRoot, options.feature, binding.source, true, options.request?.inputs[binding.input_id], options.inputContext?.subject,
       supplied?.state === 'resolved' && supplied.artifacts?.['use-cases@1'] !== undefined ? { value: supplied.artifacts['use-cases@1'], dependencies: supplied.dependencies } : undefined, options.authorityReaders);
-  // plan e7a2c4f1 §3.4（G02/G04）：「确定性对齐」的边界写死为**身份明确 + 内容指纹相等**。
-  // 放开的只有**账本形状**：依赖项字节漂移、以及依赖聚合清单的增删——解析值逐字节相同时
-  // 那是同一份内容（换了注释/空白、多走了一次 attempt），不是内容变化。
-  // 不放开的两条：
-  //  · `content_fingerprint` 一个字不放宽——改了条件的 acceptance.yaml 仍然叫 acceptance.yaml，
-  //    指纹不等即内容真变，抛回 scope owner 走既有 correction / 重验，绝不"同名即换绑"；
-  //    （plan c4e7a9b2 B2：「相等」= 全值哈希相等 或 身份中立摘要相等——后者把引用换成解析到的权威内容，不是放宽）
-  //  · 依赖项的**存在性**仍须逐条一致——绑定时记着"该 artifact 不在场、值由 derive 得出"，
-  //    事后物化出一个同名文件就是换了来源，不是账本漂移（blueprint 物化反例即锁此条）；
-  //  · 依赖项的 **`role`** 仍须逐条一致——`role` 有下游语义（`execution-scope` 出生时按
-  //    `role==='derive'` 认源码观察、`verify-feature-completion` 据此跳过完成侧复核、
-  //    entry-input 按 role 过滤 `expected_bindings`），同路径同存在性同指纹下把
-  //    `artifact` 改成 `derive` 就是换了这条依赖的性质，不是账本漂移。
   const boundPath = (dep: ResolutionDependency): string => resolveDependencyPath(options.projectRoot, dep.path, legacyRoot);
-  const existenceDrift = (dep: ResolutionDependency): boolean => fs.existsSync(boundPath(dep)) !== dep.exists;
-  const boundSame = (dep: ResolutionDependency): boolean =>
-    binding.dependencies.some(bound => boundPath(bound) === dep.path && bound.exists === dep.exists && bound.role === dep.role);
-  const sourceSetMatches = result.state === 'resolved' && result.value !== undefined && isSourceFileSet(binding.source) && sourceFileSetBindingMatches(options.projectRoot, binding, {
+  if (bindingHasParsedValue(binding)) {
+    const conflict = parsedBindingConflict(options, binding, { input_id: binding.input_id, source: binding.source,
+      dependencies: result.dependencies }, result, legacyRoot);
+    if (conflict) throw new Error(`${staleBindingDetail(binding, conflict === 'source')}${result.detail ? ` ${result.detail}` : ''}`);
+  } else if (result.state !== 'resolved' || result.value === undefined || !sourceFileSetBindingMatches(options.projectRoot, binding, {
     ...binding,
     dependencies: [...binding.dependencies.filter(dep => dep.role !== 'derive').map(dep => dependency(boundPath(dep), dep.role)), ...result.dependencies],
     content_fingerprint: fullFingerprint(result.value),
-  }, result.value, legacyRoot);
-  if (result.state !== 'resolved' || result.value === undefined
-    || binding.dependencies.some(existenceDrift)
-    || result.dependencies.some(dep => !boundSame(dep))
-    || (isSourceFileSet(binding.source) ? !sourceSetMatches : !artifactBindingMatches(options, binding, result.value, result.rawValue))) {
-    const sourceConflict = binding.dependencies.some(existenceDrift) || result.dependencies.some(dep => !boundSame(dep));
-    throw new Error(`${staleBindingDetail(binding, sourceConflict)}${result.detail ? ` ${result.detail}` : ''}`);
+  }, result.value, legacyRoot)) {
+    throw new Error(`${staleBindingDetail(binding)}${result.detail ? ` ${result.detail}` : ''}`);
   }
   return result.value;
 }
@@ -812,15 +812,11 @@ function resolveInput(
         source_refs: result.dependencies.filter(d => d.exists).map(d => path.relative(options.projectRoot, d.path).replace(/\\/g, '/')),
         content_fingerprint: identityNeutralFingerprint(options.projectRoot, source, result.value, options.authorityReaders) ?? full };
       binding.dependencies = dedupeDependencies([...binding.dependencies, ...cuDependencies]);
-      const legacyRequirementResupply = expected?.input_id === 'requirement'
-        && expected.dependencies.length === 0 && expected.source_refs.length === 0
-        && stableStringify({ ...binding, dependencies: [], source_refs: [] }) === stableStringify(expected);
-      if (expected && (isSourceFileSet(source)
-        ? !sourceFileSetBindingMatches(options.projectRoot, expected, binding, result.value)
-        : stableStringify(expected) !== stableStringify(binding)
-          && !legacyRequirementResupply && !isLedgerOnlyBindingDrift(expected, binding,
-            artifactBindingMatches(options, expected, result.value, result.rawValue) ? expected.content_fingerprint : full))) {
-        result = { ...result, state: 'invalid', detail: staleBindingDetail(expected, stableStringify(expected.source) !== stableStringify(source)) };
+      const conflict = expected && (bindingHasParsedValue(binding)
+        ? parsedBindingConflict(options, expected, binding, result, inferLegacyProjectRoot(options.projectRoot, options.inputContext?.expected_bindings))
+        : !sourceFileSetBindingMatches(options.projectRoot, expected, binding, result.value) && 'content');
+      if (expected && conflict) {
+        result = { ...result, state: 'invalid', detail: staleBindingDetail(expected, conflict === 'source') };
         attempt.state = 'invalid'; attempt.detail = result.detail;
       } else {
         resolved.values[input.id] = { state: 'resolved', value: result.value, binding };

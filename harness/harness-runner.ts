@@ -50,6 +50,7 @@ import {
   buildVerifierMaterialView,
   independentVerificationContext,
   collectCurrentAcceptanceEvidence,
+  readCurrentAcceptanceEvidence,
   readVerifierMaterialOrNull,
   writeVerifierMaterial,
   computeMaterialSha256,
@@ -2310,9 +2311,9 @@ export function writeRunSummaryBase(
     const authorityReaders = createIdentityNeutralDigestReaders();
     const issueSubjectId = loadedVerifier?.ok ? loadedVerifier.evidence.subject_id : anchoredSubjectId;
     const issues = readPhaseRepairIssues(projectRoot, report.feature, report.phase, { subjectId: issueSubjectId, frameworkRoot, runId });
-    return { phaseIssues: issues, authorityReaders, acceptanceEvidence: collectCurrentAcceptanceEvidence({
+    return { phaseIssues: issues, authorityReaders, acceptanceEvidence: readCurrentAcceptanceEvidence({
       projectRoot, feature: report.feature, phase: report.phase, frameworkRoot, subjectId: anchoredSubjectId,
-      phaseIssues: issues, runId, authorityReaders,
+      phaseIssues: issues, runId, authorityReaders, resolvedInputs: opts?.resolvedInputs, factsContext: opts?.factsContext,
     }) };
   })() : undefined;
   const verifiedPhaseIssues = phaseIssuesForVerifierSubject(projectRoot, report.feature, report.phase,
