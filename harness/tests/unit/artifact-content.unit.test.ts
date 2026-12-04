@@ -17,7 +17,8 @@ import { scanNamedBusinessHandler } from '../../../profiles/hmos-app/harness/nam
 import { buildUiEntryBindings } from '../../scripts/utils/testing-trace-gates';
 import { auditSchemaSupport, validateLiteSchema } from '../../scripts/utils/lite-json-schema';
 import { clearFrameworkConfigCache, featurePhaseReportsDir, resolveFeatureArtifact } from '../../config';
-import { deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
+import { deriveBlueprintSkillInput, selectBlueprintSkillContent } from '../../scripts/utils/blueprint-skill-projection';
+import { componentLocation } from '../../scripts/utils/component-assets';
 import { loadRefElementsFile } from '../../scripts/utils/fidelity-shared';
 import { checkUseCaseSpecSchema } from '../../scripts/check-ut';
 import { checkUiEntryCoverage } from '../../scripts/check-testing';
@@ -191,14 +192,17 @@ const cases: Array<{ name: string; run(): void }> = [
     assert(scanNamedBusinessHandler(context(history, raw)).issues.some(issue => issue.includes('missingSecondHandler')));
     assert.deepEqual(buildUiEntryBindings(raw).slice(0, 3).map(entry => entry.call), raw.use_cases[0].ui_bindings[0].user_actions[0].calls);
   } },
-  { name: 'fe4512 original blueprint and change unit derive canonical calls through the production projection', run() {
-    const result = deriveBlueprintSkillInput(history, original().feature, frameworkRoot, 'contracts');
-    assert.equal(result.state, 'resolved', result.detail);
-    const locations = (rows: ContractsSpec['components']) => rows.map(row => `${row.file}#${row.name}`).sort();
-    assert.deepEqual(locations((result.value as ContractsSpec).components), locations(read(featurePath + '/contracts.yaml').components));
-    const useCases = result.artifacts?.['use-cases@1'] as UseCasesSpec;
+  { name: 'fe4512 original selected design retains its component locations and all four call bindings', run() {
+    const result = selectBlueprintSkillContent(read('doc/features/bc-openCard-2/blueprint/component-blueprint.yaml'), read(featurePath + '/change-unit.yaml'));
+    const locations = (rows: ContractsSpec['components']) => rows.map(componentLocation).sort();
+    assert.deepEqual(locations((result.contracts as unknown as ContractsSpec).components), locations(read(featurePath + '/contracts.yaml').components));
+    const projection = resolveArtifactContent('use-cases@1', result.useCases);
+    assert.deepEqual(projection.issues, []);
+    const useCases = projection.value as UseCasesSpec;
     assert.deepEqual(useCases.use_cases[0].ui_bindings[0].user_actions[0].calls, ['openCardTypeSheet']);
-    assert.equal(buildUiEntryBindings(useCases).length, 4);
+    const originalBindings = buildUiEntryBindings(original());
+    assert.equal(originalBindings.length, 4);
+    assert.deepEqual(buildUiEntryBindings(useCases), originalBindings);
   } },
   { name: 'invalid calls and scalar coordinator/ui/trigger yield field paths and recover after the owner repairs the same input', run() {
     for (const invalid of [[], {}, 42, null, undefined, ['ok', 42], [''], '']) {

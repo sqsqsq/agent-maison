@@ -69,7 +69,7 @@ import { evaluateCompletionProgress, compareRelatedInputSnapshots, nativeCompile
 import { isProviderToolResult } from './codex-terminal-events';
 import { asRecord, blueprintAuthorContent, type BlueprintRecord, type BlueprintIssue } from './component-blueprint-model';
 import { stableAddressIndex } from './blueprint-addressing';
-import { questioningRepairTargets } from './blueprint-questioning';
+import { isIndependentQuestioningIssue, questioningRepairTargets, type QuestioningValidationIssue } from './blueprint-questioning';
 import { readCurrentActionableEvidence, type ActionableCollectResult } from './actionable-evidence';
 import * as YAML from 'yaml';
 import { assuranceSatisfies, type Assurance, type MinimumAssurance } from './skill-contract';
@@ -977,7 +977,7 @@ export interface CurrentRequestDispositionOptions {
 
 export interface CurrentDesignDispositionOptions {
   endpoint: 'design'; projectRoot: string; blueprintPath: string; blueprint: BlueprintRecord | undefined;
-  blueprintIssues: readonly BlueprintIssue[]; questioningFindings?: readonly BlueprintRecord[]; phase?: string;
+  blueprintIssues: readonly BlueprintIssue[]; questioningResult?: BlueprintRecord; questioningFindings?: readonly BlueprintRecord[]; phase?: string;
   checks?: readonly DispositionCheck[];
   providerState?: 'available' | 'unavailable' | 'unknown';
 }
@@ -1012,27 +1012,30 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
     const phase = opts.phase ?? 'component-design';
     const problems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
     const providers = new Set(['blueprint_questioning_provider_missing', 'blueprint_required_provider_missing', 'blueprint_conventions_provider_unreadable']);
-    const items = asRecord(asRecord(opts.blueprint?.review_summary)?.questioning)?.items;
+    const items = opts.questioningResult?.items;
     const scopeIdentity = (item: BlueprintRecord) => JSON.stringify([item.scope_kind, item.scope_ref]
       .map(value => typeof value === 'string' ? value : null));
     const unattachedScopes = new Set(opts.blueprintIssues.flatMap(issue => {
       if (!['blueprint_questioning_scope_invalid', 'blueprint_questioning_scope_duplicate'].includes(issue.id)) return [];
-      const index = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.scope_ref$/.exec(issue.path)?.[1];
+      const index = /^\$\.items\[(\d+)\]\.scope_ref$/.exec(issue.path)?.[1];
       const item = index !== undefined && Array.isArray(items) ? asRecord(items[Number(index)]) : undefined;
       return item ? [scopeIdentity(item)] : [];
     }));
     for (const issue of opts.blueprintIssues) {
       if (issue.severity !== 'BLOCKER') continue;
-      const itemIndex = /^\$\.review_summary\.questioning\.items\[(\d+)\]\.disposition$/.exec(issue.path)?.[1];
+      const itemIndex = /^\$\.items\[(\d+)\]\.disposition$/.exec(issue.path)?.[1];
       const item = itemIndex !== undefined && Array.isArray(items) ? asRecord(items[Number(itemIndex)]) : undefined;
-      const realNegative = item?.disposition === 'blocker' && !unattachedScopes.has(scopeIdentity(item));
+      const realNegative = issue.id === 'blueprint_admission_false_pass' && item?.disposition === 'blocker'
+        && !unattachedScopes.has(scopeIdentity(item)) && opts.questioningFindings?.some(finding => finding.scope_ref === item.scope_ref);
       // The explicit Q finding below already names this scope; array positions are not another defect.
-      if (realNegative && opts.questioningFindings?.some(finding => finding.scope_ref === item.scope_ref)) continue;
-      const independentFormat = issue.path.startsWith('$.review_summary.questioning') && !realNegative;
+      if (realNegative) continue;
+      const independentFormat = isIndependentQuestioningIssue(issue);
       const action = providers.has(issue.id) ? opts.providerState === 'unavailable' ? 'wait' : 'verify' : independentFormat ? 'verify' : 'repair';
       problems.push({ phase, id: `open_finding:${issue.id}@${issue.path}`, action, affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `${issue.id} ${issue.path}: ${issue.message}`, files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')],
-        evidence: issue.evidence ?? blueprintIssueReferences(opts.blueprint, issue.path) });
+        evidence: issue.evidence ?? (independentFormat
+          ? [(issue as QuestioningValidationIssue).scope_ref].filter((ref): ref is string => !!ref)
+          : blueprintIssueReferences(opts.blueprint, issue.path)) });
     }
     const targets = opts.blueprint ? questioningRepairTargets(opts.blueprint, opts.projectRoot, opts.blueprintPath, opts.questioningFindings ?? []) : undefined;
     for (const item of opts.questioningFindings ?? []) {

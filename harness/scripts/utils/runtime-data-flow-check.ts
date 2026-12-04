@@ -12,7 +12,6 @@ import {
   nonEmptyString,
 } from './component-blueprint-model';
 import { validateLiteSchema } from './lite-json-schema';
-import { validateProvenanceRecord } from './blueprint-provenance';
 import { isChangedView } from './blueprint-views';
 
 const TRIGGER_CONDITIONS = [
@@ -118,7 +117,6 @@ export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintI
     const flowId = getId(flow, 'flow_id');
     if (flowId && seen.has(flowId)) out.push(issue('runtime_flow_id_duplicate', `${base}.flow_id`, `flow_id=${flowId} 重复。`));
     if (flowId) seen.add(flowId);
-    out.push(...validateProvenanceRecord(flow.provenance, `${base}.provenance`));
     for (const field of [
       'data_domain_refs',
       'triggers',

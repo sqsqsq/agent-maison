@@ -7,8 +7,7 @@ import * as YAML from 'yaml';
 import { execFileSync } from 'child_process';
 import { clearFrameworkConfigCache, componentIndexPath, componentCatalogPath, loadFrameworkConfig, relComponentIndex } from '../../config';
 import { scanComponentIndex, serializeComponentIndex, readComponentIndex, mergeComponentCatalog, selectionShapeIssues, AssetSelection, resolveAdmittedModules, componentDependencyAllowed } from '../../scripts/utils/component-assets';
-import { fingerprintDiscoverySources } from '../../scripts/utils/blueprint-discovery';
-import { currentScopeItems } from '../../scripts/utils/blueprint-requirement-traceability';
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { validateComponentClosureKnowledge } from '../../scripts/utils/component-closure-knowledge';
 import { extractExportSurface } from '../../scripts/utils/export-surface';
 import { componentStaticChecks } from '../../../profiles/hmos-app/harness/component-extractor';
@@ -43,7 +42,6 @@ import { resolveMaterializedBuiltinSkillEntryRel } from '../../scripts/utils/ins
 import { resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
 import { validateChangeUnitDesign, deriveClosure } from '../../scripts/utils/change-unit-design-gate';
 import { resolveModulePathPrefixes } from '../../scripts/utils/diff-scope';
-import { renderBlueprintReviewMarkdown } from '../../scripts/utils/blueprint-review-projection';
 import { assessDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 
@@ -140,7 +138,8 @@ function commitSourceBaseline(root: string) {
 function cuForCurrentBlueprint(root: string) {
   const loaded = loadCanonicalBlueprint(root, 'ledger-app-blueprint');
   const cu = loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh').changeUnit as any;
-  return YAML.parse(YAML.stringify(cu).split(cu.component_blueprint_ref.artifact_sha256).join(loaded.artifactSha256));
+  return YAML.parse(YAML.stringify(cu).split(cu.component_blueprint_ref.artifact_sha256).join(loaded.artifactSha256)
+    .split(cu.component_blueprint_ref.source_fingerprint).join(String(loaded.blueprint.source_fingerprint)));
 }
 function contracts(): ContractsSpec {
   return { feature: 'demo', source: 'plan.md', version: '1', modules: [], module_dependencies: {}, data_models: [], interfaces: [],
@@ -301,10 +300,10 @@ function blueprintFixture(root: string) {
   const view = bp.design_views.find((v: any) => v.view_id === 'development');
   Object.assign(view.nodes[0], { kind: 'page', module: 'Feature', file: '02-Feature/Feature/Page.ets', name: 'Page' });
   const decision = { decision_id: 'asset-row', kind: 'component_asset_selection', target_ref: `view:development/node:${view.nodes[0].node_id}`, asset_resolution: 'reuse', component_ref: ID,
-    status: 'decided_with_authority', owner: 'ui-owner', verification_refs: ['02-Feature/Feature/Page.ets'], provenance: { ...bp.provenance, source_ref: relComponentIndex(root) } };
+    status: 'decided_with_authority', owner: 'ui-owner', verification_refs: ['02-Feature/Feature/Page.ets', relComponentIndex(root)] };
   bp.decisions_and_gaps.decisions.push(decision);
   const provider = bp.providers.find((p: any) => p.provider_id === 'component-assets'); provider.available = true; delete provider.missing_disposition;
-  write(root, path.relative(root, file), YAML.stringify(bp));
+  writeBlueprint(root, file, bp);
   return { bp, file, view, decision, provider };
 }
 test('provider/decision negative branches and missing-index admission split', () => setup(root => {
@@ -384,23 +383,20 @@ test('66457a08 selection closure reports exact addresses and old CU uses design-
   assert.equal(probe().ready, true, 'original owner probe must see the CU repair');
   for (const status of ['open_decision', 'blocker']) {
     decision.status = status;
-    write(root, path.relative(root, file), YAML.stringify(bp));
+    writeBlueprint(root, file, bp);
     const gate = validateChangeUnitDesign(root, cuForCurrentBlueprint(root));
     assert.notEqual(gate.verdict, 'constructable', `${status} must not reach construction`);
     assert(gate.issues.some(i => /asset-row|open decision|blocker|blueprint_/.test(i.message)), JSON.stringify(gate));
   }
-  decision.status = 'decided_with_authority'; write(root, path.relative(root, file), YAML.stringify(bp));
+  decision.status = 'decided_with_authority'; writeBlueprint(root, file, bp);
   write(root, relComponentIndex(root), 'invalid: [');
   assert.notEqual(validateChangeUnitDesign(root, cuForCurrentBlueprint(root)).verdict, 'constructable', 'invalid index must retain its existing rejection');
 }));
 test('mechanical index → blueprint decision → CU refs → loader → plan/review → publication', () => setup(root => {
   generate(root); const { bp, file, decision } = blueprintFixture(root);
-  const failures = validateComponentBlueprint(bp, { projectRoot: root }).filter(i => i.severity === 'BLOCKER'); assert.deepEqual(failures, []);
-  const loaded = loadCanonicalBlueprint(root, 'ledger-app-blueprint');
+  const failures = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).filter(i => i.severity === 'BLOCKER'); assert.deepEqual(failures, []);
   const cuLoaded = loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh');
-  let cu = cuLoaded.changeUnit as any;
-  const previousHash = cu.component_blueprint_ref.artifact_sha256;
-  cu = YAML.parse(YAML.stringify(cu).split(previousHash).join(loaded.artifactSha256));
+  const cu = cuForCurrentBlueprint(root);
   const ref = { ...cu.component_blueprint_ref, target: { kind: 'decision', id: decision.decision_id } };
   cu.design_refs.push(ref);
   write(root, path.relative(root, cuLoaded.canonicalPath), YAML.stringify(cu));
@@ -437,11 +433,11 @@ test('mechanical index → blueprint decision → CU refs → loader → plan/re
   normalized.contracts!.change_unit!.design_ref_mappings = [];
   assert(!checkChangeUnitFeatureProjection(context(root, normalized.contracts!), 'plan').some(r => r.id === 'component_asset_projection' && r.status === 'FAIL'));
   const review = loadBlueprintReviewSource(root, 'ledger-app-blueprint').markdown;
-  for (const field of ['选型目标：', '选型结果：直接复用已有组件', `组件：${ID}`, '理由']) assert(review.includes(field), field);
+  for (const field of ['组件选型', '直接复用已有组件', ID, '理由']) assert(review.includes(field), field);
   const output = path.join(path.dirname(file), 'component-blueprint.review.md'); write(root, path.relative(root, output), review);
   const checked = checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint');
   assert.equal(checkHostSeamMaterials(root, checked, { projection: output }).issues.length, 0);
-  write(root, path.relative(root, output), review.replace('选型结果：直接复用已有组件', '选型结果：自定义实现'));
+  write(root, path.relative(root, output), review.replace('直接复用已有组件', '自定义实现'));
   assert(checkHostSeamMaterials(root, checked, { projection: output }).issues.some(i => i.id === 'publication_projection_content_mismatch'));
 }));
 
@@ -556,13 +552,13 @@ test('R2 当前资产 blocker 拒绝 CU 施工，远期 open_decision 仍 constr
   bp.decisions_and_gaps.decisions = bp.decisions_and_gaps.decisions.filter((d: any) => d !== decision);
   const gap = { gap_id: 'assets-missing', knowledge_state: 'unknown', status: 'open_decision', owner: 'ui-owner', needed_by: 'later', unlock_condition: '生成 index', verification_refs: ['provider:component-assets'], provenance: bp.provenance };
   bp.decisions_and_gaps.gaps.push(gap);
-  write(root, path.relative(root, file), YAML.stringify(bp));
+  writeBlueprint(root, file, bp);
   assert.equal(validateChangeUnitDesign(root, cuForCurrentBlueprint(root)).verdict, 'constructable');
   gap.needed_by = bp.review_summary.admission.current_slice.slice_id; gap.status = 'blocker';
   for (const status of ['pass', 'blocker']) {
     bp.review_summary.admission.status = status;
-    write(root, path.relative(root, file), YAML.stringify(bp));
-    assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.id === 'blueprint_current_asset_blocker'));
+    writeBlueprint(root, file, bp);
+    assert(validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).some(i => i.id === 'blueprint_current_asset_blocker'));
     const gate = validateChangeUnitDesign(root, cuForCurrentBlueprint(root));
     assert.notEqual(gate.verdict, 'constructable');
     assert(gate.issues.some(i => i.message.includes('blueprint_current_asset_blocker')), JSON.stringify(gate));
@@ -595,7 +591,7 @@ test('R4 同名组件按目标和 file#name 分别覆盖，不允许交换同为
   const otherNode = { ...view.nodes[0], node_id: 'other-page', file: '02-Feature/Feature/OtherPage.ets' }; view.nodes.push(otherNode);
   const otherDecision = { ...decision, decision_id: 'asset-other', target_ref: 'view:development/node:other-page', asset_resolution: 'custom', rationale: '独立私有用途' } as any;
   delete otherDecision.component_ref; bp.decisions_and_gaps.decisions.push(otherDecision);
-  write(root, path.relative(root, file), YAML.stringify(bp));
+  writeBlueprint(root, file, bp);
   const cu = cuForCurrentBlueprint(root);
   const refs = [decision, otherDecision].map(d => ({ ...cu.component_blueprint_ref, target: { kind: 'decision', id: d.decision_id } }));
   cu.design_refs.push(...refs);
@@ -629,18 +625,14 @@ test('R5 小写全局 Builder 保留 unknown 交真实验证，真实无表面�
   assert.equal(componentStaticChecks('build() { Image($r("app.media.icon")) }').scalable_font_unit, 'not_applicable');
 }));
 
-test('R6 只要求被引用的证据文件可读，不增加 optional catalog 或锚点门', () => setup(root => {
+test('R6 reads the referenced index or catalog and verifies its actual selection entry', () => setup(root => {
   generate(root); const { bp, decision } = blueprintFixture(root);
-  const expectedIssues = [{ id: 'blueprint_reader_guide_missing', severity: 'WARN', path: '$.review_summary.reader_guide', message: '尚未补写评审说明；按当前设计字段展示。' }];
   assert(!fs.existsSync(componentCatalogPath(root)));
-  assert.deepEqual(validateComponentBlueprint(bp, { projectRoot: root }), expectedIssues);
-  decision.provenance.source_ref = 'knowledge/curated.yaml#not-an-anchor-contract';
-  assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.id === 'blueprint_asset_source_unreadable'));
-  fs.mkdirSync(componentCatalogPath(root));
-  assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.id === 'blueprint_asset_source_unreadable'));
-  fs.rmdirSync(componentCatalogPath(root));
+  assert(!validateEvolutionDecisions(bp, root).length);
+  decision.verification_refs[1] = 'knowledge/curated.yaml#' + ID;
+  assert(validateEvolutionDecisions(bp, root).some(i => i.id === 'blueprint_asset_source_unreadable'));
   write(root, 'knowledge/curated.yaml', 'schema_version: "1.0"\ncomponents: []\n');
-  assert.deepEqual(validateComponentBlueprint(bp, { projectRoot: root }), expectedIssues);
+  assert(validateEvolutionDecisions(bp, root).some(i => i.id === 'blueprint_asset_source_invalid'));
 }));
 
 test('R5 直接回归：空生命周期声明加 Divider 不产生新共享组件未知债', () => setup(root => {
@@ -666,18 +658,23 @@ test('R5 直接回归：空生命周期声明加 Divider 不产生新共享组�
 
 // ---- plan a3c7e9d1 t2/t3：获准模块 / 术语事实 / architecture_impact（P1 侧）----
 function refingerprint(bp: any) {
-  const fp = fingerprintDiscoverySources(bp.discovery.facts, currentScopeItems(bp));
-  bp.discovery.source_fingerprint = fp; bp.source_fingerprint = fp;
+  const fp = fingerprintBlueprintSources(bp);
+  bp.source_fingerprint = fp;
   for (const result of bp.derived_results ?? []) result.source_fingerprint = fp;
 }
+function writeBlueprint(root: string, file: string, bp: any) {
+  refingerprint(bp);
+  write(root, path.relative(root, file), YAML.stringify(bp));
+}
 function termFact(term: string, module: string, confidence: string, method: string, sourceKind = 'catalog') {
-  return { fact_id: `term-${confidence}-${method}`, subject: `term:${term}`, value: { canonical_module: module, confidence, easily_confused_with: [] },
-    provenance: { source_kind: sourceKind, source_ref: sourceKind === 'glossary' ? 'doc/glossary.yaml' : 'doc/module-catalog.yaml', observed_at: '2026-09-23T10:00:00+08:00', evidence_strength: 'observed', extraction_method: method } };
+  return { decision_id: 'terminology-choice', kind: 'terminology_mapping', status: 'decided_with_authority', owner: 'product-owner',
+    term, canonical_module: module, confidence, easily_confused_with: [], extraction_method: method,
+    source_ref: sourceKind === 'glossary' ? 'doc/glossary.yaml#' + term : 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'] };
 }
 function architectureDecision(id: string, fields: Record<string, unknown>, status = 'decided_with_authority', bp?: any) {
   return { decision_id: id, kind: 'architecture_impact', rationale: '本次演进需要', status, owner: 'architecture-owner', verification_refs: [`verify:${id}`], provenance: bp?.provenance, ...fields };
 }
-const blockerIds = (bp: any, root: string) => validateComponentBlueprint(bp, { projectRoot: root }).filter(i => i.severity === 'BLOCKER').map(i => i.id);
+const blockerIds = (bp: any, root: string) => validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).filter(i => i.severity === 'BLOCKER').map(i => i.id);
 
 test('a3c7e9d1 正例：add_module 声明的新模块同源放行节点 module、术语 canonical_module 与组件复用依赖，并生成 closure 归位义务', () => setup(root => {
   generate(root); const { bp, view } = blueprintFixture(root);
@@ -686,7 +683,7 @@ test('a3c7e9d1 正例：add_module 声明的新模块同源放行节点 module�
   assert(ids.includes('blueprint_node_module_unadmitted'), ids.join(','));
   assert(ids.includes('blueprint_asset_dependency_illegal'), '未声明的新模块作 consumer 不得通过依赖判定');
   bp.decisions_and_gaps.decisions.push(architectureDecision('add-new-feature', { change: 'add_module', module: 'NewFeature', layer: '02-Feature' }, 'decided_with_authority', bp));
-  bp.discovery.facts.push(termFact('卡包', 'NewFeature', 'medium', 'user_confirmed'));
+  bp.decisions_and_gaps.decisions.push(termFact('卡包', 'NewFeature', 'medium', 'user_confirmed'));
   refingerprint(bp);
   ids = blockerIds(bp, root);
   assert.deepEqual(ids, []);
@@ -703,8 +700,8 @@ test('a3c7e9d1 反例：changed development 节点缺 module / 术语 canonical_
   delete view.nodes[0].module;
   assert(blockerIds(bp, root).includes('blueprint_node_module_missing'));
   view.nodes[0].module = 'Feature';
-  bp.discovery.facts.push(termFact('卡包', 'Ghost', 'medium', 'user_confirmed')); refingerprint(bp);
-  const issues = validateComponentBlueprint(bp, { projectRoot: root }).filter(i => i.id === 'terminology_facts_confirmed');
+  bp.decisions_and_gaps.decisions.push(termFact('卡包', 'Ghost', 'medium', 'user_confirmed')); refingerprint(bp);
+  const issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).filter(i => i.id === 'terminology_facts_confirmed');
   assert(issues.some(i => i.severity === 'BLOCKER' && i.message.includes('Ghost')), JSON.stringify(issues));
 }));
 
@@ -712,12 +709,12 @@ test('a3c7e9d1 术语确认：medium 未确认 → admission blocker；headless_
   generate(root); const { bp } = blueprintFixture(root);
   write(root, 'doc/glossary.yaml', 'schema_version: "1.0"\nterms: []\n');
   const glossaryBefore = fs.readFileSync(path.join(root, 'doc/glossary.yaml'), 'utf8');
-  bp.discovery.facts.push(termFact('卡包', 'Feature', 'medium', 'model_inference')); refingerprint(bp);
-  let issues = validateComponentBlueprint(bp, { projectRoot: root });
+  bp.decisions_and_gaps.decisions.push(termFact('卡包', 'Feature', 'medium', 'model_inference')); refingerprint(bp);
+  let issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(issues.some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'));
   assert(issues.some(i => i.id === 'blueprint_admission_false_pass'), '未确认术语必须让 admission 派生为 blocker');
-  bp.discovery.facts[bp.discovery.facts.length - 1] = termFact('卡包', 'Feature', 'medium', 'headless_assumed'); refingerprint(bp);
-  issues = validateComponentBlueprint(bp, { projectRoot: root });
+  bp.decisions_and_gaps.decisions[bp.decisions_and_gaps.decisions.length - 1] = termFact('卡包', 'Feature', 'medium', 'headless_assumed'); refingerprint(bp);
+  issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(!issues.some(i => i.severity === 'BLOCKER'), JSON.stringify(issues));
   const warn = issues.find(i => i.id === 'terminology_facts_confirmed');
   assert(warn?.severity === 'WARN' && warn.message.includes('must-review'), JSON.stringify(warn));
@@ -727,12 +724,16 @@ test('a3c7e9d1 术语确认：medium 未确认 → admission blocker；headless_
 
 test('a3c7e9d1 术语 high：非 glossary 精确命中不得直确认；glossary 精确命中则通过', () => setup(root => {
   generate(root); const { bp } = blueprintFixture(root);
-  bp.discovery.facts.push(termFact('设置行', 'Feature', 'high', 'glossary_exact', 'catalog')); refingerprint(bp);
+  bp.decisions_and_gaps.decisions.push(termFact('设置行', 'Feature', 'high', 'glossary_exact', 'catalog')); refingerprint(bp);
   assert(blockerIds(bp, root).includes('terminology_facts_confirmed'));
-  bp.discovery.facts[bp.discovery.facts.length - 1] = termFact('设置行', 'Feature', 'high', 'glossary_exact', 'glossary'); refingerprint(bp);
+  bp.decisions_and_gaps.decisions[bp.decisions_and_gaps.decisions.length - 1] = termFact('设置行', 'Feature', 'high', 'glossary_exact', 'glossary'); refingerprint(bp);
   assert(blockerIds(bp, root).includes('terminology_facts_confirmed'), 'glossary 未命中不得 high 直确认');
   write(root, 'doc/glossary.yaml', 'schema_version: "1.0"\nterms:\n  - term: 设置行\n    canonical_module: Feature\n    owner_layer: 02-Feature\n    aliases: []\n    easily_confused_with: []\n');
   assert.deepEqual(blockerIds(bp, root), []);
+  bp.decisions_and_gaps.decisions.pop();
+  bp.design_views[0].nodes[0].verification_refs.push('doc/glossary.yaml#设置行');
+  refingerprint(bp);
+  assert.deepEqual(blockerIds(bp, root), [], '精确命中只需在实际使用处保留词条引用');
 }));
 
 test('a3c7e9d1 architecture_impact：字段按 change 校验；verified_unchanged development 不得有架构影响决策；质询须覆盖术语 scope', () => setup(root => {
@@ -747,10 +748,11 @@ test('a3c7e9d1 architecture_impact：字段按 change 校验；verified_unchange
   view.evolution_impact = 'verified_unchanged';
   assert(validateEvolutionDecisions(bp, root).some(i => i.id === 'blueprint_view_unchanged_masks_change' && i.message.includes('architecture_impact')));
   // §7：经完整 P1 validator 同样是 BLOCKER（不只是 helper 报出）。
-  assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.severity === 'BLOCKER' && i.id === 'blueprint_view_unchanged_masks_change' && i.message.includes('architecture_impact')));
+  assert(validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).some(i => i.severity === 'BLOCKER' && i.id === 'blueprint_view_unchanged_masks_change' && i.message.includes('architecture_impact')));
   view.evolution_impact = 'changed';
-  bp.review_summary.questioning.items = bp.review_summary.questioning.items.filter((item: any) => item.scope_kind !== 'terminology');
-  assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.id === 'blueprint_questioning_coverage_missing' && i.message.includes('terminology:current_scope_items')));
+  const result = JSON.parse(fs.readFileSync(path.join(FRAMEWORK, 'harness/tests/fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
+  result.items = result.items.filter((item: any) => item.scope_kind !== 'terminology');
+  assert(validateComponentBlueprint(bp, { projectRoot: root, questioning: { kind: 'draft', result } }).some(i => i.id === 'blueprint_questioning_coverage_missing' && i.message.includes('terminology:current_scope_items')));
 }));
 
 // ---- a3c7e9d1 t2+t3 一轮返修 ----
@@ -758,7 +760,7 @@ const CATALOG = [{ name: 'SharedUi', layer: '04-BusinessBase', format: 'HAR' }, 
 function writeCatalog(root: string, modules: unknown[]) { write(root, 'doc/module-catalog.yaml', YAML.stringify({ schema_version: '1.0', modules })); }
 /** 蓝图落盘后把 ledger-refresh CU 的蓝图 sha 同步到盘上（生产 resolver 按字节校验）。 */
 function bindCuToBlueprint(root: string, bp: any, file: string) {
-  write(root, path.relative(root, file), YAML.stringify(bp));
+  writeBlueprint(root, file, bp);
   const cu = cuForCurrentBlueprint(root);
   write(root, path.relative(root, loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh').canonicalPath), YAML.stringify(cu));
   return cu;
@@ -768,6 +770,7 @@ test('a3c7e9d1 返修1 retire_module：退役前合法；closure 归位删 catal
   generate(root); const { bp, file, view } = blueprintFixture(root);
   const retiredNode = { ...view.nodes[0], node_id: 'retired-ui', module: 'OtherUi' }; delete retiredNode.kind; view.nodes.push(retiredNode);
   bp.decisions_and_gaps.decisions.push(architectureDecision('retire-other', { change: 'retire_module', module: 'OtherUi' }, 'decided_with_authority', bp));
+  refingerprint(bp);
   assert.deepEqual(blockerIds(bp, root), []);
   writeCatalog(root, CATALOG.filter(m => m.name !== 'OtherUi')); generate(root);
   assert.deepEqual(blockerIds(bp, root), []);
@@ -800,25 +803,25 @@ test('a3c7e9d1 返修2 CU-bound plan 组件检查消费蓝图获准层级：已�
 
 test('a3c7e9d1 返修3 未确认术语：当前切片依赖 → BLOCKER；远期受控 open_decision gap 停放 → WARN 且 admission 可过', () => setup(root => {
   generate(root); const { bp } = blueprintFixture(root);
-  bp.discovery.facts.push(termFact('卡包', 'Feature', 'medium', 'model_inference')); refingerprint(bp);
-  const gap: any = { gap_id: 'term-later', knowledge_state: 'unknown', status: 'open_decision', owner: 'product-owner', needed_by: 'later-slice', unlock_condition: '进入 later-slice 前确认术语', verification_refs: ['term:卡包'], provenance: bp.provenance };
+  bp.decisions_and_gaps.decisions.push(termFact('卡包', 'Feature', 'medium', 'model_inference')); refingerprint(bp);
+  const gap: any = { gap_id: 'term-later', knowledge_state: 'unknown', status: 'open_decision', owner: 'product-owner', needed_by: 'later-slice', unlock_condition: '进入 later-slice 前确认术语', verification_refs: ['decision:terminology-choice'], provenance: bp.provenance };
   bp.decisions_and_gaps.gaps.push(gap);
-  let issues = validateComponentBlueprint(bp, { projectRoot: root });
+  let issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(!issues.some(i => i.severity === 'BLOCKER'), JSON.stringify(issues.filter(i => i.severity === 'BLOCKER')));
   assert(issues.some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'WARN' && i.message.includes('later-slice')));
   gap.needed_by = bp.review_summary.admission.current_slice.slice_id; gap.status = 'blocker';
-  issues = validateComponentBlueprint(bp, { projectRoot: root });
+  issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(issues.some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'), '当前切片依赖的未确认术语仍是 blocker');
   assert(issues.some(i => i.id === 'blueprint_admission_false_pass'));
   gap.status = 'open_decision';
-  issues = validateComponentBlueprint(bp, { projectRoot: root });
+  issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(issues.some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'));
   assert(issues.some(i => i.id === 'blueprint_current_unknown_not_blocking'));
-  gap.needed_by = 'later-slice'; gap.verification_refs = ['term:别的术语'];
-  assert(validateComponentBlueprint(bp, { projectRoot: root }).some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'), 'gap 未引用该术语不得停放');
-  gap.verification_refs = ['term:卡包'];
+  gap.needed_by = 'later-slice'; gap.verification_refs = ['decision:别的术语'];
+  assert(validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'), 'gap 未引用该术语不得停放');
+  gap.verification_refs = ['decision:terminology-choice'];
   bp.decisions_and_gaps.gaps.push({ ...gap, gap_id: 'term-now', status: 'blocker', needed_by: bp.review_summary.admission.current_slice.slice_id });
-  issues = validateComponentBlueprint(bp, { projectRoot: root });
+  issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } });
   assert(issues.some(i => i.id === 'terminology_facts_confirmed' && i.severity === 'BLOCKER'), '同一术语另有当前 blocker gap 时远期 gap 不得停放');
   assert(issues.some(i => i.id === 'blueprint_admission_false_pass'), 'admission 不得 pass');
 }));

@@ -7,6 +7,10 @@ import { readSessionExecution } from '../../scripts/utils/session-execution-hand
 import type { BlueprintRecord } from '../../scripts/utils/component-blueprint-model';
 import { withRuntimeTest } from './runtime-test-control';
 
+export function ledgerQuestioningFixture(): BlueprintRecord & { items: Record<string, any>[] } {
+  return JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
+}
+
 /** A declared input of the synthetic Ledger blueprint, not a claimed product implementation. */
 export function seedLedgerQuestioningInput(projectRoot: string): void {
   const file = path.join(projectRoot, 'src/ledger/LedgerRepository.ts');
@@ -29,7 +33,7 @@ export async function reportFixtureQuestioning(
   assert.equal(issued.request.write_boundary?.executionRole, 'verifier');
   assert(issued.request.pre_snapshot, 'independent Q requires its real preimage');
   const blueprint = YAML.parse(fs.readFileSync(blueprintPath, 'utf8')) as BlueprintRecord;
-  const questioning = structuredClone((blueprint.review_summary as BlueprintRecord).questioning) as BlueprintRecord;
+  const questioning = ledgerQuestioningFixture();
   assert(Array.isArray(questioning.items) && questioning.items.length > 0);
   inspect?.(questioning, blueprint);
   return withRuntimeTest({ root: options.projectRoot }, () => runGoalModeSessionStep({ ...options, requestPath, report: { status: 'passed', phase: issued.request.context.phase,

@@ -86,6 +86,7 @@ export function evaluateDesignPreparationEntry(
     const issues = blockerIssues(validateComponentBlueprint(loaded.blueprint, {
       projectRoot,
       canonicalPath: loaded.canonicalPath,
+      questioning: { kind: 'published' },
     }));
     if (issues.length > 0) {
       reasons.push(`blueprint_not_admitted:${issues.map(item => item.id).join(',')}`);

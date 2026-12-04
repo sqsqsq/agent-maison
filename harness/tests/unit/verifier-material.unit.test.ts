@@ -661,9 +661,11 @@ const cases: Array<{ name: string; run: () => void }> = [
       const root = mkProject();
       try {
         const blueprint: Record<string, any> = { artifact: 'component-blueprint@1', blueprint_id: 'review-unit', revision: 1,
-          provenance: { source_kind: 'requirement', source_ref: 'request.md', observed_at: 'before', evidence_strength: 'authoritative', extraction_method: 'read' },
-          review_summary: { admission: { status: 'blocker' }, questioning: { provider_id: 'old-provider', isolated_context: true, status: 'complete', writes_ssot: false,
-            items: [{ question_id: 'old-id', question: 'Does recovery work?', owner: 'author', scope_kind: 'view', scope_ref: 'view:runtime', disposition: 'blocker', answer: 'Missing compensation.' }] } } };
+          design_views: [{ view_id: 'runtime', current_state_ref: 'request.md' }],
+          review_summary: { admission: { status: 'blocker' }, questioning: { path: 'q-ref.json', sha256: '1'.repeat(64) } } };
+        const answer = { items: [{ question_id: 'old-id', question: 'Does recovery work?', owner: 'author',
+          scope_kind: 'view', scope_ref: 'view:runtime', disposition: 'blocker', answer: 'Missing compensation.' }] };
+        put(root, 'questioning-original.json', JSON.stringify(answer));
         const write = () => put(root, 'blueprint.yaml', YAML.stringify(blueprint));
         const resolved = (): ResolvedPhaseInputs => ({ phase: 'review', context: { schema_version: '1.1', subject: { feature: FEATURE }, obligations: {}, required_outputs: [] },
           artifacts: {}, values: { contracts: { state: 'resolved', value: { modules: [], files: [] }, binding: { input_id: 'contracts',
@@ -671,7 +673,8 @@ const cases: Array<{ name: string; run: () => void }> = [
             content_fingerprint: 'a'.repeat(64), dependencies: [{ path: path.join(root, 'blueprint.yaml'), exists: true, role: 'artifact',
               sha256: createHash('sha256').update(fs.readFileSync(path.join(root, 'blueprint.yaml'))).digest('hex') }] } } } });
         const build = () => buildVerifierMaterialView({ projectRoot: root, feature: FEATURE, phase: 'review', gateFingerprint: null,
-          phaseRuleText: 'rule', templateText: 'template', checks: CHECKS, resolvedInputs: resolved(), contextFiles: [{ label: 'blueprint.yaml', kind: 'path', content: '' }] });
+          phaseRuleText: 'rule', templateText: 'template', checks: CHECKS, resolvedInputs: resolved(), contextFiles: [{ label: 'blueprint.yaml', kind: 'path', content: '' },
+            { label: 'questioning-original.json', kind: 'path', content: '' }] });
         write(); const before = build();
         const inputs = resolved();
         const oldBindingHash = createHash('sha256').update(stableStringify(Object.entries(inputs.values)
@@ -684,8 +687,10 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert(!verifierMaterialFileMatchesCurrent({ projectRoot: root, feature: FEATURE, material: { ...legacy, schema: before.schema }, file: 'blueprint.yaml' }), 'a current-schema record cannot silently choose a raw or unrelated digest');
         assert(verifierMaterialsEquivalent(legacy, before, root, inputs), 'original bound bytes and inputs prove a pure historical representation migration');
         assert(!verifierMaterialsEquivalent(legacy, before, root), 'a missing original input basis cannot be guessed from HEAD or author claims');
-        blueprint.revision++; blueprint.provenance.observed_at = 'later'; blueprint.review_summary.admission.status = 'pass';
-        blueprint.review_summary.questioning.provider_id = 'new-provider'; blueprint.review_summary.questioning.items[0].question_id = 'new-id'; write();
+        blueprint.revision++; blueprint.review_summary.admission.status = 'pass';
+        blueprint.review_summary.questioning = { path: 'new-ref.json', sha256: '2'.repeat(64),
+          handoff: [{ acceptance_id: 'AC-1', step: 'Run the original check', question_id: 'old-id' }] };
+        write();
         const metadataOnly = build();
         assert.equal(metadataOnly.material_sha256, before.material_sha256, 'machine envelopes cannot purchase another Q');
         assert(verifierMaterialFileMatchesCurrent({ projectRoot: root, feature: FEATURE, material: before, file: 'blueprint.yaml' }));
@@ -694,13 +699,16 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert.notEqual(build().material_sha256, before.material_sha256, 'an actual author statement is independent review material even when it is not proof of progress');
         assert(!verifierMaterialFileMatchesCurrent({ projectRoot: root, feature: FEATURE, material: before, file: 'blueprint.yaml' }));
         delete blueprint.review_summary.summary;
-        blueprint.review_summary.questioning.summary = 'The public Q business conclusion changed.'; write();
-        assert.notEqual(build().material_sha256, before.material_sha256, 'public substantive Q summary cannot be dropped as a progress-only field');
-        delete blueprint.review_summary.questioning.summary;
-        blueprint.review_summary.questioning.items[0].answer = 'An independent new counterexample proves compensation is wrong.'; write();
-        assert.notEqual(build().material_sha256, before.material_sha256, 'Q business denial cannot be stripped with its envelope');
-        blueprint.review_summary.questioning.items[0].answer = 'Missing compensation.'; blueprint.provenance.source_ref = 'different-request.md'; write();
-        assert.notEqual(build().material_sha256, before.material_sha256, 'business provenance remains review material');
+        write();
+        assert.equal(build().material_sha256, before.material_sha256);
+        answer.items[0].answer = 'An independent new counterexample proves compensation is wrong.';
+        put(root, 'questioning-original.json', JSON.stringify(answer));
+        assert.notEqual(build().material_sha256, before.material_sha256, '已列入本轮材料的独立原件按实字节绑定');
+        answer.items[0].answer = 'Missing compensation.';
+        put(root, 'questioning-original.json', JSON.stringify(answer));
+        blueprint.design_views[0].current_state_ref = 'different-request.md';
+        write();
+        assert.notEqual(build().material_sha256, before.material_sha256, '业务实际来源仍进入复核材料');
       } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
     },
   },

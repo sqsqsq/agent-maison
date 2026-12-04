@@ -3,6 +3,7 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featurePhaseReportsDir } from '../../config';
 import { readVerifierSemanticIssues, phaseIssuesForVerifierSubject, verifiedPhaseRepairIssues, verifiedPhaseDesignFindings, readVerifiedPhaseDesignFindings, projectDesignFindingsIntoSummary, findUnreadableDiagnosisChecks } from '../../scripts/utils/repair-candidates';
@@ -15,41 +16,53 @@ import { issueFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '..
 import { loadVerifierEvidenceForSubject, verifierReportItemGaps, verdictReportTextWithOriginals } from '../../scripts/utils/verifier-evidence';
 import { evaluateAcceptanceFlowStructure } from '../../scripts/utils/p0-semantic-gates';
 import { canProduceVerifierRequest } from '../../scripts/utils/verifier-plan';
+import { materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
+import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
+import type { ChangeUnitArtifact } from '../../scripts/utils/change-unit-model';
+import { fixture as ledgerFixture } from './blueprint-skill-projection.unit.test';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const source = path.join(__dirname, '../fixtures/host-recovery-history/20261023/20261023T044016Z-fe4512/project');
-const feature = 'cu-YmMtb3BlbkNhcmQtMgBiYW5rLWNhcmQtb3BlbmluZy1mbG93';
-const featureDir = 'doc/features/bc-openCard-2/bank-card-opening-flow';
-const blueprint = 'doc/features/bc-openCard-2/blueprint/component-blueprint.yaml';
+const historicalFeature = deriveChangeUnitFeatureId('bc-openCard-2', 'bank-card-opening-flow');
+const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
+const featureDir = 'doc/features/ledger-app-blueprint/ledger-refresh';
+const blueprint = 'doc/features/ledger-app-blueprint/blueprint/component-blueprint.yaml';
+const acceptance = featureDir + '/acceptance.yaml';
+const contracts = featureDir + '/contracts.yaml';
+const planFile = featureDir + '/plan/plan.md';
 
-export function currentFinding(root: string, mutate?: (finding: Record<string, unknown>) => void) {
+function historicalFinding(): string {
+  const directory = featurePhaseReportsDir(source, historicalFeature, 'plan', frameworkRoot);
+  return fs.readFileSync(path.join(directory, fs.readdirSync(directory).find(file => file.startsWith('verifier.report.') && file.endsWith('.md'))!), 'utf8');
+}
+
+function currentFinding(root: string, mutate?: (finding: Record<string, unknown>) => void) {
   const reports = featurePhaseReportsDir(root, feature, 'plan', frameworkRoot);
-  const originalReports = featurePhaseReportsDir(source, feature, 'plan', frameworkRoot);
-  const original = fs.readFileSync(path.join(originalReports, fs.readdirSync(originalReports).find(file => file.startsWith('verifier.report.') && file.endsWith('.md'))!), 'utf8');
-  const parsed = YAML.parse(/```yaml\s*\n([\s\S]*?)```/.exec(original)![1]);
-  const finding = parsed.verification_result.checks[0];
-  assert.equal(finding.id, 'reference_crosscheck');
-  assert.equal(parsed.verification_result.summary.verdict, 'PASS', '原件是总PASS内的真实MAJOR FAIL');
-  // The independent verifier rechecks the original finding and supplies exact current objects.
-  finding.acceptance_ids = ['AC-3'];
-  finding.affected_files = [blueprint, featureDir + '/change-unit.yaml'];
-  const acceptanceRef = fs.existsSync(path.join(root, featureDir, 'acceptance.yaml')) ? featureDir + '/acceptance.yaml:54'
-    : blueprint + ':' + (fs.readFileSync(path.join(root, blueprint), 'utf8').split('\n').findIndex(line => /id:\s*AC-3\b/.test(line)) + 1);
-  const navigationLine = fs.readFileSync(path.join(root, featureDir, 'contracts.yaml'), 'utf8').split('\n').findIndex(line => line.includes('class: OpeningNavigationService')) + 1;
-  finding.details = `\`${acceptanceRef}\`；\`${featureDir}/contracts.yaml:${navigationLine}-${navigationLine + 6}\`；\`${featureDir}/plan/plan.md:231\`：${finding.details}`;
+  const acceptanceLine = fs.readFileSync(path.join(root, acceptance), 'utf8').split('\n').findIndex(line => /id:\s*AC-1\b/.test(line)) + 1;
+  const gateLine = fs.readFileSync(path.join(root, contracts), 'utf8').split('\n').findIndex(line => /predicate_id:\s*refresh-behavior\b/.test(line)) + 1;
+  assert(acceptanceLine > 0 && gateLine > 0, '当前验收与施工契约应有实际定位');
+  const finding = {
+    id: 'reference_crosscheck', status: 'FAIL', severity: 'MAJOR',
+    acceptance_ids: ['AC-1'], affected_files: [blueprint, featureDir + '/change-unit.yaml'],
+    details: `\`${acceptance}:${acceptanceLine}\`；\`${contracts}:${gateLine}\`；\`${planFile}:3\`：施工只观察刷新通知，缺少从持久层读回新余额的断言。`,
+    suggestion: '原设计补齐余额读回的可观察通道，CU 明确原生产调用和验证责任。',
+  };
   mutate?.(finding);
-  return { reports, original, report: '```yaml\n' + YAML.stringify(parsed) + '```\n' };
+  const report = { verification_result: { phase: 'plan', feature, checks: [finding],
+    summary: { total: 1, pass: 0, fail: 1, warn: 0, blockers: 0, verdict: 'PASS' } } };
+  return { reports, report: '```yaml\n' + YAML.stringify(report) + '```\n' };
 }
 
 function confirm(root: string, report: string, verdict = 'confirmed') {
   const body = report + '\n```issue-verification\n' + YAML.stringify([{ issue: 'reference_crosscheck', verdict,
-    repair_owner: 'external', evidence: 'component-blueprint.yaml 对本项少了跳转失败的边界处理。' }]) + '```\n';
+    repair_owner: 'external', evidence: 'component-blueprint.yaml 对本项少了持久余额读回的核实口径。' }]) + '```\n';
   const proposal = readVerifierSemanticIssues(root, feature, 'plan', body, '(current verifier)', frameworkRoot);
   assert(proposal?.rows.length);
   return { proposal: { ...proposal, signedIssueIds: proposal.rows.map(row => row.id) }, text: body };
 }
 
-const cases: Array<{ name: string; run(root: string): void }> = [
+const cases: Array<{ name: string; run(root: string, fixture: ReturnType<typeof ledgerFixture>): void }> = [
   { name: '7d9c2e41 reports without substantive findings do not read artifact context', run(root) {
     for (const checks of [[], [{ id: 'style', status: 'PASS', severity: 'MAJOR' }], [{ id: 'style', status: 'FAIL', severity: 'MAJOR', acceptance_ids: [] }]]) {
       const report = '```yaml\n' + YAML.stringify({ verification_result: { phase: 'plan', feature, checks } }) + '```\n';
@@ -59,9 +72,15 @@ const cases: Array<{ name: string; run(root: string): void }> = [
   } },
   { name: '7d9c2e41 fe4512 PASS semantic finding reaches the current subject and original design owner', run(root) {
     const data = currentFinding(root);
-    const legacy = readVerifierSemanticIssues(root, feature, 'plan', data.original, '(historical)', frameworkRoot);
+    const original = historicalFinding();
+    const parsed = YAML.parse(/```yaml\s*\n([\s\S]*?)```/.exec(original)![1]).verification_result;
+    assert.equal(parsed.summary.verdict, 'PASS', '原件是总 PASS 内的真实 MAJOR FAIL');
+    const originalFinding = parsed.checks.find((row: { id: string }) => row.id === 'reference_crosscheck');
+    assert.equal(originalFinding?.status, 'FAIL');
+    assert.equal(originalFinding?.severity, 'MAJOR');
+    const legacy = readVerifierSemanticIssues(source, historicalFeature, 'plan', original, '(historical)', frameworkRoot);
     assert.equal(legacy?.rows.length, 0, '历史原件不被无核实升级为派活事实');
-    assert(legacy?.diagnostics?.length && findUnreadableDiagnosisChecks('plan', data.original).length,
+    assert(legacy?.diagnostics?.length && findUnreadableDiagnosisChecks('plan', original).length,
       '历史真实发现不能静默丢弃，须回原独立verifier补核');
     const { proposal, text } = confirm(root, data.report);
     const entry = resolveCapabilityResolutionEntryInput({ purpose: 'design-authority-probe', projectRoot: root, frameworkRoot, feature, phase: 'plan', featuresDir: 'doc/features' });
@@ -73,7 +92,8 @@ const cases: Array<{ name: string; run(root: string): void }> = [
     const subject = issueFixtureVerifierMaterial(root, data.reports, material);
     const { mdPath } = publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: data.reports, feature, phase: 'plan', subjectId: subject, reportText: text });
     const issues = phaseIssuesForVerifierSubject(root, feature, 'plan', subject, frameworkRoot);
-    assert.equal(issues?.rows.length, 1, JSON.stringify({ issues, mismatches: proposal.evidenceFiles.filter(file => material.files.find(entry => entry.path === file.label)?.sha256 !== require('crypto').createHash('sha256').update(file.content).digest('hex')).map(file => file.label) }));
+    assert.equal(issues?.rows.length, 1, JSON.stringify({ issues, mismatches: proposal.evidenceFiles
+      .filter(file => !verifierMaterialFileMatchesCurrent({ projectRoot: root, feature, material, file: file.label })).map(file => file.label) }));
     const findings = verifiedPhaseDesignFindings({ phaseIssues: issues, verifierReportText: fs.readFileSync(mdPath, 'utf8') });
     assert.equal(findings.length, 1);
     assert.deepEqual(findings[0].artifacts.sort(), [blueprint, featureDir + '/change-unit.yaml'].sort());
@@ -115,7 +135,7 @@ const cases: Array<{ name: string; run(root: string): void }> = [
     const currentSubject = issueFixtureVerifierMaterial(root, data.reports, material, 'ai-prompt-current.md');
     const table = '| id | status | severity | 证据 |\n|---|---|---|---|\n';
     const previous = publishFixtureVerifierEvidence({ ...input, reportsDir: data.reports, subjectId: old,
-      reportText: table + '| reference_crosscheck | FAIL | MAJOR | 导航交回缺可观测失败路径 |\n' + text });
+      reportText: table + '| reference_crosscheck | FAIL | MAJOR | 账目刷新缺可观测持久结果 |\n' + text });
     const original = path.relative(root, previous.mdPath).replace(/\\/g, '/');
     const marked = table + `| reference_crosscheck | FAIL | MAJOR | [原核验](<${original}#L3>) |\n`;
     const inspect = (reportText: string) => {
@@ -128,33 +148,47 @@ const cases: Array<{ name: string; run(root: string): void }> = [
         gaps: verifierReportItemGaps({ ...input, currentSubject, templateText: '- reference_crosscheck' }, loaded.evidence) };
     };
     assert.equal(inspect(marked).candidates.length, 1, 'the unchanged original contributes its paired issue and answer');
-    const alteredDetails = currentFinding(root, finding => { finding.suggestion = '校正另一项导航的边界和失败出口。'; }).report;
+    const alteredDetails = currentFinding(root, finding => { finding.suggestion = '核对另一项账目恢复后的清理边界。'; }).report;
     const newProblemOldAnswer = inspect(marked + alteredDetails);
     assert.equal(newProblemOldAnswer.candidates.length, 0, 'a locally defined question cannot attach a prior same-ID answer');
     const oldProblemNewAnswer = inspect(marked + text.slice(text.indexOf('```issue-verification')));
     assert.equal(oldProblemNewAnswer.candidates.length, 0, 'a new answer cannot attach to an imported same-ID question');
     assert(oldProblemNewAnswer.gaps.some(gap => /不同交回/.test(gap)));
   } },
-  { name: '3bc1f4ed spec reports an unobservable acceptance result through the existing verified design-authority route', run(root) {
-    const acceptance = featureDir + '/acceptance.yaml';
+  { name: '3bc1f4ed spec reports an unobservable acceptance result through the existing verified design-authority route', run(root, fixture) {
     const file = path.join(root, acceptance);
+    fs.unlinkSync(file);
+    const design = YAML.parse(fs.readFileSync(fixture.blueprintFile, 'utf8'));
+    const unit: ChangeUnitArtifact = YAML.parse(fs.readFileSync(fixture.cuFile, 'utf8'));
+    const target = resolveBlueprintTarget(design, unit.design_refs[0].target);
+    const criterion = (target.acceptance as { criteria: Array<Record<string, unknown>> }).criteria[0];
+    const requirement = 'requirements/ledger.md';
+    const snippet = fs.readFileSync(path.join(root, requirement), 'utf8').trim().split('\n').at(-1)!;
+    Object.assign(criterion, { ut_layer: 'both', device_focus: '新增后显示记账结果', linked_flow: 'ledger-refresh',
+      requirement_ref: { source_path: requirement, snippet },
+      checkpoint: { pre_screen: 'entry', action: { type: 'tap', target_element_id: 'save_entry' },
+        post_screen: 'ledger', required_element_ids: ['ledger_total'] } });
+    fs.writeFileSync(fixture.blueprintFile, YAML.stringify(design));
+    fixture.bind();
+    materializeBlueprintSkillInputs(root, feature, frameworkRoot, undefined, 'spec');
     const authored = YAML.parse(fs.readFileSync(file, 'utf8'));
-    authored.source = 'derive.blueprint-acceptance@1';
-    delete authored.criteria.find((criterion: { id: string }) => criterion.id === 'AC-4').checkpoint;
+    assert.match(authored.source, /^derive\.blueprint-acceptance:sha256:[a-f0-9]{64}:sha256:[a-f0-9]{64}$/);
+    assert.equal(evaluateAcceptanceFlowStructure(root, feature)[0].status, 'PASS');
+    delete authored.criteria.find((row: { id: string }) => row.id === 'AC-1').checkpoint;
     fs.writeFileSync(file, YAML.stringify(authored));
     const [structure] = evaluateAcceptanceFlowStructure(root, feature);
     assert.equal(structure.status, 'FAIL');
-    assert.match(structure.details ?? '', /AC-4/);
+    assert.match(structure.details ?? '', /AC-1/);
     const eligibility = canProduceVerifierRequest({ planMode: 'enabled', phase: 'spec', scriptVerdict: 'FAIL', checks: [structure],
       reportValidity: 'PASS', hasBlockedCapability: false });
     assert.equal(eligibility.kind, 'repair_diagnosis');
     const original = fs.readFileSync(path.join(root, blueprint), 'utf8');
-    const line = original.split('\n').findIndex(row => /id:\s*AC-4\b/.test(row)) + 1;
+    const line = original.split('\n').findIndex(row => /id:\s*AC-1\b/.test(row)) + 1;
     assert(line > 0);
     const report = '```yaml\n' + YAML.stringify({ verification_result: { phase: 'spec', feature, checks: [{
-      id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-4'],
+      id: 'acceptance_testable', status: 'FAIL', severity: 'BLOCKER', acceptance_ids: ['AC-1'],
       affected_files: [blueprint, acceptance],
-      details: '`' + blueprint + ':' + line + '`：结果页的可见断言能证明到达与展示，读不到原验收要求的实际持久化值。',
+      details: '`' + blueprint + ':' + line + '`：结果页显示账目不证明仓库能读回实际新余额。',
       suggestion: '设计 owner 保留原结果，交能查询实际记录的应用内测试；界面结果保留设备断言。',
     }] } }) + '```\n';
     const proposal = readVerifierSemanticIssues(root, feature, 'spec', report, '(spec verifier)', frameworkRoot);
@@ -189,23 +223,24 @@ const cases: Array<{ name: string; run(root: string): void }> = [
       phaseRuleText: '', templateText: '', checks: [], contextFiles: [], resolvedInputs });
     const file = featureDir + '/change-unit.yaml', absolute = path.join(root, file), original = fs.readFileSync(absolute);
     const recorded = material.files.find(entry => entry.path === file)!;
-    const rawOriginal = require('crypto').createHash('sha256').update(original).digest('hex');
+    const rawOriginal = createHash('sha256').update(original).digest('hex');
+    assert.notEqual(recorded.sha256, rawOriginal, '新版 CU 使用中立权威摘要签发');
     const legacyRaw = { ...material, schema: 'maison-verifier-material@1', files: material.files.map(entry => entry.path === file ? { ...entry, sha256: rawOriginal } : entry) };
     assert(verifierMaterialFileMatchesCurrent({ projectRoot: root, feature, material: legacyRaw, file }), 'the @1 raw diagnosis recipe retains exact historical bytes');
     assert(!verifierMaterialFileMatchesCurrent({ projectRoot: root, feature, material: { ...legacyRaw, schema: material.schema }, file }), '@2 cannot reinterpret a CU raw digest as its declared neutral projection');
     const rows: Array<{ change: string; raw: boolean; materialSemantic: boolean }> = [];
     const observe = (change: string): void => {
       const entry = { ...recorded, role: 'input' as const, exists: true };
-      rows.push({ change, raw: evidenceEntryMatchesCurrentFile(root, entry, feature),
+      rows.push({ change, raw: evidenceEntryMatchesCurrentFile(root, { ...entry, sha256: rawOriginal }, feature),
         materialSemantic: evidenceEntryMatchesCurrentFile(root, { ...entry, identity_neutral: IDENTITY_NEUTRAL_EVIDENCE }, feature) });
     };
     try {
       observe('original');
       const identityOnly = YAML.parse(original.toString('utf8')); identityOnly.revision++;
       fs.writeFileSync(absolute, YAML.stringify(identityOnly)); observe('identity_only');
-      identityOnly.target_predicates[0].description = '倒计时重发门禁改为120秒';
+      identityOnly.target_predicates[0].description = '刷新无须读回最新的持久化余额。';
       fs.writeFileSync(absolute, YAML.stringify(identityOnly)); observe('real_design');
-      assert.deepEqual(rows.map(row => row.materialSemantic), [true, true, false]);
+      assert.deepEqual(rows.map(row => [row.raw, row.materialSemantic]), [[true, true], [false, true], [false, false]]);
       console.log('[material-digest-comparison]', JSON.stringify(rows));
     } finally { fs.writeFileSync(absolute, original); }
   } },
@@ -238,35 +273,19 @@ const cases: Array<{ name: string; run(root: string): void }> = [
   } },
 ];
 
-const requirementDir = 'doc/features/原始需求/1-2-银行卡';
-const inputFiles = [
-  'framework.config.json',
-  'doc/component-index.yaml',
-  'doc/module-catalog.yaml',
-  blueprint,
-  ...['acceptance.yaml', 'change-unit.yaml', 'contracts.yaml', 'plan/plan.md', 'use-cases.yaml', 'spec/spec.md']
-    .map(file => featureDir + '/' + file),
-  ...[
-    '原始需求.md',
-    '3-点击任意银行拉起添卡选卡半模态.jpg',
-    '4-点击信用卡或储蓄卡后拉起选卡页面.jpg',
-    '5-选中某张卡片后拉起短信验证.jpg',
-    '6-短信验证完成后结果页.jpg',
-  ].map(file => requirementDir + '/' + file),
-];
-
 export function runAll() {
   return runUnitCases(cases.map(test => ({
     name: test.name,
     run: () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-semantic-'));
       try {
-        for (const file of inputFiles) {
-          const target = path.join(root, file);
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.copyFileSync(path.join(source, file), target);
-        }
-        test.run(root);
+        const fixture = ledgerFixture(root);
+        materializeBlueprintSkillInputs(root, feature, frameworkRoot);
+        fs.mkdirSync(path.join(root, featureDir, 'plan'), { recursive: true });
+        fs.mkdirSync(path.join(root, featureDir, 'spec'), { recursive: true });
+        fs.writeFileSync(path.join(root, planFile), '# 账目刷新施工计划\n\n显示刷新通知并复读当前余额。\n');
+        fs.writeFileSync(path.join(root, featureDir, 'spec/spec.md'), '# 账目刷新\n\n```yaml\nui_change: new_or_changed\n```\n');
+        test.run(root, fixture);
       } finally {
         clearFrameworkConfigCache();
         fs.rmSync(root, { recursive: true, force: true });

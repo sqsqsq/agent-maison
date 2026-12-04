@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
+import { parseYamlCached } from './yaml-read-cache';
 import { featureDeviceTestPaths, featuresDirPath, hasFeatureConstructionMarkers, hylyreDerivedPlanPath } from '../../config';
 // M5A §4.3：身份 ↔ 物理路径的唯一 SSOT（零依赖 CJS）；本文件只做 re-export 与
 // 契约层校验，不另写 decoder/拼接实现（Hook 与 harness 同源，见 P2 tasks 8.4）。
@@ -101,7 +102,7 @@ export function loadCanonicalChangeUnit(
   const bytes = sourceBytes ?? fs.readFileSync(canonicalPath);
   let parsed: unknown;
   try {
-    parsed = YAML.parse(bytes.toString('utf8'));
+    parsed = parseYamlCached(canonicalPath, bytes.toString('utf8'));
   } catch (error) {
     throw new ChangeUnitResolutionError(
       'change_unit_yaml_invalid',

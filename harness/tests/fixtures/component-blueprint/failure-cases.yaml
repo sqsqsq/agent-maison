@@ -36,7 +36,7 @@ cases:
     mutator: enable-same-shape-diff
     expected_issue: blueprint_contract_same_shape_diff_forbidden
   - id: provenance-missing
-    mutator: remove-node-provenance
+    mutator: remove-typed-provenance
     expected_issue: blueprint_provenance_missing
   - id: semantic-conflict
     mutator: add-owner-conflict

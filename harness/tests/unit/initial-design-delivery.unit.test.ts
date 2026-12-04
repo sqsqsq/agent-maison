@@ -563,47 +563,26 @@ cases.push({
 });
 
 cases.push({
-  name: '9f6c2e41 equivalent provenance observation spellings preserve role boundaries while changed verdict source or instant remains rejected',
+  name: '9f6c2e41 author cannot change the issued original and the questioning role cannot write the blueprint',
   run() {
     const { validateInitialDesignInvocation } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
-    const { validateProvenanceRecord } = require('../../scripts/utils/blueprint-provenance') as typeof import('../../scripts/utils/blueprint-provenance');
-    const { validateLiteSchema } = require('../../scripts/utils/lite-json-schema') as typeof import('../../scripts/utils/lite-json-schema');
-    const provenance = { source_kind: 'independent_review', source_ref: 'doc/requirement.md', observed_at: '2026-10-28T00:00:00Z', evidence_strength: 'observed', extraction_method: 'source_review' };
-    const before = { revision: 1, provenance, note: '2026-10-28T00:00:00Z', review_summary: { questioning: { status: 'complete', provider_id: 'independent-questioner',
-      items: [{ disposition: 'blocker', answer: '必须补齐真实交接', provenance: { ...provenance } }] } } };
-    const after = structuredClone(before);
-    after.revision = 2;
-    after.review_summary.questioning.items[0].provenance.observed_at = '2026-10-28 00:00:00+00:00';
+    const before = { revision: 1, review_summary: { questioning: { path: 'doc/reports/questioning-output.json',
+      sha256: '1'.repeat(64), handoff: [{ acceptance_id: 'AC-1', step: '从实际源验证', question_id: 'q' }] } } };
     const original = YAML.stringify(before);
+    const after = structuredClone(before); after.revision = 2;
     assert.equal(validateInitialDesignInvocation('author', original, YAML.stringify(after)), null);
     for (const change of [
-      (doc: typeof after) => { doc.review_summary.questioning.items[0].disposition = 'answered_with_evidence'; },
-      (doc: typeof after) => { doc.review_summary.questioning.provider_id = 'author'; },
-      (doc: typeof after) => { doc.review_summary.questioning.items[0].answer = '已通过'; },
-      (doc: typeof after) => { doc.review_summary.questioning.items[0].provenance.source_ref = 'different-source.md'; },
-      (doc: typeof after) => { doc.review_summary.questioning.items[0].provenance.observed_at = '2026-10-28 00:00:01+00:00'; },
+      (doc: typeof after) => { doc.review_summary.questioning.path = 'different-output.json'; },
+      (doc: typeof after) => { doc.review_summary.questioning.sha256 = '2'.repeat(64); },
+      (doc: typeof after) => { doc.review_summary.questioning.handoff[0].step = '自报已交接'; },
     ]) {
       const changed = structuredClone(after); change(changed);
-      assert(validateInitialDesignInvocation('author', original, YAML.stringify(changed)), 'real questioning changes must remain unauthorized');
+      assert(validateInitialDesignInvocation('author', original, YAML.stringify(changed)), '原件定位、摘要和摘录由 writer 维护');
     }
-    const questioned = structuredClone(before);
-    questioned.provenance.observed_at = '2026-10-28 00:00:00+00:00';
-    questioned.review_summary.questioning.items[0].answer = '本次新质询的真实结果';
-    assert.equal(validateInitialDesignInvocation('questioning', original, YAML.stringify(questioned)), null);
-    for (const change of [
-      (doc: typeof questioned) => { doc.provenance.observed_at = '2026-10-28 00:00:01+00:00'; },
-      (doc: typeof questioned) => { doc.provenance.source_ref = 'different-source.md'; },
-      (doc: typeof questioned) => { doc.note = '2026-10-28 00:00:00+00:00'; },
-    ]) {
-      const changed = structuredClone(questioned); change(changed);
-      assert(validateInitialDesignInvocation('questioning', original, YAML.stringify(changed)), 'only defined provenance timestamps may compare by instant');
-    }
-    for (const name of ['app-component-blueprint.schema.json', 'change-unit.schema.json']) {
-      const schema = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../schemas', name), 'utf8'));
-      assert.deepEqual(validateLiteSchema(questioned.provenance, schema.$defs.provenance), [], 'the same serialization must pass the actual provenance schema');
-    }
-    assert.deepEqual(validateProvenanceRecord(questioned.provenance, '$.provenance'), []);
-    assert.equal(YAML.stringify(before), original, 'comparison must not rewrite the original artifact');
+    assert.equal(validateInitialDesignInvocation('questioning', original, original), null);
+    assert(validateInitialDesignInvocation('questioning', original, YAML.stringify(after)));
+    assert(validateInitialDesignInvocation('questioning', original, original + '# verifier write\n'));
+    assert.equal(YAML.stringify(before), original, '角色核对不能改写原件字节');
   },
 });
 
@@ -650,7 +629,7 @@ cases.push({
         if (kind === 'questioning') {
           assert(!prompt.includes(requirement), 'first reader receives source locations, not original requirement text');
           assert(prompt.includes('doc/requirement.md') && prompt.includes('正文阅读后'));
-          assert(prompt.includes('这是首次独立阅读') && prompt.includes('第1–4行'));
+          assert(prompt.includes('这是首次独立阅读') && prompt.includes('八章正文'));
           assert(!prompt.includes('前次真实否定仍待复核'));
           assert(!prompt.includes('执行前读取工程AGENTS'));
           assert.equal(requiredQuestioningScopes(blueprint).size, 19, 'historical scopes remain recognizable');
@@ -702,7 +681,7 @@ cases.push({
       const recheck = delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest, autonomyAuthorized: false,
         observation: { kind: 'questioning', blueprintPath, candidatesPath, issues: [] }, deliveryRuns: [{ manifest: previous, events }] });
       assert(recheck.includes('这是首次独立阅读'), 'a loose postimage without a completed clean invocation is not a trusted previous review');
-      assert(recheck.includes('第1–4行') && !recheck.includes('本次控制入口已核实可信原请求'));
+      assert(recheck.includes('八章正文') && !recheck.includes('本次控制入口已核实可信原请求'));
       assert(!recheck.includes('前次真实否定仍待复核') && !recheck.includes('旧交接问题是否已修复？'));
       assert(!recheck.includes(path.join(priorDir, 'draft-output.yaml')));
       for (const scope of mandatoryQuestioningScopes(blueprint)) assert(recheck.includes(`- ${scope}（`));

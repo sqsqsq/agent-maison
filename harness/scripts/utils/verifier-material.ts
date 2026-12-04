@@ -386,7 +386,7 @@ export function verifierMaterialFileHash(input: { projectRoot: string; feature: 
     const value = asRecord(YAML.parse(fs.readFileSync(abs, 'utf8')));
     if (value?.artifact === 'component-blueprint@1') {
       const scoped = identityNeutralEvidenceDigest(input.projectRoot, input.feature, abs, input.authorityReaders);
-      return scoped === undefined ? sha256Text(stableStringify(blueprintAuthorContent(value, true))) : scoped;
+      return scoped === undefined ? sha256Text(stableStringify(blueprintAuthorContent(value))) : scoped;
     }
     if (value?.feature === input.feature && typeof value.run_id === 'string' && typeof value.report_dir === 'string') {
       const { loadGoalRunManifestFromRun, computeManifestIdentityFields } = require('./goal-manifest') as typeof import('./goal-manifest');
@@ -412,7 +412,7 @@ function unchangedLegacyBlueprintMaterial(projectRoot: string, file: string, rec
   try {
     const value = asRecord(YAML.parse(fs.readFileSync(path.resolve(projectRoot, file), 'utf8')));
     return value?.artifact === 'component-blueprint@1'
-      && sha256Text(stableStringify(blueprintAuthorContent(value, true))) === recorded;
+      && sha256Text(stableStringify(blueprintAuthorContent(value))) === recorded;
   } catch { return false; }
 }
 
@@ -495,7 +495,7 @@ function reviewInputBindingsSha256(projectRoot: string, inputs: ResolvedPhaseInp
     const blueprint = asRecord(value.value);
     return [id, { state: value.state, input_id: value.binding.input_id, source: value.binding.source,
       content_fingerprint: blueprint?.artifact === 'component-blueprint@1'
-        ? sha256Text(stableStringify(blueprintAuthorContent(blueprint, true))) : value.binding.content_fingerprint,
+        ? sha256Text(stableStringify(blueprintAuthorContent(blueprint))) : value.binding.content_fingerprint,
       source_refs: value.binding.source_refs.map(relative).sort(),
       dependencies: value.binding.dependencies.map(dependency => ({ path: relative(dependency.path), exists: dependency.exists, role: dependency.role }))
         .sort((a, b) => a.path.localeCompare(b.path) || a.role.localeCompare(b.role)) }];

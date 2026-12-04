@@ -1301,12 +1301,19 @@ export function checkChangeUnitBoundSpecScope(ctx: CheckContext, prd: string): C
       ];
       return diffs.length ? [`${fact.term}：${diffs.join('，')}`] : [];
     });
-    const unticked = rows.filter(row => !/\[[xX]\]/.test(row[confirmIdx] || '')).map(row => (row[0] || '').trim());
+    const wrongConfirmation = rows.flatMap(row => {
+      const name = (row[0] || '').trim();
+      const term = expected.get(name);
+      if (!term) return [];
+      const cell = (row[confirmIdx] || '').trim();
+      return (term.extraction_method === 'headless_assumed' ? /^\[ \]$/ : /^\[[xX]\]$/).test(cell)
+        ? [] : [name];
+    });
     if (duplicated.length) termFailures.push(`术语行重复（每个术语只能投影一行）：${duplicated.join('、')}`);
     if (missing.length) termFailures.push(`缺蓝图术语事实行：${missing.join('、')}`);
     if (extra.length) termFailures.push(`多出蓝图没有的术语行：${extra.join('、')}`);
     if (drifted.length) termFailures.push(`与蓝图术语事实投影不一致：${drifted.join('；')}`);
-    if (unticked.length) termFailures.push(`投影行用户确认列须为 [x]：${unticked.join('、')}`);
+    if (wrongConfirmation.length) termFailures.push(`投影行须保留真实确认状态（headless_assumed 对应 [ ]）：${wrongConfirmation.join('、')}`);
   }
   out.push(result('terminology_mapping_table', termFailures, `术语映射表 ${projection.terms.length} 行与蓝图术语事实一致`));
   const { scope, error } = parseScope(prd);

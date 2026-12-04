@@ -385,7 +385,7 @@ async function interruptedConstructionQuestioning(mode: 'process' | 'external-be
       { kind: 'session', owner_id: 'construction-questioning', lease_ms: 60_000 });
     assert(owner.ok);
     const { canonicalPath, blueprint } = loadCanonicalBlueprint(root, BLUEPRINT_ID);
-    const answer = structuredClone((blueprint.review_summary as Record<string, any>).questioning);
+    const answer = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
     answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:logical').evidence_refs.push(CU_SOURCE + '#L1');
     const boundary = { projectRoot: root, protectedRoots: fs.readdirSync(root), executionRole: 'verifier', domains: [], diagnostics: [],
       unresolvedSourcePhases: [], phaseOrder: [], feature: BLUEPRINT_ID } satisfies PhaseWriteBoundaryResolution;

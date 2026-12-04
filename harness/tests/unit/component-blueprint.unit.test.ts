@@ -1,3 +1,4 @@
+import { resolveBlueprintPointer } from '../../scripts/utils/blueprint-addressing';
 import { testCliArgs } from '../utils/test-cli-args';
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import * as fs from 'fs';
@@ -25,20 +26,27 @@ import { validateComponentBlueprint, diagnoseBlueprintContent, type ComponentBlu
 import { BLUEPRINT_REVIEW_FORMAT, renderBlueprintReviewMarkdown } from '../../scripts/utils/blueprint-review-projection';
 import { collectBlueprintReviewInputs } from '../../scripts/utils/blueprint-review-inputs';
 import { generateMermaidViewGraph, generateMermaidRelationGraph, generateMermaidPhaseGraph, generateMermaidModuleDependencyGraph, parseMermaidSubset, validateGeneratedBlueprintGraphs } from '../../scripts/utils/blueprint-graph-generator';
-import { buildDiscoveryBundle, prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from '../../scripts/utils/blueprint-discovery';
+import { fingerprintBlueprintSources, prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from '../../scripts/utils/blueprint-discovery';
+import { blueprintSourceRefs } from '../../scripts/utils/blueprint-provenance';
+import { blueprintSourceRefFiles } from '../../scripts/utils/blueprint-skill-projection';
+import { validateBlueprintContracts } from '../../scripts/utils/blueprint-contracts';
+import { nodeDeclaresChange } from '../../scripts/utils/blueprint-views';
 import { validateCurrentScopeItemShape } from '../../scripts/utils/blueprint-requirement-traceability';
-import { writeBackAdmission, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { designWorkSnapshot, writeBackAdmission, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { currentBlueprintSliceId } from '../../scripts/utils/blueprint-admission';
 import { reconcileP1DerivedResults } from '../../scripts/utils/blueprint-reconciliation';
 import { downstreamRefNeedsRecompute } from '../../scripts/utils/derived-conclusion-freshness';
-import { applyIndependentQuestioningOutput, independentQuestioningBlockers, requiredQuestioningScopes,
+import { archiveIndependentQuestioningOutput, independentQuestioningBlockers, mergeIndependentQuestioningResult, parseIndependentQuestioningOutput,
+  questioningOriginalRef, publishedQuestioningRef, requiredQuestioningScopes,
   unchangedViewQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import { isApplicableView, isChangedView } from '../../scripts/utils/blueprint-views';
 import { validateRuntimeDataFlows } from '../../scripts/utils/runtime-data-flow-check';
+import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
+import { publishInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { checkCanonicalComponentBlueprint, resolveCliRefTarget, prepareCanonicalBlueprintSource } from '../../scripts/check-component-blueprint';
 import { bindDesignRequestBlueprint, prepareDesignRequest, RequestDesignReviewRequired } from '../../scripts/utils/automatic-request';
 import { clearSkillsIndexCache, listBuiltinSkillIds, resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
-import { clearFrameworkConfigCache } from '../../config';
+import { clearFrameworkConfigCache, relComponentIndex } from '../../config';
 import { blueprintReviewPath, materializeBlueprintReview, inspectBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { resolveDeliveryPolicy, type DeliveryFacts } from '../../scripts/utils/execution-scope';
 import type { RequestIntake } from '../../scripts/utils/request-intake';
@@ -71,8 +79,9 @@ function validBlueprint(): BlueprintRecord {
   return readYaml(VALID_PATH);
 }
 
-function validateFixture(blueprint: BlueprintRecord) {
-  return validateComponentBlueprint(blueprint, { projectRoot: VALID_PROJECT, canonicalPath: VALID_PATH });
+function validateFixture(blueprint: BlueprintRecord, result?: BlueprintRecord) {
+  return validateComponentBlueprint(blueprint, { projectRoot: VALID_PROJECT, canonicalPath: VALID_PATH,
+    questioning: result ? { kind: 'draft', result } : { kind: 'published' } });
 }
 
 function findView(blueprint: BlueprintRecord, viewId: string): BlueprintRecord {
@@ -94,7 +103,7 @@ function runtimeFlow(blueprint: BlueprintRecord): BlueprintRecord {
  * 返修后 view-level 与 node-level 各判一次，正向用例必须两级都真正清干净——只抹节点的旧写法
  * 现在会（正确地）失败。
  */
-function makeViewVerifiedUnchanged(blueprint: BlueprintRecord, viewId: string, evidenceRefs = ['src/ledger']): void {
+function makeViewVerifiedUnchanged(blueprint: BlueprintRecord, viewId: string, evidenceRefs = ['src/ledger'], result?: BlueprintRecord): void {
   const view = findView(blueprint, viewId);
   view.evolution_impact = 'verified_unchanged';
   view.unchanged_evidence = { evidence_refs: [...evidenceRefs], current_state_ref: evidenceRefs[0]! };
@@ -106,26 +115,24 @@ function makeViewVerifiedUnchanged(blueprint: BlueprintRecord, viewId: string, e
     node.target_state = node.current_state;
     node.delta = 'none';
   }
-  alignUnchangedQuestioning(blueprint, `view:${viewId}`, evidenceRefs);
+  alignUnchangedQuestioning(result, `view:${viewId}`, evidenceRefs);
 }
 
 /** 把某 scope 的质询项对齐为"以该视图交出的不变依据核实"。 */
-function alignUnchangedQuestioning(blueprint: BlueprintRecord, scopeRef: string, evidenceRefs: string[]): void {
-  const questioning = asRecord(asRecord(blueprint.review_summary)?.questioning);
-  const item = asRecords(questioning?.items).find(entry => entry.scope_ref === scopeRef);
+function alignUnchangedQuestioning(result: BlueprintRecord | undefined, scopeRef: string, evidenceRefs: string[]): void {
+  const item = asRecords(result?.items).find(entry => entry.scope_ref === scopeRef);
   if (!item) return;
   item.disposition = 'answered_with_evidence';
   item.evidence_refs = [...evidenceRefs];
 }
 
-function mutate(blueprint: BlueprintRecord, mutator: string): void {
+function mutate(blueprint: BlueprintRecord, mutator: string, questioning?: BlueprintRecord): void {
   const contract = asRecords(blueprint.contracts)[0];
   const scenario = asRecords(findView(blueprint, 'scenarios').nodes)[0];
   const developmentNode = asRecords(findView(blueprint, 'development').nodes)[0];
   const flow = runtimeFlow(blueprint);
   const subscription = asRecords(flow.subscriptions)[0];
   const mutation = asRecords(flow.mutations)[0];
-  const questioning = asRecord(asRecord(blueprint.review_summary)?.questioning);
   const gap = asRecords(asRecord(blueprint.decisions_and_gaps)?.gaps)[0];
   const evolutionDecision = asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions)
     .find(item => item.kind === 'evolution_candidate')!;
@@ -150,7 +157,7 @@ function mutate(blueprint: BlueprintRecord, mutator: string): void {
     }
     case 'fabricate-wire-field': asRecords(contract.mappings)[0].source_fields = ['invented_wire_field']; break;
     case 'enable-same-shape-diff': contract.validation_mode = 'wire_domain_same_shape_diff'; break;
-    case 'remove-node-provenance': delete asRecords(findView(blueprint, 'logical').nodes)[0].provenance; break;
+    case 'remove-typed-provenance': delete contract.provenance; break;
     case 'add-owner-conflict': blueprint.semantic_conflicts = [{ kind: 'state_owner', status: 'open' }]; break;
     case 'contract-authority-mismatch': asRecords(asRecord(contract.request_dto)?.fields)[0].semantics = 'fabricated amount meaning'; break;
     case 'contract-authority-source-missing': asRecord(contract.operation)!.source_ref = 'contracts/missing-ledger-api.yaml#/operations/createEntry'; break;
@@ -161,6 +168,8 @@ function mutate(blueprint: BlueprintRecord, mutator: string): void {
         view.target_state = 'unknown';
         view.delta = 'unknown';
         view.nodes = [];
+        delete view.runtime_data_flows;
+        delete view.decisions_and_gaps;
       }
       blueprint.relations = [];
       break;
@@ -325,7 +334,7 @@ function mutate(blueprint: BlueprintRecord, mutator: string): void {
     }
     case 'verified-unchanged-without-evidence': {
       const view = findView(blueprint, 'development');
-      makeViewVerifiedUnchanged(blueprint, 'development');
+      makeViewVerifiedUnchanged(blueprint, 'development', undefined, questioning);
       delete view.unchanged_evidence;
       break;
     }
@@ -349,18 +358,18 @@ function mutate(blueprint: BlueprintRecord, mutator: string): void {
         node.target_state = node.current_state;
         node.delta = 'none';
       }
-      alignUnchangedQuestioning(blueprint, 'view:development', ['src/ledger']);
+      alignUnchangedQuestioning(questioning, 'view:development', ['src/ledger']);
       break;
     }
     case 'verified-unchanged-questioning-not-verified': {
-      makeViewVerifiedUnchanged(blueprint, 'development');
+      makeViewVerifiedUnchanged(blueprint, 'development', undefined, questioning);
       const item = asRecords(questioning!.items).find(entry => entry.scope_ref === 'view:development')!;
       item.disposition = 'not_applicable';
       break;
     }
     case 'verified-unchanged-questioning-unrelated-evidence': {
       // P0-1 返修反例：以 answered_with_evidence 作答，但引用的证据与该视图交出的不变依据无交集。
-      makeViewVerifiedUnchanged(blueprint, 'development');
+      makeViewVerifiedUnchanged(blueprint, 'development', undefined, questioning);
       const item = asRecords(questioning!.items).find(entry => entry.scope_ref === 'view:development')!;
       item.evidence_refs = ['test/ledger/totally-unrelated.test.ts'];
       break;
@@ -403,9 +412,9 @@ function smallBlueprint(projectRoot: string, fixed = true): { blueprint: Bluepri
   const source = 'requirements/compact.md', text = `${fixed ? '按小型处理：' : ''}已有标题为空时返回“未命名”，其余标题保持原样。`;
   fs.mkdirSync(path.join(projectRoot, 'requirements'), { recursive: true }); fs.writeFileSync(path.join(projectRoot, source), text);
   const items = prepareBlueprintSourceItems(projectRoot, [source], '2026-11-11T00:00:00Z');
-  const provenance = structuredClone(items[0]!.provenance);
+  const provenance = { source_ref: source, evidence_strength: 'authoritative' };
   const blueprint: BlueprintRecord = { artifact: 'component-blueprint@1', component_id: 'ledger', blueprint_id: 'ledger-app-blueprint', revision: 1,
-    provenance, discovery: { inputs: { current_scope_items: items }, requirement_traceability: [{ item_id: items[0]!.item_id, blueprint_refs: ['view:development/node:change'] }] },
+    discovery: { inputs: { current_scope_items: items }, requirement_traceability: [{ item_id: items[0]!.item_id, blueprint_refs: ['view:development/node:change'] }] },
     design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'title-owner', current_state: '空标题返回空串', target_state: '空标题返回未命名，其余保持', provenance,
       verification_refs: ['AC-1'], acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '空标题兼容默认值', testable: true,
         verification_steps: ['以空串调用标题展示函数'], expected_result: '未命名', ut_layer: 'unit', ut_focus: '空串与非空标题对照' }] }, contracts: { files: ['src/title.ts'] } }] }] };
@@ -440,8 +449,7 @@ function withPublicSmallBlueprint(run: (fixture: {
       const requirementFile = 'requirements/compact.md';
       fs.writeFileSync(path.join(root, requirementFile), requirement);
       const items = prepareBlueprintSourceItems(root, [requirementFile], '2026-11-11T00:00:00Z');
-      const provenance = items[0]!.provenance;
-      blueprint.provenance = provenance;
+      const provenance = { source_ref: requirementFile, evidence_strength: 'authoritative' };
       blueprint.discovery = { inputs: { current_scope_items: items }, requirement_traceability: [
         { item_id: items[0]!.item_id, blueprint_refs: ['view:development/node:change'] },
       ] };
@@ -454,7 +462,7 @@ function withPublicSmallBlueprint(run: (fixture: {
         contracts: { files: [source] },
       });
       blueprint.decisions_and_gaps = { decisions: [{ decision_id: 'filter-storage-choice', kind: 'design_choice', owner: 'title-owner',
-        status: 'decided_with_authority', provenance, verification_refs: ['AC-1'], resolution: '沿用已有本地存储适配器',
+        status: 'decided_with_authority', verification_refs: ['AC-1'], resolution: '沿用已有本地存储适配器',
         impact: '局限于列表模块内部', alternatives: [{ option: '使用本地配置', rejected_reason: '重复已有存储适配器' }] }], gaps: [] };
       refreshBlueprintFingerprints(blueprint);
     }
@@ -628,13 +636,19 @@ export function runContentWarnCases(): UnitCaseResult[] {
     assert(issues.every(item => !item.message.includes('data/holder')), '添加了新state规则');
   }));
 
-  results.push(test('content WARN: real checker CLI text/JSON and review reference preserve item and ad508cb9 version paths and source bytes', () => {
+  results.push(test('content WARN: real checker CLI text/JSON preserve canonical diagnostic paths separately from eight-chapter display', () => {
     withTempProject((projectRoot, filePath) => {
       const bp = readYaml(filePath); const views = asRecords(bp.design_views);
+      const contentAuthority = { source_ref: 'src/ledger/LedgerRepository.ts', evidence_strength: 'authoritative' };
+      views[0]!.provenance = contentAuthority;
       views[0]!.acceptance = { boundaries: [{ id: 'BD-99', priority: 'P1', ut_layer: 'device' }] };
       const original = readYaml(path.resolve(FIXTURE_ROOT, '..', 'blueprint-content', 'ad508cb9.yaml'));
       const runtimeIndex = views.findIndex(view => view.view_id === 'runtime');
-      asRecords(views[runtimeIndex]!.runtime_data_flows)[0]!.use_cases = asRecords(asRecords(original.design_views)[1]!.runtime_data_flows)[0]!.use_cases;
+      const flow = asRecords(views[runtimeIndex]!.runtime_data_flows)[0]!;
+      flow.provenance = contentAuthority;
+      flow.use_cases = asRecords(asRecords(original.design_views)[1]!.runtime_data_flows)[0]!.use_cases;
+      bp.source_fingerprint = fingerprintBlueprintSources(bp);
+      for (const result of asRecords(bp.derived_results)) result.source_fingerprint = bp.source_fingerprint;
       fs.writeFileSync(filePath, YAML.stringify(bp), 'utf8');
       const originalBytes = fs.readFileSync(filePath);
       const expectedPath = '$.design_views[0].acceptance.boundaries[0]';
@@ -650,8 +664,7 @@ export function runContentWarnCases(): UnitCaseResult[] {
       assert(textCli.status === 0 && textCli.stdout.includes(`[WARN] ${expectedPath}:`) && textCli.stdout.includes('expected_behavior'), textCli.stdout + textCli.stderr);
       assert(textCli.stdout.includes(`[WARN] ${versionPath}:`) && textCli.stdout.includes('schema_version'), textCli.stdout + textCli.stderr);
       const markdown = fs.readFileSync(report.review_document.path, 'utf8').replace(/\\([\\`*_[\]])/g, '$1');
-      assert(markdown.includes(expectedPath) && markdown.includes('expected_behavior'), '评审参考漏了同源内容诊断');
-      assert(markdown.includes(versionPath) && markdown.includes('schema_version'), '评审参考漏了同源版本诊断');
+      assert(markdown.includes('## 8 怎么算做完') && !markdown.includes(expectedPath) && !markdown.includes(versionPath), '评审正文重复展示了机器诊断');
       assert(fs.readFileSync(filePath).equals(originalBytes), '诊断或渲染修正了canonical');
     });
   }));
@@ -776,6 +789,48 @@ export function runAll(): UnitCaseResult[] {
     assert(JSON.stringify(JSON.parse(fs.readFileSync(request, 'utf8')).blueprint) === JSON.stringify(signed), '待审保留原签发绑定');
     assert(JSON.stringify(readYaml(f.canonical).design_views) === business, '自有未完成full降档改掉业务内容');
   })));
+  results.push(test('direct full design prepares the real request before authoring and publishes its independent answer', () => withPublicSmallBlueprint(f => {
+    const id = 'fresh-direct-design';
+    const canonical = componentBlueprintPath(f.root, id);
+    const first = f.cli(['--prepare-design', '--session-ref', f.nativeFile + '#user-small',
+      '--requirement-source', 'requirements/compact.md'], id);
+    assert(first.status === 0, first.stderr + first.stdout);
+    const { request_file: requestFile } = JSON.parse(first.stdout);
+    const request = readYaml(path.join(f.root, requestFile));
+    const target = path.relative(f.root, canonical).replace(/\\/g, '/');
+    assert(request.design_target === target && !fs.existsSync(canonical), '准备请求须在写稿前固定真实目标');
+    assert(asRecord(asRecord(request.intake_context)?.policy)?.blueprint === 'full', first.stdout);
+    const blueprint = validBlueprint();
+    blueprint.blueprint_id = id;
+    delete asRecord(blueprint.review_summary)!.questioning;
+    delete asRecord(blueprint.review_summary)!.admission;
+    const sources = prepareBlueprintSourceItems(f.root, asStrings(request.requirement_sources), '2026-11-11T00:00:00Z');
+    const discovery = asRecord(blueprint.discovery)!;
+    asRecord(discovery.inputs)!.current_scope_items = sources;
+    discovery.requirement_traceability = sources.map(source => ({ item_id: source.item_id, blueprint_refs: ['view:logical/node:ledger-domain'] }));
+    refreshBlueprintFingerprints(blueprint);
+    fs.mkdirSync(path.dirname(canonical), { recursive: true });
+    fs.writeFileSync(canonical, YAML.stringify(blueprint));
+    const output = path.posix.join(path.posix.dirname(requestFile), 'provider-output.json');
+    const raw = JSON.stringify(ledgerQuestioningFixture()) + '\n';
+    fs.writeFileSync(path.join(f.root, output), raw);
+    const published = f.cli(['--request-file', requestFile, '--questioning-output', output, '--write-review'], id);
+    assert(published.status === 0, published.stdout + published.stderr);
+    const result = readYaml(canonical);
+    assert(asRecord(asRecord(result.review_summary)?.admission)?.status === 'pass', published.stdout);
+    assert(publishedQuestioningRef(result)?.path === output && fs.readFileSync(path.join(f.root, output), 'utf8') === raw, '发布须固定同一原件');
+    assert(fs.existsSync(blueprintReviewPath(f.root, id)) && !fs.existsSync(path.join(path.dirname(path.dirname(canonical)), 'goal-runs')),
+      '完整直接设计落盘评审文档，无需启动 Goal');
+    const issuedBytes = fs.readFileSync(canonical);
+    f.startRequest('unrelated-user');
+    const unrelated = f.cli(['--prepare-design', '--session-ref', f.nativeFile + '#unrelated-user',
+      '--requirement-source', 'requirements/compact.md'], id);
+    assert(unrelated.status === 0 && fs.readFileSync(canonical).equals(issuedBytes), unrelated.stderr + unrelated.stdout);
+    const unrelatedRequest = JSON.parse(unrelated.stdout).request_file;
+    const refused = f.cli(['--request-file', unrelatedRequest, '--questioning-output', output], id);
+    assert(refused.status === 1 && fs.readFileSync(canonical).equals(issuedBytes), '无关请求不能作废或重新签发已发布正本');
+  }, { automaticStorage: true, requestSuffix: '这一原请求按复杂处理。' })));
+
   results.push(test('B3 automatic compact startup keeps cold-start and return AC through an in-place full design', () => withPublicSmallBlueprint(({ root, canonical: file, id, nativeFile, source, cli, addFact }) => {
     const frameworkRoot = path.resolve(__dirname, '../../..');
     const first = cli(['--session-ref', nativeFile + '#user-small', '--target', source, '--requirement-source', 'requirements/compact.md', '--prepare-source']);
@@ -819,10 +874,9 @@ export function runAll(): UnitCaseResult[] {
     const review = asRecord(expanded.review_summary)!; delete review.questioning; delete review.admission;
     refreshBlueprintFingerprints(expanded); writeBackAdmission(expanded, { projectRoot: root, canonicalPath: file }); fs.writeFileSync(file, YAML.stringify(expanded));
     assert(checkCanonicalComponentBlueprint(root, id, medium).issues.some(issue => issue.id === 'blueprint_questioning_provider_missing'), '完整扩充跳过必要独立质询');
-    const questionFixture = asRecord(asRecord(validBlueprint().review_summary)!.questioning)!;
-    applyIndependentQuestioningOutput(file, path.join(root, 'doc/reports/upgrade/questioning.json'), JSON.stringify({ items: questionFixture.items }), 'independent-upgrade-unit-fixture');
-    const questioned = readYaml(file); writeBackAdmission(questioned, { projectRoot: root, canonicalPath: file }); fs.writeFileSync(file, YAML.stringify(questioned));
-    const verified = cli(['--request-file', requestFile]);
+    const questionFile = 'doc/reports/upgrade/questioning.json';
+    archiveIndependentQuestioningOutput(file, path.join(root, questionFile), JSON.stringify(ledgerQuestioningFixture()));
+    const verified = cli(['--request-file', requestFile, '--questioning-output', questionFile]);
     assert(verified.status === 0, verified.stderr + verified.stdout);
     const fullReport = JSON.parse(verified.stdout);
     assert(fullReport.design_scope === 'full-design' && fullReport.blueprint_binding === undefined && fullReport.request_file === requestFile, verified.stdout);
@@ -913,7 +967,7 @@ export function runAll(): UnitCaseResult[] {
     const admitted = { ...original.blueprint, review_summary: { admission: { status: 'pass' } } };
     assert(validateComponentBlueprint(admitted, original.context).some(item => item.path === '$.review_summary.admission'), 'short自报完整admission');
     const choice = clone(original.blueprint);
-    choice.decisions_and_gaps = { decisions: [{ decision_id: 'local', kind: 'design_choice', owner: 'title-owner', status: 'decided_with_authority', provenance: choice.provenance, verification_refs: ['AC-1'], resolution: '使用已有标题函数' }], gaps: [] };
+    choice.decisions_and_gaps = { decisions: [{ decision_id: 'local', kind: 'design_choice', owner: 'title-owner', status: 'decided_with_authority', verification_refs: ['AC-1'], resolution: '使用已有标题函数' }], gaps: [] };
     assert(validateComponentBlueprint(choice, original.context).some(item => item.message.includes('局部选择')), '声明了选择却可删取舍');
     const decision = asRecords(asRecord(choice.decisions_and_gaps)!.decisions)[0]!;
     decision.impact = '仅标题模块默认值'; decision.alternatives = [{ option: '调用点各自默认', rejected_reason: '会重复分支' }];
@@ -993,35 +1047,34 @@ export function runAll(): UnitCaseResult[] {
     assert(JSON.stringify(prepareBlueprintDesignDraft(draft, context)) === JSON.stringify(draft), '重复准备不幂等');
   }));
 
-  results.push(test('P2 machine preparation preserves authored provenance, conflicts and existing identifiers', () => {
+  results.push(test('P2 preparation preserves adopted sources and existing authority conflicts', () => {
     const source = validBlueprint();
     const discovery = asRecord(source.discovery)!;
-    delete discovery.conflicts;
-    const facts = asRecords(discovery.facts);
-    facts.push({ ...clone(facts[0]!), fact_id: 'conflicting-observation', value: 'different authoritative value' });
-    discovery.facts = facts;
+    discovery.conflicts = [{ conflict_id: 'owner', owner: 'ledger-team', resolution: 'open_decision',
+      sources: [{ source_ref: 'src/repository.ts#Owner' }, { source_ref: 'doc/architecture.yaml#owner' }] }];
     const before = JSON.stringify(source);
     const draft = prepareBlueprintDesignDraft(source, { blueprintId: 'not-an-override', sourceRef: 'not-an-override' });
     assert(JSON.stringify(source) === before, '准备改写了输入原件');
     assert(draft.component_id === source.component_id && draft.blueprint_id === source.blueprint_id, '已有技术ID被改写');
-    assert(JSON.stringify(draft.provenance) === JSON.stringify(source.provenance), '业务provenance被机器覆盖');
-    assert(asRecords(asRecord(draft.discovery)?.conflicts).length > 0, '已知来源冲突未由原生成器显式保留');
+    assert(draft.provenance === undefined && asRecord(draft.discovery)?.facts === undefined, '准备重建了已退出的根出处/事实表');
+    assert(JSON.stringify(asRecord(draft.discovery)?.conflicts) === JSON.stringify(discovery.conflicts), '已知来源冲突没有保留双方原件');
     const moved = clone(draft);
     moved.revision = 99; moved.source_fingerprint = 'machine-only'; moved.derived_results = [];
-    asRecord(moved.provenance)!.observed_at = '2030-01-01T00:00:00Z';
-    assert(JSON.stringify(blueprintAuthorContent(draft, false, true)) === JSON.stringify(blueprintAuthorContent(moved, false, true)), '机器元数据被算成业务进展');
-    asRecord(moved.provenance)!.source_ref = 'requirements/other-business.md';
+    const movedSource = asRecord(asRecords(asRecord(asRecord(moved.discovery)?.inputs)?.current_scope_items)[0]?.provenance)!;
+    movedSource.observed_at = '2030-01-01T00:00:00Z';
+    assert(JSON.stringify(blueprintAuthorContent(draft, true)) === JSON.stringify(blueprintAuthorContent(moved, true)), '机器元数据被算成业务进展');
+    movedSource.source_ref = 'requirements/other-business.md';
     assert(JSON.stringify(blueprintAuthorContent(draft)) !== JSON.stringify(blueprintAuthorContent(moved)), '业务provenance变化被吞掉');
-    assert(renderBlueprintFieldResponsibilities().includes('业务provenance'), '字段职责指引丢失业务来源责任');
+    assert(renderBlueprintFieldResponsibilities().includes('实际依据'), '字段职责指引丢失业务来源责任');
   }));
 
   results.push(test('P2 historical questioning frontier counters no longer deny a real complete result', () => {
     const blueprint = validBlueprint();
-    mutate(blueprint, 'exceed-frontier-budget');
-    assert(!validateFixture(blueprint).some(item => item.id === 'blueprint_questioning_frontier_budget_exceeded'), '历史自报计数仍是执行资格');
-    const item = asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items)[0]!;
-    item.disposition = 'blocker'; item.answer = 'invalid_otp has contradictory expected behavior';
-    assert(independentQuestioningBlockers(blueprint).length > 0, '取消配额时吞掉了真实Q否定');
+    const report = { ...ledgerQuestioningFixture(), frontier_budget: 1, repeated_frontier_count: 100 };
+    assert(!validateBlueprintQuestioning(blueprint, report).some(item => item.id === 'blueprint_questioning_frontier_budget_exceeded'), '历史自报计数仍是执行资格');
+    report.items[0].disposition = 'blocker';
+    report.items[0].answer = 'invalid_otp has contradictory expected behavior';
+    assert(independentQuestioningBlockers(report).length > 0, '取消配额时吞掉了真实Q否定');
   }));
 
   // M5A §7.4：同一 component_id 的两个 blueprint_id 工作区共存，互不覆盖、无可见副作用（proof 1）
@@ -1087,30 +1140,30 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('canonical fixture passes all P1 completeness checks', () => {
     const issues = validateFixture(validBlueprint());
-    assert(issues.length === 1 && issues[0].id === 'blueprint_reader_guide_missing' && issues[0].severity === 'WARN', issues.map(item => `[${item.id}] ${item.path}: ${item.message}`).join('\n'));
+    assert(issues.length === 0, issues.map(item => `[${item.id}] ${item.path}: ${item.message}`).join('\n'));
   }));
 
-  results.push(test('isolated questioning JSON is preserved and only its existing result fields are machine-applied', () => {
-    withTempProject((_projectRoot, filePath) => {
-      const before = readYaml(filePath);
-      const original = asRecord(asRecord(before.review_summary)!.questioning)!;
-      const items = clone(asRecords(original.items));
-      items[0].disposition = 'blocker';
-      items[0].answer = '真实独立否定必须保留';
-      const output = JSON.stringify({ ...original, provider_id: 'self-reported-provider', isolated_context: false, items });
+  results.push(test('isolated questioning JSON is preserved without overwriting product design', () => {
+    withTempProject((projectRoot, filePath) => {
+      const before = fs.readFileSync(filePath);
+      const blueprint = readYaml(filePath);
+      const report = ledgerQuestioningFixture();
+      report.items[0].disposition = 'blocker';
+      report.items[0].answer = '真实独立否定必须保留';
+      const output = JSON.stringify({ ...report, provider_id: 'self-reported-provider', isolated_context: false });
       const outputPath = path.join(path.dirname(filePath), 'questioning-output.json');
-      const actual = applyIndependentQuestioningOutput(filePath, outputPath, output, 'actual-isolated-invoke');
+      archiveIndependentQuestioningOutput(filePath, outputPath, output);
+      const original = questioningOriginalRef(projectRoot, outputPath);
+      const actual = mergeIndependentQuestioningResult(blueprint, parseIndependentQuestioningOutput(output), 'actual-isolated-invoke',
+        undefined, undefined, original);
       assert(fs.readFileSync(outputPath, 'utf8') === output, 'the real result original must remain byte-for-byte');
       assert(actual.provider_id === 'actual-isolated-invoke' && actual.isolated_context === true && actual.writes_ssot === false,
         'invocation identity fields are machine-owned');
-      const after = readYaml(filePath);
-      const denied = independentQuestioningBlockers(after);
+      const denied = independentQuestioningBlockers(actual);
       assert(denied.length === 1 && denied[0].answer === '真实独立否定必须保留', 'a completed Q call cannot erase its blocker');
-      assert(!validateBlueprintQuestioning(after).some(issue => issue.id === 'blueprint_questioning_not_independent'),
-        'machine-applied envelope retains the existing questioning contract');
-      delete asRecord(before.review_summary)!.questioning;
-      delete asRecord(after.review_summary)!.questioning;
-      assert(JSON.stringify(after) === JSON.stringify(before), 'the Q writer may not alter product design or admission');
+      assert(!validateBlueprintQuestioning(blueprint, actual).some(issue => issue.id === 'blueprint_questioning_not_independent'),
+        'verified envelope retains the questioning contract');
+      assert(fs.readFileSync(filePath).equals(before), 'the Q reader may not alter product design or admission');
     });
   }));
 
@@ -1119,9 +1172,9 @@ export function runAll(): UnitCaseResult[] {
       const before = fs.readFileSync(filePath);
       for (const [index, output] of ['PASS: all done', '{}', '{"items":"PASS"}'].entries()) {
         const outputPath = path.join(path.dirname(filePath), `invalid-questioning-${index}.json`);
+        archiveIndependentQuestioningOutput(filePath, outputPath, output);
         let rejected = false;
-        try { applyIndependentQuestioningOutput(filePath, outputPath, output, 'actual-isolated-invoke'); }
-        catch { rejected = true; }
+        try { parseIndependentQuestioningOutput(output); } catch { rejected = true; }
         assert(rejected && fs.readFileSync(filePath).equals(before), 'unstructured summaries cannot change the blueprint');
         assert(fs.readFileSync(outputPath, 'utf8') === output, 'unusable real output is still available for recovery');
       }
@@ -1132,25 +1185,24 @@ export function runAll(): UnitCaseResult[] {
     withTempProject((projectRoot, filePath) => {
       const loaded = loadCanonicalBlueprint(projectRoot, 'ledger-app-blueprint');
       const before = fs.readFileSync(filePath);
-      const original = asRecord(asRecord(loaded.blueprint.review_summary)!.questioning)!;
-      const items = clone(asRecords(original.items));
-      items[0].disposition = 'blocker'; items[0].answer = '本次真实质询仍否定';
-      const output = JSON.stringify({ ...original, items });
-      const reference = { artifact: 'component-blueprint@1', component_id: loaded.blueprint.component_id,
+      const answer = ledgerQuestioningFixture();
+      answer.items[0].disposition = 'blocker'; answer.items[0].answer = '本次真实质询仍否定';
+      const output = JSON.stringify(answer);
+      const ref = { artifact: 'component-blueprint@1', component_id: loaded.blueprint.component_id,
         blueprint_id: loaded.blueprint.blueprint_id, revision: loaded.blueprint.revision,
         source_fingerprint: loaded.blueprint.source_fingerprint, artifact_sha256: loaded.artifactSha256,
         target: { kind: 'blueprint', id: loaded.blueprint.blueprint_id } };
       for (const invocation of ['first-return', 'recovery-read']) {
         const file = path.join(path.dirname(filePath), `${invocation}.json`);
-        const result = applyIndependentQuestioningOutput(filePath, file, output, 'independent-q', projectRoot);
+        archiveIndependentQuestioningOutput(filePath, file, output);
+        const original = questioningOriginalRef(projectRoot, file);
+        const result = mergeIndependentQuestioningResult(loaded.blueprint, parseIndependentQuestioningOutput(output), 'independent-q',
+          undefined, undefined, original);
+        assert(publishInitialDesignQuestioning(projectRoot, 'ledger-app-blueprint', result, original) === false, 'a bound revision cannot be rewritten');
         assert(fs.readFileSync(filePath).equals(before), 'published bytes must not drift under unchanged revision');
-        assert(independentQuestioningBlockers({ review_summary: { questioning: result } }).length === 1, 'the denial remains current evidence');
-        assert(resolveComponentBlueprintRef(projectRoot, reference).blueprint.revision === loaded.blueprint.revision, 'the same CU reference still resolves');
+        assert(independentQuestioningBlockers(result).length === 1, 'the denial remains current evidence');
+        assert(resolveComponentBlueprintRef(projectRoot, ref).blueprint.revision === loaded.blueprint.revision, 'the same CU reference still resolves');
       }
-      const draft = path.join(projectRoot, 'doc/features/ledger-app-blueprint/goal-runs/draft/component-blueprint.yaml');
-      fs.mkdirSync(path.dirname(draft), { recursive: true }); fs.writeFileSync(draft, before);
-      applyIndependentQuestioningOutput(draft, path.join(path.dirname(draft), 'questioning.json'), output, 'independent-q', projectRoot);
-      assert(independentQuestioningBlockers(readYaml(draft)).length === 1, 'unpublished candidates still receive real questioning');
     });
   }));
 
@@ -1214,7 +1266,7 @@ export function runAll(): UnitCaseResult[] {
     assert(misplaced().every(item => item.severity === 'WARN' && item.message.includes('根 contracts[].table_schema')), '错位提示缺已发布承载或被升级');
   }));
 
-  results.push(test('table_schema placement: real checker CLI text/JSON and review reference warn without mutating or rendering misplaced data', () => {
+  results.push(test('table_schema placement: real checker CLI text/JSON warn without mutating or projecting misplaced data', () => {
     withTempProject((projectRoot, filePath) => {
       const bp = readYaml(filePath);
       const development = findView(bp, 'development');
@@ -1235,14 +1287,12 @@ export function runAll(): UnitCaseResult[] {
       assert(textCli.status === 0 && textCli.stdout.includes(`[WARN] ${expectedPath}:`) && textCli.stdout.includes('根 contracts[].table_schema'), textCli.stdout + textCli.stderr);
       assert((textCli.stdout.match(/\[WARN\]/g) ?? []).length === expected.filter(item => item.severity === 'WARN').length, '默认 checker 重复或漏报 WARN');
       const markdown = fs.readFileSync(report.review_document.path, 'utf8');
-      const visibleMarkdown = markdown.replace(/\\([\\`*_[\]])/g, '$1');
-      assert(visibleMarkdown.includes(expectedPath) && visibleMarkdown.includes('根 contracts[].table_schema'), '评审参考未显示位置诊断');
       assert(!markdown.includes('unrendered-node-table'), '错误位置被兼容为物理表结构');
       assert(fs.readFileSync(filePath).equals(original), '检查或渲染搬动/改写了 canonical 数据');
     });
   }));
 
-  results.push(test('graph display: real checker CLI text/JSON and review reference share one omitted author graph WARN without changing canonical bytes', () => {
+  results.push(test('graph display: real checker CLI materializes each author diagram without derived records or changing canonical bytes', () => {
     withTempProject((projectRoot, filePath) => {
       const bp = readYaml(filePath);
       const journey = { graph_id: 'graph:journey', label: '用户旅程总览', format: 'mermaid',
@@ -1251,15 +1301,10 @@ export function runAll(): UnitCaseResult[] {
         content: 'sequenceDiagram\nparticipant Page\nparticipant Repo\nPage->>Repo: 保存\nRepo-->>Page: 结果',
         node_refs: ['view:runtime/flow:ledger-refresh-flow'], relation_refs: [] };
       bp.generated_graphs = [...asRecords(bp.generated_graphs), journey, sequence];
-      bp.derived_results = [...asRecords(bp.derived_results), { ...clone(asRecords(bp.derived_results)[0]!), result_id: sequence.graph_id }];
       fs.writeFileSync(filePath, YAML.stringify(bp), 'utf8');
       const original = fs.readFileSync(filePath);
-      const expectedPath = '$.generated_graphs[1]';
       const expected = checkCanonicalComponentBlueprint(projectRoot, 'ledger-app-blueprint').issues;
-      const omitted = expected.filter(item => item.id === 'blueprint_generated_graph_not_displayed');
-      assert(omitted.length === 1 && omitted[0]!.path === expectedPath && omitted[0]!.severity === 'WARN', JSON.stringify(omitted));
-      assert(omitted[0]!.message.includes(journey.graph_id) && omitted[0]!.message.includes(journey.label), '提醒缺图身份或中文名称');
-      assert(!expected.some(item => item.id.startsWith('blueprint_generated_graph') && item.id !== 'blueprint_generated_graph_not_displayed'), '反例中的作者图必须合法');
+      assert(!expected.some(item => item.id.startsWith('blueprint_generated_graph')), JSON.stringify(expected));
       const harnessRoot = path.resolve(__dirname, '..', '..');
       const invoke = (args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(harnessRoot, 'scripts/check-component-blueprint.ts'), [require.resolve('ts-node/dist/bin'), '--transpile-only']), '--project-root', projectRoot,
         '--blueprint', 'ledger-app-blueprint', ...args], { cwd: harnessRoot, encoding: 'utf8' });
@@ -1267,18 +1312,11 @@ export function runAll(): UnitCaseResult[] {
       assert(jsonCli.status === 0, jsonCli.stdout + jsonCli.stderr);
       const report = JSON.parse(jsonCli.stdout);
       assert(report.status === 'PASS' && JSON.stringify(report.issues) === JSON.stringify(expected), 'JSON checker 未保留同源诊断');
-      const textCli = invoke([]);
-      assert(textCli.status === 0 && textCli.stdout.split(`[WARN] ${expectedPath}:`).length === 2
-        && textCli.stdout.includes(omitted[0]!.message), textCli.stdout + textCli.stderr);
       const markdown = fs.readFileSync(report.review_document.path, 'utf8');
-      const visible = markdown.replace(/\\([\\`*_[\]])/g, '$1');
-      assert(visible.split(`${expectedPath}：${omitted[0]!.message}`).length === 2, '评审参考未同源展示唯一遗漏诊断');
-      assert(!markdown.includes(journey.content), '提醒擅自为遗漏作者图选择了位置');
-      const relationRefs = asStrings(asRecords(bp.generated_graphs)[0]!.relation_refs);
-      assert(relationRefs.length > 0, '反例须有实际权威关系结构图');
-      const relationGraph = generateMermaidRelationGraph(bp, relationRefs);
-      assert(markdown.includes('```mermaid\n' + relationGraph.content.trimEnd()), '结构参考须实际展示由权威relations派生的图');
-      assert(markdown.includes('```mermaid\n' + sequence.content), '作者时序图仍须原样可读，不能以关系图替代');
+      const overview = markdown.split('## 2 ')[0];
+      assert(overview.includes('用户旅程总览') && overview.includes(journey.content) && overview.includes('没有可对应的视图'), '无法归属的作者图必须仍可读');
+      const runtime = markdown.split('## 4 ')[1]!.split('## 5 ')[0];
+      assert(runtime.includes('保存调用') && runtime.includes('```mermaid\n' + sequence.content), '作者时序图没有按已声明视图进入运行正文');
       assert(fs.readFileSync(filePath).equals(original), '检查或渲染改写了canonical或自动补了graph_ids');
     });
   }));
@@ -1382,64 +1420,30 @@ export function runAll(): UnitCaseResult[] {
     });
   }));
 
-  results.push(test('review Markdown is a one-way derived projection with full binding', () => {
+  results.push(test('blueprint JSON Pointer resolves escaped keys and real empty values without traversing prototypes', () => {
+    const value = { 'a/b': { '~flag': [false, 0, null] } };
+    for (const [index, observed] of [false, 0, null].entries()) {
+      assert(resolveBlueprintPointer(value, `/a~1b/~0flag/${index}`)?.value === observed, '空值和标量是可定位的真实值');
+    }
+    assert(resolveBlueprintPointer(value, '')?.value === value, '空指针指向正本整体');
+    for (const invalid of ['a/b', '/a~2b', '/a~1b/~0flag/01', '/a~1b/~0flag/length', '/__proto__']) {
+      assert(resolveBlueprintPointer(value, invalid) === undefined, `坏指针被接受：${invalid}`);
+    }
+  }));
+
+  results.push(test('review Markdown is a one-way eight-chapter projection with exact byte binding', () => {
     const loaded = loadCanonicalBlueprint(VALID_PROJECT, 'ledger-app-blueprint');
     const markdown = renderBlueprintReviewMarkdown(loaded.blueprint, loaded.artifactSha256, collectBlueprintReviewInputs(VALID_PROJECT, loaded));
     for (const expected of [
-      'derived_from:',
-      'component_id: ledger',
-      'blueprint_id: ledger-app-blueprint',
-      `artifact_sha256: ${loaded.artifactSha256}`,
-      '#### 逻辑视图',
-      '#### 场景视图（+1）',
-      '| 适用性 | 本次影响 | 当前 | 目标 | 变化/依据 |',
-      '| 设计对象 | 模块/责任方 | 当前 | 目标 | 依据 |',
-      '#### 运行流与状态明细',
-      '#### 本部件实际消费或提供的操作与 DTO',
-      '#### 各视图的显式联系',
-      '#### 独立质询',
-      '#### 风险、缺口与诊断',
-      '本文根据 canonical 蓝图与当前施工单元确定性生成',
-    ]) {
-      assert(markdown.includes(expected), `projection 缺 ${expected}`);
-    }
+      'derived_from:', 'component_id: ledger', 'blueprint_id: ledger-app-blueprint',
+      `artifact_sha256: ${loaded.artifactSha256}`, `projection: ${BLUEPRINT_REVIEW_FORMAT}`,
+      '## 2 用户怎么走（场景）', '## 3 谁负责什么（逻辑）', '## 4 跑起来是什么顺序（运行）',
+      '## 5 代码落在哪（开发）', '## 6 装在哪、跑在哪（部署）', '## 7 怎么拆着做', '## 8 怎么算做完',
+      '### 结果与恢复', '契约明细 · create-entry-v1](./component-blueprint.yaml#L',
+    ]) assert(markdown.includes(expected), `projection 缺 ${expected}`);
+    assert(!markdown.includes('技术与追溯参考') && !markdown.includes('#design-'), '不再输出旧附录和锚点');
     const fixtureProjection = fs.readFileSync(path.join(path.dirname(VALID_PATH), 'component-blueprint.review.md'), 'utf8');
-    assert(fixtureProjection !== markdown && fixtureProjection.includes('projection: component-blueprint-review@3'), '旧 Ledger 文档保留作旧格式回归，不重生成原夹具');
-    assert(markdown.includes(`projection: ${BLUEPRINT_REVIEW_FORMAT}`), '新输出使用默认设计交付格式');
-  }));
-
-  results.push(test('review presentation selects business fields: DTO tables, ordered flow, decisions and unchanged evidence, without recursive metadata', () => {
-    const bp = validBlueprint();
-    makeViewVerifiedUnchanged(bp, 'development', ['src/ledger/LedgerRepository.ts']);
-    findView(bp, 'logical').current_state = ['Existing repository', 'Existing create operation'];
-    const contract = asRecords(bp.contracts)[0]!;
-    asRecords(asRecord(contract.request_dto)?.fields)[0]!.provenance = { source_kind: 'hidden-source-kind', observed_at: 'hidden-time', evidence_strength: 'hidden-strength' };
-    const flow = runtimeFlow(bp);
-    asRecords(flow.subscriptions)[0]!.publication_ref = 'publication:ledger-changed';
-    flow.viewpoint_contract = { arbitrary: { nested: 'hidden-viewpoint' } };
-    asRecords(asRecord(bp.discovery)?.facts)[0]!.fact_id = 'hidden-fact-id';
-    const pendingQuestion = asRecords(asRecord(asRecord(bp.review_summary)?.questioning)?.items)[0]!;
-    Object.assign(pendingQuestion, { question_id: 'hidden-question-id', disposition: 'open_decision',
-      question: '账目恢复失败时如何保留原投影？', answer: '等待设计方确认恢复方案。' });
-    asRecord(bp.discovery)!.frontier = { fingerprint: 'hidden-frontier' };
-    const decisions = asRecords(asRecord(bp.decisions_and_gaps)?.decisions);
-    decisions.push({ decision_id: 'move-ledger', kind: 'architecture_impact', change: 'move_module', module: 'ledger', from_layer: 'old-layer', to_layer: 'new-layer', rationale: 'owner remains stable', status: 'decided', owner: 'architecture-owner' });
-    asRecord(bp.decisions_and_gaps)!.decisions = decisions;
-    const markdown = renderBlueprintReviewMarkdown(bp, 'sha256:' + 'a'.repeat(64));
-    const body = markdown.replace(/^---\n[\s\S]*?\n---\n/, '');
-    for (const hidden of ['hidden-source-kind', 'hidden-time', 'hidden-strength', 'hidden-viewpoint', 'hidden-fact-id', 'hidden-question-id', 'hidden-frontier', 'observed_at', 'viewpoint_contract', 'source_fingerprint', 'identity_neutral_digest', '<details>', '条目 1']) {
-      assert(!body.includes(hidden), `递归/机器元数据残留：${hidden}`);
-    }
-    for (const kept of ['| 字段 | 类型 | 必需 | 可空 | 语义 | 来源 |', '| amount | decimal-string | 是 | 否 | signed ledger amount | contracts/ledger-api.yaml#/dtos/CreateEntryRequestV1/fields/0 |', 'CreateEntryResponseV1', 'LedgerEntry.parent', '核实未变：src/ledger/LedgerRepository.ts', 'old-layer → new-layer', 'owner remains stable', 'Existing repository；Existing create operation', 'LedgerDataSource', 'App composition root', 'Surface source failure and preserve prior projection.', '再次提取条件', '| 范围 | 处理结果 | 问题 | 回答与依据 |', '待人决定', '账目恢复失败时如何保留原投影？', '等待设计方确认恢复方案。']) {
-      assert(markdown.includes(kept), `评审业务信息缺失：${kept}`);
-    }
-    const section = body.slice(body.indexOf('#### 运行流与状态明细'), body.indexOf('### C 完整验收'));
-    const sequence = ['触发：', '首次加载：', '权威状态：', '写入与发布：', '订阅与消费者：', '失败与恢复：', '生命周期：'];
-    const positions = sequence.map(label => section.indexOf(label));
-    assert(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1]!)), `流程顺序错误：${positions}`);
-    assert(section.includes('ledger-changed') && section.includes('publication:ledger-changed') && section.includes('remove observer token') && section.includes('rebuild store from repository'), '发布/清理/恢复链路丢失');
-    const referenceAppendix = body.slice(body.indexOf('## 技术与追溯参考'));
-    assert(referenceAppendix.includes('publication:ledger-changed'), '原发布引用未保留在追溯附录');
+    assert(fixtureProjection === markdown, '现行夹具须与同源重渲逐字节一致');
   }));
 
   results.push(test('generated graph parser is conditional and cannot replace structured completeness', () => {
@@ -1492,35 +1496,61 @@ export function runAll(): UnitCaseResult[] {
     assert(!validateGeneratedBlueprintGraphs(blueprint).length, '空 relation_refs 不应拒绝合法时序');
   }));
 
-  results.push(test('author graph syntax shape and missing node refs are WARN only with absent or empty relation refs', () => {
-    for (const relation_refs of [undefined, []]) for (const content of ['flowchart TD\ntyped{}', '', 'flowchart TD\nvalid["合法节点"]']) {
-      const blueprint = validBlueprint();
-      blueprint.generated_graphs = [{ graph_id: 'author-overview', format: 'mermaid', content, node_refs: ['view:runtime/node:missing'], ...(relation_refs === undefined ? {} : { relation_refs }) }];
-      const graphIssues = validateFixture(blueprint).filter(item => item.id.startsWith('blueprint_generated_graph'));
-      assert(graphIssues.length > 0 && graphIssues.every(item => item.severity === 'WARN'), '无关系声明的展示图错误应只报 WARN');
-    }
+  results.push(test('author graph issues are location-specific warnings and a broken canonical relation still blocks', () => {
+    const graphPath = '$.generated_graphs[0]';
     const blueprint = validBlueprint();
-    blueprint.generated_graphs = [{ graph_id: 'relation-overview', format: 'mermaid', content: 'flowchart TD\ntyped{}', relation_refs: [`relation:${asRecords(blueprint.relations)[0].relation_id}`] }];
-    assert(validateFixture(blueprint).some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), '声明关系图的解析错误必须仍阻断');
+    const relation = asRecords(blueprint.relations)[0]!;
+    const relationRef = `relation:${relation.relation_id}`;
+    const content = 'flowchart LR\nBegin -->';
+    for (const relationRefs of [undefined, [], [relationRef], ['relation:missing']]) {
+      blueprint.generated_graphs = [{ graph_id: 'author-runtime', label: '运行图示', format: 'mermaid', source_view_id: 'runtime', content,
+        node_refs: ['view:runtime/node:missing'], ...(relationRefs ? { relation_refs: relationRefs } : {}) }];
+      const issues = validateFixture(blueprint);
+      const graphIssues = issues.filter(item => item.id.startsWith('blueprint_generated_graph'));
+      assert(graphIssues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.path === `${graphPath}.content`),
+        '缺目标的箭头须定位到原图内容');
+      assert(graphIssues.some(item => item.id === 'blueprint_generated_graph_ref_missing' && item.path === graphPath
+        && item.message.includes('view:runtime/node:missing')), '图节点引用须定位到原图');
+      if (relationRefs?.includes('relation:missing')) {
+        assert(graphIssues.some(item => item.id === 'blueprint_generated_graph_ref_missing' && item.path === graphPath
+          && item.message.includes('relation:missing')), '图关系引用须定位到原图');
+      }
+      assert(graphIssues.every(item => item.severity === 'WARN') && issues.every(item => item.severity !== 'BLOCKER'), JSON.stringify(issues));
+      const runtime = renderBlueprintReviewMarkdown(blueprint, 'sha256:author-graph').split('## 4 ')[1]!.split('## 5 ')[0]!;
+      assert(runtime.includes('运行图示') && runtime.includes('缺少目标节点') && runtime.includes('```text\n' + content), '运行章须解释坏图并保留源文本');
+    }
+    asRecords(blueprint.generated_graphs)[0]!.content = '';
+    assert(validateFixture(blueprint).some(item => item.id === 'blueprint_generated_graph_shape_invalid' && item.path === graphPath
+      && item.severity === 'WARN'), '缺图源须在原图报告 WARN');
+    relation.to = 'view:runtime/node:missing-canonical-target';
+    assert(validateFixture(blueprint).some(item => item.id === 'blueprint_relation_endpoint_missing' && item.path === '$.relations[0].to'
+      && item.severity === 'BLOCKER'), '真实跨视图关系错误必须仍阻断');
   }));
 
-  for (const [label, content] of [
-    ['unknown message participant', 'sequenceDiagram\nparticipant Page\nPage->>Missing: call'],
-    ['unknown note participant', 'sequenceDiagram\nparticipant Page\nNote over Page,Missing: note'],
-    ['duplicate participant', 'sequenceDiagram\nparticipant Page\nactor Page as 重复'],
-    ['unclosed alt', 'sequenceDiagram\nparticipant Page\nalt 成功\nPage->>Page: call'],
-    ['unmatched else', 'sequenceDiagram\nparticipant Page\nelse 失败'],
-    ['unmatched end', 'sequenceDiagram\nparticipant Page\nend'],
-    ['unsupported syntax', 'sequenceDiagram\nparticipant Page\nloop 重试\nend'],
-  ]) results.push(test(`invalid sequence ${label} is WARN while bad flowchart remains BLOCKER`, () => {
+  for (const [label, content, diagnostic] of [
+    ['implicit participants', 'sequenceDiagram\nPage->>Repo: 查询账目\nRepo-->>Page: 返回账目', undefined],
+    ['notes and actor aliases', 'sequenceDiagram\nactor Page as 页面\nparticipant Repo as 仓库\nPage->>Repo: 保存\nNote over Page,Repo: 等待写入结果', undefined],
+    ['parallel branches', 'sequenceDiagram\npar 查询账目\nPage->>Repo: 查询\nand 加载统计\nPage->>Stats: 统计\nend', undefined],
+    ['unclosed alternative', 'sequenceDiagram\nparticipant Page\nalt 成功\nPage->>Page: call', '图中分组或分支没有闭合，缺少 end。'],
+    ['unclosed optional block', 'sequenceDiagram\nopt 有账目\nPage->>Repo: 查询', '图中分组或分支没有闭合，缺少 end。'],
+    ['unmatched end', 'sequenceDiagram\nparticipant Page\nend', '图中 end 没有对应的分组或分支。'],
+    ['loop with an implicit participant', 'sequenceDiagram\nloop 重试\nPage->>Repo: 保存\nend', undefined],
+  ] as const) results.push(test(`author sequence ${label} preserves its source and does not block admission`, () => {
     const blueprint = validBlueprint();
-    blueprint.generated_graphs = [{ graph_id: 'graph:sequence', format: 'mermaid', source_view_id: 'runtime', content, node_refs: ['view:runtime/node:missing'], relation_refs: ['relation:missing'] }];
+    blueprint.generated_graphs = [{ graph_id: 'graph:sequence', label: '账目时序', format: 'mermaid', source_view_id: 'runtime',
+      content, node_refs: ['view:runtime/flow:ledger-refresh-flow'], relation_refs: [] }];
     const issues = validateFixture(blueprint);
     const graphIssues = issues.filter(item => item.id.startsWith('blueprint_generated_graph'));
-    assert(graphIssues.some(item => item.id === 'blueprint_generated_graph_parse_failed') && graphIssues.some(item => item.id === 'blueprint_generated_graph_ref_missing') && graphIssues.every(item => item.severity === 'WARN'), '时序语法/引用未只报 WARN');
-    assert(!issues.some(item => item.severity === 'BLOCKER'), '时序 WARN 经准入汇总被升级为阻断');
-    asRecords(blueprint.generated_graphs)[0]!.content = 'flowchart TD\nunsupported !';
-    assert(validateFixture(blueprint).some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), 'flowchart 原阻断级别被削弱');
+    if (diagnostic) {
+      assert(graphIssues.length === 1 && graphIssues[0]!.id === 'blueprint_generated_graph_parse_failed'
+        && graphIssues[0]!.severity === 'WARN' && graphIssues[0]!.path === '$.generated_graphs[0].content'
+        && graphIssues[0]!.message === diagnostic, JSON.stringify(graphIssues));
+    } else assert(graphIssues.length === 0, JSON.stringify(graphIssues));
+    assert(!issues.some(item => item.severity === 'BLOCKER'), JSON.stringify(issues));
+    const runtime = renderBlueprintReviewMarkdown(blueprint, 'sha256:author-sequence').split('## 4 ')[1]!.split('## 5 ')[0]!;
+    const fence = diagnostic ? '```text\n' : '```mermaid\n';
+    assert(runtime.includes('账目时序') && runtime.includes(fence + content) && (!diagnostic || runtime.includes(diagnostic)),
+      '时序在运行章的呈现须与图诊断一致');
   }));
 
   results.push(test('runtime lifecycle checks follow exact flow commitments without requiring generic rows', () => {
@@ -1602,11 +1632,15 @@ export function runAll(): UnitCaseResult[] {
   // 质询义务收紧证明消费面确实被接线，不是只改了 schema）。
   results.push(test('M7: an evidence-backed verified_unchanged view passes and is still questioned', () => {
     const blueprint = validBlueprint();
+    const result = ledgerQuestioningFixture();
+    const source = 'src/ledger/LedgerSourceSeam.ts';
     // 合法 verified_unchanged：**视图级与节点级都**真正无本次 delta，并交出不变依据，
     // 质询项以该依据核实（返修后两级各判一次，只抹节点不再算合法）。
-    makeViewVerifiedUnchanged(blueprint, 'development', ['src/ledger/LedgerRepository.ts']);
+    makeViewVerifiedUnchanged(blueprint, 'development', [source], result);
+    refreshBlueprintFingerprints(blueprint);
+    writeBackAdmission(blueprint, { projectRoot: VALID_PROJECT, canonicalPath: VALID_PATH }, result);
     const development = findView(blueprint, 'development');
-    const issues = validateFixture(blueprint);
+    const issues = validateFixture(blueprint, result);
     const blockers = issues.filter(item => item.severity === 'BLOCKER').map(item => item.id);
     assert(blockers.length === 0, `合法 verified_unchanged 视图被误拒：${blockers.join(', ')}`);
 
@@ -1616,7 +1650,7 @@ export function runAll(): UnitCaseResult[] {
     const unchangedScopes = unchangedViewQuestioningScopes(blueprint);
     assert(unchangedScopes.has('view:development'), 'verified_unchanged 视图未进入不变声明核实义务集');
     assert(
-      (unchangedScopes.get('view:development') ?? []).includes('src/ledger/LedgerRepository.ts'),
+      (unchangedScopes.get('view:development') ?? []).includes(source),
       '核实义务未携带该视图声明的不变依据，无法校验"核实的是这份依据"',
     );
 
@@ -1683,21 +1717,117 @@ export function runAll(): UnitCaseResult[] {
           return;
         }
         const blueprint = validBlueprint();
-        mutate(blueprint, fixtureCase.mutator);
-        const issues = validateFixture(blueprint);
+        const independent = /^(?:questioning-writer-provider|remove-questioning-scope|verified-unchanged-questioning-)/.test(fixtureCase.mutator)
+          ? ledgerQuestioningFixture() : undefined;
+        mutate(blueprint, fixtureCase.mutator, independent);
+        const issues = validateFixture(blueprint, independent);
         assert(issues.some(item => item.id === fixtureCase.expected_issue), `缺期望诊断 ${fixtureCase.expected_issue}；实际 ${issues.map(item => item.id).join(', ')}`);
       }));
     }
   }
 
-  results.push(test('discovery keeps conflicting facts and computes a deterministic source fingerprint', () => {
-    const input = {
-      assertion_id: 'owner-code', subject: 'ledger.owner', value: 'Repository', source_kind: 'code', source_ref: 'src/repo.ts',
-      observed_at: '2026-08-19T10:00:00+08:00', evidence_strength: 'observed' as const, extraction_method: 'static-inspection',
+  results.push(test('source fingerprint follows adopted locators and frozen inputs, independent of presentation and mapping', () => {
+    const blueprint = validBlueprint();
+    const node = asRecords(findView(blueprint, 'logical').nodes)[0];
+    node.verification_refs = ['src/ledger/ClosureFixture.ts#first', 'doc/architecture.yaml#section'];
+    const fingerprint = fingerprintBlueprintSources(blueprint);
+    (node.verification_refs as string[]).reverse();
+    node.target_state = 'New wording for existing design';
+    asRecord(blueprint.review_summary)!.questioning = { path: 'somewhere.json', sha256: 'fixture' };
+    asRecord(blueprint.discovery)!.requirement_traceability = [];
+    assert(fingerprintBlueprintSources(blueprint) === fingerprint, 'sources must survive ordering, description and mapping changes');
+    node.verification_refs = ['src/ledger/ClosureFixture.ts#next', 'doc/architecture.yaml#section'];
+    assert(fingerprintBlueprintSources(blueprint) !== fingerprint, 'adopted locator change must be reflected');
+  }));
+
+  results.push(test('typed work still claims P3 change when prose cites the same decision', () => {
+    const same = { current_state: 'decision:shared', target_state: 'decision:shared' };
+    assert(!nodeDeclaresChange(same), 'a reused citation alone is not a change');
+    assert(nodeDeclaresChange({ ...same, contracts: { files: ['src/ledger/ClosureFixture.ts'] } }),
+      'write set remains a change even with matching citations');
+  }));
+
+  results.push(test('explicit extensionless source keeps its missing and present states in the design snapshot', () => withTempProject(root => {
+    const blueprint = { source_ref: 'Dockerfile', verification_refs: ['AC-1'] };
+    const file = path.join(root, 'Dockerfile');
+    const snapshot = () => designWorkSnapshot(blueprintSourceRefFiles(root, blueprint, true));
+    const absent = snapshot();
+    assert(absent[file]?.exists === false && Object.keys(absent).length === 1, 'explicit missing source must remain separate from the acceptance ID');
+    assert(fingerprintBlueprintSources(blueprint) !== fingerprintBlueprintSources({ ...blueprint, source_ref: 'Containerfile' }), 'extensionless source locator must enter the fingerprint');
+    fs.writeFileSync(file, 'FROM scratch\n');
+    assert(snapshot()[file]?.exists === true, 'created source was missed by the same snapshot path');
+    fs.unlinkSync(file);
+    assert(snapshot()[file]?.exists === false, 'removed source disappeared from the snapshot');
+  })));
+
+  results.push(test('component selection scopes a bare index reference and retains explicit other fragments', () => withTempProject(root => {
+    const index = relComponentIndex(root);
+    const selected = 'SharedUi/src/SettingRow.ets#SettingRow', other = 'SharedUi/src/Toggle.ets#Toggle';
+    const refs = blueprintSourceRefs({
+      kind: 'component_asset_selection', decision_id: 'asset-selection', component_ref: selected,
+      verification_refs: [index, `${index}#${other}`],
+    }, root);
+    assert(refs.includes(`${index}#${selected}`) && refs.includes(`${index}#${other}`) && refs.length === 2,
+      `expected selected and separately named asset evidence: ${JSON.stringify(refs)}`);
+  })));
+
+  results.push(test('a component-owned contract listed as external points to the runtime reference to repair', () => {
+    const blueprint = validBlueprint();
+    const context = { projectRoot: VALID_PROJECT };
+    assert(validateBlueprintContracts(blueprint, context).length === 0, 'real external and logical references can name the same external contract');
+    const contract = asRecords(blueprint.contracts)[0];
+    const flow = runtimeFlow(blueprint);
+    const address = `contract:${String(contract.contract_id)}`;
+    contract.owner = asRecords(findView(blueprint, 'development').nodes)[0].owner;
+    contract.provenance = { source_ref: flow.development_owner_ref, evidence_strength: 'authoritative' };
+    const ownBlueprint = path.relative(VALID_PROJECT, VALID_PATH).replace(/\\/g, '/');
+    const pointAtOwnBlueprint = (value: unknown): void => {
+      if (Array.isArray(value)) { value.forEach(pointAtOwnBlueprint); return; }
+      const row = asRecord(value);
+      if (!row) return;
+      if (row.source_ref !== undefined) row.source_ref = ownBlueprint + '#/contracts/0';
+      for (const [key, child] of Object.entries(row)) if (key !== 'provenance') pointAtOwnBlueprint(child);
     };
-    const bundle = buildDiscoveryBundle([input, { ...input, assertion_id: 'owner-doc', value: 'Store', source_kind: 'document', source_ref: 'docs/design.md' }]);
-    assert(asRecords(bundle.conflicts).length === 1, '冲突事实被静默覆盖');
-    assert(String(bundle.source_fingerprint).startsWith('sha256:'), 'source fingerprint 缺失');
+    pointAtOwnBlueprint(contract);
+    const doubleListed = validateBlueprintContracts(blueprint, context);
+    assert(doubleListed.length === 1 && doubleListed[0].severity === 'BLOCKER'
+      && doubleListed[0].path.endsWith('.external_contract_refs')
+      && doubleListed[0].message.includes(address) && doubleListed[0].message.includes(String(flow.flow_id))
+      && doubleListed[0].message.includes('仅在 logical_contract_refs')
+      && doubleListed[0].message.includes('从本流 external_contract_refs 移除这一项'), JSON.stringify(doubleListed));
+
+    flow.external_contract_refs = [];
+    assert(validateBlueprintContracts(blueprint, context).length === 0, 'local ownership and a logical reference suffice after removing the misplaced external reference');
+
+    flow.external_contract_refs = [address];
+    asRecord(contract.operation)!.source_ref = 'requirements/ledger.md#/operations/createEntry';
+    const invalidSource = validateBlueprintContracts(blueprint, context);
+    assert(invalidSource.some(item => item.path === '$.contracts[0].operation' && item.id === 'blueprint_contract_authority_source_invalid')
+      && !invalidSource.some(item => item.message.includes('从本流 external_contract_refs 移除这一项')),
+    'other authority ref errors must be diagnosed at their source');
+  }));
+
+  results.push(test('component-owned contract validates once, and an external runtime endpoint still requires real authority', () => {
+    const blueprint = validBlueprint();
+    const contract = asRecords(blueprint.contracts)[0];
+    const flow = asRecords(findView(blueprint, 'runtime').runtime_data_flows)[0];
+    const ownerRef = String(flow.development_owner_ref);
+    contract.owner = asRecords(findView(blueprint, 'development').nodes)[0].owner;
+    contract.provenance = { source_ref: ownerRef, evidence_strength: 'authoritative' };
+    flow.external_contract_refs = [];
+    const removeSegmentSources = (value: unknown): void => {
+      if (Array.isArray(value)) { value.forEach(removeSegmentSources); return; }
+      const record = asRecord(value);
+      if (!record) return;
+      if (record !== contract) delete record.source_ref;
+      for (const [key, child] of Object.entries(record)) if (key !== 'provenance') removeSegmentSources(child);
+    };
+    removeSegmentSources(contract);
+    assert(!validateBlueprintContracts(blueprint, { projectRoot: VALID_PROJECT }).length, 'internal contract without a duplicated authority file must pass');
+    flow.external_contract_refs = [`contract:${String(contract.contract_id)}`];
+    asRecord(contract.operation)!.direction = 'component-local';
+    assert(validateBlueprintContracts(blueprint, { projectRoot: VALID_PROJECT }).some(item => item.id === 'blueprint_contract_operation_incomplete'),
+      'renaming direction and removing sources cannot bypass an external endpoint');
   }));
 
   results.push(test('decision flip stales every affected P1 conclusion without owning downstream state', () => {

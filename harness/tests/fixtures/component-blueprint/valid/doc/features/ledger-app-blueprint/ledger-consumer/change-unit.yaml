@@ -8,8 +8,8 @@ component_blueprint_ref:
   component_id: ledger
   blueprint_id: ledger-app-blueprint
   revision: 2
-  source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-  artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+  source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+  artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
   target:
     kind: blueprint
     id: ledger-app-blueprint
@@ -34,8 +34,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: node
       view_id: logical
@@ -44,8 +44,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: node
       view_id: runtime
@@ -54,8 +54,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: node
       view_id: runtime
@@ -64,8 +64,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: flow
       view_id: runtime
@@ -75,8 +75,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: node
       view_id: development
@@ -85,8 +85,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: node
       view_id: scenarios
@@ -95,8 +95,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: relation
       id: repository-publishes-store
@@ -104,8 +104,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: relation
       id: domain-owned-by-module
@@ -113,8 +113,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: contract
       id: create-entry-v1
@@ -122,8 +122,8 @@ design_refs:
     component_id: ledger
     blueprint_id: ledger-app-blueprint
     revision: 2
-    source_fingerprint: sha256:a0185cdd8ca8118f9fbe075f05cb53cfb9e15e1429004c0dd75ca907ba7aa6b5
-    artifact_sha256: sha256:6f453f5f1e30479830e27b4981d584544738ffa39db0784ae23f6cd12b2897a6
+    source_fingerprint: sha256:bfba35cbc995231dbe5c27c8813887fd2281c4be9a23fa49f9fa6d6eb78367e3
+    artifact_sha256: sha256:e5a4e51381243371f7e6423c5b1eadd464d5379fb7397b693a7bdc8db492a96a
     target:
       kind: decision
       id: seam-shape

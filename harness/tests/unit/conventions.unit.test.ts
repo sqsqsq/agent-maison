@@ -14,9 +14,7 @@ import { prepareConfigWriteForTask } from '../../scripts/utils/config-builder';
 import { mergeBackfillFields } from '../../scripts/utils/config-field-merger';
 import { DEFAULT_LAYOUT, ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { CheckContext, ContractsSpec } from '../../scripts/utils/types';
-import { fingerprintDiscoverySources } from '../../scripts/utils/blueprint-discovery';
-import { currentScopeItems } from '../../scripts/utils/blueprint-requirement-traceability';
-import { asRecord, asRecords } from '../../scripts/utils/component-blueprint-model';
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
 import { loadCanonicalChangeUnit, createChangeUnitRef, deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
 import { loadBlueprintReviewSource } from '../../scripts/utils/blueprint-review-materialization';
@@ -139,27 +137,21 @@ test('production prompt contains custom-path conventions and all target source f
   assert.deepEqual(fs.readFileSync(path.join(root, 'src/data/icon.png')), png);
 }));
 
-for (const [name, sourceRef, target, hasFile, expected] of [
-  ['wrong fact path', 'doc/not-the-conventions.md#ghost', 'fact', true, 'blueprint_convention_source_invalid'],
-  ['unknown fact id', 'doc/conventions.md#ghost', 'fact', true, 'blueprint_convention_source_invalid'],
-  ['orphan decision without file', 'doc/conventions.md#repository-fields', 'decision', false, 'blueprint_convention_fact_missing'],
-  ['orphan node with file', 'doc/conventions.md#repository-fields', 'node', true, 'blueprint_convention_fact_missing'],
-  ['orphan decision verification ref', 'doc/conventions.md#repository-fields', 'verification', true, 'blueprint_convention_fact_missing'],
+for (const [name, sourceRef, hasFile, expected] of [
+  ['unknown heading', 'doc/conventions.md#ghost', true, 'blueprint_convention_source_invalid'],
+  ['missing heading', 'doc/conventions.md', true, 'blueprint_convention_source_invalid'],
+  ['adopted convention without its configured file', 'doc/conventions.md#repository-fields', false, 'blueprint_conventions_provider_availability_mismatch'],
 ] as const) test(`P1 rejects ${name}`, () => withProject(root => {
   fs.cpSync(path.join(FRAMEWORK_ROOT, 'harness/tests/fixtures/component-blueprint/valid'), root, { recursive: true });
   if (hasFile) write(root, 'doc/conventions.md', ASSET);
   const file = componentBlueprintPath(root, 'ledger-app-blueprint');
   const bp = YAML.parse(fs.readFileSync(file, 'utf8'));
-  const provenance = { source_kind: 'convention', source_ref: sourceRef, observed_at: '2026-09-04T00:00:00Z', evidence_strength: 'authoritative', extraction_method: 'curated-reading' };
   const provider = bp.providers.find((item: any) => item.provider_id === 'conventions-knowledge');
   provider.available = hasFile;
   if (hasFile) delete provider.missing_disposition;
-  if (target === 'fact') bp.discovery.facts.push({ fact_id: 'bad-convention', subject: 'ledger.mapping', value: 'bad', provenance });
-  if (target === 'decision') bp.decisions_and_gaps.decisions[0].provenance = provenance;
-  if (target === 'node') bp.design_views[0].nodes[0].provenance = provenance;
-  if (target === 'verification') bp.decisions_and_gaps.decisions[0].verification_refs.push(sourceRef);
-  const fingerprint = fingerprintDiscoverySources(asRecords(bp.discovery.facts), currentScopeItems(bp));
-  bp.source_fingerprint = bp.discovery.source_fingerprint = fingerprint;
+  bp.design_views[0].nodes[0].verification_refs.push(sourceRef);
+  const fingerprint = fingerprintBlueprintSources(bp);
+  bp.source_fingerprint = fingerprint;
   for (const derived of bp.derived_results) derived.source_fingerprint = fingerprint;
   write(root, path.relative(root, file), YAML.stringify(bp));
   const issues = checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint').issues;
@@ -187,7 +179,7 @@ test('default conventions EACCES accepts degraded but rejects not_applicable', (
   } finally { nativeFs.readFileSync = read; }
 }));
 
-test('same convention id traverses canonical blueprint/projection/CU contracts/review', () => withProject(root => {
+test('same direct convention reference traverses canonical blueprint/CU contracts/review', () => withProject(root => {
   const base = path.join(FRAMEWORK_ROOT, 'harness/tests/fixtures/component-blueprint/valid'); fs.cpSync(base, root, { recursive: true });
   // 新设计由 plan 重新产出当前施工契约，不用旧 fixture 映射冒充中立身份刷新。
   for (const unit of ['ledger-refresh', 'ledger-consumer', 'ledger-recovery', 'ledger-summary']) fs.rmSync(path.join(root, 'doc/features/ledger-app-blueprint', unit, 'contracts.yaml'), { force: true });
@@ -195,25 +187,21 @@ test('same convention id traverses canonical blueprint/projection/CU contracts/r
   write(root, 'knowledge/practices.md', ASSET);
   const bpPath = componentBlueprintPath(root, 'ledger-app-blueprint');
   const bp = YAML.parse(fs.readFileSync(bpPath, 'utf8'));
-  const provenance = { source_kind: 'convention', source_ref: 'knowledge/practices.md#repository-fields', observed_at: '2026-09-04T00:00:00Z', evidence_strength: 'authoritative', extraction_method: 'curated-reading' };
-  bp.discovery.facts.push({ fact_id: 'convention-repository-fields', subject: 'ledger.mapping', value: 'Repository fields stay authoritative', provenance });
-  bp.decisions_and_gaps.decisions[0].verification_refs.push(provenance.source_ref);
-  bp.decisions_and_gaps.decisions[0].provenance = provenance;
-  bp.design_views[0].nodes[0].provenance = provenance;
+  bp.decisions_and_gaps.decisions[0].verification_refs.push('knowledge/practices.md#repository-fields');
   const provider = bp.providers.find((p: any) => p.provider_id === 'conventions-knowledge'); provider.available = true; delete provider.missing_disposition;
-  const fingerprint = fingerprintDiscoverySources(asRecords(asRecord(bp.discovery)?.facts), currentScopeItems(bp));
-  bp.source_fingerprint = bp.discovery.source_fingerprint = fingerprint;
+  const fingerprint = fingerprintBlueprintSources(bp);
+  bp.source_fingerprint = fingerprint;
   for (const derived of bp.derived_results) derived.source_fingerprint = fingerprint;
   write(root, path.relative(root, bpPath), YAML.stringify(bp));
-  const issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: bpPath });
+  const issues = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: bpPath, questioning: { kind: 'published' } });
   assert(!issues.some(i => i.severity === 'BLOCKER'), JSON.stringify(issues));
   reconcileChangeUnitBlueprintRefs(root, 'ledger-app-blueprint');
-  const projection = loadBlueprintReviewSource(root, 'ledger-app-blueprint').markdown; assert(projection.includes('repository-fields — knowledge/practices.md#repository-fields'));
+  const projection = loadBlueprintReviewSource(root, 'ledger-app-blueprint').markdown;
   const projectionPath = path.join(path.dirname(bpPath), 'component-blueprint.review.md');
   write(root, path.relative(root, projectionPath), projection);
   const checked = checkCanonicalComponentBlueprint(root, 'ledger-app-blueprint');
   assert.equal(checkHostSeamMaterials(root, checked, { projection: projectionPath }).issues.length, 0);
-  write(root, path.relative(root, projectionPath), projection.replace('knowledge/practices.md#repository-fields', 'knowledge/practices.md#invented-convention'));
+  write(root, path.relative(root, projectionPath), projection + '\nExtra text.\n');
   assert(checkHostSeamMaterials(root, checked, { projection: projectionPath }).issues.some(i => i.id === 'publication_projection_content_mismatch'));
   const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
   const value = { ...contracts(), feature, change_unit: { change_unit_ref: createChangeUnitRef(loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh')), predicate_mappings: [], provide_mappings: [], design_ref_mappings: [] } };

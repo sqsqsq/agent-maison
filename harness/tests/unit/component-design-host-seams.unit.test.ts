@@ -563,7 +563,7 @@ export function runAll(): UnitCaseResult[] {
       const original = fs.readFileSync(source.loaded.canonicalPath);
       const draft = invoke('--write-review');
       const draftReport = JSON.parse(draft.stdout);
-      assert(draft.status === 1 && draftReport.status === 'FAIL' && draftReport.review_document.status === 'refreshed' && fs.readFileSync(target, 'utf8').includes('准入 阻塞'), draft.stdout);
+      assert(draft.status === 1 && draftReport.status === 'FAIL' && draftReport.review_document.status === 'refreshed' && fs.readFileSync(target, 'utf8') === loadBlueprintReviewSource(root, BLUEPRINT_ID).markdown, draft.stdout);
       assert(fs.readFileSync(source.loaded.canonicalPath).equals(original), '生成改了草稿或准入');
     });
   }));

@@ -23,7 +23,8 @@ import { completeModuleFields, resolveCuConstructionModules } from './cu-constru
 import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
 import { acceptanceLinkedUseCaseFailure, acceptanceUnitDeviceFocusConflict, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
-import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, resolveDependencyPath } from './project-relative-path';
+import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, realProjectPath, resolveDependencyPath } from './project-relative-path';
+import { blueprintEvidencePath, blueprintSourceReferences, hasAuthoritativeBlueprintSource, isDeclaredBlueprintFile, isOwnBlueprintSource } from './blueprint-provenance';
 import { evaluateAcceptanceFlowStructure, isP0DeviceInteractive, projectAcceptanceFlows, type AcceptanceCriterion } from './p0-semantic-gates';
 import { SpecLoader, normalizeUseCasePortCalls } from './spec-loader';
 import { inspectTypedConstructionContent } from './design-content-checks';
@@ -492,7 +493,7 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
   const locate = (part: BlueprintContentLocation, at: string = field): DesignAuthorityLocation => ({ blueprint_id: part.ref.blueprint_id, target: part.ref.target, field: at });
   const conflictLocations = (key: string, rowId?: string): DesignAuthorityLocation[] => parts.flatMap(part => {
     const record = asRecord(part.target[field]);
-    if (!record || !Object.prototype.hasOwnProperty.call(record, key) || asRecord(part.target.provenance)?.evidence_strength !== 'authoritative') return [];
+    if (!record || !Object.prototype.hasOwnProperty.call(record, key) || !hasAuthoritativeBlueprintSource(part.target)) return [];
     const value = record[key];
     if (rowId && (!Array.isArray(value) || !value.some(row => projectionRowIdentity(row) === rowId))) return [];
     return [locate(part, `${field}.${key}`)];
@@ -504,7 +505,7 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
     failed = true; onError(error);
   };
   for (const part of parts) {
-    if (asRecord(part.target.provenance)?.evidence_strength !== 'authoritative') {
+    if (!hasAuthoritativeBlueprintSource(part.target)) {
       reject(new BlueprintContentError('authority_target_provenance_missing', `component-design: ${part.ref.target.id} 缺获准来源`, [locate(part)]));
       continue;
     }
@@ -663,24 +664,21 @@ export function selectBlueprintSkillContent(blueprint: BlueprintRecord, cu: Chan
  *（绝对路径，按出现顺序去重）。投影的依赖记录与无人值守修复的保护集合共用这一份解析。
  */
 export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown, includeMissing = false, includeRef?: (ref: string) => boolean): string[] {
-  const files: string[] = [];
-  const visited = new Set<string>();
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object') return;
-    for (const [key, child] of Object.entries(value)) {
-      if (key === 'source_ref' && typeof child === 'string') {
-        if (includeRef && !includeRef(child)) continue;
-        if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(child) && !/^[A-Za-z]:[\\/]/.test(child)) continue;
-        const file = path.resolve(projectRoot, child.split('#')[0]);
-        if (visited.has(file)) continue;
-        visited.add(file);
-        const actual = includeMissing ? undefined : existingProjectPathSpelling(projectRoot, file);
-        if (includeMissing || actual && fs.statSync(actual).isFile()) files.push(file);
-      } else visit(child);
-    }
-  };
-  visit(blueprint);
-  return files;
+  const files = new Set<string>();
+  for (const { ref, field } of blueprintSourceReferences(blueprint, projectRoot)) {
+    if (includeRef && !includeRef(ref) || isOwnBlueprintSource(ref, asRecord(blueprint) ?? {}, projectRoot)) continue;
+    const locator = blueprintEvidencePath(ref);
+    if (!locator || path.win32.isAbsolute(locator) && !path.isAbsolute(locator)) continue;
+    const file = path.resolve(projectRoot, locator);
+    if (!isInsideProjectRoot(projectRoot, file) || path.resolve(projectRoot) === file || files.has(file)) continue;
+    const actual = existingProjectPathSpelling(projectRoot, file);
+    if (!actual && (!includeMissing || !isDeclaredBlueprintFile(locator, field))) continue;
+    try {
+      const safe = realProjectPath(projectRoot, path.relative(projectRoot, actual ?? file), 'blueprint source');
+      if (includeMissing || actual && fs.statSync(safe).isFile()) files.add(actual ?? file);
+    } catch { /* Keep out-of-project links outside the design read boundary. */ }
+  }
+  return [...files];
 }
 
 /**
@@ -776,8 +774,7 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
       ? asRecord(YAML.parse(fs.readFileSync(staged.actualPath, 'utf8'))) : undefined;
     const stageMapping = asRecord(stagedContracts?.change_unit);
     const componentProjection = kind === 'contracts' && bundle.contracts
-      ? attempt(() => resolveComponentSelectionProjection(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef,
-        stageMapping ? asRecords(stagedContracts?.components) as unknown as ContractsSpec['components'] : [])) : undefined;
+      ? attempt(() => resolveComponentSelectionProjection(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef)) : undefined;
     const construction = componentProjection?.contracts as unknown as BlueprintRecord | undefined;
     const useCases = bundle.useCases;
     for (const [field, value] of [['acceptance', acceptance], ['contracts', bundle.contracts], ['use_cases', useCases]] as const) {

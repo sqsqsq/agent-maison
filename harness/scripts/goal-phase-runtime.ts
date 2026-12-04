@@ -11,7 +11,7 @@ import { resolveValidationOnlyEligibility } from './utils/goal-runner-phase';
 import { sessionExecutionDeadlineMs, sessionExecutionTransportInstructionSuffix, issueSessionExecution, writePhaseExecutionRequestMaterial, resignSessionExecution, readSessionExecution, inspectSessionExecutionBeforeRuntime, undeliveredSessionInvocation, executionRequestForInvoke, readExecutionRequestOriginal, sessionExecutionForInvoke, sessionToolEventsLogPath, readHandoffMaterial, acceptedSessionReport, handbackInvocationCompleted, acceptSessionExecution, uncommittedSessionReport, sessionValidationOnlyEligibility, readPhaseBinding, shouldArchiveVerifierResult, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
 import { AttendedGoalPhaseExecutor, observeWorkUnitProviderSession, authorUnit, workUnitFeedbackDelivered, type WorkUnitInput } from './utils/goal-phase-executor';
 import { changeUnitQuestioningPlanHandoff } from './utils/design-questioning-construction';
-import { archiveIndependentQuestioningOutput, independentQuestioningBlockers } from './utils/blueprint-questioning';
+import { archiveIndependentQuestioningOutput, attachedQuestioningBlockers } from './utils/blueprint-questioning';
 import { validateComponentBlueprint } from './utils/component-blueprint-validator';
 import {
   phaseBindingCapture, protectStageVerifierInputs, readSignedStageVerifier, resolveStageVerifierItemFocus, restoreStageVerifierReport,
@@ -4779,8 +4779,8 @@ export class GoalPhaseRuntime {
             issues: [...new Set([...observed.issues, requestPreparationIssue])] };
           observed = { ...feedback, disposition: readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest, observation: feedback }) };
         }
-        if (!restoration.size && !observed.request && !observed.designRepair && currentQuestioning?.questioningResult) {
-          const publication = publishInitialDesignQuestioning(projectRoot, manifest.feature, currentQuestioning.questioningResult, currentQuestioning.blueprintSha);
+        if (!restoration.size && !observed.request && !observed.designRepair && currentQuestioning?.questioningResult && currentQuestioning.questioningReference) {
+          const publication = publishInitialDesignQuestioning(projectRoot, manifest.feature, currentQuestioning.questioningResult, currentQuestioning.questioningReference, currentQuestioning.blueprintSha);
           if (publication === 'stale') {
             const now = Date.now();
             if (questioningWriteRetryUntil === undefined) {
@@ -4800,12 +4800,13 @@ export class GoalPhaseRuntime {
           if (publication) {
             observed = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest, questioning: currentQuestioning });
           }
-        } else if (!restoration.size && !observed.request && !observed.candidateRejection && (observed.kind === 'author' || observed.kind === 'decompose') && !enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length
+        } else if (!restoration.size && !observed.request && !observed.candidateRejection && observed.kind === 'author' && !enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length
           && !observed.progression?.activeRun && fs.existsSync(state.blueprintPath)) {
           try {
             const loaded = loadCanonicalBlueprint(projectRoot, manifest.feature);
             const before = stableStringify(loaded.blueprint);
-            if (observed.kind === 'author') refreshBlueprintFingerprints(loaded.blueprint);
+            delete asRecord(loaded.blueprint.review_summary)?.questioning;
+            refreshBlueprintFingerprints(loaded.blueprint);
             writeBackAdmission(loaded.blueprint, { projectRoot, canonicalPath: state.blueprintPath });
             if (stableStringify(loaded.blueprint) !== before) fs.writeFileSync(state.blueprintPath, YAML.stringify(loaded.blueprint));
           } catch { /* The original validator gives the author the concrete parse/identity issue. */ }
@@ -4978,8 +4979,11 @@ export class GoalPhaseRuntime {
         const workBaseFiles = [observed.blueprintPath, observed.candidatesPath, ...(observed.scope ? [observed.scope.candidatePath] : []),
           ...(observed.request ? [observed.request.prepared.requestFile, ...['review', 'ut', 'testing'].map(phase => path.join(observed.request!.prepared.reportDir, phase, 'request.json')),
             ...initialRequestWriteTargets(projectRoot, frameworkRoot, observed).map(file => path.resolve(projectRoot, file))] : [])];
+        // Directory dependencies have their own signed questioning comparison. This snapshot compares files.
+        const comparableSources = (blueprint: unknown) => blueprintSourceRefFiles(projectRoot, blueprint, true)
+          .filter(file => !fs.statSync(file, { throwIfNoEntry: false })?.isDirectory());
         const workFiles = [...workBaseFiles];
-        try { workFiles.push(...blueprintSourceRefFiles(projectRoot, YAML.parse(fs.readFileSync(observed.blueprintPath, 'utf8')), true)); }
+        try { workFiles.push(...comparableSources(YAML.parse(fs.readFileSync(observed.blueprintPath, 'utf8')))); }
         catch { /* The actual design reader retains unreadable inputs as unknown. */ }
         const workNow = designWorkSnapshot([...new Set(workFiles)]);
         let currentDesignEvaluation: CompletionEvaluation | undefined;
@@ -5016,12 +5020,11 @@ export class GoalPhaseRuntime {
               const questioning = reusableDesignQuestioning({ ...original, additionalInputs: {}, projectRoot,
                 blueprintPath: observed.blueprintPath, blueprint });
               if (!questioning) continue;
-              blueprint.review_summary = { ...asRecord(blueprint.review_summary), questioning };
-              writeBackAdmission(blueprint, { projectRoot, canonicalPath: observed.blueprintPath });
+              writeBackAdmission(blueprint, { projectRoot, canonicalPath: observed.blueprintPath }, questioning);
               const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: observed.blueprintPath, blueprint,
-                blueprintIssues: validateComponentBlueprint(blueprint, { projectRoot, canonicalPath: observed.blueprintPath }),
-                questioningFindings: independentQuestioningBlockers(blueprint), phase: 'component-design', providerState: 'available' }));
-              const files = [...new Set([...workBaseFiles, ...blueprintSourceRefFiles(projectRoot, blueprint, true)])];
+                blueprintIssues: validateComponentBlueprint(blueprint, { projectRoot, canonicalPath: observed.blueprintPath, questioning: { kind: 'draft', result: questioning } }),
+                questioningResult: questioning, questioningFindings: attachedQuestioningBlockers(blueprint, questioning), phase: 'component-design', providerState: 'available' }));
+              const files = [...new Set([...workBaseFiles, ...comparableSources(blueprint)])];
               const overrides = { ...original.additionalInputs, [observed.blueprintPath]: original.beforeBlueprint };
               const inputs = designWorkSnapshot(files, overrides);
               let known = !!original.preSnapshot && !original.preSnapshot.failureReason;
@@ -5177,14 +5180,9 @@ export class GoalPhaseRuntime {
           if (purpose === 'questioning') {
             const validationIssues = question?.validationIssues ?? [];
             const blueprintIssues = observed.blueprintIssues ?? [];
-            const stale = new Set(validationIssues.length ? blueprintIssues.filter(problem =>
-              problem.id === 'component_blueprint_schema_invalid' && /^\$\.review_summary\.questioning\.items(?:\[|$)/.test(problem.path)) : []);
-            const staleIds = new Set([...stale].map(problem => `open_finding:${problem.id}@${problem.path}`));
-            const disposition = staleIds.size && observed.disposition ? resolveCurrentDisposition({ endpoint: 'request', phases: [],
-              additionalProblems: observed.disposition.problems.filter(problem => !staleIds.has(problem.id)) }) : observed.disposition;
             fs.writeFileSync(checkerResultPath, JSON.stringify({
               blueprint_sha256: createHash('sha256').update(beforeBlueprint).digest('hex'),
-              issues: [...blueprintIssues.filter(problem => !stale.has(problem)), ...validationIssues], disposition,
+              issues: [...blueprintIssues, ...validationIssues], disposition: observed.disposition,
               ...(validationIssues.length ? { questioning_original: question?.original?.source } : {}),
             }) + '\n', { encoding: 'utf8', flag: 'wx' });
           }

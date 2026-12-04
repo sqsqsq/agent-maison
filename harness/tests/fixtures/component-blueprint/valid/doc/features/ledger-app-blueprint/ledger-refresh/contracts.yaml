@@ -13,7 +13,7 @@ change_unit:
     component_id: ledger
     change_unit_id: ledger-refresh
     revision: 1
-    artifact_sha256: sha256:25d25d83c315786566fadc979ef98695ad78804e175507f4b6085a4c4942e513
+    artifact_sha256: sha256:7dfc97b335bcc39399520306ca246dbded6d5a31be0fedbea940a54dfb6460ea
     blueprint_id: ledger-app-blueprint
   predicate_mappings: []
   provide_mappings: []

@@ -54,7 +54,14 @@ function consumerFixture(f: Fixture): Fixture {
   const file = path.join(path.dirname(path.dirname(f.cuFile)), 'ledger-consumer/change-unit.yaml');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const cu = YAML.parse(fs.readFileSync(path.join(__dirname, '../fixtures/component-blueprint/valid/doc/features/ledger-app-blueprint/ledger-consumer/change-unit.yaml'), 'utf8'));
-  const walk = (value: any): void => { if (!value || typeof value !== 'object') return; if (value.artifact === 'component-blueprint@1') value.artifact_sha256 = sha256Bytes(fs.readFileSync(f.blueprintFile)); Object.values(value).forEach(walk); };
+  const bytes = fs.readFileSync(f.blueprintFile);
+  const blueprint = YAML.parse(bytes.toString('utf8'));
+  const identity = { revision: blueprint.revision, source_fingerprint: blueprint.source_fingerprint, artifact_sha256: sha256Bytes(bytes) };
+  const walk = (value: any): void => {
+    if (!value || typeof value !== 'object') return;
+    if (value.artifact === 'component-blueprint@1') Object.assign(value, identity);
+    Object.values(value).forEach(walk);
+  };
   walk(cu); for (const predicate of cu.target_predicates) predicate.verification_refs.push('acceptance:AC-1');
   fs.writeFileSync(file, YAML.stringify(cu));
   return { ...f, feature: deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-consumer'), cuFile: file };
@@ -92,7 +99,7 @@ function stageBytesWithoutSourceIdentity(text: string): string {
 }
 
 const cases: Array<{ name: string; run(f: Fixture): void }> = [
-  { name: 'reader guide polishing refreshes stamped spec and plan through real reconciliation and consumption', run(f) {
+  { name: 'graph label polishing refreshes stamped spec and plan through real reconciliation and consumption', run(f) {
     materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
     const contracts = planContracts(f); delete contracts.conventions_applied; write(f, 'contracts.yaml', contracts);
     const files = ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml'].map(name => featureFilePath(f.root, f.feature, name));
@@ -100,7 +107,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     freeze(f);
     const before = files.map(file => fs.readFileSync(file, 'utf8'));
     const bp = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
-    bp.review_summary.reader_guide = { sections: [{ section: 'solution', title: '已有设计的解释', prose: '仅补写评审说明。', source_refs: ['/design_views'] }] };
+    bp.generated_graphs[0].label = '看已提交账目如何到达界面。';
     fs.writeFileSync(f.blueprintFile, YAML.stringify(bp));
     const reconciled = reconcileChangeUnitBlueprintRefs(f.root, 'ledger-app-blueprint');
     assert.equal(reconciled.bumped.length, 1, JSON.stringify(reconciled));
@@ -125,12 +132,12 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     }
     assert.equal(YAML.parse(fs.readFileSync(files[1], 'utf8')).conventions_applied, undefined);
   } },
-  { name: 'reader guide refresh cannot launder a real ordered step change into resolved stage input', run(f) {
+  { name: 'graph label refresh cannot launder a real ordered step change into resolved stage input', run(f) {
     materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot); write(f, 'contracts.yaml', planContracts(f)); freeze(f);
     const files = ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml'].map(name => featureFilePath(f.root, f.feature, name));
     const before = files.map(file => fs.readFileSync(file));
     const bp = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
-    bp.review_summary.reader_guide = { sections: [] };
+    bp.generated_graphs[0].label = '看流程。';
     let changed = false;
     for (const view of bp.design_views) for (const flow of view.runtime_data_flows ?? []) {
       for (const state of flow.contracts?.state_management ?? []) { state.ordered_steps.push('changed persisted execution ordering'); changed = true; }

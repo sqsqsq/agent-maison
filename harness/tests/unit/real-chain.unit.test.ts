@@ -591,20 +591,21 @@ export async function cuBoundBlueprintScopeSeam(): Promise<void> {
     clearFrameworkConfigCache();
     const blockers = (): string[] => {
       const bp = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf-8'));
-      return validateComponentBlueprint(bp, { projectRoot: project.root }).filter(i => i.severity === 'BLOCKER').map(i => `${i.id}: ${i.message}`);
+      return validateComponentBlueprint(bp, { projectRoot: project.root, canonicalPath: f.blueprintFile, questioning: { kind: 'published' } }).filter(i => i.severity === 'BLOCKER').map(i => `${i.id}: ${i.message}`);
     };
     // ① changed development 节点带 `module`，解析为宿主 catalog 获准模块。
     let ids = blockers();
     assert(ids.length === 0, `合成宿主上的蓝图应无 BLOCKER：\n${ids.join('\n')}`);
     // ② 术语事实：medium 未确认 → terminology_facts_confirmed 挡；user_confirmed 后放行。
     const termFact = (method: string) => ({
-      fact_id: 'term-ledger', subject: 'term:账本', value: { canonical_module: 'ledger', confidence: 'medium', easily_confused_with: [project.module] },
-      provenance: { source_kind: 'catalog', source_ref: 'doc/module-catalog.yaml', observed_at: '2026-09-23T10:00:00+08:00', evidence_strength: 'observed', extraction_method: method },
+      kind: 'terminology_mapping', decision_id: 'term-ledger', status: 'decided_with_authority', owner: 'product-owner',
+      term: '账本', canonical_module: 'ledger', confidence: 'medium', easily_confused_with: [project.module], extraction_method: method,
+      source_ref: 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'],
     });
-    rewriteBlueprint(project.root, bp => { bp.discovery.facts.push(termFact('model_inference')); });
+    rewriteBlueprint(project.root, bp => { bp.decisions_and_gaps.decisions.push(termFact('model_inference')); });
     ids = blockers();
     assert(ids.some(id => id.startsWith('terminology_facts_confirmed')), `medium 未确认术语应被挡：${ids.join(' | ')}`);
-    rewriteBlueprint(project.root, bp => { bp.discovery.facts = bp.discovery.facts.filter((x: BlueprintRecord) => x.fact_id !== 'term-ledger'); bp.discovery.facts.push(termFact('user_confirmed')); });
+    rewriteBlueprint(project.root, bp => { bp.decisions_and_gaps.decisions = bp.decisions_and_gaps.decisions.filter((x: BlueprintRecord) => x.decision_id !== 'term-ledger'); bp.decisions_and_gaps.decisions.push(termFact('user_confirmed')); });
     ids = blockers();
     assert(ids.length === 0, `user_confirmed 后不应再挡：\n${ids.join('\n')}`);
     // ③ typed plan 投影消费 touches 派生的可修改集合：集合内 resolved，越界（宿主真实模块 FinancialCard）invalid。

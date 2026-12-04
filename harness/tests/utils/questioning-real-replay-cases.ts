@@ -176,8 +176,7 @@ export function questioningRealReplayCases() {
         .find((pair: BlueprintRecord) => pair.first === first && pair.revised === revised);
       assert(recorded.originalVersusProjectionEqual, 'capture did not compare real originals with the minimal input');
       assert.equal(evidence.r3SelectorSha256, '8b1e5d023f11fc6d9bd8638d413903fb4420a31d36210cd5931847eb6e510c65', 'R3 source differs from the preserved packet');
-      const issues = validateBlueprintQuestioning({ ...before.blueprint,
-        review_summary: { ...before.blueprint.review_summary, questioning: before.previous } });
+      const issues = validateBlueprintQuestioning(before.blueprint, before.previous);
       assert(issues.every(issue => issue.id === 'blueprint_admission_false_pass'), JSON.stringify(issues));
       const changes = dependencies(root, before, current);
       assert.deepStrictEqual(changes, asRecords(recorded.changedDependencies).map(item => item.path));
@@ -190,6 +189,13 @@ export function questioningRealReplayCases() {
         const source = String(reason.edge.witness[1].value);
         assert(!changes.includes(source), 'the shared requirements actually changed');
         assert.deepStrictEqual(before.blueprint.discovery.facts, current.blueprint.discovery.facts, 'original terminology cites these facts');
+      }
+      if (first === 3 && revised === 5) {
+        const scope = 'app_lens:capability_seams', reason = expected.reasons[scope];
+        assert.equal(reason.from, 'fact:fact-no-rdb-implementation');
+        assert(!changes.includes(String(reason.edge.witness[0].value)), 'the code source of the old fact did not change');
+        assert.deepStrictEqual(before.blueprint.app_lens.capability_seams, current.blueprint.app_lens.capability_seams);
+        reused.push(scope);
       }
       const reusedOpen = first === 15 && revised === 17 ? ['app_lens:initialization', 'relation:rel-app-deployed'] : [];
       for (const scope of reusedOpen) {

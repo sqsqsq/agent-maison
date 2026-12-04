@@ -86,6 +86,9 @@ export function prepareCompleteProject(projectRoot: string, mutateBlueprint?: (b
   const blueprintFile = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
   const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
   mutateBlueprint?.(blueprint);
+  const sourceFingerprint = fingerprintBlueprintSources(blueprint);
+  for (const result of asRecords(blueprint.derived_results)) if (result.source_fingerprint === blueprint.source_fingerprint) result.source_fingerprint = sourceFingerprint;
+  blueprint.source_fingerprint = sourceFingerprint;
   fs.writeFileSync(blueprintFile, YAML.stringify(blueprint), 'utf8');
   const blueprintHash = sha256Bytes(fs.readFileSync(blueprintFile));
   // M5A t4：unitsDir 从 features_dir 派生（prepareCompleteProject 在 custom features_dir
@@ -114,7 +117,9 @@ export function prepareCompleteProject(projectRoot: string, mutateBlueprint?: (b
     rootRef.artifact_sha256 = blueprintHash;
     rootRef.revision = blueprint.revision;
     rootRef.source_fingerprint = blueprint.source_fingerprint;
-    for (const ref of asRecords(unit.design_refs)) {
+    for (const ref of [...asRecords(unit.design_refs), ...asRecords(unit.touches).flatMap(touch => {
+      const ref = asRecord(touch.design_ref); return ref ? [ref] : [];
+    })]) {
       ref.artifact_sha256 = blueprintHash;
       ref.revision = blueprint.revision;
       ref.source_fingerprint = blueprint.source_fingerprint;
@@ -1013,7 +1018,6 @@ export function runAll(): UnitCaseResult[] {
       const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
       const decisionsAndGaps = asRecord(blueprint.decisions_and_gaps)!;
       const decisions = asRecords(decisionsAndGaps.decisions);
-      const authority = decisions.find(item => item.decision_id === 'seam-shape')!;
       decisionsAndGaps.decisions = [...decisions, {
         decision_id: 'temporary-ledger-adapter',
         kind: 'temporary_asset',
@@ -1022,7 +1026,6 @@ export function runAll(): UnitCaseResult[] {
         needed_by: 'component-closure',
         verification_refs: ['test/ledger/closure.test.ts#verifyTemporaryAsset'],
         knowledge_refs: ['doc/architecture.yaml#decision:seam-shape'],
-        provenance: clone(asRecord(authority.provenance)!),
       }];
       fs.writeFileSync(blueprintFile, YAML.stringify(blueprint), 'utf8');
       prepareCompleteProject(projectRoot);
@@ -1179,3 +1182,4 @@ export function runAll(): UnitCaseResult[] {
 
   return results;
 }
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';

@@ -32,7 +32,7 @@ import {
 const invokeAgentHeadless = bindControlledProcess(nativeInvokeAgentHeadless);
 import { createCodexTerminalScanner } from '../../scripts/utils/codex-terminal-events';
 import { extractCodexAgentMessageText } from '../../scripts/utils/codex-terminal-events';
-import { applyIndependentQuestioningOutput, parseIndependentQuestioningOutput, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { archiveIndependentQuestioningOutput, createIndependentQuestioningResult, parseIndependentQuestioningOutput, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import * as agentInvoke from '../../scripts/utils/agent-invoke';
 import { createWorkUnitExecutionContext as freezeWorkUnitExecutionContext, observeWorkUnitProviderSession, workUnitExecutionInputs, DetachedGoalPhaseExecutor, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
@@ -655,14 +655,15 @@ process.stdin.on('end',()=>{
         const stream = [preamble, message, { type: 'turn.completed' }].map(record => JSON.stringify(record)).join('\n');
         const final = extractProviderFinalText(stream, 'codex');
         assert(final === answer, 'commentary must not prefix final JSON');
-        const applied = applyIndependentQuestioningOutput(blueprint, path.join(root, 'questioning.json'), final!, 'independent-q');
+        archiveIndependentQuestioningOutput(blueprint, path.join(root, 'questioning.json'), final!);
+        const applied = createIndependentQuestioningResult({ providerId: 'independent-q', authoredBy: 'author',
+          items: parseIndependentQuestioningOutput(final!).items as Record<string, unknown>[] });
         assert(applied.provider_id === 'independent-q' && Array.isArray(applied.items), 'real questioning writer receives final JSON');
         assert(extractCodexAgentMessageText(stream) === `${preamble.item.text}\n${answer}`, 'canary keeps ordered messages');
         const onlyPreamble = [preamble, { type: 'turn.completed' }].map(record => JSON.stringify(record)).join('\n');
         fs.writeFileSync(blueprint, initial);
         let rejected = false;
-        try { applyIndependentQuestioningOutput(blueprint, path.join(root, 'missing.json'),
-          extractProviderFinalText(onlyPreamble, 'codex')!, 'independent-q'); } catch { rejected = true; }
+        try { parseIndependentQuestioningOutput(extractProviderFinalText(onlyPreamble, 'codex')!); } catch { rejected = true; }
         assert(rejected && fs.readFileSync(blueprint, 'utf8') === initial, 'commentary alone cannot write questioning');
         assert(validateBlueprintQuestioning({ review_summary: { authored_by: 'author' } })
           .some(item => item.id === 'blueprint_questioning_provider_missing'), 'existing checker keeps missing result');

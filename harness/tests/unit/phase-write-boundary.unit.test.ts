@@ -780,8 +780,8 @@ export function runAll(): UnitCaseResult[] {
       const shared = 'doc/shared-contract.yaml';
       write(f.root, shared, 'contract: original\n');
       const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
-      blueprint.provenance.source_ref = shared;
-      blueprint.design_views.find((view: { nodes?: unknown[] }) => view.nodes?.length).nodes[0].provenance.source_ref = source;
+      blueprint.design_views.find((view: { view_id: string }) => view.view_id === 'development').nodes[0].source_ref = shared;
+      blueprint.design_views.find((view: { view_id: string }) => view.view_id === 'logical').nodes[0].current_state_ref = source;
       fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint)); f.bind();
       const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: FRAMEWORK_ROOT, feature: f.feature,
         phaseOrder: CHAIN, track: 'full', profileDir: path.join(FRAMEWORK_ROOT, 'profiles/generic'), productLayerDirs: ['src'],

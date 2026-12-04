@@ -12,6 +12,8 @@ import { questioningDependencyChanges } from '../../scripts/utils/design-repair-
 import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
 import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
+import { ledgerQuestioningFixture } from './initial-questioning-fixture';
+import { BLUEPRINT_REVIEW_FORMAT } from '../../scripts/utils/blueprint-review-projection';
 import { clearFrameworkConfigCache } from '../../config';
 
 const FIXTURE_ROOT = path.resolve(__dirname, '../fixtures/component-blueprint');
@@ -28,7 +30,7 @@ export function questioningRecoveryCases() {
     const questioning = asRecord(asRecord(blueprint.review_summary)?.questioning);
     assert(questioning && asRecords(questioning.items).some(item =>
       item.scope_ref === 'terminology:current_scope_items' && item.disposition === 'open_decision'), '冻结原件含术语策展开放结论');
-    assert(validateBlueprintQuestioning(blueprint).length === 0, '原答合法并可读取');
+    assert(validateBlueprintQuestioning(blueprint, questioning).length === 0, '原答合法并可读取');
     assert(selectQuestioningScopes(blueprint, blueprint, questioning).length === 0, '同证据不再开启独立质询');
   }));
   results.push(test('3ec91fa7 reads exactly one complete independent JSON fence, including arrays', () => {
@@ -63,10 +65,10 @@ export function questioningRecoveryCases() {
       const review = path.join(path.dirname(own), 'component-blueprint.review.md');
       fs.mkdirSync(path.dirname(own), { recursive: true }); fs.writeFileSync(own, 'unchanged design input\n');
       const blueprint: BlueprintRecord = { artifact: 'component-blueprint@1', blueprint_id: 'example', component_id: 'component',
-        design_views: [{ view_id: 'runtime', runtime_data_flows: [{ flow_id: 'example-flow', initial_load: { source: 'existing contract' } }] }],
-        provenance: { source_ref: 'design_views/0/runtime_data_flows/0/initial_load' },
-        discovery: { facts: [{ provenance: { source_ref: path.relative(root, review).replace(/\\/g, '/') } }] } };
-      const header = '---\nprojection: component-blueprint-review@13\nderived_from:\n  artifact: component-blueprint@1\n  blueprint_id: example\n  component_id: component\n---\n';
+        design_views: [{ view_id: 'runtime', source_ref: 'design_views/0/runtime_data_flows/0/initial_load',
+          verification_refs: [path.relative(root, review).replace(/\\/g, '/')],
+          runtime_data_flows: [{ flow_id: 'example-flow', initial_load: { source: 'existing contract' } }] }] };
+      const header = '---\nprojection: ' + BLUEPRINT_REVIEW_FORMAT + '\nderived_from:\n  artifact: component-blueprint@1\n  blueprint_id: example\n  component_id: component\n---\n';
       fs.writeFileSync(review, header + 'previous review display\n');
       const pre = capturePhaseInvocationSnapshot({ projectRoot: root, protectedRoots: ['doc'], executionRole: 'verifier' });
       fs.writeFileSync(review, header + 'refreshed questioning display\n');
@@ -75,32 +77,37 @@ export function questioningRecoveryCases() {
       assert(questioningDependencyChanges(root, missing, pre, own).length === 1, '无法解析的内部位置被无依据忽略');
       fs.writeFileSync(review, '# actual unrelated source document\n');
       assert(questioningDependencyChanges(root, blueprint, pre, own).some(item => item.path === review), '非同源投影的新输入被忽略');
+      const referenceOnly = clone(blueprint);
+      delete asRecords(referenceOnly.design_views)[0].source_ref;
+      delete asRecords(referenceOnly.design_views)[0].verification_refs;
       const external = path.join(path.dirname(root), 'declared-sdk.d.ts');
       const previous = { items: [{ scope_ref: 'view:runtime', evidence_refs: [external + '#method'] }] };
-      const unknown = questioningDependencyChanges(root, { ...blueprint, discovery: {} }, pre, own, undefined, previous);
+      const unknown = questioningDependencyChanges(root, referenceOnly, pre, own, undefined, previous);
       assert(unknown.length === 1 && questioningEvidencePath(unknown[0].path) === questioningEvidencePath(external)
         && unknown[0].exists === undefined && unknown[0].state === 'unknown' && unknown[0].sha256 === null, '仓外证据必须保留未知，不能擅自读取或声称不存在');
-      const outside = questioningDependencyChanges(root, { ...blueprint, discovery: {} }, pre, own, undefined,
+      const outside = questioningDependencyChanges(root, referenceOnly, pre, own, undefined,
         { items: [{ scope_ref: 'view:runtime', evidence_refs: ['../declared-sdk.d.ts#method'] }] });
       assert(outside.length === 1 && outside[0].state === 'unknown', '仓外相对引用不能静默丢失');
       const internalRef = '/design_views/0/runtime_data_flows/0/initial_load';
-      assert(questioningDependencyChanges(root, { ...blueprint, discovery: {} }, pre, own, undefined,
+      assert(questioningDependencyChanges(root, referenceOnly, pre, own, undefined,
         { items: [{ scope_ref: 'view:runtime', evidence_refs: [internalRef] }] }).length === 0,
       '合法 JSON Pointer 被当作 Windows 盘根或 POSIX 绝对文件');
       const sameName = path.join(root, internalRef);
       fs.mkdirSync(path.dirname(sameName), { recursive: true }); fs.writeFileSync(sameName, 'an actual separate dependency');
       const actualPath = path.relative(root, sameName).replace(/\\/g, '/');
-      assert(questioningDependencyChanges(root, { ...blueprint, discovery: {} }, pre, own, undefined,
+      assert(questioningDependencyChanges(root, referenceOnly, pre, own, undefined,
         { items: [{ scope_ref: 'view:runtime', evidence_refs: [internalRef, actualPath + '#content'] }] })
         .some(item => item.path === sameName && item.exists === true), '同名真实文件依赖被内部引用吞掉');
-      const posix = questioningDependencyChanges(root, { ...blueprint, discovery: {}, provenance: {} }, pre, own, undefined,
+      const posix = questioningDependencyChanges(root, referenceOnly, pre, own, undefined,
         { items: [{ scope_ref: 'view:runtime', evidence_refs: ['/external/sdk/read-only.md'] }] });
       assert(posix.length === 1 && posix[0].state === 'unknown', '外部 POSIX 绝对引用被当作蓝图指针');
       assert(questioningEvidencePath('D:\\sdk\\api.d.ts:12#method') === 'd:/sdk/api.d.ts', 'Windows盘符被当成协议或行号');
       const canonical = 'doc/features/example/blueprint/component-blueprint.yaml';
-      const self = { ...blueprint, discovery: {}, provenance: { source_ref: canonical + '#/design_views/0' } };
+      const self = clone(referenceOnly);
+      asRecords(self.design_views)[0].source_ref = canonical + '#/design_views/0';
       assert(questioningDependencyChanges(root, self, pre, path.join(root, 'candidate.yaml')).length === 0, '同一蓝图的canonical引用被当作整文件变动');
-      assert(questioningDependencyChanges(root, { ...self, provenance: { source_ref: path.join(root, canonical) + '#/design_views/0' } }, pre,
+      asRecords(self.design_views)[0].source_ref = path.join(root, canonical) + '#/design_views/0';
+      assert(questioningDependencyChanges(root, self, pre,
         path.join(root, 'candidate.yaml')).length === 0, 'canonical绝对引用的盘符大小写不能改变对象身份');
     } finally { assert(root.startsWith(fs.realpathSync(os.tmpdir()) + path.sep), '临时根越界'); fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   }));
@@ -114,12 +121,12 @@ export function questioningRecoveryCases() {
       const blueprint = JSON.parse(fs.readFileSync(path.join(root, `questioning-i${number}-scopes.json`), 'utf8'));
       const original = parseIndependentQuestioningOutput(bytes.toString('utf8'));
       const normalized = mergeIndependentQuestioningResult(blueprint, original, 'actual-independent');
-      const errors = validateBlueprintQuestioning({ ...blueprint, review_summary: { ...blueprint.review_summary, questioning: normalized } });
+      const errors = validateBlueprintQuestioning(blueprint, normalized);
       assert(errors.every(error => error.id === 'blueprint_admission_false_pass'), JSON.stringify(errors));
       assert(asRecords(normalized.items).length === requiredQuestioningScopes(blueprint).size, '未恢复完整唯一覆盖');
       if (number === 2) assert(asRecords(normalized.items).some(item => item.scope_ref === 'flow:flow-card-open-run'), '唯一flow地址未归一');
       if (number === 5) {
-        const denied = independentQuestioningBlockers({ review_summary: { questioning: normalized } }).map(item => item.scope_ref).sort();
+        const denied = independentQuestioningBlockers(normalized).map(item => item.scope_ref).sort();
         assert(JSON.stringify(denied) === JSON.stringify(['app_lens:feature_flags', 'app_lens:initialization', 'flow:flow-card-open-run', 'view:development', 'view:scenarios'].sort()), '真实五条否定丢失');
         const conflict = clone(original);
         const placeholder = asRecords(conflict.items).find(item => item.owner === item.question && asRecord(item.provenance)?.evidence_strength === 'unknown')!;
@@ -131,7 +138,7 @@ export function questioningRecoveryCases() {
 
   results.push(test('7d2c49e8 questioning attaches unique signed bare scopes and sends unattached denials back to verification', () => {
     const blueprint = validBlueprint();
-    const prior = asRecord(asRecord(blueprint.review_summary)?.questioning)!;
+    const prior = ledgerQuestioningFixture();
     const ref = 'view:logical', flow = 'flow:ledger-refresh-flow';
     const signed = readSignedQuestioningScopes(renderQuestioningResultInstructions(blueprint, 'independent-q', [ref]));
     assert(signed?.size === 1 && signed.get(ref)?.kind === 'view', 'scope must come from the frozen request lines');
@@ -148,35 +155,35 @@ export function questioningRecoveryCases() {
     const conflict = normalizeQuestioningItems(blueprint, [answer, { ...answer, scope_ref: ref, disposition: 'answered_with_evidence' }], signed);
     assert(conflict.length === 2 && conflict[0].scope_ref === 'logical', 'conflicting claims must retain their original attachment');
     const report = mergeIndependentQuestioningResult(blueprint, { items: [forged] }, 'independent-q', undefined, undefined, undefined, signed);
-    const current = { ...blueprint, review_summary: { ...asRecord(blueprint.review_summary), questioning: report } };
     const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot: FIXTURE_ROOT,
-      blueprintPath: path.join(FIXTURE_ROOT, 'component-blueprint.yaml'), blueprint: current, blueprintIssues: validateBlueprintQuestioning(current),
-      questioningFindings: independentQuestioningBlockers(current) }));
+      blueprintPath: path.join(FIXTURE_ROOT, 'component-blueprint.yaml'), blueprint, blueprintIssues: validateBlueprintQuestioning(blueprint, report),
+      questioningResult: report, questioningFindings: independentQuestioningBlockers(report) }));
     assert(disposition.completionBlocking.some(problem => problem.id.includes('blueprint_questioning_scope_invalid'))
       && disposition.completionBlocking.every(problem => problem.action === 'verify'), 'unattached denial must keep the verification gap without becoming author work');
   }));
 
   results.push(test('a920 independent questioning scopes follow structural dependencies and retain item original references', () => {
     const before = validBlueprint(), current = clone(before);
-    const previous = asRecord(asRecord(before.review_summary)?.questioning)!;
+    const previous = ledgerQuestioningFixture();
     for (const item of asRecords(previous.items)) item.review_original = { path: 'original-q.json', sha256: 'old-source' };
     const view = asRecords(current.design_views).find(item => item.view_id === 'scenarios')!;
     view.purpose = '仅场景视图内的真实变更';
     const selected = selectQuestioningScopes(before, current, previous);
     assert(selected.includes('view:scenarios') && selected.length < requiredQuestioningScopes(current).size, JSON.stringify(selected));
-    const guideBefore = clone(before), guideAfter = clone(before);
-    asRecord(guideBefore.review_summary)!.reader_guide = { source_digest: 'old', sections: [] };
-    asRecord(guideAfter.review_summary)!.reader_guide = { source_digest: 'new', sections: [] };
-    assert(selectQuestioningScopes(guideBefore, guideAfter, previous).length === 0, '说明摘要刷新冒充全设计变更');
-    asRecord(guideAfter.review_summary)!.reader_guide = { source_digest: 'new', sections: [{ prose: '只改运行时说明', source_refs: ['/design_views/1'] }] };
-    const guideScopes = selectQuestioningScopes(guideBefore, guideAfter, previous);
-    assert(guideScopes.length === 1 && guideScopes[0] === 'view:runtime', '说明改动未沿实际来源定位');
+    const graphBefore = clone(before), graphAfter = clone(before);
+    graphBefore.generated_graphs = [{ graph_id: 'test-scenario', format: 'mermaid', source_view_id: 'scenarios',
+      label: '旧看点', content: 'flowchart LR\n  Start --> Success' }];
+    graphAfter.generated_graphs = [{ ...asRecords(graphBefore.generated_graphs)[0], label: '新看点' }];
+    assert(selectQuestioningScopes(graphBefore, graphAfter, previous).length === 0, '图题润色不重签');
+    asRecords(graphAfter.generated_graphs)[0].content = 'flowchart LR\n  Start --> Failure';
+    const graphScopes = selectQuestioningScopes(graphBefore, graphAfter, previous);
+    assert(graphScopes.length === 1 && graphScopes[0] === 'view:scenarios', '旅程图改动沿视图定位');
     const fresh = asRecords(previous.items).filter(item => selected.includes(String(item.scope_ref))).map(item => ({ ...item, answer: '已独立复核改动', review_original: { path: 'forged', sha256: 'forged' } }));
     const result = mergeIndependentQuestioningResult(current, { items: fresh }, 'independent-q', previous, selected, { path: 'next-q.json', sha256: 'new-source' });
-    assert(validateBlueprintQuestioning({ ...current, review_summary: { ...asRecord(current.review_summary), questioning: result } }).length === 0, '局部交回未合并完整清单');
+    assert(validateBlueprintQuestioning(current, result).length === 0, '局部交回未合并完整清单');
     for (const item of asRecords(result.items)) assert(asRecord(item.review_original)?.path === (selected.includes(String(item.scope_ref)) ? 'next-q.json' : 'original-q.json'), '把复用项冒充本轮新评');
     const missing = mergeIndependentQuestioningResult(current, { items: [] }, 'independent-q', previous, selected);
-    assert(validateBlueprintQuestioning({ ...current, review_summary: { ...asRecord(current.review_summary), questioning: missing } }).some(error => error.id === 'blueprint_questioning_coverage_missing'), '缺少本轮复核仍放行');
+    assert(validateBlueprintQuestioning(current, missing).some(error => error.id === 'blueprint_questioning_coverage_missing'), '缺少本轮复核仍放行');
     const reopened = clone(previous); asRecords(reopened.items)[0].disposition = 'blocker';
     assert(selectQuestioningScopes(before, before, reopened).includes(String(asRecords(reopened.items)[0].scope_ref)), '真实否决被静默复用');
     const source = String(asRecord(asRecords(previous.items)[0].provenance)?.source_ref);
@@ -192,7 +199,7 @@ export function questioningRecoveryCases() {
     assert(consumers.includes(`flow:${flow.flow_id}`) && consumers.includes('view:runtime') && consumers.includes('app_lens:ui_refresh'), '显式关联消费者没有纳入复核');
     const extra = asRecords(previous.items).find(item => !selected.includes(String(item.scope_ref)))!;
     const withNewEvidence = mergeIndependentQuestioningResult(current, { items: [...fresh, { ...extra, disposition: 'blocker', answer: '本轮具体新证据', verification_refs: ['#/design_views/1/evolution_impact'] }] }, 'independent-q', previous, selected);
-    assert(independentQuestioningBlockers({ review_summary: { questioning: withNewEvidence } }).length === 1, '新独立异议没有重开');
+    assert(independentQuestioningBlockers(withNewEvidence).length === 1, '新独立异议没有重开');
   }));
 
   results.push(test('a920 global authority changes follow typed identities, old and new consumers and transitive scope references', () => {
@@ -207,12 +214,12 @@ export function questioningRecoveryCases() {
         decisions_and_gaps: { decisions: [], gaps: [] }, contracts: [], discovery: { facts: [] },
         quality_attributes: [], data_domains: [], app_lens: { ui_refresh: { flow_ref: 'flow:target-flow' } },
       };
-      const provenance = clone(validBlueprint().provenance);
+      const provenance = { source_ref: 'src/original.ts', evidence_strength: 'observed' };
       const previous: BlueprintRecord = { status: 'complete', provider_id: 'independent', isolated_context: true, writes_ssot: false,
         items: [...requiredQuestioningScopes(before)].map(([ref, kind]) => ({ question_id: `q-${ref}`, scope_ref: ref, scope_kind: kind,
           question: '核实该范围', owner: 'independent', disposition: 'answered_with_evidence', answer: '已核实',
           evidence_refs: ['src/original.ts'], verification_refs: ['verify:scope'], provenance })) };
-      assert(validateBlueprintQuestioning({ ...before, review_summary: { questioning: previous } }).length === 0, '测试前轮质询无效');
+      assert(validateBlueprintQuestioning(before, previous).length === 0, '测试前轮质询无效');
       return { before, previous };
     };
     const expect = (actual: string[], expected: string[], why: string): void => {
@@ -221,14 +228,13 @@ export function questioningRecoveryCases() {
     {
       const { before, previous } = sample();
       asRecords(previous.items).find(item => item.scope_ref === 'flow:target-flow')!.disposition = 'open_decision';
-      before.review_summary = { reader_guide: { source_digest: 'before', sections: [
-        { section: 'flows', prose: '数据流原说明', source_refs: ['/design_views/1/runtime_data_flows/0'] },
-      ] } };
+      before.generated_graphs = [{ graph_id: 'runtime-sequence', format: 'mermaid', source_view_id: 'runtime',
+        label: '旧看点', node_refs: ['view:runtime/flow:target-flow'], content: 'sequenceDiagram\n  A->>B: save' }];
       const current = clone(before);
-      current.review_summary.reader_guide.source_digest = 'after';
-      expect(selectQuestioningScopes(before, current, previous), [], '只有摘要刷新可沿用原开放结论');
-      current.review_summary.reader_guide.sections[0].prose = '数据流说明改变';
-      expect(selectQuestioningScopes(before, current, previous), ['view:runtime', 'flow:target-flow'], '说明变化追加其运行时视图');
+      current.generated_graphs[0].label = '新标题';
+      expect(selectQuestioningScopes(before, current, previous), [], '图题润色可沿用原开放结论');
+      current.generated_graphs[0].content = 'sequenceDiagram\n  A->>B: clear';
+      expect(selectQuestioningScopes(before, current, previous), ['view:runtime', 'flow:target-flow', 'app_lens:ui_refresh'], '时序图改动影响实际拥有者及其显式消费者');
     }
     {
       const { before, previous } = sample();
@@ -245,7 +251,6 @@ export function questioningRecoveryCases() {
       { section: 'decisions_and_gaps', key: 'decisions', id: 'decision_id', kind: 'decision' },
       { section: 'decisions_and_gaps', key: 'gaps', id: 'gap_id', kind: 'gap' },
       { key: 'contracts', id: 'contract_id', kind: 'contract' },
-      { section: 'discovery', key: 'facts', id: 'fact_id', kind: 'fact' },
       { key: 'quality_attributes', id: 'qa_id', kind: 'qa' },
       { key: 'data_domains', id: 'data_domain_id', kind: 'data-domain' },
     ];
@@ -296,10 +301,10 @@ export function questioningRecoveryCases() {
     }
     {
       const { before, previous } = sample();
-      before.discovery.facts = [{ fact_id: 'source-fact', value: 'old', provenance: { source_ref: 'src/authority.ts' } }];
+      before.decisions_and_gaps.decisions = [{ decision_id: 'source-decision', value: 'old', source_ref: 'src/authority.ts' }];
       asRecords(before.design_views)[0].evidence_refs = ['src/authority.ts#object'];
       asRecords(before.design_views)[3].summary = '正文碰巧提及 src/authority.ts';
-      const current = clone(before); current.discovery.facts[0].value = 'new';
+      const current = clone(before); current.decisions_and_gaps.decisions[0].value = 'new';
       expect(selectQuestioningScopes(before, current, previous), ['view:logical'], '结构化证据文件边，不读正文提及');
       delete asRecords(current.design_views)[0].evidence_refs;
       delete asRecords(before.design_views)[0].evidence_refs;
@@ -307,7 +312,7 @@ export function questioningRecoveryCases() {
       expect(selectQuestioningScopes(before, current, previous), ['view:development'], '原质询独立证据文件边');
       asRecords(previous.items).find(item => item.scope_ref === 'view:development')!.evidence_refs = ['other/authority.ts'];
       expect(selectQuestioningScopes(before, current, previous), [...requiredQuestioningScopes(current).keys()], '另一目录同名文件或正文提及不能证明来源消费');
-      before.discovery.facts[0].provenance.source_ref = 'authority.yaml'; current.discovery.facts[0].provenance.source_ref = 'authority.yaml';
+      before.decisions_and_gaps.decisions[0].source_ref = 'authority.yaml'; current.decisions_and_gaps.decisions[0].source_ref = 'authority.yaml';
       asRecords(previous.items).find(item => item.scope_ref === 'view:development')!.evidence_refs = ['authority.yaml'];
       expect(selectQuestioningScopes(before, current, previous), ['view:development'], '根目录合法来源文件仍可定位');
     }
@@ -375,15 +380,14 @@ export function questioningRecoveryCases() {
     }
     for (const shape of [
       { key: 'data_domains', id: 'data_domain_id', value: 'card_records', ref: 'data_domain:card_records' },
-      { key: 'facts', id: 'fact_id', value: 'term:银行卡开卡', ref: 'fact:term:银行卡开卡' },
+      { key: 'data_domains', id: 'data_domain_id', value: '银行卡开卡', ref: 'data_domain:银行卡开卡' },
     ]) {
       const { before, previous } = sample();
-      const container = shape.key === 'facts' ? before.discovery : before;
-      container[shape.key] = [{ [shape.id]: shape.value, value: 'old', source_ref: 'doc/req.md' }];
+      before[shape.key] = [{ [shape.id]: shape.value, value: 'old', source_ref: 'doc/req.md' }];
       asRecords(before.design_views)[0].evidence_refs = ['doc/req.md'];
       asRecords(asRecords(before.design_views)[1].runtime_data_flows)[0].authority_refs = [shape.ref];
-      const current = clone(before), nextContainer = shape.key === 'facts' ? current.discovery : current;
-      nextContainer[shape.key][0].value = 'new';
+      const current = clone(before);
+      current[shape.key][0].value = 'new';
       expect(selectQuestioningScopes(before, current, previous), ['view:runtime', 'flow:target-flow', 'app_lens:ui_refresh'], '真实有类型引用不能因下划线类型/中文ID丢失强消费边');
     }
     {
@@ -422,7 +426,7 @@ export function questioningRecoveryCases() {
     }
     {
       const { before, previous } = sample(), current = clone(before);
-      current.generated_graphs = [{ graph_id: 'new-projection', content: 'flowchart LR; a-->b' }];
+      current.derived_results = [{ result_id: 'new-projection', status: 'current' }];
       expect(selectQuestioningScopes(before, current, previous), [], '派生图更新不冒充权威变动');
       asRecords(previous.items).find(item => item.scope_ref === 'view:scenarios')!.disposition = 'blocker';
       expect(selectQuestioningScopes(before, current, previous), ['view:scenarios'], '派生图变化不能切断真实阻断');

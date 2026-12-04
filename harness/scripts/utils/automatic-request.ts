@@ -224,7 +224,9 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
   if (!options.readonly) {
     fs.mkdirSync(reportDir, { recursive: true });
     const canonicalBlueprint = componentBlueprintPath(root, options.blueprintId);
-    const designTarget = previous?.design_target ?? (!fs.existsSync(canonicalBlueprint) ? path.relative(root, canonicalBlueprint).replace(/\\/g, '/') : undefined);
+    const relativeBlueprint = path.relative(root, canonicalBlueprint).replace(/\\/g, '/');
+    const namedByUser = nativeUsers.some(user => user.text.replace(/\\/g, '/').includes(relativeBlueprint));
+    const designTarget = previous?.design_target ?? (!fs.existsSync(canonicalBlueprint) || namedByUser ? relativeBlueprint : undefined);
     const raw = { schema_version: '1.0', phase: 'component-design', requested_result: origin?.manifest.requirement ?? intake?.user.text ?? '设计原请求来源未核',
       targets: { files: intake?.targets ?? options.targets ?? [], tests: [] }, baseline: previous?.baseline ?? { head: 'WORKTREE' },
       inputs: {}, allowed_test_writes: [], requirement_sources: sourceRefs, ...(designTarget ? { design_target: designTarget } : {}), ...(origin ? { origin_request: origin.reference } : {}),

@@ -329,11 +329,15 @@ function candidateAuthority(projectRoot: string, snapshot: ReturnType<typeof loa
     const { refreshBlueprintFingerprints } = require('./design-repair-unattended') as typeof import('./design-repair-unattended');
     refreshBlueprintFingerprints(blueprint);
   }
-  const context = { projectRoot, canonicalPath: snapshot.canonicalPath, sourceCache: new Map([[path.resolve(snapshot.canonicalPath), blueprint]]) };
+  const context = { projectRoot, canonicalPath: snapshot.canonicalPath, sourceCache: new Map([[path.resolve(snapshot.canonicalPath), blueprint]]),
+    questioning: { kind: draft ? 'deferred' as const : 'published' as const } };
+  if (draft) {
+    const review = asRecord(blueprint.review_summary);
+    if (review) delete review.questioning;
+  }
   const checks = draft ? validateComponentBlueprintUpstream(blueprint, context) : validateComponentBlueprint(blueprint, context);
   const pendingQuestioning = draft || checks.some(issue => issue.id.startsWith('blueprint_questioning_'));
-  const issues: ChangeUnitPrecheckIssue[] = checks.filter(issue => issue.severity === 'BLOCKER' && !(draft
-    && (issue.id.startsWith('blueprint_questioning_') || issue.path.startsWith('$.review_summary.questioning.'))))
+  const issues: ChangeUnitPrecheckIssue[] = checks.filter(issue => issue.severity === 'BLOCKER')
     .map(issue => ({ owner: 'blueprint', code: issue.id, message: `${issue.path}: ${issue.message}` }));
   return { authority: { snapshot: identitySource, blueprint, resolve: (_root, ref) => resolveBlueprintCandidateRefFromLoaded(identitySource, blueprint, ref) }, issues, pendingQuestioning };
 }

@@ -50,6 +50,7 @@ import { ownersForAddress } from '../../scripts/utils/change-unit-addressing';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const sha = (file: string) => 'sha256:' + createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const fixtureEvidence = { source_ref: 'requirements/ledger.md#REQ-LEDGER-REFRESH', evidence_strength: 'authoritative' };
 export function fixture(root = fs.mkdtempSync(path.join(os.tmpdir(), 'blueprint-skill-'))): { root: string; feature: string; blueprintFile: string; cuFile: string; bind(): void } {
   fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
   const read = (name: string) => YAML.parse(fs.readFileSync(path.join(__dirname, '../fixtures/blueprint-design-inputs', name + '.yaml'), 'utf8'));
@@ -62,21 +63,32 @@ export function fixture(root = fs.mkdtempSync(path.join(os.tmpdir(), 'blueprint-
   for (const predicate of cu.target_predicates) predicate.verification_refs.push('acceptance:AC-1');
   fs.writeFileSync(cuFile, YAML.stringify(cu));
   const first = asRecord(resolveBlueprintTarget(blueprint, cu.design_refs[0].target))!;
-  first.provenance = { ...asRecord(first.provenance), evidence_strength: 'authoritative' };
+  first.provenance = fixtureEvidence;
   first.acceptance = acceptance;
   first.contracts = read('contracts');
   const flowRef = cu.design_refs.find((ref: ComponentBlueprintRef) => ref.target.kind === 'flow');
   const flow = asRecord(resolveBlueprintTarget(blueprint, flowRef.target))!;
-  flow.provenance = { ...asRecord(flow.provenance), evidence_strength: 'authoritative' };
+  flow.provenance = fixtureEvidence;
   flow.contracts = read('runtime');
   first.use_cases = read('use-cases');
   fs.writeFileSync(blueprintFile, YAML.stringify(blueprint));
   const bind = () => {
     const record = YAML.parse(fs.readFileSync(cuFile, 'utf8'));
+    const current = YAML.parse(fs.readFileSync(blueprintFile, 'utf8'));
+    const sourceFingerprint = fingerprintBlueprintSources(current);
+    if (sourceFingerprint !== current.source_fingerprint) {
+      const previous = current.source_fingerprint;
+      current.source_fingerprint = sourceFingerprint;
+      for (const derived of asRecords(current.derived_results)) if (derived.source_fingerprint === previous) derived.source_fingerprint = sourceFingerprint;
+      fs.writeFileSync(blueprintFile, YAML.stringify(current));
+    }
     const fingerprint = sha(blueprintFile);
     const walk = (value: unknown): void => {
       if (!value || typeof value !== 'object') return;
-      if ((value as BlueprintRecord).artifact === 'component-blueprint@1') (value as BlueprintRecord).artifact_sha256 = fingerprint;
+      if ((value as BlueprintRecord).artifact === 'component-blueprint@1') {
+        (value as BlueprintRecord).artifact_sha256 = fingerprint;
+        (value as BlueprintRecord).source_fingerprint = sourceFingerprint;
+      }
       for (const child of Object.values(value)) walk(child);
     };
     walk(record); fs.writeFileSync(cuFile, YAML.stringify(record));
@@ -392,7 +404,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const contract = resolveBlueprintTarget(blueprint, target.target);
     contract.acceptance = { criteria: [{ id: 'OWNER-ONLY-AC', description: 'Only the original owner delivers this contract addition.' }] };
     contract.contracts = { files: ['src/owner/NewContract.ts'] };
-    contract.provenance = { ...asRecord(contract.provenance), evidence_strength: 'authoritative' };
+    contract.provenance = { ...fixtureEvidence, ...asRecord(contract.provenance), evidence_strength: 'authoritative' };
     const after = selectBlueprintSkillContent(blueprint, current);
     assert.deepEqual(after.acceptance, before.acceptance);
     assert.deepEqual(after.contracts, before.contracts);
@@ -424,7 +436,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     scenario.acceptance = { criteria: [{ id: 'SIBLING-AC', description: 'A different CU delivers this.' }] };
     scenario.contracts = { files: ['src/sibling/Screen.ets'] };
     scenario.use_cases = { use_cases: [{ id: 'SIBLING-UC' }] };
-    scenario.provenance = { ...asRecord(scenario.provenance), evidence_strength: 'authoritative' };
+    scenario.provenance = { ...fixtureEvidence, ...asRecord(scenario.provenance), evidence_strength: 'authoritative' };
     const after = selectBlueprintSkillContent(blueprint, published);
     assert.deepEqual(after.contracts, before.contracts);
     assert.deepEqual(after.acceptance, before.acceptance);
@@ -506,7 +518,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const second = asRecord(resolveBlueprintTarget(doc, cu.design_refs[1].target))!;
     first.acceptance = { criteria: [{ id: 'invalid_otp', expected_result: 'reject the request' }] };
     second.acceptance = { criteria: [{ id: 'invalid_otp', expected_result: 'accept the request' }] };
-    second.provenance = { ...asRecord(second.provenance), evidence_strength: 'authoritative' };
+    second.provenance = { ...fixtureEvidence, ...asRecord(second.provenance), evidence_strength: 'authoritative' };
     second.contracts = { version: 'contradictory-contract-version' };
     fs.writeFileSync(f.blueprintFile, YAML.stringify(doc)); f.bind();
     const before = fs.readFileSync(f.blueprintFile);
@@ -651,7 +663,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const flowRef = unit.design_refs.find(ref => ref.target.kind === 'flow')!;
     const owner = resolveBlueprintTarget(blueprint, ownerRef.target);
     const flow = resolveBlueprintTarget(blueprint, flowRef.target);
-    owner.provenance = { ...asRecord(owner.provenance), evidence_strength: 'authoritative' };
+    owner.provenance = { ...fixtureEvidence, ...asRecord(owner.provenance), evidence_strength: 'authoritative' };
     const method = { name: 'insertOpenedCard', params: [{ name: 'record', type: 'WalletCard' }], return: 'Promise<boolean>', async: true };
     owner.contracts = { ...asRecord(owner.contracts), interfaces: [{ class: 'WalletCardRepository', methods: [method] }] };
     const methodRef = `interface:view:development/node:${ownerRef.target.id}/WalletCardRepository#insertOpenedCard`;
@@ -697,7 +709,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
       const findings: BlueprintContentError[] = [];
       const merged = mergeBlueprintTargetContent(documents.map((acceptance, index) => ({
         ref: { blueprint_id: 'ledger', target: { kind: 'node', view_id: 'logical', id: `source-${index}` } },
-        target: { acceptance, provenance: { evidence_strength: 'authoritative' } },
+        target: { acceptance, provenance: fixtureEvidence },
       })), 'acceptance', error => {
         assert(error instanceof BlueprintContentError);
         findings.push(error);
@@ -723,7 +735,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const flowRef = unit.design_refs.find(ref => ref.target.kind === 'flow')!;
     const owner = resolveBlueprintTarget(blueprint, ownerRef.target);
     const flow = resolveBlueprintTarget(blueprint, flowRef.target);
-    owner.provenance = { ...asRecord(owner.provenance), evidence_strength: 'authoritative' };
+    owner.provenance = { ...fixtureEvidence, ...asRecord(owner.provenance), evidence_strength: 'authoritative' };
     const load = { name: 'load', params: [], return: 'Promise<LedgerEntry[]>', async: true };
     owner.contracts = { ...asRecord(owner.contracts), interfaces: [{ class: 'LedgerRepository', methods: [load, { name: 'count', params: [], return: 'number', async: false }] }] };
     const short = { name: 'load', params: [], returns: 'LedgerEntry[]', async: true };
@@ -845,6 +857,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     criterion.description = description.replace('committed ledger', 'committed\nledger');
     Object.assign(boundary, { device_focus: undefined });
     const untraced = asRecords(asRecords(doc.design_views).find(view => view.view_id === 'development')?.nodes)[0];
+    untraced.provenance = fixtureEvidence;
     untraced.acceptance = { ...asRecord(untraced.acceptance), criteria: [structuredClone(criterion)] };
     const good = inspect();
     assert(good.ready_for_questioning, JSON.stringify(good.issues));
@@ -857,6 +870,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const development = asRecords(draft.design_views).find(view => view.view_id === 'development')!;
     const nodes = asRecords(development.nodes);
     development.nodes = [...nodes, { ...nodes[0], node_id: 'ledger-resources', label: 'Ledger resources', delta: 'Add resource' }];
+    draft.source_fingerprint = fingerprintBlueprintSources(draft);
+    for (const row of asRecords(draft.derived_results)) row.source_fingerprint = draft.source_fingerprint;
     const candidate = { providerId: original.provenance.extraction_method, artifact: original };
     const amended = structuredClone(candidate);
     amended.artifact.design_refs.push({ ...original.component_blueprint_ref, target: { kind: 'node', view_id: 'development', id: 'ledger-resources' } });
@@ -886,7 +901,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert(pendingDefect.decomposition_followup?.some(issue => issue.code === 'change_unit_candidate_provider_provenance_missing'), JSON.stringify(pendingDefect));
     fs.writeFileSync(pendingPath, originalBytes);
     fs.copyFileSync(draftPath, f.blueprintFile);
-    const bind = (item: typeof candidate) => JSON.parse(JSON.stringify(item).split(initial.artifactSha256).join(sha(f.blueprintFile))) as ChangeUnitCandidateInput;
+    const bind = (item: typeof candidate) => JSON.parse(JSON.stringify(item).split(initial.artifactSha256).join(sha(f.blueprintFile))
+      .split(String(initial.blueprint.source_fingerprint)).join(String(draft.source_fingerprint))) as ChangeUnitCandidateInput;
     assert.throws(() => acceptChangeUnitCandidates(f.root, [candidate, ...others].map(bind)), /ledger-resources/);
     assert(!fs.existsSync(f.cuFile));
     acceptChangeUnitCandidates(f.root, [amended, ...others].map(bind));
@@ -898,13 +914,12 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const doc = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
     const cu = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', 'ledger-refresh').changeUnit);
     const node = asRecord(resolveBlueprintTarget(doc, { kind: 'node', view_id: 'development', id: 'ledger-module' }))!;
-    asRecord(node.provenance)!.evidence_strength = 'authoritative';
+    node.provenance = { ...fixtureEvidence };
     node.contracts = { components: [{ name: 'LedgerPanel', module: 'LedgerModule', kind: 'component', file: 'src/ledger/LedgerPanel.ets' }],
       files: ['src/ledger/LedgerPanel.ets'] };
     const decision = { decision_id: 'ledger-panel-selection', kind: 'component_asset_selection', target_ref: 'view:development/node:ledger-module',
       status: 'answered_with_evidence', asset_resolution: 'custom', rationale: 'The scoped presentation has no shared implementation.',
-      owner: 'component-design', verification_refs: ['planned:test/ledger/LedgerFeature.test.ets'],
-      provenance: { ...asRecord(node.provenance), source_ref: 'doc/component-index.yaml' } };
+      owner: 'component-design', verification_refs: ['planned:test/ledger/LedgerFeature.test.ets', 'doc/component-index.yaml'] };
     doc.decisions_and_gaps.decisions.push(decision);
     const ref: ComponentBlueprintRef = { ...cu.component_blueprint_ref, target: { kind: 'decision', id: decision.decision_id } };
     cu.design_refs.push(ref);
@@ -931,9 +946,11 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.deepEqual([fs.readFileSync(f.blueprintFile), fs.readFileSync(f.cuFile)], before, '候选预检不得发布或重签canonical');
 
     // Formal Feature mapping drift belongs to the Feature writer, even when its design is already published.
-    const { refreshBlueprintFingerprints, writeBackAdmission } = require('../../scripts/utils/design-repair-unattended') as typeof import('../../scripts/utils/design-repair-unattended');
+    const { refreshBlueprintFingerprints, publishBlueprintQuestioning } = require('../../scripts/utils/design-repair-unattended') as typeof import('../../scripts/utils/design-repair-unattended');
     doc.providers.find((provider: any) => provider.provider_id === 'component-assets').available = true;
-    refreshBlueprintFingerprints(doc); writeBackAdmission(doc, { projectRoot: f.root, canonicalPath: f.blueprintFile });
+    refreshBlueprintFingerprints(doc);
+    const answer = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
+    publishBlueprintQuestioning(doc, answer, doc.review_summary.questioning, { projectRoot: f.root, canonicalPath: f.blueprintFile });
     for (const pointer of [cu.component_blueprint_ref, ...cu.design_refs, ...cu.touches.map(touch => touch.design_ref)]) pointer.source_fingerprint = doc.source_fingerprint;
     fs.writeFileSync(f.blueprintFile, YAML.stringify(doc)); fs.writeFileSync(f.cuFile, YAML.stringify(cu)); f.bind();
     const published = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', 'ledger-refresh').changeUnit);
@@ -1016,7 +1033,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const doc = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
     const target = cuFile.design_refs.find((ref: ComponentBlueprintRef) => ref.target.id === 'ledger-module');
     const node = resolveBlueprintTarget(doc, target.target);
-    node.provenance = { ...asRecord(node.provenance), evidence_strength: 'authoritative' };
+    node.provenance = { ...fixtureEvidence, ...asRecord(node.provenance), evidence_strength: 'authoritative' };
     node.contracts = { ...asRecord(node.contracts), navigation: { config_files: [implementation] } };
     fs.writeFileSync(f.blueprintFile, YAML.stringify(doc));
     f.bind();
@@ -1621,12 +1638,12 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     }
     if (mode === 'external-conflict') {
       const other = asRecord(resolveBlueprintTarget(doc, cu.design_refs[1].target))!;
-      other.provenance = { ...asRecord(other.provenance), evidence_strength: 'authoritative' };
+      other.provenance = { ...fixtureEvidence, ...asRecord(other.provenance), evidence_strength: 'authoritative' };
       other.contracts = { version: 'conflicting-version' };
     }
     if (mode === 'duplicate-design-id') {
       const other = asRecord(resolveBlueprintTarget(doc, cu.design_refs[1].target))!;
-      other.provenance = { ...asRecord(other.provenance), evidence_strength: 'authoritative' };
+      other.provenance = { ...fixtureEvidence, ...asRecord(other.provenance), evidence_strength: 'authoritative' };
       const api = { class: 'LedgerFeature', file: 'src/ledger/LedgerFeature.ets', methods: [{ name: 'run', params: [], return: 'void' }] };
       (node.contracts as BlueprintRecord).interfaces = [api];
       other.contracts = { interfaces: [{ ...api, methods: [{ name: 'run', params: [], return: 'Promise<void>' }] }] };
@@ -1649,3 +1666,4 @@ export const runAll = (): Promise<UnitCaseResult[]> => runUnitCasesAsync(cases.m
     }
   },
 })));
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';

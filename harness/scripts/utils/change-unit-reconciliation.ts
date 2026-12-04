@@ -32,7 +32,7 @@ export function evaluateChangeUnitCarryForward(
     return { allowed: false, reasons: [(error as Error).message] };
   }
   const blueprint = current.blueprint;
-  reasons.push(...blockerIssues(validateComponentBlueprint(blueprint, { projectRoot, canonicalPath: current.canonicalPath }))
+  reasons.push(...blockerIssues(validateComponentBlueprint(blueprint, { projectRoot, canonicalPath: current.canonicalPath, questioning: { kind: 'published' } }))
     .map(issue => `当前 blueprint 未完整准入：${issue.id}@${issue.path}：${issue.message}`));
   if (reasons.length) return { allowed: false, reasons };
   for (const historicRef of historical.design_refs) {

@@ -18,8 +18,8 @@ import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../script
 import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { reconcileChangeUnitBlueprintRefs, BLUEPRINT_RECONCILE_LOCK_NAME } from '../../scripts/utils/change-unit-design-preparation';
 import { diagnoseBlueprintSkillAuthority, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
-import { assessDesignQuestioning, writeBackAdmission, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
-import { applyIndependentQuestioningOutput, hasQuestioningCounterexampleSourceRule, mergeIndependentQuestioningResult, renderQuestioningResultInstructions, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { assessDesignQuestioning, writeBackAdmission, publishBlueprintQuestioning, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { archiveIndependentQuestioningOutput, questioningOriginalRef, readPublishedBlueprintQuestioning, hasQuestioningCounterexampleSourceRule, mergeIndependentQuestioningResult, renderQuestioningResultInstructions, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, resolvePhaseWriteBoundary, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { tryAcquireLock, releaseLock, FEATURE_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { fixture as projectionFixture, planContracts } from './blueprint-skill-projection.unit.test';
@@ -45,6 +45,7 @@ import { resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils
 import { prepareFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
 import { resolvePhaseVerdict, writeRunSummaryBase } from '../../harness-runner';
 import { withRuntimeTest } from '../utils/runtime-test-control';
+import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 
 type Json = Record<string, any>;
 const FRAMEWORK = path.resolve(__dirname, '../../..'), BLUEPRINT = 'ledger-app-blueprint';
@@ -395,13 +396,13 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert(!named.instruction.includes('其它选项'));
       assert.deepEqual(named.files, [spec]);
       const first = dispatch();
-      assert(first.prompt.includes('逐题回答八问') && first.prompt.indexOf('逐题回答八问') < first.prompt.indexOf('## 已具名的前序来源'));
-      assert(first.material.includes('正文阅读后再读取') && first.material.indexOf('正文阅读后再读取') < first.material.indexOf('## 已具名的前序来源'));
+      assert(first.prompt.includes('只用八章正文逐题作答') && first.prompt.indexOf('只用八章正文逐题作答') < first.prompt.indexOf('## 已具名的前序来源'));
+      assert(first.material.includes('只用八章正文逐题作答') && first.material.indexOf('只用八章正文逐题作答') < first.material.indexOf('## 已具名的前序来源'));
       for (const visible of [first.prompt, first.material]) {
         assert(visible.includes('doc/features/earlier-release/spec/spec.md#L6') && !visible.includes('导航链中的已有入口'));
       }
       assert(first.questioningInputs.includes(spec));
-      const answer = blueprint.review_summary.questioning;
+      const answer = ledgerQuestioningFixture();
       const recheck = dispatch({ original: { invokeId: 'initial-design-questioning-i1', beforeBlueprint: YAML.stringify(blueprint),
         beforeSource: fixture.blueprintFile, output: JSON.stringify(answer), source: path.join(root, 'prior-questioning.json'),
         completed: true, providerId: 'initial-design-questioning', additionalInputs: {}, requireCounterexampleSources: true },
@@ -413,7 +414,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert.equal(resolve(), undefined, 'an available spec without a current mention is not discovered');
       write(fixture.blueprintFile, blueprint);
       assert(!dispatch().questioningInputs.includes(spec));
-      blueprint.provenance.source_ref = path.relative(root, spec).replace(/\\/g, '/');
+      node(blueprint).current_state_ref = path.relative(root, spec).replace(/\\/g, '/');
       assert.deepEqual(resolve(), named, 'an explicit source reference reaches the same spec');
     }),
   },
@@ -480,7 +481,18 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     name: '9f54a0c7 admitted construction reminders enter only the responsible CU plan',
     run: () => withProject((root, fixture) => {
       const blueprint = read(fixture.blueprintFile);
-      const [answer, optional, rejected] = blueprint.review_summary.questioning.items;
+      const report = ledgerQuestioningFixture();
+      const [answer, optional, rejected] = report.items;
+      const publish = (doc: Json, result = report) => {
+        const bytes = Buffer.from(JSON.stringify(result));
+        const file = path.join(root, 'doc/reports/request/test/component-design', `questioning-output.${createHash('sha256').update(bytes).digest('hex')}.json`);
+        archiveIndependentQuestioningOutput(fixture.blueprintFile, file, bytes);
+        refreshBlueprintFingerprints(doc);
+        const admission = publishBlueprintQuestioning(doc, result, questioningOriginalRef(root, file),
+          { projectRoot: root, canonicalPath: fixture.blueprintFile });
+        write(fixture.blueprintFile, doc); fixture.bind();
+        return admission;
+      };
       answer.answer += '\n施工交接 acceptance:AC-1：先选中项目使按钮可用，再点击保存。';
       answer.verification_refs.push('acceptance:AC-1');
       optional.answer += '\n可把按钮的显示文案缩短。\n施工交接 acceptance:AC-2：另一个验收。';
@@ -488,7 +500,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       rejected.answer += '\n施工交接 acceptance:AC-1：不应取用未通过的裁决。';
       rejected.verification_refs.push('acceptance:AC-1');
       rejected.disposition = 'open_decision';
-      write(fixture.blueprintFile, blueprint); fixture.bind();
+      assert.equal(publish(blueprint).status, 'pass');
       const prompt = (feature: string, phase: 'plan' | 'spec') => buildPhasePrompt(buildGoalManifestFromInput({
         feature, run_id: 'handoff-check', requirement: 'Save the selected ledger entry', start_phase: phase, end_phase: phase,
       }, { projectRoot: root }), root, phase, FRAMEWORK, []);
@@ -498,18 +510,18 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert(!prompt(fixture.feature, 'spec').includes('先选中项目') && !prompt(BLUEPRINT, 'plan').includes('先选中项目'));
 
       const original = structuredClone(blueprint);
-      const denied = original.review_summary.questioning.items[0];
+      const deniedReport = structuredClone(report);
+      const denied = deniedReport.items[0];
       denied.disposition = 'blocker'; denied.answer = '原请求明示协议文字，当前 AC-1 缺该观察。';
-      original.review_summary.admission.status = 'blocker';
-      write(fixture.blueprintFile, original); fixture.bind();
+      assert.equal(publish(original, deniedReport).status, 'blocker');
       assert(!prompt(fixture.feature, 'plan').includes('先选中项目'), 'an actual product denial stays with design');
       const ref = read(fixture.cuFile).design_refs[0];
       const acceptance = (resolveBlueprintTarget(blueprint, ref.target) as Json).acceptance.criteria[0];
       acceptance.expected_result += '，保存前显示原请求的协议文字';
-      const returned = blueprint.review_summary.questioning.items[2];
+      const returned = report.items[2];
       returned.disposition = 'answered_with_evidence';
       returned.answer = 'Development ownership is supported.';
-      write(fixture.blueprintFile, blueprint); fixture.bind();
+      assert.equal(publish(blueprint).status, 'pass');
       const projected = deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance');
       assert.equal(projected.state, 'resolved', projected.detail);
       assert((projected.value as Json).criteria.find((item: Json) => item.id === 'AC-1').expected_result.includes('协议文字'));
@@ -519,16 +531,18 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const otherFile = featureFilePath(root, otherFeature, 'change-unit.yaml');
       const other = read(otherFile), main = read(fixture.cuFile);
       const otherRef = other.design_refs.find((row: Json) => row.target.id === 'add-entry-scenario');
-      (resolveBlueprintTarget(blueprint, otherRef.target) as Json).acceptance = { criteria: [{ ...acceptance, expected_result: 'Observe the other CU' }] };
+      const otherTarget = resolveBlueprintTarget(blueprint, otherRef.target) as Json;
+      otherTarget.provenance ??= { source_ref: 'requirements/ledger.md', evidence_strength: 'authoritative' };
+      otherTarget.acceptance = { criteria: [{ ...acceptance, expected_result: 'Observe the other CU' }] };
       main.design_refs = main.design_refs.filter((row: Json) => row.target.id !== otherRef.target.id);
       write(fixture.cuFile, main);
       other.design_refs = [otherRef];
       other.target_predicates[0].verification_refs = ['acceptance:AC-1'];
-      const oldDigest = other.component_blueprint_ref.artifact_sha256;
+      const oldDigest = other.component_blueprint_ref.artifact_sha256, oldSource = other.component_blueprint_ref.source_fingerprint;
       const refresh = () => {
-        write(fixture.blueprintFile, blueprint); fixture.bind();
+        assert.equal(publish(blueprint).status, 'pass');
         const digest = loadCanonicalBlueprint(root, BLUEPRINT).artifactSha256;
-        fs.writeFileSync(otherFile, YAML.stringify(other).split(oldDigest).join(digest));
+        fs.writeFileSync(otherFile, YAML.stringify(other).split(oldDigest).join(digest).split(oldSource).join(blueprint.source_fingerprint));
       };
       refresh();
       assert(!prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'));
@@ -568,9 +582,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         }] }], contracts: [{ contract_id: 'store', idempotency: { source_ref: 'contract.yaml#/idempotency', verification_refs: ['AC-1', 'AC-2'] } }] };
       const row = { scope_kind: 'flow', scope_ref: 'flow:store', disposition: 'answered_with_evidence',
         question: 'Do the writes permit the declared results?', owner: 'editor', answer: 'Independent response', evidence_refs: ['AC-1'], verification_refs: ['BD-1'] };
-      const check = () => validateBlueprintQuestioning({ ...doc, review_summary: {
-        questioning: mergeIndependentQuestioningResult(doc, { items: [row] }, 'independent'),
-      }}).filter(issue => issue.id === 'blueprint_questioning_evidence_missing');
+      const check = () => validateBlueprintQuestioning(doc, mergeIndependentQuestioningResult(doc, { items: [row] }, 'independent')).filter(issue => issue.id === 'blueprint_questioning_evidence_missing');
       assert.equal(check().length, 1);
       joint.expected_port_calls = ['Port.edit', 'Port.load'];
       assert.equal(check().length, 1);
@@ -597,9 +609,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const doc = { app_lens: { feature_flags: { disposition: 'answered_with_evidence' } },
         design_views: [{ view_id: 'deployment', applicability: 'applicable', evolution_impact: 'verified_unchanged',
         unchanged_evidence: { evidence_refs: ['source.ets'] } }] };
-      const check = () => validateBlueprintQuestioning({ ...doc, review_summary: {
-        questioning: mergeIndependentQuestioningResult(doc, { items: [row] }, 'independent'),
-      }}, root).filter(issue => ['blueprint_questioning_unchanged_evidence_unrelated', 'blueprint_questioning_coverage_missing'].includes(issue.id));
+      const check = () => validateBlueprintQuestioning(doc, mergeIndependentQuestioningResult(doc, { items: [row] }, 'independent'), root).filter(issue => ['blueprint_questioning_unchanged_evidence_unrelated', 'blueprint_questioning_coverage_missing'].includes(issue.id));
       assert.deepEqual(check(), []);
       row.evidence_refs = ['source.ets#L2-L200'];
       assert.equal(check().length, 1);
@@ -651,9 +661,9 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const signedBoundary = { projectRoot: root, protectedRoots: fs.readdirSync(root), executionRole: 'verifier' as const,
         immutableInputPaths: [], feature: BLUEPRINT, phaseOrder: [], domains: [], diagnostics: [], unresolvedSourcePhases: [] };
       const preSnapshot = capturePhaseInvocationSnapshot(signedBoundary);
-      const previous = (blueprint as Json).review_summary.questioning;
-      const selected = previous.items.find((item: Json) => item.scope_ref === 'view:development');
-      const prior = previous.items.find((item: Json) => item.scope_ref === 'view:logical');
+      const previous = ledgerQuestioningFixture();
+      const selected = previous.items.find((item: Json) => item.scope_ref === 'view:development')!;
+      const prior = previous.items.find((item: Json) => item.scope_ref === 'view:logical')!;
       const late = { ...prior, disposition: 'blocker', answer: 'Late completion overwrites the committed result.',
         verification_refs: [prior.scope_ref], evidence_refs: ['late-source.ets#L2'] };
       const input = { projectRoot: root, blueprintPath: canonicalPath, blueprint, previous, signedBoundary, preSnapshot, postSnapshot: preSnapshot,
@@ -697,12 +707,11 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       fs.writeFileSync(path.join(run, request), requestText);
       fs.writeFileSync(path.join(run, 'events.jsonl'), JSON.stringify({ type: 'agent_invoke_start', phase, invoke_id: invoke,
         handoff_request: { path: request, sha256: createHash('sha256').update(requestText).digest('hex') } }) + '\n');
-      const beforeApply = fs.readFileSync(canonicalPath, 'utf8');
-      assert.throws(() => applyIndependentQuestioningOutput(canonicalPath, path.join(run, invocation, 'questioning-output.json'),
-        outputWith(unsupported), input.providerId, root), /缺少可核原件/);
-      assert.equal(fs.readFileSync(canonicalPath, 'utf8'), beforeApply, 'the managed receipt cannot fall back to the whole unverified answer');
-      const legacyResult = applyIndependentQuestioningOutput(canonicalPath, path.join(root, 'legacy-output.json'), outputWith(legacy), input.providerId);
-      assert.equal(denial(legacyResult.items as Json[])?.disposition, 'blocker');
+      const stored = path.join(run, invocation, 'questioning-output.json');
+      archiveIndependentQuestioningOutput(canonicalPath, stored, outputWith(unsupported));
+      const published = { ...blueprint, review_summary: { ...(blueprint as Json).review_summary, questioning: questioningOriginalRef(root, stored) } };
+      const parsed = readPublishedBlueprintQuestioning(root, published, canonicalPath);
+      assert(parsed.issues.some(issue => issue.id === 'blueprint_questioning_provider_missing'), 'a managed receipt cannot fall back to an unverified answer');
     }),
   },
   {
@@ -712,11 +721,12 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const directory = path.join(root, 'dir');
       fs.mkdirSync(directory);
       fs.writeFileSync(path.join(directory, 'stable.txt'), 'same bytes');
-      const answer = doc.review_summary.questioning.items[0];
+      const previous = ledgerQuestioningFixture();
+      const answer = previous.items[0];
       answer.evidence_refs.push('dir');
       answer.verification_refs.push('dir');
       const args = { projectRoot: root, blueprintPath: loaded.canonicalPath, blueprint: doc, beforeDocument: doc,
-        previous: doc.review_summary.questioning, revisitFindings: false };
+        previous, revisitFindings: false };
       const snap = () => capturePhaseInvocationSnapshot({ projectRoot: root, protectedRoots: fs.readdirSync(root), executionRole: 'verifier' });
       const initial = snap(), added = path.join(directory, 'added.txt');
       assert.deepEqual(assessDesignQuestioning({ ...args, beforeSnapshot: initial }).selectedScopes, []);
@@ -755,10 +765,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       blueprint.app_lens.module_boundaries.evidence_refs = ['src/ledger/ClosureFixture.ts'];
       const stateOwners = blueprint.app_lens.state_owners;
       blueprint.app_lens.state_owners = { ...stateOwners, evidence_refs: [...stateOwners.evidence_refs, dualUse + '#L1'] };
-      blueprint.discovery.facts.push({ fact_id: 'expected-old-feature', subject: 'code:Feature', value: 'old implementation',
-        provenance: { ...blueprint.provenance, source_kind: 'code', source_ref: source } },
-      { fact_id: 'old-schema', subject: 'code:Schema', value: 'old schema',
-        provenance: { ...blueprint.provenance, source_kind: 'code', source_ref: authority } });
+      node(blueprint).evidence_refs = [...node(blueprint).evidence_refs ?? [], source, authority];
       const oldFingerprint = blueprint.source_fingerprint;
       const accepted = read(fixture.cuFile);
       const constructionTarget = resolveBlueprintTarget(blueprint, accepted.design_refs[0].target) as Json;
@@ -773,8 +780,8 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const active = read(fixture.cuFile);
       write(path.join(path.dirname(path.dirname(fixture.cuFile)), 'other-cu/change-unit.yaml'),
         { ...active, change_unit_id: 'other-cu', touches: [{ ...active.touches[0], write_refs: ['planned:' + other] }] });
-      const previous = structuredClone(blueprint.review_summary.questioning);
-      const development = previous.items.find((item: Json) => item.scope_ref === 'view:development');
+      const previous = ledgerQuestioningFixture();
+      const development = previous.items.find((item: Json) => item.scope_ref === 'view:development')!;
       development.evidence_refs.push(source + '#L1', other + '#L1', dualUse + '#L1');
       const signedBoundary = { projectRoot: root, protectedRoots: fs.readdirSync(root), executionRole: 'verifier' as const,
         feature: BLUEPRINT, phaseOrder: [], domains: [], diagnostics: [], immutableInputPaths: [], unresolvedSourcePhases: [] };
@@ -811,10 +818,10 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const hash = (text: string) => createHash('sha256').update(text).digest('hex');
       const before = structuredClone(blueprint) as Json, current = structuredClone(blueprint) as Json;
       current.review_summary.admission = { status: 'pass' };
-      const previous = structuredClone(before.review_summary.questioning);
-      previous.items.find((item: Json) => item.scope_ref === 'view:logical').evidence_refs.push(relative(draft));
-      previous.items.find((item: Json) => item.scope_ref === 'view:development').evidence_refs.push(relative(cu));
-      previous.items.find((item: Json) => item.scope_ref === 'app_lens:module_boundaries').evidence_refs.push(relative(architecture));
+      const previous = ledgerQuestioningFixture();
+      previous.items.find((item: Json) => item.scope_ref === 'view:logical')!.evidence_refs.push(relative(draft));
+      previous.items.find((item: Json) => item.scope_ref === 'view:development')!.evidence_refs.push(relative(cu));
+      previous.items.find((item: Json) => item.scope_ref === 'app_lens:module_boundaries')!.evidence_refs.push(relative(architecture));
       write(draft, before);
       fs.writeFileSync(cu, unit.bytes);
       const beforeArchitecture = JSON.stringify({ controls: ['current'] });
@@ -887,7 +894,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     name: 'daily design content: author self-reported admission cannot hide missing required design evidence',
     run: () => withProject(root => {
       const loaded = loadCanonicalBlueprint(root, BLUEPRINT), doc = structuredClone(loaded.blueprint) as Json;
-      doc.review_summary.questioning.items = [];
+      delete doc.review_summary.questioning;
       doc.review_summary.admission = { status: 'pass', root_questions_complete: true, current_slice: { contracts_ready: true, design_refs_ready: true }, blocker_refs: [] };
       const derived = writeBackAdmission(doc, { projectRoot: root, canonicalPath: loaded.canonicalPath });
       assert.equal(derived.status, 'blocker'); assert.equal(doc.review_summary.admission.status, 'blocker');
@@ -900,13 +907,13 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const loaded = loadCanonicalBlueprint(root, BLUEPRINT), doc = loaded.blueprint as Json;
       const pre = capturePhaseInvocationSnapshot({ projectRoot: root, protectedRoots: ['doc', 'src', 'requirements', 'contracts'] });
       const input = { projectRoot: root, blueprintPath: loaded.canonicalPath, blueprint: doc, beforeBlueprint: fs.readFileSync(loaded.canonicalPath, 'utf8'),
-        output: JSON.stringify(doc.review_summary.questioning), providerId: 'independent-design-questioning', completed: true, preSnapshot: pre, postSnapshot: pre };
+        output: JSON.stringify(ledgerQuestioningFixture()), providerId: 'independent-design-questioning', completed: true, preSnapshot: pre, postSnapshot: pre };
       assert(reusableDesignQuestioning(input), 'current independent fixture Q has a usable read-only original');
       assert.equal(reusableDesignQuestioning({ ...input, completed: false }), null);
       assert.equal(reusableDesignQuestioning({ ...input, preSnapshot: undefined }), null);
       const changed = structuredClone(doc); changed.title = 'actual design change';
       assert.equal(reusableDesignQuestioning({ ...input, blueprint: changed }), null);
-      const denial = structuredClone(doc.review_summary.questioning); denial.items[0].disposition = 'blocker';
+      const denial = ledgerQuestioningFixture(); denial.items[0].disposition = 'blocker';
       denial.items[0].answer = '当前必需设计仍缺原批准职责的依据，不允许降级验收。';
       const retained = reusableDesignQuestioning({ ...input, output: JSON.stringify(denial) }) as Json;
       assert(retained?.items.some((item: Json) => item.disposition === 'blocker' && item.answer === denial.items[0].answer));
@@ -923,7 +930,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       doc.discovery.inputs.knowledge_assets.push('doc/component-index.yaml'); write(loaded.canonicalPath, doc);
       const pre = capturePhaseInvocationSnapshot({ projectRoot: root, protectedRoots: ['doc', 'src', 'requirements', 'contracts'] });
       const input = { projectRoot: root, blueprintPath: loaded.canonicalPath, blueprint: doc,
-        beforeBlueprint: fs.readFileSync(loaded.canonicalPath, 'utf8'), output: JSON.stringify(doc.review_summary.questioning),
+        beforeBlueprint: fs.readFileSync(loaded.canonicalPath, 'utf8'), output: JSON.stringify(ledgerQuestioningFixture()),
         providerId: 'independent-design-questioning', completed: true, preSnapshot: pre, postSnapshot: pre };
       assert(reusableDesignQuestioning(input));
       fs.writeFileSync(generated, 'generated: after construction\n');
@@ -931,7 +938,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       fs.appendFileSync(file, '# actual writer change without any blueprint change\n');
       assert.equal(reusableDesignQuestioning(input), null);
       assert(questioningDependencyChanges(root, doc, pre, loaded.canonicalPath).some(entry => path.resolve(entry.path) === file));
-      const denial = structuredClone(doc.review_summary.questioning); denial.items[0].disposition = 'blocker';
+      const denial = ledgerQuestioningFixture(); denial.items[0].disposition = 'blocker';
       assert(reusableDesignQuestioning({ ...input, output: JSON.stringify(denial) }), 'effective denial still goes directly to the author');
     }),
   },
@@ -980,7 +987,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     name: 'daily design runtime: process artifacts do not shadow a referenced independent report or a missing original',
     run: () => withProject(root => {
       const { canonicalPath, blueprint } = loadCanonicalBlueprint(root, BLUEPRINT);
-      const result = structuredClone((blueprint as Json).review_summary.questioning);
+      const result = ledgerQuestioningFixture();
       const item = result.items[0];
       const carrier = 'doc/features/ledger-app-blueprint/goal-runs/r1/phases/';
       const preimage = carrier + 'initial-design-questioning/q1/blueprint-before.yaml';

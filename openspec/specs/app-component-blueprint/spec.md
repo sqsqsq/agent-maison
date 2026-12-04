@@ -5,9 +5,9 @@
 ## Requirements
 ### Requirement: P1 exposes conventions through the existing provider and provenance protocol
 
-Every complete P1 blueprint MUST contain exactly one static optional `conventions-knowledge` Seam Card in the existing `providers[]` protocol with frozen authority and source rules. If the default path is not explicitly configured and its file is absent, the card MUST state `available: false` and `missing_disposition: not_applicable`. If `paths.conventions` is explicitly configured but the file is missing or unreadable, the card MUST state `available: false` and `missing_disposition: unknown|degraded`; it MUST NOT state `not_applicable` or claim conventions were consumed. A readable file MUST be read in full, while only applicable ids are represented as existing `discovery.facts` with `provenance.source_kind: convention`, `<configured-path>#<id>` source refs and authoritative evidence strength. Nodes and decisions MUST reuse existing provenance or verification refs; no conventions-specific blueprint field is permitted.
+Every complete P1 blueprint MUST contain exactly one static optional `conventions-knowledge` Seam Card in the existing `providers[]` protocol with frozen authority and source rules. If the default path is not explicitly configured and its file is absent, the card MUST state `available: false` and `missing_disposition: not_applicable`. If `paths.conventions` is explicitly configured but the file is missing or unreadable, the card MUST state `available: false` and `missing_disposition: unknown|degraded`; it MUST NOT state `not_applicable` or claim conventions were consumed. A readable file MUST be read in full. A design node or decision SHALL cite each adopted convention as `<configured-path>#<id>` in its existing `verification_refs`.
 
-The static Seam Card freezes `authority_rule` as `Project conventions are stable knowledge input, not current-code authority.` and `source_rule` as `Applicable facts cite the configured conventions file and exact heading id.` Its definition is applicable project conventions; consumers are the blueprint builder, App lens and independent questioning; provider is the static conventions reader; requirement is optional. Replacement preserves the existing fact/provenance protocol and stales affected P1 results; exit drops temporary reads but retains canonical provenance; conflicts retain both refs and do not override current code authority.
+The static Seam Card freezes `authority_rule` as `Project conventions are stable knowledge input, not current-code authority.` and `source_rule` as `Applied conventions use verification_refs to cite the configured file and exact heading id.` Its definition is applicable project conventions; consumers are the blueprint builder, App lens and independent questioning; provider is the static conventions reader; requirement is optional. Replacement stales affected P1 results; exit drops temporary reads and retains adopted sources; conflicts retain both refs and do not override current code authority.
 
 #### Scenario: Project has not enabled conventions
 
@@ -19,15 +19,10 @@ The static Seam Card freezes `authority_rule` as `Project conventions are stable
 - **WHEN** reading the default conventions file fails with EACCES or another non-absence error, without explicit path configuration
 - **THEN** the provider SHALL remain unavailable with `unknown|degraded`; `not_applicable` SHALL be rejected because a read failure is not evidence of disabled conventions
 
-#### Scenario: Convention fact cites the wrong file or an unknown id
+#### Scenario: A convention reference cites a missing source or heading
 
-- **WHEN** a convention fact's source ref does not match the configured conventions file and one of its existing level-two heading ids
-- **THEN** P1 SHALL reject the fact at the first consumption point using the existing heading parser
-
-#### Scenario: Node or decision convention reference has no corresponding fact
-
-- **WHEN** a node or decision cites a convention through provenance or a configured-conventions verification ref without the same source ref in a convention discovery fact
-- **THEN** P1 SHALL reject that orphan reference, including when the conventions file is absent; downstream projections and CU review SHALL continue consuming the validated fact set, not a second reference protocol
+- **WHEN** a design use cites a convention but its configured file or exact heading cannot be resolved
+- **THEN** P1 SHALL reject the reference at its consuming node or decision, using the existing file and heading resolver
 
 #### Scenario: Explicit path cannot be read
 
@@ -37,25 +32,23 @@ The static Seam Card freezes `authority_rule` as `Project conventions are stable
 #### Scenario: Convention informs a design decision
 
 - **WHEN** an applicable card constrains the component design
-- **THEN** the blueprint MUST cite the same configured-path/id source ref through existing fact and decision provenance without adding another schema field
+- **THEN** the blueprint MUST cite the same configured-path/id source ref through existing `verification_refs` at the actual design use
 
 > **Enforced by (P1 implementation):** `harness/scripts/utils/blueprint-provider-boundary.ts`, `harness/scripts/utils/blueprint-discovery.ts`, `harness/scripts/check-component-blueprint.ts`, `skills/project/component-design/SKILL.md`, `skills/reference/app-component-blueprint-workflow.md`
 
-### Requirement: Review projection publishes adopted convention refs without new facts
+### Requirement: Review projection preserves access to adopted convention sources
 
-The existing deterministic blueprint review renderer SHALL emit the convention id and source ref for every convention fact actually adopted by the canonical blueprint. Projection validation MUST continue to prove that all emitted entries derive from the selected canonical revision; the projection MUST NOT introduce a convention, applicability decision or design fact absent from canonical facts/provenance.
+The canonical use SHALL retain the exact adopted convention reference. The review chapter SHALL link relevant design details to the canonical YAML. Rendering MUST NOT introduce a convention that is absent from the design.
 
 #### Scenario: Canonical blueprint adopts one convention
 
-- **WHEN** one canonical discovery fact has `source_kind: convention` and a valid source ref
-- **THEN** the review projection SHALL list that id and source ref and pass the existing `--projection` validation
+- **WHEN** a decision adopts a convention and cites its configured file and heading
+- **THEN** the original reference SHALL remain available on that decision in the canonical YAML
 
 #### Scenario: Projection invents a convention
 
-- **WHEN** a review projection lists a convention source ref absent from canonical facts
-- **THEN** the existing projection consistency check SHALL fail closed
-
-> **Enforced by (P1 implementation):** `harness/scripts/utils/blueprint-review-projection.ts`, `harness/scripts/check-component-blueprint.ts`, `docs/operations/samples/blueprint-review-projection.valid.md`
+- **WHEN** the review projection adds any design claim not supported by the same blueprint and effective CUs
+- **THEN** same-source re-render comparison SHALL reject that projection
 
 ### Requirement: App lens owns component asset decisions through the existing protocol
 
@@ -101,11 +94,11 @@ The same review renderer SHALL emit target_ref, asset_resolution, component_ref 
 
 ### Requirement: Discovery preserves authority and provenance
 
-App 部件发现 MUST 为每个当前态断言、设计输入、冲突和 unknown 记录 `source_kind`、可解析的 `source_ref`、可得的版本或 hash、证据强度、观测时间/轮次、抽取方式和 provenance。代码、schema、接口、配置、测试等当前事实优先于文档宣称；SE 或其它有权 owner 提供的外部契约优先于模型推断。根与 discovery 的 `source_fingerprint` MUST 只从规范化 discovery facts、`discovery.inputs.current_scope_items` 及其 source/provenance/revision/hash 确定性重算并一致，不得接受编写方自报，也不得包含 requirement→blueprint 设计映射。证据不足的内容 MUST 原样保留为 `unknown`，发现器 MUST NOT 用常识补齐或静默选择冲突来源。
+App 部件发现 MUST 读取真实需求、代码、schema、接口、配置、测试和使用的知识资产。采用处保存可解析功能来源、已有冻结版本或摘要，以及消费者需要的权威信息。发生冲突 MUST 保留双方来源及处置责任；证据不足保持 unknown。根 `source_fingerprint` MUST 从排序后的 `current_scope_items` 与实际采用的功能来源派生，映射、质询答卷、说明和时间不得参与。
 
 既有 discovery/人工权威输入 MUST 在 `discovery.inputs.current_scope_items` 中提供当前范围 `requirement|goal|invariant|high_risk` 的闭集；每项 MUST 包含稳定 `item_id`、kind、project-safe 且可解析到精确来源/fragment 的 `source_ref`，并为项目内文件绑定实际原始字节的 `source_sha256`；`source_revision` MAY 作为额外来源版本，但不能替代内容 hash。`discovery.requirement_traceability` MUST 使用相同 `item_id` 与该输入清单双向一一覆盖，并为每项提供一个或多个指向同一 canonical blueprint 真实稳定地址的 mappings。traceability mappings MUST NOT 进入 `source_fingerprint`；mapping 变化 MUST 通过既有 blueprint `revision`、完整 artifact `artifact_sha256` 以及下游 P3 `input_fingerprint` 捕获，不得新增 `traceability_fingerprint`。重复 ID、来源缺失/越界/无法解析、hash 缺失或不符、任一输入无 traceability、额外 traceability、空 mappings、悬空地址或跨 component 地址 MUST 阻塞 P1 admission。该结构只登记已由现有输入识别的当前范围；非结构化材料若没有机器稳定 ID，既有人工权威输入 MUST 先提供稳定 item/source-fragment identity，不要求 P1/P3 建设通用 PRD 解析器、目录扫描器或来源注册表。
 
-需求指向已有页面或入口时，发现方 SHALL 在本次相关范围内将名称对应到实际页面、路由或入口调用位置，按需核标题字符串资源的真实使用位置、路由注册/调用与入口链，必要时读同系列前序需求，以触发路径及证据消歧，MUST NOT 仅靠类名或“否则无法满足”的循环理由。结论与依据 SHALL 沿既有 discovery.facts.value、provenance/source_ref 及现有视图/说明承载；term.canonical_module SHALL 仍表示获准模块，MUST NOT 填页面类名或新增页面/路由字段、注册表、schema 或机器检查。只查本次相关对象，MUST NOT 强制三类证据齐全、全仓盘点或为识别启动编译/设备。代码 SHALL 用于识别当前对象，MUST NOT 据此取消当前目标要求；前序需求只供相关上下文，不替代当前有效要求/裁决。证据足够 SHALL 自主据证确定，不足或冲突无法确定 SHALL 如实记假定/unknown 并沿已有 must_review/未决机制处理，不冒称已调和/已确认。新页面及授权内自主取舍 SHALL 如实称方案选择、不冒充已有事实，不一律新增用户确认；原术语映射确认规则不变。
+需求指向已有页面或入口时，发现方 SHALL 在本次相关范围内将名称对应到实际页面、路由或入口调用位置，按需核标题字符串资源的真实使用位置、路由注册/调用与入口链，必要时读同系列前序需求，以触发路径及证据消歧，MUST NOT 仅靠类名或“否则无法满足”的循环理由。结论与依据 SHALL 沿实际使用的节点、决定和原始来源位置承载；term.canonical_module SHALL 仍表示获准模块，MUST NOT 填页面类名或新增页面/路由字段、注册表、schema 或机器检查。只查本次相关对象，MUST NOT 强制三类证据齐全、全仓盘点或为识别启动编译/设备。代码 SHALL 用于识别当前对象，MUST NOT 据此取消当前目标要求；前序需求只供相关上下文，不替代当前有效要求/裁决。证据足够 SHALL 自主据证确定，不足或冲突无法确定 SHALL 如实记假定/unknown 并沿已有 must_review/未决机制处理，不冒称已调和/已确认。新页面及授权内自主取舍 SHALL 如实称方案选择、不冒充已有事实，不一律新增用户确认；原术语映射确认规则不变。
 
 #### Scenario: Code fact conflicts with a document claim
 
@@ -147,7 +140,7 @@ App 部件发现 MUST 为每个当前态断言、设计输入、冲突和 unknow
 | `applicability` | **部件类型固有适用性**——这个视图对本类部件是否成立 | `applicable` \| `not_applicable`（`not_applicable` 仍仅限 `deployment`，且须证据化裁决） |
 | `evolution_impact` | **本次演进影响**——这次演进有没有改动这个视图 | `changed` \| `verified_unchanged`；MUST 只由 `applicable` 视图携带 |
 
-- `applicable` + `changed`：全量义务——非 `unknown` 的当前态、目标态与演进 delta，至少一个可寻址节点，关注者/用途、决定/缺口和验证义务；MUST NOT 以字段存在、空数组或 `unknown` 占位冒充实质视图；
+- `applicable` + `changed` MUST 有实质目标、视图或节点的变化、flow 或决定等对应承载。用途/关注者可沿 viewpoint 默认值；current/target/delta 只在该层有独有事实时记录。跨视图使用稳定地址。
 - `applicable` + `verified_unchanged`：MUST 携带事实依据（`unchanged_evidence.evidence_refs` 非空 + `current_state_ref`）与非 `unknown` 当前态；据此**免除** target/delta 与可寻址节点义务；但**视图自身**或其任一节点声明本次 delta（`delta` 非 none/no_change/unchanged，或 `current_state ≠ target_state`）时 MUST 失败——不变声明不得掩盖真实变化。**视图级与节点级 MUST 各判一次且共用同一判据**：只抹平节点、视图自身仍宣告 current≠target 或实质 delta，是节点级检查抓不到的洗白路径；
 - `not_applicable` 视图 MUST NOT 携带 `evolution_impact`；
 - **完整性不变量**：蓝图 MUST 至少有一个 `applicable` + `changed` 视图。零 `changed` 即"本次不构成演进"，MUST fail-closed，MUST NOT 生成 admitted 蓝图。
@@ -224,25 +217,25 @@ App 部件发现 MUST 为每个当前态断言、设计输入、冲突和 unknow
 
 完整设计交接 MUST 默认生成并链接蓝图同目录 `component-blueprint.review.md`。canonical 蓝图/CU 内容修改后 MUST 在本次调用结束前重建，覆盖草稿、质询写回与局部修改。设计 owner、App lens 和独立质询 MUST 沿同一蓝图形成可评审的 4+1：场景与旅程、逻辑边界/模型/接口、运行顺序/分支/失败恢复、开发目录/文件/组件/持久化、适用部署落点及外部配套；并说明背景、目标/成功衡量、范围/非范围、选择/被否方案、质量/数据生命周期和 AC/BD/NFR。设计 MUST 能回答需求/范围、当前问题、工作方案、模块责任、选择依据、分步交付与安全中间态、风险验收七问，MUST NOT 以一段 summary、标题齐全或行数代替真实设计细节。
 
-设计期 MUST 在将被 CU 引用的 canonical 目标上写入已有 `acceptance`、`contracts`、`use_cases` 结构，保持既有 provenance 权威、类型/版本与检查；spec/plan MUST 直接消费已有 typed 投影，只补本职责未声明的内容。无 ui-spec 依据时，P0 真机条目 MUST 保留 ID、优先级、步骤、预期、分层与 focus，MUST NOT 编造 linked_flow、checkpoint、屏幕流程或元素 ID；spec 得到真实 UI 依据后 MAY 只补未声明键，MUST 保留原权威预期并通过原对齐与 P0 检查。缺 typed 内容的存量蓝图 MUST 如实显示“设计期未写入，将由 spec/plan 补”，MUST NOT 因本批缺字段新增机器门禁或强制迁移合法手写产物。
+设计期 MUST 在将被 CU 引用的 canonical 目标上写入已有 `acceptance`、`contracts`、`use_cases` 结构，保持既有 provenance 权威、类型/版本与检查；spec/plan MUST 直接消费已有 typed 投影，只补本职责未声明的内容。无 ui-spec 依据时，P0 真机条目 MUST 保留 ID、优先级、步骤、预期、分层与 focus，MUST NOT 编造 linked_flow、checkpoint、屏幕流程或元素 ID；spec 得到真实 UI 依据后 MAY 只补未声明键，MUST 保留原权威预期并通过原对齐与 P0 检查。typed 内容缺失仍由原 spec/plan 读取与责任链判断。八章省略没有声明的细节。
 
-写作 SHALL 用 review_summary.title 表达可读需求标题，summary 说明本次改变；原字段已可读 SHALL 直接使用，仅改表达 SHALL 优先使用唯一可选 review_summary.reader_guide，MUST NOT 强制各小节另建 guide、复制权威明细或由 renderer 造事实。修改原字段仍属于设计修订，会使说明摘要过期，也可能改变整蓝图引用的 CU 摘要。通用决策获准选择写 conclusion，rationale 只解释原因，特定 kind 保留自身结论字段。term.value.meaning SHALL 由 glossary 已有说明结合需求语境提炼，sample_usage SHALL 仅作示例消歧而非机械当定义；模型字段 description SHALL 依已消费来源写入。App 根问题及独立质询的回答、问题和结论 SHALL 使用中文，保留 API/类型/路径原名。
+写作 SHALL 用 `review_summary.title` 表达需求标题，`summary` 说明本次改变。目标、取舍、契约和行为只在负责的设计位置定义。通用决定的选择写 `conclusion`，原因写 `rationale`。App 根问题及独立质询用中文，保持 API、类型、路径原名。
 
 设计 owner、App lens 与独立质询 SHALL 在原问题/scope 内逐项核真实设计深度：根 contracts[].table_schema 的表/列/约束结合 data_domains.security 与既有叙述说明实际库名/版本、安全级别/是否加密、主键唯一、升级和敏感字段；真实依赖失败与用户中断先核已有 boundaries/failure_recovery、真实缺失才补，mock SHALL NOT 编外部故障/新业务；约定错误、幂等键与范围，以及涉及跨会话重复卡时的策略/主键 SHALL 明确；现有 quality_attributes SHALL 对兼容、安全隐私、UX 深浅色/无障碍、打点、性能给实际结论，不涉及给理由，不凑量化阈值。此为写作/质询要求，MUST NOT 新增数据库配置字段、requiredQuestioningScopes 项或机器阻断，MUST NOT 降级既有 typed/来源/授权检查。当前时序效果由用户在原工作区定向补设计后实读，保留其它有效设计；隔离重渲染不证明写作充分。
 
-renderer SHALL 用专用格式展示 publications.payload/timing、consumers.handling（原 consumption 仍保留）、failure_recovery.handling/retry、根 contracts[].table_schema 及原约束/默认值，多键同时存在 MUST NOT 丢一侧。table_schema SHALL 保留现有单表与库级 tables[] 双形状、列 description、库名/版本/安全/加密、主键/约束/升级/来源，内容约定以 docs/concepts/blueprint-design-inputs.md 为准，不新建字段/schema。所有单元格 SHALL 共用取值规则，string/number/bool/list 保真，false/0 非空，显式空对象/数组为“无”，只有来源键的对象才称“仅来源信息”；直接数组及业务对象的数组值 SHALL 支持一层扁平记录：业务键值为字符串、数字、布尔值或 null 时，按原顺序逐项展示“键：值”并清楚分隔记录。含更深对象/数组的成员 SHALL 仅自身保留占位，同数组其它扁平成员 MUST NOT 隐藏；MUST NOT 递归展开或为 errors 新增字段别名。标量数组、显式空字符串、null、空集合及原 Markdown 转义/链接保护 SHALL 保持。深层声明未展开 SHALL 如实说明范围，有值 MUST NOT 假报未记录。缺项汇总 SHALL 只处理 renderer 标记，MUST NOT 改作者标题/正文。机制元数据按所在结构排除，来源/验证引用保留；陌生业务键只一层键值，不递归 dump。布尔含义列 SHALL 显示是/否，框架枚举只在消费字段中文化，未知值、业务状态、API/类型原样保留。用例新写 expected_port_calls，旧 expected_boundary_calls SHALL 由同一加载/归一化内核兼容；两键冲突 SHALL 披露且不得静默丢失。
+renderer SHALL 提取已声明的调用顺序、状态责任、结果与恢复、数据和资产选择的必要读者信息。完整用例、接口签名、DTO、列约束、默认值和验证步骤在同版 YAML 原件定位。缺省字段 SHALL 省略；真实显式结果和状态不得被推断成其它值。typed 检查与真实权威材料仍按原规则。
 
 canonical 设计对象在根 contracts[].table_schema 以外的位置声明 table_schema 时，既有展示诊断 SHALL 仅以 WARN 报告实际路径及已发布的正确承载位置。合法根级单表/库级双形状 SHALL 不报错位，未声明 SHALL 不报缺失，说明/引用/代码字符串中的同名词 MUST NOT 误报。该诊断 MUST NOT 自动移动/复制/改写数据、兼容节点挂载、猜别名、扩 schema 或改变 admission/readiness；其它独立 BLOCKER SHALL 保持原行为。
 
 当前 CU 的精确绑定与合法 supersedes 历史 SHALL 分开判定：精确退役关系成立时，前身旧蓝图指针不能中立展开 SHALL 仅表示不能证明等价，不隐藏当前合并集合、不把退役 pending 混入当前 publication sourceGaps。坏 hash、缺前身、断链或当前坏 ref SHALL 继续披露，不重写历史指针或新增快照仓库。
 
-以下六类保留原对象的可选表达，数组 MAY 为空；真正缺失 MUST 每节一行集中说明，明确未知、明确不适用与缺失 MUST 分开，空值 MUST NOT 推不适用，MUST NOT 产表头空表/整空列。存在但形状错误 MUST 由现有 validator 给出带位置/原因的 WARN，MUST NOT 经 schema、CU sourceGaps 或 readiness 间接阻断；蓝图 schema MUST 保持不变，既有强契约检查 MUST NOT 降级：
+以下为原对象可选表达；缺失不新增机器阻断，不产空表，坏形状可按原位置 WARN。typed、授权及来源校验照常。
 
 | 位置 | 可选形状 |
 | --- | --- |
 | review_summary | background/problem/positioning: string；goals: [{goal_id: string, statement: string, success_measures: string[]}]；in_scope/non_goals: string[] |
 | decision | alternatives: [{option: string, rejected_reason: string, defect: string}]，只说明被否方案 |
-| term: fact 的 value | meaning: string，复用已消费 glossary 定义 |
+| terminology_mapping | 实际术语选择的原词、获准模块、置信度、易混项、确认方式及原件定位 |
 | scenarios 节点 | journey_steps: [{step_id: string, stage: string, user_action: string, system_behavior: string, preconditions: string[]}]；path_variants: [{user_type: string, difference: string}] |
 | deployment 节点/视图 | 节点 responsibilities/inputs/outputs/not_responsible_for: string[]、failure_impact: string；视图 rollout: [{order: number, unit: string, depends_on: string[], note: string}]、coordination: [{counterpart: string, relation: string}] |
 | 蓝图根 | quality_attributes: [{qa_id: string, category: string, requirement: string, landing: string, source_ref: string, verification_refs: string[]}]；data_domains: [{data_domain_id: string, usage: string, retention: string, isolation: string, cleanup: string, security: string}] |
@@ -251,7 +244,7 @@ flow 的 data_domain_refs MUST 复用同一标识，精确质量阈值/预期 MU
 
 完整调用 SHALL 在 runtime flow 承载的 contracts.state_management[].ordered_steps（string[]）逐条写明 caller/callee/操作、参数/结果、等待/回调、条件、失败与完成返回，typed components/interfaces/data_models 与根 operation/DTO/errors/idempotency/table_schema、flow 恢复及用例 SHALL 提供同源细节。设计 agent SHALL 同次生成已有 generated_graphs sequenceDiagram，既有 runtime/flow 独立质询 SHALL 逐段核图文调用者、参数、返回、分支及完成/导航/消费者一致；语法通过 MUST NOT 代替语义核对。保留 flow.ordered_steps 时 SHALL 同次同步；renderer MUST NOT 从 user_sequence、expected_port_calls、方法同名或目录猜 caller/交错关系。缺图 MUST NOT 新增门禁，也 MUST NOT 声称此项人读已完整。
 
-文档 MUST 只读取 canonical 蓝图/CU，逐 CU 与生产投影共用纯目标选取/合并逻辑保留实际继承范围及冲突。正文 SHALL 按方案摘要、背景/目标/边界、术语、用户旅程与界面、整体方案、关键流程、数据与存储、关键取舍、失败与恢复、质量与安全、施工与上线、验收、待补问题组织，MAY 省略无意义空小节；4+1 SHALL 继续建模/质询，并在参考给章节对照。完整字段/类型、接口/存储、AC/BD/NFR、用例分支、施工精确映射、需求追溯及质询/稳定地址 SHALL 留同文档参考。验收身份 SHALL 为“来源目标 + 条目编号”，不同目标各自 AC-1 MUST 保留；正文验收主题与 CU 编号/链接 SHALL 保留精确范围。身份/准入/来源/机制说明 SHALL 集中参考入口，说明缺失/过期提示 MUST 在文首可见。可读标签优先已有 label/name/含义、缺时短 ID，锚点/链接目标 MUST 保留。框架状态枚举 SHALL 用中文，API/类型/自由业务状态名 MAY 保原名，不凭名称补业务结论。MUST NOT 读取 Feature use-cases.yaml、需求原文或外部 catalog 反向设计、运行完整投影门或按 predicate/touches 估算集合。待升版 CU MUST 保留自身施工契约，合并集合标“待指针升版后显示”；canonical 无法独立确定架构相关集合时 MAY 省略中立摘要并保留精确绑定，不新增来源缺口、不宣称 carry-forward。
+文档 MUST 只以 canonical 蓝图和当前有效 CU 为设计来源。保留原始字节 SHA、revision、格式标识和有效 CU 绑定。验收身份是所属目标加编号，不同目标各有同号条目。明细用普通相对 YAML 文件链接，附一基行号及稳定 ID，目录不可成为写界。
 
 正文 SHALL 优先放有效作者说明、按同位置配当前事实及图像，MUST NOT 重复 summary。技术参考 MUST 用已有专用字段/枚举/接口/步骤/分支/异常/验收格式保留精确内容，不递归 dump 原始对象或调用模型重造明细。目录树 SHALL 合并公共前缀并可还原所有精确 files 路径；用途仅取已有组件说明或链接接口明细，MUST NOT 从目录推新责任或扩授权。跨视图图 SHALL 只用 canonical relations；运行阶段节点 SHALL 取 state_model.phases，边只各 branch.expected_phase_seq 相邻项，按起止对去重保留全部分支来源，首分支仅具名作基准、不得假定 Success 包含完成链；模块依赖图 SHALL 只取 contracts 根级 module_dependencies，声明模块补层级/变化、其它仅名称，不合成冲突并集。三类图 SHALL 复用 flowchart/parser、逐边追真实来源，MUST NOT 按 phases 排列造边或把模块/状态名伪装稳定地址。结构图仍限显式关系、完整地址区分端点；有效图 SHALL 就近呈现，同图首次引用绘制、后续引用保留图名回链，MUST NOT 静默丢弃引用或新增章节优先级；坏图/过期图回链 SHALL 指向原位说明，无效图不展示且披露原因，时序图诊断级别按下述 Graph validation。
 
@@ -294,83 +287,32 @@ flow 的 data_domain_refs MUST 复用同一标识，精确质量阈值/预期 MU
 
 > **Enforced by:** skills/project/component-design/SKILL.md、skills/reference/app-component-blueprint-workflow.md、harness/scripts/check-component-blueprint.ts、harness/scripts/utils/blueprint-review-projection.ts
 
-### Requirement: Reader-oriented narrative remains a non-authoritative explanation
+### Requirement: Review publication explains the design in eight chapters
 
-原设计 owner SHALL 在同一设计任务先完成可渲染事实/图草稿与说明、复核并记录摘要，先 `--write-review --json` 生成草稿，再派已有独立质询，MUST NOT 默认另派专职写作 agent；仅补说明 SHALL 从已有 canonical 与登记材料继续，MUST NOT 为此重做产品源码发现或启动施工。可选 review_summary.reader_guide SHALL 包含 source_digest 与 sections；每节包含 section/title/prose/source_refs，MAY 包含 graph_ids。section SHALL 取 summary/background/terms/journey/solution/flows/data/decisions/recovery/quality/delivery/acceptance/questions，同位置按作者顺序讲述。原 summary 与 guide.summary MUST NOT 重复呈现。source_refs SHALL 是蓝图内 JSON Pointer，验收主题 MAY 引 acceptance 对象、三类数组或完整单项，以引用集合限定实际来源目标加编号并逐条建立链接、同项去重，MUST NOT 借未引用目标的同号条目补链接或要求逐 ID 堆来源；无效来源 SHALL 保留原诊断；graph_ids SHALL 仅引用已有 generated_graphs。prose SHALL 用段落/列表/代码名称，MUST NOT 维护另一套权威表、截图或 Mermaid；实际 Markdown 标题块 SHALL 降为加粗段落并给 WARN，代码块内 # MUST 保留。
+评审稿 SHALL 依次呈现一页看懂、用户怎么走（场景）、谁负责什么（逻辑）、跑起来是什么顺序（运行）、代码落在哪（开发）、装在哪跑在哪（部署）、怎么拆着做、怎么算做完。首章从本次的概述、目标及范围说清用户结果，从实际未定 gap 和 `must_review` 分别展示需要决定与需要关注。决定在负责视图说明一次，实质缺口留解锁条件。开发文件按 development 节点职责分组并去重计数，方法摘要只列已有名称和描述。结果与恢复在运行章按“触发情形、用户所见、后续动作”列真实 `path_variants`、用例分支、`failure_recovery` 和关联验收依据。
 
-实现时序 SHALL 按一个界面步骤或一次跨层交互拆图与说明，MUST NOT 将从入口到完成的全过程称为一件事；一次保存 MAY 跨页面、业务对象、Repository、实际 helper/数据库并完整返回，MUST NOT 按方法或 ordered_step 机械拆分。成功完成与失败退出 SHALL 分别解释，MAY 在同图用分支表示，MUST NOT 强求两张图。例子 SHALL 分为“打开验证码”“提交、保存并显示结果”“结果页点击完成后清栈、首页刷新”三个界面步骤，分别说明和配图，保存链本身不按层拆。调用返回 SHALL 指返回值或回调回到调用方，MUST NOT 包含用户之后点击完成引发的导航返回。保留真实调用返回、等待、分叉及段间交接，完整调用事实留原 ordered_steps 与参考。端到端 SHALL 仅用于用户旅程总览、角色关系图，不套用实现时序拆分要求，MUST NOT 将全过程实现时序改名总览来豁免。每段 SHALL 先导读再用既有 graph_ids 就近放图，generated_graphs/derived_results 继续为唯一派生图承载，不设数量硬门。作者 SHALL 在正常预览宽度实读，MUST NOT 把放大、图语法通过或生成成功当作可读验收。同图 SHALL 首次引用绘制、后续位置回链，不增章节优先级；图就近放在第4节本身 MUST NOT 被视为错误。普通正文汉字间、中文全角标点后的多余空格及成功衡量句末拼接 SHALL 由 renderer 统一处理，MUST NOT 依赖 YAML 字面块规避；代码、链接、URL、标识符间空格、原换行及 Markdown 硬换行 SHALL 保留，canonical MUST NOT 被改写。
+作者 SHALL 先完成原设计和实际所需的图，运行 `--write-review --json` 并实际打开评审稿，之后派已有独立质询。正文可独立阅读；精确字段、完整调用、映射及验证资料到 YAML 行号。缺字数、缺图或渲染诊断本身不改变准入。明确的需求、授权或设计一致性问题仍由原责任方处理。
 
-决定与 generated_graphs SHALL 用现有 label 写中文名称，稳定 decision_id/graph_id MUST 保持；缺 label SHALL 沿既有回退，MUST NOT 自动翻译或新增缺 label 检查。App 根问题及独立质询回答 SHALL 使用中文，代码/API 名 MAY 保留。首屏 SHALL 向不了解项目代码的评审人说明现状、变化、用户结果与范围；产品非目标与本次只执行设计的阶段状态 SHALL 分开，摘要施工只链接第 11 节。第8节关键取舍 SHALL 固定为作者开场加 canonical 决策逐项呈现名称、选择、理由和已有被否方案，decisions guide MUST NOT 替代逐项内容或以决定编号串代替解释。组件选型无 label 时 SHALL 优先显示已解析 target_ref 节点的已有 label/name，缺时沿原名称/id 回退；SHALL 按[组件资产五级选型](../../../docs/concepts/component-assets.md#五级选型)显示中文，未知值保留。custom 无 component_ref SHALL 视为正常，不显示“组件：未记录”，已有引用保留；被否理由/缺陷同值 SHALL 只展示一次、异值分列或分行保留，避免“。；”拼接。所选方案代价 SHALL 仅展示已有来源，MUST NOT 从被否方案缺陷反推或为无 alternatives 的决定补造被否方案。参考 SHALL 只保留决策身份、来源、状态等元数据及正文回链，不重复决策正文。第13节待补问题 SHALL 在作者说明后固定展示当前 headless_assumed 术语、review_summary.must_review 及带真实状态的 gaps，MUST NOT 依赖作者重复登记术语，questions guide MUST NOT 遮蔽这些事实、把假定/未决说成已确认/已裁决或把已解决项冒充待处理，展示 MUST NOT 自动改变阻断级别。恢复速查 SHALL 用 guide.prose 的 Markdown 短表，每行对应实际 BD 编号和 source_refs，解释发生什么、用户看到什么、数据是否保存、如何继续；MUST NOT 改精确 BD 预期或补造行为，素材不足如实未定。
+#### Scenario: Independent questioning reads the whole design before checking its sources
 
-角色正文 SHALL 由设计 agent 从已有职责/状态/调用事实归纳，中文角色与消息意图在前，类名/方法必要时括注、完整方法目录留参考，目录 MUST NOT 冒充角色说明。接口映射 SHALL 与模型字段一致，不同图中的调用责任 SHALL 一致，由原作者与既有质询核源；本批 MUST NOT 新增机器语义检查。旅程总览和角色关系图 SHALL 默认绘制；只有一两步的简单旅程或一两个角色的简单协作 MAY 说明原因后省略对应总览，MUST NOT 实现机器计数门。两类图 SHALL 由作者按明确旅程顺序、原调用或责任关系写入既有 generated_graphs 并以 graph_ids 就近放置，MUST NOT 猜连线或混淆流转/调用/归属含义。组件职责 SHALL 在主责小节解释一次；界面有登记截图时 SHALL 各写 journey 小节，并以 source_refs 精确引用对应图片登记单项或只含该图路径的来源对象，图紧随说明、每图一次，MUST NOT 从名称猜图或新增图片字段。正文文件落点 SHALL 用单一目录树，CU 精确范围仍在参考可查；各节来源 SHALL 仅关联本节说法，正文设计依据聚合到该节完整来源参考入口，避免多个同名链接堆叠。
+- **WHEN** the initial review receives the current Markdown
+- **THEN** the reviewer SHALL use its eight chapters for all eight answers, then check original evidence and precisely referenced design or acceptance items
+- **AND** after a repair the reviewer SHALL verify relevant sources first and reread affected chapters, diagrams and consumers
 
-source_digest SHALL 以当前解析蓝图 stableStringify 与 SHA256 计算，只删除根 revision、derived_results 和 review_summary 内 reader_guide/authored_by/questioning/admission/reconciliation；其余事实、generated_graphs 实际内容、数组顺序 MUST 保留，MUST NOT 递归按同名键删除。独立只读 --reader-guide-digest SHALL 返回当前值（JSON 为 reader_guide_source_digest/canonical_path/artifact_sha256），MUST NOT 写文件、运行完整 validator、盖摘要或声称作者已读。作者完成必要改写并确认说明仍适用后 SHALL 记录摘要，再 --write-review --json 并实际打开草稿；质询后 SHALL 在既有一轮定向修订中处理意见，每次修订后按来源变化复核并记录摘要、重渲，再按下述规则由该轮质询方复核当前正文后交付。renderer/校验/自动物化 MUST NOT 代作者更新摘要。
+#### Scenario: A blueprint is already issued and no CU exists
 
-无 guide SHALL 展示当前字段及完整参考、文首提示“尚未补写评审说明”；事实变化或摘要缺失/错误 SHALL 不展示旧解释、回退当前事实并提示“评审说明需更新”。个别坏小节/引用只诊断并跳过受影响部分，图仍沿自身 freshness。所有展示形状/引用诊断 SHALL 沿 WARN，MUST NOT 改 schema required/type、admission、readiness、run 或原操作结果。文档“当前”只证明忠实投影，MUST NOT 代替说明完整或阅读通过。
+- **WHEN** the publication contains a bound blueprint but no formal change units
+- **THEN** the design SHALL remain readable and the construction chapter SHALL contain no invented units or dependencies
 
-guide MUST NOT 固化 CU 数量/ID/修订/依赖；正文施工 SHALL 按当前有效 CU 原 purpose/目标/touches/requires/安全中间态展示。目的、交付和安全中间态 SHALL 在原 purpose、provides/target_predicates 的 description、safe_intermediate_state.description 用完整句子说明；纯润色保持职责含义、提供承诺、依赖、写集与身份，并沿现有未完成资格和 consumer 内容修订 API，MUST NOT 直接改 canonical 或为润色修订已完成/退役 CU。新建/修订/替代 CU SHALL 自动刷新施工段和参考，MUST NOT 要求回改蓝图说明。真实新事实 SHALL 先写原承载，MUST NOT 仅写 guide 或由 renderer 补造未知。
+#### Scenario: An acceptance ID is local to its owner
 
-供人评审的蓝图交付（含仅定稿蓝图、尚无 CU）SHALL 将首次“先只读首屏复述现状/变化/结果/范围，再读正文答八问，最后按原 scope 定向核源”合并到已有独立质询，随后按修订、摘要复核、重渲、该轮当前正文复核的顺序收尾，问题沿既有质询输出/报告记录；读者 MUST NOT 继承父上下文 YAML/设计摘要或在答完前读取 YAML，SHALL 以不了解项目代码的评审人视角阅读，不靠框架经验补全正文。读者 SHALL 具体指出缺图解释的关键链路、图错章、只有一段且未回答本章问题的位置，段落少本身 MUST NOT 自动失败。无渲染图像时 SHALL 仍从评审 Markdown 的 Mermaid 源核实现时序的界面步骤/一次跨层交互粒度，指出混讲的独立问题及应拆段落/衔接，MUST NOT 提前读 YAML 或跳过整项图审查；总览例外 SHALL 仅限用户旅程/角色关系图，不以参与者数量代替判断。仅字号/布局/是否需放大 SHALL 标未核验，MUST NOT 把图源或语法检查冒充视觉通过，不新增预览依赖/门禁。八问 SHALL 覆盖十分钟讲清方案、选择/被否方案、调用责任、存储安全/账号隔离、失败恢复、施工/安全中间态、文件用途、原验收编号；十分钟不是计时门禁。八问适用缺口 SHALL 由作者在既有一轮定向修订中处理：事实已有补说明/图、事实矛盾回原设计修正、材料不足明确未决及缺少依据；仍未解决 SHALL 明确披露且 MUST NOT 宣称阅读通过，MUST NOT 将未解释的取舍/调用/恢复归为非关键表达而略过。已能回答问题后的措辞偏好 MAY 如实报告后交接，MUST NOT 新增评分/次数状态、签章、用户签字或无限重试；事实/授权错误仍归原责任方。纯 guide 润色 MUST NOT 要求重做原设计质询。
-
-主 agent SHALL 按 P1 workflow §4“派出独立质询”条目把通用规则及材料位置写入实际派发任务，MUST NOT 依赖质询者自行读取 P1，MUST NOT 附父会话设计结论、目标样稿或宿主答案。任务 SHALL 明确：首次先只读首屏/正文答八问，答完前不读参考区、YAML 或需求原文；之后首次核源逐条对照本次适用原需求、有效人类裁决、最终设计与验收，并按发现证据复核本次已有页面/入口的同一对应，沿既有报告引原句/出处及设计/验收位置，MUST NOT 以来源路径、scope 齐全或检查 PASS 代替行为满足。质询者提出删除/收窄明示数据交接、跳转或清栈建议前 SHALL 引受影响原句及适用裁决、说明风险，并给出兼顾原行为与约束的替代；无法兼顾或缺依据 SHALL 沿已有未决决定/待确认说明，MUST NOT 直接删后闭项。派发任务还 SHALL 转达每次修订重渲后的正文通读规则：返修保留旧意见及修法直接影响的原要求/验收复核，每次作者修订并按摘要规则重渲后，该轮既有质询方 SHALL 从头读当前正文到“技术与追溯参考”之前，只核改过行为跨段一致、无事实/授权依据的推断或待确认处理不冒充已调和、已定或已确认，沿原答复报告通过或剩余矛盾。MUST NOT 预判最后一轮、只看 diff/旧意见定位或凭初稿记忆；需要依据 SHALL 仅定向查相关原文/事实/精确验收，不重做完整八问、全需求/全源码或架构评审。未改且该轮已读的当前正文无需重读；复核后又改稿（含根契约）并重渲 SHALL 按同一规则再复核，旧阅读 MUST NOT 代表新稿。该要求复用既有返修复核，MUST NOT 新增独立 reader、固定调用轮次、回执、状态或门禁。
-
-首审 SHALL 对照真实用户承诺、已授权契约及可达失败后果检查完整设计。作用于同一持久状态的写入和清空应沿现有 flow、契约、验收及结果消费者核对顺序和可观察后果；指出有据的保证或可达反例。没有明确触发或承诺的通用生命周期不要求另造覆盖，存在冲突或证据缺口交既有质询职责裁决。
-
-设计修订 SHALL 优先换实现以满足原需求。作者采纳建议前 SHALL 核需求与授权；涉及原文明示的携带数据、跳转目的地或页面清理时，SHALL 回原文复核，同步步骤、旅程、图、恢复及数据生命周期，核谁持有/谁接收/交接渠道/何时清理及失败无写入标识的情形，MUST NOT 强制明文路由参数交接或将具体样本实现固化成通用模板。必要偏离 SHALL 沿既有未决决定/待确认说明原要求、拟变更、理由和影响，无用户或既有明确授权 MUST NOT 删除或标已裁决；质询建议和作者核对本身 MUST NOT 构成人类变更授权，有效裁决仅在其真实范围生效。该责任 SHALL 复用原质询/报告，MUST NOT 新增文件、持久状态、强制调用轮次、评分、逐句机器比较或签字/准入门。
-
-流程效果 SHALL 以用户相同话术和任务边界的真实回归判断，MUST NOT 手修测试宿主或修改原需求后宣称框架通过。派发原文可见 SHALL 核原文是否转达上述约束；因加密等原因不可见 SHALL 如实标原文未核验，按质询实际是否引原句、给保需求替代或沿原承载待确认判断，MUST NOT 单因不可见阻止验收或声称已核过原文。未发生删减建议 SHALL 不刻意制造意见，仍核最终设计保留原要求；确定性展示验证 MUST NOT 冒充真实流程与实读通过。
-
-发布件指引 SHALL 教完整因果、首次角色解释、已有导航规则的清栈前后例子、S4 与加密分开、验收主题原编号；MUST NOT 放本次宿主目标样稿或业务栈答案。通用好坏示例 SHALL 标明仅示例，不新增业务要求。接受 CU/readiness/指针调和/B1 发布/只读与发布校验 SHALL 零新增模型调用，不自动写说明或盖摘要。B1 agent SHALL 仅改授权草稿，MAY 按事实变化和 source_refs 定向阅读说明，MUST NOT 扩权补盖。公开摘要命令只读 canonical，框架随后登记的根 provenance 参与摘要；当前公开 B1 流程 SHALL 保留原摘要、发布后提示说明需更新并回退当前事实，由后续 component-design 复核已发布 canonical 再记录摘要，MUST NOT 因观感停止 run。
-
-#### Scenario: Draft facts change under the same revision
-
-- **WHEN** 草稿同 revision 修改契约或流程但 guide 仍带旧摘要
-- **THEN** 旧说明 SHALL 回退为当前事实与参考，文首提示需更新；原 readiness/准入结果 MUST NOT 因说明失效改变
-
-#### Scenario: Narrative introductions cannot hide decisions or pending facts
-
-- **WHEN** 当前 guide 含 decisions/questions 导读，canonical 另有决策被否方案、headless_assumed 术语、must_review 或 gaps
-- **THEN** 第8节 SHALL 仍逐项展示决策名称/选择/理由/已有被否方案，第13节 SHALL 仍展示当前假定术语、must_review 和真实 gap 状态；即使 must_review 未重复登记术语也不能隐藏，不以导读声称已裁决代替事实
-
-#### Scenario: A full save interaction remains complete without merging the entire journey
-
-- **WHEN** 入口、选择、校验、保存和完成包含不同界面步骤，保存自身需要跨页面、业务对象、Repository 和数据库
-- **THEN** 实现时序 SHALL 按步骤或一次跨层交互拆分，保存 MAY 保留完整调用返回，后续用户点击结果页完成、清栈及首页刷新 SHALL 属另一界面步骤，成功完成与失败退出分别解释且 MAY 同图分支；MUST NOT 借端到端总览例外合成全过程实现时序或删掉交接来缩图
-
-#### Scenario: Reading feedback cannot silently change an explicit requirement
-
-- **WHEN** 正文八问完成后，质询者因安全/导航等原因拟建议删除或收窄原文明示的数据交接、跳转或清栈行为
-- **THEN** 质询者 SHALL 先引原句及适用裁决、说明风险，给兼顾需求与约束的替代，无法兼顾沿原承载待确认；作者 SHALL 核授权并在一轮修订中处理或如实保留未解决，返修保留旧意见及直接影响原要求/验收复核，并按每次修订后的规则通读当前正文核跨段一致和结论依据，无授权 MUST NOT 删除、标已裁决或宣称阅读通过
-
-#### Scenario: Independent questioning receives the source-check rules in its task
-
-- **WHEN** 主 agent 按 P1 §4 派出已有独立质询
-- **THEN** 实际任务 SHALL 带材料位置、先正文八问后读需求/YAML、首次逐条核适用原需求/裁决/已有页面入口证据对应/设计/验收、删减建议先引原句并给保需求替代或待确认、返修核旧意见及受影响原要求且每次修订重渲后通读当前正文只核跨段一致和结论依据的规则，MUST NOT 依赖质询者自行读 P1 或传入父设计结论
-
-#### Scenario: Each revised rendering receives a bounded body reread
-
-- **WHEN** 作者完成一轮修订并复核摘要、重渲评审文档
-- **THEN** 该轮既有质询复核 SHALL 从头读当前正文到技术与追溯参考前，核修改行为跨段一致及无依据推断不冒充已定，MUST NOT 仅看 diff 或旧意见定位，也不重做完整八问/全需求/全源码；若复核后再改根契约并重渲 SHALL 按同一规则再复核，无修改且该轮已读的当前正文无需重复，不新增固定轮次或门禁
-
-#### Scenario: An encrypted task is assessed from observable questioning behavior
-
-- **WHEN** 真实回归的派发原文因加密不可见
-- **THEN** 报告 SHALL 标原文未核验并按可见质询行为与最终设计核需求保留，MUST NOT 声称已读原文或单因不可见阻止验收；没有删减建议时 MUST NOT 为验收刻意制造意见
+- **WHEN** two distinct design targets each declare AC-1
+- **THEN** each result SHALL remain under its owning design target and link to its own YAML position
 
 #### Scenario: A misplaced table schema only reports its location
 
-- **WHEN** canonical 开发节点声明 table_schema，其余设计有效
-- **THEN** 既有展示诊断 SHALL 以 WARN 指明该实际路径及根 contracts[].table_schema 约定，MUST NOT 自动移动数据或改变 admission/readiness；根级合法双形状、未声明及说明/引用/代码字符串中的同名词 MUST NOT 报错位
-
-#### Scenario: Identity or questioning changes without design changes
-
-- **WHEN** 只升 revision 或只更新 questioning/admission/reconciliation 记录
-- **THEN** guide SHALL 无需重写；图 freshness SHALL 仍独立按既有机制判定，自动刷新 MUST NOT 调模型
-
-#### Scenario: Invalid local narrative does not damage valid content
-
-- **WHEN** guide 有坏引用/图引用或 prose 标题，但其它说明有效
-- **THEN** renderer SHALL 保留有效内容并局部说明缺口，实际标题降级而代码块 # 保留；机器能核引用与集合，MUST NOT 宣称文意无新事实
+- **WHEN** a design declares `table_schema` outside root `contracts[].table_schema`
+- **THEN** P1 SHALL warn at its actual location; no automatic movement or inferred table relationship is allowed
 
 ### Requirement: Blueprint construction preparation preserves authority
 
@@ -420,7 +362,7 @@ Enforcement: `harness/scripts/utils/blueprint-skill-projection.ts`, `harness/scr
 
 ### Requirement: The blueprint has one structured source with stable addresses
 
-蓝图 MUST 以一个正式 canonical YAML 产物承载评审摘要、设计视图、决策与缺口三组同源内容；根对象 MUST 包含 `component_id`、`blueprint_id`、`revision`、`source_fingerprint` 和整体 provenance。每个 view、节点、关系、决策、外部契约和运行时流 MUST 有稳定地址，外部契约 MUST 使用稳定 `contract_id`；跨修订保持同一语义身份，语义替换产生新地址并标注 `supersedes`。节点、关系、决策和契约 MUST 直接携带来源、证据或合法 unknown、责任 owner、验证引用及当前/目标语义，不能只依赖标题、图形标签或自然语言段落。
+蓝图 MUST 以一个正式 canonical YAML 承载概述、同源视图、决定和缺口、来源及契约。根含 `component_id`、`blueprint_id`、`revision` 与 `source_fingerprint`。视图、节点、关系、流、决定及外部契约各有稳定地址，语义替换用新地址及 `supersedes`。具有 typed 负载且会被施工消费的目标须有实际权威来源及证据强度。
 
 #### Scenario: P2 references a design slice without copying the blueprint
 
@@ -466,7 +408,7 @@ identity 与 YAML/ref component identity → 精确比对 revision、`source_fin
 schema/完整性门 → 解析 target。hash 匹配但结构非法的蓝图 MUST fail-closed。解析不接受第二路径、不回退、不扫描旧目录。
 进入团队评审前生成的 Markdown/HTML 是 canonical YAML 三组内容的 derived projection，MUST 与 canonical YAML 同处工作区
 `blueprint/` 目录（`component-blueprint.review.md`），必须携带 `derived_from`（artifact、component_id、
-blueprint_id、revision、source_fingerprint、artifact_sha256），并完整投影视图 current/target/delta、runtime flow、契约 mapping、跨视图关系、质询与准入；它不能反向覆盖 SSOT 或成为解析输入。
+blueprint_id、revision、source_fingerprint、artifact_sha256），并用八章呈现方案、角色、调用、取舍和验收，并链接同版原件；它不能反向覆盖 SSOT 或成为解析输入。
 
 #### Scenario: A stable ref resolves one blueprint slice
 
@@ -573,6 +515,8 @@ blueprint_id、revision、source_fingerprint、artifact_sha256），并完整投
 
 当满足以下任一条件时，runtime view MUST 生成带稳定 `flow_id` 的 `runtime_data_flow`：持久化或远端数据会被 UI 展示；同一数据被多个页面、组件或聚合 projection 消费；存在后台、系统、外部或定时写入；冷启动、恢复前台、页面挂载或账号切换时需要加载、刷新或调和；一处用户修改需要刷新其它消费者；存在缓存、云同步、数据新鲜度、一致性或进程重建要求。全部六项均不满足时，只允许数据闭环子模型带证据和重新触发条件标为 `not_applicable`，可执行 App 的 runtime 视图仍须覆盖其它运行交互。
 
+`external_contract_refs` MUST 列出该流实际消费的外部契约，外部契约的各分节仍须引用真实可复核的权威来源。本部件自有契约在蓝图中定义一次，运行流只在 `logical_contract_refs` 引用该契约。修正误列时只删除对应的外部引用，保留该流的其它真实外部项。没有真实外部项时 MUST 保留 `external_contract_refs: []`。
+
 每条流至少 MUST 表达以下完整语义形状：`data_domain_refs`、`external_contract_refs`、`source_of_truth`（含 `authority`、`persistence`、非空 `projections_and_caches`、`reconciliation`）、非空 `triggers`（每项含 `kind`、`timing`、`idempotency`）、`initial_load`（含稳定 `initial_load_id`、`strategy`、`owner`、`data_scope`、`freshness`）、`state_owner`（含 `ref`、非空 `states`）、数组形状的 `mutations`、`publications`、`subscriptions`、`consumers`、含稳定 `recovery_id` 的 `failure_recovery`、`decisions_and_gaps`、非空 `evidence_refs` 和 `verification_refs`。四类行为数组是否有条目 MUST 由实际 trigger 和已声明行为派生：只读/首次加载流不得为满足 schema 伪造 mutation、publication 或 subscription；一旦声明 mutation，必须解析到真实 publication/recovery，且该 publication 必须继续追到至少一个受影响 consumer；一旦声明 publication，必须有 consumer 更新引用；一旦声明 subscription，必须解析到 consumer 并具备 replay/snapshot、顺序/并发、attach/detach/cleanup；consumer 必须能反向追到首次加载，并在存在 publication/subscription 时追到更新来源。flow 局部 mutation/publication/subscription/consumer id MUST 唯一。构建完整性时 MUST 同时执行 consumer 反向追首次加载/适用时更新来源、producer 正向追传播/所有受影响 consumer、以及对有明确触发、后台写入或精确来源承诺的生命周期执行交叉检查。flow 中已声明的覆盖或不适用条目必须有证据。遇到该 flow 的正向义务，缺少覆盖或标成不适用 MUST 报缺口。全局合并触发条件或仅指向 runtime 视图的引用不足以定位某事件适用的 flow。未声明且无正向义务的通用项由独立质询根据原需求、用户动作和可达后果裁决，缺行保留为待判。孤立 publication/consumer、悬空引用或未闭合边 MUST 进入 frontier 并阻止当前层声称闭合。
 
 #### Scenario: A consumer has no initial load source
@@ -609,7 +553,9 @@ blueprint_id、revision、source_fingerprint、artifact_sha256），并完整投
 
 ### Requirement: Independent evidence-driven questioning is mandatory
 
-蓝图送评审前 MUST 经过独立质询 provider；质询上下文必须与蓝图编写上下文隔离，输入包括蓝图草稿、结构化证据包和已登记外部输入。质询 MUST 从 canonical YAML 派生 required scope，并唯一覆盖适用视图、跨视图 relation、runtime flow 及已派发的具体义务。十个 App lens 根问题供首审查漏与定位，已签历史答案继续可读。通用根问题的覆盖可由具体义务上的答复证明。作者已明确的开放决定、仍有效的独立否决与待决项必须保留并处理，已选中的定向复核义务必须实答。证据化的不适用视图无需覆盖，单个自报结论不能代替具体义务。每个问题必须记录问题文本、证据回答、source/provenance、disposition、frontier fingerprint、owner 和 verification refs。质询过程报告只是过程证据，不是新的 SSOT；稳定事实、设计决策和外部契约结论 MUST 只回写蓝图及既有 ADR/契约真源。质询 provider 缺失、scope 缺失/重复、重复 frontier 超预算或无法产生可解释退出时 MUST 形成结构化 blocker，不能静默跳过或自证 PASS。
+蓝图送评审前 MUST 经真正独立的质询 provider。草稿及实质修订须核实际原件的完成、只读、业务前像、签发范围与处置；局部签发只替换本轮 scope。独立答卷逐项保留问题、证据回答、`disposition`、`owner`、`verification_refs` 与 `provenance.source_ref/evidence_strength`。真实否决交设计作者，格式缺口交独立方，未重签有效条目保留原件定位。首次先读八章正文答八问，再核原需求、设计及宿主证据；返修先核源，再读受影响的正文、图和消费者。
+
+发布 writer SHALL 在同次写入 admission 和原件定位 `review_summary.questioning.path/sha256`，有已采纳且能定位的施工提醒时保留 `handoff`。原件存在时复验哈希和既有签发；新工作树仅缺原件或局部合并所需的前轮记录时沿用本版签发结论。草稿的自报结论不能准入。当前蓝图检查、CU 解析、plan 施工交接和设计完成校验均遵循该消费边界。
 
 #### Scenario: The questioning provider is unavailable
 
@@ -625,7 +571,7 @@ blueprint_id、revision、source_fingerprint、artifact_sha256），并完整投
 
 ### Requirement: Dispositions and layered admission preserve unknown
 
-问题 disposition MUST 只使用 `answered_with_evidence`、`decided_with_authority`、`open_decision`、`blocker`、`not_applicable`。`unknown` 是内容级认知标记，不是第五类 disposition；证据不足的内容 MUST 原样保持 unknown，并根据门槛落为 `unknown + open_decision`（可延期）或 `unknown + blocker`（当前依赖）。`decided_with_authority` 和 `not_applicable` MUST NOT 覆盖未知事实。蓝图送共同评审前所有强制根问题 MUST 有合法 disposition；当前 Change Unit 施工前实际设计切片和关键外部输入 MUST 已裁决或形成可消费的受控 fake；远期单元可带 owner/needed-by 的 open decision。`root_questions_complete`、`contracts_ready`、`design_refs_ready` 与 admission status MUST 从实际质询/App lens 覆盖、契约/地址/视图/runtime checker，以及此前 schema、artifact、source fingerprint 等全部准入前 BLOCKER 派生；蓝图作者填写的布尔值或 `pass` 不能覆盖任何 checker blocker。
+问题 disposition MUST 只使用 `answered_with_evidence`、`decided_with_authority`、`open_decision`、`blocker`、`not_applicable`。`unknown` 是内容级认知标记，不是第五类 disposition；证据不足的内容 MUST 原样保持 unknown，并根据门槛落为 `unknown + open_decision`（可延期）或 `unknown + blocker`（当前依赖）。`decided_with_authority` 和 `not_applicable` MUST NOT 覆盖未知事实。蓝图送共同评审前所有强制质询义务 MUST 有合法 disposition；当前 Change Unit 施工前实际设计切片和关键外部输入 MUST 已裁决或形成可消费的受控 fake；远期单元可带 owner/needed-by 的 open decision。`root_questions_complete`、`contracts_ready`、`design_refs_ready` 与 admission status MUST 从实际质询/App lens 覆盖、契约/地址/视图/runtime checker，以及此前 schema、artifact、source fingerprint 等全部准入前 BLOCKER 派生；蓝图作者填写的布尔值或 `pass` 不能覆盖任何 checker blocker。
 
 #### Scenario: A future decision is not needed by the current unit
 
@@ -639,68 +585,28 @@ blueprint_id、revision、source_fingerprint、artifact_sha256），并完整投
 
 > **Enforced by (P1 implementation):** `harness/scripts/utils/blueprint-admission.ts`, `harness/scripts/check-component-blueprint.ts`
 
-### Requirement: Graph validation is limited to generated graphs
+### Requirement: Review diagrams follow declared behavior and structure
 
-图是蓝图结构化对象的派生表达，不是完整性、执行或恢复权威。只有在本轮确实生成 Mermaid 或其它图时，生成器才 MUST 检查该生成物可解析、节点地址可定位、边引用可落地；未请求/未生成图不应单独失败。无论图是否生成，完整性门 MUST 直接校验蓝图对象、view applicability、节点关系、证据、mapping、provenance、disposition 和 runtime flow。可解析的图 MUST NOT 替代缺失对象、缺证据或未闭合关系；手写/历史图 MUST NOT 反向写入或覆盖蓝图真源。
+作者图 SHALL 以 `source_view_id` 进入正文对应视图，每张一次，同章维持声明顺序。总览图及归属不明的图放首章，无法归属时附原因。已有 `label` 用一句话说明看点，缺省沿引用对象名称说明用途。直线旅程列步骤，真实分支或回头路使用流程图。至少三方交互或须分清失败责任时才用时序图，两方简单交互用表。分支名称跨总览与局部一致，每条走到终态或明确接回主线。
 
-完整时序 SHALL 复用 generated_graphs 的 graph_id/format/source_view_id/content/node_refs/relation_refs，format=mermaid、source_view_id=runtime。node_refs SHALL 指真实 flow/参与对象承载地址，可多角色共用目标；数据库指已有数据节点/根存储契约，不造 table: 地址。relation_refs MAY 为空，MUST NOT 为每箭头创建顶层 relation/closure 义务。图 SHALL 在既有 derived_results 以同 graph_id 对应 result_id，沿 input_revision/source_fingerprint/decision_fingerprint/status 与 evaluateDerivedConclusionFreshness；事实变化 SHALL 同次重生成，MUST NOT 仅换来源戳。renderer 按 flow 引用原样展示，缺对应结果或 stale 的新时序图 SHALL 原位提示重建、不展示、不改变 readiness；旧 flowchart 不新增迁移门槛。不新增 sequence_diagrams/interactions 字段/schema、图权威文件、hash/签名/状态或自动语义比较器。
+作者图保留原 Mermaid，允许预览器支持的分支和分组，图的展示不依赖逐图 `derived_results`。可确定的图源或端点问题 SHALL 在原位标注，无法绘制时保留可读源。图内容和引用发生变化 SHALL 进入所触及视图、节点、flow 的既有增量质询；单改图题 SHALL 重渲。设计本身的真实关系和行为完整性仍由各自门核验。
 
-原 parser SHALL 只扩 sequenceDiagram 最小子集：participant/actor（可带 as 标签）、->>、-->>、Note over、alt/else/end、空行、%% 注释；核重复声明、消息/注记端点、块配对及原地址。flowchart 当前子集 SHALL 仅支持 flowchart/graph 方向声明、ASCII id、`id["标签"]`、`-->`、`-->|标签|`，不支持 `{}`、subgraph 或注释。超子集/坏端点/块/地址等时序图自身问题及 relation_refs 缺省或空数组的作者展示图问题 SHALL 全部 WARN，renderer 在对应流程或 graph_ids 放置点说明原因且不展示该图，MUST NOT 经 sourceGaps、投影 invalid 或其它汇总阻断 admission/readiness。声明 relation_refs 的关系结构图 MUST 保持原 BLOCKER；真正关系/canonical/契约/来源缺陷仍经原门。确需并发而时序子集不足 SHALL 保留步骤并披露，不假画串行；不扩 activation/loop/par/HTML/include/主题。
+模块依赖、表间关系、跨视图关系和目录 SHALL 从已有 `module_dependencies`、根 `table_schema` 明确的键引用、`relations` 与 `contracts.files` 得出。生成器 MUST NOT 从同名列、模块名或目录猜边。
 
-canonical generated_graphs 中已有合法图无实际展示出口 SHALL 每图只报一条遗漏 WARN，含 canonical 路径、graph_id/可读名称及作者应在合适说明小节引用的提示，复用文本/JSON/评审参考输出。诊断与 renderer SHALL 共用只读选择判断，消费 inspectBlueprintReaderGuide 解析后真正生效的 sections，共同判断正文放置、对应视图参考结构图选择、未放置时序图参考兜底三个出口，MUST NOT 另读原始 graph_ids 自算、为诊断执行整份 Markdown 渲染或建立平行选择算法/渲染计划。视图结构图 SHALL 遵循原 source_view_id、视图存在性、applicability、evolution_impact 与选择条件；not_applicable 或 verified_unchanged 提前返回时 MUST NOT 仅凭 relation_refs 非空认定已展示，影响待确认 MUST NOT 一概视为不展示。已在任一出口展示 SHALL 不报遗漏，多处引用仍首次绘制、后续回链。
+#### Scenario: An authored diagram has no per-graph derivation record
 
-过期/无效说明中的原始 graph_ids MUST NOT 算生效引用，SHALL 继续判断其它参考出口；无 guide MUST NOT 推定所有图遗漏。坏图、按既有规则过期或缺派生依据的图 SHALL 保留原诊断/说明，MUST NOT 重复报成遗漏或改变原 WARN/BLOCKER，MUST NOT 为 flowchart 新增 derived_results 要求。遗漏提醒 MUST NOT 自动放图、补 graph_ids、改 canonical、猜章节、改变参考兜底或新增状态/准入/readiness 门，MUST NOT 检查根本未画的图或用图数衡量充分性。参考已展示 MUST NOT 要求复制进正文消 WARN，位置及图文语义仍由既有阅读复核。
+- **WHEN** a journey or sequence diagram has authored content and an applicable source view
+- **THEN** the graph SHALL appear in its declared chapter with one readable lead-in
 
-#### Scenario: A valid author graph has no display outlet
+#### Scenario: A graph has a broken source or endpoint reference
 
-- **WHEN** canonical 中的合法旅程流程图未被生效说明引用，也不满足视图结构参考或时序参考兜底的原选择条件
-- **THEN** 真实 checker 文本/JSON 与评审参考 SHALL 同源各显示该图一次遗漏 WARN，含路径/id/可读名称，原 canonical、admission 和 readiness SHALL 不变
-
-#### Scenario: Effective guide and actual reference outlets determine display
-
-- **WHEN** guide 过期或小节无效使原 graph_ids 不生效，或者 source 视图不适用/核实未变而提前返回
-- **THEN** 合法图无其它实际出口 SHALL 提醒，仍经正文或其它参考出口展示 SHALL 不提醒；影响待确认的视图 SHALL 沿原选择条件判断实际展示，不一概略过
-
-#### Scenario: Existing graph errors do not become omission warnings
-
-- **WHEN** 图已有语法/端点/引用问题，或按原规则过期/缺派生依据，或蓝图根本未画图
-- **THEN** 系统 SHALL 保留原诊断与级别而不重复报遗漏，未画图不新增缺图门，flowchart MUST NOT 被新增 derived_results 要求；实际自动结构参考/时序参考已展示的合法图也 SHALL 不提醒
-
-#### Scenario: A malformed sequence diagram does not block valid design
-
-- **WHEN** 其它 canonical 设计有效，时序图超出子集、引用未知参与者、alt 未闭合或 node_refs 地址错误
-- **THEN** 图自身诊断 SHALL 为 WARN，原流程说明且不展示该图，真实 admission/readiness 结果 SHALL 不受影响
-
-#### Scenario: A malformed authored overview without relation references does not block valid design
-
-- **WHEN** 其它 canonical 设计有效，作者展示图的 relation_refs 缺省或为空，图使用不支持的 `{}` 判断或有坏端点/地址
-- **THEN** 图自身诊断 SHALL 为 WARN，renderer SHALL 在 graph_ids 原位置说明且不展示该图，其它内容保留，真实 admission/readiness SHALL 不受影响
-
-#### Scenario: A malformed relationship structure retains its blocker
-
-- **WHEN** 同样损坏的图声明了非空 relation_refs
-- **THEN** 图自身诊断 SHALL 保持原 BLOCKER，关系事实检查 MUST NOT 降级
-
-#### Scenario: Sequence drawing follows current authored calls
-
-- **WHEN** owner 在已有 ordered_steps/接口/存储/恢复设计补全真实调用与完成链，同次生成图及 derived_results 并经 runtime 独立质询
-- **THEN** renderer SHALL 展示该当前图，即使 relation_refs 为空；旧/stale/缺派生结果的时序图 SHALL 不冒充当前，不从测试动作与端口列表生成替代箭头
-
-#### Scenario: A generated graph is syntactically valid but incomplete
-
-- **WHEN** 生成的图可以被 Mermaid parser 解析，但省略了一个 scenario owner、DTO mapping 和 runtime recovery edge
-- **THEN** 图生成步骤可以报告 parse PASS，但蓝图完整性门仍必须 FAIL 并定位三个结构化缺口
-
-#### Scenario: No graph is requested
-
-- **WHEN** 蓝图只需要结构化 view instance 和评审摘要，不生成任何图
-- **THEN** 系统不得因缺少图而失败，也不得以未生成图为由跳过跨视图、契约或运行时完整性检查
-
-> **Enforced by (P1 implementation):** `harness/scripts/utils/blueprint-graph-generator.ts`, `harness/scripts/check-component-blueprint.ts`
+- **WHEN** its Mermaid content or design address has an identifiable defect
+- **THEN** the review SHALL annotate that graph in place and preserve the source text if it cannot be drawn
+- **AND** independent canonical relationship checks SHALL continue to apply
 
 ### Requirement: Reconciliation invalidates stale derived conclusions
 
-新事实、权威裁决或冲突解决 MUST 生成新的蓝图 `revision` 或等价的正式修订，并更新相关认知、决策、缺口和后续工作；不得篡改已完成的 Goal Mode events/receipt/evidence。所有 P1 派生结论（完整性结果、contract mapping 检查、runtime flow 报告、生成图、质询结果和 P1 准入结果）MUST 记录输入 revision 与 `decision_fingerprint`。若决策翻转、契约版本/错误语义变化或视图适用性变化影响某个 P1 派生结论，该结论 MUST 先标为 `stale`，再按新 revision 重算。P1 MUST NOT 创建、修改或移除 P2 ready set 或 P3 closure 状态；下游消费带 revision/source_fingerprint/artifact_sha256 的 `component_blueprint_ref`，发现任一不匹配时由各自权威自行重新派生，P1 不代写下游状态。历史结论 MUST 保留 provenance 并指向 superseding revision；无法重算时只能返回 unknown/open_decision/blocker，不能沿用旧结论。
+新事实、权威裁决或冲突解决 MUST 形成新 revision 或等价正式修订。受影响的 P1 派生结论沿现有 `derived_results` 用输入 revision、来源和决定指纹判断新鲜度；作者图按图内容和引用跟随修订。实际图题的表达改写触发重渲。P2/P3 继续按原始字节 SHA、来源指纹和 revision 自行重新派生。既有运行事实与历史原件保留。
 
 #### Scenario: Decision flips from direct implementation to a seam
 
@@ -749,9 +655,11 @@ App design lens MAY 提出变化轴候选，但只有存在可追溯变化证据
 | Seam Card | Definition | Consumer | Provider | required/optional | 权威与来源 | 缺失 | 替换 | 退出 | 冲突行为 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 当前事实发现 | `{source_ref,evidence,conflict,unknown}` 的当前事实发现结果 | 蓝图 builder、App lens、质询 | 静态 current-facts discovery | 对当前态断言 required；其它场景 optional | 代码/schema/接口/配置/测试等可复核当前事实为权威；每项带 `source_ref`、evidence、可得 source revision/hash、`observed_at` | 无可信事实时 blocker，带 owner/解除条件；不得生成空 PASS | 保持协议不变，当前事实相关 P1 派生结果 stale 后重算 | 清理临时缓存/监听；正式蓝图事实保留并标 stale/unknown | 权威来源冲突 fail-closed，保留双方 source ref，禁止 last-write-wins |
-| SE/人工契约输入 | `{operation,DTO,mapping,error,idempotency,NFR,provenance}` 外部契约输入 | 契约校验器、蓝图 builder、App lens | 静态 SE/manual adapter | 消费外部边界时 required；不消费时 optional | SE/授权 owner 的契约为权威；每段带契约 source ref、verification ref 和 provenance，模型推断不得升级为来源 | open_decision 或 blocker；不得编造契约字段 | 保持契约协议不变，依赖它的 P1 派生结果 stale 后重算 | 保留正式缺口/provenance，不删除契约事实 | 权威输入冲突 fail-closed，报告双方及具体字段/版本 |
+| SE/人工契约输入 | `{operation,DTO,mapping,error,idempotency,NFR,provenance}` 外部契约输入 | 契约校验器、蓝图 builder、App lens | 静态 SE/manual adapter | 消费外部边界时 required；不消费时 optional | SE/授权 owner 的契约为权威；真实外部各段带实际权威 source ref 与 verification ref，模型推断不得升级为来源 | open_decision 或 blocker；不得编造契约字段 | 保持契约协议不变，依赖它的 P1 派生结果 stale 后重算 | 保留正式缺口/provenance，不删除契约事实 | 权威输入冲突 fail-closed，报告双方及具体字段/版本 |
 | App design lens | App 视图投影与必答根问题，不创建第二蓝图 | 蓝图 builder、分层准入、共同评审 | 静态 App lens | P1 App 蓝图 required | lens 不是事实权威；只能从当前输入、`viewpoint contract` 和 lens rule/version provenance 生成投影 | blocker；不得提交空蓝图或伪造视图 | 保持投影协议不变，重算 P1 自身投影/准入 | 仅失效投影/缓存，canonical YAML 保留 stale/unknown | 与输入或其它 lens 投影冲突时 fail-closed，保留来源，不静默选胜 |
 | 独立设计质询 | `{question,evidence,disposition,frontier}` 隔离问题/结果协议 | 蓝图准入、共同评审 | 隔离 subagent 或等价静态 provider | 送评审前 required；探索性草稿可 optional，但不得进入准入 | 质询不是事实/决策权威；来源只能是隔离读取的蓝图草稿、结构化证据包和已登记外部输入，每条回答带 evidence/source ref | blocker；不得自证 PASS | 保持问题/结果协议不变，重跑并更新 P1 准入派生 | 丢弃临时上下文/报告投影，canonical YAML 保留，P1 准入 stale/blocker | 禁止自证；冲突回答保留为 frontier/blocker，不静默合并 |
+
+静态 provider 来源规则固定使用 `Adopted design inputs cite their original source and any frozen revision.`、`External contract segments cite their authority and verification.` 及 `Applied conventions use verification_refs to cite the configured file and exact heading id.`，分别用于发现、外部契约和惯例。
 
 provider 只能通过上述协议提供输入或派生报告，不能直接改写 events/receipt/evidence、蓝图 SSOT 或下游 P2/P3 状态。
 
@@ -774,7 +682,7 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 | Seam Card | Definition | 方向 | Consumer | Provider | required/optional | 权威与来源 | 缺失 | 替换 | 退出 | 冲突行为 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | requirement-source materialization | `{item_id,kind,source_ref,source_sha256,source_revision?,provenance{authority…}}` 的来源材料物化输入 | 宿主 → Maison | 蓝图 builder 的 `discovery.inputs.current_scope_items` | 宿主 story 类扩展（获取/脱敏/物化） | 来源为宿主/外部 provider 时 required；直接人工/inline/本地文件输入时由 builder 直接规范化为同一 currentScopeItem，不走本文件接缝 | 宿主物化后的**项目内**文件为唯一可解析来源；每项带项目相对 `source_ref`、原始字节 `source_sha256`、`provenance.evidence_strength`/`extraction_method` 与 authority；Maison MUST NOT 知道内网标识、token、URL 或归档 API，MUST NOT 把模型转述升级为来源 | required 缺失 → 结构化 blocker，带 owner/解除条件；不得凭记忆或转述补造 scope item | 保持输入契约不变；来源变化使依赖它的 P1 派生结果 stale 后重算 | 已物化文件与已收录 scope item 保留并标 stale/unknown，不删除 | 同一 `item_id` 出现两份不同 `source_sha256`，或声明 hash 与实际字节不符 → fail-closed，报告双方，禁止 last-write-wins |
-| blueprint-review publication | 指定 admitted revision 的确定性评审投影（`derived_from` = artifact/component_id/blueprint_id/revision/source_fingerprint/artifact_sha256/有效 CU 内容绑定） | Maison → 宿主 | 宿主 Story Document / 归档件装配方 | Maison 确定性 review projection renderer | optional | canonical 蓝图和 CU 各保留原设计/施工职责；投影 MUST 相对两者零新设计事实，MUST NOT 反向覆盖 YAML；Maison 从 canonical CU 派生同页施工拆分；宿主可附 spec 等附件，但附件 MUST NOT 成为部件内设计的事实来源 | 宿主未接该接缝 → 外部归档诚实降级（本地文档仍默认交付），核心蓝图链不受影响，不得宣称已归档 | 投影内容契约稳定；同一蓝图/CU 来源与当前 renderer 重算字节确定性一致 | 清理投影副本；canonical YAML 与 revision 历史保留 | 投影包含 canonical 中不存在的设计事实 → 校验失败；同一 revision 出现两份内容不同的投影 → fail-closed |
+| blueprint-review publication | 指定 admitted revision 的确定性评审投影（`derived_from` = artifact/component_id/blueprint_id/revision/source_fingerprint/artifact_sha256/有效 CU 内容绑定） | Maison → 宿主 | 宿主 Story Document / 归档件装配方 | Maison 确定性 review projection renderer | optional | canonical 蓝图和 CU 各保留原设计/施工职责；投影 MUST 相对两者零新设计事实，MUST NOT 反向覆盖 YAML；Maison 从 canonical CU 派生同页施工拆分；宿主可附 spec 等附件，但附件 MUST NOT 成为部件内设计的事实来源 | 宿主未接该接缝 → 外部归档诚实降级（本地文档仍默认交付），核心蓝图链不受影响，不得宣称已归档 | 投影内容契约稳定；同一蓝图/CU 来源与当前 renderer 重算字节确定性一致 | 清理投影副本；canonical YAML 与 revision 历史保留 | 投影包含 canonical 中不存在的设计事实 → 校验失败；候选未匹配当前格式和同源重渲 → 校验失败 |
 | blueprint-review feedback | `{feedback_id,kind,source_revision,authority?,decision?,evidence_refs?}`，`kind` ∈ `opinion \| fact_supplement \| suggestion \| authoritative_ruling` | 宿主 → Maison | 既有 P1 reconciliation | 宿主评审系统/评审人 adapter | optional | 只有同时具备 `authority`（有权 owner 标识）、`source_revision`（指向被评审的 revision）与明确 `decision` 语义的 `authoritative_ruling` 才 MAY 进入 `decided_with_authority`；其余三类只能记为意见/事实补充/建议。批次身份（`blueprint_id` **与** `component_id`）与目标蓝图不一致 MUST fail-closed | 无反馈 → 蓝图保持当前 revision，不得自我升格 | 更换评审系统不改变四类分类与 authority 门槛 | 清理未接受反馈；已生成的 revision 与 provenance 保留 | authority 不足却声称裁决、`source_revision` 不指向已存在 revision、批次身份不一致、或试图回写旧 revision → fail-closed。intake 本身 MUST NOT 自动接受任何反馈、MUST NOT 改写任何 revision；**被接受后**，授权裁决与事实补充都落在既有 P1「新事实、权威裁决 MUST 生成新 revision」覆盖面内，MUST 经既有 reconciliation 生成**新** revision；意见与建议 MUST NOT 触发 revision 递进 |
 
 **发布态机器契约 SSOT 与验证入口**（三者 MUST 在发布件内点名落地，MUST NOT 只存在于 dev-only OpenSpec；MUST NOT 新增顶层 CLI）：
@@ -890,20 +798,20 @@ Every node of an applicable and changed development view MUST declare the existi
 
 > **Enforced by:** `harness/scripts/utils/component-assets.ts`, `harness/scripts/utils/blueprint-views.ts`, `harness/scripts/utils/blueprint-evolution-decisions.ts`, `harness/scripts/utils/component-selection-check.ts`, `harness/schemas/app-component-blueprint.schema.json`, `harness/tests/unit/component-assets.unit.test.ts`
 
-### Requirement: Terminology mapping is a discovery fact confirmed once in the blueprint
+### Requirement: Adopted terminology sources and decisions are reused
 
-A term-to-module mapping SHALL be a `discovery.facts` entry with `subject: term:<original term>`, `value: {canonical_module, confidence: high|medium|low, easily_confused_with: []}` and `provenance.source_kind: glossary|catalog`; the source authority rank SHALL include `glossary` at the same rank as `catalog`. `canonical_module` MUST be an admitted module. Check id `terminology_facts_confirmed` SHALL enforce confirmation: a real user confirmation records `provenance.extraction_method: user_confirmed`; a headless auto-continue records `headless_assumed`, is reported as a WARN for must-review, MUST NOT be recorded as `user_confirmed` and MUST NOT be written back to glossary; a `medium` or `low` fact without either is a BLOCKER so admission cannot pass, unless it is parked by an existing controlled gap with `status: open_decision`, `needed_by` other than the current slice and `verification_refs` containing the fact `subject`, and no gap referencing that `subject` has `needed_by` equal to the current slice or `status: blocker`, in which case it is a WARN (the existing admission rules still force a gap needed by the current slice to be a blocker); `high` is accepted only when glossary has an exact hit with the same canonical module. The confirmation point `spec.terminology` is owned by `component-design`. Independent questioning SHALL include a `terminology:current_scope_items` scope whenever current scope items exist; it only requires a questioning disposition and the machine does not judge full coverage.
+A glossary exact match SHALL be referenced at its real design use. An actual disambiguation SHALL use a `terminology_mapping` decision with the original term, admitted canonical module, confidence, easily confused terms, confirmation method and source. `spec.terminology` is confirmed by component-design when applicable. Genuine confirmation is recorded as `user_confirmed`; `headless_assumed` is a must-review warning and shall not be written to the glossary as human approval. A future-only decision may be left in an existing controlled gap; a current need or active blocker remains subject to existing admission. The CU-bound spec SHALL derive the same mapping without another confirmation.
 
 #### Scenario: Unconfirmed medium term in interactive design
-- **WHEN** a term fact has confidence medium, extraction_method is neither user_confirmed nor headless_assumed, and no future open_decision gap parks it
+- **WHEN** a terminology decision has confidence medium, extraction_method is neither user_confirmed nor headless_assumed, and no future open_decision gap parks it
 - **THEN** P1 SHALL report `terminology_facts_confirmed` as a BLOCKER and admission SHALL NOT pass
 
 #### Scenario: Unconfirmed term needed only by a future slice
-- **WHEN** the same fact is referenced by an open_decision gap whose `needed_by` is a later slice, and by no gap needed by the current slice or with `status: blocker`
+- **WHEN** the same decision is referenced by an open_decision gap whose `needed_by` is a later slice, and by no gap needed by the current slice or with `status: blocker`
 - **THEN** P1 SHALL report it only as a WARN and admission of the current slice SHALL be able to pass
 
 #### Scenario: Unconfirmed term needed by both the current and a future slice
-- **WHEN** the same fact is referenced by a future open_decision gap and also by a current-slice gap with `status: blocker`
+- **WHEN** the same decision is referenced by a future open_decision gap and also by a current-slice gap with `status: blocker`
 - **THEN** the future gap SHALL NOT park it, P1 SHALL report `terminology_facts_confirmed` as a BLOCKER and admission SHALL NOT pass
 
 #### Scenario: Headless auto-continue

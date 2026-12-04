@@ -24,7 +24,19 @@ export function blueprintAcceptanceAddress(owner: string, section: string, id: u
   return `acceptance:${owner}/${section}:${id}`;
 }
 
-export function blueprintReviewAnchor(address: string): string { return `design-${Buffer.from(address).toString('hex')}`; }
+/** JSON Pointer 只读定位，空值/false/0 是存在的来源；不接受原型链属性。 */
+export function resolveBlueprintPointer(blueprint: unknown, pointer: string): { pointer: string; value: unknown } | undefined {
+  if (pointer === '') return { pointer, value: blueprint };
+  if (!pointer.startsWith('/') || /~(?:[^01]|$)/.test(pointer)) return undefined;
+  let value: unknown = blueprint;
+  for (const part of pointer.slice(1).split('/')) {
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+    if ((!Array.isArray(value) && !asRecord(value)) || (Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key))
+      || !Object.prototype.hasOwnProperty.call(value, key)) return undefined;
+    value = (value as BlueprintRecord)[key];
+  }
+  return { pointer, value };
+}
 
 function assertOptionalView(blueprint: BlueprintRecord, viewId: string | undefined, kind: string): void {
   if (viewId && !findView(blueprint, viewId)) {
@@ -118,7 +130,6 @@ export const BLUEPRINT_COMPARISON_AUTHORITIES = [
   { section: 'decisions_and_gaps', key: 'decisions', id: 'decision_id', kind: 'decision' },
   { section: 'decisions_and_gaps', key: 'gaps', id: 'gap_id', kind: 'gap' },
   { key: 'contracts', id: 'contract_id', kind: 'contract' },
-  { section: 'discovery', key: 'facts', id: 'fact_id', kind: 'fact' },
   { key: 'quality_attributes', id: 'qa_id', kind: 'qa' },
   { key: 'data_domains', id: 'data_domain_id', kind: 'data-domain' },
 ];

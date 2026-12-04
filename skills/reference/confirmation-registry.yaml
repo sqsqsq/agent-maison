@@ -459,14 +459,14 @@ entries:
     ssot_anchor: "user-confirmation-ux.md §3.4"
     skill_step: "component-design 第 2 步 / spec Step 1.5（非 CU-bound）"
     portable_menu: "1=全部确认high行 2=逐行确认 3=逐行修改"
-    artifact: "蓝图 discovery.facts term:<术语>（extraction_method: user_confirmed）；非 CU-bound：spec 术语映射表 [x] 列"
+    artifact: "蓝图 decisions_and_gaps.decisions 中相应的 terminology_mapping 决定（extraction_method: user_confirmed）；非 CU-bound：spec 术语映射表 [x] 列"
     harness: check-component-blueprint terminology_facts_confirmed
-    notes: "正式需求在 /component-design 一次确认（headless 记 headless_assumed、入 must-review、不回写 glossary）；CU-bound spec 术语映射表只投影不再问人。非 CU-bound 平铺 Feature 仍在 spec Step 1.5 确认并写回 spec.md 术语映射表 [x]（check-spec terminology_mapping_table）。"
+    notes: "精确命中在使用处引用 glossary 词条。需消歧时由 /component-design 确认，headless 记 headless_assumed、入 must-review、不回写 glossary。CU-bound spec 投影真实确认状态。非 CU-bound 平铺 Feature 仍在 spec Step 1.5 确认并写回术语映射表 [x]（check-spec terminology_mapping_table）。"
     options:
       - value: all_confirm
-        label: "全部确认 — 所有行写回蓝图 term: 事实 user_confirmed（非 CU-bound：spec [x]），继续后续步骤"
+        label: "全部确认 — 采用精确命中的词条（非 CU-bound：spec [x]），继续后续步骤"
         portable: "1=全部确认 high 行"
-        side_effect: "写回蓝图 term: 事实 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表 [x] 列）"
+        side_effect: "在实际使用处引用精确命中的词条（非 CU-bound：spec 术语映射表 [x] 列）"
       - value: row_by_row
         label: "逐行确认 — 逐条确认，有问题可修改"
         portable: "2=逐行确认"
@@ -475,9 +475,9 @@ entries:
         portable: "3=逐行修改"
     matrix_options:
       - value: confirm_row
-        label: "确认该行 — 写回本行 term: 事实 user_confirmed（非 CU-bound：本行 [x]）"
+        label: "确认该行 — 写回对应术语选择的 user_confirmed（非 CU-bound：本行 [x]）"
         portable: "1=确认该行"
-        side_effect: "写回蓝图本行 term: 事实 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表本行 [x]）"
+        side_effect: "写回相应 terminology_mapping 决定的 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表本行 [x]）"
       - value: edit_row
         label: "改映射 — 修改本行权威模块或消歧"
         portable: "2=改映射"

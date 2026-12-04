@@ -12,8 +12,7 @@ import checkSpecPhase, { checkChangeUnitBoundSpecScope } from '../../scripts/che
 import checkPlanPhase, { checkChangeUnitBoundPlanScope } from '../../scripts/check-plan';
 import { loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
-import { fingerprintDiscoverySources } from '../../scripts/utils/blueprint-discovery';
-import { currentScopeItems } from '../../scripts/utils/blueprint-requirement-traceability';
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { loadCanonicalBlueprint, resolveBlueprintCandidateRefFromLoaded } from '../../scripts/utils/component-blueprint-path';
 import { validateComponentClosureKnowledge } from '../../scripts/utils/component-closure-knowledge';
 import type { CheckContext, CheckResult } from '../../scripts/utils/types';
@@ -652,6 +651,8 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       isolatedNode.node_id = 'ledger-read-model';
       isolatedNode.design_basis_refs = ['decision:seam-shape'];
       (developmentView.nodes as ChangeUnitRecord[]).push(isolatedNode);
+      blueprint.source_fingerprint = fingerprintBlueprintSources(blueprint);
+      for (const result of asRecords(blueprint.derived_results)) result.source_fingerprint = blueprint.source_fingerprint;
       fs.writeFileSync(blueprintPath, YAML.stringify(blueprint), 'utf8');
       const developmentRef = (source.design_refs as ComponentBlueprintRef[])
         .find(ref => ref.target.kind === 'node' && ref.target.view_id === 'development')!;
@@ -662,6 +663,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       decisionRef.artifact_sha256 = developmentRef.artifact_sha256;
       (source.component_blueprint_ref as ComponentBlueprintRef).artifact_sha256 = developmentRef.artifact_sha256;
       source.design_refs = [developmentRef, decisionRef];
+      for (const ref of [source.component_blueprint_ref as ComponentBlueprintRef, developmentRef, decisionRef]) ref.source_fingerprint = String(blueprint.source_fingerprint);
       source.touches = [{ owner: 'ledger-team', design_ref: developmentRef, write_refs: ['planned:src/ledger/read.ts'] }];
       const readOnlyDir = path.join(path.dirname(path.dirname(cuPath)), 'read-only');
       fs.mkdirSync(readOnlyDir, { recursive: true });
@@ -1721,8 +1723,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   results.push(test('a3c7e9d1 CU-bound 叙述 spec/plan 核对蓝图投影；非 CU-bound 返回 null 走原门禁；plan-workflow-detail 不再写 DSL', () => {
     withTempProject(projectRoot => {
       rewriteBlueprint(projectRoot, bp => {
-        bp.discovery.facts.push({ fact_id: 'term-ledger', subject: 'term:账本', value: { canonical_module: 'ledger', confidence: 'medium', easily_confused_with: [] },
-          provenance: { source_kind: 'catalog', source_ref: 'doc/module-catalog.yaml', observed_at: '2026-09-23T10:00:00+08:00', evidence_strength: 'observed', extraction_method: 'user_confirmed' } });
+        bp.decisions_and_gaps.decisions.push({ kind: 'terminology_mapping', decision_id: 'term-ledger', status: 'decided_with_authority', owner: 'product-owner',
+          term: '账本', canonical_module: 'ledger', confidence: 'medium', easily_confused_with: [], extraction_method: 'user_confirmed',
+          source_ref: 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'] });
       });
       const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
       const scopeBlock = (inScope: string, extra = '') => `## Scope 声明\n\n\`\`\`yaml\nin_scope_modules: [${inScope}]\nout_of_scope_modules: []\nrationale: 蓝图派生\n${extra}\`\`\`\n`;
@@ -1759,8 +1762,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   results.push(test('a3c7e9d1 返修4 CU-bound 术语映射表：重复冲突行、置信度 / 易混项被改写均 FAIL', () => {
     withTempProject(projectRoot => {
       rewriteBlueprint(projectRoot, bp => {
-        bp.discovery.facts.push({ fact_id: 'term-ledger', subject: 'term:账本', value: { canonical_module: 'ledger', confidence: 'medium', easily_confused_with: ['SharedState'] },
-          provenance: { source_kind: 'catalog', source_ref: 'doc/module-catalog.yaml', observed_at: '2026-09-23T10:00:00+08:00', evidence_strength: 'observed', extraction_method: 'user_confirmed' } });
+        bp.decisions_and_gaps.decisions.push({ kind: 'terminology_mapping', decision_id: 'term-ledger', status: 'decided_with_authority', owner: 'product-owner',
+          term: '账本', canonical_module: 'ledger', confidence: 'medium', easily_confused_with: ['SharedState'], extraction_method: 'user_confirmed',
+          source_ref: 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'] });
       });
       const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
       const header = '## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n';
@@ -1775,6 +1779,11 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       assert(hit.status === 'FAIL' && hit.details!.includes('置信度'), JSON.stringify(hit));
       hit = term(row('ledger', 'medium', '—'));
       assert(hit.status === 'FAIL' && hit.details!.includes('易混项缺 SharedState'), JSON.stringify(hit));
+      rewriteBlueprint(projectRoot, bp => {
+        bp.decisions_and_gaps.decisions.find((item: BlueprintRecord) => item.decision_id === 'term-ledger').extraction_method = 'headless_assumed';
+      });
+      assert(term(row('ledger', 'medium', 'SharedState')).status === 'FAIL', 'headless 假定不得显示用户已确认');
+      assert(term(row('ledger', 'medium', 'SharedState').replace('[x]', '[ ]')).status === 'PASS', '保留假定状态即可消费术语');
     });
   }));
 
@@ -1816,8 +1825,8 @@ export function rewriteBlueprint(projectRoot: string, mutate: (bp: BlueprintReco
   const file = path.join(workspace, 'blueprint', 'component-blueprint.yaml');
   const bp = YAML.parse(fs.readFileSync(file, 'utf8'));
   mutate(bp);
-  const fingerprint = fingerprintDiscoverySources(bp.discovery.facts, currentScopeItems(bp));
-  bp.discovery.source_fingerprint = fingerprint; bp.source_fingerprint = fingerprint;
+  const fingerprint = fingerprintBlueprintSources(bp);
+  bp.source_fingerprint = fingerprint;
   for (const result of bp.derived_results ?? []) result.source_fingerprint = fingerprint;
   fs.writeFileSync(file, YAML.stringify(bp), 'utf8');
   const artifact = sha256(file);

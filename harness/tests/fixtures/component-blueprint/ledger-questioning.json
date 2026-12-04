@@ -1,0 +1,354 @@
+{
+  "status": "complete",
+  "provider_id": "independent-design-questioning",
+  "isolated_context": true,
+  "frontier_budget": 2,
+  "repeated_frontier_count": 0,
+  "writes_ssot": false,
+  "items": [
+    {
+      "question_id": "q-view-logical",
+      "scope_kind": "view",
+      "scope_ref": "view:logical",
+      "question": "Is the logical view supported by current evidence and an explicit target delta?",
+      "answer": "LedgerRepository owns durable state; LedgerStore owns the UI projection.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger/LedgerRepository.ts",
+        "test/ledger/repository.test.ts"
+      ],
+      "verification_refs": [
+        "verify:state-owner"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-view-runtime",
+      "scope_kind": "view",
+      "scope_ref": "view:runtime",
+      "question": "Is runtime ownership and lifecycle closed?",
+      "answer": "The runtime flow closes load through recovery.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger/LedgerStore.ts"
+      ],
+      "verification_refs": [
+        "verify:runtime-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-view-development",
+      "scope_kind": "view",
+      "scope_ref": "view:development",
+      "question": "Is development ownership explicit?",
+      "answer": "The ledger module owns the implementation seam.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger"
+      ],
+      "verification_refs": [
+        "verify:development-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-view-scenarios",
+      "scope_kind": "view",
+      "scope_ref": "view:scenarios",
+      "question": "Are scenarios traceable across views?",
+      "answer": "Add-entry traces to logical runtime and development objects.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:add-entry-scenario"
+      ],
+      "verification_refs": [
+        "verify:scenario-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-flow-ledger-refresh",
+      "scope_kind": "flow",
+      "scope_ref": "flow:ledger-refresh-flow",
+      "question": "Does the flow close mutation publication subscription and recovery?",
+      "answer": "Every local flow reference resolves to a declared object.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:ledger-flow"
+      ],
+      "verification_refs": [
+        "verify:flow-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-relation-repository-store",
+      "scope_kind": "relation",
+      "scope_ref": "relation:repository-publishes-store",
+      "question": "Is repository publication linked to the store?",
+      "answer": "The relation is explicit and verified.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:repository-store-relation"
+      ],
+      "verification_refs": [
+        "verify:relation-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-relation-domain-module",
+      "scope_kind": "relation",
+      "scope_ref": "relation:domain-owned-by-module",
+      "question": "Is the logical domain assigned to a development owner?",
+      "answer": "The domain is implemented by the ledger module.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:domain-module-relation"
+      ],
+      "verification_refs": [
+        "verify:relation-owner-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-module-boundaries",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:module_boundaries",
+      "question": "Are module boundaries explicit?",
+      "answer": "Ledger boundaries are explicit.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger"
+      ],
+      "verification_refs": [
+        "verify:lens-module-boundaries"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-capability-seams",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:capability_seams",
+      "question": "Are capability seams explicit?",
+      "answer": "LedgerDataSource is explicitly decided.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "decision:seam-shape"
+      ],
+      "verification_refs": [
+        "verify:lens-capability-seams"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-feature-flags",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:feature_flags",
+      "question": "Are feature flags accounted for?",
+      "answer": "No flag changes the current ledger slice.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger"
+      ],
+      "verification_refs": [
+        "verify:lens-feature-flags"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-producers-consumers",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:data_producers_consumers",
+      "question": "Are producers and consumers known?",
+      "answer": "Repository publication and page consumption are explicit.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:ledger-flow"
+      ],
+      "verification_refs": [
+        "verify:lens-producers-consumers"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-lifecycle-triggers",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:lifecycle_triggers",
+      "question": "Are lifecycle triggers assessed?",
+      "answer": "All six trigger conditions are evidence-backed.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:cold-start"
+      ],
+      "verification_refs": [
+        "verify:lens-lifecycle-triggers"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-state-owners",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:state_owners",
+      "question": "Is every state owner unambiguous?",
+      "answer": "LedgerRepository owns durable ledger state.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "src/ledger/LedgerRepository.ts"
+      ],
+      "verification_refs": [
+        "verify:lens-state-owners"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-initialization",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:initialization",
+      "question": "Is initialization explicit?",
+      "answer": "Repository snapshot precedes subscription attach.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:cold-start"
+      ],
+      "verification_refs": [
+        "verify:lens-initialization"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-pub-sub",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:publication_subscription",
+      "question": "Are publication and subscription closed?",
+      "answer": "Publication references and subscription cleanup are explicit.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:ledger-flow"
+      ],
+      "verification_refs": [
+        "verify:lens-publication-subscription"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-ui-refresh",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:ui_refresh",
+      "question": "Is UI refresh freshness explicit?",
+      "answer": "Refresh occurs within one publication turn.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:ledger-flow"
+      ],
+      "verification_refs": [
+        "verify:lens-ui-refresh"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-lens-process-recovery",
+      "scope_kind": "app_lens",
+      "scope_ref": "app_lens:process_recovery",
+      "question": "Is process recovery explicit?",
+      "answer": "The store rebuilds from the repository snapshot.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "verify:process-recreation"
+      ],
+      "verification_refs": [
+        "verify:lens-process-recovery"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    },
+    {
+      "question_id": "q-terminology-scope",
+      "scope_kind": "terminology",
+      "scope_ref": "terminology:current_scope_items",
+      "question": "Do business nouns in current scope items have terminology facts?",
+      "answer": "Ledger nouns map to the existing ledger module; no new or ambiguous term needs a terminology fact.",
+      "disposition": "answered_with_evidence",
+      "owner": "architecture-owner",
+      "evidence_refs": [
+        "requirements/ledger.md",
+        "doc/module-catalog.yaml"
+      ],
+      "verification_refs": [
+        "verify:terminology-question"
+      ],
+      "provenance": {
+        "source_ref": "src/ledger/LedgerRepository.ts",
+        "evidence_strength": "observed"
+      }
+    }
+  ]
+}

@@ -20,16 +20,15 @@ import { validateBlueprintViews } from './blueprint-views';
 import { validateBlueprintContracts } from './blueprint-contracts';
 import { validateRuntimeDataFlows } from './runtime-data-flow-check';
 import { validateCrossViewRelations } from './blueprint-cross-view';
-import { validateBlueprintQuestioning } from './blueprint-questioning';
+import { isIndependentQuestioningIssue, publishedQuestioningRef, questioningValidationIssues, readPublishedBlueprintQuestioning, validateBlueprintQuestioning } from './blueprint-questioning';
 import { validateBlueprintAdmission } from './blueprint-admission';
 import { inspectGeneratedBlueprintGraphs } from './blueprint-graph-generator';
 import { validateBlueprintMethodProjection } from './blueprint-method-projection';
 import { validateBlueprintReconciliation } from './blueprint-reconciliation';
 import { validateEvolutionDecisions } from './blueprint-evolution-decisions';
 import { profileHasDesignLens, validateBlueprintProviders } from './blueprint-provider-boundary';
-import { fingerprintDiscoverySources, stableJson, validateTerminologyFacts } from './blueprint-discovery';
+import { fingerprintBlueprintSources, stableJson, validateTerminologyFacts } from './blueprint-discovery';
 import { currentScopeItems, validateRequirementTraceability, type CurrentScopeItem } from './blueprint-requirement-traceability';
-import { BlueprintGraphDisplayInspection, inspectBlueprintGraphDisplay } from './blueprint-reader-guide';
 import { ACCEPTANCE_ID_PATTERN, inspectAcceptanceItem, inspectPerformanceItem, inspectTypedConstructionContent, inspectUseCaseItem, inspectDesignContentCollections, type DesignContentIssue } from './design-content-checks';
 
 export interface ComponentBlueprintValidationContext {
@@ -42,6 +41,8 @@ export interface ComponentBlueprintValidationContext {
   /** Fresh A request parsing only; never copied from a blueprint's self-declared depth. */
   requestIntake?: RequestIntake;
   requestSourceItems?: readonly CurrentScopeItem[];
+  /** Draft readers explicitly supply the current independent answer; published consumers check the issued result. */
+  questioning?: { kind: 'draft'; result?: BlueprintRecord } | { kind: 'published' } | { kind: 'deferred' };
 }
 
 export function isSmallBlueprintRequest(context: ComponentBlueprintValidationContext): boolean {
@@ -56,7 +57,12 @@ export function validateComponentBlueprint(
   const blueprint = asRecord(value);
   if (!blueprint) return [issue('component_blueprint_root_invalid', '$', 'canonical YAML 根对象必须是 map。')];
   const out = validateComponentBlueprintUpstream(blueprint, context);
-  if (!isSmallBlueprintRequest(context)) out.push(...validateBlueprintAdmission(blueprint, out));
+  if (!isSmallBlueprintRequest(context)) {
+    // A later failure to verify the signed answer belongs to its independent provider.
+    const admissionInputs = context.questioning?.kind === 'published' && publishedQuestioningRef(blueprint)
+      ? out.filter(problem => !isIndependentQuestioningIssue(problem)) : out;
+    out.push(...validateBlueprintAdmission(blueprint, admissionInputs));
+  }
   return out;
 }
 
@@ -77,13 +83,12 @@ export function validateComponentBlueprintUpstream(
     out.push(issue('component_blueprint_artifact_invalid', '$.artifact', `artifact 必须为 ${BLUEPRINT_ARTIFACT}。`));
   }
   out.push(...blueprintIdentityIssues(blueprint));
-  const discovery = asRecord(blueprint.discovery);
-  const computedSourceFingerprint = fingerprintDiscoverySources(asRecords(discovery?.facts), currentScopeItems(blueprint));
-  if (discovery?.source_fingerprint !== computedSourceFingerprint || blueprint.source_fingerprint !== computedSourceFingerprint) {
+  const computedSourceFingerprint = fingerprintBlueprintSources(blueprint);
+  if (blueprint.source_fingerprint !== computedSourceFingerprint) {
     out.push(issue(
       'blueprint_source_fingerprint_mismatch',
       '$.source_fingerprint',
-      `来源指纹必须由 discovery facts 确定性计算：computed=${computedSourceFingerprint}, discovery=${String(discovery?.source_fingerprint)}, root=${String(blueprint.source_fingerprint)}。`,
+      `来源指纹必须由当前范围原文与实际采用的来源计算：computed=${computedSourceFingerprint}, root=${String(blueprint.source_fingerprint)}。`,
     ));
   }
   if (small) {
@@ -104,7 +109,7 @@ export function validateComponentBlueprintUpstream(
     ...validateBlueprintMethodProjection(blueprint),
     ...validateRuntimeDataFlows(blueprint),
     ...validateCrossViewRelations(blueprint),
-    ...validateBlueprintQuestioning(blueprint, context.projectRoot),
+    ...validateQuestioningContext(blueprint, context),
     ...generatedGraphs.issues,
     ...validateBlueprintReconciliation(blueprint),
     ...validateEvolutionDecisions(blueprint, context.projectRoot, context.architecture),
@@ -112,8 +117,18 @@ export function validateComponentBlueprintUpstream(
     ...validateBlueprintProviders(blueprint, { projectRoot: context.projectRoot }),
   ];
   out.push(...upstream);
-  out.push(...diagnoseBlueprintPresentationShape(blueprint, inspectBlueprintGraphDisplay(blueprint, generatedGraphs.graphIssues)));
+  out.push(...diagnoseBlueprintPresentationShape(blueprint));
   return out;
+}
+
+function validateQuestioningContext(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
+  const questioning = context.questioning;
+  if (questioning?.kind === 'deferred') return [];
+  if (questioning?.kind === 'published' && context.projectRoot && context.canonicalPath) {
+    return readPublishedBlueprintQuestioning(context.projectRoot, blueprint, context.canonicalPath).issues;
+  }
+  if (questioning?.kind === 'draft' && questioning.result) return questioningValidationIssues(blueprint, questioning.result, context.projectRoot);
+  return validateBlueprintQuestioning(blueprint);
 }
 
 /** The same typed acceptance/contracts parser is shared with request consumers; no CU is fabricated. */
@@ -125,7 +140,7 @@ function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: Comp
     invalid('$', '当前profile没有已支持的蓝图design lens。');
   }
   if (!intake.user?.id || !intake.user.text) {
-    invalid('$.provenance', '短蓝图须能核实原用户请求。');
+    invalid('$.discovery.inputs.current_scope_items', '短蓝图须能核实原用户请求。');
   }
   const expected = context.requestSourceItems ?? [], actual = currentScopeItems(blueprint);
   if (!expected.length || !actual.length) invalid('$.discovery.inputs.current_scope_items', '小型设计仍须绑定同一原request的真实用户来源。');
@@ -179,8 +194,8 @@ function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: Comp
 }
 
 /** 可选设计表达的形状与承载位置诊断；缺失/空数组合法，坏形状也仅 WARN。 */
-export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord, graphDisplay: BlueprintGraphDisplayInspection = inspectBlueprintGraphDisplay(blueprint)): BlueprintIssue[] {
-  const out: BlueprintIssue[] = [...graphDisplay.diagnostics, ...diagnoseBlueprintContent(blueprint)];
+export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord): BlueprintIssue[] {
+  const out: BlueprintIssue[] = diagnoseBlueprintContent(blueprint);
   const visit = (value: unknown, at: string): void => {
     if (Array.isArray(value)) { value.forEach((item, i) => visit(item, `${at}[${i}]`)); return; }
     const record = asRecord(value);
@@ -205,9 +220,6 @@ export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord, g
   check(blueprint.review_summary, '$.review_summary', { background: string, problem: string, goals: rows({ goal_id: string, statement: string, success_measures: strings }), positioning: string, in_scope: strings, non_goals: strings });
   check(blueprint, '$', { quality_attributes: rows({ qa_id: string, category: string, requirement: string, landing: string, source_ref: string, verification_refs: strings }), data_domains: rows({ data_domain_id: string, usage: string, retention: string, isolation: string, cleanup: string, security: string }) });
   asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions).forEach((decision, i) => check(decision, `$.decisions_and_gaps.decisions[${i}]`, { alternatives: rows({ option: string, rejected_reason: string, defect: string }) }));
-  asRecords(asRecord(blueprint.discovery)?.facts).forEach((fact, i) => {
-    if (String(fact.subject).startsWith('term:') && asRecord(fact.value)) check(fact.value, `$.discovery.facts[${i}].value`, { meaning: string });
-  });
   asRecords(blueprint.design_views).forEach((view, i) => {
     if (view.view_id === 'scenarios') asRecords(view.nodes).forEach((node, j) => check(node, `$.design_views[${i}].nodes[${j}]`, { journey_steps: rows({ step_id: string, stage: string, user_action: string, system_behavior: string, preconditions: strings }), path_variants: rows({ user_type: string, difference: string }) }));
     if (view.view_id === 'deployment') {

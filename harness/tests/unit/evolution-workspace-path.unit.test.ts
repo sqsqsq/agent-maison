@@ -763,7 +763,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     withCompleteProject(projectRoot => {
       const frameworkRoot = path.resolve(projectRoot, 'framework');
       const { canonicalPath, blueprint } = loadCanonicalBlueprint(projectRoot, BLUEPRINT_ID);
-      const answer = structuredClone((blueprint.review_summary as Record<string, any>).questioning);
+      const answer = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
       const usedSource = 'src/construction-evidence/Product.ts', stableSource = 'src/construction-evidence/Stable.ts';
       answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:logical').evidence_refs.push(usedSource + '#L1');
       answer.items.find((item: Record<string, unknown>) => item.scope_ref === 'view:development').evidence_refs.push(stableSource + '#L1');

@@ -117,11 +117,10 @@ function candidateFrom(projectRoot: string, templateId: string, newId: string) {
 }
 
 /** 把候选 CU 的全部蓝图 ref 重绑到给定 artifact hash（瘦身后蓝图字节变了）。 */
-function rebindBlueprintHash(cu: BlueprintRecord, artifactSha256: string): void {
-  (cu.component_blueprint_ref as BlueprintRecord).artifact_sha256 = artifactSha256;
-  for (const ref of cu.design_refs as BlueprintRecord[]) ref.artifact_sha256 = artifactSha256;
-  for (const touch of cu.touches as BlueprintRecord[]) {
-    (touch.design_ref as BlueprintRecord).artifact_sha256 = artifactSha256;
+function rebindBlueprintHash(cu: BlueprintRecord, artifactSha256: string, sourceFingerprint?: unknown): void {
+  for (const ref of identityPointers(cu)) {
+    ref.artifact_sha256 = artifactSha256;
+    if (sourceFingerprint !== undefined) ref.source_fingerprint = sourceFingerprint;
   }
 }
 
@@ -170,7 +169,7 @@ export function runContentWarnCases(): UnitCaseResult[] {
 
   for (const blocked of [false, true]) results.push(test(`content WARN: diagnostic-only fragment WARN preserves real admission/readiness ${blocked ? 'with an independent BLOCKER' : 'on a valid design'}`, () => {
     withProject(root => {
-      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.generated_graphs)[0]!.content = 'flowchart TD\nunsupported !'; });
+      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.relations)[0]!.to = 'view:runtime/node:missing-relation-endpoint'; });
       const readiness = () => {
         try {
           const ready = deriveDesignPreparationReadiness(root, BLUEPRINT_ID);
@@ -191,11 +190,14 @@ export function runContentWarnCases(): UnitCaseResult[] {
       bumpBlueprint(root, bp => {
         const views = asRecords(bp.design_views);
         const development = views.find(view => view.view_id === 'development')!;
+        development.provenance = { source_ref: 'src/ledger/LedgerRepository.ts', evidence_strength: 'authoritative' };
         development.acceptance = { boundaries: [{ id: 'BD-99', priority: 'P1', ut_layer: 'device' }] };
         expectedPath = `$.design_views[${views.indexOf(development)}].acceptance.boundaries[0]`;
         const original = YAML.parse(fs.readFileSync(path.resolve(BASE_PROJECT, '..', '..', 'blueprint-content', 'ad508cb9.yaml'), 'utf8')) as BlueprintRecord;
         development.use_cases = asRecords(asRecords(original.design_views)[1]!.runtime_data_flows)[0]!.use_cases;
         versionPath = `$.design_views[${views.indexOf(development)}].use_cases.schema_version`;
+        bp.source_fingerprint = fingerprintBlueprintSources(bp);
+        for (const result of asRecords(bp.derived_results)) result.source_fingerprint = bp.source_fingerprint;
       });
       const file = componentBlueprintPath(root, BLUEPRINT_ID);
       const bytes = fs.readFileSync(file);
@@ -204,7 +206,7 @@ export function runContentWarnCases(): UnitCaseResult[] {
       assert(checked.issues.filter(item => item.id === 'blueprint_content_incomplete' && item.severity === 'WARN' && item.path === versionPath).length === 1, '真实 checker 未承接唯一版本提醒');
       assert(JSON.stringify(evaluateDesignPreparationEntry(root, BLUEPRINT_ID)) === JSON.stringify(baselineEntry), '内容提醒改变真实准入结论');
       assert(JSON.stringify(readiness()) === JSON.stringify(baselineReady), '内容提醒改变真实 readiness 结论');
-      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), '原独立 BLOCKER 被放过');
+      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_relation_endpoint_missing' && item.severity === 'BLOCKER'), '原独立 BLOCKER 被放过');
       else assert(!loadBlueprintReviewSource(root, BLUEPRINT_ID).inputs.sourceGaps.length, '内容提醒升级为评审来源缺口');
       assert(fs.readFileSync(file).equals(bytes), '真实消费链改写了canonical');
     });
@@ -229,18 +231,18 @@ export function runAll(): UnitCaseResult[] {
     });
   }));
 
-  for (const [label, content, refs] of [
-    ['unsupported syntax', 'sequenceDiagram\nparticipant Page\nloop retry\nend', ['view:runtime/flow:ledger-refresh-flow']],
-    ['unknown endpoint', 'sequenceDiagram\nparticipant Page\nPage->>Missing: call', ['view:runtime/flow:ledger-refresh-flow']],
-    ['unclosed alternative', 'sequenceDiagram\nparticipant Page\nalt success\nPage->>Page: call', ['view:runtime/flow:ledger-refresh-flow']],
-    ['missing stable address', 'sequenceDiagram\nparticipant Page\nPage->>Page: call', ['view:runtime/node:missing']],
+  for (const [label, content, refs, warns] of [
+    ['supported loop', 'sequenceDiagram\nparticipant Page\nloop retry\nPage->>Page: call\nend', ['view:runtime/flow:ledger-refresh-flow'], false],
+    ['implicit participant', 'sequenceDiagram\nparticipant Page\nPage->>Repo: call', ['view:runtime/flow:ledger-refresh-flow'], false],
+    ['unclosed alternative', 'sequenceDiagram\nparticipant Page\nalt success\nPage->>Page: call', ['view:runtime/flow:ledger-refresh-flow'], true],
+    ['missing stable address', 'sequenceDiagram\nparticipant Page\nPage->>Page: call', ['view:runtime/node:missing'], true],
   ] as const) results.push(test(`sequence ${label} does not block real blueprint admission or design readiness`, () => {
     withProject(root => {
       const baseline = deriveDesignPreparationReadiness(root, BLUEPRINT_ID);
       assert(baseline.ready, `前提：基线未 ready：${JSON.stringify(baseline.perUnit)}`);
       bumpBlueprint(root, bp => { bp.generated_graphs = [{ graph_id: 'graph:sequence', format: 'mermaid', source_view_id: 'runtime', content, node_refs: [...refs], relation_refs: [] }]; });
       const checked = checkCanonicalComponentBlueprint(root, BLUEPRINT_ID);
-      assert(checked.issues.some(item => item.id.startsWith('blueprint_generated_graph') && item.severity === 'WARN'), '坏时序未报告 WARN');
+      assert(checked.issues.some(item => item.id.startsWith('blueprint_generated_graph') && item.severity === 'WARN') === warns, JSON.stringify(checked.issues));
       assert(!checked.issues.some(item => item.severity === 'BLOCKER') && evaluateDesignPreparationEntry(root, BLUEPRINT_ID).canEnter, `时序 WARN 阻断准入：${JSON.stringify(checked.issues)}`);
       const ready = deriveDesignPreparationReadiness(root, BLUEPRINT_ID);
       assert(ready.ready && ready.nextEntry === baseline.nextEntry, `时序 WARN 经 projection/readiness 汇总被误阻断：${JSON.stringify(ready.perUnit)}`);
@@ -249,22 +251,26 @@ export function runAll(): UnitCaseResult[] {
     });
   }));
 
-  results.push(test('bad flowchart still blocks real blueprint admission and design readiness', () => {
+  results.push(test('bad flowchart stays a warning while its actual canonical graph relation still blocks real admission and readiness', () => {
     withProject(root => {
-      bumpBlueprint(root, bp => { asRecords(bp.generated_graphs)[0]!.content = 'flowchart TD\nunsupported !'; });
+      bumpBlueprint(root, bp => {
+        asRecords(bp.generated_graphs)[0]!.content = 'bad chart header';
+        asRecords(bp.relations)[0]!.to = 'view:runtime/node:missing-relation-endpoint';
+      });
       const checked = checkCanonicalComponentBlueprint(root, BLUEPRINT_ID);
-      assert(checked.issues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), 'flowchart 阻断级别丢失');
-      assert(!evaluateDesignPreparationEntry(root, BLUEPRINT_ID).canEnter, '坏 flowchart 被准入');
+      assert(checked.issues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'WARN'), '坏图未报告 WARN');
+      assert(checked.issues.some(item => item.id === 'blueprint_relation_endpoint_missing' && item.severity === 'BLOCKER'), '真实关系阻断级别丢失');
+      assert(!evaluateDesignPreparationEntry(root, BLUEPRINT_ID).canEnter, '坏 canonical 关系被准入');
       let ready = false;
       try { ready = deriveDesignPreparationReadiness(root, BLUEPRINT_ID).ready; }
       catch (error) { assert(String(error).includes('blueprint') || String(error).includes('蓝图'), '真实 readiness 抛出无关错误'); }
-      assert(!ready, '坏 flowchart 经 readiness 被洗成 ready');
+      assert(!ready, '坏 canonical 关系经 readiness 被洗成 ready');
     });
   }));
 
   for (const blocked of [false, true]) results.push(test(`table_schema placement: WARN preserves real admission/readiness ${blocked ? 'with an independent BLOCKER' : 'on a valid design'}`, () => {
     withProject(root => {
-      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.generated_graphs)[0]!.content = 'flowchart TD\nunsupported !'; });
+      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.relations)[0]!.to = 'view:runtime/node:missing-relation-endpoint'; });
       const readiness = () => {
         try {
           const ready = deriveDesignPreparationReadiness(root, BLUEPRINT_ID);
@@ -293,15 +299,15 @@ export function runAll(): UnitCaseResult[] {
       assert(checked.issues.some(item => item.id === 'blueprint_table_schema_misplaced' && item.path === expectedPath && item.message.includes('根 contracts[].table_schema')), '真实 checker 未承接位置提醒');
       assert(JSON.stringify(evaluateDesignPreparationEntry(root, BLUEPRINT_ID)) === JSON.stringify(baselineEntry), '位置提醒改变真实准入结论');
       assert(JSON.stringify(readiness()) === JSON.stringify(baselineReady), '位置提醒改变真实 readiness 结论');
-      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), '原独立 BLOCKER 被放过');
+      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_relation_endpoint_missing' && item.severity === 'BLOCKER'), '原独立 BLOCKER 被放过');
       else assert(!loadBlueprintReviewSource(root, BLUEPRINT_ID).inputs.sourceGaps.length, '位置提醒升级为评审来源缺口');
       assert(fs.readFileSync(file).equals(bytes), '真实消费链改写了错位 canonical');
     });
   }));
 
-  for (const blocked of [false, true]) results.push(test(`graph display: omitted legal author graph WARN preserves real admission/readiness ${blocked ? 'with an independent BLOCKER' : 'on a valid design'}`, () => {
+  for (const blocked of [false, true]) results.push(test(`graph display: unassigned author graph appears in overview without changing admission/readiness ${blocked ? 'with an independent BLOCKER' : 'on a valid design'}`, () => {
     withProject(root => {
-      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.generated_graphs)[0]!.content = 'flowchart TD\nunsupported !'; });
+      if (blocked) bumpBlueprint(root, bp => { asRecords(bp.relations)[0]!.to = 'view:runtime/node:missing-relation-endpoint'; });
       const readiness = () => {
         try {
           const ready = deriveDesignPreparationReadiness(root, BLUEPRINT_ID);
@@ -323,14 +329,13 @@ export function runAll(): UnitCaseResult[] {
       const file = componentBlueprintPath(root, BLUEPRINT_ID);
       const bytes = fs.readFileSync(file);
       const checked = checkCanonicalComponentBlueprint(root, BLUEPRINT_ID);
-      const omitted = checked.issues.filter(item => item.id === 'blueprint_generated_graph_not_displayed');
-      assert(omitted.length === 1 && omitted[0]!.path === '$.generated_graphs[1]' && omitted[0]!.severity === 'WARN'
-        && omitted[0]!.message.includes('graph:journey') && omitted[0]!.message.includes('用户旅程总览'), JSON.stringify(omitted));
-      assert(JSON.stringify(evaluateDesignPreparationEntry(root, BLUEPRINT_ID)) === JSON.stringify(baselineEntry), '图遗漏提醒改变真实准入结论');
-      assert(JSON.stringify(readiness()) === JSON.stringify(baselineReady), '图遗漏提醒改变真实readiness结论');
+      assert(!checked.issues.some(item => item.id === 'blueprint_generated_graph_not_displayed'), '已有图进入正文后仍报旧遗漏');
+      assert(JSON.stringify(evaluateDesignPreparationEntry(root, BLUEPRINT_ID)) === JSON.stringify(baselineEntry), '图放置改变真实准入结论');
+      assert(JSON.stringify(readiness()) === JSON.stringify(baselineReady), '图放置改变真实readiness结论');
       const source = loadBlueprintReviewSource(root, BLUEPRINT_ID);
-      assert(source.markdown.replace(/\\([\\`*_[\]])/g, '$1').includes(omitted[0]!.message), '物化入口未承接同源图遗漏提醒');
-      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_generated_graph_parse_failed' && item.severity === 'BLOCKER'), '原独立BLOCKER被放过');
+      const overview = source.markdown.split('## 2 ')[0];
+      assert(overview.includes('用户旅程总览') && overview.includes('没有可对应的视图') && overview.includes('用户进入记账'), '未知视图的图未在总览可读');
+      if (blocked) assert(checked.issues.some(item => item.id === 'blueprint_relation_endpoint_missing' && item.severity === 'BLOCKER'), '原独立BLOCKER被放过');
       else assert(!source.inputs.sourceGaps.length, '图遗漏提醒升级为评审来源缺口');
       assert(fs.readFileSync(file).equals(bytes), '真实消费链改写了canonical');
     });
@@ -472,7 +477,6 @@ export function runAll(): UnitCaseResult[] {
       // ① 把蓝图瘦成"只有 runtime 是 changed"，其余 applicable 视图真实 verified_unchanged
       const blueprintFile = componentBlueprintPath(projectRoot, BLUEPRINT_ID);
       const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
-      const questioning = asRecord(asRecord(blueprint.review_summary)?.questioning);
       const thinned: string[] = [];
       for (const view of asRecords(blueprint.design_views)) {
         const viewId = String(view.view_id);
@@ -484,11 +488,11 @@ export function runAll(): UnitCaseResult[] {
         view.target_state = view.current_state;   // view-level 无本次 delta
         view.delta = 'none';
         for (const node of asRecords(view.nodes)) { node.target_state = node.current_state; node.delta = 'none'; }
-        const item = asRecords(questioning?.items).find(entry => entry.scope_ref === `view:${viewId}`);
-        if (item) { item.disposition = 'answered_with_evidence'; item.evidence_refs = [...evidence]; }
         thinned.push(viewId);
       }
       assert(thinned.length >= 2, `前提：至少两个视图被瘦成 verified_unchanged，实际 ${thinned.join(',')}`);
+      blueprint.source_fingerprint = fingerprintBlueprintSources(blueprint);
+      for (const result of asRecords(blueprint.derived_results)) result.source_fingerprint = blueprint.source_fingerprint;
       fs.writeFileSync(blueprintFile, YAML.stringify(blueprint), 'utf8');
 
       // ② 薄蓝图仍然合法且 admitted（这正是"小正式需求成本可控"的判据）
@@ -502,7 +506,7 @@ export function runAll(): UnitCaseResult[] {
 
       // ③ 设计准备段：0 CU 入口 → 原子写 1 个 canonical CU（candidate 的 hash 需重绑到瘦后的蓝图）
       const artifactSha = sha256Bytes(fs.readFileSync(blueprintFile));
-      rebindBlueprintHash(soloCandidate.artifact as unknown as BlueprintRecord, artifactSha);
+      rebindBlueprintHash(soloCandidate.artifact as unknown as BlueprintRecord, artifactSha, blueprint.source_fingerprint);
       assert(evaluateDesignPreparationEntry(projectRoot, BLUEPRINT_ID).canEnter, '薄蓝图 + 0 CU 未被判为合法入口');
       const accepted = acceptChangeUnitDecomposition(projectRoot, BLUEPRINT_ID, [soloCandidate]);
       assert(accepted.changeUnitIds.join(',') === 'thin-solo-cu', `薄链单 CU 写出失败：${accepted.changeUnitIds.join(',')}`);
@@ -1016,7 +1020,7 @@ export function runAll(): UnitCaseResult[] {
       const first = materializeBlueprintReview(root, BLUEPRINT_ID);
       assert(first.status === 'refreshed' && first.writtenPaths.length === 1, JSON.stringify(first));
       const output = fs.readFileSync(first.path, 'utf8');
-      assert(output.includes('尚未拆分') && output.includes('准入 阻塞') && output.includes('草稿：背景'), '草稿状态/0 CU 不实');
+      assert(output.includes('## 7 怎么拆着做\n\n## 8 怎么算做完') && output.includes('草稿：背景'), '草稿状态/0 CU 不实');
       assert(fs.readFileSync(file).equals(before), '生成修改了蓝图');
       const mtime = fs.statSync(first.path).mtimeMs;
       const again = materializeBlueprintReview(root, BLUEPRINT_ID);
@@ -1040,7 +1044,7 @@ export function runAll(): UnitCaseResult[] {
       const result = materializeBlueprintReview(root, BLUEPRINT_ID);
       assert(result.status === 'refreshed' && result.sourceGaps.some(gap => gap.includes('ledger-summary')) && result.sourceGaps.some(gap => gap.includes('missing-address')), JSON.stringify(result));
       const text = fs.readFileSync(result.path, 'utf8');
-      assert(text.includes('ledger-refresh') && text.includes('CU 来源缺口') && !text.includes('尚未拆分') && !text.includes('binding: pending'), '真实错误误作空集合/待升版');
+      assert(text.includes('### ledger-refresh') && !text.includes('### ledger-summary') && !text.includes('### ledger-consumer') && !text.includes('binding: pending'), '真实错误误作空集合/待升版');
       let failed = false; try { enumerateCanonicalChangeUnits(root, BLUEPRINT_ID); } catch { failed = true; }
       assert(failed, '展示容错放宽了严格枚举');
     });
@@ -1066,8 +1070,8 @@ export function runAll(): UnitCaseResult[] {
       fs.mkdirSync(badDir);
       fs.writeFileSync(path.join(badDir, 'change-unit.yaml'), 'artifact: change-unit@1\n');
       const result = materializeBlueprintReview(root, BLUEPRINT_ID);
-      assert(result.status === 'refreshed' && result.sourceGaps.some(gap => gap.includes('bad unit')), JSON.stringify(result));
-      assert(fs.readFileSync(result.path, 'utf8').includes('ledger-refresh') && fs.readFileSync(result.path, 'utf8').includes('bad unit'), '非法身份打断了其他设计展示');
+      assert(result.status === 'current' && result.sourceGaps.some(gap => gap.includes('bad unit')), JSON.stringify(result));
+      assert(fs.readFileSync(result.path, 'utf8').includes('### ledger-refresh') && !fs.readFileSync(result.path, 'utf8').includes('### bad unit'), '非法身份打断了其他设计展示');
       const source = loadBlueprintReviewSource(root, BLUEPRINT_ID);
       assert(source.inputs.units.find(item => item.id === 'bad unit')?.sourceBytes, '非法项未保留源字节复核');
       let failed = false; try { enumerateCanonicalChangeUnits(root, BLUEPRINT_ID); } catch { failed = true; }
@@ -1087,27 +1091,28 @@ export function runAll(): UnitCaseResult[] {
       assert(source.inputs.sourceGaps.length > 0, '前提：未报告坏输入');
       assert(source.inputs.sourceGaps.every(gap => !gap.includes(root) && !gap.includes(root.replace(/\\/g, '/'))), '公开缺口泄露宿主绝对前缀');
       assert(source.inputs.units.every(unit => path.isAbsolute(unit.canonicalPath) && unit.sourceBytes), '内部源字节复核路径被改成相对路径');
-      assert(source.markdown.includes('CU 来源缺口') && source.markdown.includes('ledger-refresh'), '坏原始 design_refs 打断文档');
+      assert(!source.markdown.includes('### ledger-consumer') && source.markdown.includes('### ledger-refresh'), '坏原始 design_refs 打断文档');
       gapSets.push(source.inputs.sourceGaps);
     });
     assert(JSON.stringify(gapSets[0]) === JSON.stringify(gapSets[1]), '相同坏输入换工程根产生不同公开缺口');
   }));
 
-  results.push(test('review presentation: retired units show only exact replacement and predicate differences, without replaying old contracts', () => {
+  results.push(test('review presentation: exact retirement preserves metadata and leaves only the active unit in the body', () => {
     withProject(root => {
       const old = loadCanonicalChangeUnit(root, BLUEPRINT_ID, 'ledger-summary');
       old.changeUnit.purpose = 'old-contract-must-not-repeat';
       fs.writeFileSync(old.canonicalPath, YAML.stringify(old.changeUnit));
       const next = loadCanonicalChangeUnit(root, BLUEPRINT_ID, 'ledger-consumer');
       next.changeUnit.supersedes = createChangeUnitRef(loadCanonicalChangeUnit(root, BLUEPRINT_ID, 'ledger-summary'));
-      const predicates = asRecords(old.changeUnit.target_predicates);
-      next.changeUnit.target_predicates = [...predicates.map(p => ({ ...p })), { ...predicates[0]!, predicate_id: 'replacement-predicate', description: 'replacement consumer result' }];
+      const predicates = asRecords(next.changeUnit.target_predicates);
+      next.changeUnit.target_predicates = [...predicates, { ...predicates[0]!, predicate_id: 'replacement-predicate', description: 'replacement consumer result' }];
       fs.writeFileSync(next.canonicalPath, YAML.stringify(next.changeUnit));
       const source = loadBlueprintReviewSource(root, BLUEPRINT_ID);
       assert(source.inputs.units.find(u => u.id === 'ledger-summary')?.retiredBy === 'ledger-consumer', '前提：精确退役未建立');
       const body = source.markdown;
       assert(!body.includes('### ledger-summary') && !body.includes('old-contract-must-not-repeat'), '历史 CU 的旧契约重复展开');
-      assert(body.includes('ledger-summary → ledger-consumer') && body.includes('| replacement-predicate | 新增 |') && body.includes('replacement consumer result'), '替代关系或谓词差异丢失');
+      assert(body.includes('### ledger-consumer') && !body.includes('replacement-predicate'), '当前施工边界或精确明细链接失真');
+      assert(body.includes('[CU 明细 · ledger-consumer](../ledger-consumer/change-unit.yaml)'), '精确继承与替代信息应可打开当前 CU 原件');
     });
   }));
   return results;
@@ -1183,3 +1188,4 @@ if (require.main === module) {
   for (const result of results) console.log(`${result.ok ? 'PASS' : 'FAIL'}  ${result.name}${result.ok ? '' : `\n  ${result.error}`}`);
   process.exit(results.every(result => result.ok) ? 0 : 1);
 }
+import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';

@@ -15,6 +15,8 @@ import { constructionWriteChain } from '../../scripts/utils/design-questioning-c
 import { assessDesignQuestioning, questioningDependencyChanges, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { createIndependentQuestioningResult, mandatoryQuestioningScopes, questioningValidationIssues, readSignedQuestioningScopes, selectQuestioningScopes } from '../../scripts/utils/blueprint-questioning';
 import { blueprintIdentityIssues } from '../../scripts/utils/blueprint-addressing';
+import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
+import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
 import { parseIssueVerificationBlock } from '../../scripts/utils/repair-candidates';
 import { auditHostHistory, type HistoryEvent } from '../utils/host-history-audit';
 import type { UnitCaseResult } from '../run-unit';
@@ -38,33 +40,48 @@ const designRoutingRoot = path.join(historyRoot, '20261202-523706-design-routing
 const designRoutingJson = (name: string) => JSON.parse(fs.readFileSync(path.join(designRoutingRoot, name), 'utf8'));
 
 const cases: Array<{ name: string; run(): void }> = [
-  { name: '523706 authority collision locates both original records and a clean unchanged answer is reusable', run() {
-    const facts = YAML.parse(fs.readFileSync(path.join(designRoutingRoot, 'duplicate-home-card-mode.yaml'), 'utf8'));
+  { name: '523706 preserves the original collision and duplicate current decisions return to the author', run() {
+    const original = fs.readFileSync(path.join(designRoutingRoot, 'duplicate-home-card-mode.yaml'));
+    const source = JSON.parse(fs.readFileSync(path.join(historyRoot, 'sources.json'), 'utf8')).files.find((entry: { file: string }) =>
+      entry.file === '20261202-523706-design-routing/duplicate-home-card-mode.yaml');
+    assert.equal(createHash('sha256').update(original).digest('hex'), source.sha256);
+    const facts = YAML.parse(original.toString('utf8')) as Array<{ fact_id: string; value: { behavior: string }; provenance: { source_ref: string } }>;
+    assert.deepEqual(facts.map(fact => fact.fact_id), ['fact.code.home-card-mode', 'fact.code.home-card-mode']);
+    assert.equal(facts[0].provenance.source_ref, facts[1].provenance.source_ref);
+    assert.notEqual(facts[0].value.behavior, facts[1].value.behavior);
     const local = { node_id: 'same-local', acceptance: { criteria: [{ id: 'AC-01' }] } };
     const authoredBy = 'design-author';
-    const before = { blueprint_id: 'bc-openCard-2', discovery: { facts }, review_summary: { authored_by: authoredBy }, design_views: [
+    const decisions = facts.map(fact => ({ decision_id: 'home-card-mode', status: 'decided_with_authority', owner: authoredBy,
+      resolution: fact.value.behavior, verification_refs: [fact.provenance.source_ref] }));
+    const before = { blueprint_id: 'bc-openCard-2', decisions_and_gaps: { decisions, gaps: [] }, review_summary: { authored_by: authoredBy }, design_views: [
       { view_id: 'logical', applicability: 'applicable', evolution_impact: 'changed', nodes: [local] },
       { view_id: 'development', applicability: 'applicable', evolution_impact: 'changed', nodes: [structuredClone(local)] },
     ] };
-    const [collision, ...unrelated] = blueprintIdentityIssues(before);
-    assert.equal(unrelated.length, 0);
+    const blueprintIssues = blueprintIdentityIssues(before);
+    assert.equal(blueprintIssues.length, 1);
+    const [collision] = blueprintIssues;
     assert.equal(collision.id, 'blueprint_address_duplicate');
-    assert.match(collision.message, /facts\[0\]\.fact_id.*来源\/引用=.*HomeRepository\.ets.*facts\[1\]\.fact_id.*来源\/引用=.*HomeRepository\.ets/);
-    assert.deepEqual(collision.evidence, ['bc-openCard-2/fact:fact.code.home-card-mode']);
+    assert.match(collision.message, /decisions\[0\]\.decision_id.*来源\/引用=.*HomeRepository\.ets.*decisions\[1\]\.decision_id.*来源\/引用=.*HomeRepository\.ets/);
+    assert.deepEqual(collision.evidence, ['bc-openCard-2/decision:home-card-mode']);
+    const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design',
+      projectRoot: designRoutingRoot, blueprintPath: path.join(designRoutingRoot, 'component-blueprint.yaml'), blueprint: before, blueprintIssues }));
+    assert.equal(disposition.completionBlocking.length, 1);
+    assert.equal(disposition.completionBlocking[0].action, 'repair');
+    assert.equal(disposition.completionBlocking[0].owner, 'component-design');
     assert.equal(blueprintIdentityIssues({ data_domains: [
       { data_domain_id: 'ledger' }, { data_domain_id: 'data_domain:ledger' },
     ] }).length, 1, 'the selector compares equivalent data-domain aliases in one authority domain');
     const clean = structuredClone(before);
-    clean.discovery.facts[1].fact_id = 'fact.code.home-card-mode-source';
+    clean.decisions_and_gaps.decisions[1].decision_id = 'home-card-mode-source';
     assert.deepEqual(blueprintIdentityIssues(clean), []);
     const items = mandatoryQuestioningScopes(clean).map(scope_ref => ({
       scope_ref, scope_kind: 'view', disposition: 'open_decision', question: '原术语待定', answer: '保留约束', owner: authoredBy,
       evidence_refs: ['duplicate-home-card-mode.yaml'], verification_refs: ['duplicate-home-card-mode.yaml'],
-      provenance: { ...facts[0].provenance },
+      provenance: { source_ref: 'duplicate-home-card-mode.yaml', evidence_strength: 'authoritative' },
     }));
     assert(items.length > 0);
     const previous = createIndependentQuestioningResult({ items, providerId: 'independent-questioning', authoredBy });
-    assert.deepEqual(questioningValidationIssues(clean, previous), [], 'the reusable answer must pass the normal questioning checks');
+    assert.deepEqual(questioningValidationIssues(clean, previous, designRoutingRoot), [], 'the reusable answer must pass the normal questioning checks');
     assert(selectQuestioningScopes(before, clean, previous).length > 0, 'ambiguous old identity cannot sign the repaired blueprint');
     assert.deepEqual(selectQuestioningScopes(clean, clean, previous), []);
   } },

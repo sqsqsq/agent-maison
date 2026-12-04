@@ -37,9 +37,9 @@ import {
 } from './utils/markdown-parser';
 import { relFeatureArtifact, relFeatureFile, featureFilePath, conventionsPath, relConventions, resolveFeatureArtifact } from '../config';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
-import { asRecord, asRecords } from './utils/component-blueprint-model';
-import { resolveChangeUnitRef } from './utils/change-unit-path';
-import { resolveComponentBlueprintRef } from './utils/component-blueprint-path';
+import { blueprintConventionReferences } from './utils/blueprint-provider-boundary';
+import { asChangeUnitArtifact, resolveChangeUnitRef } from './utils/change-unit-path';
+import { loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded } from './utils/component-blueprint-path';
 import { featureArtifactLayoutWarnings } from './utils/feature-artifact-legacy';
 import { checkFactsArtifact } from './utils/context-facts';
 import { checkUpstreamVerdictGate } from './utils/upstream-verdict-gate';
@@ -915,6 +915,14 @@ export function checkConventionsCoverage(ctx: CheckContext<'feature' | 'request'
   const contracts = ctx.subject === 'request' ? new SpecLoader(ctx.projectRoot, undefined, undefined, ctx.frameworkRoot).loadRequestArtifacts(ctx.resolvedInputs).contracts : ctx.featureSpec.contracts;
   const declared = contracts?.conventions_applied ?? [];
   const assetPath = conventionsPath(ctx.projectRoot);
+  const cuRef = contracts?.change_unit?.change_unit_ref;
+  const blueprintReferences = (): string[] => {
+    if (!cuRef) return [];
+    const cu = asChangeUnitArtifact(resolveChangeUnitRef(ctx.projectRoot, cuRef).changeUnit);
+    const ref = cu.component_blueprint_ref;
+    const bound = resolveComponentBlueprintRefFromLoaded(loadCanonicalBlueprint(ctx.projectRoot, ref.blueprint_id), ref);
+    return blueprintConventionReferences(bound.blueprint, ctx.projectRoot);
+  };
   const result = (status: CheckResult['status'], details: string): CheckResult[] => [{
     id, category: 'traceability', severity: 'MAJOR', status,
     description: ruleDesc(ctx, 'traceability_checks', id), details,
@@ -923,6 +931,10 @@ export function checkConventionsCoverage(ctx: CheckContext<'feature' | 'request'
     ...(status === 'FAIL' ? { suggestion: '按 details 补齐惯例覆盖台账或回 plan 修正 conventions_applied；不要复制 gate 判定结果。' } : {}),
   }];
   if (!fs.existsSync(assetPath)) {
+    try {
+      const references = blueprintReferences();
+      if (references.length) return result('FAIL', `蓝图已采用惯例，但配置文件不存在：${references.join('、')}`);
+    } catch { /* The design reference check reports an unresolvable CU binding. */ }
     return result(declared.length ? 'FAIL' : 'SKIP', declared.length
       ? 'conventions_applied 非空，但惯例真源文件不存在。'
       : '惯例文件不存在且无声明；本工程未启用惯例核对。');
@@ -995,16 +1007,10 @@ export function checkConventionsCoverage(ctx: CheckContext<'feature' | 'request'
       if (!targets.some(file => file === location || file.startsWith(`${location}/`))) errors.push(`${entry.id} planned_location 未命中目标文件集合：${location}`);
     }
   }
-  const cuRef = contracts?.change_unit?.change_unit_ref;
   if (cuRef) {
     try {
-      const cu = resolveChangeUnitRef(ctx.projectRoot, cuRef).changeUnit;
-      const blueprint = resolveComponentBlueprintRef(ctx.projectRoot, cu.component_blueprint_ref).blueprint;
       const covered = new Set([...declared.map(entry => entry.id), ...ledger.filter(row => row.verdict === 'NOT_APPLICABLE').map(row => row.id)]);
-      for (const fact of asRecords(asRecord(blueprint.discovery)?.facts)) {
-        const provenance = asRecord(fact.provenance);
-        if (provenance?.source_kind !== 'convention') continue;
-        const sourceRef = String(provenance.source_ref ?? '');
+      for (const sourceRef of blueprintReferences()) {
         const prefix = `${relConventions(ctx.projectRoot)}#`;
         if (!sourceRef.startsWith(prefix) || !cardIds.has(sourceRef.slice(prefix.length))) errors.push(`蓝图惯例来源不在当前真源中：${sourceRef}`);
         else if (!covered.has(sourceRef.slice(prefix.length))) errors.push(`蓝图惯例未被 CU 声明且未判 NOT_APPLICABLE：${sourceRef.slice(prefix.length)}`);

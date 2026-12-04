@@ -9,8 +9,8 @@ component_blueprint_ref:
   component_id: wallet-bank-card-opening
   blueprint_id: bc-openCard-2
   revision: 1
-  source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-  artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+  source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+  artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
   target:
     kind: blueprint
     id: bc-openCard-2
@@ -38,8 +38,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: scenarios
@@ -48,8 +48,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: logical
@@ -58,8 +58,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: logical
@@ -68,8 +68,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: runtime
@@ -78,8 +78,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: runtime
@@ -88,8 +88,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: flow
       view_id: runtime
@@ -98,8 +98,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: development
@@ -108,8 +108,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: development
@@ -118,8 +118,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: development
@@ -128,8 +128,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: development
@@ -138,8 +138,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: node
       view_id: deployment
@@ -148,8 +148,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: relation
       id: scenario-realized-by-logical
@@ -157,8 +157,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: relation
       id: logical-executed-by-runtime
@@ -166,8 +166,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: relation
       id: runtime-owned-by-wallet-ui
@@ -175,8 +175,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: relation
       id: record-owned-by-data
@@ -184,8 +184,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: relation
       id: app-deployed-in-phone
@@ -193,8 +193,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: single-opening-session
@@ -202,8 +202,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: masked-display-full-storage
@@ -211,8 +211,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: rdb-private-storage
@@ -220,8 +220,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: device-local-account-scope
@@ -229,8 +229,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: otp-wall-clock-and-saving-lock
@@ -238,8 +238,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: result-page-stack-ownership
@@ -247,8 +247,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: wallet-ui-custom
@@ -256,8 +256,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: decision
       id: phone-route-custom
@@ -265,8 +265,8 @@ design_refs:
     component_id: wallet-bank-card-opening
     blueprint_id: bc-openCard-2
     revision: 1
-    source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-    artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+    source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+    artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
     target:
       kind: contract
       id: bank-card-persistence
@@ -277,8 +277,8 @@ touches:
       component_id: wallet-bank-card-opening
       blueprint_id: bc-openCard-2
       revision: 1
-      source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-      artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+      source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+      artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
       target:
         kind: node
         view_id: development
@@ -295,8 +295,8 @@ touches:
       component_id: wallet-bank-card-opening
       blueprint_id: bc-openCard-2
       revision: 1
-      source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-      artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+      source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+      artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
       target:
         kind: node
         view_id: development
@@ -309,8 +309,8 @@ touches:
       component_id: wallet-bank-card-opening
       blueprint_id: bc-openCard-2
       revision: 1
-      source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-      artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+      source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+      artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
       target:
         kind: node
         view_id: development
@@ -323,8 +323,8 @@ touches:
       component_id: wallet-bank-card-opening
       blueprint_id: bc-openCard-2
       revision: 1
-      source_fingerprint: sha256:de3708c28bdc3fde2cfd27fa7109b58eac488c8acd638a0a9df8e73eeb0d0693
-      artifact_sha256: sha256:c1a68d6dc8e37a7608b0d402da9ec7c50359de74a3e7403786986dc1f0a90808
+      source_fingerprint: sha256:92c31da604afc02e5ecf52ad5c3a90f0f6c8d6b727b764253bd5671f1f210ee3
+      artifact_sha256: sha256:73e9590809e9c42fadb01f1be45dd7ad63d344632dd31610450577ebed546a8c
       target:
         kind: node
         view_id: development

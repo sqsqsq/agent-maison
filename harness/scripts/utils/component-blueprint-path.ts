@@ -177,6 +177,7 @@ export function resolveComponentBlueprintRef(projectRoot: string, value: unknown
   const validationIssues = blockerIssues(validateComponentBlueprint(loaded.blueprint, {
     ...context, projectRoot,
     canonicalPath: loaded.canonicalPath,
+    questioning: { kind: 'published' },
     sourceCache: new Map([[path.resolve(loaded.canonicalPath), loaded.blueprint]]),
   }));
   if (validationIssues.length > 0) {
