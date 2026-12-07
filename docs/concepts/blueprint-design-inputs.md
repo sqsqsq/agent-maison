@@ -4,7 +4,7 @@ P3 使用 `derive.blueprint-acceptance` 和 `derive.blueprint-contracts`，返�
 
 ## 小型请求的首次准备与消费
 
-小型的四样内容和统一判据见 [项目入口](../operations/project-entry.md#小型短设计来源与原位升级)。同一 schema 保留身份、来源和必要 revision，按原 request 的有效 intake 判断内容义务，不以作者删字段或可手填档位降级。小型不走完整 admitted/CU/独立质询/评审投影；完整 CU 的 resolver 仍核完整准入，不能拿短内容引用绕过。
+小型的四样内容和统一判据见 [项目入口](../operations/project-entry.md#小型短设计来源与原位升级)。同一 schema 保留身份、来源和必要 revision，按原 request 的有效 intake 判断内容义务，不以作者删字段或可手填档位降级。小型按适用内容校验，并从同一蓝图生成八章。一个交付结果按原请求施工。真实多 CU 的 resolver 继续核完整准入。
 
 首次已有蓝图 check 的授权设计准备先复用 A writer 核原生 user 与规则事实，并返回同一 request，再校验 canonical 内容；不借 review/ut/testing 假 phase、不要求先编译或额外分类命令。已有权威项目需求文件直接复用。纯 inline 且确需项目内 `source_ref` 时，原 writer 保存稳定原文输入底稿后复用 `prepareBlueprintSourceItems` 的同一原始字节哈希；原生出处仍绑定原 request，底稿不是可编辑需求/设计真源。当前 `#fragment` 不改变整文件原字节哈希语义，不把可变 request 整文件当长期来源。只读检查不自动准备来源、不改 canonical 或 revision；缺原件/基线仍可报告结构与具体未核项，不能签完整请求完成。
 
@@ -120,7 +120,7 @@ deriveDesignPreparationReadiness 保留原指针调和/人读文档物化副作�
 
 作者从同版蓝图和有效 CU 用 `--write-review --json` 生成评审稿并打开成品。质询前可渲染草稿，机器检查与文档状态分别报告。正文外的明细用相对路径打开原始 YAML，链接标签带稳定 ID，精确定位附一基行号。
 
-首次独立读者先根据首屏复述现状、变化、结果与范围，用八章正文回答以下问题。答完才查明细链接、YAML、原需求和必要宿主原件，沿原 scope 定向核源。
+首次独立读者先从原需求、参考图和真实裁决确定可观察结果。来源中同名异物或异名同物时，写明各处指代、可见标题、不同读法下的结果与选择依据。再用这些预期对照八章正文，按需查设计明细和宿主原件。
 
 1. 能否向首次接触需求的人讲清方案和用户结果？
 2. 关键取舍、理由和已有被否方案是什么？

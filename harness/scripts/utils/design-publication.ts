@@ -124,9 +124,12 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest) {
   const subject = source ? `本单 ${source.locator}（${source.plugin_id}）` : '本次无选定外部单';
   const decision = mode === 'archive' ? '按请求归档' : mode === 'local' ? '只交付本地 Story' : '当前不归档';
   const endpoint = intent?.source_only ? '取材后结束' : intent?.design_only ? '交付止于设计' : '沿原交付终点';
+  const currentText = intake.user_messages?.at(-1)?.text ?? intake.user.text;
+  const independent = /(?:施工|开工|实现|开发|编码).{0,12}(?:不用|无需|不必|不需要)等(?:待)?.{0,10}(?:归档|回执|读回)|(?:归档|回执).{0,10}(?:并行|不阻塞|不影响).{0,10}(?:施工|开工|开发)/u.test(currentText);
   return { mode, design_only: intent?.design_only === true, ...(source ? { source } : {}), evidence,
     summary: `${subject}，${decision}，${endpoint}，依据原用户消息「${evidence.quote}」。`,
-    ...(intent?.construction_waits_for_approval ? { construction_waits_for_approval: true as const } : {}) };
+    ...(intent?.construction_waits_for_approval ? { construction_waits_for_approval: true as const } : {}),
+    ...(mode === 'archive' && independent ? { construction_independent_of_publication: true as const } : {}) };
 }
 
 export function describeDesignPublication(input: DesignPublicationRequest):
@@ -148,17 +151,22 @@ export function publicationConstructionReleased(input: DesignPublicationRequest)
 export function compactPublicationBound(input: DesignPublicationRequest): boolean {
   try {
     const original = readOriginal(input);
-    return !!original && designBasis(input, original).design.kind === 'compact';
+    return !!original && designBasis(input, original, false).design.kind === 'compact';
   } catch { return false; }
+}
+
+export function publicationArchivePending(input: DesignPublicationRequest): boolean {
+  const file = realProjectPath(input.projectRoot, input.requestFile, '原设计请求');
+  return !!readPublicationState(publicationRecord(input.projectRoot, file)).pending;
 }
 
 type Original = NonNullable<ReturnType<typeof readOriginal>>;
 
-function designBasis(input: DesignPublicationRequest, original: Original) {
+function designBasis(input: DesignPublicationRequest, original: Original, writeReview = true) {
   const { projectRoot, blueprintId } = input;
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
   const context = { projectRoot, canonicalPath: loaded.canonicalPath, requestIntake: original.prepared.intake,
-    requestSourceItems: original.prepared.currentScopeItems, requestExternalSource: Boolean(original.source), questioning: { kind: 'published' as const } };
+    requestSourceItems: original.prepared.currentScopeItems, requestExternalSource: Boolean(original.source) };
   if (!original.prepared.intake || original.prepared.originGap) throw new Error('本单真实用户或原始需求尚未核实。');
   const compact = isSmallBlueprintRequest(context);
   const errors = validateComponentBlueprint(loaded.blueprint, context)
@@ -166,7 +174,6 @@ function designBasis(input: DesignPublicationRequest, original: Original) {
   if (errors.length) throw new Error(`当前设计尚未通过：${errors.map(issue => issue.id).join('、')}`);
   const revision = Number(loaded.blueprint.revision);
   const design: Design = { kind: compact ? 'compact' : 'full', revision, sha256: loaded.artifactSha256 };
-  let review: string | undefined;
   let acceptanceIds: string[] | undefined;
   if (compact) {
     const binding = asRecord(readObject(original.requestFile).blueprint);
@@ -180,21 +187,23 @@ function designBasis(input: DesignPublicationRequest, original: Original) {
   } else {
     const summary = asRecord(loaded.blueprint.review_summary);
     if (asRecord(summary?.admission)?.status !== 'pass') {
-      throw new Error('须等独立质询与完整设计准入结束。');
+      throw new Error('当前设计尚未准入。');
     }
     if (!context.requestSourceItems.length || context.requestSourceItems.some(item => !currentScopeItems(loaded.blueprint).some(entry =>
       entry.item_id === item.item_id && entry.source_ref === item.source_ref && entry.source_sha256 === item.source_sha256))) {
       throw new Error('当前完整设计未绑定本单原件。');
     }
-    review = blueprintReviewPath(projectRoot, blueprintId);
+  }
+  const review = blueprintReviewPath(projectRoot, blueprintId);
+  if (writeReview) {
     const rebuilt = materializeBlueprintReview(projectRoot, blueprintId, {}, { requireTrustedSources: true });
     if (rebuilt.status === 'failed') throw new Error('同版评审正文尚不可核实。');
-    const reviewBytes = fileData(review);
-    if (validateBlueprintReviewPublication(reviewBytes.toString('utf8'), projectRoot, blueprintId).length) {
-      throw new Error('评审正文与当前准入蓝图或有效 CU 不一致。');
-    }
-    design.review_sha256 = sha(reviewBytes);
   }
+  const reviewBytes = fileData(review);
+  if (validateBlueprintReviewPublication(reviewBytes.toString('utf8'), projectRoot, blueprintId).length) {
+    throw new Error('评审正文与当前蓝图或有效 CU 不一致。');
+  }
+  design.review_sha256 = sha(reviewBytes);
   return { design, review, acceptanceIds, componentId: String(loaded.blueprint.component_id), blueprintPath: loaded.canonicalPath };
 }
 

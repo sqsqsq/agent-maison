@@ -199,7 +199,7 @@ App 部件发现 MUST 读取真实需求、代码、schema、接口、配置、�
 
 **完整形态合法 `component-blueprint@1`（P1 协议层）** MUST 只要求：闭集 `discovery.inputs.current_scope_items`（≥1 项，逐项带项目内可解析 `source_ref`、原始字节 `source_sha256`、provenance）+ 至少一个 `applicable` + `changed` 视图 + 必要的当前/目标/delta + 决策/缺口/关系/验证义务满足本 capability 其余条目。合法性 MUST NOT 包含 Change Unit 数量——P1 MUST NOT 反向依赖 P2。
 
-**完整 `/component-design` 设计交付（编排层）** MUST 同时满足：蓝图 admitted + 已分解 1..N canonical `change-unit@1` + 每个 CU 建立 `design_refs` 引用 + 后续施工 readiness。该层验收由 `/component-design` 编排入口承担，MUST NOT 被写进蓝图自身的合法性判据。
+**完整 `/component-design` 设计交付（编排层）** MUST 同时满足：通过适用检查的蓝图及同版八章。确有多个可独立交付结果时，还须正式 `change-unit@1`、设计引用与依赖关系。该层验收由 `/component-design` 编排入口承担，MUST NOT 被写进蓝图自身的合法性判据。
 
 因此 `admitted blueprint + 0 CU` MUST 是一个**合法状态**（P2 设计准备子流程的合法入口），而不是蓝图校验失败。
 
@@ -291,12 +291,12 @@ flow 的 data_domain_refs MUST 复用同一标识，精确质量阈值/预期 MU
 
 评审稿 SHALL 依次呈现一页看懂、用户怎么走（场景）、谁负责什么（逻辑）、跑起来是什么顺序（运行）、代码落在哪（开发）、装在哪跑在哪（部署）、怎么拆着做、怎么算做完。首章从本次的概述、目标及范围说清用户结果，从实际未定 gap 和 `must_review` 分别展示需要决定与需要关注。决定在负责视图说明一次，实质缺口留解锁条件。开发文件按 development 节点职责分组并去重计数，方法摘要只列已有名称和描述。结果与恢复在运行章按“触发情形、用户所见、后续动作”列真实 `path_variants`、用例分支、`failure_recovery` 和关联验收依据。
 
-作者 SHALL 先完成原设计和实际所需的图，运行 `--write-review --json` 并实际打开评审稿，之后派已有独立质询。正文可独立阅读；精确字段、完整调用、映射及验证资料到 YAML 行号。缺字数、缺图或渲染诊断本身不改变准入。明确的需求、授权或设计一致性问题仍由原责任方处理。
+作者 SHALL 完成原设计及实际所需的图，以同版八章交付。独立方从原始来源形成预期后读取该设计，对照相关事实和预期。正文可独立阅读；精确字段、完整调用、映射及验证资料到 YAML 行号。缺字数、缺图或渲染诊断本身不改变准入。明确的需求、授权或设计一致性问题仍由原责任方处理。
 
-#### Scenario: Independent questioning reads the whole design before checking its sources
+#### Scenario: Independent questioning compares the design to original user sources
 
 - **WHEN** the initial review receives the current Markdown
-- **THEN** the reviewer SHALL use its eight chapters for all eight answers, then check original evidence and precisely referenced design or acceptance items
+- **THEN** the reviewer SHALL first identify observable expectations from original user sources and compare the eight chapters to those expectations; divergent readings SHALL be disclosed with their observable consequences and the evidence for the chosen reading
 - **AND** after a repair the reviewer SHALL verify relevant sources first and reread affected chapters, diagrams and consumers
 
 #### Scenario: A blueprint is already issued and no CU exists
@@ -551,27 +551,23 @@ blueprint_id、revision、source_fingerprint、artifact_sha256），并用八章
 
 > **Enforced by (P1 implementation):** `harness/schemas/runtime-data-flow.schema.json`, `harness/scripts/utils/runtime-data-flow-check.ts`, `harness/scripts/check-component-blueprint.ts`
 
-### Requirement: Independent evidence-driven questioning is mandatory
+### Requirement: Independent observations follow the original request
 
-蓝图送评审前 MUST 经真正独立的质询 provider。草稿及实质修订须核实际原件的完成、只读、业务前像、签发范围与处置；局部签发只替换本轮 scope。独立答卷逐项保留问题、证据回答、`disposition`、`owner`、`verification_refs` 与 `provenance.source_ref/evidence_strength`。真实否决交设计作者，格式缺口交独立方，未重签有效条目保留原件定位。首次先读八章正文答八问，再核原需求、设计及宿主证据；返修先核源，再读受影响的正文、图和消费者。
+Maison MUST dispatch an independent read of the original request, supplied references and verified user decisions. The first request MUST contain the raw sources and exclude the author's design and candidate. Each expectation records its source, initial state, action, observable result and closure condition. Ambiguous names or objects are tied to the actual visible title or another source-grounded discriminator. The runtime SHALL consume only a verified return from its independent invocation.
 
-发布 writer SHALL 在同次写入 admission 和原件定位 `review_summary.questioning.path/sha256`，有已采纳且能定位的施工提醒时保留 `handoff`。原件存在时复验哈希和既有签发；新工作树仅缺原件或局部合并所需的前轮记录时沿用本版签发结论。草稿的自报结论不能准入。当前蓝图检查、CU 解析、plan 施工交接和设计完成校验均遵循该消费边界。
+The independent comparison uses the fixed expectations and the current YAML and eight-chapter projection. Findings record the original expectation, affected design location and closure condition. Formal CU ownership follows the corresponding design refs, providers and dependencies. Composition and unassigned expectations remain with the root request. Publication and read access SHALL use actual blueprint validation and exact source binding. Missing comparison, open findings and historical questioning records do not govern those reads.
 
-#### Scenario: The questioning provider is unavailable
+#### Scenario: The independent invocation is unavailable
 
-- **WHEN** 蓝图编写完成但独立质询 provider 不可用
-- **THEN** 蓝图不得进入可送评审状态，必须输出带责任方和解除条件的 blocker，且不伪造质询报告
+- **WHEN** the blueprint passes its applicable checks but a verified independent original is unavailable
+- **THEN** the canonical design and its eight-chapter projection remain accessible and authorized work can proceed
+- **AND** its unverified product outcomes remain incomplete
 
-#### Scenario: The writer answers a repository fact without checking evidence
-
-- **WHEN** 质询指出某模块的状态 owner，编写上下文只给出自然语言断言而无代码/schema/test provenance
-- **THEN** 该问题不能得到 `answered_with_evidence`，必须保持 unknown 并按门槛形成 open decision 或 blocker
-
-> **Enforced by (P1 implementation):** `skills/reference/app-component-blueprint-workflow.md`, `harness/scripts/utils/blueprint-questioning.ts`, `harness/scripts/check-component-blueprint.ts`
+> **Enforced by:** `harness/scripts/utils/independent-request-observations.ts`, `harness/scripts/utils/component-blueprint-validator.ts`, `harness/scripts/goal-phase-runtime.ts`
 
 ### Requirement: Dispositions and layered admission preserve unknown
 
-问题 disposition MUST 只使用 `answered_with_evidence`、`decided_with_authority`、`open_decision`、`blocker`、`not_applicable`。`unknown` 是内容级认知标记，不是第五类 disposition；证据不足的内容 MUST 原样保持 unknown，并根据门槛落为 `unknown + open_decision`（可延期）或 `unknown + blocker`（当前依赖）。`decided_with_authority` 和 `not_applicable` MUST NOT 覆盖未知事实。蓝图送共同评审前所有强制质询义务 MUST 有合法 disposition；当前 Change Unit 施工前实际设计切片和关键外部输入 MUST 已裁决或形成可消费的受控 fake；远期单元可带 owner/needed-by 的 open decision。`root_questions_complete`、`contracts_ready`、`design_refs_ready` 与 admission status MUST 从实际质询/App lens 覆盖、契约/地址/视图/runtime checker，以及此前 schema、artifact、source fingerprint 等全部准入前 BLOCKER 派生；蓝图作者填写的布尔值或 `pass` 不能覆盖任何 checker blocker。
+问题 disposition MUST 只使用 `answered_with_evidence`、`decided_with_authority`、`open_decision`、`blocker`、`not_applicable`。`unknown` 是内容级认知标记，不是第五类 disposition；证据不足的内容 MUST 原样保持 unknown，并根据门槛落为 `unknown + open_decision`（可延期）或 `unknown + blocker`（当前依赖）。`decided_with_authority` 和 `not_applicable` MUST NOT 覆盖未知事实。当前 Change Unit 施工前实际设计切片和关键外部输入 MUST 已裁决或形成可消费的受控 fake；远期单元可带 owner/needed-by 的 open decision。`root_questions_complete`、`contracts_ready`、`design_refs_ready` 与 admission status MUST 从实际 App lens 检查、契约/地址/视图/runtime checker，以及此前 schema、artifact、source fingerprint 等全部准入前 BLOCKER 派生；蓝图作者填写的布尔值或 `pass` 不能覆盖任何 checker blocker。
 
 #### Scenario: A future decision is not needed by the current unit
 
@@ -648,7 +644,7 @@ App design lens MAY 提出变化轴候选，但只有存在可追溯变化证据
 
 ### Requirement: Static providers consume one provider-neutral protocol
 
-本 P1 实现 MUST 将当前事实发现、SE/人工契约输入、App design lens 和独立设计质询作为静态内置 provider 接入同一蓝图协议，公开设计入口 MUST 仅为登记在既有 `skills/skills.index.yaml` 的 `/component-design`；P1 发现、设计、质询、准入与调和 MUST 由 `skills/reference/app-component-blueprint-workflow.md` 内部引用承载，不再登记为独立 Skill 或物化公开 command/bridge。provider id MUST 唯一，requirement 只允许 `required|optional`；四张 Seam Card 的 `authority_rule`/`source_rule` MUST 与下表冻结契约一致，重复 provider 不得按顺序或 Map 覆盖。required provider 缺失 MUST 形成结构化 blocker；optional provider 缺失 MUST 显示降级或 unknown。provider 替换不得改变 P2 消费的蓝图协议；provider MUST NOT 直接修改 Goal Mode 的 events/receipt/evidence，不得引入动态插件加载、第二全局注册表、跨单元运行状态或第二恢复权威。`project_profile` 只提供平台/项目事实和适用性线索，`design_lens` 只负责部件特有问题，e4/b9 等可选知识/资产 provider 缺失不应使核心蓝图伪造 PASS。
+本 P1 实现 MUST 将当前事实发现、SE/人工契约输入和 App design lens 作为静态内置 provider 接入同一蓝图协议，公开设计入口 MUST 仅为登记在既有 `skills/skills.index.yaml` 的 `/component-design`；P1 发现、设计、质询、准入与调和 MUST 由 `skills/reference/app-component-blueprint-workflow.md` 内部引用承载，不再登记为独立 Skill 或物化公开 command/bridge。provider id MUST 唯一，requirement 只允许 `required|optional`；静态 Seam Card 的 `authority_rule`/`source_rule` MUST 与下表冻结契约一致，重复 provider 不得按顺序或 Map 覆盖。required provider 缺失 MUST 形成结构化 blocker；optional provider 缺失 MUST 显示降级或 unknown。provider 替换不得改变 P2 消费的蓝图协议；provider MUST NOT 直接修改 Goal Mode 的 events/receipt/evidence，不得引入动态插件加载、第二全局注册表、跨单元运行状态或第二恢复权威。`project_profile` 只提供平台/项目事实和适用性线索，`design_lens` 只负责部件特有问题，e4/b9 等可选知识/资产 provider 缺失不应使核心蓝图伪造 PASS。
 
 四个静态 provider 的 Seam Card 固定如下；它们是本 capability spec 的协议条目，不是新的文件类型、注册表或权威：
 
@@ -657,7 +653,6 @@ App design lens MAY 提出变化轴候选，但只有存在可追溯变化证据
 | 当前事实发现 | `{source_ref,evidence,conflict,unknown}` 的当前事实发现结果 | 蓝图 builder、App lens、质询 | 静态 current-facts discovery | 对当前态断言 required；其它场景 optional | 代码/schema/接口/配置/测试等可复核当前事实为权威；每项带 `source_ref`、evidence、可得 source revision/hash、`observed_at` | 无可信事实时 blocker，带 owner/解除条件；不得生成空 PASS | 保持协议不变，当前事实相关 P1 派生结果 stale 后重算 | 清理临时缓存/监听；正式蓝图事实保留并标 stale/unknown | 权威来源冲突 fail-closed，保留双方 source ref，禁止 last-write-wins |
 | SE/人工契约输入 | `{operation,DTO,mapping,error,idempotency,NFR,provenance}` 外部契约输入 | 契约校验器、蓝图 builder、App lens | 静态 SE/manual adapter | 消费外部边界时 required；不消费时 optional | SE/授权 owner 的契约为权威；真实外部各段带实际权威 source ref 与 verification ref，模型推断不得升级为来源 | open_decision 或 blocker；不得编造契约字段 | 保持契约协议不变，依赖它的 P1 派生结果 stale 后重算 | 保留正式缺口/provenance，不删除契约事实 | 权威输入冲突 fail-closed，报告双方及具体字段/版本 |
 | App design lens | App 视图投影与必答根问题，不创建第二蓝图 | 蓝图 builder、分层准入、共同评审 | 静态 App lens | P1 App 蓝图 required | lens 不是事实权威；只能从当前输入、`viewpoint contract` 和 lens rule/version provenance 生成投影 | blocker；不得提交空蓝图或伪造视图 | 保持投影协议不变，重算 P1 自身投影/准入 | 仅失效投影/缓存，canonical YAML 保留 stale/unknown | 与输入或其它 lens 投影冲突时 fail-closed，保留来源，不静默选胜 |
-| 独立设计质询 | `{question,evidence,disposition,frontier}` 隔离问题/结果协议 | 蓝图准入、共同评审 | 隔离 subagent 或等价静态 provider | 送评审前 required；探索性草稿可 optional，但不得进入准入 | 质询不是事实/决策权威；来源只能是隔离读取的蓝图草稿、结构化证据包和已登记外部输入，每条回答带 evidence/source ref | blocker；不得自证 PASS | 保持问题/结果协议不变，重跑并更新 P1 准入派生 | 丢弃临时上下文/报告投影，canonical YAML 保留，P1 准入 stale/blocker | 禁止自证；冲突回答保留为 frontier/blocker，不静默合并 |
 
 静态 provider 来源规则固定使用 `Adopted design inputs cite their original source and any frozen revision.`、`External contract segments cite their authority and verification.` 及 `Applied conventions use verification_refs to cite the configured file and exact heading id.`，分别用于发现、外部契约和惯例。
 
@@ -739,7 +734,7 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 
 #### Scenario: The requested Story follows a formally completed design
 
-- **WHEN** 原用户要求本地 Story 或归档，短设计已经检查通过并正式绑定本请求，或者完整设计已完成独立质询并准入
+- **WHEN** 原用户要求本地 Story 或归档，短设计已经检查通过并正式绑定本请求，或者完整设计已通过适用设计检查
 - **THEN** 协调器 MUST 独立签发有限写权的作者任务；短设计使用已绑定 YAML 和验收，完整设计使用准入版 YAML 与整份同版 review
 - **AND** Story MUST 按业务文体解释已确认的场景、条件、结果、责任、恢复与验收；确定性字节一致性只适用于 Maison 评审投影
 - **AND** 未要求 Story 或归档的请求在原授权终点沿既有路径继续，且 MUST NOT 调用 Story 写作或回传
@@ -770,13 +765,13 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 #### Scenario: Reenter or inspect an existing design
 
 - **WHEN** 用户查看、检查、质询或局部修改既有设计
-- **THEN** 入口只完成所请求的步骤；草稿未 admitted 时继续设计与质询，仅重入或只读检查不改变 canonical 字节或 revision，不强制分解或交接
+- **THEN** 入口只完成所请求的步骤；按当前来源和适用检查继续，仅重入或只读检查保持 canonical 字节与 revision
 
 #### Scenario: Finish handoff with zero or existing change units
 
 - **WHEN** 用户要求完成设计交接，蓝图已 admitted
-- **THEN** 0 CU 时调用既有 P2 设计准备与 consumer validator 首次生成 1..N canonical CU；已有 CU 时保留作者明确选择的 design_refs，按需派生依赖闭包与 readiness，不重复接受；修订走既有 superseding 规则
-- **AND** 完整交接仍要求 admitted 蓝图、1..N canonical CU、design_refs 与 readiness，局部操作完成不冒充交接完成，不选择 CU、不启动 Goal Mode/P3
+- **THEN** 单结果保留原请求，真实多结果按现有设计准备和正式接收准备各自的设计引用、依赖与 readiness
+- **AND** 设计交接持有通过适用检查的蓝图及同版八章，并沿原用户授权继续
 
 #### Scenario: Install and update expose only the unified entry
 
@@ -858,15 +853,15 @@ Architecture impact SHALL be recorded as the flat decision subtype `kind: archit
 
 ### Requirement: Compact content is conditionally validated on the same blueprint contract
 
-统一前门的真实 request intake SHALL 决定蓝图内容义务，不在蓝图新增可手填档位。小型 SHALL 沿原路径、component-blueprint@1、同一 schema/checker 保留共同身份/来源/revision，只写改动点、稳定 ID 的可检验验收、当前已知文件及必要局部选择。不涉及的视图、verified_unchanged 证明、完整组件选型、providers 卡表、独立设计质询、CU 和评审投影 SHALL NOT 为满足完整形态而补空或强制产生；已声明内容仍须真实可核，来源与 typed 验收检查不减免。完整形态的 4+1、条件义务、质询、准入及 CU 消费仍按原规则，不因 schema 接受短结构而放宽。
+统一前门的真实 request intake SHALL 决定蓝图内容义务，不在蓝图新增可手填档位。小型 SHALL 沿原路径、component-blueprint@1、同一 schema/checker 保留共同身份/来源/revision，只写改动点、稳定 ID 的可检验验收、当前已知文件及必要局部选择。短蓝图及完整蓝图均 SHALL 派生同版八章。未涉及视图和未知事实只说明真实情况；已声明内容仍须真实可核，来源与 typed 验收检查不减免。完整形态的 4+1、条件义务、准入及真实 CU 消费仍按原规则，不因 schema 接受短结构而放宽。
 
 首次授权准备 SHALL 在已有 check 调用里先消费正式原 request 与稳定来源再核蓝图，返回原 request；只读检查不改 canonical。来源/基线 unknown SHALL 只报告结构与具体未核项，SHALL NOT 签小型完整完成或完整 admitted。小型授权终点 SHALL 明确为本请求设计，renderer 可读短内容作正常摘要但 SHALL NOT 为渲染补完整章节或产独立 component-blueprint.review.md。
 
-新事实需完整设计且用户未固定起步深度时，SHALL 在同一路径/blueprint_id 扩充当前适用内容，沿原 revision/来源保留既有验收、决定、代码、基线和有效证据；完成真实独立质询与准入后才由原 consumer 接受 CU。短结构通过 SHALL NOT 直接变成 admitted；用户固定外框则只披露影响，不能暗中加重或洗掉 FAIL。
+新事实需完整设计且用户未固定起步深度时，SHALL 在同一路径/blueprint_id 扩充当前适用内容，沿原 revision/来源保留既有验收、决定、代码、基线和有效证据；真实多结果通过适用准入后由原 consumer 接受 CU。短结构通过 SHALL NOT 直接变成 admitted；用户固定外框则只披露影响，不能暗中加重或洗掉 FAIL。
 
 #### Scenario: A compact design has only four business contents
 - **WHEN** 正式 intake 支持小型，短蓝图具备四样内容及共同身份/来源
-- **THEN** 同一 checker 可核小型设计，不要求 CU/独立设计质询/独立评审文件，完整 CU reader 仍拒绝将其当 admitted
+- **THEN** 同一 checker 核实短蓝图，引用当前 revision 和摘要生成八章；单结果直接以请求身份进入施工
 
 #### Scenario: A short design upgrades in place
 - **WHEN** 新依据支持中型且用户未固定小型

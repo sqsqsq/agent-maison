@@ -17,7 +17,6 @@ import {
   resolveLatestRunId,
   runStatusWatchLoop,
 } from './utils/goal-progress';
-import { resolveChangeUnitExpectedExecution } from './utils/change-unit-completion';
 import { assessFeature, assessmentReasons } from './utils/feature-assessment';
 import { createGoalWaitReader, parseGoalWaitCursor, waitForGoalStatus } from './utils/goal-status-wait';
 
@@ -114,7 +113,7 @@ Goal status — progress projection reader
       if (wantJson) console.log(JSON.stringify(delivery, null, 2));
       else console.log([
         `Goal ${delivery.feature} · run ${delivery.run_id}`,
-        `状态：${delivery.status}；当前职责：${delivery.stage}；完成：${delivery.complete}`,
+        `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${delivery.stage}；交付完成：${delivery.complete}`,
         delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
         `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
         delivery.last_invocation ? `最近调用：${delivery.last_invocation.invoke_id}；调用交回=${delivery.last_invocation.call_status}；结果可消费=${delivery.last_invocation.result_usable ?? '未核'}` : null,
@@ -152,10 +151,9 @@ Goal status — progress projection reader
     // goal-fakepass-hardening t8 / plan b2d7f4e9 §3.5：feature 级完成状态——唯一入口 assessFeature
     // （expectedChain 由 workflow SSOT 独立解析；禁止消费文件存在性/自报字段）。
     try {
-      const { expectedChain, expectedTrack: track } = resolveChangeUnitExpectedExecution(projectRoot, feature, false, frameworkRoot);
-      const a = assessFeature(projectRoot, feature, { expectedChain, expectedTrack: track, frameworkRoot });
+      const a = assessFeature(projectRoot, feature, { frameworkRoot, runId });
       if (a.complete) {
-        console.log(`feature_status=FEATURE_COMPLETED (verify=VALID, chain=${expectedChain.join('→')})`);
+        console.log('feature_status=FEATURE_COMPLETED (verify=VALID)');
       } else {
         const reasons = assessmentReasons(a);
         const brief = reasons.slice(0, 3).join('；');

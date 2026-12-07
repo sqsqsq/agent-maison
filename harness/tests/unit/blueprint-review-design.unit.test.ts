@@ -22,6 +22,7 @@ import { featureFilePath } from '../../config';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { evaluateComponentClosure } from '../../scripts/utils/component-closure-validator';
 import type { CheckContext, AcceptanceSpec } from '../../scripts/utils/types';
+import { resolveIndependentDesignOwnership } from '../../scripts/utils/independent-request-observations';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 type Fixture = ReturnType<typeof createBlueprintReviewDesignFixture>;
@@ -30,6 +31,21 @@ function target(bp: BlueprintRecord, id: string): BlueprintRecord { return asRec
 function update(f: Fixture, mutate: (bp: BlueprintRecord) => void, bind = true): void { const bp = blueprint(f); mutate(bp); fs.writeFileSync(f.blueprintFile, YAML.stringify(bp)); if (bind) f.bind(); }
 function render(f: Fixture): string { return loadBlueprintReviewSource(f.root, 'ledger-app-blueprint').markdown; }
 const cases: Array<{ name: string; run(f: Fixture): void }> = [
+  { name: 'focused independent comparison retains the other actual CU assignment and rechecks current design refs', run(f) {
+    const bp = blueprint(f);
+    const units = ['ledger-refresh', 'ledger-report'].map(id => asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', id).changeUnit));
+    const firstAddress = units[0]!.design_refs.find(ref => ref.target.kind === 'node' && ref.target.view_id === 'development')!.target.id;
+    const earlier = [
+      { expectation: 0, design_ref: `view:development/node:${firstAddress}`, owner: { change_unit_id: 'ledger-refresh' } },
+      { expectation: 1, design_ref: 'view:development/node:ledger-report-module', owner: { change_unit_id: 'ledger-report' } },
+    ];
+    const current = [{ ...earlier[1] }];
+    assert.deepEqual(resolveIndependentDesignOwnership(2, bp, units, [current, earlier]).map(row => row.owner),
+      [{ change_unit_id: 'ledger-refresh' }, { change_unit_id: 'ledger-report' }]);
+    units[0]!.design_refs = units[0]!.design_refs.filter(ref => ref.target.id !== firstAddress);
+    assert.deepEqual(resolveIndependentDesignOwnership(2, bp, units, [current, earlier]).map(row => row.owner),
+      ['unassigned', { change_unit_id: 'ledger-report' }]);
+  } },
   { name: 'eight chapters separate first-screen decisions and attention, show current original links and only valid formal CUs', run(f) {
     update(f, bp => {
       asRecord(bp.decisions_and_gaps)!.gaps = [{ gap_id: 'future-sync', label: '未来多进程同步', status: 'open_decision',
@@ -50,14 +66,15 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     assert.match(logical, /直接使用账目 Repository[\s\S]*提交与显示顺序不可统一/);
     assert.equal(document.split('提交与显示顺序不可统一').length - 1, 1);
     assert.match(document, /待定问题及解锁条件[\s\S]*第二个进程明确消费已提交账目/);
-    const original = document.match(/\[独立质询原件\]\(([^)]+)\)/)![1];
-    assert.equal(path.resolve(path.dirname(f.blueprintFile), decodeURIComponent(original)), f.questioningPath);
+    const original = document.match(/\[打开设计原件\]\(([^)]+)\)/)![1];
+    assert.equal(path.resolve(path.dirname(f.blueprintFile), decodeURIComponent(original)), f.blueprintFile);
+    assert(!document.includes('独立质询原件'));
     assert(!document.includes(f.questioning.items[0].question));
     fs.unlinkSync(f.questioningPath);
     assert.equal(render(f), document);
     assert.doesNotMatch(document, /技术与追溯参考|#design-[a-f0-9]+|尚未拆分|评审说明需更新/);
     const withoutUnits = renderBlueprintReviewMarkdown(blueprint(f), 'sha256:no-units');
-    assert.match(withoutUnits, /## 7 怎么拆着做\n\n## 8 怎么算做完/);
+    assert.match(withoutUnits, /## 7 怎么拆着做\n\n蓝图未列出独立交付单元。\n\n## 8 怎么算做完/);
   } },
   { name: 'review tables omit only wholly empty optional columns and retain partial values and source links', run(f) {
     const chapter = (document: string, heading: string) => document.split(`### ${heading}\n`)[1]!.split(/^#{2,3} /m)[0]!;
@@ -367,12 +384,13 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const issues = validateComponentBlueprint(blueprint(f), { projectRoot: f.root, questioning: { kind: 'draft', result: f.questioning } }); assert(issues.some(i => i.id === 'blueprint_presentation_shape_invalid')); assert(!issues.some(i => i.severity === 'BLOCKER'), JSON.stringify(issues));
     assert(deriveDesignPreparationReadiness(f.root, 'ledger-app-blueprint').ready);
     const loaded = loadCanonicalBlueprint(f.root, 'ledger-app-blueprint'); const draft = renderBlueprintReviewMarkdown(loaded.blueprint, loaded.artifactSha256);
-    assert(!draft.includes('尚未拆分')); assert(draft.includes('AC-2')); assert(draft.includes('## 7 怎么拆着做\n\n## 8'));
+    assert(!draft.includes('尚未拆分')); assert(draft.includes('AC-2'));
+    assert.match(draft, /## 7 怎么拆着做\n\n蓝图未列出独立交付单元。\n\n## 8/);
   } },
   { name: 'pending CU stays outside the current construction chapter, exact bad supersedes remains a source gap', run(f) {
     update(f, bp => { bp.revision = Number(bp.revision) + 1; for (const r of asRecords(bp.derived_results)) r.input_revision = bp.revision; }, false);
     const pending = loadBlueprintReviewSource(f.root, 'ledger-app-blueprint');
-    assert.match(pending.markdown, /## 7 怎么拆着做\n\n## 8 怎么算做完/);
+    assert.match(pending.markdown, /## 7 怎么拆着做\n\n正式交付单元待完成当前蓝图绑定。\n\n## 8 怎么算做完/);
     assert(pending.inputs.units.every(unit => unit.binding === 'pending'));
     f.bind(); const cu = YAML.parse(fs.readFileSync(f.cuFiles[1], 'utf8'));
     cu.supersedes = { artifact: 'change-unit@1', component_id: 'ledger', blueprint_id: 'ledger-app-blueprint', change_unit_id: 'ledger-refresh', revision: 1, artifact_sha256: sha256Bytes(Buffer.from('wrong')) };

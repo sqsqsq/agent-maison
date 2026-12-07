@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { preProcessFile } from 'typescript';
 import { loadFrameworkConfig } from '../../config';
 import { tryLoadProfileHarnessModule } from '../../profile-host-loader';
 import { loadResolvedProfile } from '../../profile-loader';
@@ -38,6 +39,42 @@ const projectInputs = ['framework.config.json', 'package.json', 'package-lock.js
   'tsconfig.json', 'jsconfig.json'];
 const generatedDir = /^(?:build|dist|node_modules|oh_modules|coverage|\.git)$/;
 const opaqueInput = /(?:^\.(?:env(?:\.|$)|npmrc$|ohpmrc$|netrc$)|(?:^|[_.-])(?:secrets?|credentials?|private[-_.]?key)(?:[_.-]|$)|\.(?:key|pem|pfx|p12|jks|keystore)$)/i;
+const sourceExtensions = ['.ets', '.ts', '.mts', '.cts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+const importExtensions = [...sourceExtensions, '.json'];
+
+/** Profile input roots include whole modules. Relative imports may load files outside those roots. */
+function withRelativeSourceInputs(root: string, known: string[], inputs: RequestExecutionInputs | null): RequestExecutionInputs | null {
+  if (!inputs) return null;
+  const seen = new Set<string>();
+  const outside = new Map<string, string>();
+  const covered = (file: string) => inputs.scope.some(dir => file === dir || file.startsWith(dir + '/'));
+  function visit(file: string): void {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const absolute = realProjectPath(root, file, 'request source import');
+    if (!fs.statSync(absolute).isFile()) return;
+    if (opaqueInput.test(path.basename(file))) {
+      const stat = fs.lstatSync(absolute, { bigint: true });
+      if (!covered(file)) outside.set(file, `metadata:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`);
+      return;
+    }
+    const bytes = fs.readFileSync(absolute);
+    if (!covered(file)) outside.set(file, createHash('sha256').update(bytes).digest('hex'));
+    if (!sourceExtensions.includes(path.extname(file))) return;
+    for (const { fileName } of preProcessFile(bytes.toString('utf8'), true, true).importedFiles) {
+      if (!fileName.startsWith('./') && !fileName.startsWith('../')) continue;
+      const base = path.resolve(root, path.dirname(file), fileName);
+      if (!isInsideProjectRoot(root, base)) throw new Error('request source import is outside the project');
+      const choices = [base, ...importExtensions.flatMap(ext => [base + ext, path.join(base, 'index' + ext)])];
+      const selected = choices.find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
+      if (selected) visit(path.relative(root, selected).replace(/\\/g, '/'));
+    }
+  }
+  for (const file of known) if (fs.existsSync(path.resolve(root, file))) visit(file);
+  if (!outside.size) return inputs;
+  const files = [...outside].sort(([left], [right]) => left.localeCompare(right));
+  return { ...inputs, sha256: createHash('sha256').update(JSON.stringify([inputs.sha256, files])).digest('hex') };
+}
 
 /** Bounded current input bytes for an existing request execution. Scope never grants writes. */
 export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: string, phase: RequestExecutionPhase,
@@ -50,7 +87,7 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
     if (!known.length) return null;
     const profile = loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot);
     const host = profileRequestInputs(profile.profileDir);
-    if (host?.readRequestBuildInputs) return host.readRequestBuildInputs(root, frameworkRoot, phase, known);
+    if (host?.readRequestBuildInputs) return withRelativeSourceInputs(root, known, host.readRequestBuildInputs(root, frameworkRoot, phase, known));
     if (host === null) return null;
     const catalog = loadCatalog(root);
     const named = catalog.ok ? catalog.catalog.modules.map(module => module.name) : [];
@@ -85,6 +122,7 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
     }
     for (const file of known) read(file);
     const roots = [...scope].sort();
-    return { scope: roots, sha256: createHash('sha256').update(JSON.stringify([profile.name, roots, [...files].sort(([a], [b]) => a.localeCompare(b))])).digest('hex') };
+    return withRelativeSourceInputs(root, known, { scope: roots,
+      sha256: createHash('sha256').update(JSON.stringify([profile.name, roots, [...files].sort(([a], [b]) => a.localeCompare(b))])).digest('hex') });
   } catch { return null; }
 }

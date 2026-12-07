@@ -70,11 +70,11 @@ interface ReportOnlyFixture {
   timingPath: string;
 }
 
-function makeReportOnlyFixture(): ReportOnlyFixture {
+function makeReportOnlyFixture(tempPrefix = 'report-reconcile-only-'): ReportOnlyFixture {
   const fs = require('fs') as typeof import('fs');
   const os = require('os') as typeof import('os');
   const path = require('path') as typeof import('path');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'report-reconcile-only-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), tempPrefix));
   fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ active_workflow: 'spec-driven' }));
   const featureDir = path.join(root, 'doc', 'features', 'demo', 'testing');
   const reportsDir = path.join(featureDir, 'reports');
@@ -747,15 +747,28 @@ test('report-reconcile-only: 执行事实错配仍 FAIL；派生投影陈旧走�
 // plan 5e1c7a93 D3 验收：V7⑤（UNKNOWN + WARN）/ V7b（原始协议缺口仍 hard）/ V9（性能类 AC）
 // ---------------------------------------------------------------------------
 
+function isDeviceToolSpawn(file: unknown, args: unknown, options?: unknown): boolean {
+  const { win32 } = require('path') as typeof import('path');
+  const command = String(file);
+  const spawnOptions = (options ?? args) as import('child_process').SpawnSyncOptions | undefined;
+  // Windows 的 Hvigor wrapper 把命令行放在第一个参数里。
+  const shellCommand = spawnOptions?.shell ? /^(?:"([^"]+)"|(\S+))/.exec(command) : null;
+  const executable = win32.basename(shellCommand?.[1] ?? shellCommand?.[2] ?? command);
+  if (/^(?:hvigorw?|hdc|hylyre|py|python(?:\d+(?:\.\d+)?)?)(?:\.(?:exe|com|cmd|bat|sh))?$/i.test(executable)) {
+    return true;
+  }
+  return /^node(?:\.exe)?$/i.test(executable)
+    && Array.isArray(args) && /^hvigorw\.js$/i.test(win32.basename(String(args[0])));
+}
+
 /** 报告对账全程不得发生 hvigor/hdc/Hylyre/python 的进程调用（计数在 spawnSync 边界）。 */
 function withSpawnGuard<T>(fn: () => T): { value: T; spawned: string[] } {
   const cp = require('child_process') as { spawnSync: (...a: unknown[]) => unknown };
   const original = cp.spawnSync;
   const spawned: string[] = [];
   cp.spawnSync = function (file: unknown, args: unknown, ...rest: unknown[]): unknown {
-    const command = [String(file), ...(Array.isArray(args) ? args.map(String) : [])].join(' ');
-    if (/hvigor|hdc|hylyre|python/i.test(command)) {
-      spawned.push(command);
+    if (isDeviceToolSpawn(file, args, rest[0])) {
+      spawned.push([String(file), ...(Array.isArray(args) ? args.map(String) : [])].join(' '));
       return { status: 0, signal: null, stdout: '', stderr: '', pid: 0, output: [] };
     }
     return (original as (...a: unknown[]) => unknown).call(cp, file, args, ...rest);
@@ -766,6 +779,23 @@ function withSpawnGuard<T>(fn: () => T): { value: T; spawned: string[] } {
     cp.spawnSync = original;
   }
 }
+
+test('report-only: spawn 守卫拦截实际设备工具入口，回执路径里的 HDC 不触发', () => {
+  assert.ok(!isDeviceToolSpawn('npx.cmd', ['ts-node', 'C:\\temp\\w-VEQHDC\\harness\\scripts\\check-receipt.ts'], { shell: true }));
+  const invocations: Array<[string, string[], import('child_process').SpawnSyncOptions?]> = [
+    ['C:\\fake-sdk\\HDC.EXE', ['list', 'targets']],
+    ['"C:\\fake sdk\\hvigorw.bat" assembleHap', [], { shell: true }],
+    ['C:\\fake sdk\\node.exe', ['C:\\fake sdk\\hvigorw.js', 'assembleHap']],
+    ['/fake-venv/bin/python3.11', ['-m', 'hylyre']],
+    ['/fake-venv/bin/hylyre', ['run']],
+  ];
+  const { value: pids, spawned } = withSpawnGuard(() => {
+    const { spawnSync } = require('child_process') as typeof import('child_process');
+    return invocations.map(([file, args, options]) => spawnSync(file, args, options).pid);
+  });
+  assert.deepStrictEqual(pids, invocations.map(() => 0), '守卫应拦截调用并返回模拟结果');
+  assert.deepStrictEqual(spawned, invocations.map(([file, args]) => [file, ...args].join(' ')));
+});
 
 // V7⑤：device-test-run.meta.json 缺 run_duration_ms —— UNKNOWN 的唯一可达现场之一
 // （pipeline 段耗时的源 meta 不在 trace 里，requireV1ForGate 管不到，重建也无从推导）。
@@ -1229,7 +1259,7 @@ test('report-reconcile-only: 真实 CLI 跳过 provider、视觉采集与 execut
   const path = require('path') as typeof import('path');
   const crypto = require('crypto') as typeof import('crypto');
   const { spawnSync } = require('child_process') as typeof import('child_process');
-  const fixture = makeReportOnlyFixture();
+  const fixture = makeReportOnlyFixture('w-VEQHDC-');
   const sourceRoot = path.resolve(__dirname, '..', '..', '..');
   const events = [
     'pre_phase', 'post_phase', 'pre_check', 'post_check',
@@ -1268,15 +1298,15 @@ test('report-reconcile-only: 真实 CLI 跳过 provider、视觉采集与 execut
     fs.writeFileSync(forbiddenLoader, [
       "const Module = require('module');",
       'const originalLoad = Module._load;',
+      `const isDeviceToolSpawn = ${isDeviceToolSpawn.toString()};`,
       'const modulePattern = /capability-registry|hooks-dispatcher|hdc-runner|hvigor-runner|hylyre-spawn|visual-diff-capture|device-test-run|device-test-build|device-test-install/;',
       'const exportPattern = /^(dispatchDeviceTest|dispatchDeviceVisualDiff|captureVisualDiff|runHylyre|ensureHylyre|installDeviceTest|buildDeviceTest|installHap|probeDevices|runHdc|spawnHylyre|dispatchLifecycleHooks|recoverDevice|ensureReady|runAa|screenshot|layoutDump)/;',
       'Module._load = function(request, parent, isMain) {',
       '  const value = originalLoad.apply(this, arguments);',
       '  if (request === "child_process" && value && typeof value.spawnSync === "function" && !value.__reportOnlyGuarded) {',
       '    const originalSpawnSync = value.spawnSync;',
-      '    value.spawnSync = function(file, args) {',
-      '      const command = [file, ...(Array.isArray(args) ? args : [])].join(" ");',
-      '      if (/hvigor|hdc|hylyre|python/i.test(command)) throw new Error("REPORT_ONLY_FORBIDDEN_CALL:child_process");',
+      '    value.spawnSync = function(file, args, options) {',
+      '      if (isDeviceToolSpawn(file, args, options)) throw new Error("REPORT_ONLY_FORBIDDEN_CALL:child_process");',
       '      return originalSpawnSync.apply(this, arguments);',
       '    };',
       '    value.__reportOnlyGuarded = true;',

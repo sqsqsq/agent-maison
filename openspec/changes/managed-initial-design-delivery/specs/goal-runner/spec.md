@@ -16,13 +16,13 @@ Enforcement: `harness/scripts/utils/design-delivery-entry.ts`, `harness/scripts/
 
 ### Requirement: Initial design and CU delivery share recoverable original request continuity
 
-The runtime SHALL reuse existing design author/questioning/check/publication and P2 progress calls, then create normal canonical CU runs with immutable optional `delivery_origin: {feature, run_id}` bound by their original run birth and identity. Normal child birth plus that origin SHALL be the sole handoff fact; no parallel handoff event, active-child file or request ledger SHALL be introduced. Old runs without the key SHALL retain existing identity semantics. Original design and child construction author windows MUST NOT overlap; each control/report SHALL use the real current run and fence.
+The runtime SHALL reuse existing design checks and publication. It SHALL produce a same-version eight-chapter projection and dispatch independent expectations before exposing the design to that independent context. A single result continues in the original request. Independently deliverable units use canonical CU runs whose immutable `delivery_origin: {feature, run_id}` binds them to the original request. Child birth and its origin identify the handoff. Original design and child construction author windows MUST NOT overlap. Each control and report SHALL use the actual current run and owner fence.
 
-Each initial-design responsibility SHALL receive its actual preceding role output, existing materials and current machine diagnostics before transport dispatch. Notes SHALL NOT substitute for the required blueprint, questioning, decomposition or scope artifact. Initial design and design revision SHALL continue while current issues or actual work artifacts progress within original authority and any explicit user deadline. They MUST NOT use framework phase/round/wall quotas as task exits. Repeated identical current issues with comparable unchanged work SHALL pause through no_progress_guard; unknown baselines SHALL NOT prove no progress. Metadata-only changes SHALL NOT count as business progress. Time alone SHALL NOT wake the paused run; explicit continuation or a real condition change SHALL retain real activity and history. An explicit `--supersede` of the current original run SHALL reach the existing audited initial-design successor path through prepare and runtime entries, retaining original input and cumulative turns/active time; a superseded target SHALL rejoin its current successor rather than fork. Existing live-owner, unreported-request, adapter, authorization and explicit user-deadline/cancellation boundaries SHALL remain.
+Each initial-design responsibility SHALL receive its actual preceding role output, existing materials and current machine diagnostics before transport dispatch. Notes SHALL NOT substitute for the required blueprint, explicit authorization or canonical CU scope. Initial design and design revision SHALL continue while current issues or actual work artifacts progress within original authority and any explicit user deadline. They MUST NOT use framework phase/round/wall quotas as task exits. Repeated identical current issues with comparable unchanged work SHALL pause through no_progress_guard; unknown baselines SHALL NOT prove no progress. Metadata-only changes SHALL NOT count as business progress. Time alone SHALL NOT wake the paused run; explicit continuation or a real condition change SHALL retain real activity and history. An explicit `--supersede` of the current original run SHALL reach the existing audited initial-design successor path through prepare and runtime entries, retaining original input and cumulative turns/active time; a superseded target SHALL rejoin its current successor rather than fork. Existing live-owner, unreported-request, adapter, authorization and explicit user-deadline/cancellation boundaries SHALL remain.
 
 Child reports, including direct reports through the child entry, SHALL automatically return to the original P2 caller after formal completion. Re-entry SHALL locate real origin-bound runs and reread current completion/P2 facts, including birth-before-stdout and accepted-report-before-root-reassessment interruption windows; it MUST NOT repeat acceptance, create another active child or abandon the original request while applicable CUs remain unfinished. The original request endpoint SHALL use the shared current design/CU/component disposition. Required formal component closure SHALL be produced by the existing machine writer and reread/validated; all completed CUs or an eligible evaluation MUST NOT sign component completion. Identical completed re-entry SHALL return its current valid result without creating another initial-design run.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/goal-mode-entry.ts`, `harness/scripts/utils/goal-manifest.ts`, `harness/scripts/utils/change-unit-progress-loop.ts`, `harness/scripts/utils/change-unit-completion.ts`, `harness/scripts/check-component-closure.ts`.
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/goal-mode-entry.ts`, `harness/scripts/utils/goal-manifest.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/change-unit-completion.ts`, `harness/scripts/check-component-closure.ts`.
 
 #### Scenario: Original stopped design recovers under current policy
 
@@ -45,13 +45,13 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/goal-mode
 
 A new initial-design root SHALL preserve only phase actions explicitly supplied by the original input. When no action list is supplied it MUST NOT inject coding or a default six-phase request. Existing start/end boundaries, actual workflow and explicit user constraints SHALL remain; boundaries MUST NOT manufacture explicit requested actions or remove real acceptance/device/visual duties.
 
-After a design revision, a stale scope candidate for a selected CU without any born child or frozen scope SHALL return to the existing scope author with the real diagnosis and the existing `--prepare-scope --overwrite` command. The author SHALL regenerate the whole candidate using current authoritative input, and birth SHALL still use the same strict parser. A hash-only refresh or reusing stale impact/satisfaction claims MUST NOT replace regeneration. A born child or frozen scope SHALL retain existing rules; unstarted-child input correction and historical-root phase-field override migration are outside this change.
+The selected CU SHALL obtain its write scope and assigned independent expectations from the admitted current CU and its published design references. A stale or missing authoritative reference SHALL go to the responsible design writer. A published local revision SHALL reconcile the admitted CU and return to its existing construction run.
 
-#### Scenario: Revised design invalidates an unfrozen candidate
+#### Scenario: Revised design corrects the CU scope
 
-- **WHEN** a design revision changes inputs bound by a CU's birth candidate and no child or frozen scope exists
-- **THEN** the runtime SHALL return the complete current issue to the original scope author for full regeneration with the existing command and revalidate strictly before birth
-- **AND** it SHALL NOT restart already-qualified design work or silently update only hashes
+- **WHEN** an authorized local design revision changes an admitted CU's referenced technical decision
+- **THEN** the design publication SHALL reconcile and validate that CU before construction continues
+- **AND** the same child run and exact native construction author SHALL continue with the revised input, reconstructing the dedicated context only if the provider cannot resume it
 
 #### Scenario: No explicit phase actions were supplied
 
@@ -75,5 +75,5 @@ Existing lineage and delivery-origin readers SHALL preserve original identity an
 
 #### Scenario: Candidate progress outlives a former local quota
 - **WHEN** real design acceptance continues improving without cancellation or an elapsed explicit deadline
-- **THEN** current work continues with all machine issues and independent denials
+- **THEN** current work continues with current design issues and source-grounded findings
 - **AND** completed comparable acceptance without improvement pauses through the shared evaluation, while unknown baselines remain unknown

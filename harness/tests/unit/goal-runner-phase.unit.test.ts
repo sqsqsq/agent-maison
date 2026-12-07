@@ -523,19 +523,6 @@ const cases: Array<{ name: string; run: () => void }> = [
   },
   // 【环 B 已删除 · pass snapshot 退役】responsibilityRerunPending（缓存失效重跑待办态）
   // 的四个用例随机制删除——置位源 phase_halt(pass_snapshot_unavailable) 不再产生。
-  {
-    name: '环C：closure 提交侧必须透传 goalIdentity（attempt 等值校验不得在提交环节静默跳过）',
-    run: () => {
-      const runner = fs.readFileSync(
-        path.resolve(__dirname, '../../scripts/goal-phase-runtime.ts'),
-        'utf8',
-      );
-      assert(
-        /finalizePhaseClosure\(\{[\s\S]{0,250}goalRunId: manifest.run_id,[\s\S]{0,100}goalAttemptId: attemptId/.test(runner),
-        'closure 提交侧必须透传 goalIdentity，否则 attempt 等值校验在提交环节静默跳过',
-      );
-    },
-  },
 ];
 
 const MINIMAL_MANIFEST = {

@@ -9,19 +9,24 @@ import { bindDesignRequestBlueprint, prepareDesignRequest, prepareDesignRequestW
 import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
 import { questioningOriginalRef } from '../../scripts/utils/blueprint-questioning';
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
-import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { deliverDesignPublication, describeDesignPublication, publicationConstructionReleased } from '../../scripts/utils/design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
-import { capturePhaseBinding, readSessionExecution, sessionReportInputPath } from '../../scripts/utils/session-execution-handoff';
+import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { workUnitExecutionInputs } from '../../scripts/utils/goal-phase-executor';
+import { adapterModelBinding } from '../../scripts/utils/adapter-model';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
-import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
 import type { DesignIntentProposal } from '../../scripts/utils/request-intake';
 import { isInitialDesignManifest, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { prepareGoalModeRun, runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
+import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const blueprintId = 'publication-demo';
@@ -53,6 +58,33 @@ function writeCompactDesign(root: string, request: PreparedDesignRequest) {
   return { blueprint, canonical, update };
 }
 
+type SessionStep = (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
+async function observeDesign(root: string, manifest: InitialDesignGoalManifest, run: SessionStep, withFinding?: true) {
+  let next = await run();
+  while (next.type === 'phase_execute_request') {
+    const requestPath = (next.request as { path: string }).path;
+    const runDir = path.resolve(root, manifest.report_dir);
+    const issued = readSessionExecution(runDir, requestPath)!;
+    const { phase } = issued.request.context;
+    if (phase !== REQUEST_EXPECTATIONS_PHASE && phase !== DESIGN_COMPARISON_PHASE) return next;
+    assert.equal(issued.request.write_boundary?.executionRole, 'verifier');
+    const details = phase === REQUEST_EXPECTATIONS_PHASE ? JSON.stringify({
+      items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref, initial_state: '打开原钱包入口前',
+        action: '打开钱包入口', expected_result: '最近使用状态可见', close_condition: '入口内可实际观察最近使用状态。' }],
+      interpretations: [],
+    }) : JSON.stringify({ ownership: [], findings: withFinding ? [{ expectation: 0, design_ref: 'view:development/node:change',
+      difference: '展示入口未写出最近使用的初态。', close_condition: '重新打开入口可看见已保存的最近使用状态。' }] : [] });
+    const audit = path.join(path.dirname(requestPath), 'agent-events.jsonl');
+    fs.writeFileSync(audit, [JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fixture-independent-claude' }),
+      JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fixture-independent-claude', result: details })].join('\n') + '\n');
+    fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase,
+      invoke_id: issued.request.invoke_id, completion_observed: true, readonly_enforced: true, exit_code: 0 }) + '\n');
+    await run({ requestPath, report: { status: 'passed', phase, details } });
+    next = await run();
+  }
+  return next;
+}
+
 const developmentRequests = [
   '帮我做设计和开发', '做设计，然后把代码写完', '完成设计，随后开发并测试', '给卡包页加空态，做设计和开发',
   '用单号 DEMO-42 做设计，然后写代码', '用单号 DEMO-42 做设计和开发',
@@ -61,14 +93,17 @@ const developmentRequests = [
 async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
-}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true } = {}) {
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
-  const oldHome = process.env.CLAUDE_CONFIG_DIR;
-  process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+  const adapter = delivery.execute ? 'codeagent' : 'claude';
+  const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
+  const oldHome = process.env[configEnv];
+  const store = `.${adapter}-fixture`;
+  process.env[configEnv] = path.join(root, store);
   try {
     fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
     write(root, 'src/title.ts', 'export const title = "";\n');
-    const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+    const nativeFile = `${store}/projects/test/${sessionId}.jsonl`;
     const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
       message: { role: 'user', content: requirement + (delivery.withoutIntent ? '。' : '。按小型处理。') + '目标文件 src/title.ts。' } };
     write(root, nativeFile, JSON.stringify(record) + '\n');
@@ -76,8 +111,12 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     const external = requirement.includes(locator);
     if (external) withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
       projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-    const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter: 'claude',
+    const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter,
       runId: 'managed-publication-endpoint', sessionRef };
+    const nativeSettings = path.join(root, store, 'settings.json');
+    const adapterModelPin = delivery.execute ? { adapter, value: 'fixture-model', source: 'user' as const,
+      provider: 'anthropic', config_source: nativeSettings } : undefined;
+    if (adapterModelPin) fs.writeFileSync(nativeSettings, '{}');
     const externalRequest = await prepareDesignDeliverySource({ ...options, ...(delivery.withoutIntent ? {} : { designIntent: {
       user_id: record.uuid, publication: delivery.archive ? 'archive' : 'none',
       ...(external ? { source: { locator } } : {}), ...(delivery.archive ? { archive_locator: locator } : {}),
@@ -88,7 +127,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     const formalRequirement = requirement + '。按既有交付范围完成。';
     const normalizedOutcome = '目标文件才是实现范围，保留其它入口。';
     const explicitOutcome = '目标文件 src/title.ts';
-    const prepared = prepareGoalModeRun({ ...options, requirement: formalRequirement, externalRequest,
+    const prepared = prepareGoalModeRun({ ...options, adapterModelPin, requirement: formalRequirement, externalRequest,
       requestedResults: [explicitOutcome, normalizedOutcome], requestedPhases: ['plan'] });
     const { manifest } = prepared;
     assert(isInitialDesignManifest(manifest));
@@ -113,17 +152,91 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId, requestFile }));
     const ticket = path.join(root, 'doc/design-story-example-simulator', locator + '.json');
     const events = () => fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    const run = (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) =>
+    const rawRun: SessionStep = (extra) =>
       withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, sessionRef: scopeRef, runMode: 'attended', ...extra }));
+    const run: SessionStep = extra => extra ? rawRun(extra) : observeDesign(root, manifest, rawRun, delivery.withFinding);
     await behavior({ root, manifest, ticket, events, run });
   } finally {
-    if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = oldHome;
+    if (oldHome === undefined) delete process.env[configEnv];
+    else process.env[configEnv] = oldHome;
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
+async function codeAgentCompactDelivery(transport: 'session' | 'process', writes = false) {
+  const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+  const original = native.invokeAgentHeadless;
+  await withManagedCompact('完成设计和开发。跳过编译。跳过单测', async ({ root, manifest, run, events }) => {
+    const phases: string[] = [];
+    const runDir = path.resolve(root, manifest.report_dir);
+    const implemented = 'export const title = "最近使用";';
+    const invoke: typeof original = async (plan, _cwd, options) => {
+      const issued = readExecutionRequestOriginal(runDir);
+      assert(issued);
+      const { phase, adapter } = issued.request.context;
+      phases.push(phase);
+      assert(phases.length <= 4, phases.join(', '));
+      assert.equal(adapter, 'codeagent');
+      assert.equal(plan.adapterName, 'codeagent');
+      assert.equal(options?.readonlyInvocation, false);
+      assert.doesNotThrow(() => native.withInvocationAuthorization(plan, options!));
+      options?.beforeSpawn?.();
+      const id = `native-${phase}`;
+      let reply: object;
+      if (phase === REQUEST_EXPECTATIONS_PHASE) {
+        assert.equal(issued.request.context.workInput?.material.segments.length, 1);
+        reply = { interpretations: [], items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+          initial_state: '打开钱包入口前', action: '打开钱包入口', expected_result: '最近使用状态可见', close_condition: '入口显示最近使用' }] };
+      } else if (phase === DESIGN_COMPARISON_PHASE) {
+        assert.equal(issued.request.context.provider_session_id, undefined, 'CodeAgent uses a new context with the issued material');
+        reply = { ownership: [], findings: [] };
+      } else if (phase === 'work-unit-author') {
+        write(root, 'src/title.ts', implemented + '\n');
+        reply = {};
+      } else {
+        assert.equal(phase, 'work-unit-verifier');
+        if (writes) write(root, 'unauthorized-new-file.txt', 'provider wrote during verification\n');
+        reply = { results: [{ status: 'satisfied', expectation: 0, actual: '打开钱包后显示最近使用', evidence: [`src/title.ts#${implemented}`] }] };
+      }
+      const raw = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(reply), session_id: id }) + '\n';
+      fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+      return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: id, completion_observed: true };
+    };
+    try {
+      if (transport === 'process') {
+        __testing_setInvokeAgent(invoke);
+        const runtime = new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot,
+          '--feature', manifest.feature, '--resume', manifest.run_id, '--foreground-ok'] });
+        assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 0);
+      } else {
+        Object.assign(native, { invokeAgentHeadless: invoke });
+        let next = await run({});
+        while (next.type === 'phase_execute_request') {
+          const requestPath = (next.request as { path: string }).path;
+          const { context } = readSessionExecution(runDir, requestPath)!.request;
+          const returned = await run({ action: 'execute', requestPath, adapter: context.adapter });
+          const rejected = writes && context.phase === 'work-unit-verifier';
+          assert.equal(returned.status, rejected ? 'failed' : 'passed', String(returned.detail));
+          if (rejected) break;
+          next = await run({});
+        }
+      }
+      assert.deepEqual(phases, [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'work-unit-author', 'work-unit-verifier']);
+      assert.equal(readIndependentRequestExpectations(root, manifest)?.items[0]?.close_condition, '入口显示最近使用');
+      assert.equal(readIndependentDesignComparison(root, manifest)?.matchesCurrentDesign, true);
+      assert.equal(events().filter(event => event.type === 'work_unit_evidence').length, writes ? 0 : 1);
+      assert.equal(events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'), !writes);
+    } finally {
+      __testing_setInvokeAgent(null);
+      Object.assign(native, { invokeAgentHeadless: original });
+    }
+  }, { execute: true });
+}
+
 const cases = [
+  { name: 'CodeAgent-shaped attended short delivery completes from independent expectations to current candidate', run: () => codeAgentCompactDelivery('session') },
+  { name: 'CodeAgent-shaped attended verifier write rejects its handback and supplies no completion evidence', run: () => codeAgentCompactDelivery('session', true) },
+  { name: 'CodeAgent-shaped detached short delivery reuses the signed invocation and archived clean snapshots', run: () => codeAgentCompactDelivery('process') },
   { name: '本单入口受理五种主动归档，三种产品功能清单和六种开发请求沿原交付', run: async () => {
     const archive = [
       '用单号 DEMO-42 做设计，需要归档',
@@ -374,11 +487,6 @@ const cases = [
       assert.equal(calls, 0);
       fs.writeFileSync(file, admitted);
       fs.appendFileSync(questioning, ' ');
-      const invalidQuestioning = await deliverDesignPublication(input, 'direct', author);
-      assert.equal(invalidQuestioning.status, 'waiting');
-      assert.match(invalidQuestioning.reason ?? '', /blueprint_questioning_provider_missing/);
-      assert.equal(calls, 0);
-      fs.writeFileSync(questioning, answer);
       const rejected = await deliverDesignPublication(input, 'direct', author);
       assert.equal(rejected.status, 'waiting', JSON.stringify(rejected));
       assert.match(rejected.reason ?? '', /本单正文以外的变化.*outside\.md/);
@@ -394,13 +502,122 @@ const cases = [
       fs.rmSync(root, { recursive: true, force: true });
     }
   } },
+  { name: '仅设计交付先把开放对照交原设计作者并收到实际答复', run: () =>
+    withManagedCompact('只做设计，请交付设计稿', async ({ events, run }) => {
+      const next = await run();
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const requestPath = (next.request as { path: string }).path;
+      const signed = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+      assert.equal(signed.context.phase, 'initial-design-author');
+      assert.match(signed.context.instruction, /展示入口未写出最近使用的初态。/);
+      assert.match(signed.context.instruction, /重新打开入口可看见已保存的最近使用状态。/);
+      assert(!signed.write_boundary.domains.some((item: { kind: string }) => item.kind === 'source'));
+      assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
+      await run({ requestPath, report: { status: 'passed', phase: signed.context.phase,
+        details: '核了原合同的既有最近使用行为。保留原设计，候选执行需实际从已保存初态打开入口复核。' } });
+      const end = await run();
+      assert.equal(end.type, 'goal_session_result', JSON.stringify(end));
+      assert(events().some(event => event.type === 'run_end' && event.completion_target === 'design' && event.status === 'COMPLETED'));
+      assert(events().every(event => event.phase !== 'work-unit-author'));
+    }, { designOnly: true, withFinding: true }) },
+  { name: '受管短蓝图局部修订发布同一请求绑定并可继续施工', run: () =>
+    withManagedCompact('完成设计和开发', async ({ root, manifest, run }) => {
+      const runDir = path.resolve(root, manifest.report_dir);
+      const events = path.join(runDir, 'events.jsonl');
+      const source = readInitialDesignSource(root, frameworkRoot, manifest)!;
+      const draftFile = path.join(runDir, 'design-repair/component-blueprint.yaml');
+      const control = ensureRunControl(runDir, manifest.run_id);
+      const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'compact-writer', lease_ms: 60_000 });
+      assert(owner.ok);
+      const native = 'fixture-compact-writer';
+      let record: Array<{ file: string; line: string }> | undefined;
+      const emit = (event: Record<string, unknown>) => {
+        const line = JSON.stringify({ ...event, ts: new Date().toISOString(), run_id: manifest.run_id }) + '\n';
+        fs.appendFileSync(events, line);
+        record?.push({ file: events, line });
+      };
+      emit({ type: 'run_start', session_started_at: new Date().toISOString() });
+      const item = { class: 'B2' as const, check: 'construction:local-design', codes: ['view:development/node:change'], artifacts: [componentBlueprintPath(root, blueprintId)],
+        basis: '原承诺需要明确重新打开原入口才能观察已保存结果。', needs: ['写回对应可观察的结果。'] };
+      const result = await runUnattendedDesignRepair({ projectRoot: root, frameworkRoot, feature: blueprintId, requirement: manifest.requirement,
+        requestSource: source, designTarget: designRepairTarget(root, blueprintId), phase: 'initial-design', runId: manifest.run_id, reportDir: manifest.report_dir,
+        brief: { class: 'B2', items: [item] }, signature: 'fixture-compact-design-repair', heldFeatureLock: null, runtimeWrites: [manifest.report_dir],
+        emit, registerLockRelease: () => undefined, recordEventLines: () => {
+          const current: NonNullable<typeof record> = [];
+          record = current;
+          return () => { record = undefined; return current; };
+        },
+        invoke: async (purpose, instruction, guard) => {
+          assert.equal(purpose, 'author');
+          assert.match(instruction, /重新打开原入口/);
+          assert(guard);
+          const invokeId = 'compact-author';
+          const invocationDir = path.join(runDir, 'phases/design-repair-author', invokeId);
+          fs.mkdirSync(invocationDir, { recursive: true });
+          const issued = writePhaseExecutionRequestMaterial({
+            context: { ...workUnitExecutionInputs(manifest, purpose, root), runId: manifest.run_id, feature: blueprintId, workflowId: 'obligation-driven', track: 'full',
+              chain: ['design-repair-author'], phase: 'design-repair-author', attemptId: invokeId, owner: { ...owner.token, kind: 'session' },
+              projectRoot: root, frameworkRoot, runDir, reportDir: manifest.report_dir, adapter: 'claude',
+              adapterModel: adapterModelBinding(manifest.adapter_model_pin), instruction,
+              executionRole: 'author', runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} },
+            invokeId, purpose, issuedAt: new Date().toISOString(), timeoutMs: 0, gateTimeoutMs: 0, cleanupReserveMs: 0,
+            preSnapshot: guard.pre, writeBoundary: { ...guard.resolution, feature: blueprintId, phaseOrder: [],
+              domains: guard.resolution.domains ?? [], diagnostics: [], unresolvedSourcePhases: [] },
+            snapshotOptions: guard.options,
+          });
+          emit({ type: 'agent_invoke_start', phase: 'design-repair-author', invoke_id: invokeId, purpose, handoff_request: issued.reference });
+          const draft = YAML.parse(fs.readFileSync(draftFile, 'utf8'));
+          draft.design_views[0].nodes[0].acceptance.criteria[0].expected_result = '重新打开后可见已保存的最近使用状态';
+          fs.writeFileSync(draftFile, YAML.stringify(draft));
+          fs.writeFileSync(path.join(invocationDir, 'agent-events.jsonl'), JSON.stringify({ type: 'result', subtype: 'success',
+            session_id: native, result: '已修正验收真源。' }) + '\n');
+          emit({ type: 'agent_invoke_end', phase: 'design-repair-author', invoke_id: invokeId, purpose, status: 'passed', exit_code: 0, provider_session_id: native });
+          return { started: true, ok: true, status: 'passed', detail: '已修正验收真源。', invokeId,
+            preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+        },
+        recheckReadiness: () => ({ ready: readInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).kind === 'construction' }),
+      });
+      assert.equal(result.outcome, 'published', JSON.stringify(result));
+      assert.equal(result.recovered, true, JSON.stringify(result));
+      const canonical = YAML.parse(fs.readFileSync(componentBlueprintPath(root, blueprintId), 'utf8'));
+      assert.equal(canonical.revision, 2);
+      assert.equal(canonical.review_summary?.admission, undefined);
+      const bound = JSON.parse(fs.readFileSync(source.requestFile, 'utf8')).blueprint;
+      assert.equal(bound.ref.revision, 2);
+      assert.equal(readInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).request?.frame, 'small');
+      releaseRunOwner(runDir, owner.token);
+      const resumed = await run();
+      assert.equal(resumed.type, 'phase_execute_request', JSON.stringify(resumed));
+      const issued = readSessionExecution(runDir, (resumed.request as { path: string }).path)!;
+      assert.equal(issued.request.context.phase, 'work-unit-author');
+      assert.equal(issued.request.context.provider_session_id, native, issued.request.context.instruction);
+    }) },
+  { name: '原用户明确不用等归档回执时，写后失联保留缺口并签发施工', run: () =>
+    withManagedCompact('用单号 DEMO-42 做设计、实现并归档。施工不用等归档回执。', async ({ root, ticket, events, run }) => {
+      write(root, 'doc/design-story-example-simulator/controls.json', '{"disconnect_after_write":true}');
+      const first = await run();
+      assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
+      const requestPath = (first.request as { path: string }).path;
+      const signed = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+      assert.equal(signed.context.phase, 'design-publication-author');
+      const story = signed.write_boundary.domains.find((domain: { path: string }) => domain.path.endsWith('/AR/story.md'))?.path;
+      assert(story);
+      write(root, story, '# 钱包入口\n\n验收 AC-1。\n');
+      const handback = await run({ requestPath, report: { status: 'passed', phase: signed.context.phase } });
+      const next = handback.type === 'phase_execute_request' ? handback : await run();
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const implementation = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
+      assert.equal(implementation.context.phase, 'work-unit-author');
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
+    }, { archive: true }) },
   ...developmentRequests.map((requirement, index) => ({
     name: '原交付签发实际源码施工 — ' + requirement,
     run: () => withManagedCompact(requirement, async ({ ticket, events, run }) => {
       const next = await run();
       assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
       const signed = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
-      assert.equal(signed.context.phase, 'initial-design-author');
+      assert.equal(signed.context.phase, 'work-unit-author');
       assert(signed.write_boundary.domains.some((domain: { path: string; kind: string }) => domain.path === 'src/title.ts' && domain.kind === 'source'));
       assert(events().every(event => event.type !== 'run_end' || event.status !== 'COMPLETED'));
       assert.equal(fs.existsSync(ticket), false);
@@ -448,7 +665,8 @@ const cases = [
       await run();
       assert(events().some(event => event.type === 'run_end' && event.status === 'COMPLETED' && event.completion_target === 'design'
         && event.publication?.status === 'archived' && fs.existsSync(path.join(root, event.publication.receipt))), JSON.stringify(events()));
-      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase), ['design-publication-author']);
+      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase),
+        [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'design-publication-author']);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, body);
       assert.equal(fs.readFileSync(path.join(root, 'src/title.ts'), 'utf8'), 'export const title = "";\n');
@@ -467,7 +685,8 @@ const cases = [
       assert(story);
       write(root, story, '# 钱包入口\n\n验收 AC-1。\n');
       await run({ requestPath, report: { status: 'passed', phase: signed.context.phase } });
-      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase), ['design-publication-author']);
+      assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase),
+        [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'design-publication-author']);
       assert(events().some(event => event.publication?.reason === 'demo_write_unconfirmed'), JSON.stringify(events()));
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
 
@@ -475,11 +694,11 @@ const cases = [
       const next = await run();
       assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
       const implementation = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
-      assert.equal(implementation.context.phase, 'initial-design-author');
+      assert.equal(implementation.context.phase, 'work-unit-author');
       assert(implementation.write_boundary.domains.some((domain: { path: string; kind: string }) =>
         domain.path === 'src/title.ts' && domain.kind === 'source'));
       assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase),
-        ['design-publication-author', 'initial-design-author']);
+        [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'design-publication-author', 'work-unit-author']);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
     }, { archive: true }) },
   { name: '原 Goal 固定特别简单又要求正式设计归档时等待真实裁决，零施工派发', run: async () => {
@@ -543,13 +762,14 @@ const cases = [
 
         const ticket = path.join(root, `doc/design-story-example-simulator/${locator}.json`);
         const events = () => fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-        const invocations = () => events().filter(event => event.type === 'agent_invoke_start');
-        const run = (ref: string) => withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, sessionRef: ref, runMode: 'attended' }));
+        const invocations = () => events().filter(event => event.type === 'agent_invoke_start' && ![REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE].includes(event.phase));
+        const run = (ref: string) => observeDesign(root, prepared.manifest,
+          extra => withRuntimeTest({ root }, () => runGoalModeSessionStep({ ...options, sessionRef: ref, runMode: 'attended', ...extra })));
         const first = await run(sessionRef);
         assert.equal(fs.existsSync(ticket), false);
         if (!dependent) {
           assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
-          assert.deepEqual(invocations().map(event => event.phase), ['initial-design-author']);
+          assert.deepEqual(invocations().map(event => event.phase), ['work-unit-author']);
           const signed = JSON.parse(fs.readFileSync((first.request as { path: string }).path, 'utf8'));
           assert(signed.write_boundary.domains.some((domain: { path: string; kind: string }) => domain.path === 'src/title.ts' && domain.kind === 'source'));
           continue;

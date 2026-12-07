@@ -9,7 +9,7 @@ import { loadFeatureTrackDecl } from './feature-track';
 import { resolveBirthExecutionScope } from './feature-execution-scope';
 import { resolveFeatureTrack } from './runtime-policy';
 import { loadEffectiveExecutionScope } from './goal-run-creation';
-import { inferRepoLayout } from '../../repo-layout';
+import { inferRepoLayout, resolveProbeFrameworkRoot } from '../../repo-layout';
 import { executionCompletionPhases } from './execution-scope';
 import { isInsideProjectRoot } from './project-relative-path';
 import { resolvePhaseRunIds } from './verify-feature-completion';
@@ -19,6 +19,7 @@ import { SpecLoader } from './spec-loader';
 import { resolveCapabilityResolutionEntryInput } from './capability-resolution-entry-input';
 import { resolveCapabilityInputs, type ResolvedPhaseInputs } from './capability-resolution';
 import { ChangeUnitArtifact } from './change-unit-model';
+import { readWorkUnitCompletion, type WorkUnitCompletion } from './work-unit-completion';
 import {
   deriveChangeUnitFeatureId,
   inspectDerivedFeatureBinding,
@@ -34,9 +35,11 @@ export interface ChangeUnitCompletionObservation {
   expectedChain?: string[];
   reasons: string[];
   currentDisposition?: CurrentDisposition;
+  workUnit?: WorkUnitCompletion;
 }
 
 export interface ChangeUnitCompletionAdapterOptions {
+  ownedRuns?: ReadonlyMap<string, string>;
   projectionExists?: (projectRoot: string, featureId: string) => boolean;
   resolveExpected?: (projectRoot: string, featureId: string) => { expectedTrack: string; expectedChain: string[] };
   /** 单元级注入接缝（只限局部单测，§6 #14）；生产走 assessFeature。 */
@@ -117,6 +120,18 @@ function scopedCompletionRunId(projectRoot: string, feature: string, chain?: str
 }
 
 export function readCompletedFeatureDesign(projectRoot: string, feature: string, completion: ChangeUnitCompletionObservation) {
+  if (completion.workUnit) {
+    const { deriveBlueprintSkillInput } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    const projection = deriveBlueprintSkillInput(projectRoot, feature, resolveProbeFrameworkRoot(projectRoot), 'contracts');
+    const { artifacts } = projection;
+    const spec: import('./types').FeatureSpec = {
+      feature, contracts: artifacts?.['contracts@1'] as import('./types').FeatureSpec['contracts'],
+      acceptance: artifacts?.['acceptance@1'] as import('./types').FeatureSpec['acceptance'],
+      useCases: artifacts?.['use-cases@1'] as import('./types').FeatureSpec['useCases'],
+      ...(projection.state === 'invalid' ? { shape_issues: [projection.detail || '当前正式 CU 设计投影无法读取'] } : {}),
+    };
+    return { spec, scoped: true };
+  }
   let inputs: ResolvedPhaseInputs | undefined;
   // D1：`undefined` = 没有范围载体；`null` = feature 载体（无 run）。CU 消费**不区分** scope_source，
   // 所以这里认「有载体」而不是「有 run」。
@@ -143,6 +158,16 @@ export function observeChangeUnitCompletion(
   if (binding.status === 'conflict') {
     return { state: 'INVALID', featureId, reasons: [binding.reason] };
   }
+  const run = options.ownedRuns?.get(featureId);
+  if (options.ownedRuns && !run) return { state: 'ABSENT', featureId, reasons: ['当前原请求尚无此 CU 的施工运行。'] };
+  try {
+    const current = readWorkUnitCompletion(projectRoot, featureId, run);
+    if (current) return { state: current.completionEligible ? 'VALID' : 'INCOMPLETE', featureId, reasons: current.reasons,
+      currentDisposition: current, workUnit: current };
+  } catch (error) {
+    return { state: 'INVALID', featureId, reasons: [String(error)] };
+  }
+  if (options.ownedRuns) return { state: 'ABSENT', featureId, reasons: ['当前原请求的此 CU 尚未产生共同施工证据。'] };
   // CU revision / artifact hash 失配与 ID-only 映射完整性由 assessFeature 的 Feature↔CU 绑定核对判为 plan
   // 义务 uncovered/binding（plan b2d7f4e9 §3.1），不在这里另判一次。
   const projectionExists = options.projectionExists

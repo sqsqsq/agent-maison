@@ -845,7 +845,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     fs.unlinkSync(f.cuFile);
     const check = () => inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath: draftFile, candidatesPath: candidateFile });
     const ready = check();
-    assert(ready.ready_for_questioning && ready.pending_questioning, JSON.stringify(ready));
+    assert(ready.ready, JSON.stringify(ready));
     assert(!fs.existsSync(f.cuFile) && !resolveFeatureArtifact(f.root, f.feature, 'contracts.yaml').exists);
     assert(fs.readFileSync(draftFile).equals(before) && fs.readFileSync(candidateFile).equals(bytes));
     const bad = structuredClone(candidate);
@@ -853,7 +853,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     bad.construction_mapping!.provide_mappings = [];
     fs.writeFileSync(candidateFile, JSON.stringify([bad]));
     const issues = check();
-    assert(!issues.ready_for_questioning && issues.pending_questioning, JSON.stringify(issues));
+    assert(!issues.ready, JSON.stringify(issues));
     assert(issues.issues.some(issue => issue.owner === 'candidate' && issue.message.includes('predicate_id') && issue.message.includes('provide_id')), JSON.stringify(issues));
     assert.throws(() => acceptChangeUnitCandidate(f.root, candidate), /artifact_sha256 bytes/);
     const rebound = rebindQuestionedChangeUnitCandidates(before, final, [candidate])[0];
@@ -898,7 +898,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     untraced.provenance = fixtureEvidence;
     untraced.acceptance = { ...asRecord(untraced.acceptance), criteria: [structuredClone(criterion)] };
     const good = inspect();
-    assert(good.ready_for_questioning, JSON.stringify(good.issues));
+    assert(good.ready, JSON.stringify(good.issues));
     assert(!fs.readFileSync(draftPath, 'utf8').includes('requirement_ref'), 'precheck must stay read-only');
   } },
   { name: '9f54a0c7 blueprint-only precheck ignores attempted pending claim and the real consumer still requires it', run(f) {
@@ -929,13 +929,13 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     fs.unlinkSync(f.cuFile);
     for (const unit of siblings) fs.unlinkSync(unit.canonicalPath);
     const checked = inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath, candidatesPath, pendingDecomposition: true });
-    assert(checked.ready_for_questioning, JSON.stringify(checked));
+    assert(checked.ready, JSON.stringify(checked));
     assert(checked.decomposition_followup?.some(issue => issue.message.includes(`原 ${original.design_refs.length} 条 design_refs`)), JSON.stringify(checked));
     assert(checked.decomposition_followup?.some(issue => issue.message.includes('原 decompose') && issue.message.includes('ledger-resources')), JSON.stringify(checked));
     assert.equal(fs.readFileSync(pendingPath, 'utf8'), originalBytes);
     fs.writeFileSync(pendingPath, JSON.stringify([{ ...candidate, providerId: 'missing-provider-proof' }, ...others]));
     const pendingDefect = inspectChangeUnitCandidateBatch({ projectRoot: f.root, blueprintId: 'ledger-app-blueprint', draftPath, candidatesPath, pendingDecomposition: true });
-    assert(pendingDefect.ready_for_questioning, JSON.stringify(pendingDefect));
+    assert(pendingDefect.ready, JSON.stringify(pendingDefect));
     assert(pendingDefect.decomposition_followup?.some(issue => issue.code === 'change_unit_candidate_provider_provenance_missing'), JSON.stringify(pendingDefect));
     fs.writeFileSync(pendingPath, originalBytes);
     fs.copyFileSync(draftPath, f.blueprintFile);

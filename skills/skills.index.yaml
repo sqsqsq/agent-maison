@@ -72,7 +72,7 @@ skills:
     source_rel: project/component-design
     order: 4
     description: >
-      创建或继续部件设计（Story Design）：按请求与已有产物继续，完整交接至 CU readiness，局部操作按需结束
+      按原请求来源创建或继续部件设计（Story Design），交付同版机器蓝图与八章稿，各按请求终点交回
     init_next_steps:
       - step_id: design-entry
         when: design_entry_ready
@@ -88,21 +88,21 @@ skills:
     source_rel: project/change-unit-progression
     order: 6
     description: >
-      Change Unit 设计消费、ready/blocker 派生与单并发 Goal Mode 连续推进
+      从当前投影与实际依赖选择正式 Change Unit，经共同施工循环交付
 
   - id: component-closure
     scope: project
     source_rel: project/component-closure
     order: 7
     description: >
-      从蓝图、Change Unit、Feature completion 与现有证据机械派生 Component closure
+      根据蓝图、Change Unit 当前处置及实际组合证据核部件完成
 
   - id: goal-mode
     scope: project
     source_rel: project/goal-mode
     order: 8
     description: >
-      目标模式薄入口；原始需求与初始设计由共同 runtime 受管，会话 next/report 或后台运输
+      通过会话 next/report 或后台推进原请求和正式 Change Unit 的共同施工、独立核验与恢复
     init_next_steps:
       - step_id: goal-optional
         when: always_optional

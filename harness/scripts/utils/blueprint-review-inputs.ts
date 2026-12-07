@@ -31,7 +31,6 @@ export interface BlueprintReviewInputs {
   units: ReviewChangeUnit[];
   sourceGaps: string[];
   closureExists: boolean;
-  sourceRootRelative?: string;
   canonicalBytes?: Buffer;
 }
 
@@ -115,7 +114,7 @@ export function collectBlueprintReviewInputs(projectRoot: string, loaded: Return
   const hasSourceErrors = retirementIssues.length > 0 || units.some(item => item.errors.length > 0);
   return { units, sourceGaps, hasSourceErrors, closureExists: fs.existsSync(loaded.canonicalPath.replace('component-blueprint.yaml', 'component-closure.md')),
     canonicalBytes: loaded.bytes,
-    sourceRootRelative: path.relative(path.dirname(loaded.canonicalPath), projectRoot).replace(/\\/g, '/') };
+  };
 }
 
 /** 当前有效集合；null 摘要不充当稳定身份。历史 CU 的内容仍由全文比对覆盖。 */

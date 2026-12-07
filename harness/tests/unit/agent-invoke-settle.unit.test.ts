@@ -33,6 +33,7 @@ const invokeAgentHeadless = bindControlledProcess(nativeInvokeAgentHeadless);
 import { createCodexTerminalScanner } from '../../scripts/utils/codex-terminal-events';
 import { extractCodexAgentMessageText } from '../../scripts/utils/codex-terminal-events';
 import { archiveIndependentQuestioningOutput, createIndependentQuestioningResult, parseIndependentQuestioningOutput, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
+import { independentNativeFinal } from '../../scripts/utils/independent-request-observations';
 import * as agentInvoke from '../../scripts/utils/agent-invoke';
 import { createWorkUnitExecutionContext as freezeWorkUnitExecutionContext, observeWorkUnitProviderSession, workUnitExecutionInputs, DetachedGoalPhaseExecutor, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
@@ -99,9 +100,10 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         const text = (messageID: string, body: string) => ({ type: 'text', part: { messageID, text: body } });
         const finish = (messageID: string) => ({ type: 'step_finish', part: { messageID, reason: 'stop' } });
         const events = path.join(root, 'native-output.jsonl');
-        fs.writeFileSync(events, [text('preamble', 'previous message'), finish('preamble'),
+        const rows = [text('preamble', 'previous message'), finish('preamble'),
           { type: 'step_start', part: { messageID: 'final' } }, text('final', answer), finish('final')]
-          .map(event => JSON.stringify(event)).join('\n') + '\n', 'utf8');
+          .map(event => JSON.stringify({ ...event, sessionID: 'independent-opencode' }));
+        fs.writeFileSync(events, rows.join('\n') + '\n', 'utf8');
         const script = path.join(root, 'emit.cjs');
         fs.writeFileSync(script, "process.stdout.write(require('fs').readFileSync(process.argv[2]));"
           + "process.stderr.write('diagnostic { stderr: only }\\n');", 'utf8');
@@ -112,6 +114,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         assert(result.exitCode === 0 && result.stdout.length === INVOKE_OUTPUT_MEMORY_CAP, 'controlled stdout uses the native capture path');
         assert(extractProviderFinalText(result.stdout, 'opencode') === null, 'the memory tail cannot provide this message');
         assert(readInvokeFinalText(result.stdout, log, 'opencode') === answer, 'main flow reads the full native final message');
+        assert(independentNativeFinal(rows.join('\n'), 'opencode', undefined, 'independent-opencode') === answer, 'independent return accepts the stopped native answer');
+        assert(independentNativeFinal(rows.slice(0, -1).join('\n'), 'opencode', undefined, 'independent-opencode') === undefined, 'a missing stop cannot supply an independent answer');
+        assert(independentNativeFinal(rows.join('\n'), 'opencode', undefined, 'another-session') === undefined, 'an unrelated session cannot supply the answer');
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }
@@ -190,7 +195,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: 'P3 canonical child preserves its root deadline and effective contract without promoting legacy fields into authority',
+    name: 'P3 canonical child inherits the original deadline and enforced tool restrictions',
     run: () => {
       const { fixture } = require('./blueprint-skill-projection.unit.test') as typeof import('./blueprint-skill-projection.unit.test');
       const { prepareInitialDesignRun } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
@@ -205,12 +210,13 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         const stale = { write_mode: 'full-access' as const, approval_mode: 'never' as const };
         const child = buildGoalManifestFromInput({ feature: f.feature, run_id: 'stale-child-settings', adapter: 'claude', requirement: root.requirement,
           delivery_origin: { feature: root.feature, run_id: root.run_id }, user_deadline_at: '2031-01-01T00:00:00.000Z', unattended: stale }, { projectRoot: f.root });
-        const current = workUnitExecutionInputs(child, 'author', f.root);
+        const current = workUnitExecutionInputs(child, 'work-unit-author', f.root);
         assert(current.user_deadline_at === root.user_deadline_at, 'a child cannot extend its root deadline');
+        assert(current.authority?.write_mode === 'workspace-write' && current.authority.approval_mode === 'never'
+          && current.authority.allowed_tools?.join(',') === 'Read,Glob,Grep', 'the child inherits the original author restrictions');
         const effective = agentInvoke.withInvocationAuthorization(defaultHeadlessInvokePlan('claude', stale, ''), { authorization: current.authority });
-        assert(current.authority?.write_mode === 'full-access' && current.authority.approval_mode === 'never' && !current.authority.allowed_tools,
-          'historical write-mode/tool-list fields remain interpreted by the existing effective-contract SSOT');
-        assert(effective.argv.includes('--dangerously-skip-permissions'), 'native translation consumes the same effective contract');
+        assert(effective.argv.includes('Read,Glob,Grep') && effective.argv.includes('--strict-mcp-config')
+          && !effective.argv.includes('--dangerously-skip-permissions'), 'the native author uses the original restrictions');
       } finally { clearFrameworkConfigCache(); fs.rmSync(f.root, { recursive: true, force: true }); }
     },
   },
@@ -269,92 +275,99 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
     },
   })),
   {
-    name: 'P3 one unit author admission includes current UT sources without changing its original facts anchor or source owner',
-    run: () => {
+    name: 'P3 the original construction author can add its authorized UT source within the frozen request boundary',
+    run: async () => {
       const { setupRunlessProject } = require('./execution-scope.unit.test') as typeof import('./execution-scope.unit.test');
-      const { prepareGoalModeRun } = require('../../scripts/goal-mode-entry') as typeof import('../../scripts/goal-mode-entry');
-      const { prepareFeatureScopeCandidate } = require('../../scripts/utils/feature-track') as typeof import('../../scripts/utils/feature-track');
-      const { resolveCapabilityResolutionEntryInput } = require('../../scripts/utils/capability-resolution-entry-input') as typeof import('../../scripts/utils/capability-resolution-entry-input');
-      const { executionScopeFingerprint } = require('../../scripts/utils/execution-scope') as typeof import('../../scripts/utils/execution-scope');
-      const { SCOPE_REVISION_FIELDS, buildGoalManifestFromInput, inheritSuccessorManifest } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
-      const { resolveEffectiveScopeSource, createGoalRun, buildSupersedeAuditEvent } = require('../../scripts/utils/goal-run-creation') as typeof import('../../scripts/utils/goal-run-creation');
+      const { GoalPhaseRuntime, __testing_setInvokeAgent } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+      const { prepareInitialDesignRun, initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+      const { prepareDesignRequest, prepareAutomaticRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
+      const { loadAuthoritativeEvents } = require('../../scripts/utils/goal-runner-phase') as typeof import('../../scripts/utils/goal-runner-phase');
+      const { readExecutionRequestOriginal } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
+      const { workUnitMayWritePath } = require('../../scripts/utils/repair-responsibility') as typeof import('../../scripts/utils/repair-responsibility');
       const f = setupRunlessProject();
+      const priorNativeHome = process.env.CLAUDE_CONFIG_DIR;
+      const source = 'src/demo/value.ts';
       const testFile = 'src/demo/src/ohosTest/ets/test/Value.test.ets';
+      const readOnlyTest = 'src/demo/src/ohosTest/ets/test/Existing.test.ets';
+      const requirementSource = 'doc/original-request.md';
+      const requirement = '按特别简单处理：修复 src/demo/value.ts 的数值到 42，并添加针对该结果的单测。';
+      const deadline = '2031-01-01T00:00:00.000Z';
+      const authorSession = 'actual-original-unit-author';
+      let calls = 0;
       try {
-        const configFile = path.join(f.root, 'framework.config.json');
-        const config = JSON.parse(fs.readFileSync(configFile, 'utf8')); config.project_profile.name = 'hmos-app';
-        fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+        const configPath = path.join(f.root, 'framework.config.json');
+        const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        config.project_profile.name = 'hmos-app';
+        fs.writeFileSync(configPath, JSON.stringify(config)); clearFrameworkConfigCache();
+        fs.writeFileSync(path.join(f.root, requirementSource), requirement);
         fs.mkdirSync(path.dirname(path.join(f.root, testFile)), { recursive: true });
-        const contractFile = path.join(f.root, 'doc/features', f.feature, 'contracts.yaml');
-        const yaml = require('yaml') as typeof import('yaml');
-        const contracts = yaml.parse(fs.readFileSync(contractFile, 'utf8'));
-        fs.writeFileSync(contractFile, yaml.stringify({ ...contracts, files: [...(contracts.files ?? []), testFile] }));
-        execFileSync('git', ['init', '-q'], { cwd: f.root }); execFileSync('git', ['config', '--local', 'core.autocrlf', 'false'], { cwd: f.root });
-        execFileSync('git', ['add', 'src/demo/value.ts'], { cwd: f.root });
-        execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'actual unit facts baseline'], { cwd: f.root });
-        prepareFeatureScopeCandidate({ ...f, projectRoot: f.root, completionTarget: 'feature', requestedResults: ['value is 42'],
-          requestedPhases: ['coding', 'review', 'ut'], requirement: '把 value 改成 42', overwrite: true,
-          impact: { userVisibleBehaviorChange: false, reason: 'internal value', basisPaths: ['src/demo/value.ts'] } });
-        const born = prepareGoalModeRun({ ...f, projectRoot: f.root, adapter: 'generic', runId: 'unit-facts', requirement: '把 value 改成 42' });
-        const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, feature: f.feature, runId: born.manifest.run_id,
-          phaseOrder: ['coding', 'review', 'ut'], executionRole: 'author', track: 'full', productLayerDirs: ['src'], profileDir: path.join(f.frameworkRoot, 'profiles/hmos-app') });
-        const beforeWrite = capturePhaseInvocationSnapshot(boundary);
-        fs.writeFileSync(path.join(f.root, testFile), "it('value', 0, () => expect(1).assertEqual(1));\n");
-        const changes = require('../../scripts/utils/phase-write-boundary') as typeof import('../../scripts/utils/phase-write-boundary');
-        const diff = changes.diffPhaseInvocationSnapshots(beforeWrite, capturePhaseInvocationSnapshot(boundary));
-        if (diff.kind !== 'changed') throw new Error('the fixture must observe a real source edit');
-        const classified = classifyPhaseInvocationChanges(boundary, 'ut', diff.changes);
-        const owned = classified.allowed.filter(write => write.path === testFile);
-        assert(owned.length === 1 && !classified.violations.length, 'the existing unit write boundary must own the actual UT edit');
-        assert(owned[0].how === 'added' && owned[0].preSha256 === null, 'the historical UT observation must come from an actually added file');
-        fs.appendFileSync(path.join(f.root, born.manifest.report_dir, 'events.jsonl'), JSON.stringify({ type: 'phase_write_observed', phase: 'ut', invoke_id: 'ut-i1',
-          owned: owned.map(write => ({ path: write.path, owner: write.owner, roles: write.roles, pre_sha256: write.preSha256, post_sha256: write.postSha256 })) }) + '\n');
-        const birth = born.manifest.execution_scope;
-        if (!birth) throw new Error('the original run must have its real birth scope');
-        const revised = structuredClone(birth);
-        revised.phase_chain = ['spec', ...birth.phase_chain.filter(family => family !== 'spec')];
-        fs.appendFileSync(path.join(f.root, born.manifest.report_dir, 'events.jsonl'), JSON.stringify({ type: 'scope_revised', revision_index: 1,
-          previous_scope_fingerprint: executionScopeFingerprint(birth), execution_scope: revised, revision_input: null,
-          trigger: { phase: 'spec', check_id: 'current-definition-repair' }, allowed_fields: [...SCOPE_REVISION_FIELDS] }) + '\n');
-        assert(resolveEffectiveScopeSource(f.root, f.feature, born.manifest.run_id)?.scope.phase_chain[0] === 'spec',
-          'the existing revision reader must actually move the effective chain before checking the immutable facts anchor');
-        const before = fs.readFileSync(born.manifestPath);
-        const entry = resolveCapabilityResolutionEntryInput({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, feature: f.feature,
-          featuresDir: 'doc/features', phase: 'coding', goalRunId: born.manifest.run_id, goalAttemptId: 'i1', purpose: 'work-unit-author' });
-        const facts = entry.factsContext;
-        if (!facts) throw new Error('the actual unit request must have facts admission');
-        assert(!!entry.testTargets?.includes(testFile) && facts.source_paths.includes(testFile), 'the one original unit request must carry its actually applicable test targets');
-        assert(facts.first_phase === 'coding' && 'run_id' in facts.subject && facts.subject.run_id === born.manifest.run_id, 'current tools cannot move the immutable first research anchor or original run');
-        assert(facts.source_owners?.[testFile] === 'ut', 'test research keeps its actual source producer; an author label does not relabel it as coding');
-        assert(!facts.source_owners?.['doc/features/runless/contracts.yaml'], 'reading construction authority never grants it a source write exemption');
-        assert(fs.readFileSync(born.manifestPath).equals(before), 'admission cannot rewrite the original manifest');
-        const events = fs.readFileSync(path.join(f.root, born.manifest.report_dir, 'events.jsonl'), 'utf8');
-        assert(!events.includes('agent_invoke_start'), 'input collection cannot invent phase author invocations');
-        const originalHistory = fs.readFileSync(path.join(born.runDir, 'events.jsonl'));
-        for (const first of ['spec', 'plan'] as const) {
-          const scope = structuredClone(birth);
-          scope.phase_chain = [first, ...birth.phase_chain.filter(family => family !== first)];
-          const requested = buildGoalManifestFromInput({ feature: f.feature, run_id: `unit-facts-${first}`, adapter: 'generic',
-            requirement: born.manifest.requirement, run_base_sha: born.manifest.run_base_sha,
-            execution_scope: scope, start_phase: first, end_phase: scope.phase_chain.at(-1), chain_override: scope.phase_chain }, { projectRoot: f.root });
-          const manifest = inheritSuccessorManifest(requested, born.manifest, { round: [], drift: [] });
-          Object.assign(manifest, { execution_scope: scope, start_phase: first, end_phase: scope.phase_chain.at(-1), chain_override: scope.phase_chain });
-          assert(manifest.successor_of === born.manifest.run_id, 'the existing machine inheritance must establish the actual ancestor relation');
-          const created = createGoalRun({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, manifest, chain: scope.phase_chain, forceFresh: true });
-          fs.appendFileSync(created.eventsPath, JSON.stringify({ ts: new Date().toISOString(), ...buildSupersedeAuditEvent({
-            targetRunId: born.manifest.run_id, supersedingRunId: manifest.run_id }) }) + '\n');
-          const manifestBytes = fs.readFileSync(created.manifestPath);
-          const next = resolveCapabilityResolutionEntryInput({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, feature: f.feature,
-            featuresDir: 'doc/features', phase: first, goalRunId: manifest.run_id, goalAttemptId: 'i1', purpose: 'work-unit-author' });
-          assert(next.factsContext?.first_phase === first, `${first} keeps its own immutable birth anchor`);
-          assert(!!next.testTargets?.includes(testFile) && !!next.factsContext?.source_paths.includes(testFile), `${first} must research the actual ancestor-added UT source`);
-          assert(next.factsContext?.source_owners?.[testFile] === 'ut', `${first} cannot relabel or grant ownership by phase order`);
-          assert(!next.factsContext?.baseline, 'known source collection cannot invent a reusable baseline');
-          assert(fs.readFileSync(created.manifestPath).equals(manifestBytes), 'source collection cannot rewrite successor birth');
-          assert(!fs.readFileSync(created.eventsPath, 'utf8').includes('agent_invoke_start'), 'no spec/plan author or PASS is synthesized');
-        }
-        assert(fs.readFileSync(path.join(born.runDir, 'events.jsonl')).equals(originalHistory), 'ancestor source evidence remains byte-identical');
-      } finally { clearFrameworkConfigCache(); fs.rmSync(f.root, { recursive: true, force: true }); }
+        fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'demo', srcPath: './src/demo' }] }));
+        fs.writeFileSync(path.join(f.root, 'src/demo/src/ohosTest/module.json5'), '{"module":{"name":"demo_test"}}');
+        fs.writeFileSync(path.join(f.root, readOnlyTest), "import { describe, it } from '@ohos/hypium';\nexport default function externalTest() { describe('externalTest', () => { it('unrelated', 0, () => {}); }); }\n");
+        execFileSync('git', ['init', '-q'], { cwd: f.root });
+        execFileSync('git', ['config', '--local', 'core.autocrlf', 'false'], { cwd: f.root });
+        execFileSync('git', ['add', '--', source, readOnlyTest, requirementSource], { cwd: f.root });
+        execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'original request baseline'], { cwd: f.root });
+        const home = path.join(f.root, 'native');
+        process.env.CLAUDE_CONFIG_DIR = home;
+        const session = path.join(home, 'projects', 'project', 'native.jsonl');
+        fs.mkdirSync(path.dirname(session), { recursive: true });
+        fs.writeFileSync(session, JSON.stringify({ type: 'user', uuid: 'source-user', cwd: f.root,
+          sessionId: 'native', timestamp: new Date().toISOString(), message: { role: 'user', content: requirement } }) + '\n');
+        const sessionRef = session + '#source-user';
+        const { manifest, manifestPath, runDir } = prepareInitialDesignRun({ ...f, projectRoot: f.root, frameworkRoot: f.frameworkRoot, runId: 'unit-facts', adapter: 'codex',
+          adapterModelPin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' }, sessionRef, requirement,
+          requirementSourceFiles: [requirementSource], requestedPhases: ['coding', 'ut'], userDeadlineAt: deadline });
+        const prepared = prepareDesignRequest({ ...initialDesignRequestOptions(f.root, f.frameworkRoot, manifest), sessionRef, targets: [source] });
+        assert(!!prepared.intake && !prepared.originGap, 'author starts from a real native request');
+        prepareAutomaticRequest(f.root, f.frameworkRoot, { phase: 'ut', 'session-ref': sessionRef, 'test-target': [testFile, readOnlyTest],
+          'allow-test-write': testFile, 'prepare-request': true, 'report-dir': path.relative(f.root, path.join(prepared.reportDir, 'ut')) },
+        { requestFile: prepared.requestFile, sourceRefs: prepared.sourceRefs, intake: prepared.intake, requestedResult: requirement });
+        const requestBytes = fs.readFileSync(prepared.requestFile), manifestBytes = fs.readFileSync(manifestPath);
+        const sourceBytes = fs.readFileSync(path.join(f.root, requirementSource));
+        const ledger = path.join(runDir, 'events.jsonl');
+        const history = () => loadAuthoritativeEvents(ledger);
+        const stop = new AbortController();
+        __testing_setInvokeAgent(async (plan, _cwd, options) => {
+          calls++;
+          assert(calls === 1 && options?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE === 'work-unit-author', 'one common author receives construction');
+          const invokeId = options!.extraEnv!.MAISON_GOAL_ATTEMPT!;
+          options!.beforeSpawn?.();
+          const issued = readExecutionRequestOriginal(runDir, invokeId, history());
+          const boundary = issued?.request.write_boundary;
+          assert(!!boundary && workUnitMayWritePath(boundary, testFile) && workUnitMayWritePath(boundary, source), 'the active author owns only the explicitly granted construction and test files');
+          assert(!workUnitMayWritePath(boundary!, readOnlyTest) && !workUnitMayWritePath(boundary!, requirementSource), 'an existing test target and original source stay read-only');
+          assert(!workUnitMayWritePath({ ...boundary!, executionRole: 'verifier' }, testFile), 'the independent role receives no source write');
+          const before = issued?.request.pre_snapshot;
+          assert(!!before?.entries.some(item => item.path === requirementSource) && !before.entries.some(item => item.path === testFile),
+            'original bytes and genuine new-file absence are bound before invoking the author');
+          assert(issued?.request.context.user_deadline_at === deadline && issued.request.context.runId === manifest.run_id, 'the signed new work keeps its original deadline and run');
+          fs.writeFileSync(path.join(f.root, source), 'export const value: number = 42;\n');
+          fs.writeFileSync(path.join(f.root, testFile), ["import { describe, expect, it } from '@ohos/hypium';", "import { value } from '../../../../value';",
+            "export default function valueTest() { describe('valueTest', () => { it('returns42', 0, () => { expect(value).assertEqual(42); }); }); }", ''].join('\n'));
+          const stream = [JSON.stringify({ type: 'thread.started', thread_id: authorSession }), '{"type":"turn.completed"}'].join('\n') + '\n';
+          fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-author', invokeId, 'agent-events.jsonl'), stream);
+          stop.abort();
+          return { exitCode: 0, stdout: stream, stderr: '', command: plan.label, provider_session_id: authorSession, completion_observed: true };
+        });
+        await new GoalPhaseRuntime({ args: ['--feature', f.feature, '--resume', manifest.run_id, '--project-root', f.root,
+          '--framework-root', f.frameworkRoot, '--session-ref', sessionRef, '--foreground-ok'], executionControls: { signal: stop.signal } }).run();
+        const events = history(), end = events.find(event => event.type === 'agent_invoke_end');
+        const start = events.find(event => event.type === 'work_unit_start');
+        assert(!!start && 'required_operations' in start && Array.isArray(start.required_operations) && start.required_operations.includes('ut'), 'the original explicit UT obligation reaches the common loop');
+        assert(calls === 1 && end?.provider_session_id === authorSession && end.phase === 'work-unit-author', 'the same actual native author returned the work');
+        const observed = events.find(event => event.type === 'phase_write_observed' && event.invoke_id === end?.invoke_id);
+        const additions = (observed as { owned?: Array<{ path: string; owner: string; pre_sha256: string | null; post_sha256: string }> } | undefined)?.owned;
+        assert(!!additions?.some(write => write.path === testFile && write.owner === 'work-unit-author' && write.pre_sha256 === null && /^[0-9a-f]{64}$/.test(write.post_sha256)),
+          'the common handback attributes a genuinely added UT source to the current original unit author');
+        assert(fs.readFileSync(prepared.requestFile).equals(requestBytes) && fs.readFileSync(manifestPath).equals(manifestBytes)
+          && fs.readFileSync(path.join(f.root, requirementSource)).equals(sourceBytes), 'execution leaves the original source and signed request bytes intact');
+      } finally {
+        __testing_setInvokeAgent(null);
+        if (priorNativeHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+        else process.env.CLAUDE_CONFIG_DIR = priorNativeHome;
+        clearFrameworkConfigCache(); fs.rmSync(f.root, { recursive: true, force: true });
+      }
     },
   },
   ...(['author', 'verifier'] as const).map(role => ({
@@ -673,24 +686,34 @@ process.stdin.on('end',()=>{
     },
   },
   {
-    name: 'P1 readonly is independent from review identity and unsupported native readonly is disclosed',
+    name: 'P1 ordinary review uses its authorized tools and explicit readonly requires native enforcement',
     run: async () => {
       const full = { write_mode: 'full-access' as const, approval_mode: 'never' as const };
       const review = withInvocationAuthorization(defaultHeadlessInvokePlan('claude', full, 'review'), {
         authorization: full, executionRole: 'verifier', readonlyInvocation: false,
       });
-      assert(review.argv.includes('--dangerously-skip-permissions') && !review.argv.includes('--tools'), 'independent review keeps its original tools');
+      assert(review.argv.includes('--dangerously-skip-permissions') && !review.argv.includes('--tools'), 'ordinary review retains its authorized tools');
       for (const adapter of ['deepseek-harness', 'codeagent', 'cursor', 'opencode', 'generic']) {
         const plan = { argv: ['fixture-cli'], adapterName: adapter, label: 'fixture' };
-        assert(withInvocationAuthorization(plan, { authorization: full, executionRole: 'verifier', readonlyInvocation: true })
-          .argv.join(' ') === 'fixture-cli', `${adapter}: existing snapshot fallback keeps original native tools`);
+        let rejected = false;
+        try { withInvocationAuthorization(plan, { authorization: full, executionRole: 'verifier', readonlyInvocation: true }); }
+        catch (error) { rejected = String(error).includes(`provider_authorization_unsupported: ${adapter} readonly invocation`); }
+        assert(rejected, `${adapter}: explicit readonly requires verified native enforcement`);
       }
-      const generic = await invokeAgentHeadless({ argv: [process.execPath, '-e', "process.stdout.write('OK')"],
+      const patch = path.resolve(__dirname, '../../../agents/deepseek-harness/visual-readonly-patch.yaml');
+      const dsh = withInvocationAuthorization({
+        argv: ['dsh', '--patch', patch], adapterName: 'deepseek-harness', label: 'fixture', readonlyInvocation: true,
+      }, { authorization: full, executionRole: 'verifier', readonlyInvocation: true });
+      assert(dsh.argv.at(-1) === patch, 'DeepSeek Harness uses its actual readonly patch');
+      let launched = false;
+      const generic = await nativeInvokeAgentHeadless({ argv: [process.execPath, '-e', "process.stdout.write('OK')"],
         adapterName: 'generic', label: 'fixture' }, process.cwd(), {
         authorization: full, executionRole: 'verifier', readonlyInvocation: true,
+        onActiveChild: () => { launched = true; },
       });
-      assert(generic.exitCode === 0 && generic.readonly_enforced === false && !!generic.readonly_diagnostic,
-        'caller can apply its existing write snapshot; lack of native readonly is not permanent transport failure');
+      assert(generic.exitCode === 1 && !launched && generic.stdout === ''
+        && generic.stderr.includes('provider_authorization_unsupported: generic readonly invocation'),
+        'unsupported native readonly returns a concrete capability gap before spawning');
     },
   },
   {

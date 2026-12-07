@@ -81,13 +81,13 @@ profile-skill-asset:<skill-id>/<asset_key>
 | catalog-bootstrap | [project/catalog-bootstrap/SKILL.md](project/catalog-bootstrap/SKILL.md) | `module-catalog.yaml` / `glossary.yaml` |
 | code-graph | [project/code-graph/SKILL.md](project/code-graph/SKILL.md) | 模块 `code-graph.yaml` 建图、core 策展与 module-graph 漂移门禁 |
 | conventions-bootstrap | [project/conventions-bootstrap/SKILL.md](project/conventions-bootstrap/SKILL.md) | 逐条确认策展可选工程惯例资产 |
-| component-design | [project/component-design/SKILL.md](project/component-design/SKILL.md) | **创建或继续部件设计的唯一用户入口**（组织侧称 Story Design）：先消费统一前门判断；特别简单用直接能力；小型在同协议短蓝图完成四样内容、无 CU/独立质询/独立评审；完整设计沿来源 → 准入蓝图 → 按实际交付边界接受 canonical CU → readiness，明确映射由原 writer 复用/生成；局部请求按需结束 |
-| change-unit-progression | [project/change-unit-progression/SKILL.md](project/change-unit-progression/SKILL.md) | 设计准备段（0 CU 合法入口）与 Change Unit 单并发连续推进 |
-| component-closure | [project/component-closure/SKILL.md](project/component-closure/SKILL.md) | 从蓝图、CU、Feature completion 与既有证据机械派生部件闭环 |
-| goal-mode | [project/goal-mode/SKILL.md](project/goal-mode/SKILL.md) | goal-runner 薄入口 |
+| component-design | [project/component-design/SKILL.md](project/component-design/SKILL.md) | 以原请求和真实来源创建或继续同版机器蓝图与八章稿，按请求终点交接 |
+| change-unit-progression | [project/change-unit-progression/SKILL.md](project/change-unit-progression/SKILL.md) | 按当前投影与真实依赖选择和继续正式 CU |
+| component-closure | [project/component-closure/SKILL.md](project/component-closure/SKILL.md) | 核对蓝图、各 CU 的当前完成和原请求的组合验收 |
+| goal-mode | [project/goal-mode/SKILL.md](project/goal-mode/SKILL.md) | 通过会话或后台推进原请求和正式 CU 的共同施工、独立核验与恢复 |
 | extension | [project/extension/SKILL.md](project/extension/SKILL.md) | 实例扩展 init/inspect/add/materialize/verify/adjust 与 M7 输入接缝 |
 
-### feature/ — 需求级（管线顺序由 workflow DAG 决定）
+### feature/ — 可独立请求的设计与验证方法
 
 | order | Skill id | 路径 | 摘要 |
 |-------|----------|------|------|
@@ -104,4 +104,4 @@ profile-skill-asset:<skill-id>/<asset_key>
 
 ## Harness
 
-门禁 runner 与脚本位于 [../harness/](../harness/)。默认 **spec-driven** workflow 下合法 phase、`requires` DAG、全局阶段无 `--feature` 等均以 [`../workflows/spec-driven.workflow.yaml`](../workflows/spec-driven.workflow.yaml) 为准；命令行与 CI 范式见 **[`../docs/operations/harness-runbook.md`](../docs/operations/harness-runbook.md)**。各 Skill 的「完成标准」仍以对应 SKILL.md 正文为准。
+Harness runner 和脚本位于 [harness](../harness/)。活动 workflow 声明适用检查与输入依赖，项目级命令使用全局目标。工作单元完结依据原始承诺及当前候选证据，独立专项使用各自 Skill 的请求终点。命令和 CI 示例见 [Harness 操作手册](../docs/operations/harness-runbook.md)。

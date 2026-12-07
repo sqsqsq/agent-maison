@@ -27,6 +27,10 @@ import { clearFrameworkConfigCache } from '../../../../../harness/config';
 import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
+import * as screenshot from '../../visual-diff-hylyre-screenshot';
+import * as visualIdentity from '../../../../../harness/scripts/utils/visual-provider-identity';
+import * as visualInvoke from '../../../../../harness/scripts/utils/visual-provider-invoke';
+import { VISUAL_PROVIDER_REVIEW_SCHEMA_VERSION } from '../../visual-provider-review';
 
 const repo = path.resolve(__dirname, '../../../../..');
 const golden = path.join(repo, 'profiles/hmos-app/vendor/hylyre/src/hylyre/contracts/golden/step/valid');
@@ -194,6 +198,9 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         'execute the same native request after the registration returns through intake');
       const report = JSON.parse(fs.readFileSync(path.join(f.ctx.reportDir, 'script-report.json'), 'utf8'));
       assert(report.checks.some((check: CheckResult) => check.id === 'request_test_execution' && check.status === 'PASS' && check.details.includes('total=1')));
+      const selected = report.checks.find((check: CheckResult) => check.id === 'request_ut_native').structured.request_ut_sources;
+      assert.deepEqual(selected.map((source: { file: string }) => source.file), [test]);
+      assert.equal(selected[0].cases.length, 1);
       const expectation = report.checks.find((check: CheckResult) => check.id === 'request_expectation_source')!;
       assert.equal(expectation.status, 'PASS', expectation.details);
       assert.deepEqual(expectation.affected_files, [test]);
@@ -354,6 +361,12 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.deepEqual((row?.structured as { request_device_case: unknown }).request_device_case, {
         tc_id: 'TC-001', acceptance_ids: ['AC-1', 'AC-2', 'BD-1', 'NFR-LOOKUP'], expected: 'The title is visible',
       });
+      const link = (row?.structured as { request_device_case_source: { test_plan: string; original: string } }).request_device_case_source;
+      assert.equal(link.test_plan, 'plan.md');
+      assert(row?.affected_files?.includes(link.original));
+      const nativeCase = JSON.parse(fs.readFileSync(path.join(f.root, link.original), 'utf8'));
+      assert.deepEqual([nativeCase.id, nativeCase.status, nativeCase.execution, nativeCase.verification, nativeCase.evidence],
+        ['TC-001', '通过', 'completed', 'passed', 'complete']);
       assert(row?.affected_files?.some(file => file.endsWith('expected-check.response.json')));
       assert.equal(executions, beforeGroup + 1);
       bindPlan('AC-1, AC-3');
@@ -494,7 +507,9 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }];
-for (const scenario of ['no readback', 'conflicting readback', 'replacement during cases', 'wrong installed bytes', 'changed before install', 'gate selects the only online device', 'gate supplies no target'] as const) {
+for (const scenario of ['no readback', 'conflicting readback', 'replacement during cases', 'wrong installed bytes', 'changed before install',
+  'gate selects the only online device', 'gate supplies no target', 'managed compile HAP', 'managed corrupt compile digest', 'managed required visual unavailable',
+  'managed pixel comparison', 'managed pixel screenshot unavailable', 'managed pixel package switches during capture', 'managed pixel original changed'] as const) {
   cases.push({ name: 'a18cb35b request install binding: ' + scenario, async run() {
     const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
     const priorTarget = process.env.HARNESS_HDC_TARGET;
@@ -507,14 +522,19 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
       fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
       const hapFile = path.join(f.root, hap); fs.mkdirSync(path.dirname(hapFile), { recursive: true }); fs.writeFileSync(hapFile, 'compiled A');
       const digest = computeHapSha256Full(hapFile)!;
-      const compileDir = path.join(f.root, 'compile'); fs.mkdirSync(compileDir);
+      const managed = scenario.startsWith('managed');
+      const pixel = scenario.startsWith('managed pixel');
+      const compileDir = path.join(f.root, managed ? 'managed-tool-compile' : 'compile'); fs.mkdirSync(compileDir);
+      const compileReport = path.join(compileDir, 'compile-report.json');
       ctx.request.origin_request = path.join(f.root, 'request.json');
       ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
       ctx.request.blueprint = { acceptance_ids: ['AC-2'] } as typeof ctx.request.blueprint;
-      fs.writeFileSync(path.join(compileDir, 'compile-report.json'), JSON.stringify({
+      if (managed) ctx.request.managed_tool = { compileReport };
+      if (pixel || scenario === 'managed required visual unavailable') ctx.request.requested_result += '。页面需像素级还原参考图。';
+      fs.writeFileSync(compileReport, JSON.stringify({
         request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
         execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]),
-        execution_artifact: { path: hap, module: 'entry', sha256: digest },
+        execution_artifact: { path: hap, module: 'entry', sha256: scenario === 'managed corrupt compile digest' ? 'f'.repeat(64) : digest },
       }));
       const plan = ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |',
         '|---|---|---|---|---|---|---|', ...['TC-001', 'TC-002'].map(id =>
@@ -524,6 +544,38 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         value: { criteria: [{ id: 'AC-2', ut_layer: 'both' }], boundaries: [], performance: [] } } } as unknown as typeof ctx.resolvedInputs.values;
       let installs = 0, tests = 0, conflict = scenario === 'conflicting readback', switched = false;
       let gateCalls = 0, readableOnSingleDevice = false;
+      let captures = 0, comparisons = 0;
+      const reference = 'reference.png', refFile = path.join(f.root, reference);
+      if (pixel) {
+        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64');
+        fs.writeFileSync(refFile, png);
+        ctx.request.managed_tool!.visualChecks = [{ caseId: 'TC-002', reference,
+          sha256: scenario === 'managed pixel original changed' ? 'f'.repeat(64) : createHash('sha256').update(png).digest('hex') }];
+        patch(visualIdentity, 'resolveActiveVisualProvider', () => ({ pin: { adapter: 'deepseek-harness', model: 'verified-route/visual' } }), restores);
+        patch(screenshot, 'buildHylyreVisualDiffScreenshotFn', (setup: { deviceSn: string; logPath: string }) =>
+          (selected: { screenId: string; destAbs: string; deviceSn: string }) => {
+            assert.equal(tests, 2, 'must capture from the actual matching case');
+            assert.equal(setup.deviceSn, target); assert.equal(selected.deviceSn, target); assert.equal(selected.screenId, 'TC-002');
+            captures++;
+            fs.writeFileSync(setup.logPath, 'actual target capture: ' + target);
+            if (scenario === 'managed pixel screenshot unavailable') return { ok: false, error: 'fixture screenshot missing' };
+            fs.writeFileSync(selected.destAbs, png);
+            if (scenario === 'managed pixel package switches during capture') switched = true;
+            return { ok: true, screenshotAbs: selected.destAbs };
+          }, restores);
+        patch(visualInvoke, 'invokeVisualProvider', async (options: { purpose: string; imagePaths: string[]; invokeId: string; provider: unknown }) => {
+          assert.equal(options.purpose, 'review');
+          assert.equal(options.imagePaths[0], refFile);
+          assert.equal(path.basename(options.imagePaths[1]), 'visual-screenshot.png');
+          comparisons++;
+          const hashes = options.imagePaths.map(file => visualInvoke.hashImageFile(file));
+          return { outcome: 'success', provider: options.provider, purpose: options.purpose, invoke_id: options.invokeId,
+            duration_ms: 1, image_hashes: hashes, input_provenance: 'verified', workspace_dirtied: false,
+            body: JSON.stringify({ schema_version: VISUAL_PROVIDER_REVIEW_SCHEMA_VERSION, image_hashes: hashes, screens: [{
+              screen_id: 'TC-002', reference_image_hash: hashes[0], evaluated_screenshot_hash: hashes[1], must_fix: [], defects: [],
+              region_attest: [{ region: 'bank list heading', method: 'vl_screening', verdict: 'no_diff' }] }] }) };
+        }, restores);
+      }
       if (scenario === 'gate selects the only online device' || scenario === 'gate supplies no target') {
         patch(readiness, 'selectDeviceExecutionTarget', () =>
           scenario === 'gate selects the only online device' ? { target: { serial: target } } : null, restores);
@@ -573,6 +625,42 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         fs.writeFileSync(opts.logPath, stdout); return { status: 0, stdout };
       }, restores);
       const checks = await checkRequestTests(ctx);
+      if (pixel) {
+        assert.equal(tests, 2); assert.equal(installs, 1);
+        const last = listExecutionKeyRuns(ctx.reportDir)[0];
+        const observation = path.join(last.runDir, 'case-2', 'visual-observation.json');
+        const report = generateRequestScriptReport(ctx, checks);
+        if (scenario === 'managed pixel comparison') {
+          assert.equal(captures, 1); assert.equal(comparisons, 1);
+          assert.equal(report.verdict, 'PASS', JSON.stringify(checks));
+          assert.deepEqual(ctx.executionArtifacts, [{ path: hap, module: 'entry', sha256: digest }]);
+          const proof = JSON.parse(fs.readFileSync(observation, 'utf8'));
+          assert.equal(proof.reference, reference); assert.equal(proof.ref_sha256, ctx.request.managed_tool!.visualChecks![0].sha256);
+          assert.equal(proof.device_serial, target); assert.equal(proof.hap_sha256, digest);
+          assert.equal(proof.screenshot_hash, visualInvoke.hashImageFile(path.join(f.root, proof.screenshot)));
+          assert.equal(proof.observed.region_attest[0].verdict, 'no_diff');
+          assert(checks.some(check => check.affected_files?.some(file => file.endsWith('/visual-observation.json'))));
+        } else {
+          assert.equal(captures, scenario === 'managed pixel original changed' ? 0 : 1);
+          assert.equal(comparisons, 0); assert.equal(report.verdict, 'INCOMPLETE', JSON.stringify(checks));
+          assert(!fs.existsSync(observation), 'a missing source, unavailable capture, or wrong package must not supply a visual pass');
+        }
+        return;
+      }
+      if (scenario === 'managed required visual unavailable') {
+        assert.equal(installs, 0);
+        assert.equal(tests, 0);
+        assert(checks.some(c => c.failure_kind === 'capability_missing' && c.details.includes('visual provider')), JSON.stringify(checks));
+        assert.equal(generateRequestScriptReport(ctx, checks).verdict, 'INCOMPLETE');
+        return;
+      }
+      if (scenario === 'managed corrupt compile digest') {
+        assert.equal(installs, 0);
+        assert.equal(tests, 0);
+        assert(checks.some(c => c.failure_kind === 'verification_evidence_gap' && c.details.includes('HAP')), JSON.stringify(checks));
+        assert.equal(ctx.executionArtifacts, undefined);
+        return;
+      }
       if (scenario === 'changed before install') {
         assert.equal(installs, 0); assert.equal(tests, 0);
         assert(checks.some(c => c.failure_kind === 'verification_evidence_gap' && c.details.includes('HAP')), JSON.stringify(checks));
@@ -581,12 +669,13 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
       assert(checks.some(c => c.id === 'request_test_execution' && c.status === 'PASS'), JSON.stringify(checks));
       assert.equal(tests, 2); assert.equal(installs, scenario === 'gate supplies no target' ? 0 : 1);
       const latest = listExecutionKeyRuns(ctx.reportDir)[0];
-      if (scenario === 'no readback' || scenario === 'gate selects the only online device') {
+      if (scenario === 'no readback' || scenario === 'gate selects the only online device' || scenario === 'managed compile HAP') {
         assert.equal(generateRequestScriptReport(ctx, checks).verdict, 'PASS');
         assert.deepEqual(ctx.executionArtifacts, [{ path: hap, module: 'entry', sha256: digest }]);
         assert.equal(latest.record.inputs.hap_sha256_full, digest); assert.equal(latest.record.inputs.device, target);
         const receipt = fs.readFileSync(path.join(latest.runDir, 'frozen.hdc-app-install.log'), 'utf8');
         assert(receipt.includes(target) && receipt.includes(digest));
+        if (scenario === 'managed compile HAP') return;
         if (scenario === 'gate selects the only online device') {
           assert.equal(gateCalls, 1);
           delete process.env.HARNESS_HDC_TARGET;

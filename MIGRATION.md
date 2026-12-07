@@ -1,19 +1,16 @@
-## 当前开发迁移：持续工作单元与单一完成闭环（72b6f0d9 / P3）
+## 当前开发窗口的升级边界
 
-当前开发说明不代表已发布或P4宿主验收通过。
+新版交付链适用于升级后新建的需求。若要继续旧需求，由用户清理对应的旧 Feature 目录，再用原始需求、附件及有效裁决在新版发起。下文各批版本条目保留当时的迁移背景与操作口径。
 
-本节是当前执行与恢复口径。下方各批迁移条目保留其实施时的历史；其中旧总预算、调用/返修次数、预算提额、阶段冷派工及普通框架故障一律停机的说明已被本节取代，不作为新运行或旧 run 接入当前内核后的执行要求。
-
-- 完整交付使用同一goal-mode-entry / goal-runner；root、各CU、request各有专用作者。spec/plan/coding/review/UT/testing为方法和检查族，不再六phase冷启动，不回主会话代施工。
-- 新builder忽略旧budget；有效unattended不消费max_turns、timeout_seconds、phase_timeout_seconds。用户明示截止使用--user-deadline-at <UTC ISO-8601>，归一到user_deadline_at；未完请求重入/后继/换运输不重置。具体工具期限、取消、native终态/idle、设备、owner/fence和写保护保留。
-- InSessionRoundResult无manual_fallback；runInSessionRound不注入maxRounds=1。runChangeUnitProgression移除maxUnits，一次只返回ready-set事实步；完整原请求由root持续全部适用CU，子run出生/select_one不算交付。
-- assess/NEXT/status/report/progress及Feature/CU/component/release共读当前处置；assess默认只读，--write才写投影。activity.calls/active_ms为统计。unknown/缺原件保持verify/wait，events标签不替代业务完成。
-- 准确SID失效或权限改变则按当前事实重建专用上下文并披露。独核始终独立，变化材料补核受影响内容，完整原拒修进入当前request/material。
-- component须原正式writer产出并重读校验，allCUCompleted/evaluate条件绿不代签。普通完成与release分别投影；P4联合宿主/设备pending。
+- 特别简单的修改走直接检查。进入设计的请求使用同版机器蓝图与八章稿。单结果沿原请求施工，正式 CU 按实际依赖进入同一施工循环。
+- 有人在场使用 `goal-mode-entry --prepare-run --run-mode attended`，经 `--next` 领取并实际运行返回的 `execute_command`，交回后按 `next_command` 继续。已签请求在外部实际执行并取得原始结果时，才用 `--report-result` 提交。无人值守使用 `goal-runner --detach`。两个入口共用同一套候选核验、差距回交和停止规则。
+- 构建、安装、UT、设备和适用视觉证据须对应当前受测对象。当前原生作者获准继续时，核验差距随原件及关闭条件交回该会话。会话失效且原调用已结束时，按当前候选和有效授权重建专用上下文。
+- 当前处置依原始承诺和当前证据给出。显式用户截止使用 `--user-deadline-at <UTC ISO-8601>`，恢复按原截止和实际授权继续。项目维护与专项检查各自按请求终点交回。
+- 仓内机械回归覆盖已接线入口。真实宿主的同包验收、真机行为、真实原生反馈和完整跨 CU 组合仍待取得现场证据。[项目入口](docs/operations/project-entry.md)
 
 # Framework 升级与迁移说明
 
-## 原请求与专项报告的升级
+## 历史条目：原请求与专项报告的升级
 
 已有 request、Feature 和运行仍沿原引用与报告目录继续。普通内容影响比较使用当前 HEAD 和最终工作区；明确指定的历史区间保留。已受理的真实用户来源通过原绑定接续，未配对的普通工具调用只影响依赖该结果的验收。
 

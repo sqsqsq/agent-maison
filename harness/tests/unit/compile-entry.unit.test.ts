@@ -10,6 +10,13 @@ import { runAdhocCorrection, runCorrectionInit } from '../../scripts/utils/corre
 import { buildCorrectionState, writeCorrectionState } from '../../scripts/utils/correction-state';
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { testCliArgs } from '../utils/test-cli-args';
+import { runWorkUnitTool } from '../../scripts/utils/work-unit-tools';
+import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
+import { buildInitialDesignGoalManifest, writeGoalManifest } from '../../scripts/utils/goal-manifest';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { __testing_setInvokeAgent, GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
+import type { InitialDesignObservation } from '../../scripts/utils/initial-design-delivery';
+import type { RequestIntake } from '../../scripts/utils/request-intake';
 
 const FRAMEWORK_ROOT = path.resolve(__dirname, '../../..');
 const HARNESS_ROOT = path.join(FRAMEWORK_ROOT, 'harness');
@@ -47,6 +54,203 @@ function compile(root: string, reportDir?: string) {
 }
 
 const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = [
+  {
+    name: 'work-unit compile through the public CLI recovers missing execution only on a new authorized attempt',
+    async run(root) {
+      root = fs.realpathSync(root);
+      const source = 'entry/src/main/ets/Return.ets';
+      fs.mkdirSync(path.dirname(path.join(root, source)), { recursive: true });
+      fs.writeFileSync(path.join(root, source), 'export const route = "Add Card";\n');
+      const mode = path.join(root, 'mode.txt');
+      const local = path.join(root, 'framework.local.json');
+      const setup = fs.readFileSync(local);
+      const events: GoalRunEvent[] = [];
+      const runDir = path.join(root, 'doc/features/demo/goal-runs/compile-fixture');
+      fs.mkdirSync(runDir, { recursive: true });
+      const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, runDir, runId: 'compile-fixture', feature: 'demo',
+        candidate: 'actual-candidate', targets: ['entry/src/main'], allowed: ['compile'] as const, invokeId: 'selected-compile',
+        tool: { operation: 'compile' as const }, visualEnv: {}, history: () => events,
+        emit: (record: Record<string, unknown>) => events.push({ ts: new Date().toISOString(), ...record }) };
+      fs.writeFileSync(local, '{"schema_version":"1.0"}');
+      const unavailable = await runWorkUnitTool(input);
+      assert(!unavailable.executed && !unavailable.successful && events.some(event => event.type === 'harness_end'));
+      const starts = () => events.filter(event => event.type === 'harness_start');
+      assert.deepEqual((starts()[0] as GoalRunEvent & { work_unit_subject: { targets: string[] } }).work_unit_subject.targets, [source]);
+      fs.writeFileSync(local, setup);
+      assert.deepEqual(await runWorkUnitTool(input), unavailable);
+      assert.equal(starts().length, 1, 'repeated polling must not restart the same tool');
+      const resume = { ...input, retryAfter: new Date(Date.now() + 1000).toISOString() };
+      const completed = await runWorkUnitTool(resume);
+      assert(completed.successful && completed.binding?.targets.includes(source), JSON.stringify(completed));
+      assert.equal(starts().length, 2);
+      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '1');
+      const close = events.findIndex(event => event.type === 'harness_end' && event.invoke_id === completed.invoke_id);
+      assert(close >= 0);
+      events.splice(close, 1);
+      const recovered = await runWorkUnitTool(resume);
+      assert.equal(recovered.invoke_id, completed.invoke_id);
+      assert(recovered.successful && recovered.binding, JSON.stringify(recovered));
+      assert.equal(starts().length, 2);
+      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '1', 'an actual completed CLI report is recovered without relaunching the tool');
+      fs.writeFileSync(mode, 'fail');
+      const red = await runWorkUnitTool({ ...input, candidate: 'actual-wrong-candidate', invokeId: 'selected-compile-red' });
+      assert(red.executed && red.conclusive_failure && !red.successful && red.detail.includes('fixture compile failure'), JSON.stringify(red));
+      const outstanding = { ...input, invokeId: 'already-running' };
+      events.push({ type: 'harness_start', phase: 'compile', invoke_id: outstanding.invokeId });
+      const held = await runWorkUnitTool({ ...outstanding, retryAfter: resume.retryAfter });
+      assert(!held.executed && held.detail.includes('缺结束原件'));
+      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '2');
+    },
+  },
+  {
+    name: 'explicit continuation requests a missing observation while reusing the current real compile',
+    async run(root) {
+      root = fs.realpathSync(root);
+      const source = path.join(root, 'entry/src/main/ets/Return.ets');
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      fs.writeFileSync(source, 'export const page = "Add Card";\n');
+      fs.mkdirSync(path.join(root, 'doc/reports'), { recursive: true });
+      const countFile = path.join(root, 'doc/reports/calls.txt');
+      const compiler = path.join(root, 'ide/tools/hvigor/bin/hvigorw.js');
+      fs.writeFileSync(compiler, fs.readFileSync(compiler, 'utf8').replace("path.join(root,'calls.txt')", JSON.stringify(countFile)));
+      const expectation = { source_ref: 'doc/requirement.md', initial_state: 'Card exists', action: 'Tap Done',
+        expected_result: 'The Add Card page is displayed', close_condition: 'A screenshot shows Add Card after tapping Done' };
+      const manifest = buildInitialDesignGoalManifest({ feature: 'reselect-observation', run_id: 'reselect-1', adapter: 'codex',
+        requirement: 'Report the displayed page.', initial_design: { completion_target: 'feature',
+          requested_results: ['Verify the displayed page'], requested_phases: ['compile'] } }, { projectRoot: root });
+      writeGoalManifest(manifest, root);
+      const runDir = path.resolve(root, manifest.report_dir);
+      const log = path.join(runDir, 'events.jsonl');
+      fs.writeFileSync(log, '');
+      const control = ensureRunControl(runDir, manifest.run_id);
+      const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'reselect-fixture', pid: process.pid });
+      assert(owner.ok);
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const saved = observations.readIndependentRequestExpectations;
+      Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [expectation], sources: [], interpretations: [],
+        invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(log, JSON.stringify({
+        ts: new Date().toISOString(), run_id: manifest.run_id, ...event,
+      }) + '\n');
+      const calls: string[] = [];
+      const missing = { results: [{ expectation: 0, status: 'missing_evidence', actual: 'Required screenshot is still missing', evidence: [], author_action: false }] };
+      try {
+        __testing_setInvokeAgent(async (plan, _cwd, options) => {
+          assert(options?.readonlyInvocation, 'missing observation must return to independent read-only verification');
+          const prompt = plan.stdin ?? '';
+          calls.push(prompt);
+          const id = options.extraEnv?.MAISON_GOAL_ATTEMPT;
+          assert(id);
+          const sid = 'independent-' + id;
+          // A new selector can explicitly ask for the same operation; the existing current original is reused.
+          const outcome = calls.length % 2 === 1 ? { tools: [{ operation: 'compile' }] } : missing;
+          const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(outcome) } },
+            { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          options.beforeSpawn?.();
+          fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-verifier', id, 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, completion_observed: true, readonly_enforced: true, provider_session_id: sid };
+        });
+        const runtime = new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.timeout(25_000) } });
+        emit({ type: 'run_start' });
+        const first = await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit);
+        assert.equal(first.status, 'wait', JSON.stringify(first));
+        assert.match(first.detail, /Required screenshot/);
+        assert.equal(calls.length, 2);
+        assert.equal(fs.readFileSync(countFile, 'utf8'), '1');
+        await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit);
+        assert.equal(calls.length, 2, 'passive cold inspection should never replay the missing observation');
+        emit({ type: 'run_start' });
+        const resumed = await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit, undefined, false, true);
+        assert.equal(resumed.status, 'wait', JSON.stringify(resumed));
+        assert.equal(calls.length, 4, 'one authorized continuation requests and evaluates another observation route');
+        assert.match(calls[2], /Required screenshot is still missing/);
+        assert.match(calls[2], /compile-report\.json/);
+        assert.equal(fs.readFileSync(countFile, 'utf8'), '1', 'current green compile must not run a second time');
+      } finally {
+        __testing_setInvokeAgent(null);
+        Object.assign(observations, { readIndependentRequestExpectations: saved });
+        releaseRunOwner(runDir, owner.token);
+      }
+    },
+  },
+  {
+    name: 'the direct work unit returns a real compile failure to the author and verifies the repaired bytes',
+    async run(root) {
+      root = fs.realpathSync(root);
+      const source = 'entry/src/main/ets/Return.ets';
+      const absolute = path.join(root, source);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, 'export const route = wrongSymbol;\n');
+      const ideScript = path.join(root, 'ide/tools/hvigor/bin/hvigorw.js');
+      fs.writeFileSync(ideScript, [
+        'const fs=require("fs");',
+        `if(fs.readFileSync(${JSON.stringify(absolute)},"utf8").includes("wrongSymbol")) { console.log(${JSON.stringify(source + "(1,22): error TS2304: Cannot find name 'wrongSymbol'.")}); process.exit(1); }`,
+        'console.log("BUILD SUCCESSFUL in 1 s");',
+      ].join('\n'));
+      const manifest = buildInitialDesignGoalManifest({ feature: 'direct-work', run_id: 'direct-1', adapter: 'codex',
+        requirement: '修正返回路径', initial_design: { completion_target: 'feature', requested_results: ['修正返回路径'], requested_phases: [] } },
+      { projectRoot: root });
+      writeGoalManifest(manifest, root);
+      const runDir = path.resolve(root, manifest.report_dir);
+      fs.writeFileSync(path.join(runDir, 'events.jsonl'), '');
+      const control = ensureRunControl(runDir, manifest.run_id);
+      const ownership = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'direct-fixture', pid: process.pid });
+      assert(ownership.ok);
+      const events: GoalRunEvent[] = [];
+      const emit = (record: Record<string, unknown>) => {
+        const event = { ts: new Date().toISOString(), ...record };
+        events.push(event);
+        fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify(event) + '\n');
+      };
+      emit({ type: 'run_start', run_id: manifest.run_id });
+      const fact = { value: false, reason: 'small isolated source replacement', sources: [source] } as const;
+      const intake: RequestIntake = {
+        session_ref: 'fixture#user', session_id: 'fixture', user: { id: 'user', text: manifest.requirement!, line: 0 },
+        boundary: { origin_user_id: 'user', explanation: 'direct fixture', source_line: 0 },
+        control: { excluded: [], exempt: false, scope: 'request', sources: [], fixed: 'trivial' },
+        facts: { design_tradeoff: { ...fact, sources: [source] }, unclosed_impact: { ...fact, sources: [source] },
+          irreversible_data: { ...fact, sources: [source] }, dependent_results: { ...fact, sources: [source] },
+          cross_component: { ...fact, sources: [source] }, expectations_clear: { ...fact, value: true, sources: [source] },
+          unique_approach: { ...fact, value: true, sources: [source] } },
+        policy: { recommended: 'trivial', selected: 'trivial', source: 'user', unknown: [], blueprint: 'none' },
+        baseline: { head: 'WORKTREE', source: 'unknown', detail: 'fixture baseline', initial_dirty: [] },
+        targets: [source], attribution_unknown: [], content_fingerprint: '', gaps: [],
+      };
+      const observation: InitialDesignObservation = { kind: 'construction', blueprintPath: '', candidatesPath: '', issues: [],
+        request: { frame: 'trivial', implementation: true, prepared: {
+        requestFile: path.join(root, 'doc/reports/request/original/request.json'), reportDir: path.join(root, 'doc/reports/request/original'),
+        sourceRefs: [], currentScopeItems: [], intake,
+      } } };
+      const authority = 'original-trivial-author';
+      let authors = 0;
+      try {
+        __testing_setInvokeAgent(async (plan, _cwd, options) => {
+          authors++;
+          if (authors > 1) {
+            assert.equal(options?.providerSessionId, authority);
+            assert.match(plan.stdin ?? '', /Cannot find name 'wrongSymbol'/);
+            assert.match(plan.stdin ?? '', /compile-report\.json/);
+          }
+          options?.beforeSpawn?.();
+          if (authors > 1) fs.writeFileSync(absolute, 'export const route = "Add Card";\n');
+          const raw = [{ type: 'thread.started', thread_id: authority }, { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          const id = options?.extraEnv?.MAISON_GOAL_ATTEMPT;
+          assert(id);
+          fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, completion_observed: true, provider_session_id: authority };
+        });
+        const result = await new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.timeout(25_000) } })
+          .constructWorkUnit(manifest, root, FRAMEWORK_ROOT, ownership.token, emit, observation);
+        assert.equal(result.status, 'complete', JSON.stringify(result));
+        assert.equal(authors, 2);
+        assert.deepEqual(events.filter(event => event.type === 'harness_end').map(event => event.work_unit_tool_result?.successful), [false, true]);
+        assert.equal(events.filter(event => event.phase === 'work-unit-verifier').length, 0);
+      } finally {
+        __testing_setInvokeAgent(null);
+        releaseRunOwner(runDir, ownership.token);
+      }
+    },
+  },
   {
     name: 'P2 native compiler objects survive real producers writers and reader while line noise and missing identity do not fake progress',
     async run(root) {

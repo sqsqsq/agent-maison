@@ -12,7 +12,9 @@ import { currentOriginalDelivery, readOriginalDeliveryActivity } from '../../scr
 import { enumerateCanonicalChangeUnits } from '../../scripts/utils/change-unit-path';
 import { BLUEPRINT_ID, withFreshCuHost } from '../utils/real-chain-host';
 import type { UnitCaseResult } from '../run-unit';
-import { reportFixtureQuestioning, seedLedgerQuestioningInput } from '../utils/initial-questioning-fixture';
+import { seedLedgerQuestioningInput } from '../utils/initial-questioning-fixture';
+import { REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
+import { readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { withRuntimeTest, type RuntimeTestControl } from '../utils/runtime-test-control';
 const runGoalModeSessionStep = (options: Parameters<typeof runGoalModeSessionStepUnchecked>[0], testControl: RuntimeTestControl = {}) =>
   withRuntimeTest({ root: options.projectRoot, ...testControl }, () => runGoalModeSessionStepUnchecked(options));
@@ -25,7 +27,9 @@ const originalRequirement = '交付账目刷新与恢复。';
 const increment = '新增要求：本地账目金额格式必须保持两位小数，并有对应验收。';
 
 async function scenario(mode: Scenario): Promise<void> {
+  const nativeHome = process.env.CLAUDE_CONFIG_DIR;
   await withFreshCuHost(async host => {
+    process.env.CLAUDE_CONFIG_DIR = path.join(host.root, '.claude-fixture');
     seedLedgerQuestioningInput(host.root);
     const configFile = path.join(host.root, 'framework.config.json');
     const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
@@ -34,6 +38,12 @@ async function scenario(mode: Scenario): Promise<void> {
     clearFrameworkConfigCache();
     const source = path.join(host.root, 'doc/requirement.md');
     fs.writeFileSync(source, originalRequirement);
+    const sid = 'original-request-native';
+    const native = path.join(process.env.CLAUDE_CONFIG_DIR!, 'projects', 'ledger-fixture', sid + '.jsonl');
+    fs.mkdirSync(path.dirname(native), { recursive: true });
+    const nativeUser = (uuid: string, content: string) => JSON.stringify({ type: 'user', uuid, sessionId: sid, cwd: host.root,
+      timestamp: new Date().toISOString(), message: { role: 'user', content } }) + '\n';
+    fs.writeFileSync(native, nativeUser('ledger-original', originalRequirement + ' 原需求以 doc/requirement.md 为准。'));
     const old = buildInitialDesignGoalManifest({ feature: BLUEPRINT_ID, run_id: 'original-request', adapter: 'claude', requirement: originalRequirement,
       ...(mode === 'source' ? { requirement_source_files: ['doc/requirement.md'] } : {}),
       budget: { max_total_turns: 20, wall_clock_minutes: 120 }, unattended: { write_mode: 'full-access', approval_mode: 'never', timeout_seconds: 900 },
@@ -52,9 +62,11 @@ async function scenario(mode: Scenario): Promise<void> {
     const oldEvents = fs.readFileSync(created.eventsPath);
     const oldUnits = enumerateCanonicalChangeUnits(host.root, BLUEPRINT_ID).map(unit => ({ path: unit.canonicalPath, bytes: fs.readFileSync(unit.canonicalPath) }));
     if (mode === 'source') fs.writeFileSync(source, `${originalRequirement}\n${increment}`);
+    fs.appendFileSync(native, nativeUser('ledger-correction', '更正刚才 doc/requirement.md 的原请求。' + increment));
+    const sessionRef = native + '#ledger-original';
     const requirement = mode === 'source' ? fs.readFileSync(source, 'utf8') : increment;
     const prepared = prepareGoalModeRun({ projectRoot: host.root, frameworkRoot: host.frameworkRoot, feature: BLUEPRINT_ID, runId: `request-${mode}`,
-      adapter: 'claude', requirement, ...(mode === 'source' ? { requirementSourceFiles: ['doc/requirement.md'] } : {}),
+      adapter: 'claude', requirement, sessionRef, ...(mode === 'source' ? { requirementSourceFiles: ['doc/requirement.md'] } : {}),
       budget: { max_total_turns: 20, wall_clock_minutes: 120 } });
     assert(isInitialDesignManifest(prepared.manifest));
     assert.notEqual(prepared.manifest.run_id, old.run_id);
@@ -79,20 +91,44 @@ async function scenario(mode: Scenario): Promise<void> {
     }
     const options = { projectRoot: host.root, frameworkRoot: host.frameworkRoot, feature: BLUEPRINT_ID,
       runId: prepared.manifest.run_id, adapter: 'claude', runMode: 'attended', authorization };
-    let next = await runGoalModeSessionStep(options) as Json, questions = 0;
-    if (next.phase === 'design-repair-questioning') {
-      const first = JSON.parse(fs.readFileSync(next.request.path, 'utf8'));
-      assert(first.context.instruction.includes(increment), 'the independent role must receive the full new substantive request');
-      next = await reportFixtureQuestioning(options, next, prepared.runDir, path.join(prepared.runDir, 'design-repair/component-blueprint.yaml'), questioning => {
-        Object.assign((questioning.items as Json[])[0], { disposition: 'blocker', question: '新增金额格式要求是否有对应设计及验收？', answer: `原设计尚未覆盖本次完整增量：${increment}` });
-      }) as Json;
-      questions++;
-    }
+    const pending = await runGoalModeSessionStep(options) as Json;
+    assert.equal(pending.type, 'phase_execute_request', JSON.stringify(pending));
+    assert.equal(pending.phase, REQUEST_EXPECTATIONS_PHASE);
+    const independent = readSessionExecution(prepared.runDir, pending.request.path)!;
+    assert.equal(independent.request.purpose, 'questioning');
+    assert.equal(independent.request.write_boundary?.executionRole, 'verifier');
+    assert.match(independent.request.context.instruction!, /native:original-request-native#ledger-original/);
+    assert.match(independent.request.context.instruction!, /native:original-request-native#ledger-correction/);
+    assert(independent.request.context.instruction!.includes(originalRequirement));
+    assert(independent.request.context.instruction!.includes(increment));
+    assert(!independent.request.context.instruction!.includes('component-blueprint.yaml'));
+    const expected = { source_ref: mode === 'source' ? 'doc/requirement.md' : 'native:original-request-native#ledger-correction',
+      initial_state: '已有一笔金额 1.5 元的本地账目', action: '刷新后重新打开同一条账目',
+      expected_result: '金额仍显示为 1.50 元', close_condition: '恢复后的显示值与原金额一致并保留两位小数。' };
+    const details = JSON.stringify({ items: [expected], interpretations: [] });
+    const verifierSid = 'fixture-correction-independent';
+    fs.writeFileSync(path.join(path.dirname(pending.request.path), 'agent-events.jsonl'), [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: verifierSid }),
+      JSON.stringify({ type: 'result', subtype: 'success', session_id: verifierSid, result: details }),
+    ].join('\n') + '\n');
+    fs.appendFileSync(path.join(prepared.runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled',
+      phase: REQUEST_EXPECTATIONS_PHASE, invoke_id: independent.request.invoke_id, completion_observed: true, readonly_enforced: true, exit_code: 0 }) + '\n');
+    await runGoalModeSessionStep({ ...options, requestPath: pending.request.path, report: { status: 'passed', phase: REQUEST_EXPECTATIONS_PHASE, details } });
+    const accepted = readIndependentRequestExpectations(host.root, prepared.manifest);
+    assert.equal(accepted?.invokeId, independent.request.invoke_id);
+    assert.deepEqual(accepted?.items, [expected]);
+    if (mode === 'source') assert.equal(accepted?.sources.find(item => item.source_ref === expected.source_ref)?.sha256,
+      'sha256:' + createHash('sha256').update(fs.readFileSync(source)).digest('hex'));
+
+    const next = await runGoalModeSessionStep(options) as Json;
     assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
-    assert.equal(next.phase, 'design-repair-author', 'a real current independent denial must reach the original design author');
+    assert.equal(next.phase, 'design-repair-author', 'the genuine requirement increment must reach the original design responsibility');
     const request: Json = JSON.parse(fs.readFileSync(next.request.path, 'utf8'));
+    assert.equal(request.purpose, 'author');
+    assert.equal(request.context.adapter, old.adapter);
+    assert.equal(request.context.runId, prepared.manifest.run_id);
     assert(request.context.instruction.includes(increment));
-    if (questions) assert(request.context.instruction.includes('原设计尚未覆盖本次完整增量'), 'the actual denial must remain in author feedback');
+    assert(request.context.instruction.includes('逐项将新增或更正的实质内容纳入当前交付切片'));
     assert(request.context.instruction.includes(originalRequirement), 'the author must retain the original request as well as the complete increment');
     if (mode === 'source') {
       assert.deepEqual(prepared.manifest.requirement_source_files, ['doc/requirement.md']);
@@ -104,7 +140,7 @@ async function scenario(mode: Scenario): Promise<void> {
       candidate: fs.existsSync(cuDraft) ? fs.readFileSync(cuDraft, 'utf8') : undefined,
       repairs: fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'design_authority_repair') })}`);
     assert(!('execution_scope' in prepared.manifest));
-    const expectedTurns = 2 + questions;
+    const expectedTurns = 3;
     assert.equal(readOriginalDeliveryActivity(host.root, prepared.manifest)!.calls, expectedTurns);
     assert.equal(currentOriginalDelivery(host.root, old).run_id, prepared.manifest.run_id);
     const repeated = prepareGoalModeRun({ projectRoot: host.root, frameworkRoot: host.frameworkRoot, feature: BLUEPRINT_ID,
@@ -120,6 +156,9 @@ async function scenario(mode: Scenario): Promise<void> {
       assert.equal(readOriginalDeliveryActivity(host.root, prepared.manifest)!.calls, expectedTurns);
     }
     assertOriginals();
+  }).finally(() => {
+    if (nativeHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = nativeHome;
   });
 }
 

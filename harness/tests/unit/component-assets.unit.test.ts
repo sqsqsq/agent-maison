@@ -736,7 +736,7 @@ test('a3c7e9d1 术语 high：非 glossary 精确命中不得直确认；glossary
   assert.deepEqual(blockerIds(bp, root), [], '精确命中只需在实际使用处保留词条引用');
 }));
 
-test('a3c7e9d1 architecture_impact：字段按 change 校验；verified_unchanged development 不得有架构影响决策；质询须覆盖术语 scope', () => setup(root => {
+test('a3c7e9d1 architecture_impact：字段按 change 校验；verified_unchanged development 不得有架构影响决策；合法架构变更无需旧质询覆盖', () => setup(root => {
   generate(root); const { bp, view } = blueprintFixture(root);
   const decisions = bp.decisions_and_gaps.decisions;
   decisions.push(architectureDecision('edge', { change: 'dependency_edge', from: 'Feature', to: 'SharedUi' }, 'decided_with_authority', bp));
@@ -750,9 +750,9 @@ test('a3c7e9d1 architecture_impact：字段按 change 校验；verified_unchange
   // §7：经完整 P1 validator 同样是 BLOCKER（不只是 helper 报出）。
   assert(validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).some(i => i.severity === 'BLOCKER' && i.id === 'blueprint_view_unchanged_masks_change' && i.message.includes('architecture_impact')));
   view.evolution_impact = 'changed';
-  const result = JSON.parse(fs.readFileSync(path.join(FRAMEWORK, 'harness/tests/fixtures/component-blueprint/ledger-questioning.json'), 'utf8'));
-  result.items = result.items.filter((item: any) => item.scope_kind !== 'terminology');
-  assert(validateComponentBlueprint(bp, { projectRoot: root, questioning: { kind: 'draft', result } }).some(i => i.id === 'blueprint_questioning_coverage_missing' && i.message.includes('terminology:current_scope_items')));
+  delete bp.review_summary.questioning;
+  const current = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint') });
+  assert(!current.some(i => i.severity === 'BLOCKER' && (i.id.startsWith('blueprint_questioning_') || i.id === 'blueprint_view_unchanged_masks_change')));
 }));
 
 // ---- a3c7e9d1 t2+t3 一轮返修 ----

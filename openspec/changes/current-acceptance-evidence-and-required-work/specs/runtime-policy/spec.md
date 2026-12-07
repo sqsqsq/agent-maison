@@ -1,17 +1,17 @@
 ## ADDED Requirements
 
-### Requirement: Verification-only recovery follows invocation facts and original budgets
+### Requirement: Verification-only recovery preserves the verified parts and user controls
 
-Verification-only recovery SHALL reuse an existing invocation only when it is settled or has an accepted bound report, its corresponding raw gate originals/events prove PASS, its negative outer verdict is solely the current old finding awaiting verification, and its products and related business inputs remain valid. Retry ordinal and an unrelated effective phase PASS MUST NOT substitute for these facts. Real gate failure, unknown provenance and substantial input changes SHALL retain normal affected repair/verification.
+An outstanding verification resumes from the exact settled or bound handback and the actual current evidence retained for the original unit. Changed execution input, tested artifact or observed behavior reopens only affected promises. The runtime SHALL honor user cancellation and any explicit deadline. Applicable tools that genuinely did not run keep the verification incomplete.
 
-Pure gate completion, verification and transcription MUST NOT consume content-repair allowance. Their actual model calls and time SHALL count toward the original total and wall budgets. Undelivered work MUST NOT be reported as a failed repair attempt, and MUST NOT erase resources already consumed. The runner MUST NOT start a new call at the existing total-call limit or implicitly increase its budget. Machine-only gate, closure, finalizer and completion projection MAY finish after the last permitted call when no additional call is required and wall time permits.
+#### Scenario: A confirmed wrong result finishes verification-only work
 
-#### Scenario: Last permitted verification call completes machine closure
+- **WHEN** the allowed tools and independent verifier actually observe a business counterexample and no required checks are missing
+- **THEN** the verification request may finish, with the product result still incomplete
 
-- **WHEN** a valid settled invocation requires one original-verifier recovery call with 29 of 30 calls already consumed
-- **THEN** only that call advances the total to 30, zero authors are allocated, and remaining machine-only closure can finish without a 31st call
 
-#### Scenario: No call remains for necessary verification
 
-- **WHEN** 30 of 30 calls have been consumed and a necessary verification remains
-- **THEN** recovery stops at the existing budget_turns boundary with the concrete outstanding task and owner, without a fresh run, counter reset or automatic increase
+#### Scenario: A previous verification ceases to be current
+
+- **WHEN** the candidate changes after an observed verification terminal
+- **THEN** status shows the current missing evidence; the previous terminal record remains historical

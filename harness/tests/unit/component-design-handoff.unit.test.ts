@@ -1020,7 +1020,12 @@ export function runAll(): UnitCaseResult[] {
       const first = materializeBlueprintReview(root, BLUEPRINT_ID);
       assert(first.status === 'refreshed' && first.writtenPaths.length === 1, JSON.stringify(first));
       const output = fs.readFileSync(first.path, 'utf8');
-      assert(output.includes('## 7 怎么拆着做\n\n## 8 怎么算做完') && output.includes('草稿：背景'), '草稿状态/0 CU 不实');
+      const start = output.indexOf('## 7 怎么拆着做');
+      const finish = output.indexOf('## 8 怎么算做完');
+      const unitChapter = output.slice(start, finish);
+      assert(first.path === blueprintReviewPath(root, BLUEPRINT_ID), '人读稿须在蓝图同目录');
+      assert(start >= 0 && finish > start && unitChapter.includes('蓝图未列出独立交付单元。')
+        && !/^### /m.test(unitChapter) && output.includes('草稿：背景'), '0 CU 须如实呈现并保留草稿正文');
       assert(fs.readFileSync(file).equals(before), '生成修改了蓝图');
       const mtime = fs.statSync(first.path).mtimeMs;
       const again = materializeBlueprintReview(root, BLUEPRINT_ID);

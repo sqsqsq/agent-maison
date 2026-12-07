@@ -36,7 +36,7 @@ export async function prepareDesignDeliverySource(input: {
   return prepareDesignRequestWithSource(request);
 }
 
-function designSubjectAvailable(projectRoot: string, feature: string): boolean {
+export function designSubjectAvailable(projectRoot: string, feature: string): boolean {
   if (!profileHasDesignLens(loadFrameworkConfig(projectRoot).project_profile.name)) return false;
   try {
     const identity = parseChangeUnitFeatureId(feature);
@@ -49,15 +49,35 @@ function designSubjectAvailable(projectRoot: string, feature: string): boolean {
 export function designSourceFrontDoorResult(root: string, prepared?: PreparedDesignRequest) {
   if (!prepared || !prepared.externalSource && !prepared.originGap) return undefined;
   const designRequested = prepared.intake?.design_intent?.source_only !== true;
-  const needsJudgments = Object.values(prepared.intake?.facts ?? {}).some(fact => fact.reason === '需沿当前取材批次核实');
-  if (!prepared.originGap && !needsJudgments && designRequested) return undefined;
+  if (!prepared.originGap && designRequested) return undefined;
   return { type: prepared.originGap ? 'design_source_waiting' : 'design_source_prepared',
     request_file: path.relative(root, prepared.requestFile).replace(/\\/g, '/'),
     source_refs: prepared.sourceRefs, material_sources: prepared.materialSources, formal_requirement_items: prepared.formalRequirementItems,
     external_source: prepared.externalSource, design_policy: prepared.intake?.policy, publication: designPublicationSummary(prepared),
-    reason: prepared.originGap ?? (designRequested
-      ? '读取本单原件和工程事实，在本次原生会话以现有格式给出七项带出处的判断，再用同一命令继续原请求。'
-      : '已取得本单原件。原用户请求到取材为止。') };
+    reason: prepared.originGap ?? '已取得本单原件。原用户请求到取材为止。' };
+}
+
+export function isRequestVerificationPhase(phase: string): boolean {
+  return phase === 'review' || phase === 'ut' || phase === 'testing';
+}
+
+export function explicitRequestVerificationPhases(input: {
+  projectRoot: string; frameworkRoot: string; requestedPhases?: string[]; startPhase?: string; endPhase?: string;
+}): string[] {
+  let phases = input.requestedPhases;
+  if (phases?.some(phase => !isRequestVerificationPhase(phase))) return [];
+  if (input.startPhase && input.endPhase) {
+    const workflow = featurePhasesFromWorkflow(resolveWorkflowSpec(input.projectRoot, { frameworkRoot: input.frameworkRoot }));
+    const first = workflow.indexOf(input.startPhase), last = workflow.indexOf(input.endPhase);
+    if (first >= 0 && last >= first) {
+      const bounds = workflow.slice(first, last + 1);
+      if (bounds.every(isRequestVerificationPhase)) {
+        phases = phases?.length ? phases.filter(phase => bounds.includes(phase)) : bounds;
+        if (!phases.length) throw new Error('请求动作与显式核验边界没有交集。');
+      }
+    }
+  }
+  return [...new Set(phases)];
 }
 
 /** Read-only entry projection. The Goal runtime owns the subsequent design and CU calls. */
@@ -69,6 +89,7 @@ export function designDeliveryNextStep(input: {
   externalRequest?: PreparedDesignRequest;
 }) {
   const { projectRoot, frameworkRoot, feature } = input;
+  if (explicitRequestVerificationPhases(input).length) return null;
   if (!designSubjectAvailable(projectRoot, feature)) return null;
   let intake: ReturnType<typeof readRequestIntake> | undefined;
   try { intake = readRequestIntake({ projectRoot, frameworkRoot, sessionRef: input.sessionRef?.trim() || undefined }); } catch { /* Unavailable origin cannot authorize a direct frame; existing design/recovery remains. */ }
@@ -84,6 +105,19 @@ export function designDeliveryNextStep(input: {
     if (!isInitialDesignManifest(manifest) && (creation.state === 'complete' || creation.state === 'legacy')) return null;
   }
   if (continuation?.kind === 'hold') return null; // Existing recovery owns this decision.
+  const file = featureTrackDeclPath(projectRoot, feature);
+  const candidate = fs.existsSync(file) ? YAML.parse(fs.readFileSync(file, 'utf8'))?.execution_scope : undefined;
+  const target = input.completionTarget ?? candidate?.request?.completion_target ?? 'feature';
+  const workflowPhases: string[] = featurePhasesFromWorkflow(resolveWorkflowSpec(projectRoot, { frameworkRoot }));
+  const start = input.startPhase ? workflowPhases.indexOf(input.startPhase) : 0;
+  const end = input.endPhase ? workflowPhases.indexOf(input.endPhase) + 1 : workflowPhases.length;
+  const selected: string[] | undefined = input.requestedPhases ?? candidate?.request?.requested_phases
+    ?? (input.startPhase || input.endPhase ? workflowPhases.slice(start, end) : undefined);
+  const phases = selected ?? workflowPhases;
+  const designOnly = intake?.design_intent?.design_only === true;
+  if (!managed && !intake?.control.exempt && !designOnly
+    && (target === 'request' && !selected?.length
+      || selected && !selected.some(phase => phase === 'spec' || phase === 'plan' || phase === 'coding'))) return null;
   if (intake?.control.exempt || !input.externalRequest && !managed && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
@@ -92,23 +126,6 @@ export function designDeliveryNextStep(input: {
     steps: intake.control.exempt ? [] : [{ command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` }],
   };
 
-  if (!input.externalRequest && !managed && intake?.policy.blueprint === 'compact') return {
-    type: 'compact_design_required' as const, feature,
-    reason: '同源判定为小型；在同一蓝图完成本请求设计，不创建 CU 或初始设计 Goal。',
-    materials: { requirement: intake.user.text, session_ref: intake.session_ref, requirement_source_files: input.requirementSourceFiles ?? [] },
-    next: '沿同一 checker 准备原请求的设计地址与来源，在该地址写目标、验收 ID、已知文件和必要局部选择。涉及路由或持久化时，写明实际跳转或重启读回的步骤与预期，并执行适用验证。新事实需要完整设计时，保留原 request、蓝图地址与有效材料，原位补全。',
-    steps: [{ skill: 'component-design', command: `npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint <actual-blueprint-id> --session-ref ${JSON.stringify(intake.session_ref)} --prepare-source --json` }],
-  };
-
-  const file = featureTrackDeclPath(projectRoot, feature);
-  const candidate = fs.existsSync(file) ? YAML.parse(fs.readFileSync(file, 'utf8'))?.execution_scope : undefined;
-  const target = input.completionTarget ?? candidate?.request?.completion_target ?? 'feature';
-  if (target !== 'feature') return null;
-  const workflowPhases: string[] = featurePhasesFromWorkflow(resolveWorkflowSpec(projectRoot, { frameworkRoot }));
-  const start = input.startPhase ? workflowPhases.indexOf(input.startPhase) : 0;
-  const end = input.endPhase ? workflowPhases.indexOf(input.endPhase) + 1 : workflowPhases.length;
-  const phases: string[] = input.requestedPhases ?? candidate?.request?.requested_phases ?? workflowPhases.slice(start, end);
-  if (!intake && !phases.some(phase => phase === 'spec' || phase === 'plan')) return null;
   const requirementArguments = input.requirementSourceFiles?.length === 1
     ? ['--requirement-file', input.requirementSourceFiles[0]]
     : ['--requirement', input.requirement ?? ''];
@@ -120,7 +137,7 @@ export function designDeliveryNextStep(input: {
   const launch = `npx ts-node scripts/goal-mode-entry.ts --project-root ${JSON.stringify(projectRoot)} --prepare-run --run-mode attended --feature ${JSON.stringify(feature)} --adapter <active-adapter> <requirement-arguments>${intake ? ' --session-ref <session-ref>' : ''}`;
   return {
     type: 'design_preparation_required' as const, feature,
-    reason: unknown + '原始完整交付进入同一 Goal runtime 的完整设计，CU 边界待定。设计准入后按真实交付、消费与分批验收边界提出候选，经原接收器接受再施工。',
+    reason: unknown + '原请求进入同一 Goal runtime。设计链交付同版蓝图和八章，只有分别可交付、验收的多个结果才进入正式 CU 接收。',
     materials: { requirement: input.requirement, requirement_source_files: input.requirementSourceFiles ?? [], features_dir: relFeaturesDir(projectRoot),
       ...(intake ? { session_ref: intake.session_ref } : {}) },
     publication: designPublicationSummary(input.externalRequest),
@@ -128,9 +145,7 @@ export function designDeliveryNextStep(input: {
       : '在当前会话领取并执行准确返回的受管请求，直到正式终点或真实等待条件。',
     launch: { transport, command: launch, parameters: { requirement_arguments: requirementArguments, ...(intake ? { session_ref: intake.session_ref } : {}) } },
     steps: [
-      { skill: 'component-design', action: 'runtime签发受控作者请求，读取原始需求及已有蓝图/准入/CU；续用既有材料，完成蓝图、真实独立质询与校验，不凭空填写CU身份。', command: 'npm run check:component-blueprint -- --project-root <project-root> --blueprint <actual-blueprint-id> --write-review --json' },
-      { action: '无 CU 时在既有蓝图 blueprint/ 目录写 JSON 数组 [{providerId, artifact}] 临时候选，不放工作区根；命令接受成功即删除候选（readiness 未就绪也删除），拒绝时保留，清理失败只提示。已有 CU 时仅用 --readiness 重派生（含指针调和和文档物化）。', command: `npm run check:change-unit -- --project-root <project-root> --blueprint <actual-blueprint-id> --accept-candidates "${relFeaturesDir(projectRoot)}/<actual-blueprint-id>/blueprint/change-unit-candidates.json" --json`, resume_command: 'npm run check:change-unit -- --project-root <project-root> --blueprint <actual-blueprint-id> --readiness --json' },
-      { skill: 'change-unit-progression', action: '按既有 ready-set/selector 选择，读取命令返回的 canonical Feature id；不跳过 CU 依赖。', command: 'npx ts-node scripts/goal-mode-entry.ts --project-root <project-root> --prepare-scope --feature <returned-feature-id> --completion-target feature --requested-results <requested-results> --requested-phases <requested-phases> <requirement-arguments>', parameters: { project_root: projectRoot, requested_phases: phases, requirement_arguments: requirementArguments, requirement_source_files: input.requirementSourceFiles ?? [] } },
+      { skill: 'component-design', action: '运行器派发原作者与独立核验。一个交付结果按原请求继续；确有多个独立结果时，按既有 CU 依赖继续。', parameters: { requested_phases: phases } },
     ],
   };
 }

@@ -50,7 +50,7 @@ export function checkCanonicalComponentClosure(
   if (loaded.closure.verdict !== 'PASS' && loaded.closure.verdict !== 'PASS_WITH_DEGRADATION') {
     issues.push(closureIssue('component_closure_not_closed', '$.verdict', `当前 Component verdict=${loaded.closure.verdict}。`));
   }
-  return { ...loaded, issues };
+  return { ...loaded, issues, currentDisposition: validated.currentDisposition };
 }
 
 export function writeCanonicalComponentClosure(
@@ -95,6 +95,7 @@ function main(): void {
         blueprint_id: result.closure.blueprint_id,
         write: args.write,
         issues: result.issues,
+        current_disposition: result.currentDisposition,
       }, null, 2));
     } else if (failed) {
       console.error(`❌ Component closure FAIL (${result.issues.length} issues)`);

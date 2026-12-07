@@ -15,13 +15,13 @@ import {
   FEATURE_COMPLETION_FILENAME,
   classifyCleanPassIssues,
   collectCleanPassIssues,
-  generateFeatureCompletion,
   hasPendingHumanReview,
   resolvePhaseRunIds,
   readCurrentDispositionInput,
   readCurrentCheckObservation,
   readReusableCheckResult,
 } from '../../scripts/utils/verify-feature-completion';
+import { seedLegacyFeatureCompletion } from '../utils/legacy-phase-completion-fixture';
 import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
 import {
   seedCleanCompletionChain,
@@ -140,8 +140,8 @@ function runDirAbs(root: string, runId: string): string {
   return featureFilePath(root, FEATURE, path.join('goal-runs', runId));
 }
 
-function generate(root: string, over?: Partial<Parameters<typeof generateFeatureCompletion>[0]>) {
-  return generateFeatureCompletion({
+function generate(root: string, over?: Partial<Parameters<typeof seedLegacyFeatureCompletion>[0]>) {
+  return seedLegacyFeatureCompletion({
     projectRoot: root, feature: FEATURE, chain: CHAIN,
     workflowTrack: 'full', runId: 'RUN1', runDirAbs: runDirAbs(root, 'RUN1'),
     phaseRunIds: {}, now: FIXED_NOW, ...over,

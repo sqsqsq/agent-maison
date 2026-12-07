@@ -135,7 +135,7 @@ function validateProvenanceSource(
     const current = loaded?.blueprint;
     if (current && current.component_id === ownerRef.component_id
       && Number.isInteger(current.revision) && Number(current.revision) > ownerRef.revision
-      && blockerIssues(validateComponentBlueprint(current, { projectRoot: context.projectRoot, canonicalPath: loaded!.canonicalPath, questioning: { kind: 'published' } })).length === 0) {
+      && blockerIssues(validateComponentBlueprint(current, { projectRoot: context.projectRoot, canonicalPath: loaded!.canonicalPath })).length === 0) {
       out.push(changeUnitIssue(
         'change_unit_blueprint_ref_stale',
         '$.component_blueprint_ref',

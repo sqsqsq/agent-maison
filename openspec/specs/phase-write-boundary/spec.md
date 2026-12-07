@@ -5,24 +5,24 @@ TBD - created by archiving change autonomous-recovery-without-human-gates. Updat
 ## Requirements
 ### Requirement: Phase write ownership is derived from existing workflow contracts and scope resolvers
 
-For every controlled phase invocation, the harness SHALL derive the writable artifact and source domains from the resolved workflow chain, `loadFeatureContracts`/`phaseContractIndex`, contract `produces`, the artifact registry and phase-evidence resolver, coding plan/module scope, the active profile's UT test-root resolver, and the existing testing protected-source resolver. The workflow SHALL provide phase membership/order only and MUST NOT be treated as a path-owner table. The assigned author SHALL have the original unit's authorized write domains. An independent verifier SHALL be read-only except for its designated output. A path with no match or multiple owners SHALL be recorded as an observed fact with its candidate owners and matched roles, and the invocation SHALL continue; it SHALL NOT produce a write violation, halt the run, or yield a terminal incident. The resolver MUST NOT be extended with a file-name exclusion list, a parallel permission table, or a persisted owner manifest to compensate for paths the artifact registry deliberately does not describe.
+Before dispatching a work-unit author or issuing a tool action, the runtime SHALL resolve actual authorization, the project workspace, its permitted product and test inputs, and protected originals. Author scope derives from the original request or exact formal CU and current design projection. The independent role SHALL read only, apart from its assigned handback. The runtime SHALL apply supported write mode, hooks and tool restrictions before the action; a genuinely restricted or irreversible action requires an authorized entry capable of enforcing the constraints.
 
-Enforcement: `harness/scripts/utils/phase-write-boundary.ts`, `harness/scripts/utils/runtime-policy.ts`, `harness/scripts/utils/skill-contract.ts`, `harness/scripts/utils/phase-evidence-manifest.ts`, `harness/scripts/check-coding.ts`, `profiles/*/harness/*ut-host*.ts`, `harness/scripts/utils/testing-write-boundary.ts`
+Standalone phase tools SHALL still resolve writable artifacts from their tool contracts and profile. A phase name or workflow edge does not confer write authority to a work-unit author. Tool output and workspace growth remain separately attributed; generated device logs and equipment temporary files are not product candidate bytes.
 
-#### Scenario: a custom phase cannot claim the whole source tree
+#### Scenario: A legitimate source or test edit belongs to the work unit
 
-- **WHEN** a custom workflow phase declares a source-like output but no existing profile or scope resolver can identify its source paths
-- **THEN** the phase SHALL receive no source write permission and contract validation SHALL fail closed without creating an owner manifest
+- **WHEN** the authorized author needs to repair a product file and corresponding test within its allowed scope
+- **THEN** the same author can modify both, with original request sources, shared contracts and formal evidence protected
 
-#### Scenario: a new coding file is owned by the coding scope
+#### Scenario: A new file has a real authorized owner
 
-- **WHEN** coding creates a new file under an actual project source module within the original request and no other producer matches it
-- **THEN** the resolver SHALL classify the file as coding-owned and SHALL NOT report a write violation
+- **WHEN** the work-unit author creates a source file at a permitted location
+- **THEN** the observed write belongs to that invocation and becomes part of the candidate; a stage freshness rule does not prohibit the file
 
-#### Scenario: a harness ledger written inside the agent process has no registered owner
+#### Scenario: Native write enforcement is missing for a restricted action
 
-- **WHEN** the phase skill runs `harness-runner.ts` inside the agent process and the harness writes the feature-root visual debt ledger, which the artifact registry does not describe
-- **THEN** the change SHALL be recorded as an observed unattributed fact and the phase SHALL continue to its verdict, with no violation and no terminal incident
+- **WHEN** the proposed action requires an authorization or restriction the available transport cannot enforce
+- **THEN** the runtime SHALL hold that action or use the existing authorized entry and may continue independent authorized work
 
 ### Requirement: Invocation attribution excludes pre-existing and runner-owned writes
 
@@ -47,7 +47,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/pha
 
 ### Requirement: Confirmed actions and changed inputs have distinct recovery
 
-The runner SHALL enforce explicit write authorization, the independent verifier role, the published framework boundary and signed control artifacts. A confirmed unauthorized action SHALL enter existing recovery. A change to a signed input SHALL invalidate the affected conclusion and return it to the original responsibility. For acceptance, contracts or blueprints the original responsible party SHALL compare the current material against the original request, accepted corrections and frozen obligations before the original writer signs a revision. Removed or weakened obligations without user authorization SHALL remain due. The runner SHALL retain unrelated findings that still have valid original evidence. A legacy window-only violation SHALL NOT require restoring a file to its historical hash or drive a backtrack.
+The runner SHALL enforce explicit write authorization, the independent verifier role, the published framework boundary and signed control artifacts. A confirmed unauthorized action SHALL enter existing recovery. Changes to original source, actual executed input or tested object SHALL invalidate the affected conclusions. Shared contract, design or authorization changes SHALL return to the actual owner, who compares against the original request and genuine corrections before revising the canonical artifact. Removed or weakened obligations without user authorization SHALL remain due. The runner SHALL retain unrelated findings that still have valid original evidence. A legacy window-only violation SHALL NOT require restoring a file to its historical hash or drive a backtrack.
 
 #### Scenario: parallel edit during independent verification
 

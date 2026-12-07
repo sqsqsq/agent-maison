@@ -1,5 +1,4 @@
 import * as fs from 'fs';
-import { createHash } from 'crypto';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import minimist from 'minimist';
@@ -13,17 +12,14 @@ import {
 } from './utils/component-blueprint-path';
 import { validateComponentBlueprint, isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './utils/component-blueprint-validator';
 import { profileHasDesignLens } from './utils/blueprint-provider-boundary';
-import { prepareDesignRequest, prepareDesignRequestWithSource, bindDesignRequestBlueprint, createDesignPreparationWrite, readDesignGoalOrigin, requestTestingScope, RequestDesignReviewRequired, type DesignPreparationWrite } from './utils/automatic-request';
+import { prepareDesignRequest, prepareDesignRequestWithSource, bindDesignRequestBlueprint, createDesignPreparationWrite, readDesignGoalOrigin, requestTestingScope, type DesignPreparationWrite } from './utils/automatic-request';
 import { parseUserDeadlineAt } from './utils/goal-manifest';
 import { enumerateCanonicalChangeUnitIds } from './utils/change-unit-path';
 import { currentScopeItems, sameCurrentScopeItem, type CurrentScopeItem } from './utils/blueprint-requirement-traceability';
 import { loadEventsJsonlStrict } from './utils/goal-runner-phase';
 import { realProjectPath } from './utils/project-relative-path';
-import { archiveIndependentQuestioningOutput, attachedQuestioningBlockers, questioningOriginalRef, questioningValidationIssues, readDirectQuestioningResult } from './utils/blueprint-questioning';
-import { publishInitialDesignQuestioning, reopenDirectDesignQuestioning } from './utils/initial-design-delivery';
 import { resolveProbeFrameworkRoot } from '../repo-layout';
 import { deriveContentImpact } from './utils/content-impact';
-import { renderBlueprintReviewMarkdown } from './utils/blueprint-review-projection';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
 import { loadFrameworkConfig } from '../config';
@@ -79,7 +75,7 @@ export function checkCanonicalComponentBlueprint(projectRoot: string, blueprintI
   // M5A：身份失败（path↔yaml blueprint_id 不一致等）原样抛 ComponentBlueprintResolutionError，
   // 由 CLI catch 出口统一报错码/诊断；不构造伪造的成功形状（review 2026-08-22）。
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
-  const issues = validateComponentBlueprint(loaded.blueprint, { questioning: { kind: 'published' }, ...context, projectRoot, canonicalPath: loaded.canonicalPath });
+  const issues = validateComponentBlueprint(loaded.blueprint, { ...context, projectRoot, canonicalPath: loaded.canonicalPath });
   return { ...loaded, issues };
 }
 
@@ -273,37 +269,6 @@ function preparedDesignBlueprintId(projectRoot: string, request?: BlueprintRecor
   return blueprintId;
 }
 
-/** The original component-design request can publish an independent direct provider return. */
-export function publishDirectDesignQuestioning(projectRoot: string, blueprintId: string, output: string,
-  prepared: ReturnType<typeof prepareDesignRequest>, request: BlueprintRecord | undefined) {
-  if (!request || request.phase !== 'component-design' || request.origin_request || prepared.originGap
-    || preparedDesignBlueprintId(projectRoot, request) !== blueprintId || prepared.intake?.policy.blueprint === 'compact') {
-    throw new Error('独立原件发布须使用同一蓝图的直接 component-design 原请求。');
-  }
-  const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
-  const declared = currentScopeItems(loaded.blueprint);
-  if (!prepared.currentScopeItems.length || prepared.currentScopeItems.some(source => !declared.some(item =>
-    item.item_id === source.item_id && item.source_ref === source.source_ref && item.source_sha256 === source.source_sha256))) {
-    throw new Error('当前蓝图未完整绑定原 component-design 请求的真实来源。');
-  }
-  const inputFile = output === '-' ? undefined : realProjectPath(projectRoot, output, '独立质询原件');
-  const bytes = fs.readFileSync(inputFile ?? 0);
-  const file = inputFile ?? path.join(prepared.reportDir, `questioning-output.${createHash('sha256').update(bytes).digest('hex')}.json`);
-  if (path.relative(loaded.canonicalPath, file) === '') throw new Error('独立质询原件不能引用正本自身。');
-  const reference = questioningOriginalRef(projectRoot, file, bytes);
-  if (!inputFile) archiveIndependentQuestioningOutput(loaded.canonicalPath, file, bytes);
-  const answer = readDirectQuestioningResult(loaded.blueprint, bytes, reference);
-  const issues = questioningValidationIssues(loaded.blueprint, answer, projectRoot);
-  const independenceFailures = new Set(['blueprint_questioning_provider_missing', 'blueprint_questioning_not_independent',
-    'blueprint_questioning_self_attested', 'blueprint_questioning_parallel_ssot']);
-  if (!issues.length || !issues.some(issue => independenceFailures.has(issue.id)) && attachedQuestioningBlockers(loaded.blueprint, answer).length) {
-    if (publishInitialDesignQuestioning(projectRoot, blueprintId, answer, reference, loaded.artifactSha256) === 'stale') {
-      throw new Error('当前蓝图已改动，须独立质询当前设计。');
-    }
-  }
-  return issues;
-}
-
 async function main(): Promise<void> {
   const args = minimist<CliArgs>(process.argv.slice(2), {
     alias: { 'material-source': 'ux-source' },
@@ -314,7 +279,7 @@ async function main(): Promise<void> {
   });
   if (!args.blueprint && !(args['prepare-design'] && args['request-file'])) {
     console.error('用法：check-component-blueprint --project-root <root> --blueprint <blueprint-id> [--ref <json>]'
-      + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--external-source <plugin-id>:<locator>]] [--questioning-output <原件或->]'
+      + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--external-source <plugin-id>:<locator>]]'
       + ' [--design-knowledge | --write-review | --deliver-publication | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
     console.error('设计前准备：--prepare-design [--blueprint <blueprint-id>] [--session-ref <native>#<user-id> | --request-file <已准备请求>] [--requirement-source <path>] [--material-source <path>] [--skip-extension-action <能力ID:绑定ID>]');
     process.exit(2);
@@ -383,7 +348,6 @@ async function main(): Promise<void> {
       const preparedOrigin = original && asRecord(JSON.parse(fs.readFileSync(original.requestFile, 'utf8')));
       if (!lookupOnly && preparedOrigin && !preparedOrigin.origin_request && !original?.originGap
         && preparedDesignBlueprintId(projectRoot, preparedOrigin) === blueprintId && fs.existsSync(componentBlueprintPath(projectRoot, blueprintId))) {
-        reopenDirectDesignQuestioning(projectRoot, blueprintId);
       }
       preparation.commit();
       console.log(args.json ? JSON.stringify({ ...result, ...(preparedRequest ? { request_file: preparedRequest } : {}), ...boundMaterial }, null, 2)
@@ -393,10 +357,7 @@ async function main(): Promise<void> {
     }
     if (args['material-source'] || args['skip-extension-action']) throw new Error('--material-source / --skip-extension-action 只用于 --prepare-design。');
     if (!args.blueprint) throw new Error('缺少 --blueprint');
-    if (args['questioning-output'] && (!(args['request-file'] || args['session-ref'])
-      || args['prepare-source'] || args.ref || args.materialization || args.projection || args.feedback)) {
-      throw new Error('--questioning-output 须与原 component-design --request-file 或 --session-ref 一同使用。');
-    }
+    if (args['questioning-output']) throw new Error('独立预期和设计对照由运行器派发和接收。');
 
     if (args['write-review'] && (args.materialization || args.projection || args.feedback || args.ref)) throw new Error('--write-review 是独立生成模式，不能与 --ref/--materialization/--projection/--feedback 混用。');
     // 只跑 materialization 时不加载 canonical blueprint：物化发生在建立蓝图之前。
@@ -473,10 +434,7 @@ async function main(): Promise<void> {
     }
     const existingRequest = prepared && fs.existsSync(prepared.requestFile) ? asRecord(JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8'))) : undefined;
     const existingBinding = asRecord(existingRequest?.blueprint);
-    const currentQuestioningIssues = args['questioning-output'] && prepared
-      ? publishDirectDesignQuestioning(root, args.blueprint, args['questioning-output'], prepared, existingRequest) : [];
     const result = checkCanonicalComponentBlueprint(root, args.blueprint, context);
-    result.issues.push(...currentQuestioningIssues);
     if (prepared?.originGap) result.issues.push({ id: 'component_blueprint_schema_invalid', severity: 'BLOCKER', path: '$.discovery.inputs.current_scope_items', message: prepared.originGap });
     const small = isSmallBlueprintRequest(context);
     if (readonlyDesign && existingBinding?.ref && !prepared?.originGap) {
@@ -504,22 +462,14 @@ async function main(): Promise<void> {
     let blueprintBinding = small ? existingBinding : undefined;
     if (small && !failed && prepared && !readonlyDesign && !prepared.originGap) {
       const requestFile = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
-      try {
-        blueprintBinding = bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
-          requestFile, blueprintId: args.blueprint, write: preparation.write });
-      } catch (error) {
-        if (!args['prepare-source'] || !(error instanceof RequestDesignReviewRequired)) throw error;
-        preparation.commit();
-        if (args.json) console.log(JSON.stringify({ status: 'REVIEW_REQUIRED', request_file: requestFile, source_refs: prepared.sourceRefs,
-          current_scope_items: prepared.currentScopeItems, review_required: error.message }, null, 2));
-        else console.error(error.message);
-        process.exitCode = 1;
-        return;
-      }
+      blueprintBinding = bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
+        requestFile, blueprintId: args.blueprint, write: preparation.write });
     }
-    const reviewDocument = shortShaped && !small ? undefined : args['write-review']
-      ? materializeBlueprintReview(root, args.blueprint, context) : inspectBlueprintReview(root, args.blueprint, context);
-    const reviewFailed = args['write-review'] && reviewDocument?.status === 'failed';
+    const writeReview = Boolean(args['write-review'] || args['prepare-source'] && !failed);
+    const reviewDocument = writeReview
+      ? materializeBlueprintReview(root, args.blueprint) : inspectBlueprintReview(root, args.blueprint);
+    if (small && prepared) reviewDocument.rebuildCommand += ` --request-file ${JSON.stringify(path.relative(root, prepared.requestFile).split(path.sep).join('/'))}`;
+    const reviewFailed = writeReview && reviewDocument.status === 'failed';
     if (!failed && !reviewFailed) preparation.commit();
     const publication = prepared && !failed && !reviewFailed && (small ? !!blueprintBinding && !readonlyDesign : !!args['write-review'])
       ? describeDesignPublication({ projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
@@ -533,7 +483,7 @@ async function main(): Promise<void> {
       const device = acceptance && Array.isArray(ids) && ids.every(id => typeof id === 'string')
         ? requestTestingScope(root, prepared?.intake, acceptance, ids) : undefined;
       console.log(JSON.stringify({
-        status: failed ? 'FAIL' : 'PASS',
+        status: failed || reviewFailed ? 'FAIL' : 'PASS',
         canonical_path: result.canonicalPath,
         artifact_sha256: result.artifactSha256,
         component_id: result.blueprint.component_id,
@@ -547,7 +497,6 @@ async function main(): Promise<void> {
         external_source: prepared?.externalSource, design_intent: prepared?.intake?.design_intent,
         material_sources: prepared?.materialSources, formal_requirement_items: prepared?.formalRequirementItems,
         ...(prepared && failed ? { current_scope_items: prepared.currentScopeItems } : {}),
-        summary: small && !failed ? renderBlueprintReviewMarkdown(result.blueprint, result.artifactSha256, undefined, context) : undefined,
         content_impact: prepared?.intake ? deriveContentImpact(root, prepared.intake) : undefined,
         ...(publication ? { publication } : {}),
         ...(device || publicationCommand ? { next: [

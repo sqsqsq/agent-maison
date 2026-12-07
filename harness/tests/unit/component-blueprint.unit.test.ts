@@ -44,7 +44,7 @@ import { validateRuntimeDataFlows } from '../../scripts/utils/runtime-data-flow-
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { publishInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { checkCanonicalComponentBlueprint, resolveCliRefTarget, prepareCanonicalBlueprintSource } from '../../scripts/check-component-blueprint';
-import { bindDesignRequestBlueprint, prepareDesignRequest, RequestDesignReviewRequired } from '../../scripts/utils/automatic-request';
+import { bindDesignRequestBlueprint, prepareDesignRequest, prepareDesignVerificationRequest } from '../../scripts/utils/automatic-request';
 import { clearSkillsIndexCache, listBuiltinSkillIds, resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
 import { clearFrameworkConfigCache, relComponentIndex } from '../../config';
 import { blueprintReviewPath, materializeBlueprintReview, inspectBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
@@ -242,6 +242,7 @@ function mutate(blueprint: BlueprintRecord, mutator: string, questioning?: Bluep
     case 'questioning-writer-provider': questioning!.provider_id = asRecord(blueprint.review_summary)!.authored_by; break;
     case 'remove-questioning': delete asRecord(blueprint.review_summary)!.questioning; break;
     case 'remove-questioning-scope': questioning!.items = asRecords(questioning!.items).slice(0, -1); break;
+    case 'self-report-contract-readiness': asRecord(asRecord(asRecord(blueprint.review_summary)?.admission)?.current_slice)!.contracts_ready = false; break;
     case 'remove-current-facts-provider': blueprint.providers = asRecords(blueprint.providers).filter(provider => provider.provider_id !== 'current-facts-discovery'); break;
     case 'remove-conventions-provider': blueprint.providers = asRecords(blueprint.providers).filter(provider => provider.provider_id !== 'conventions-knowledge'); break;
     case 'claim-conventions-available-without-file': {
@@ -675,13 +676,17 @@ export function runContentWarnCases(): UnitCaseResult[] {
 export function runAll(): UnitCaseResult[] {
   const results: UnitCaseResult[] = [];
 
-  results.push(test('B1 public checker prepares genuine design subject once and readonly ref reuses the same request without a CU or review file', () => withPublicSmallBlueprint(({ root, canonical, id, source, nativeFile, cli }) => {
+  results.push(test('B1 public checker prepares genuine design subject once and readonly ref reuses the same request with the same review file and no CU', () => withPublicSmallBlueprint(({ root, canonical, id, source, nativeFile, cli }) => {
     const first = cli(['--session-ref', nativeFile + '#user-small', '--target', source, '--requirement-source', 'requirements/compact.md', '--report-dir', 'doc/reports/short-design', '--prepare-source', '--write-review']);
     assert(first.status === 0, first.stderr + first.stdout);
     const output = JSON.parse(first.stdout), requestPath = path.join(root, output.request_file), request = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
     assert(request.phase === 'component-design' && request.baseline.base === undefined && output.design_scope === 'small-request-design', first.stdout);
     assert(request.blueprint?.ref.blueprint_id === id && request.blueprint.acceptance_ids.includes('AC-1') && output.blueprint_binding.ref.artifact_sha256 === request.blueprint.ref.artifact_sha256, '未绑定实际canonical身份/AC');
-    assert(output.review_document.status === 'not_applicable' && !fs.existsSync(blueprintReviewPath(root, id)), '小型生成了独立review');
+    const reviewPath = blueprintReviewPath(root, id);
+    const review = fs.readFileSync(reviewPath, 'utf8');
+    assert(output.review_document.status === 'refreshed' && output.review_document.path === reviewPath, '短设计应生成同版八章');
+    assert(review.split('## 8 ')[1]?.includes('以空串调用标题展示函数') && review.includes('空串与非空标题对照')
+      && review.includes('未命名'), '短稿验收应保留操作、对照及可观察结果');
     assert(fs.readdirSync(path.dirname(path.dirname(canonical))).length === 1, '小型创建了CU/其它设计物');
     const loaded = loadCanonicalBlueprint(root, id), ref: ComponentBlueprintRef = { artifact: 'component-blueprint@1', component_id: String(loaded.blueprint.component_id), blueprint_id: id, revision: Number(loaded.blueprint.revision), source_fingerprint: String(loaded.blueprint.source_fingerprint), artifact_sha256: loaded.artifactSha256, target: { kind: 'node', view_id: 'development', id: 'change' } };
     const before = [canonical, requestPath, ...output.source_refs.map((file: string) => path.join(root, file))].map(file => fs.readFileSync(file, 'utf8'));
@@ -704,16 +709,21 @@ export function runAll(): UnitCaseResult[] {
     assert(resolveCliRefTarget(root, id, ref, context), '指定的蓝图节点应保持可读');
     const after = [canonical, requestPath, ...readonly.sourceRefs.map(file => path.join(root, file))].map(file => fs.readFileSync(file, 'utf8'));
     assert(JSON.stringify(after) === JSON.stringify(before), 'readonly重验改写了来源或canonical');
+    fs.unlinkSync(reviewPath);
+    const inspected = cli(['--request-file', output.request_file]);
+    assert(inspected.status === 0 && JSON.parse(inspected.stdout).review_document.status === 'missing'
+      && !fs.existsSync(reviewPath), '只读检查应报告八章缺失且保留现场');
+    assert(cli(['--request-file', output.request_file, '--write-review']).status === 0
+      && fs.readFileSync(reviewPath, 'utf8') === review, '显式重建应产生相同八章字节');
     const repaired = loaded.blueprint; repaired.revision = Number(repaired.revision) + 1; refreshBlueprintFingerprints(repaired); fs.writeFileSync(canonical, YAML.stringify(repaired));
     let stale: unknown;
     try { resolveCliRefTarget(root, id, ref, context); } catch (error) { stale = error; }
     assert(stale instanceof ComponentBlueprintResolutionError && stale.message.includes('revision'), String(stale));
     const staleRequest = cli(['--request-file', output.request_file]);
     assert(staleRequest.status === 1 && /revision/.test(staleRequest.stdout), staleRequest.stdout + staleRequest.stderr);
-    let rejected: unknown;
-    try { bindDesignRequestBlueprint(requestOptions); } catch (error) { rejected = error; }
-    assert(rejected instanceof RequestDesignReviewRequired, '修订后必须先独立复核：' + String(rejected));
-    assert(JSON.parse(fs.readFileSync(requestPath, 'utf8')).blueprint.ref.revision === ref.revision, '待审核时原签发保留');
+    const bound = bindDesignRequestBlueprint(requestOptions);
+    assert(bound?.ref.revision === ref.revision + 1, '同一有效蓝图修订后立即重绑');
+    assert(JSON.parse(fs.readFileSync(requestPath, 'utf8')).blueprint.ref.revision === ref.revision + 1, '原请求绑定已更新');
   })));
   for (const mode of ['other-request', 'admitted', 'cu', 'completed']) {
     results.push(test(`R2 public source preparation preserves ${mode} byte-for-byte`, () => withPublicSmallBlueprint(f => {
@@ -777,7 +787,7 @@ export function runAll(): UnitCaseResult[] {
     assert(fs.readFileSync(f.canonical).equals(before), '首次失败修改了原设计');
     assert(!fs.existsSync(path.join(report, 'request.json')) && (!fs.existsSync(report) || !fs.readdirSync(report).some(name => name.startsWith('user-'))), '首次失败留下request/source半写');
   })));
-  results.push(test('R2 public preparation leaves the unfinished full shape and its signed request pending review', () => withPublicSmallBlueprint(f => {
+  results.push(test('R2 short preparation preserves business content and updates its current request binding', () => withPublicSmallBlueprint(f => {
     const { requestFile } = f.prepareBoundRequest('doc/reports/full-shape');
     const draft = readYaml(f.canonical), full = validBlueprint();
     const request = path.join(f.root, requestFile), signed = JSON.parse(fs.readFileSync(request, 'utf8')).blueprint;
@@ -785,11 +795,11 @@ export function runAll(): UnitCaseResult[] {
     delete asRecord(draft.review_summary)!.admission;
     fs.writeFileSync(f.canonical, YAML.stringify(draft)); const business = JSON.stringify(draft.design_views);
     const prepared = f.cli(['--request-file', requestFile, '--prepare-source']);
-    assert(prepared.status !== 0 && JSON.parse(prepared.stdout).status === 'REVIEW_REQUIRED', prepared.stderr + prepared.stdout);
-    assert(JSON.stringify(JSON.parse(fs.readFileSync(request, 'utf8')).blueprint) === JSON.stringify(signed), '待审保留原签发绑定');
+    assert(prepared.status === 0 && JSON.parse(prepared.stdout).status === 'PASS', prepared.stderr + prepared.stdout);
+    assert(JSON.parse(fs.readFileSync(request, 'utf8')).blueprint.ref.artifact_sha256 !== signed.ref.artifact_sha256, '原请求绑定当前蓝图');
     assert(JSON.stringify(readYaml(f.canonical).design_views) === business, '自有未完成full降档改掉业务内容');
   })));
-  results.push(test('direct full design prepares the real request before authoring and publishes its independent answer', () => withPublicSmallBlueprint(f => {
+  results.push(test('direct full design publishes its checked eight chapters and rejects a user-supplied questioning file', () => withPublicSmallBlueprint(f => {
     const id = 'fresh-direct-design';
     const canonical = componentBlueprintPath(f.root, id);
     const first = f.cli(['--prepare-design', '--session-ref', f.nativeFile + '#user-small',
@@ -814,13 +824,14 @@ export function runAll(): UnitCaseResult[] {
     const output = path.posix.join(path.posix.dirname(requestFile), 'provider-output.json');
     const raw = JSON.stringify(ledgerQuestioningFixture()) + '\n';
     fs.writeFileSync(path.join(f.root, output), raw);
-    const published = f.cli(['--request-file', requestFile, '--questioning-output', output, '--write-review'], id);
+    const rejected = f.cli(['--request-file', requestFile, '--questioning-output', output], id);
+    assert(rejected.status !== 0 && !publishedQuestioningRef(readYaml(canonical)), rejected.stdout + rejected.stderr);
+    writeBackAdmission(blueprint, { projectRoot: f.root, canonicalPath: canonical });
+    fs.writeFileSync(canonical, YAML.stringify(blueprint));
+    const published = f.cli(['--request-file', requestFile, '--write-review'], id);
     assert(published.status === 0, published.stdout + published.stderr);
-    const result = readYaml(canonical);
-    assert(asRecord(asRecord(result.review_summary)?.admission)?.status === 'pass', published.stdout);
-    assert(publishedQuestioningRef(result)?.path === output && fs.readFileSync(path.join(f.root, output), 'utf8') === raw, '发布须固定同一原件');
     assert(fs.existsSync(blueprintReviewPath(f.root, id)) && !fs.existsSync(path.join(path.dirname(path.dirname(canonical)), 'goal-runs')),
-      '完整直接设计落盘评审文档，无需启动 Goal');
+      '完整直接设计以同版八章交付');
     const issuedBytes = fs.readFileSync(canonical);
     f.startRequest('unrelated-user');
     const unrelated = f.cli(['--prepare-design', '--session-ref', f.nativeFile + '#unrelated-user',
@@ -839,11 +850,14 @@ export function runAll(): UnitCaseResult[] {
     const requestPath = path.join(root, requestFile), originalRequest = fs.readFileSync(requestPath);
     const originalSource = fs.readFileSync(path.join(root, compactReport.source_refs[0]));
     assert(JSON.parse(originalRequest.toString()).intake_context.policy.source === 'rule', '必须验证自动短设计');
-    assert(compactReport.design_scope === 'small-request-design' && compactReport.review_document.status === 'not_applicable', first.stdout);
+    assert(compactReport.design_scope === 'small-request-design' && compactReport.review_document.status === 'refreshed', first.stdout);
+    const compactReview = fs.readFileSync(compactReport.review_document.path, 'utf8');
+    assert(compactReview.split('## 8 ')[1]?.includes('退出进程后冷启动并打开列表')
+      && compactReview.includes('局限于列表模块内部'), '短稿应呈现实际验收步骤和局部取舍影响');
     assert(compactReport.next.length === 1 && compactReport.next[0].phase === 'testing'
       && compactReport.next[0].acceptance_ids.join() === 'AC-1'
       && compactReport.next[0].command.includes(requestFile), '同一原 request 应保留返回和冷启动的设备验证');
-    assert(fs.readdirSync(path.dirname(path.dirname(file))).join() === 'blueprint' && !fs.existsSync(blueprintReviewPath(root, id)), '短设计不应生成 CU 或独立评审文件');
+    assert(fs.readdirSync(path.dirname(path.dirname(file))).join() === 'blueprint' && fs.existsSync(blueprintReviewPath(root, id)), '短设计生成同版八章，保留请求身份');
     const compact = readYaml(file), local = asRecords(asRecord(compact.decisions_and_gaps)!.decisions)[0]!;
     const implementation = 'export const recentFilter = "已保存筛选";\n';
     fs.writeFileSync(path.join(root, source), implementation);
@@ -873,10 +887,7 @@ export function runAll(): UnitCaseResult[] {
     asRecord(expanded.decisions_and_gaps)!.decisions = [...asRecords(asRecord(expanded.decisions_and_gaps)!.decisions), local];
     const review = asRecord(expanded.review_summary)!; delete review.questioning; delete review.admission;
     refreshBlueprintFingerprints(expanded); writeBackAdmission(expanded, { projectRoot: root, canonicalPath: file }); fs.writeFileSync(file, YAML.stringify(expanded));
-    assert(checkCanonicalComponentBlueprint(root, id, medium).issues.some(issue => issue.id === 'blueprint_questioning_provider_missing'), '完整扩充跳过必要独立质询');
-    const questionFile = 'doc/reports/upgrade/questioning.json';
-    archiveIndependentQuestioningOutput(file, path.join(root, questionFile), JSON.stringify(ledgerQuestioningFixture()));
-    const verified = cli(['--request-file', requestFile, '--questioning-output', questionFile]);
+    const verified = cli(['--request-file', requestFile, '--write-review']);
     assert(verified.status === 0, verified.stderr + verified.stdout);
     const fullReport = JSON.parse(verified.stdout);
     assert(fullReport.design_scope === 'full-design' && fullReport.blueprint_binding === undefined && fullReport.request_file === requestFile, verified.stdout);
@@ -920,22 +931,34 @@ export function runAll(): UnitCaseResult[] {
     assert(fs.readFileSync(originalPath).equals(originalBytes), '正式准备与反例均不得改写原请求');
   }, { automaticStorage: true, requestSuffix: '\n\n' })));
   results.push(test('B1 public review matches the original user quote across whitespace', () => withPublicSmallBlueprint(({ root, prepareBoundRequest, requestCli }) => {
-    const { requestFile } = prepareBoundRequest('doc/reports/quote-review');
-    const prepared = requestCli(['--phase', 'review', '--request-file', requestFile, '--prepare-request']);
-    assert(prepared.status === 0, prepared.stderr + prepared.stdout);
-    const review = JSON.parse(prepared.stdout);
-    const command = ['--phase', 'review', '--request-file', path.relative(root, review.requestFile), '--report-dir', path.relative(root, review.reportDir)];
-    for (const [quote, status] of [['「已有列表 应用已定筛选规则」', 'PASS'], ['「已有列表 使用新筛选规则」', 'FAIL'], ['「 」', 'FAIL']]) {
-      fs.writeFileSync(review.inputs.review_report, [
-        '# Review', '## 审查范围', 'src/filter.ts', '## 审查方法', '逐项对照用户原话', '## 问题清单', '无问题',
-        '## 问题统计', '| 严重程度 | 数量 |', '|---|---|', '| BLOCKER | 0 |', '| MAJOR | 0 |', '| MINOR | 0 |', '| INFO | 0 |',
-        '## 修复建议', '无', '## 原请求验收对照', '| 验收项 | 原用户依据 | 当前承诺 | 结论 | 差异 |', '|---|---|---|---|---|',
-        `| AC-1 | ${quote} | 返回和冷启动后恢复最近筛选 | 保持 | 无 |`, '## 结论', '**审查结论**: 通过', '',
-      ].join('\n'));
-      const run = requestCli(command);
-      const report = JSON.parse(fs.readFileSync(path.join(review.reportDir, 'script-report.json'), 'utf8'));
-      const trace = report.checks.find((check: BlueprintRecord) => check.description === '专项审查逐项对照原用户请求');
-      assert(trace?.status === status, JSON.stringify(trace) ?? run.stderr + run.stdout);
+    const frameworkRoot = path.resolve(__dirname, '../../..');
+    const { prepareExplicitRequest } = require('../../scripts/utils/capability-resolution-entry-input') as typeof import('../../scripts/utils/capability-resolution-entry-input');
+    const { resolveRequestInputs } = require('../../scripts/utils/capability-resolution') as typeof import('../../scripts/utils/capability-resolution');
+    const { checkRequestAcceptanceReview } = require('../../scripts/check-review') as typeof import('../../scripts/check-review');
+    const design = prepareBoundRequest('doc/reports/quote-review');
+    const phase = 'review';
+    const carrier = prepareDesignVerificationRequest(root, frameworkRoot, { phase, 'request-file': design.requestFile, 'prepare-request': true });
+    const review = prepareExplicitRequest({ projectRoot: root, frameworkRoot, phase, ...carrier });
+    const writeQuote = (quote: string) => fs.writeFileSync(review.inputs.review_report, [
+      '# Review', '## 审查范围', 'src/filter.ts', '## 审查方法', '逐项对照用户原话', '## 问题清单', '无问题',
+      '## 问题统计', '| 严重程度 | 数量 |', '|---|---|', '| BLOCKER | 0 |', '| MAJOR | 0 |', '| MINOR | 0 |', '| INFO | 0 |',
+      '## 修复建议', '无', '## 原请求验收对照', '| 验收项 | 原用户依据 | 当前承诺 | 结论 | 差异 |', '|---|---|---|---|---|',
+      `| AC-1 | ${quote} | 返回和冷启动后恢复最近筛选 | 保持 | 无 |`, '## 结论', '**审查结论**: 通过', '',
+    ].join('\n'));
+    writeQuote('「已有列表 应用已定筛选规则」');
+    const run = requestCli(['--phase', phase, '--request-file', carrier.requestFile, '--report-dir', carrier.reportDir]);
+    assert(run.status === 0, run.stderr + run.stdout);
+    const report = JSON.parse(fs.readFileSync(path.join(review.reportDir, 'script-report.json'), 'utf8'));
+    const trace = report.checks.find((check: BlueprintRecord) => check.description === '专项审查逐项对照原用户请求');
+    assert(trace?.status === 'PASS', JSON.stringify(trace) ?? run.stderr + run.stdout);
+
+    for (const quote of ['「已有列表 使用新筛选规则」', '「 」']) {
+      writeQuote(quote);
+      const resolvedInputs = resolveRequestInputs(root, frameworkRoot, review);
+      const [result] = checkRequestAcceptanceReview({ projectRoot: root, frameworkRoot, request: review, resolvedInputs },
+        fs.readFileSync(review.inputs.review_report, 'utf8'));
+      assert(result?.status === 'FAIL' && result.id === 'review_scope_to_design'
+        && result.details?.includes('AC-1 引用与原用户请求或已绑定需求不符'), JSON.stringify(result));
     }
   }, { automaticStorage: true })));
   results.push(test('B1 shipped short example is consumable by the same checker with its exact source context', () => withTempProject((root) => {
@@ -983,12 +1006,18 @@ export function runAll(): UnitCaseResult[] {
     assert(refused, '完整CU入口默认接受short');
     const medium = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'medium' as const, blueprint: 'full' as const } } };
     assert(validateComponentBlueprint(blueprint, medium).some(item => item.severity === 'BLOCKER'), '升中型没有补完整准入就通过');
-    const summary = renderBlueprintReviewMarkdown(blueprint, loaded.artifactSha256, undefined, context);
-    assert(summary.includes('小型请求设计') && summary.includes('AC-1') && !summary.includes('4+1 与章节对照'), summary);
-    const review = blueprintReviewPath(root, 'ledger-app-blueprint'), existed = fs.existsSync(review);
     const rendered = materializeBlueprintReview(root, 'ledger-app-blueprint', context);
-    assert(rendered.status === 'not_applicable' && !rendered.writtenPaths.length && fs.existsSync(review) === existed, 'short写出独立review');
-    assert(inspectBlueprintReview(root, 'ledger-app-blueprint', context).status === 'not_applicable', 'short要求完整review');
+    assert(rendered.status === 'refreshed', rendered.reason ?? '没有生成八章稿');
+    const review = fs.readFileSync(rendered.path, 'utf8');
+    const header = asRecord(YAML.parse(review.split('---')[1]))!;
+    assert(asRecord(header.derived_from)?.artifact_sha256 === loaded.artifactSha256, '投影摘要需匹配');
+    assert(asRecord(header.derived_from)?.revision === loaded.blueprint.revision, '投影 revision 需匹配');
+    assert(Array.from(review.matchAll(/^## ([1-8]) /gm), match => match[1]).join('') === '12345678', '须有同样八章');
+    assert(review.includes('AC-1') && review.includes('title.ts'), '验收及文件须可读');
+    assert(inspectBlueprintReview(root, 'ledger-app-blueprint').status === 'current', '只读检查应找到同版投影');
+    fs.appendFileSync(file, '\n');
+    assert(inspectBlueprintReview(root, 'ledger-app-blueprint').status === 'stale', '蓝图摘要变化使投影过期');
+    assert(fs.readFileSync(rendered.path, 'utf8') === review, '只读检查保留原稿字节');
   })));
   results.push(test('B1 explicit source preparation preserves short business content and only supplies machine header/source', () => withTempProject(root => {
     const { blueprint, context } = smallBlueprint(root), business = JSON.stringify(blueprint.design_views);
@@ -1226,7 +1255,7 @@ export function runAll(): UnitCaseResult[] {
         assert(cli.status === 1 && report.status === 'FAIL', cli.stdout + cli.stderr);
         assert(report.review_document.status === status && report.review_document.path === target, cli.stdout);
         assert(JSON.stringify(report.issues) === JSON.stringify(expectedIssues), '生成文档改变了原检查问题');
-        for (const id of ['blueprint_questioning_provider_missing', 'blueprint_admission_missing']) {
+        for (const id of ['blueprint_admission_missing']) {
           assert(report.issues.some((item: BlueprintRecord) => item.id === id && item.severity === 'BLOCKER'), `草稿失败诊断被清除：${id}`);
         }
         assert(fs.existsSync(target) && !fs.readFileSync(target, 'utf8').includes('准入 通过'), '未准入草稿没有生成文档或冒称准入通过');
@@ -1721,6 +1750,13 @@ export function runAll(): UnitCaseResult[] {
           ? ledgerQuestioningFixture() : undefined;
         mutate(blueprint, fixtureCase.mutator, independent);
         const issues = validateFixture(blueprint, independent);
+        if (fixtureCase.expected_issue.startsWith('blueprint_questioning_')) {
+          assert(!issues.some(item => item.id.startsWith('blueprint_questioning_')), '历史质询内容不参与现行蓝图校验');
+          if (fixtureCase.mutator.startsWith('verified-unchanged-questioning-')) {
+            assert(issues.some(item => item.id === 'blueprint_source_fingerprint_mismatch'), '真实蓝图来源身份仍应核实');
+          } else assert(issues.every(item => item.severity !== 'BLOCKER'), JSON.stringify(issues));
+          return;
+        }
         assert(issues.some(item => item.id === fixtureCase.expected_issue), `缺期望诊断 ${fixtureCase.expected_issue}；实际 ${issues.map(item => item.id).join(', ')}`);
       }));
     }

@@ -114,7 +114,7 @@ export function constructionQuestioningEvidence(projectRoot: string, frameworkRo
     } catch { /* An unavailable original cannot establish the claimed check or write authority. */ }
   }
   if (!rows.length) return;
-  return { files: [...files], instruction: '## 施工签发与机器事实（正文阅读后核源）\n按具体文件核原请求与签发写界。机器报告只用于同一材料中其输入所覆盖的文件和行为，按 report_inputs 的路径和摘要核对原件。逐项阅读原报告的检查、失败及未执行状态。\n' + JSON.stringify(rows, null, 2) };
+  return { files: [...files], instruction: '## 施工签发与机器事实\n按具体文件核原请求与签发写界。机器报告只用于同一材料中其输入所覆盖的文件和行为，按 report_inputs 的路径和摘要核对原件。逐项阅读原报告的检查、失败及未执行状态。\n' + JSON.stringify(rows, null, 2) };
 }
 
 function acceptanceRowAt(blueprint: BlueprintRecord, pointer: string): BlueprintRecord | undefined {

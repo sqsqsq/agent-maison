@@ -1,7 +1,7 @@
 # component-assembly-coverage-closure Specification
 
 ## Purpose
-定义同一演进工作区内 Component closure 的输入绑定、需求与设计追溯、运行时与跨 CU 组合证据、确定性覆盖裁决和知识归位；复用 P1/P2 与既有 Feature 完成事实，只证明当前部件及精确绑定输入的闭环。
+定义同一演进工作区内 Component closure 的输入绑定、需求与设计追溯、运行时与跨 CU 组合证据、确定性覆盖裁决和知识归位；复用当前蓝图/CU 投影与共同施工事实，只证明当前部件及精确绑定输入的闭环。
 ## Requirements
 ### Requirement: Component closure projection has deterministic identity and input binding
 
@@ -28,9 +28,9 @@ The loader SHALL compute the closure artifact SHA-256 from raw bytes. The checke
 
 ### Requirement: Closure input set is component-bounded and reuses P2 completion truth
 
-P3's stable kernel MUST load one valid current P1 blueprint, consume its validated current-scope requirement traceability, and enumerate only canonical `<change_unit_id>/change-unit.yaml` subdirectories inside the same `<features_dir>/<blueprint_id>/` workspace. Input membership MUST NOT be delegated to a replaceable Provider. A CU without that blueprint ownership, a standalone Feature without `change_unit_ref`, a CU of another `blueprint_id` workspace (including an earlier evolution of the same `component_id`), a foreign component CU or an arbitrary Feature discovered by repository scan MUST NOT enter closure; CU/Feature observations and evidence are resolved only through the single Feature path SSOT under that workspace. The closure CLI `check-component-closure` and Skill command MUST address the workspace by `--blueprint <blueprint_id>`; `component_id` is verification output only.
+P3's stable kernel MUST load one valid current P1 blueprint, consume its validated current-scope requirement traceability, and enumerate only canonical `<change_unit_id>/change-unit.yaml` subdirectories inside the same `<features_dir>/<blueprint_id>/` workspace. Input membership MUST NOT be delegated to a replaceable Provider. A CU without that blueprint ownership, an original-request-only unit without formal CU membership, a CU of another `blueprint_id` workspace (including an earlier evolution of the same `component_id`), a foreign component CU or an arbitrary Feature discovered by repository scan MUST NOT enter closure; CU/Feature observations and evidence are resolved only through the single Feature path SSOT under that workspace. The closure CLI `check-component-closure` and Skill command MUST address the workspace by `--blueprint <blueprint_id>`; `component_id` is verification output only.
 
-Every CU enters the input set on one path. A CU whose owner `component_blueprint_ref` identity equals the current blueprint MUST resolve through the exact `resolveChangeUnitRef`, pass the existing P2 artifact, design and Feature construction projection gates, and requires `observeChangeUnitCompletion()=VALID` (projected from the single completion entry `assessFeature`). A CU still bound to an older blueprint identity has not been re-pointed in place: it MUST enter with `carry_forward: false`, contributes no provides or coverage, and its reasons MUST name the only re-point exit (the `/component-design` design hand-off readiness, `reconcileChangeUnitBlueprintRefs`) plus any existing P2 carry-forward failure explaining why it cannot be re-pointed; its Feature construction projection is not evaluated against the old blueprint. There is no second historical-CU path (no provenance-exempt validation, no separate Feature binding check). `ABSENT`, `INCOMPLETE` (with its uncovered obligations) and `INVALID` MUST remain distinct failing reasons. P3 MUST NOT write completion, ready, carry-forward or blueprint pointer state.
+The current original request SHALL identify its own child runs. A CU with the current exact owner reference resolves through the canonical CU reader and consumes the current CU design projection, authorization and shared completion disposition. `VALID` establishes the unit result and its real provide; draft state, old receipts and success of a different root do not. CUs with an unreconciled owner pointer enter with `carry_forward: false` and cannot contribute.
 
 An exact valid `supersedes` ref MAY retire the referenced CU from current obligations while preserving it as history. Conflicting superseders, hash mismatch or a supersedes cycle MUST fail closed; `revises` alone MUST NOT retire a CU. No semantic diff or migration registry may infer retirement.
 
@@ -149,38 +149,24 @@ A blueprint node that is purely current-state, has no target/delta change and is
 
 ### Requirement: Coverage resolves through existing Feature and evidence gates
 
-For every construction obligation, P3 MUST resolve the owner CU's deterministic Feature identity and canonical `predicate_mappings`, `provide_mappings` or `design_ref_mappings`. Implementation, symbol, test and verification refs MUST pass existing project-relative path and current consumer gates; arbitrary file existence, prose, Markdown checkboxes or provider booleans MUST NOT count as evidence.
+The stable assembly kernel SHALL derive each obligation's owner, design mapping and exact evidence identity from current blueprint/CU references and the authority `file#symbol`. Path and byte identity prove which input was used. A declared symbol, candidate completion hash or green tool envelope cannot prove that it ran.
 
-Completion MUST be verified by the existing workflow/track-derived `verifyFeatureCompletion()` chain. The stable kernel MUST first derive an obligation-specific evidence identity from the exact authority `file#symbol`, owner Feature and current raw hash; this identity alone MUST NOT count as execution evidence. UT/coverage, contract/API, build/runtime, visual/device and manual Providers MAY report only identities requested for their assigned rows. Before classifying an observation as current, the kernel MUST find a canonical same-Feature/phase `script-report.json` check with `id` equal to the exact symbol, `status=PASS`, and `affected_files` containing the exact project-relative file, then verify that report through a fresh existing phase-evidence-manifest, receipt pointer and VALID completion chain. The existing phase manifest output set SHALL bind `script-report.json`; no new evidence file type is introduced. Freshness alone is not binding: the authority `file#symbol`'s file MUST itself be a tracked input of that fresh manifest, recorded at exactly the bytes the evidence identity carries. To make that reachable, phase closure SHALL record every existing project-relative file named by a PASS check's `affected_files` as a manifest input; non-PASS checks, absent paths and paths outside the project root MUST NOT enter the evidence chain. Without this binding, editing an executed proof source while keeping the same symbol leaves every phase fresh and lets the old report keep endorsing the changed source. Missing execution, a failed check, an unbound report, stale/invalid report chain, arbitrary same-Feature observation, completion hash, screenshot filename or provider boolean MUST NOT cover another identity or obligation. P3 MUST NOT create a generic evidence registry. An unsupported or unresolvable evidence type remains an explicit gap/blocker.
+For a new work unit, the existing provider SHALL match the exact canonical authority file and symbol to a current actual tool input and an independently cited, successful native case observation from the scoped owner. A cross-unit row takes such an observation from the original parent's combination verification; separate child passes cannot supply it. A device row requires actual testing at that assigned level. Historical tool evidence retains its own read-only schema. No phase report, receipt or phase chain is required from a new work unit.
 
-Evidence level MUST match the obligation: unit/contract evidence MAY cover local logic or stable contracts; cross-module/CU behavior requires integration/combination evidence; UI refresh, lifecycle recovery and platform behavior require the UI/device/manual level assigned by blueprint/acceptance. Lower-level PASS MUST NOT waive an explicitly required higher layer.
+#### Scenario: Exact assembly evidence permits a current closure
 
-#### Scenario: Completion exists but mapping is fabricated
+- **WHEN** the current combined candidate has an independently cited native case that ran successfully, its exact declared authority file and symbol match, and the remaining assembly checks pass
+- **THEN** the existing formal component writer SHALL publish a passing closure using that current proof and retain the canonical evidence identity
 
-- **WHEN** a Feature completion is VALID but a closure row names a symbol/test not present in the bound Feature mapping or current consumer gate
-- **THEN** closure MUST fail the construction/evidence binding instead of trusting completion alone
+#### Scenario: Unit passes do not cover a missing combination case
 
-#### Scenario: Required device evidence cannot be replaced by UT
+- **WHEN** the child units are valid but the exact runtime or combination case has no current executed observation
+- **THEN** the combined result remains incomplete; separate unit passes, an authored path or a generic report verdict cannot fill the gap
 
-- **WHEN** a current UI lifecycle obligation explicitly requires device evidence but only UT evidence exists
-- **THEN** closure MUST remain failed/blocking and identify the missing device observation
+#### Scenario: The verified input changes after execution
 
-#### Scenario: Source symbol exists but no successful execution proves it
-
-- **WHEN** an evidence identity's file, symbol and source hash are current but no matching canonical PASS check exists in a fresh report/receipt/completion chain
-- **THEN** the default Provider MUST NOT claim that identity and closure MUST keep the obligation uncovered or invalid
-
-#### Scenario: PASS report names an authority file the fresh manifest never tracked
-
-- **WHEN** a canonical PASS check names the exact symbol and file, the phase manifest is intact and fresh and completion is VALID, but that authority file is not a tracked input of the manifest at the identity's recorded bytes
-- **THEN** the observation MUST NOT be classified as current and closure MUST keep the obligation uncovered
-
-#### Scenario: An executed proof source changes after its report
-
-- **WHEN** a project file recorded as a manifest input by a PASS check changes after that phase closed, while every symbol it exports stays the same
-- **THEN** the owning phase MUST become stale, its report MUST stop covering the obligation, and closure MUST fail
-
-> **Enforced by (P3 implementation):** `harness/scripts/utils/component-closure-evidence.ts`, `harness/scripts/utils/phase-closure-finalizer.ts`, `harness/scripts/utils/change-unit-feature-projection.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/check-component-closure.ts`
+- **WHEN** the observed case's input or tested artifact changes
+- **THEN** the old observation stops covering that identity; unaffected results remain eligible
 
 ### Requirement: Cross-view design must be both coherent and consumed
 
@@ -204,7 +190,7 @@ Terminology, contract version, state owner and failure semantics MUST remain con
 
 For each current-scope `flow_id`, P3 MUST preserve the P1 conditional model and map every applicable trigger, initial-load, state-owner, mutation, publication, subscription, consumer, recovery and lifecycle stable local ID/edge to current CU design refs, the matching local object/propagation edge in Feature `contracts.state_management`, implementation owner and that object's exact evidence identity. A flow-level mapping or common verification ref MUST NOT substitute for these local observations. Read-only/initial-load flows MUST NOT fabricate mutation, publication or subscription. When present, mutation MUST reach persistence/recovery and publication/invalidation; every publication MUST reach all affected consumers; subscriptions MUST prove snapshot/replay, ordering and cleanup; consumers MUST prove initial load and applicable update source; lifecycle/system/external triggers MUST prove idempotency, failure and recovery.
 
-When a flow's producer, state owner, consumer or recovery spans multiple CU/Features, P3 SHALL derive a combination obligation requiring one end-to-end scenario/use-case/integration/UI/device observation over the assembled path. Separate valid completions MUST NOT substitute for that observation. A consumer that remains stale, bypasses the state owner, or reads/writes a concrete provider outside the approved path MUST fail.
+When a flow spans more than one CU, P3 SHALL require an exact current parent observation for that shared edge or composition, with the same declared authority input and symbol as the executed case. Separate valid completions MUST NOT substitute for that observation. A consumer that remains stale, bypasses the state owner, or reads/writes a concrete provider outside the approved path MUST fail.
 
 #### Scenario: All CUs pass but UI remains stale
 
@@ -294,8 +280,8 @@ P3's canonical input enumeration, input binding, stable obligation/full-row deri
 
 | Seam Card | Definition | Consumer | Provider | required/optional | Missing behavior | Replacement/exit/conflict behavior | Authority and source rule |
 |---|---|---|---|---|---|---|---|
-| Automated construction evidence | Verified UT/coverage, contract/API, build/runtime observations keyed by obligation/evidence identity | coverage and assembly evaluator | existing static harness evidence adapters | required when an obligation assigns these layers; otherwise optional | required layer blocks; non-required absence is bounded degradation | replacement preserves observation protocol; exit drops observations and stales closure; hash/verdict conflict fails | exact PASS check in canonical script report plus fresh receipt/evidence manifest and VALID completion are authority; file/symbol/hash alone are not evidence |
-| UI/device/visual evidence | Verified observable UI, lifecycle, device or visual result keyed by scenario/flow obligation | runtime and user-visible coverage evaluator | existing static UI/device/visual adapters | required when blueprint/acceptance assigns this layer; otherwise optional | required layer blocks; optional absence is explicit degradation | replacement preserves observation protocol; exit drops observations; two authoritative contradictory observations fail | exact PASS check in the existing device/visual report chain and its fresh receipt/evidence manifest are authority; provider boolean is not |
+| Automated construction evidence | Verified UT/coverage, contract/API, build/runtime observations keyed by obligation/evidence identity | coverage and assembly evaluator | existing static harness evidence adapters | required when an obligation assigns these layers; otherwise optional | required layer blocks; non-required absence is bounded degradation | replacement preserves observation protocol; exit drops observations and stales closure; hash/verdict conflict fails | New work units use their current independently cited tool originals and the exact executed test source and case. Standalone tools and historical records retain their applicable phase evidence. |
+| UI/device/visual evidence | Verified observable UI, lifecycle, device or visual result keyed by scenario/flow obligation | runtime and user-visible coverage evaluator | existing static UI/device/visual adapters | required when blueprint/acceptance assigns this layer; otherwise optional | required layer blocks; optional absence is explicit degradation | replacement preserves observation protocol; exit drops observations; two authoritative contradictory observations fail | New work units use the selected device plan, its executed native case and the current package and device binding. Verification uses the native protocol's execution, verification and evidence axes. Historical tool reports remain readable. |
 | Human acceptance and risk | Authorized acceptance/refusal observation for explicit human gate or residual risk | final closure evaluator | existing manual/signature evidence adapter | required only for an explicit human/risk obligation; otherwise optional | required item blocks with owner/unlock condition | replacement must preserve authority identity; exit retains signed evidence but stales transient observation; conflicting authorities fail | existing signed/manual evidence and named authority are source; provider cannot self-sign |
 
 Providers MUST NOT select or omit canonical inputs, bind owners/evidence, claim an unrequested or same-Feature/different-obligation identity, delete obligations, set closure verdict, write canonical blueprint/CU/Feature facts, or modify Goal Mode events/receipt/evidence/completion. Every claimed identity MUST be rechecked against its exact authority ref/hash by the existing verifier before it can cover a row. Provider exit clears transient observations/cache and makes the derived closure stale; formal inputs and accepted evidence remain. No dynamic loader, plugin registry or provider ledger may be added.

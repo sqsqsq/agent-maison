@@ -1,5 +1,5 @@
 import type { HeadlessInvokePlan, AgentInvokeOptions, AgentInvokeResult } from './agent-invoke';
-import { invokeAgentHeadless, readProviderSessionId, providerSessionRebuildReason } from './agent-invoke';
+import { invokeAgentHeadless, readProviderSessionId, providerSessionRebuildReason, supportsNativeReadonlyInvocation } from './agent-invoke';
 import { invocationCompleted, invocationWaitingDetail } from './invocation-completion';
 import type { RunFenceToken, RunOwnerKind } from './goal-run-control';
 import type { UnattendedContract, GoalRunManifest } from './goal-manifest';
@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { assertFencedOwner } from './goal-run-control';
-import { executionRequestForInvoke, managedWriteRequestEnv, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, sessionExecutionDeadlineMs, type HandoffReference } from './session-execution-handoff';
+import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteRequestEnv, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, sessionExecutionDeadlineMs, type HandoffReference } from './session-execution-handoff';
 import { createCodexTerminalScanner, extractProviderSessionId, isProviderToolResult, resolveTerminalEventParser } from './codex-terminal-events';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import { problemIdentity, type CompletionEvaluation } from './goal-failure-classifier';
@@ -115,18 +115,22 @@ export interface WorkUnitExecutionControls {
 export function workUnitExecutionRole(context: Pick<WorkUnitExecutionContext, 'phase' | 'executionRole'>, purpose?: string): 'author' | 'verifier' {
   if (context.executionRole) return context.executionRole;
   const responsibility = purpose ?? context.phase;
-  return ['questioning', 'vision_canary', 'vision-canary', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'review'].includes(responsibility)
+  return ['questioning', 'vision_canary', 'vision-canary', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier', 'review'].includes(responsibility)
     || responsibility.endsWith('-verifier-format-repair') ? 'verifier' : 'author';
 }
 
 export function workUnitNativeReadonly(context: Pick<WorkUnitExecutionContext, 'phase'>, purpose?: string): boolean {
-  return ['questioning', 'vision_canary', 'vision-canary', 'initial-design-questioning', 'design-repair-questioning'].includes(purpose ?? context.phase);
+  return ['questioning', 'vision_canary', 'vision-canary', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier'].includes(purpose ?? context.phase)
+    || ['initial-design-expectations', 'initial-design-comparison'].includes(context.phase)
+    || context.phase === 'work-unit-verifier';
 }
 
 export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: string, projectRoot?: string): Partial<WorkUnitExecutionContext> {
   const origin = projectRoot && manifest.delivery_origin && (manifest.delivery_origin.feature !== manifest.feature || manifest.delivery_origin.run_id !== manifest.run_id)
     ? (require('./delivery-origin') as typeof import('./delivery-origin')).originalDeliveryForManifest(projectRoot, manifest) : undefined;
-  const { write_mode, approval_mode, allowed_tools } = effectiveHeadlessUnattended(origin?.unattended ?? manifest.unattended);
+  const declared = origin?.unattended ?? manifest.unattended;
+  const { write_mode, approval_mode, allowed_tools } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
+    ? declared : effectiveHeadlessUnattended(declared);
   const deadline = origin?.user_deadline_at ?? manifest.user_deadline_at;
   return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}) },
     ...(deadline ? { user_deadline_at: deadline } : {}),
@@ -176,11 +180,12 @@ function stoppedBeforeExecution(context: WorkUnitExecutionContext, controls?: Wo
 /** Derive the actual author unit from existing requests and design transaction originals. */
 export function authorUnit(context: WorkUnitExecutionContext, events: ReturnType<typeof loadAuthoritativeEvents>, before: number): string | undefined {
   if (context.phase === 'design-publication-author') return `story:${context.feature}`;
-  if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author') return 'implementation';
+  if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author' && context.phase !== 'work-unit-author') return 'implementation';
   try {
     const manifest = loadGoalRunManifestFromRun(context.projectRoot, context.runId, { feature: context.feature });
     if ('initial_design' in manifest && manifest.feature === context.feature && manifest.run_id === context.runId) return `design-root:${context.feature}`;
   } catch { /* A legacy design repair can still be identified by its original transaction. */ }
+  if (context.phase === 'work-unit-author') return 'implementation';
   if (context.phase !== 'design-repair-author') return undefined;
   type DesignEvent = (typeof events)[number] & {
     stage?: unknown; handoff_context?: HandoffReference; blueprint_id?: unknown; signature?: unknown;
@@ -368,14 +373,21 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       if (type === 'error' || type === 'turn.failed' || type === 'result' && record.is_error === true
         || type === 'system' && record.subtype === 'api_retry') environmentDiagnostic = JSON.stringify(record);
     } }, resolveTerminalEventParser(context.adapter)) : null;
-    let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke({ ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel }, invocation.cwd, { ...options,
+    const readonly = workUnitNativeReadonly(context)
+      && (supportsNativeReadonlyInvocation(context.adapter) || !hasReadonlySnapshotScope(originalRequest?.request));
+    const plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
+    if (readonly && context.adapter === 'deepseek-harness' && !plan.readonlyInvocation) {
+      plan.readonlyInvocation = true;
+      plan.argv = [...plan.argv, '--patch', path.resolve(context.frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml')];
+    }
+    let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke(plan, invocation.cwd, { ...options,
       extraEnv: { ...options.extraEnv, ...managedWriteRequestEnv(context.runDir, originalRequest) },
       providerSessionId: context.provider_session_id,
       userDeadlineAt: context.user_deadline_at,
       ...(Number.isFinite(toolDeadline) ? { deadlineMs: toolDeadline, timeoutMs: Math.max(1, toolDeadline - Date.now()) } : {}),
       authorization: context.authority,
       executionRole: workUnitExecutionRole(context),
-      readonlyInvocation: workUnitNativeReadonly(context),
+      readonlyInvocation: readonly,
       ...(controls?.signal ? { signal: controls.signal } : {}),
       onObservation: observation => {
         options.onObservation?.(observation);

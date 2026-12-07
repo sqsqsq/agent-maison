@@ -6,8 +6,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { withRuntimeTest } from './runtime-test-control';
-import { prepareSessionCliProject } from './session-cli-project';
+import { provisionFrameworkUnder, writeHostFile } from './real-chain-host';
 import { readSessionExecution, sessionEvents } from '../../scripts/utils/session-execution-handoff';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 
 function args(root: string): string[] {
   const harness = path.join(root, 'framework/harness');
@@ -32,7 +33,17 @@ export async function junctionSessionCli(): Promise<void> {
   const root = path.join(container, 'actual project'), alias = path.join(container, 'alias project');
   const previousTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
   try {
-    prepareSessionCliProject(root, 'claude', false, 'coding', { linkDependencies: true });
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, '.trust');
+    const { frameworkRoot } = provisionFrameworkUnder(root, { linkDependencies: true });
+    const requirement = '完成区间约束需求。低于下界返回下界，超过上界返回上界。';
+    writeHostFile(root, 'framework.config.json', JSON.stringify({ schema_version: '1.1', project_name: 'Session CLI',
+      active_workflow: 'obligation-driven', project_profile: { name: 'hmos-app' }, materialized_adapters: ['claude'] }));
+    writeHostFile(root, 'framework.local.json', JSON.stringify({ schema_version: '1.0', agent_adapter: 'claude' }));
+    writeHostFile(root, 'CLAUDE.md', '# Session CLI fixture\n');
+    writeHostFile(root, '.claude/commands/goal-mode.md', '# Goal Mode\n');
+    writeHostFile(root, 'doc/requirement.md', requirement);
+    prepareInitialDesignRun({ projectRoot: root, frameworkRoot, feature: 'clamp', runId: 'session-cli', adapter: 'claude',
+      requirement, requirementSourceFiles: ['doc/requirement.md'] });
     fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const runRelative = 'doc/features/clamp/goal-runs/session-cli';
     const runDir = path.join(root, runRelative), aliasRun = path.join(alias, runRelative);

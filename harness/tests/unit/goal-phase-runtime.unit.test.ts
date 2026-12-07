@@ -1,16 +1,22 @@
 import { beginUnitCase, runUnitCasesAsync } from '../utils/unit-cases';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { AttendedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, DetachedGoalPhaseExecutor, validateWorkUnitExecutionContext, PHASE_EXECUTION_CONTEXT_FORBIDDEN_FIELDS, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { GoalPhaseRuntime } from '../../scripts/utils/goal-phase-runtime';
-import { writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
-import { enrichOutcomesWithProjection } from '../../scripts/goal-phase-runtime';
+import { readExecutionRequestOriginal, writePhaseExecutionRequestMaterial, type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
+import { __testing_setInvokeAgent, enrichOutcomesWithProjection } from '../../scripts/goal-phase-runtime';
 import { projectCanonicalLifecycle } from '../../scripts/utils/goal-canonical-lifecycle';
 import type { HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { recordDesignRepairInvocation } from '../../scripts/utils/design-repair-unattended';
 import { invocationCompleted } from '../../scripts/utils/invocation-completion';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { buildGoalManifestFromInput, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { captureWorkUnitCandidate, readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
+import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
+import { clearFrameworkConfigCache } from '../../config';
+import { adapterModelBinding } from '../../scripts/utils/adapter-model';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 interface Case { name: string; run: () => void | Promise<void> }
@@ -65,13 +71,287 @@ const cases: Case[] = [                      {
       assert(!/runHarnessPhase|assessFeature|phase_verdict|writeReceiptScaffold/.test(executor),
         'executor owns a gate or lifecycle transition');
       assert(!/while\s*\(!phaseDone\)/.test(processRuntime)
-        && /\bconst readWork = \([^)]*\) =>/.test(processRuntime)
-        && /while \(!halted && !dryRun\)[\s\S]*?\breadWork\(\)/.test(processRuntime),
-        'runtime must use current unit facts without retaining the retired phase-attempt queue');
+        && !processRuntime.includes('currentWork:')
+        && /await this\.constructWorkUnit\(/.test(processRuntime)
+        && /await runtime\.constructWorkUnit\(/.test(processRuntime),
+        'request and admitted CU must use the same construction entry');
       assert(processRuntime.includes('GoalPhaseRuntime') && processRuntime.includes('DetachedGoalPhaseExecutor'),
         'detached runtime is not wired through the shared runtime/executor boundary');
       assert(!executor.includes('--rebaseline-to') && !supervisor.includes('--rebaseline-to'),
         'executor or supervisor can construct management rebaseline');
+    },
+  },
+  {
+    name: 'saved feedback resumes both drivers once and stops under the original control conditions',
+    run: async () => {
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const saved = observations.readIndependentRequestExpectations;
+      const expected = { source_ref: 'doc/requirement.md', initial_state: 'Card exists',
+        action: 'Tap Done on failure', expected_result: 'Add Card page', close_condition: 'Done opens Add Card then Back opens Home' };
+      const other = { ...expected, action: 'Request status banner', expected_result: 'Status shown', close_condition: 'Banner displays status' };
+      let scoped = [expected];
+      Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: scoped, sources: [], interpretations: [],
+        invokeId: 'source-original', providerSessionId: 'source-witness' }) });
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const fakeNative = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+      const normalInvoke = fakeNative.invokeAgentHeadless;
+      const scenarios = [
+        { ownerKind: 'session', action: 'repair', limit: 1 },
+        { ownerKind: 'process', action: 'repair', limit: 1 },
+        { ownerKind: 'process', action: 'repair', limit: 1, requirement: '本次不要修复历史遗留的埋点问题，只做银行搜索' },
+        { ownerKind: 'session', action: 'repair', limit: 1, requirement: '搜索框只检查输入长度不超过20位' },
+        { ownerKind: 'process', action: 'no-progress', limit: 2 },
+        { ownerKind: 'process', action: 'cannot', limit: 1 },
+        { ownerKind: 'process', action: 'cancel', limit: 0 },
+        { ownerKind: 'process', action: 'observe-only', limit: 0 },
+        { ownerKind: 'process', action: 'observe-missing', limit: 0 },
+        { ownerKind: 'process', action: 'changed-observations', limit: 3 },
+        { ownerKind: 'process', action: 'authorization-declined', limit: 1 },
+        { ownerKind: 'process', action: 'local-design', limit: 1 },
+        { ownerKind: 'process', action: 'other-design', limit: 1 },
+      ] as const;
+      try { for (const scenario of scenarios) {
+        const { ownerKind, action, limit } = scenario;
+        const verifyOnly = action === 'observe-only' || action === 'observe-missing';
+        scoped = action === 'authorization-declined' ? [expected, other] : [expected];
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'work-unit-feedback-')));
+        let owner: WorkUnitExecutionContext['owner'] | undefined;
+        const manifest = { ...buildGoalManifestFromInput({ feature: 'demo', run_id: 'run-1', adapter: 'codex',
+          requirement: 'requirement' in scenario ? scenario.requirement : verifyOnly ? '先帮我验一下现在的包，别动代码' : 'Keep card and fix return page.',
+          adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' } }, { projectRoot: root }),
+          initial_design: { completion_target: 'feature', requested_results: ['Keep card'], requested_phases: verifyOnly ? ['review'] : [] } } as InitialDesignGoalManifest;
+        delete (manifest as Partial<InitialDesignGoalManifest>).start_phase;
+        delete (manifest as Partial<InitialDesignGoalManifest>).end_phase;
+        const runDir = path.resolve(root, manifest.report_dir);
+        const save = (file: string, text: string) => {
+          fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, 'utf8');
+        };
+        const write = (file: string, text: string) => save(path.join(root, file), text);
+        const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({
+          ts: new Date().toISOString(), run_id: manifest.run_id, ...event,
+        }) + '\n');
+        const events = () => fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row));
+        const source = 'app/result.ets';
+        const second = 'app/banner.ets';
+        try {
+          write('framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'Fixture', project_profile: { name: 'hmos-app' },
+            architecture: { outer_layers: [{ id: 'app', can_depend_on: [], intra_layer_deps: 'forbid' }],
+              module_inner_layers: ['shared'], inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets' } }));
+          write('doc/requirement.md', expected.close_condition);
+          write(source, 'export const page = "Bank List";');
+          if (scoped.length > 1) write(second, 'export const banner = "Hidden";');
+          if (action.endsWith('design')) write('doc/features/demo/blueprint/component-blueprint.yaml', JSON.stringify({
+            blueprint_id: 'demo', design_views: [{ view_id: 'development', nodes: [{ node_id: 'return', acceptance: { criteria: [] },
+              provenance: { evidence_strength: 'authoritative', source_ref: 'doc/requirement.md' } }] }],
+          }));
+          save(path.join(runDir, 'manifest.json'), JSON.stringify(manifest));
+          save(path.join(runDir, 'events.jsonl'), '');
+          const control = ensureRunControl(runDir, manifest.run_id);
+          const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: ownerKind, owner_id: 'runner', pid: process.pid });
+          assert(acquired.ok, 'owner fence missing');
+          owner = { ...acquired.token, kind: ownerKind };
+          emit({ type: 'run_start' });
+          emit({ type: 'work_unit_start', phase: 'work-unit-author' });
+          const proof = (phase: string, id: string, sid: string, material: unknown) => {
+            const request = context({ phase, attemptId: id, owner, projectRoot: root, frameworkRoot, runDir, reportDir: manifest.report_dir,
+              adapterModel: adapterModelBinding(manifest.adapter_model_pin), authority: { write_mode: 'full-access', approval_mode: 'never' },
+              workInput: { material: { purpose: phase, segments: [material] } } });
+            const role = phase === 'work-unit-author' ? 'author' : 'verifier';
+            const issued = writePhaseExecutionRequestMaterial({ context: request, issuedAt: new Date().toISOString(), invokeId: id,
+              purpose: phase, gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: {
+                feature: manifest.feature, projectRoot: root, executionRole: role, domains: [], phaseOrder: [],
+                diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['app'],
+              } });
+            emit({ type: 'agent_invoke_start', phase, purpose: phase, invoke_id: id, handoff_request: issued.reference });
+            save(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: sid }) + '\n');
+            emit({ type: 'agent_invoke_end', phase, invoke_id: id, provider_session_id: sid,
+              exit_code: 0, status: 'passed', readonly_enforced: role === 'verifier', completion_observed: true });
+            return issued;
+          };
+          const evidence = (id: string, status: 'counterexample' | 'satisfied' | 'missing_evidence', actual: string) => {
+            const candidate = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
+            const saved = proof('work-unit-verifier', id, 'independent-' + id, { candidate_sha256: candidate, tools: [],
+              required_operations: [], expectations: scoped });
+            const file = path.join(path.dirname(saved.reference.path), 'construction-output.txt');
+            const result = { expectation: 0, status, actual, evidence: status === 'missing_evidence' ? [] : [source + '#' + fs.readFileSync(path.join(root, source), 'utf8')] };
+            const secondary = scoped.length > 1 ? fs.readFileSync(path.join(root, second), 'utf8') : undefined;
+            const bytes = JSON.stringify({ results: [result, ...(secondary ? [{ expectation: 1,
+              status: secondary.includes('Shown') ? 'satisfied' : 'counterexample', actual: secondary, evidence: [second + '#' + secondary] }] : [])] });
+            save(path.join(runDir, file), bytes);
+            save(path.join(runDir, path.dirname(saved.reference.path), 'design-result.json'), JSON.stringify({ outcome: { ok: true, invokeId: id, output: bytes } }));
+            emit({ type: 'work_unit_evidence', phase: 'work-unit-verifier', invoke_id: id,
+              candidate_sha256: candidate, original: { path: file, sha256: createHash('sha256').update(bytes).digest('hex') } });
+          };
+          proof('work-unit-author', 'work-unit-author-i1', 'original-author', {
+            candidate_sha256: captureWorkUnitCandidate(root, manifest.feature, manifest.run_id), feedback: [], no_progress: 0, decisions: '',
+          });
+          const initialStatus = action === 'observe-missing' ? 'missing_evidence' : 'counterexample';
+          evidence('work-unit-verifier-i2', initialStatus, initialStatus === 'counterexample' ? 'Done opens Bank List' : 'Required device observation did not execute');
+          assert(readWorkUnitCompletion(root, manifest.feature, manifest.run_id)?.workUnitResults[0]?.status === initialStatus,
+            'saved evidence did not yield the wrong-page result');
+          const pre = events().length;
+          await runGoalModeSessionStep({ projectRoot: root, frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
+            runMode: 'attended', adapter: 'codex', action: 'observe' });
+          assert(events().length === pre, 'passive observation changed the run or dispatched work');
+          let repairs = 0;
+          let offered: IssuedSessionExecution | undefined;
+          const native: typeof normalInvoke = async (plan, _cwd, opts) => {
+            assert(opts?.providerSessionId === 'original-author', 'feedback did not reach the original native identity: '
+              + JSON.stringify({ id: opts?.providerSessionId, supplied: offered?.request.context.provider_session_id, prompt: plan.stdin?.split('\n').at(-1) }));
+            assert(plan.stdin?.includes(expected.close_condition) && (repairs || plan.stdin.includes('Done opens Bank List')), 'original result and closing observation were omitted');
+            const outcome = action === 'cannot' || action === 'authorization-declined' ? { cannot_continue: [{ expectation: 0,
+              attempted: 'Tried the authorized route', reason: 'Missing authority for the shared navigation', responsibility: 'authorization' }] }
+              : action.endsWith('design') ? { cannot_continue: [{ expectation: 0, attempted: 'Checked the current flow contract',
+                reason: 'The accepted design itself points to Bank List', responsibility: 'local_design',
+                design_ref: action === 'local-design' ? 'view:development/node:return' : 'view:development/node:unowned' }] } : {};
+            const text = [{ type: 'thread.started', thread_id: 'original-author' },
+              { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(outcome) } },
+              { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+            const id = String(opts.extraEnv?.MAISON_GOAL_ATTEMPT);
+            if (id.length) save(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), text);
+            opts.beforeSpawn?.();
+            if (action === 'repair') {
+              write(source, 'export const page = "Add Card";');
+              evidence('mechanical-confirmation', 'satisfied', expected.close_condition);
+            }
+            if (action === 'changed-observations') {
+              const pages = ['Crash', 'Bank List', 'Add Card'];
+              write(source, `export const page = "${pages[repairs]}";`);
+              evidence('mechanical-observation-' + repairs, repairs < 2 ? 'counterexample' : 'satisfied', 'Done produces ' + pages[repairs]);
+            }
+            if (action === 'authorization-declined') {
+              write(second, 'export const banner = "Shown";');
+              evidence('mechanical-updated-other', 'counterexample', 'Done opens Bank List');
+            }
+            repairs++;
+            return { exitCode: 0, stdout: text, stderr: '', command: plan.label,
+              completion_observed: true, provider_session_id: 'original-author' };
+          };
+          __testing_setInvokeAgent(native);
+          Object.assign(fakeNative, { invokeAgentHeadless: native });
+          const runtime = new GoalPhaseRuntime(ownerKind === 'session' ? { sessionHandoff: { onRequest: request => { offered = request; } } }
+            : action === 'cancel' ? { executionControls: { signal: AbortSignal.abort('test cancellation') } } : {});
+          const first = await runtime.constructWorkUnit(manifest, root, frameworkRoot, owner, emit);
+          if (ownerKind === 'session') {
+            assert(first.status === 'handoff' && offered, `${manifest.requirement}: ${JSON.stringify(first)}`);
+            const bound = offered as IssuedSessionExecution;
+            const result = await runGoalModeSessionStep({ projectRoot: root, frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
+              runMode: 'attended', adapter: 'codex', action: 'execute', requestPath: path.resolve(runDir, bound.reference.path) });
+            assert(result.status !== 'waiting', JSON.stringify(result));
+          } else {
+            assert(first.status === (action === 'repair' || action === 'changed-observations' ? 'complete' : action === 'observe-only' ? 'verified' : 'wait'),
+              `${manifest.requirement}: ${JSON.stringify(first)}`);
+            if (action === 'no-progress') assert(first.noProgress, JSON.stringify(first));
+            if (action === 'cannot') assert(first.detail.includes('Missing authority for the shared navigation'), first.detail);
+            if (action === 'observe-missing') assert(first.detail.includes('Required device observation did not execute'), first.detail);
+            if (action === 'local-design') assert(first.design?.[0].ref === 'view:development/node:return'
+              && first.design[0].result.expectation.close_condition === expected.close_condition, JSON.stringify(first));
+            if (action === 'other-design') assert(!first.design, 'an out-of-scope design was forwarded to a writer');
+          }
+          assert(repairs === limit, `${action} used ${repairs} author requests, expected ${limit}`);
+          if (action === 'repair') assert(fs.readFileSync(path.join(root, source), 'utf8').includes('Add Card'), 'native author did not make the repair');
+          assert(events().filter(row => row.type === 'agent_invoke_start' && row.phase === 'work-unit-author').length === limit + 1, 'duplicate author dispatch');
+          if (limit) assert(!!readExecutionRequestOriginal(runDir, 'work-unit-author-i3')?.request.context.provider_session_id, 'original author identity missing from feedback request');
+        } finally {
+          if (owner) releaseRunOwner(runDir, owner);
+          __testing_setInvokeAgent(null);
+          Object.assign(fakeNative, { invokeAgentHeadless: normalInvoke });
+          clearFrameworkConfigCache();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      } } finally { Object.assign(observations, { readIndependentRequestExpectations: saved }); }
+    },
+  },
+  {
+    name: 'an attended independent execution uses its issued adapter and returns next to the delivery adapter',
+    run: async () => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'independent-model-handoff-')));
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const model = 'claude-opus-4-5';
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const oldExpectations = observations.readIndependentRequestExpectations;
+      const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+      const oldInvoke = native.invokeAgentHeadless;
+      const manifest = { ...buildGoalManifestFromInput({ feature: 'independent-pin', run_id: 'native-pin-1', adapter: 'codex',
+        requirement: 'Confirm the visible result.', adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' } }, { projectRoot: root }),
+        initial_design: { completion_target: 'feature', requested_results: ['Confirm the visible result'], requested_phases: ['review'] } } as InitialDesignGoalManifest;
+      delete (manifest as Partial<InitialDesignGoalManifest>).start_phase;
+      delete (manifest as Partial<InitialDesignGoalManifest>).end_phase;
+      const runDir = path.resolve(root, manifest.report_dir);
+      const local = path.join(root, 'framework.local.json');
+      const save = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value) + '\n', 'utf8');
+      let owner: WorkUnitExecutionContext['owner'] | undefined;
+      try {
+        fs.mkdirSync(runDir, { recursive: true });
+        save(path.join(runDir, 'manifest.json'), manifest);
+        const settings = path.join(root, 'settings.json');
+        save(settings, {});
+        save(local, { schema_version: '1.0', independent_verifier: {
+          adapter: 'claude', value: model, source: 'user', provider: 'anthropic', config_source: settings,
+        } });
+        const expectation = { source_ref: 'requirement', initial_state: 'ready', action: 'open result', expected_result: 'visible', close_condition: 'confirm output' };
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({
+          items: [expectation], sources: [], interpretations: [], invokeId: 'request-original', providerSessionId: 'source-context',
+        }) });
+        const control = ensureRunControl(runDir, manifest.run_id);
+        const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'selector' });
+        assert(acquired.ok, 'fixture requires an active attended owner');
+        owner = { ...acquired.token, kind: 'session' };
+        const log = path.join(runDir, 'events.jsonl');
+        const emit = (event: Record<string, unknown>) => fs.appendFileSync(log, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+        emit({ type: 'run_start', run_id: manifest.run_id });
+        let own: IssuedSessionExecution | undefined;
+        const runtime = new GoalPhaseRuntime({ sessionHandoff: { onRequest: request => { own = request; } } });
+        const result = await runtime.constructWorkUnit(manifest, root, frameworkRoot, owner, emit);
+        assert(result.status === 'handoff' && own && own.request.context.adapter === 'claude'
+          && own.request.context.phase === 'work-unit-verifier', JSON.stringify(result));
+        const issued = own as IssuedSessionExecution;
+        save(local, { schema_version: '1.0', independent_verifier: { adapter: 'codex', value: 'gpt-5.5', source: 'user' } });
+        const execution: typeof oldInvoke = async (plan, _cwd, options) => {
+          assert(plan.adapterName === 'claude' && plan.modelBinding === issued.request.context.adapterModel && options?.readonlyInvocation === true,
+            'attended execution must use the issued independent binding');
+          options.beforeSpawn?.();
+          const sid = 'authoritative-independent-sid';
+          const report = JSON.stringify({ results: [{ expectation: 0, status: 'missing_evidence', actual: 'No current observation', evidence: [] }] });
+          const raw = [{ type: 'system', subtype: 'init', session_id: sid }, { type: 'result', subtype: 'success', session_id: sid, result: report }]
+            .map(record => JSON.stringify(record)).join('\n') + '\n';
+          fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: sid,
+            completion_observed: true, readonly_enforced: true };
+        };
+        Object.assign(native, { invokeAgentHeadless: execution });
+        const received = await runGoalModeSessionStep({ projectRoot: root, frameworkRoot, feature: manifest.feature, adapter: 'claude',
+          runId: manifest.run_id, runMode: 'attended', action: 'execute', requestPath: path.resolve(runDir, issued.reference.path) });
+        assert(received.status === 'passed', JSON.stringify(received));
+        assert(/--adapter['"]?\s+['"]?codex/.test(String(received.next_command)), 'next must use the delivery adapter');
+      } finally {
+        if (owner) releaseRunOwner(runDir, owner);
+        Object.assign(native, { invokeAgentHeadless: oldInvoke });
+        Object.assign(observations, { readIndependentRequestExpectations: oldExpectations });
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: 'ended CodeAgent call rebuilds the same unit from current candidate and original feedback',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'work-unit-rebuild-'));
+      try {
+        const runDir = path.join(root, 'run-1');
+        fs.mkdirSync(runDir);
+        const old = context({ projectRoot: root, runDir, adapter: 'codeagent', phase: 'work-unit-author', attemptId: 'i1' });
+        const { reference } = writePhaseExecutionRequestMaterial({ context: old, invokeId: 'work-unit-author-i1',
+          purpose: old.phase, issuedAt: new Date().toISOString(), gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null });
+        fs.writeFileSync(path.join(runDir, 'events.jsonl'), [
+          { type: 'agent_invoke_start', phase: old.phase, invoke_id: 'work-unit-author-i1', handoff_request: reference },
+          { type: 'agent_invoke_end', phase: old.phase, invoke_id: 'work-unit-author-i1', status: 'passed', exit_code: 0 },
+        ].map(row => JSON.stringify(row)).join('\n') + '\n');
+        const next = context({ ...old, attemptId: 'i2', instruction: 'Current candidate. Feedback and original closing condition.' });
+        const resumed = observeWorkUnitProviderSession(next);
+        assert(!('status' in resumed) && !resumed.provider_session_id && resumed.instruction?.includes(next.instruction!)
+          && resumed.instruction.includes('provider_session_resume_unsupported'), 'CodeAgent must rebuild the same unit after verified settlement');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
   {

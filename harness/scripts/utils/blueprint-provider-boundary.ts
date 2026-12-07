@@ -18,7 +18,6 @@ export const STATIC_BLUEPRINT_PROVIDERS = [
   'current-facts-discovery',
   'se-manual-contracts',
   'app-design-lens',
-  'independent-design-questioning',
   'conventions-knowledge',
   'component-assets',
 ] as const;
@@ -45,10 +44,6 @@ const STATIC_PROVIDER_SOURCE_RULES: Record<string, { authority_rule: string; sou
   'app-design-lens': {
     authority_rule: 'Lens is not fact authority and cannot override inputs.',
     source_rule: 'Projection cites inputs, viewpoint contract, and lens rule version.',
-  },
-  'independent-design-questioning': {
-    authority_rule: 'Questioning is not fact or decision authority.',
-    source_rule: 'Answers cite isolated blueprint, evidence package, and registered external inputs.',
   },
   'conventions-knowledge': {
     authority_rule: 'Project conventions are stable knowledge input, not current-code authority.',

@@ -37,7 +37,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   let design: ReturnType<typeof readDesignVerificationRequest> | undefined;
   if (options.requestFile) {
     if (options.sessionRef) throw new Error('编译的 --request-file 已绑定原生来源');
-    design = readDesignVerificationRequest(projectRoot, frameworkRoot, options.requestFile, { targets: options.targets, compile: !options.architectureOnly });
+    design = readDesignVerificationRequest(projectRoot, frameworkRoot, options.requestFile, { targets: options.targets, compile: !options.architectureOnly, reportDir: options.reportDir });
     intake = design.intake;
     intakeGap = design.source.originGap;
   } else {
@@ -53,7 +53,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
       }
     } catch (error) { intakeGap = String(error); }
   }
-  const files = ([...new Set([...(design?.targets ?? intake?.targets ?? []), ...(options.targets ?? [])])]).map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, 'architecture target')).replace(/\\/g, '/'));
+  const files = ([...new Set([...(design?.targets ?? intake?.targets ?? []), ...(design?.managed ? [] : options.targets ?? [])])]).map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, 'architecture target')).replace(/\\/g, '/'));
   const requestFile = design && path.relative(projectRoot, design.file).replace(/\\/g, '/');
   const contentFingerprint = requestTargetFingerprint(projectRoot, files);
   const architectureAnalyzed = files.filter(file => /\.(?:ets|[cm]?[jt]sx?)$/.test(file) && fs.existsSync(path.resolve(projectRoot, file)) && fs.statSync(path.resolve(projectRoot, file)).isFile()).length;
@@ -107,7 +107,8 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   if (intake) intake = { ...intake, targets: files, content_fingerprint: contentFingerprint };
   const comparison = compareRequestContent(projectRoot, design?.baseline);
   const contentImpact = intake ? deriveContentImpact(projectRoot, intake, design?.baseline, comparison) : undefined;
-  const acceptance = design?.blueprint && selectBlueprintRequestContent(design.blueprint).acceptance as unknown as AcceptanceSpec | undefined;
+  const acceptance = design?.managed ? design.acceptance
+    : design?.blueprint && selectBlueprintRequestContent(design.blueprint).acceptance as unknown as AcceptanceSpec | undefined;
   const device = acceptance && requestTestingScope(projectRoot, intake, acceptance, design!.binding!.acceptance_ids, design?.baseline);
   const families = new Set(contentImpact?.filter(impact => !impact.excluded_by_user).map(impact => impact.verification_family));
   if (device?.required) families.add('testing');

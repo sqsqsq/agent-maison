@@ -159,6 +159,7 @@ export interface FrameworkLocalConfig {
   device?: FrameworkLocalConfigDevice;
   /** plan 9c3d7e1a §5.5：无人值守设计修复的预授权。原样保留（同 adapters），取值由 resolveUnattendedB1Repair 在消费点判。 */
   design_repair?: { unattended_b1?: unknown };
+  independent_verifier?: import('./goal-manifest').AdapterModelPin;
 }
 
 export type AgentAdapterSource = 'local' | 'project_legacy' | 'fallback';
@@ -208,6 +209,11 @@ function validateLocalSchema(parsed: unknown): FrameworkLocalConfig {
   const out: FrameworkLocalConfig = { schema_version: LOCAL_SCHEMA_VERSION };
   if (typeof raw.agent_adapter === 'string' && raw.agent_adapter.trim()) {
     out.agent_adapter = raw.agent_adapter.trim();
+  }
+  if (raw.independent_verifier !== undefined) {
+    const value = raw.independent_verifier;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('[framework-local-config] independent_verifier 必须是模型配置对象');
+    out.independent_verifier = value as FrameworkLocalConfig['independent_verifier'];
   }
   // plan 4e6fb3b6 §6.1：adapters 原样保留（JSON 深拷贝），只要求是对象；不是对象按未配置丢弃，不抛错。
   if (raw.adapters && typeof raw.adapters === 'object' && !Array.isArray(raw.adapters)) {

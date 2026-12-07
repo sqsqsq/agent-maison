@@ -7,7 +7,7 @@ TBD - created by archiving change skill-contracts-assess. Update Purpose after a
 
 ## Requirements
 ### Requirement: Feature skills publish versioned machine-readable contracts
-The framework SHALL provide versioned `skills/feature/<skill>/contract.yaml` contracts for all active feature skills; the legacy inventory of seven includes change-lite only for old change/exit runs. Each phase contract SHALL declare produced artifacts, verifier/check
+The framework SHALL provide versioned `skills/feature/<skill>/contract.yaml` contracts for all active feature skills; the legacy inventory of seven includes change-lite only for old change/exit runs. Each professional method's contract SHALL declare its actual produced artifacts, verifier/check
 providers, and capability declarations. A capability SHALL declare its ID, quality
 axis, input IDs, obligation applicability, optional named applicability provider, and
 `on_missing` policy. Each input SHALL be an ID plus ordered structured artifact/derive
@@ -55,7 +55,7 @@ Design-only projection SHALL skip componentProjectionErrors that depends on futu
 
 spec and plan SHALL directly consume existing typed acceptance, construction and use-case content from artifacts or registered blueprint providers, preserving its canonical authority and binding. They SHALL only fill content missing within their responsibility and SHALL NOT manually recreate existing authoritative design. Changes to already declared authority SHALL return to the original design owner. Narrative formatting checks SHALL apply only to narrative outputs requested in required_outputs for composable calls; they SHALL NOT cause empty spec.md or plan.md placeholders. Semantic, source, write-set, visual, runtime and mapping checks MUST remain active when applicable. A design-only request MUST NOT start implementation.
 
-Normal design handoff SHALL NOT materialize Feature files. Spec SHALL write its acceptance output from derived design and real UI supplementation; plan SHALL generate the entire Feature contracts.change_unit with canonical identity and complete ID-only implementation/test mappings. When the current legal CU projection contains use-cases@1, or use-cases.yaml already exists, plan required_outputs SHALL require the real use-cases.yaml file for business UT consumption. The file SHALL start from normalized design use cases and MAY only receive non-conflicting supplementation. Projection absence and file absence alone SHALL not introduce an empty file obligation. Existing source-stamped files SHALL use the same authoritative alignment; identity refresh SHALL preserve supplementary bytes only when design/CU contract content is unchanged, otherwise return to the responsible stage without merging.
+Normal design handoff provides the machine blueprint, its same-revision eight-section projection and the selected design slice. It SHALL NOT require a separate Feature spec or plan before shared construction. The following artifact rules apply to explicit spec or plan methods. Spec SHALL write its acceptance output from derived design and real UI supplementation; plan SHALL generate the entire Feature contracts.change_unit with canonical identity and complete ID-only implementation/test mappings. When the current legal CU projection contains use-cases@1, or use-cases.yaml already exists, plan required_outputs SHALL require the real use-cases.yaml file for business UT consumption. The file SHALL start from normalized design use cases and MAY only receive non-conflicting supplementation. Projection absence and file absence alone SHALL not introduce an empty file obligation. Existing source-stamped files SHALL use the same authoritative alignment; identity refresh SHALL preserve supplementary bytes only when design/CU contract content is unchanged, otherwise return to the responsible stage without merging.
 
 Without a real ui-spec basis, design-authored P0 device acceptance SHALL retain its ID, priority, steps, expected results, verification layer and focus, without inventing linked_flow, checkpoints, screen flows or element IDs. Once spec has that real basis it MAY add undeclared UI fields through the existing non-conflicting supplementation path, preserving all declared authoritative fields and passing existing alignment and P0 checks. Supplementation SHALL NOT delete acceptance or weaken those checks.
 
@@ -83,11 +83,11 @@ Enforcement: `harness/scripts/utils/capability-resolution.ts`, `harness/scripts/
 
 ### Requirement: Equivalent inputs retain content provenance and responsibility
 
-输入 SHALL 复用 artifact/derive 与静态 provider；resolved MUST 含可消费内容和真实来源，只有 refs 不算满足。absent 可继续下一来源；invalid 或显式新事实冲突 MUST NOT 被 fallback 掩盖。代码只证明现状或 characterization，MUST NOT 自动成为用户预期或外部授权。确定性投影只能提取已明确内容，语义缺口 MUST 回责任 Skill。当前 required 义务的必要输入缺失 MUST blocked；optional 缺失诚实降级，unknown MUST NOT 视为 not_applicable。
+输入 SHALL 复用 artifact/derive 与静态 provider；resolved MUST 含可消费内容和真实来源，只有 refs 不算满足。absent 可继续下一来源；invalid 或显式新事实冲突 MUST NOT 被 fallback 掩盖。代码只证明现状或 characterization，MUST NOT 自动成为用户预期或外部授权。确定性投影只能提取已明确内容，语义缺口 MUST 回实际责任方。当前 required 义务的必要输入缺失 MUST blocked；optional 缺失诚实降级，unknown MUST NOT 视为 not_applicable。
 
-首个实际 Skill 的 Research/上下文收集 MUST 建立或承接真实 facts，不固定要求 spec/change；后续只追加本次 delta。产出要求、SpecLoader、checker、verifier、evidence 与 hook 读取 MUST 使用同一有效输入，省阶段 MUST NOT 省掉 CU 必要机器映射或本阶段实际输出验证。
+首个实际 Skill 的 Research/上下文收集 MUST 建立或承接真实 facts，不固定要求 spec/change；后续只追加本次 delta。产出要求、SpecLoader、checker、verifier、evidence 与 hook 读取 MUST 使用同一有效输入，独立工具调用核其真实输出，共同施工直接消费正式投影及权威输入。
 
-阶段读取目标 MUST 与写入义务分离：`derive.codebase` 消费本阶段实际需要读取的现存源码/Research 来源，`derive.test-targets` 仅消费 profile 识别的测试目标，写入许可仍只来自冻结 contracts/CU 与阶段产出边界。verification-only review/UT 即使没有 implementation 义务，也 MUST 从冻结设计解析被测源码。首阶段合法 facts 的 `source_code_paths` MUST 在校验 subject、项目边界、可读性和重复路径后进入本次绑定，并由 evidence 传给后继；不得全仓扫描补洞。
+阶段读取目标 MUST 与写入义务分离：`derive.codebase` 消费本阶段实际需要读取的现存源码/Research 来源，`derive.test-targets` 仅消费 profile 识别的测试目标，写入许可只来自当前原请求授权、适用设计和正式 CU 写域。verification-only review/UT 即使没有 implementation 义务，也 MUST 从真实当前输入解析被测源码。首阶段合法 facts 的 `source_code_paths` MUST 在校验 subject、项目边界、可读性和重复路径后进入本次绑定，并由 evidence 传给后继；不得全仓扫描补洞。
 
 源码 evidence MUST 从有效 execution scope、phase contract 的 source producer、已绑定 contracts 写集及 profile 测试根共同派生责任，不得把全部读取目标或写集外 Research 统一归给 coding，也不得另建手写路径表。当前 gate phase 可承接自己获授权路径的待产出字节；闭环后责任阶段的完整 manifest 与同路径当前 output MAY 推进上游 Research 观察，且该判定 MUST 在单阶段和整链重算中一致。已消费 owner 的 review 等阶段 MUST NOT 保留可豁免标记。无责任归属、责任证据缺失/损坏或当前 output 不匹配时 MUST 继续 stale。仅声明 `derive.test-targets` 的阶段可把测试目标作为当前输入，因此 UT 自有测试变化 MUST NOT 反向作废 coding/review，而产品源码变化 MUST 从 coding 责任证据开始失效。需求、contracts 与其它非源码输入不适用此承接规则。
 
@@ -151,7 +151,7 @@ The review, UT and device-testing skills SHALL share professional methods throug
 > **Enforced by:** `skills/feature/code-review/SKILL.md`、`skills/feature/business-ut/SKILL.md`、`skills/feature/device-testing/SKILL.md`、`docs/operations/request-harness.md`。
 
 ### Requirement: Align source projections without losing input truth
-Source bindings SHALL preserve frozen file existence and bytes while aligning the phase's source/test partition and admitted research additions. The projection SHALL use existing research provenance and SHALL NOT modify the frozen scope or authorize additional writes.
+Bindings for standalone tools SHALL preserve actual execution inputs while aligning the method's source/test partition and admitted research additions. The projection SHALL use existing research provenance and SHALL NOT modify the frozen scope or authorize additional writes.
 
 #### Scenario: Research augments the read set
 - **WHEN** current admitted research includes additional readable sources and the frozen sources remain unchanged
@@ -166,11 +166,12 @@ Source bindings SHALL preserve frozen file existence and bytes while aligning th
 
 ### Requirement: New complete delivery has one runtime authority
 
-需完整设计/施工的新交付SHALL 统一在真实 run 冻结范围并由同一 GoalPhaseRuntime 完成；会话用非驻留 next/report，无人值守用 detached。旧 feature 冻结范围、修订和 completion SHALL 保留读取，未完成范围 SHALL 经既有出生/正式转交后继续，不改原件、不补历史事件、不签新的无 run completion。纯维护、编译、局部设计和单职责 request SHALL 保留原终点，不扩大为完整交付。
+A new original request SHALL enter one GoalPhaseRuntime. A request requiring design SHALL have a machine blueprint and its same-revision eight-section document. A single result SHALL construct under the original request identity; a formally accepted CU SHALL enter the same runtime under its exact unit identity. Attended next/report and unattended execution use the same disposition. Authorized maintenance and single-purpose reviews, builds and tests retain their actual endpoints.
 
-#### Scenario: Existing runless work continues
-- **WHEN** a previously frozen runless Feature has unfinished authorized delivery
-- **THEN** preparation SHALL transfer its effective scope and valid evidence into the existing run authority before further complete-delivery work, without creating a parallel active run
+#### Scenario: A single result proceeds without a stage bundle
+
+- **WHEN** authorized design, independent source expectations and an actual candidate are available for a single-result request
+- **THEN** the runtime SHALL seek applicable current evidence and complete against its current promises without creating a CU or stage receipt
 
 ### Requirement: Request failures and native evidence remain truthful
 
@@ -200,7 +201,7 @@ UT 首次写入前 SHALL 完成原载体与 allowed writes 准备；自动 prepa
 
 ### Requirement: Compact requests consume current blueprint acceptance without a change unit
 
-小型 SHALL 在原路径使用同一 component-blueprint@1、身份、来源与 revision，只要求改动点、typed 可检验验收、已知文件及必要局部选择。无 CU request SHALL 复用同一蓝图 reader/typed 合并/SpecLoader 读取当前蓝图身份和相关验收，SHALL NOT 创建假 Feature/CU/design_refs 或第二执行器。review SHALL 同时得到原目标、短设计、实际 diff 和有效验证；UT 原 request SHALL 绑定当前蓝图身份与具体验收 ID，并逐条核预期来源，不能以文件存在、旧 revision、裸标签或 characterization 冒充验收。相关修订 SHALL 只失效受影响绑定和断言，原基线与其它有效证据保留。
+小型和中型单结果的设计 SHALL 在原路径使用同一 component-blueprint@1、身份、原始来源和 revision，并带同版八章稿，深度按真实影响决定。作者设计验收供施工和取证，终验依源于原始承诺的独立预期。无 CU request SHALL 复用同一蓝图 reader/typed 合并/SpecLoader 读取当前蓝图身份和相关验收，SHALL NOT 创建假 Feature/CU/design_refs 或第二执行器。review SHALL 同时得到原目标、短设计、实际 diff 和有效验证；UT 原 request SHALL 绑定当前蓝图身份与具体验收 ID，并逐条核预期来源，不能以文件存在、旧 revision、裸标签或 characterization 冒充验收。相关修订 SHALL 只失效受影响绑定和断言，原基线与其它有效证据保留。
 
 首次已有 check:component-blueprint 的授权设计准备 SHALL 复用原自动 request writer 的核源与持久化共用部分，接受同一 session-ref 并返回原 request，不借 review/ut/testing 假 phase、不要求先编译或额外 prepare。已有权威项目内来源 SHALL 优先复用；纯 inline 必需项目内源时，原 writer SHALL 先保存已核用户原文的稳定输入底稿，再生成同一 source_ref/原始字节哈希并校验蓝图；SHALL NOT 把可变 request 整文件当稳定源、扩 source_ref 语法或增加可编辑设计真源。只读 check SHALL NOT 擅自写 canonical/revision/源文件；来源准备须有真实设计写入授权。
 

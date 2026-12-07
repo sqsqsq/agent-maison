@@ -5,6 +5,7 @@ import { loadGoalRunManifestFromRun, isInitialDesignManifest, computeManifestIde
 import { enumerateCanonicalChangeUnits, deriveChangeUnitFeatureId, parseChangeUnitFeatureId, loadCanonicalChangeUnit } from './change-unit-path';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { asRecord, asRecords } from './component-blueprint-model';
+import { stableStringify } from './phase-evidence-manifest';
 import { filterAuthoritativeEvents, loadEventsJsonlStrict, partitionExecutionSessions, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { readRunControl } from './goal-run-control';
 import { isPidAlive } from './goal-run-lock';
@@ -62,7 +63,9 @@ export function readChildDesignRepairResults(projectRoot: string, child: GoalMan
       if (!recorded || recorded.eventIndex !== linked?.eventIndex || !(Date.parse(String(result.ts)) >= Date.parse(String(end?.ts)))) return [];
       const issued = new Map(recorded.brief.items.flatMap(item => item.refusal ? [[item.refusal.fingerprint, item] as const] : []));
       const routed = brief.items.filter(item => item.refusal);
-      if (!routed.length || routed.some(item => {
+      const scoped = brief.items.filter(item => item.check === 'construction:local-design');
+      if ((!routed.length && !scoped.length) || scoped.some(item => !recorded.brief.items.some(original =>
+        stableStringify(original) === stableStringify(item))) || routed.some(item => {
         const original = issued.get(item.refusal!.fingerprint);
         return !original || original.check !== item.check || original.refusal!.evidence !== item.refusal!.evidence;
       })) return [];
@@ -75,7 +78,7 @@ export function readChildDesignRepairResults(projectRoot: string, child: GoalMan
 export function currentDesignPublication(projectRoot: string, feature: string, publication: Record<string, unknown>) {
   const { blueprintId, changeUnitId } = parseChangeUnitFeatureId(feature);
   const rebound = asRecords(publication.rebound_change_units).find(item => item.change_unit_id === changeUnitId);
-  if (publication.blueprint_id !== blueprintId || publication.admission_after_questioning !== 'pass' || !rebound) return;
+  if (publication.blueprint_id !== blueprintId || publication.admission_after_validation !== 'pass' || !rebound) return;
   const blueprint = loadCanonicalBlueprint(projectRoot, blueprintId);
   const cu = loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId);
   if (`sha256:${publication.published_blueprint_sha256}` !== blueprint.artifactSha256 || `sha256:${rebound.after_sha256}` !== cu.artifactSha256) return;

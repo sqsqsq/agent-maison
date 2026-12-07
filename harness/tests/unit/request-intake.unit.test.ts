@@ -70,6 +70,48 @@ const fs=require('fs'),path=require('path'),cp=require('child_process');
 exports.profileCodingHost={sourceFileSuffixes:['.js'],runStructureChecks:()=>[],runTraceabilityChecks:()=>[],checkCodingCompile:()=>[],
 compileProject(ctx){const run=cp.spawnSync(process.execPath,['--check',path.join(ctx.projectRoot,'src/value.js')],{encoding:'utf8'});fs.writeFileSync(path.join(ctx.reportDir,'node-check.log'),run.stdout+run.stderr);return{checks:[{id:'coding_compile',category:'structure',severity:'BLOCKER',status:run.status===0?'PASS':'FAIL',description:'Node syntax',details:run.stdout+run.stderr}],execution:{executed:true,exitCode:run.status,command:'node --check src/value.js'}}}};`);
 }
+function publicGoalFixture(f: ReturnType<typeof fixture>, profile: 'generic' | 'hmos-app') {
+  const configFile = path.join(f.root, 'framework.config.json');
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  config.project_profile = { name: profile };
+  fs.writeFileSync(configFile, JSON.stringify(config));
+  clearFrameworkConfigCache();
+  return (entry: 'goal-mode-entry' | 'goal-runner', feature: string, ...args: string[]) => spawnSync(process.execPath,
+    [...testCliArgs(path.join(repo, `harness/scripts/${entry}.ts`)), '--project-root', f.root, '--framework-root', repo,
+      '--feature', feature, ...args], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: profile === 'generic' ? 10000 : 12000, windowsHide: true });
+}
+
+function setupExistingFullReview(f: ReturnType<typeof fixture>) {
+  const s = setup(f);
+  const cli = publicGoalFixture(f, 'hmos-app');
+  const feature = 'existing-full-goal-review';
+  const requirement = '完整交付 src/value.js 的修改，保留 value=42。';
+  (s.rows[0] as { message: { content: string } }).message.content = requirement;
+  s.add({ type: 'user', uuid: 'review-user', message: { role: 'user', content: '仅 review src/value.js 的现有实现，只交审查结果。' } });
+  s.flush();
+  const reviewRef = `${s.file}#review-user`;
+  const { manifest, manifestPath, runDir } = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: repo,
+    feature, runId: 'original-full', requirement, sessionRef: s.ref, adapter: 'claude', userDeadlineAt: '2001-01-01T00:00:00.000Z' });
+  prepareDesignRequest({ ...initialDesignRequestOptions(f.root, repo, manifest), sessionRef: s.ref, targets: ['src/value.js'] });
+  const eventsPath = path.join(runDir, 'events.jsonl');
+  const manifestBefore = fs.readFileSync(manifestPath), eventsBefore = fs.readFileSync(eventsPath);
+  return {
+    runId: manifest.run_id, eventsPath,
+    launch: (...args: string[]) => cli('goal-runner', feature, '--foreground-ok', ...args),
+    reviewArgs: ['--requirement', requirement, '--session-ref', reviewRef, '--target', 'src/value.js'],
+    prepareReview(reportDir?: string) {
+      const input = prepareAutomaticRequest(f.root, repo, { phase: 'review', 'session-ref': reviewRef, target: 'src/value.js', 'report-dir': reportDir });
+      const request = prepareExplicitRequest({ projectRoot: f.root, frameworkRoot: repo, phase: 'review', ...input });
+      facts(request, f.root); review(request);
+      return request;
+    },
+    assertOriginalUnchanged() {
+      assert.deepEqual(fs.readdirSync(path.dirname(runDir)), [manifest.run_id]);
+      assert.deepEqual(fs.readFileSync(manifestPath), manifestBefore);
+      assert.deepEqual(fs.readFileSync(eventsPath), eventsBefore);
+    },
+  };
+}
 const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Promise<void> }> = [
   { name: 'external design preserves original scope identities and reuses one request before Goal routing', async run(f) {
     const s = setup(f);
@@ -107,7 +149,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.deepEqual(prepared.formalRequirementItems, []);
     assert.deepEqual(prepared.materialSources, []);
     assert(prepared.sourceRefs.some(ref => /user-/.test(ref)));
-    assert.equal(designSourceFrontDoorResult(f.root, prepared)?.type, 'design_source_prepared');
+    assert.equal(designSourceFrontDoorResult(f.root, prepared), undefined,
+      '已获取外源且仍有设计授权时，取得材料不能成为请求终点');
     assert(!fs.existsSync(path.join(f.root, 'doc/features', source.blueprintId)));
 
     s.add({ type: 'assistant', message: { role: 'assistant',
@@ -169,7 +212,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.equal(fresh.currentScopeItems[0].item_id, materialItem.item_id);
     assert.notEqual(fresh.externalSource?.materialization, recovered.externalSource?.materialization);
     assert.deepEqual(fresh.externalSource?.remote_baseline, recovered.externalSource?.remote_baseline);
-    assert.equal(designSourceFrontDoorResult(f.root, fresh)?.type, 'design_source_prepared');
+    assert.equal(designSourceFrontDoorResult(f.root, fresh), undefined,
+      '恢复取得新原件后仍接回本请求的设计和归档终点');
 
     s.add({ type: 'assistant', message: { role: 'assistant',
       content: `Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=否。依据 ${fresh.currentScopeItems[0].source_ref}` } });
@@ -239,6 +283,16 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
       assert.equal(attempted.userDeadlineAt, deadline);
       assert.equal(JSON.parse(fs.readFileSync(attempted.requestFile, 'utf8')).user_deadline_at, deadline);
     }
+    s.add({ type: 'user', uuid: 'external-source-only', message: { role: 'user',
+      content: '只取 design-story-example 的单号 DEMO-7 原件，不做设计或归档。' } });
+    s.flush();
+    const sourceOnly = await prepareDesignRequestWithSource({ ...source, blueprintId: 'example-source-only',
+      sessionRef: s.file + '#external-source-only',
+      designIntent: { user_id: 'external-source-only', source: { plugin_id: plugin, locator }, publication: 'none', source_only: true } });
+    assert.equal(sourceOnly.intake?.design_intent?.source_only, true);
+    assert(sourceOnly.externalSource?.materialization);
+    assert.equal(designSourceFrontDoorResult(f.root, sourceOnly)?.type, 'design_source_prepared');
+    assert(!fs.existsSync(path.join(f.root, 'doc/features/example-source-only')));
   } },
   { name: 'Public design intake materializes explicit natural requests and leaves unverified choices without external I/O', async run(f) {
     const s = setup(f);
@@ -653,6 +707,177 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
       if (originalConfigDir === undefined) delete process.env.CODEAGENT3_CONFIG_DIR; else process.env.CODEAGENT3_CONFIG_DIR = originalConfigDir;
     }
   } },
+  { name: 'public prepare executes a standalone review without rejoining an existing full delivery', run(f) {
+    const s = setup(f);
+    const configFile = path.join(f.root, 'framework.config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    config.project_profile = { name: 'hmos-app' }; fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+    const feature = 'existing-full-review';
+    const requirement = '交付 src/value.js 的完整修改，保留 value=42。';
+    const cli = (...args: string[]) => {
+      const result = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
+        '--project-root', f.root, '--framework-root', repo, '--feature', feature, '--run-mode', 'attended', '--adapter', 'claude', ...args],
+      { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 25000, windowsHide: true });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const initial = cli('--prepare-run', '--run-id', 'first-full', '--requirement', requirement);
+    assert.equal(initial.type, 'goal_run_prepared');
+    const manifest = fs.readFileSync(initial.manifest);
+    assert.deepEqual(JSON.parse(manifest.toString()).initial_design.requested_phases, []);
+    const eventsPath = path.join(initial.run_dir, 'events.jsonl');
+    const events = fs.readFileSync(eventsPath);
+    const user = (s.rows[0] as { message: { content: string } }).message;
+    user.content = '仅 review src/value.js 的现有实现，只交审查结果。'; s.flush();
+    const local = cli('--prepare-run', '--requirement', requirement, '--requested-phases', 'review',
+      '--start', 'review', '--end', 'review', '--session-ref', s.ref);
+    assert.equal(local.type, 'request_verification_prepared');
+    assert.equal(local.requests.length, 1);
+    const request = local.requests[0];
+    assert.equal(request.phase, 'review');
+    assert.equal(request.intake_context.user.text, user.content);
+    assert.deepEqual(request.targets.files, ['src/value.js']);
+    facts(request, f.root); review(request);
+    const ran = spawnSync(request.execution.command, request.execution.args,
+      { cwd: request.execution.cwd, encoding: 'utf8', timeout: 25000, windowsHide: true });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const receipt = JSON.parse(fs.readFileSync(path.join(request.reportDir, 'summary.json'), 'utf8'));
+    assert.equal(receipt.subject, 'request');
+    assert.equal(receipt.completion_target, 'request');
+    assert.equal(receipt.request_sha256, request.request_sha256);
+    assert.deepEqual(fs.readdirSync(path.dirname(initial.run_dir)), ['first-full']);
+    assert.deepEqual(fs.readFileSync(initial.manifest), manifest);
+    assert.deepEqual(fs.readFileSync(eventsPath), events);
+    const resumed = cli('--prepare-run', '--run-id', 'first-full', '--requirement', requirement);
+    assert.equal(resumed.run_id, 'first-full');
+    assert.equal(resumed.continuation, 'rejoin');
+    const next = cli('--next', '--run-id', 'first-full');
+    assert.equal(next.type, 'phase_execute_request');
+    assert.equal(next.phase, 'initial-design-expectations');
+    const issued = JSON.parse(fs.readFileSync(next.request.path, 'utf8'));
+    assert.equal(issued.context.runId, 'first-full');
+  } },
+  { name: 'public goal-runner checks a fresh foreground review without resuming the full run', run(f) {
+    const existing = setupExistingFullReview(f);
+    const request = existing.prepareReview();
+    const checked = existing.launch(...existing.reviewArgs, '--start', 'review', '--end', 'review');
+    assert.equal(checked.status, 0, checked.error?.message ?? checked.stdout + checked.stderr);
+    const receipt = JSON.parse(fs.readFileSync(path.join(request.reportDir, 'summary.json'), 'utf8'));
+    assert.equal(receipt.completion_target, 'request');
+    assert.equal(receipt.request_sha256, request.request_sha256);
+    existing.assertOriginalUnchanged();
+  } },
+  { name: 'public goal-runner detaches a fresh review without resuming the full run', async run(f) {
+    const existing = setupExistingFullReview(f);
+    const reportDir = 'doc/reports/request-detached-review';
+    const backgroundRequest = existing.prepareReview(reportDir);
+    const launched = existing.launch(...existing.reviewArgs, '--requested-phases', 'review', '--report-dir', reportDir, '--detach');
+    assert.equal(launched.status, 0, launched.error?.message ?? launched.stdout + launched.stderr);
+    const launchReceipt = JSON.parse(launched.stdout);
+    assert.equal(launchReceipt.type, 'request_verification_detached');
+    const [worker] = launchReceipt.requests;
+    assert(worker.pid > 0 && worker.verdict === undefined);
+    assert.equal(worker.summary, path.join(backgroundRequest.reportDir, 'summary.json'));
+    const waitUntil = Date.now() + 12000;
+    let terminal: { verdict: string; completion_target: string; request_sha256: string; timestamp: string } | undefined;
+    while (!terminal && Date.now() < waitUntil) {
+      try { terminal = JSON.parse(fs.readFileSync(worker.summary, 'utf8')); } catch { /* The verifier has not finished writing the report. */ }
+      if (!terminal) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert(terminal, fs.readFileSync(worker.log, 'utf8'));
+    assert.equal(terminal.verdict, 'PASS');
+    assert.equal(terminal.completion_target, 'request');
+    assert.equal(terminal.request_sha256, backgroundRequest.request_sha256);
+    assert(terminal.timestamp >= worker.started_at);
+    existing.assertOriginalUnchanged();
+  } },
+  { name: 'public goal-runner resumes an explicitly selected full run with its original deadline', run(f) {
+    const { launch, runId, eventsPath } = setupExistingFullReview(f);
+    const resumed = launch('--resume', runId);
+    assert.equal(resumed.status, 1, JSON.stringify({ status: resumed.status, error: resumed.error?.message,
+      stdout: resumed.stdout, stderr: resumed.stderr, events: fs.readFileSync(eventsPath, 'utf8') }));
+    assert.match(fs.readFileSync(eventsPath, 'utf8'), /用户明示时限已到/);
+  } },
+  { name: 'explicit generic verification executes without a Goal author', run(f) {
+    const s = setup(f);
+    const launch = publicGoalFixture(f, 'generic');
+    const requirement = '先帮我验一下现在的包，别动代码';
+    (s.rows[0] as { message: { content: string } }).message.content = requirement;
+    s.flush();
+    const feature = 'read-current-package';
+    const product = path.join(f.root, 'src/value.js');
+    const before = fs.readFileSync(product);
+    const prepared = launch('goal-mode-entry', feature, '--adapter', 'claude', '--prepare-run', '--run-mode', 'attended', '--requirement', requirement,
+      '--requested-phases', 'review', '--session-ref', s.ref, '--target', 'src/value.js');
+    assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+    const output = JSON.parse(prepared.stdout);
+    assert.equal(output.type, 'request_verification_prepared');
+    const [request] = output.requests;
+    assert.equal(request.phase, 'review');
+    assert.deepEqual(request.allowed_test_writes, []);
+    facts(request, f.root); review(request, '不通过');
+    const finding = '| 编号 | 严重程度 | 分类 | 问题描述 | 涉及文件 | 修复建议 |\n'
+      + '|---|---|---|---|---|---|\n| CR-PACKAGE-1 | BLOCKER | 逻辑错误 | 现有包的实际值未满足预期 | src/value.js | 核实打包输入 |';
+    fs.writeFileSync(request.inputs.review_report, fs.readFileSync(request.inputs.review_report, 'utf8')
+      .replace('无问题', finding).replace('| BLOCKER | 0 |', '| BLOCKER | 1 |'));
+    const ran = launch('goal-runner', feature, '--adapter', 'claude', '--foreground-ok', '--requirement', requirement, '--requested-phases', 'review',
+      '--request-file', path.relative(f.root, request.requestFile), '--report-dir', path.relative(f.root, request.reportDir));
+    assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    const conclusion = JSON.parse(fs.readFileSync(path.join(request.reportDir, 'summary.json'), 'utf8'));
+    assert.equal(conclusion.completion_target, 'request');
+    assert.equal(conclusion.verdict, 'FAIL');
+    assert(!fs.existsSync(path.join(path.dirname(featureTrackDeclPath(f.root, feature)), 'goal-runs')));
+    assert.deepEqual(fs.readFileSync(product), before);
+  } },
+  { name: 'generic mixed construction retains coding and rejects phase changes on continuation', run(f) {
+    setup(f);
+    const launch = publicGoalFixture(f, 'generic');
+    const changeFeature = 'mixed-change';
+    const changeRoot = path.dirname(featureTrackDeclPath(f.root, changeFeature));
+    fs.mkdirSync(changeRoot, { recursive: true });
+    fs.writeFileSync(path.join(changeRoot, 'contracts.yaml'), YAML.stringify({ feature: changeFeature, source: 'approved design', version: '1',
+      modules: [{ name: 'value', layer: 'src', package_path: 'src' }], files: ['src/value.js'], module_dependencies: {},
+      data_models: [], interfaces: [], components: [], prd_to_code_traceability: [{ prd_id: 'AC-1', key_files: ['src/value.js'] }] }));
+    fs.writeFileSync(path.join(changeRoot, 'acceptance.yaml'), YAML.stringify({ feature: changeFeature, source: 'approved behavior', version: '1',
+      criteria: [{ id: 'AC-1', description: 'value is 42', priority: 'P1', testable: true, verification_steps: ['read value'], expected_result: '42', ut_layer: 'unit' }], boundaries: [] }));
+    const changeRequirement = '修改并检查银行搜索。';
+    const actions = ['--requirement', changeRequirement, '--requested-phases', 'coding,review'];
+    const candidate = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--prepare-scope', '--completion-target', 'request', '--requested-results', changeRequirement, ...actions);
+    assert.equal(candidate.status, 0, candidate.stdout + candidate.stderr);
+    const change = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--prepare-run', '--run-mode', 'attended', '--run-id', 'mixed', ...actions);
+    assert.equal(change.status, 0, change.stdout + change.stderr);
+    const delivery = JSON.parse(change.stdout);
+    assert.equal(delivery.type, 'goal_run_prepared');
+    assert(JSON.parse(fs.readFileSync(delivery.manifest, 'utf8')).phase_chain.includes('coding'));
+    const events = path.join(delivery.run_dir, 'events.jsonl');
+    const originalEvents = fs.readFileSync(events);
+    const resumed = launch('goal-runner', changeFeature, '--adapter', 'claude', '--foreground-ok', '--resume', 'mixed', '--requested-phases', 'review');
+    assert.equal(resumed.status, 2, resumed.stdout + resumed.stderr);
+    assert.match(resumed.stderr, /--requested-phases 仅用于新请求/);
+    const next = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--run-mode', 'attended', '--next', '--run-id', 'mixed', '--requested-phases', 'review');
+    assert.equal(next.status, 1, next.stdout + next.stderr);
+    assert.match(next.stderr, /--requested-phases 只用于 --prepare-run 和 --prepare-scope/);
+    assert.deepEqual(fs.readFileSync(events), originalEvents);
+  } },
+  { name: 'public prepare keeps a new coding result in original design with a formal source and no native intake', run(f) {
+    const configFile = path.join(f.root, 'framework.config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    config.project_profile = { name: 'hmos-app' }; fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+    const feature = 'coding-single-original';
+    const source = 'doc/coding-requirement.md';
+    fs.writeFileSync(path.join(f.root, source), '实现一个本地账目入口，在原调用中返回固定格式。');
+    const result = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
+      '--project-root', f.root, '--framework-root', repo, '--feature', feature, '--run-mode', 'attended', '--adapter', 'claude',
+      '--prepare-run', '--run-id', 'coding-original', '--requirement-file', source, '--requested-phases', 'coding', '--start', 'coding', '--end', 'coding'],
+    { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 25000, windowsHide: true });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.type, 'goal_run_prepared');
+    const manifest = JSON.parse(fs.readFileSync(output.manifest, 'utf8'));
+    assert.deepEqual(manifest.initial_design.requested_phases, ['coding']);
+    assert.deepEqual(manifest.requirement_source_files, [source]);
+    assert(!fs.existsSync(featureTrackDeclPath(f.root, feature)));
+  } },
   { name: 'unknown entry returns one actionable full-design projection while fresh dry-run has no birth or edits', run(f) {
     const s = setup(f);
     s.rows.splice(0, s.rows.length, ...s.rows.filter((row: any) => !String(row.message?.content).includes('Q1=')));
@@ -663,7 +888,22 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.equal(readRequestIntake(options).policy.selected, 'unknown');
     const expected = designDeliveryNextStep(options); assert.equal(expected?.type, 'design_preparation_required');
     assert.match(expected!.reason, /档位未知，按完整设计推进/); assert.match(expected!.reason, /做法唯一尚无带来源的调研判断/); assert(expected!.steps.length);
-    assert.equal(designDeliveryNextStep({ ...options, completionTarget: 'request' }), null, '局部终点不扩成完整交付');
+    assert.equal(designDeliveryNextStep({ ...options, completionTarget: 'request', requestedPhases: ['plan', 'coding'] })?.type,
+      'design_preparation_required', '单一交付结果可以保留原请求身份进入设计');
+    const user = (s.rows[0] as { message: { content: string } }).message;
+    const originalText = user.content;
+    const verificationOnly = '只核验 src/value.js 的现有行为，审查并运行现有单测和真机用例。不做设计或产品修改。';
+    try {
+      user.content = verificationOnly;
+      s.flush();
+      for (const requestedPhases of [['review'], ['review', 'ut', 'testing']]) {
+        assert.equal(designDeliveryNextStep({ ...options, requirement: verificationOnly, completionTarget: 'request', requestedPhases }),
+          null, '真实单项审查或专项核验不得扩成完整交付');
+      }
+    } finally {
+      user.content = originalText;
+      s.flush();
+    }
     const snapshot = () => ({ root: fs.readdirSync(f.root).sort(), features: fs.readdirSync(path.join(f.root, 'doc/features')).sort(),
       product: fs.readFileSync(path.join(f.root, 'src/value.js'), 'utf8') });
     const before = snapshot();
@@ -684,7 +924,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const s = setup(f), first = s.rows[0] as { message: { content: string } }; first.message.content = '按小型处理：' + first.message.content; s.flush();
     const configFile = path.join(f.root, 'framework.config.json'), config = JSON.parse(fs.readFileSync(configFile, 'utf8')); config.project_profile.name = 'hmos-app'; fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
     const step = designDeliveryNextStep({ projectRoot: f.root, frameworkRoot: repo, feature: 'inline-small', requirement: first.message.content, sessionRef: s.ref });
-    assert.equal(step?.type, 'compact_design_required'); assert(!fs.existsSync(featureTrackDeclPath(f.root, 'inline-small')));
+    assert.equal(step?.type, 'design_preparation_required'); assert(!fs.existsSync(featureTrackDeclPath(f.root, 'inline-small')));
     const options = { projectRoot: f.root, frameworkRoot: f.framework, blueprintId: 'inline-small', sessionRef: s.ref, reportDir: 'doc/reports/inline-small' };
     const prepared = prepareDesignRequest(options); assert(!prepared.originGap, prepared.originGap);
     assert.equal(prepared.sourceRefs.length, 1); const original = path.join(f.root, prepared.sourceRefs[0]), bytes = fs.readFileSync(original);
@@ -747,7 +987,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.equal(facts('否，同一 App 只增加路由注册模块').policy.blueprint, 'none');
     assert.deepEqual(designDeliveryNextStep(options), direct);
     assert.equal(facts('否，同一 App 只增加路由注册模块', '否', '否').policy.blueprint, 'compact');
-    assert.equal(designDeliveryNextStep(options)?.type, 'compact_design_required');
+    assert.equal(designDeliveryNextStep(options)?.type, 'design_preparation_required');
     const oneResult = '账户登记经过选择、验证及登记完成。资料由已有稳定接口读取。';
     user.content = options.requirement = oneResult;
     assert.equal(facts('否，调用另一模块的稳定资料接口', '否，先选后验是一个结果', '否', '是').policy.selected, 'medium');
@@ -756,7 +996,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const separate = facts('是，另交付资料部件的公开契约，本 App 交付使用该契约的结果', '是，App 使用另行交付和验收的资料契约', '否', '是');
     assert.equal(separate.policy.selected, 'complex');
     assert.equal(separate.policy.blueprint, 'full');
-    assert.match(designDeliveryNextStep(options)!.reason, /CU 边界待定/);
+    assert.match(designDeliveryNextStep(options)!.reason, /只有分别可交付、验收的多个结果才进入正式 CU 接收/);
     const missing = facts('未知，另一方应交付资料契约，但目录与需求所指责任冲突', '否', '否', '是');
     assert.equal(missing.policy.selected, 'unknown');
     assert.deepEqual(missing.policy.unknown, ['cross_component']);
@@ -797,7 +1037,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
       '--requirement', user.content, '--session-ref', s.ref], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
     assert.equal(formal.status, 0, formal.stdout + formal.stderr);
     assert.equal(JSON.parse(formal.stdout).type, 'design_preparation_required');
-    assert.match(JSON.parse(formal.stdout).reason, /CU 边界待定/);
+    assert.match(JSON.parse(formal.stdout).reason, /只有分别可交付、验收的多个结果才进入正式 CU 接收/);
     assert(fs.readFileSync(source).equals(draft));
     assert(!fs.existsSync(featureTrackDeclPath(f.root, options.feature)));
     user.content = requirement;

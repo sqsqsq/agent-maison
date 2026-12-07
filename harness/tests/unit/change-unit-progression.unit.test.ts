@@ -47,11 +47,10 @@ import { evaluateChangeUnitCarryForward } from '../../scripts/utils/change-unit-
 import { deriveChangeUnitReadySet, isSilentProgressStall } from '../../scripts/utils/change-unit-ready-set';
 import { selectNextChangeUnit } from '../../scripts/utils/change-unit-selection';
 import {
-  ChangeUnitGoalHandoff,
   deriveChangeUnitProgressionDecision,
   inspectActiveChangeUnitRuns,
-  runChangeUnitProgression,
 } from '../../scripts/utils/change-unit-progress-loop';
+import { runLegacyProgressionFixture, type ChangeUnitGoalHandoff } from '../utils/legacy-change-unit-progression-fixture';
 import {
   ChangeUnitCandidateRejected,
   acceptChangeUnitCandidate,
@@ -966,7 +965,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     const units = progressionUnits().slice(0, 3);
     const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
     const calls: string[] = [];
-    const step = () => runChangeUnitProgression(VALID_PROJECT, 'ledger-app-blueprint', {
+    const step = () => runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
       ready: { units, completion: completionAdapter(state) },
       inspectActiveRuns: () => ({ active: [], corrupt: [] }),
       buildHandoff: (_root, unit): ChangeUnitGoalHandoff => ({
@@ -995,7 +994,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     const units = progressionUnits().slice(0, 1);
     const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
     let calls = 0;
-    const result = await runChangeUnitProgression(VALID_PROJECT, 'ledger-app-blueprint', {
+    const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
       ready: { units, completion: completionAdapter(state) },
       inspectActiveRuns: () => ({ active: [], corrupt: [] }),
       buildHandoff: (_root, unit) => ({
@@ -1013,7 +1012,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     const units = progressionUnits().slice(0, 3);
     const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
     let calls = 0;
-    const result = await runChangeUnitProgression(VALID_PROJECT, 'ledger-app-blueprint', {
+    const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
       ready: { units, completion: completionAdapter(state) }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
       buildHandoff: (_root, unit) => ({
         featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), canonicalPath: 'fixture',
@@ -1032,7 +1031,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       const units = progressionUnits().slice(0, 3);
       const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
       let calls = 0;
-      const result = await runChangeUnitProgression(VALID_PROJECT, 'ledger-app-blueprint', {
+      const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
         ready: { units, completion: completionAdapter(state) }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
         buildHandoff: (_root, unit) => ({
           featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), canonicalPath: 'fixture',

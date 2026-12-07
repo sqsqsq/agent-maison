@@ -203,7 +203,7 @@ npm run check:component-blueprint -- --project-root <宿主工程根> --blueprin
 
 设计作者在承担行为的原目标写事实和取舍，依 [P1 工作流](../../skills/reference/app-component-blueprint-workflow.md#按评审问题写说明) 渲染并打开成稿。现场使用原件和当前格式，由 `--write-review --json` 或 `--projection` 校验。
 
-主 agent 把评审稿位置和八问写进独立质询任务。首读只从正文作答，随后定向核原件。
+主 agent 把评审稿位置和八问写进独立质询任务。独立方先据用户原文、参考图和真实裁决辨明对象和预期，再读八章正文与宿主原件。
 
 作者采纳建议前核原需求和授权。数据交接、跳转或清栈修订须沿原承载同步步骤、分支、图与状态。返修先核源，再读受影响正文、图及消费者。
 
@@ -224,7 +224,7 @@ derived_from:
     - change_unit_id: <unit-id>
       binding: bound
       identity_neutral_digest: <digest> # 仅 canonical 能确定原架构相关集合时提供
-projection: component-blueprint-review@14
+projection: component-blueprint-review@15
 ---
 ```
 

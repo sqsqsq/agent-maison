@@ -35,10 +35,13 @@ import {
 import { evaluateChangeUnitCarryForward } from './change-unit-reconciliation';
 import { validateChangeUnitFeatureProjection } from './change-unit-feature-projection';
 import { loadPhaseEvidenceManifest } from './phase-evidence-manifest';
+import type { FeatureSpec } from './types';
+import type { readWorkUnitConstructionEvidence } from './work-unit-completion';
 
 export interface ComponentClosureInputOptions {
   completion?: ChangeUnitCompletionAdapterOptions;
   observeCompletion?: (projectRoot: string, changeUnit: ChangeUnitArtifact) => ChangeUnitCompletionObservation;
+  constructionEvidence?: ReturnType<typeof readWorkUnitConstructionEvidence>;
 }
 
 /** owner ref 身份不等于当前蓝图的 CU 一律不贡献；升版出口唯一在设计交接（b2d7f4e9 §3.3）。 */
@@ -58,6 +61,7 @@ export interface ResolvedClosureChangeUnit {
   changeUnit: ChangeUnitArtifact;
   input: ClosureChangeUnitInput;
   completionObservation: ChangeUnitCompletionObservation;
+  readonly featureSpec: Readonly<FeatureSpec>;
 }
 
 export interface ResolvedComponentClosureInputs {
@@ -67,6 +71,7 @@ export interface ResolvedComponentClosureInputs {
   currentUnits: ResolvedClosureChangeUnit[];
   manifest: ClosureInputManifest;
   issues: ComponentClosureIssue[];
+  constructionEvidence?: ReturnType<typeof readWorkUnitConstructionEvidence>;
 }
 
 function rawFileHash(filePath: string): string | null {
@@ -75,18 +80,41 @@ function rawFileHash(filePath: string): string | null {
     : null;
 }
 
+function freezeFeatureSpec(spec: FeatureSpec): Readonly<FeatureSpec> {
+  const snapshot = structuredClone(spec);
+  const freeze = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    Object.values(value).forEach(freeze);
+    Object.freeze(value);
+  };
+  freeze(snapshot);
+  return snapshot;
+}
+
 function featureInput(
   projectRoot: string,
-  unit: ChangeUnitArtifact,
-  completion: ChangeUnitCompletionObservation,
-  onCurrentBlueprint: boolean,
+  { changeUnit, input, completionObservation: completion, featureSpec: spec }: ResolvedClosureChangeUnit,
 ): ClosureFeatureInput {
   // M5A §4.3：新编码 = base64url(blueprint_id \0 change_unit_id)；物理路径经 featureFilePath SSOT。
-  const featureId = deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id);
-  const { spec } = readCompletedFeatureDesign(projectRoot, featureId, completion);
+  const featureId = spec.feature;
+  if (completion.workUnit) {
+    const sourceHash = (value: unknown) => value ? sha256Bytes(Buffer.from(stableJson(value))) : null;
+    return {
+      feature_id: featureId,
+      change_unit_id: changeUnit.change_unit_id,
+      contracts_sha256: sourceHash(spec.contracts),
+      acceptance_sha256: sourceHash(spec.acceptance),
+      completion_sha256: completion.state === 'VALID' ? sourceHash({ candidate: completion.workUnit.candidateSha256,
+        results: completion.workUnit.workUnitResults }) : null,
+      evidence_manifest_hashes: [],
+      projection_issue_ids: (spec.shape_issues ?? []).map((_, index) => `feature_spec_shape:${index}`),
+      use_cases_required: !!spec.useCases,
+      dag_required: !!spec.useCases,
+    };
+  }
   // 未原位升版的 CU 已由 carry_forward:false 挡住并路由 reconcile_blueprint；其施工投影待升版后按当前蓝图再判，
   // 不拿旧蓝图 ref 过精确解析器（b2d7f4e9 §3.3/§3.4）。
-  const projection = onCurrentBlueprint
+  const projection = input.carry_forward
     ? validateChangeUnitFeatureProjection(projectRoot, featureId, spec.contracts, spec.acceptance, Boolean(spec.useCases), 'review')
     : { issues: [], useCasesRequired: false, dagRequired: false };
   const evidenceHashes = stableSortStrings((completion.expectedChain ?? []).flatMap(phase => {
@@ -95,7 +123,7 @@ function featureInput(
   }));
   return {
     feature_id: featureId,
-    change_unit_id: unit.change_unit_id,
+    change_unit_id: changeUnit.change_unit_id,
     contracts_sha256: rawFileHash(featureFilePath(projectRoot, featureId, 'contracts.yaml')),
     acceptance_sha256: rawFileHash(featureFilePath(projectRoot, featureId, 'acceptance.yaml')),
     completion_sha256: rawFileHash(featureFilePath(projectRoot, featureId, 'feature-completion.json')),
@@ -273,10 +301,12 @@ export function resolveComponentClosureInputs(
       carry_forward: carryForwardReasons.length === 0,
       carry_forward_reasons: stableSortStrings(carryForwardReasons),
     };
-    return { ...unit, input, completionObservation: completion };
+    const feature = deriveChangeUnitFeatureId(unit.changeUnit.blueprint_id, unit.changeUnit.change_unit_id);
+    const { spec } = readCompletedFeatureDesign(projectRoot, feature, completion);
+    return { ...unit, input, completionObservation: completion, featureSpec: freezeFeatureSpec(spec) };
   });
   const features = units
-    .map(unit => featureInput(projectRoot, unit.changeUnit, unit.completionObservation, unit.input.carry_forward))
+    .map(unit => featureInput(projectRoot, unit))
     .sort((a, b) => compareCodePoint(a.feature_id, b.feature_id));
   return {
     blueprint,
@@ -289,6 +319,7 @@ export function resolveComponentClosureInputs(
       features,
     },
     issues,
+    ...(options.constructionEvidence ? { constructionEvidence: options.constructionEvidence } : {}),
   };
 }
 

@@ -436,7 +436,7 @@ export function runAll(): UnitCaseResult[] {
   results.push(test('P4 production obligation IDs encode original non-ASCII trigger labels without renaming blueprint data', () => {
     withProject(projectRoot => {
       const inputs = resolveComponentClosureInputs(projectRoot, 'ledger-app-blueprint', evaluationOptions());
-      const rows = deriveComponentClosureObligations(projectRoot, inputs);
+      const rows = deriveComponentClosureObligations(inputs);
       assert(rows.every(row => /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(row.obligation_id)), JSON.stringify(rows.map(row => row.obligation_id)));
       const original = rows.filter(row => row.kind === 'runtime_trigger' && row.blueprint_refs.some(ref => ref.includes('用户')));
       assert(original.length === 2 && new Set(original.map(row => row.obligation_id)).size === 2, JSON.stringify(original));

@@ -20,7 +20,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import nodeAssert from 'assert';
+import { spawnSync } from 'node:child_process';
 import { invokeAgentHeadless } from '../../scripts/utils/agent-invoke';
+import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
+import { createWorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseBinding, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { clearFrameworkConfigCache } from '../../config';
+import { withRuntimeTest } from '../utils/runtime-test-control';
 import {
   buildGuardianInvocation,
   decodeAgentJson,
@@ -710,20 +720,128 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
       assert(src.includes("type: 'agent_process_settled'"), 'agent_process_settled 事件缺失');
       assert(src.includes('for (const item of reconcile.items)'), '多未闭合逐项处置缺失');
       assert(src.includes("type: 'legacy_run_override'"), 'legacy force 确认事件缺失');
-      // adjudicated-repair-loop：resumePostAgent（跳过已 settled 的 agent）不再重复 emit——
-      // 真实绑定失败不能发settled；既有无进程测试运输仍保留调用收尾事实。
+      // 真实绑定失败或未确认退出的调用不能被标记为 settled。
       assert(src.includes('onChildExit: () => { childExited = true;'), '实际child退出观察必须保留');
       const settledSites = [...src.matchAll(/type: 'agent_process_settled'/g)];
-      assert(settledSites.length === 3, 'unit/root/design三处真实settled writer都须接受同一源级检查');
+      assert(settledSites.length > 0, '运行器须保留真实子进程收尾事实');
       for (const site of settledSites) {
         const before = src.slice(Math.max(0, site.index! - 180), site.index);
-        assert(/if \(childExited(?: && !containmentError)?\) (?:emit|goalEvents\.emit)\(\{\s*$/.test(before),
+        assert(/if \(childExited && !containmentError\) emit\(\{\s*$/.test(before),
         `settled 未排除真实绑定失败/未执行调用：${site.index}`);
       }
       assert(src.includes("concludeStartupBlocker('legacy_run_requires_manual_cleanup'"), 'legacy BLOCKER 未收口');
       assert(src.includes("concludeStartupBlocker('guardian_termination_failed'"), '杀不死 BLOCKER 未收口');
       const killTreeCallSites = src.match(/killProcessTree\(/g) ?? [];
       if (killTreeCallSites.length === 0) throw new Error('killProcessTree 调用点缺失（既有杀树路径回归）');
+    },
+  },
+  {
+    name: 'reclaiming a formal work-unit author records both returned bytes and confirmed writes outside its authority',
+    async run() {
+      if (process.platform !== 'win32') return;
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-reclaimed-author-')));
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, '.trust');
+      let newAttempts = 0;
+      try {
+        fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1',
+          project_name: 'Reclaimed author', active_workflow: 'obligation-driven', project_profile: { name: 'hmos-app' },
+          materialized_adapters: ['codex'] }));
+        fs.writeFileSync(path.join(root, 'framework.local.json'), JSON.stringify({ schema_version: '1.0', agent_adapter: 'codex' }));
+        fs.writeFileSync(path.join(root, 'AGENTS.md'), '# Reclaimed author fixture\n');
+        fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+        const allowed = 'src/value.ts', original = 'src/original.ts';
+        fs.writeFileSync(path.join(root, allowed), 'export const value = 41;\n');
+        fs.writeFileSync(path.join(root, original), 'export const original = 42;\n');
+        const feature = 'reclaimed-author', runId = 'reclaimed-run', phase = 'work-unit-author', invokeId = 'work-unit-author-i1';
+        const { manifest, runDir } = prepareInitialDesignRun({ projectRoot: root, frameworkRoot, feature, runId, adapter: 'codex',
+          requirement: '把 value 改为 42 并核对结果，保留原契约。' });
+        const control = ensureRunControl(runDir, runId);
+        const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'old-owner', pid: process.pid });
+        if (!owner.ok) throw new Error('could not acquire the old run owner');
+        const issuedAt = new Date().toISOString();
+        const boundary: PhaseWriteBoundaryResolution = {
+          projectRoot: root, feature, executionRole: 'author', phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+          domains: [{ path: allowed, owner: phase, match: 'exact', kind: 'source', source: 'original request' }],
+          protectedRoots: ['src'], immutableInputPaths: [original],
+        };
+        const options = { includeFiles: [allowed, original], ownedPrefixes: [allowed], runtimeExcluded: [manifest.report_dir] };
+        const context = createWorkUnitExecutionContext({
+          projectRoot: root, frameworkRoot, runDir, reportDir: manifest.report_dir, feature, runId, workflowId: 'obligation-driven',
+          track: 'full', chain: [phase], phase, attemptId: invokeId, owner: { ...owner.token, kind: 'process' },
+          adapter: 'codex', adapterModel: 'gpt-test', runtimeFacts: { receiptRequired: false, resume: false, successor: false },
+          childEnv: {}, workInput: { material: { purpose: phase, segments: [] } },
+        });
+        const issued = writePhaseExecutionRequestMaterial({
+          context, invokeId, purpose: phase, issuedAt, gateTimeoutMs: 0, cleanupReserveMs: 0, timeoutMs: 0,
+          preSnapshot: capturePhaseInvocationSnapshot(boundary, options), writeBoundary: boundary, snapshotOptions: options,
+        });
+        const binding = capturePhaseBinding(runDir, issued);
+        if (!binding) throw new Error('could not capture actual author input binding');
+        const script = [
+          "const fs = require('node:fs');",
+          "fs.writeFileSync(process.argv[1], 'export const value = 42;\\n');",
+          "fs.writeFileSync(process.argv[2], 'export const original = 99;\\n');",
+          "console.log(JSON.stringify({type:'item.completed',item:{type:'file_change',status:'completed',changes: process.argv.slice(1).map(path=>({path}))}}));",
+        ].join('\n');
+        const oldProcess = spawnSync(process.execPath, ['-e', script, path.join(root, allowed), path.join(root, original)],
+          { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 8_000 });
+        nodeAssert.equal(oldProcess.status, 0, oldProcess.stderr);
+        fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), oldProcess.stdout);
+        const ledger = path.join(runDir, 'events.jsonl');
+        const append = (event: Record<string, unknown>) => fs.appendFileSync(ledger, JSON.stringify({ run_id: runId, ts: issuedAt,
+          owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch, ...event }) + '\n');
+        append({ type: 'run_start', phase_chain: [phase] });
+        append({ type: 'agent_invoke_start', phase, purpose: phase, invoke_id: invokeId, handoff_request: issued.reference, command: 'headless' });
+        append({ type: 'agent_process_bound', phase, invoke_id: invokeId, binding_snapshot: binding, pid: oldProcess.pid,
+          started_at_ms: Date.parse(issuedAt), executable: process.execPath, token: `${runId}/${invokeId}` });
+        releaseRunOwner(runDir, owner.token);
+        __testing_setInvokeAgent(async () => {
+          newAttempts++;
+          throw new Error('the original author write must be reconciled before another invocation');
+        });
+        const code = await withRuntimeTest({ root }, () => new GoalPhaseRuntime({
+          args: ['--feature', feature, '--resume', runId, '--foreground-ok'],
+          layout: { kind: 'standalone', projectRoot: root, frameworkRoot, frameworkRel: '' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+        }).run());
+        const events = loadAuthoritativeEvents(ledger);
+        nodeAssert.equal(code, 1, JSON.stringify(events.slice(-6)));
+        nodeAssert.equal(newAttempts, 0);
+        nodeAssert.equal(events.filter(event => event.type === 'agent_invoke_start').length, 1);
+        const observed = events.find(event => event.type === 'phase_write_observed' && event.invoke_id === invokeId);
+        const forbidden = events.find(event => event.type === 'phase_write_violation' && event.invoke_id === invokeId);
+        nodeAssert(observed && 'owned' in observed && 'observations' in observed
+          && forbidden && 'violations' in forbidden, JSON.stringify(events.slice(-6)));
+        const violations = forbidden.violations as Array<{ path: string; authority_confirmed: boolean; window: string }>;
+        nodeAssert(violations.some(write => write.path === original && write.authority_confirmed && write.window === 'execution_window'));
+        nodeAssert.deepEqual(observed.owned, []);
+        nodeAssert((observed.observations as Array<{ path: string }>).some(write => write.path === allowed));
+        nodeAssert(events.some(event => event.type === 'orphan_reclaimed' && event.invoke_id === invokeId));
+        nodeAssert.equal(events.at(-1)?.halt_reason, 'unauthorized_source_mutation');
+        nodeAssert.equal(fs.readFileSync(path.join(root, allowed), 'utf8'), 'export const value = 42;\n');
+        nodeAssert.equal(fs.readFileSync(path.join(root, original), 'utf8'), 'export const original = 99;\n');
+
+        fs.writeFileSync(path.join(root, original), 'export const original = 42;\n');
+        let resumed = false;
+        const resumedCode = await withRuntimeTest({ root }, () => new GoalPhaseRuntime({
+          args: ['--feature', feature, '--resume', runId, '--foreground-ok'],
+          layout: { kind: 'standalone', projectRoot: root, frameworkRoot, frameworkRel: '' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+          sessionHandoff: { onRequest: () => { resumed = true; } },
+        }).run());
+        nodeAssert.equal(resumedCode, 3, JSON.stringify(loadAuthoritativeEvents(ledger).slice(-6)));
+        nodeAssert(resumed, 'the original run should issue its next real work after the protected file is restored');
+        nodeAssert.equal(newAttempts, 0);
+        nodeAssert.equal(fs.readFileSync(path.join(root, allowed), 'utf8'), 'export const value = 42;\n');
+      } finally {
+        __testing_setInvokeAgent(null);
+        clearFrameworkConfigCache();
+        if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     },
   },
   {

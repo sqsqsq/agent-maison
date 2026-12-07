@@ -7,6 +7,7 @@ import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as YAML from 'yaml';
 
 import { inferRepoLayout } from '../../repo-layout';
 import { scanSkillBodyBudget, resolveSkillIdFromSkillMdRel, resolveSkillBudget } from '../../scripts/utils/skill-body-budget';
@@ -268,7 +269,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const layout = inferRepoLayout(tmp);
       const report = checkEntryTemplateBudget(layout, {
         max_lines: 120,
-        required_markers: ['L0', '修正三问', '红线清单'],
+        required_markers: ['execute_command', 'next_command', '红线清单'],
       });
       assert(report.exists, 'should exist');
       assert(report.lines === 130, String(report.lines));
@@ -281,10 +282,9 @@ const cases: Array<{ name: string; run: () => void }> = [
     name: 'checkEntryTemplateBudget: 本仓真实模板在预算内且骨架齐全',
     run: () => {
       const layout = inferRepoLayout(repoRoot);
-      const report = checkEntryTemplateBudget(layout, {
-        max_lines: 120,
-        required_markers: ['请求终点', '完整实现交付', 'execution_scope', '修正三问', '红线清单'],
-      });
+      const phase = YAML.parse(fs.readFileSync(path.join(repoRoot, 'specs/phase-rules/docs-rules.yaml'), 'utf8'));
+      const rule = phase.structure_checks.entry_template_budget.rule;
+      const report = checkEntryTemplateBudget(layout, rule);
       assert(report.exists, 'AGENTS.md.template should exist');
       assert(report.lines <= report.maxLines, `lines=${report.lines} > max=${report.maxLines}`);
       assert(report.missingMarkers.length === 0, report.missingMarkers.join(','));

@@ -59,7 +59,9 @@
 
 四者共同约束 framework 演进：先问“怎样以最低成本达到足够准确”，再问“能否用已有机制更简单地完成”，然后判断“这是回到权责阶段重新签发，还是下游正在给自己授权”，最后判断“这是必须对抗的真实高风险，还是应靠恢复与真实反馈吸收的协作失误”。
 
-当前执行解释：以上四条原则原文和历史保留。“权责所属阶段”由设计单元、施工单元与独立验证职责承载，不等于六阶段派工；同一原请求持续选择当前工作。新run无默认总调用/回退/阶段时长配额，显式用户截止、取消及真实工具/设备/写保护仍生效。
+四条原则在新建需求上的交付口径如下。用户原文、参考图和真实裁决决定承诺；单元作者可在已有授权内修订派生设计、实现和测试。范围、权限、用户明确承诺或其他单元、团队依赖的契约发生变化时，仍由有权方决定。独立方应先从用户来源写出可区分读法的观察，再在同一最终候选上核验。每项承诺按满足、有可核对的反例或缺必需证据处置。需要修正时，差距、证据和关闭条件一起交回能处理的作者。用户明示时限、取消及工具、设备和写入保护继续生效。
+
+两个单单元需求、一个模型的场外观察支持部分具体行为。独立方能否稳定自行提出足够具体的判据仍未证实；此前开卡盲测曾静默合并两个来源里的页面名称。新版交付链的正式宿主完成和多 CU 组合也均待验证。当前工具职责、已落接线和验证边界见[执行架构](architecture.md#2-总图与执行循环)。
 
 ### 1.3 核心理念：三层分离
 
@@ -107,7 +109,7 @@ flowchart LR
 
 ### 1.3.1 默认 workflow：按义务选择方法和检查族（obligation-driven）
 
-默认定义见 **[obligation-driven.workflow.yaml](../workflows/obligation-driven.workflow.yaml)**；下图仅表示资料关联，实际工作由冻结范围及唯一当前处置选择；root、CU、request各有专用作者，不自动执行上游生产者或轮流冷启动phase作者。**圆圈**表示全局 phase（不要求 `--feature`）；**方框**为功能 phase（必须 `--feature`）。边标注 `requires` 依赖。
+[默认 workflow](../workflows/obligation-driven.workflow.yaml) 列出可用方法和检查族。下图表达方法之间的可选资料关系；工作单元从原请求或正式 CU 的真实授权、当前设计与验收差额选择适用方法。
 
 ```mermaid
 flowchart LR
@@ -119,7 +121,7 @@ flowchart LR
     docp[docs]
   end
 
-  subgraph feat [功能 phase]
+  subgraph feat [功能方法和检查族]
     spec[spec]
     plan[plan]
     cod[coding]
@@ -215,10 +217,10 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 │   ├── MIGRATION.md                  升级 / 迁移指引
 │   ├── RELEASE-NOTES-v*.md           大版本发布说明
 │   ├── docs/                         对外讲解 + 演进材料（本目录）
-│   ├── skills/                       生成层：9 篇阶段 Skill 正文（framework-init · catalog-bootstrap+glossary · spec/plan/coding/code-review/business-ut/device-testing）
+│   ├── skills/                       入口和专业方法（framework-init · catalog-bootstrap+glossary · spec/plan/coding/code-review/business-ut/device-testing）
 │   ├── specs/phase-rules/            阶段级规约 YAML
 │   ├── profiles/                     宿主 profile（hmos-app / generic）：toolchain provider + overlay
-│   ├── workflows/                    workflow DAG（默认 spec-driven.workflow.yaml）
+│   ├── workflows/                    workflow DAG（默认 obligation-driven.workflow.yaml）
 │   ├── harness/                      验证层：check-*.ts + verify-*.md + harness-runner.ts
 │   ├── agents/                       可插拔 adapter（Claude / Cursor / generic）
 │   └── templates/                    AGENTS.md.template 等实例化模板
@@ -230,33 +232,27 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 │   ├── extensions/                 ← 可选：实例扩展（宿主登记及插件子目录）
 │   ├── module-catalog.yaml         ← 模块画像 SSOT
 │   ├── glossary.yaml               ← 业务术语 SSOT
-│   └── features/<feature>/         ← 一个需求一个目录（含各 phase 的 reports/）
+│   └── features/<feature>/         ← 原请求工作区、运行原件和适用的 CU 目录
 ├── adapter 产物目录（.claude/ · .cursor/ 等）  ← slash / 跳板 / rules / hooks
 └── 业务代码                         ← 按 architecture.md 的层级组织
 ```
 
 ### 2.2 全生命周期 Skill
 
-| 阶段 | Skill                                                                  | 职责                              | 关键产物                                              | 主要门禁（BLOCKER）                                                                                                            |
+| 用途 | Skill                                                                  | 职责                              | 关键产物                                              | 独立使用该工具时的检查                                                                                                            |
 | ---- | ---------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | ★    | [`framework-init`](../skills/project/framework-init/SKILL.md)             | 接入 / 升级 framework             | `framework.config.json` + agent 入口 + `doc/` 骨架    | adapter 显式选定；存在性体检；S2 staging 仅 OS 临时目录绝对路径（CLI 拒绝相对路径与 `framework/harness` 内路径）；DevEco 工具链路径配置；S3 `run-global-phases` 验收（catalog/glossary/docs）；**UPDATE** 时 `cleanup-deprecated` 备份删除遗留 skill 跳板（含语义旧名 `prd-design` / `requirement-design` 等，保留 `spec` / `plan` / `coding`）；init 后可 `npm test`（= `check:global`） |
 | 0    | [`catalog-bootstrap`](../skills/project/catalog-bootstrap/SKILL.md)         | 模块画像 + 术语表自举             | `module-catalog.yaml` / `glossary.yaml`               | `easily_confused_with` 对称、`key_exports_fresh_vs_index`、种子技术词拦截                                                       |
-| 1    | [`spec`](../skills/feature/spec/SKILL.md)                       | spec 撰写                          | `spec.md` + `acceptance.yaml`                          | **术语映射表**（人工逐条确认）+ **Scope 声明** + 术语模块 ⊆ Scope                                                               |
-| 2    | [`plan`](../skills/feature/plan/SKILL.md)       | 技术设计                          | `plan.md` + `contracts.yaml` + `use-cases.yaml`*    | Scope 继承一致性、`architecture_impact` 声明、`use-cases.yaml` schema                                                          |
-| 3    | [`coding`](../skills/feature/coding/SKILL.md)                               | 业务代码（宿主语言由 profile 决定，默认 ArkTS） | 源代码 + `contracts.yaml` + `context-exploration.md` | `diff_within_scope`、逐文件 Lint、**`coding_hvigor_build`**（profile capability） |
-| 4    | [`code-review`](../skills/feature/code-review/SKILL.md)                     | 代码审查                          | `review-report.md`                                    | Review 结论一致性、BLOCKER 数量                                                                                                |
-| 5    | [`business-ut`](../skills/feature/business-ut/SKILL.md)                     | 业务级 UT                         | `dag.yaml` + `*.test.ets` + 可选 `ut/reports/ac-coverage.json`  | **`ut_tsc_compiles`**、**`ut_hvigor_build`**、**`ut_hvigor_test`**、**`ut_no_src_mutation`**、`acceptance_coverage`（profile 驱动） |
-| 6    | [`device-testing`](../skills/feature/device-testing/SKILL.md)               | 真机 / UI 自动化                  | `test-plan.md` + `test-report.md` + Hylyre trace      | **`device_test.build`** → **`install`** → **`run`**；`device_focus`；即席 **`_adhoc`** |
+| 范围 | [`spec`](../skills/feature/spec/SKILL.md)                       | spec 撰写                          | `spec.md` + `acceptance.yaml`                          | 术语与实际模块的映射、声明范围的内部一致性                                                               |
+| 设计 | [`plan`](../skills/feature/plan/SKILL.md)       | 技术设计                          | `plan.md` + `contracts.yaml` + `use-cases.yaml`*    | Scope 继承一致性、`architecture_impact` 声明、`use-cases.yaml` schema                                                          |
+| 实现 | [`coding`](../skills/feature/coding/SKILL.md)                               | 业务代码（宿主语言由 profile 决定，默认 ArkTS） | 源代码 + `contracts.yaml` + `context-exploration.md` | `diff_within_scope`、逐文件 Lint、**`coding_hvigor_build`**（profile capability） |
+| 审查 | [`code-review`](../skills/feature/code-review/SKILL.md)                     | 代码审查                          | `review-report.md`                                    | 审查报告与实际发现的一致性                                                                                                |
+| 单测 | [`business-ut`](../skills/feature/business-ut/SKILL.md)                     | 业务级 UT                         | `dag.yaml` + `*.test.ets` + 可选 `ut/reports/ac-coverage.json`  | **`ut_tsc_compiles`**、**`ut_hvigor_build`**、**`ut_hvigor_test`**、独立取证写保护、`acceptance_coverage`（profile 驱动） |
+| 真机 | [`device-testing`](../skills/feature/device-testing/SKILL.md)               | 真机 / UI 自动化                  | `test-plan.md` + `test-report.md` + Hylyre trace      | **`device_test.build`** → **`install`** → **`run`**；`device_focus`；即席 **`_adhoc`** |
 
 \* `use-cases.yaml` 仅在 feature 满足复杂度阈值（多 UI / 多步云 / 含回滚 任一）时产出。
 
-**Research Sub-Phase**：写 spec / plan / coding / review / UT 主产物前须落盘 `context-exploration.md`（schema **1.1.0**）。详见 §2.3.4。
-
-**执行规则**：
-
-- 任何阶段开始前**必须完整读完**对应 SKILL.md + [`agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md)
-- 阶段产物通过脚本 Harness 及策略要求的独立核验；默认 **11** 项 phase（5 全局 + 6 feature），见 [`operations/harness-runbook.md`](operations/harness-runbook.md)
-- 产物归档：`doc/features/<feature>/`；Harness 报告默认 `doc/features/<feature>/<phase>/reports/`（`paths.reports_dir_pattern`）
+工具仅消费该次方法真正需要的事实和输入。需要设计的请求直接消费同源蓝图、同版八章稿及独立预期。需要调查时形成可复核的当前事实；再次执行只补发生变化的事实。源码及验证输入按实际工作单元授权划定写域。正式工具原件由责任生产者保存，位置见 [Harness 运行说明](operations/harness-runbook.md)。
 
 ### 2.3 三大支柱的细节
 
@@ -313,13 +309,13 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 | 原则 | Framework 落地 |
 |------|----------------|
 | **Research First** | 本单元主产物前按真实输入建立facts，后续只补本次方法delta；`source_code_paths` 须真实存在；代码与文档冲突以代码为准 |
-| **Minimum Viable** | 不超出 spec/plan/contracts 范围；禁止投机性抽象 |
-| **Surgical** | coding/review diff 落在 scope 与 contracts 内 |
+| **Minimum Viable** | 遵守原请求、正式 CU 和真实授权 |
+| **Surgical** | 改动落在工作单元写域，作用范围或外部契约变化交有权方 |
 | **Verify Before Proceed** | 适用真实检查、独立报告和执行证据由同一当前处置核定；receipt仅机器原件的兼容投影，不是作者停止或后继派工资格；源码按实际变更做lint |
 
 **exploration_strategy**（phase-rules + `exploration-strategy.ts`）：plan/coding 默认 **subagent** 探索（L1 trivial 可豁免）；spec/review/ut 按 **复合评分**（模块 LOC、跨层、fan-out 等）决定是否必须 subagent；无 subagent 时走 **sequential** 等价路径（量化阈值 × multiplier）。
 
-存量 feature 升级撞新 BLOCKER：优先 `npm run backfill:context`，或短期 `compat.yaml`（见 [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md)）。
+升级后要继续旧 Feature 时，由用户删除对应旧 Feature 目录，并用原始需求在新版重新发起。历史报告保留其诊断含义。
 
 #### 2.3.5 device-testing · 真机测试（Hylyre 能力链）
 
@@ -360,40 +356,23 @@ flowchart LR
 
 详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md)。
 
-#### C. 三阶段 Scope 守门（防 scope creep）
+#### C. 工作单元的写域
 
-```mermaid
-graph LR
-    p["spec 阶段<br/>声明<br/>in_scope / out_of_scope"] -->
-    d["plan 阶段<br/>assert plan.modules ⊆ spec.scope<br/>越界必发 Scope 扩展提议"] -->
-    c["Coding 阶段<br/>git diff 文件路径 ⊆ scope 模块<br/>BLOCKER"]
+原请求授权、同源设计及适用 CU 的职责共同确定产品和测试输入的允许修改范围。运行器派发前核对实际能力、可写目录和受保护的原件，沿调用事实检测与归因越权写入。共享设计或外部契约修改交原责任方，影响用户授权的动作先取得真实批准。
+
+#### D. 按行为风险选择 UT 和现场验证
+
+工具消费实际候选、已验证输入及原始观察。单测可独立证明适合在隔离条件下判定的结果。需要真实安装、设备行为或视觉检查的承诺，须用对应实物和原件取得当前证据。方法说明见 [业务级 UT](../skills/feature/business-ut/SKILL.md)。
+
+#### E. 从承诺到实证
+
+```text
+原始需求和有效裁决 → 独立预期及可观察的关闭条件
+                       ↓
+同源设计与适用 CU → 当前候选 → 真实工具和独立取证 → 共同处置
 ```
 
-任何范围/契约扩展都回原设计责任方正式修订重签；原请求已有真实授权时按同一授权策略继续，新增业务决定或未授权范围才需用户确认，不能由施工者原地自授。
-
-#### D. 业务级 UT 分层分工
-
-UT 是**既有代码的消费者**，不驱动架构。详见 [`skills/feature/business-ut.md`](skills/feature/business-ut.md)。
-
-#### E. 跨阶段追溯链
-
-Spec 是追溯链的枢纽，每一环都由脚本 Harness 自动验证：
-
-```
-spec.md ─→ acceptance.yaml (AC1, AC2, BD1, BD2...)
-               │ spec_to_plan_coverage
-               ▼
-plan.md ─→ contracts.yaml (interfaces, data_models, files, linked: AC1→func1)
-               │ plan_to_code_coverage
-               ▼
-source code (func1.ets, func2.ets...)
-               │ code_to_ut_coverage
-               ▼
-UT (DAG + *.test.ets, it() 标签 [BRANCH-x][AC-Y])
-               │ spec_acceptance_to_test
-               ▼
-Test Plan（由 acceptance `device_focus` 派生）
-```
+设计投影的验收、测试计划、代码引用和日志仍可说明如何施工、实际执行了什么。必要结果以来源和同一候选上的证据核实。具备当前实证的承诺得到满足；可复现差异记反例；执行未发生、对象失配或必要原件不存在计缺证。
 
 ### 2.6 使用方式（发布件唯一集成）
 
@@ -401,23 +380,11 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 升级时用新的已验证发布件镜像覆盖 `framework/`，再运行 `/framework-init UPDATE`。宿主是否使用 Git、是否 add/stage/commit、HEAD 是否仍是旧版本均不是 Maison 前置；package version/source_commit/manifest SHA 用于非阻断身份呈现。framework 不是 Git submodule，也不支持第二种 Git 布局。
 
-#### 日常需求（一条 feature 完整流程）
+#### 日常需求
 
-```bash
-# Step 0: 涉及新模块/新术语，先走 catalog-bootstrap
-/catalog-bootstrap <新模块名>      # 或自然语言：为 X 模块建档
-/glossary-bootstrap                # 按需扩充术语表
+从宿主自然语言入口提出原始需求、参考材料和希望得到的结果。特别简单的工作直接修改并执行适用检查。走设计链时，作者交同版机器蓝图和八章人读稿，独立方从原始来源提可观察预期并对照设计一次。单结果按原请求施工；有多个独立交付结果时按正式 CU 的依赖与安全中间态推进。两种施工共用当前候选验收与原生作者回交。
 
-# Step 1–6：feature 流水线（/spec → /plan → /coding → /code-review → /business-ut → /device-testing）
-/spec <feature 描述>
-/plan
-/coding
-/code-review
-/business-ut
-/device-testing
-```
-
-每一步的脚本 Harness 结果 + AI Harness 语义审查都会落在 `doc/features/<feature>/<phase>/reports/`（未配置 `paths.reports_dir_pattern` 时仍为 `framework/harness/reports/<feature>/<phase>/`），PASS 之前不要进入下一阶段。
+用户可授权专项核验或只观察结果。被动 `--observe` 只读取，主动只核验会执行授权取证并报告真实结果，不触发自动修复。完整入口和宿主产物见 [统一入口](operations/project-entry.md)。
 
 ### 2.7 为什么这个 framework 是"工程级资产"
 
@@ -433,15 +400,11 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 **症状**：AI 顺手改了无关模块；review 阶段才发现 git diff 范围远超预期。
 
-**根因**：spec 没有声明"只能改哪些"，AI 只能按"相关性"猜测。
+**根因**是实际写域没有从原请求、正式 CU 或授权变更中得到核对，施工者按“相关性”猜测。
 
-**解法（三阶段 Scope 守门）**：
+动作前从当前工作单元解析并落实真实写域；作者只能在获准范围修实现和测试输入。涉及共享、外部或授权变化时回实际责任方。发现越界时记录主体、影响和恢复条件，保全未受影响的成果。
 
-- spec 必须声明 `in_scope_modules` / `out_of_scope_modules` / `rationale`
-- plan.md 必须继承 spec scope；扩展走显式"Scope 扩展提议"流程
-- coding 阶段 `diff_within_scope` BLOCKER：本次实现和实际依赖遵守原请求范围，已证实的越权操作由原责任方处理
-
-落地：[`../harness/scripts/utils/scope-parser.ts`](../harness/scripts/utils/scope-parser.ts) + [`check-coding.ts`](../harness/scripts/check-coding.ts) 的 `checkDiffWithinScope`。
+落地可查 [调用写界](../harness/scripts/utils/phase-write-boundary.ts) 与 [设计授权](operations/project-entry.md)。
 
 ### 3.2 术语误映射（"字面相似但语义不同"）
 

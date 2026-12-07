@@ -965,6 +965,11 @@ export function projectGoalProgress(input: ProjectProgressInput): GoalProgressSn
     status = lastRunEnd.status as ProgressRunStatus;
     const endReason = (lastRunEnd as { reason?: unknown }).reason;
     statusReason = typeof lastRunEnd.halt_reason === 'string' ? lastRunEnd.halt_reason : typeof endReason === 'string' ? endReason : null;
+    if (currentDisposition && 'workUnitResults' in currentDisposition && !currentDisposition.completionEligible
+      && ['COMPLETED', 'CHAIN_SLICE_COMPLETED'].includes(status)) {
+      status = 'PARTIAL';
+      statusReason = currentDisposition.reasons[0] ?? null;
+    }
   } else if (liveness.state === 'ORPHAN_SUSPECTED') {
     status = 'UNKNOWN';
     statusReason = 'feature_lock_orphan_suspected';

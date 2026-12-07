@@ -111,7 +111,7 @@ const cases: Case[] = [
     },
   },
   {
-    name: 'structural 03/13: canonical lifecycle authority and gate call edges have one owner',
+    name: 'structural 03/13: canonical runtime owns construction and invokes the shared tool executor',
     run: () => {
       const files = productionTypeScriptFiles();
       const runtimeDefinitions = files.flatMap(file => {
@@ -122,26 +122,22 @@ const cases: Case[] = [
       assert(JSON.stringify(runtimeDefinitions) === JSON.stringify(['harness/scripts/goal-phase-runtime.ts']),
         `GoalPhaseRuntime definitions=${JSON.stringify(runtimeDefinitions)}`);
 
-      const harnessGateCallers = files.flatMap(file => {
+      const callers = (call: RegExp, declaration: RegExp) => files.flatMap(file => {
         const source = fs.readFileSync(file, 'utf8');
-        const calls = occurrences(source, /\brunHarnessPhase\s*\(/g) -
-          occurrences(source, /(?:async\s+)?function\s+runHarnessPhase\s*\(/g);
+        const calls = occurrences(source, call) - occurrences(source, declaration);
         return Array.from({ length: Math.max(0, calls) }, () =>
           path.relative(REPO_ROOT, file).replace(/\\/g, '/'));
       });
-      assert(harnessGateCallers.length > 0 &&
-        harnessGateCallers.every(file => file === 'harness/scripts/goal-phase-runtime.ts'),
-      `runHarnessPhase callers=${JSON.stringify(harnessGateCallers)}`);
-
-      const handoffTransitionCallers = files.flatMap(file => {
-        const source = fs.readFileSync(file, 'utf8');
-        const calls = occurrences(source, /\bconsumeHandoffAtBoundary\s*\(/g) -
-          occurrences(source, /export function consumeHandoffAtBoundary\s*\(/g);
-        return Array.from({ length: Math.max(0, calls) }, () =>
-          path.relative(REPO_ROOT, file).replace(/\\/g, '/'));
-      });
-      assert(JSON.stringify(handoffTransitionCallers) === JSON.stringify(['harness/scripts/goal-phase-runtime.ts']),
-        `handoff transition callers=${JSON.stringify(handoffTransitionCallers)}`);
+      for (const sites of [
+        callers(/\brunWorkUnitConstruction\s*\(/g, /\bfunction\s+runWorkUnitConstruction\s*\(/g),
+        callers(/\brunWorkUnitTool\s*\(/g, /\bfunction\s+runWorkUnitTool\s*\(/g)
+          .filter(file => file !== 'harness/scripts/utils/work-unit-tools.ts'),
+      ]) {
+        assert(sites.length === 1 && sites[0] === 'harness/scripts/goal-phase-runtime.ts',
+          `work-unit call sites=${JSON.stringify(sites)}`);
+      }
+      assert(callers(/\brunHarnessPhase\s*\(/g, /\bfunction\s+runHarnessPhase\s*\(/g).length === 0,
+        'construction still dispatches a phase gate');
     },
   },
   {

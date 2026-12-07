@@ -23,6 +23,7 @@ import { changeUnitMappingIssues } from './change-unit-feature-projection';
 import { definitionAuthorityGap } from './feature-track';
 import { resolveCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import { readWorkUnitCompletion } from './work-unit-completion';
 import {
   FEATURE_COMPLETION_FILENAME,
   resolveCompletionDisposition,
@@ -55,9 +56,10 @@ export interface FeatureAssessment {
 export interface AssessFeatureOptions {
   authorityReaders?: IdentityNeutralDigestReaders;
   /** 消费方独立解析的 track / 链（legacy 1.1 记录据此对账；1.2 记录按自身出生范围对账）。 */
-  expectedTrack: string;
-  expectedChain: string[];
+  expectedTrack?: string;
+  expectedChain?: string[];
   frameworkRoot?: string;
+  runId?: string;
   /** 本次合法范围；省略 = Feature 当前有效范围（记录的 run 范围，或 feature 冻结记录的有效范围）。 */
   scope?: ExecutionScope;
   /**
@@ -100,9 +102,28 @@ export function changeUnitBindingIssues(projectRoot: string, feature: string, ch
 }
 
 export function assessFeature(projectRoot: string, feature: string, opts: AssessFeatureOptions): FeatureAssessment {
+  const current = readWorkUnitCompletion(projectRoot, feature, opts.runId);
+  if (current) {
+    return {
+      record: { state: 'ok', run_id: current.runId, generated_at: null, reasons: [] },
+      obligations: current.workUnitResults.map(item => ({
+        id: `${item.expectation.source_ref} · ${item.expectation.action}`,
+        kind: 'observable_result', owner_phase: 'construction', applicability: 'required',
+        status: item.status === 'satisfied' ? 'covered' : 'uncovered', reason: item.actual,
+        ...(item.status !== 'satisfied' ? { class: item.status === 'counterexample' ? 'result' : 'evidence' } : {}),
+      })),
+      blocking: current.completionBlocking.map(problem => problem.detail),
+      complete: current.completionEligible,
+      currentDisposition: current,
+    };
+  }
+  const expected = 'expectedTrack' in opts || 'expectedChain' in opts
+    ? { expectedTrack: opts.expectedTrack ?? '', expectedChain: opts.expectedChain ?? [] }
+    : (require('./change-unit-completion') as typeof import('./change-unit-completion'))
+      .resolveChangeUnitExpectedExecution(projectRoot, feature, false, opts.frameworkRoot);
   opts = { ...opts, authorityReaders: opts.authorityReaders ?? createIdentityNeutralDigestReaders() };
   const inspected = fs.existsSync(featureFilePath(projectRoot, feature, FEATURE_COMPLETION_FILENAME))
-    ? inspectCompletionRecord({ projectRoot, feature, expectedChain: opts.expectedChain, expectedTrack: opts.expectedTrack, frameworkRoot: opts.frameworkRoot })
+    ? inspectCompletionRecord({ projectRoot, feature, ...expected, frameworkRoot: opts.frameworkRoot })
     : undefined;
   const completion = inspected?.completion;
   const runId = completion?.run_id ?? null;
@@ -129,7 +150,7 @@ export function assessFeature(projectRoot: string, feature: string, opts: Assess
 
   const scopeFindings = scope ? executionScopeEvidenceFindings(projectRoot, feature, scope, undefined, runId ?? undefined,
     undefined, opts.frameworkRoot, undefined, opts.authorityReaders) : [];
-  const currentDisposition = resolveCompletionDisposition({ projectRoot, feature, chain: completion?.chain ?? opts.expectedChain,
+  const currentDisposition = resolveCompletionDisposition({ projectRoot, feature, chain: completion?.chain ?? expected.expectedChain,
     executionScope: scope, frameworkRoot: opts.frameworkRoot, runId: runId ?? undefined, authorityReaders: opts.authorityReaders,
     currentRequirementSha: opts.requirementSha, scopeFindings });
   const recordPhases = new Set(completion?.chain ?? []);

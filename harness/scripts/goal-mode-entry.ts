@@ -2,97 +2,97 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { readGoalVisualProviderEnv } from './utils/phase-state';
-import { adapterModelBinding, freezeModelPin, launchModelPin, modelMismatchInEvents, rebindTaskModel } from './utils/adapter-model';
+import { adapterModelBinding, freezeModelPin, independentVerifierSelection, launchModelPin, rebindTaskModel } from './utils/adapter-model';
 import { resolveInvokeHardCliFailure } from './utils/vision-canary';
 import { warnRetiredModelAlternatives } from './utils/framework-local-config';
-import { readSessionExecution, acceptedSessionReport, acceptSessionExecution, normalizeSessionReport, inspectSessionExecutionBeforeRuntime, sessionRunMaterialPath, sessionReportInputPath, executionRequestForInvoke, observeSessionExecution, stopBoundExecution, sessionExecutionDeadlineMs, capturePhaseBinding, phaseBindingStarted, uncommittedSessionReport, type HandoffReference, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
+import { readSessionExecution,acceptedSessionReport,acceptSessionExecution,normalizeSessionReport,inspectSessionExecutionBeforeRuntime,sessionRunMaterialPath,sessionReportInputPath,executionRequestForInvoke,observeSessionExecution,stopBoundExecution,sessionExecutionDeadlineMs,capturePhaseBinding,phaseBindingStarted,uncommittedSessionReport,type HandoffReference,type IssuedSessionExecution,type SessionExecutionReport } from './utils/session-execution-handoff';
 import * as YAML from 'yaml';
 import minimist from 'minimist';
 import type {
-  InSessionPhaseRequestContext,
-  InSessionRoundOptions,
-  InSessionRoundResult,
-  GoalModeInSessionOptions,
+InSessionPhaseRequestContext,
+InSessionRoundOptions,
+InSessionRoundResult,
+GoalModeInSessionOptions,
 } from './utils/goal-phase-runtime';
-import { deriveInSessionFingerprint } from './utils/goal-phase-runtime';
-import { GoalPhaseRuntime, bindGuardianOrKill, launchGoalSessionDetach, resolveManifestIdentityBaseline } from './goal-phase-runtime';
-import { AttendedGoalPhaseExecutor, DetachedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, workUnitExecutionInputs } from './utils/goal-phase-executor';
-import { loadEventsJsonl, loadAuthoritativeEvents, readSupersededAncestorRuns, resolveEffectiveRunEnd } from './utils/goal-runner-phase';
-import { resolveHeadlessInvokePlan, resolveSessionBinary, extractProviderFinalText, readInvokeFinalText } from './utils/agent-invoke';
-import { invocationCompleted, invocationEndFacts } from './utils/invocation-completion';
+import { GoalPhaseRuntime,bindGuardianOrKill,launchGoalSessionDetach,resolveManifestIdentityBaseline } from './goal-phase-runtime';
+import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER } from './utils/work-unit-construction';
+import { readHandoffRequest, writeHandoffRequest, yieldRuntimeHandoff } from './utils/goal-handoff';
+import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE } from './utils/independent-request-observations';
+import { readWorkUnitCompletion } from './utils/work-unit-completion';
+import { AttendedGoalPhaseExecutor,DetachedGoalPhaseExecutor,createWorkUnitExecutionContext,observeWorkUnitProviderSession,workUnitExecutionInputs } from './utils/goal-phase-executor';
+import { loadEventsJsonl,loadAuthoritativeEvents,readSupersededAncestorRuns,resolveEffectiveRunEnd } from './utils/goal-runner-phase';
+import { resolveHeadlessInvokePlan,resolveSessionBinary,extractProviderFinalText,readInvokeFinalText } from './utils/agent-invoke';
+import { invocationCompleted,invocationEndFacts } from './utils/invocation-completion';
 import { reconcileGuardianOwnership } from './utils/goal-containment-reconcile';
 import { defaultProcessProbe } from './utils/device-session';
-import { RUN_LOCK_NAME, tryAcquireLock, releaseLock, touchLock, readLockRecord, isLockStale, isPidAlive } from './utils/goal-run-lock';
+import { RUN_LOCK_NAME,tryAcquireLock,releaseLock,touchLock,readLockRecord,isLockStale,isPidAlive } from './utils/goal-run-lock';
 import { resolveGoalRunBaseline } from './utils/goal-run-baseline';
 import { projectCanonicalLifecycle } from './utils/goal-canonical-lifecycle';
 import {
-  readRunControl,
-  ensureRunControl,
-  releaseRunOwner,
-  resumeIssuedSessionOwner,
-  renewSessionLease,
+readRunControl,
+ensureRunControl,
+releaseRunOwner,
+resumeIssuedSessionOwner,
+renewSessionLease,
 } from './utils/goal-run-control';
 import {
-  buildGoalManifestFromInput,
-  inheritSuccessorManifest,
-  deriveSuccessorRequirement,
-  loadGoalManifestFromRun,
-  loadGoalManifestFile,
-  loadGoalManifestDefinition,
-  loadGoalRunManifestFromRun,
-  isInitialDesignManifest,
-  isRepeatedRequirement,
-  type InitialDesignGoalManifest,
-  resolveRequirementInput,
-  RUN_ADAPTER_PROVENANCES,
-  type GoalManifest,
-  type GoalRunManifest,
-  type GoalBudget,
-  type UnattendedContract,
-  computeManifestIdentityFields,
-  parseUserDeadlineAt,
-  diffManifestIdentityFields,
-  type AdapterModelPin,
-  type RunAdapterProvenance,
+buildGoalManifestFromInput,
+inheritSuccessorManifest,
+deriveSuccessorRequirement,
+loadGoalManifestFromRun,loadGoalManifestDefinition,
+loadGoalRunManifestFromRun,
+isInitialDesignManifest,
+isRepeatedRequirement,
+type InitialDesignGoalManifest,
+resolveRequirementInput,
+RUN_ADAPTER_PROVENANCES,
+type GoalManifest,
+type GoalRunManifest,
+type GoalBudget,
+type UnattendedContract,
+computeManifestIdentityFields,
+parseUserDeadlineAt,
+diffManifestIdentityFields,
+type AdapterModelPin,
+type RunAdapterProvenance
 } from './utils/goal-manifest';
 import {
-  assertGoalRunAttachable,
-  createGoalRun,
-  decideRunContinuation,
-  inspectGoalRunCreation,
-  resolveDeliveryCycleBoundary,
-  successorBoundsConflicts,
-  successorBoundsRefusal,
-  resolveActualGoalPhaseChainAtBirth,
-  type RunContinuationDecision,
-  loadEffectiveExecutionScope,
+assertGoalRunAttachable,
+createGoalRun,
+decideRunContinuation,
+inspectGoalRunCreation,
+resolveDeliveryCycleBoundary,
+successorBoundsConflicts,
+successorBoundsRefusal,
+resolveActualGoalPhaseChainAtBirth,
+type RunContinuationDecision
 } from './utils/goal-run-creation';
 import { loadLocalConfig } from './utils/framework-local-config';
 import {
-  resolveUnattendedVisualProviderPin,
+resolveUnattendedVisualProviderPin,
 } from './utils/visual-provider-identity';
 import { resolveWorkflowSpec } from '../workflow-loader';
 import { relFeaturesDir } from '../config';
-import { executionCompletionPhases, executionScopeFingerprint, authorizedScopePhases } from './utils/execution-scope';
-import { featurePhasesFromWorkflow, resolveAutoChain } from './utils/phase-transition-policy';
-import { loadFeatureTrackDecl, prepareFeatureScopeCandidate, featureScopePhaseHealth } from './utils/feature-track';
+import { executionCompletionPhases,executionScopeFingerprint } from './utils/execution-scope';
+import { featurePhasesFromWorkflow,resolveAutoChain } from './utils/phase-transition-policy';
+import { loadFeatureTrackDecl,prepareFeatureScopeCandidate,featureScopePhaseHealth } from './utils/feature-track';
 import { preparePhaseExtensionInputs } from './utils/extension-runtime';
-import { assembleKnowledge, renderKnowledge } from './utils/knowledge-context';
+import { assembleKnowledge,renderKnowledge } from './utils/knowledge-context';
 import { readBoundInput } from './utils/capability-resolution';
-import { resolveBirthExecutionScope, registerFeatureScopeTransfer, resolveSuccessorExecutionScope } from './utils/feature-execution-scope';
+import { resolveBirthExecutionScope,registerFeatureScopeTransfer,resolveSuccessorExecutionScope } from './utils/feature-execution-scope';
 import { resolveFeatureTrack } from './utils/runtime-policy';
 import { validateMinimumAssurance } from './utils/skill-contract';
-import { loadGoalCapability, routeGoalCapability } from './utils/goal-adapter-capability';
+import { loadGoalCapability,routeGoalCapability } from './utils/goal-adapter-capability';
 import { loadInertLegacyFidelityIntentSsot } from './utils/fidelity-shared';
-import { designDeliveryNextStep, designSourceFrontDoorResult, prepareDesignDeliverySource, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
+import { designDeliveryNextStep,designSourceFrontDoorResult,designSubjectAvailable,explicitRequestVerificationPhases,prepareDesignDeliverySource,DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
 import { designPublicationSummary } from './utils/design-publication';
-import { findInitialDesignRun, InitialDesignBirthBusy, prepareInitialDesignRun, projectInitialDesignDelivery, initialDesignPhasePolicy, initialDesignRequestOptions, initialDesignScopeActionIssues, readInitialDesignWriteEvents, resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
+import { findInitialDesignRun,InitialDesignBirthBusy,prepareInitialDesignRun,projectInitialDesignDelivery,initialDesignRequestOptions,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
 import { unresolvedPhaseWrites } from './utils/phase-write-boundary';
 import type { ProviderRef } from './utils/types';
-import { applyManifestCliOverrides, validateManifestCliOverrides, resolveVisualProviderCliSelection, resolveFinalVisualProviderPin, resolveFinalModelPin } from './utils/goal-manifest-cli';
-import { assertCanonicalDeliveryChild, originalDeliveryForManifest, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution } from './utils/delivery-origin';
-import { readRequestIntake, type RequestIntake } from './utils/request-intake';
-import { DEFAULT_GOAL_WAIT_TIMEOUT_MS, goalStatusWaitCommand } from './utils/goal-status-wait';
+import { applyManifestCliOverrides,validateManifestCliOverrides,resolveVisualProviderCliSelection,resolveFinalVisualProviderPin,resolveFinalModelPin } from './utils/goal-manifest-cli';
+import { assertCanonicalDeliveryChild,originalDeliveryForManifest,readOriginalDeliveryRuns,resolveOriginalDeliveryExecution } from './utils/delivery-origin';
+import { readRequestIntake,type RequestIntake } from './utils/request-intake';
+import { DEFAULT_GOAL_WAIT_TIMEOUT_MS,goalStatusWaitCommand } from './utils/goal-status-wait';
 export type { GoalModeInSessionOptions } from './utils/goal-phase-runtime';
 export { deriveInSessionFingerprint } from './utils/goal-phase-runtime';
 
@@ -173,12 +173,40 @@ export function prepareGoalModeRun(options: PrepareGoalModeRunOptions): {
       adapterSource: typeof origin.adapter_provenance === 'string' && (RUN_ADAPTER_PROVENANCES as readonly string[]).includes(origin.adapter_provenance) ? origin.adapter_provenance as RunAdapterProvenance : undefined,
       adapterModelPin: origin.adapter_model_pin, modelOverride: true, visualProviderPin: origin.visual_provider_pin, fidelity: origin.fidelity,
       dependencyPolicy: origin.dependency_policy, minimumAssurance: origin.minimum_assurance, preAuthorizedMutations: origin.pre_authorized_mutations };
+    const child = buildGoalManifestFromInput({
+      ...origin, initial_design: undefined, feature: options.feature, run_id: options.runId, report_dir: undefined,
+      adapter: options.adapter, requirement: options.requirement, delivery_origin: options.deliveryOrigin,
+      start_phase: CONSTRUCTION_AUTHOR, end_phase: CONSTRUCTION_AUTHOR, chain_override: [CONSTRUCTION_AUTHOR],
+    }, { projectRoot: options.projectRoot, featuresDir: relFeaturesDir(options.projectRoot) });
+    const existing = path.resolve(options.projectRoot, child.report_dir, 'manifest.json');
+    if (fs.existsSync(existing)) {
+      const manifest = loadGoalRunManifestFromRun(options.projectRoot, child.run_id, { feature: child.feature });
+      if (isInitialDesignManifest(manifest) || manifest.delivery_origin?.feature !== origin.feature
+        || manifest.delivery_origin.run_id !== origin.run_id || manifest.requirement !== origin.requirement || manifest.adapter !== origin.adapter) {
+        throw new Error('[goal-mode-entry] existing CU run belongs to a different original request');
+      }
+      assertGoalRunAttachable(options.projectRoot, manifest);
+      const runDir = path.dirname(existing);
+      ensureRunControl(runDir, child.run_id);
+      const started = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl')).some(event => event.type === 'run_start');
+      return { manifest, manifestPath: existing, runDir, continuation: { kind: 'rejoin', explicit: true,
+        runId: child.run_id, started, reason: '接回原请求已存在的正式变更单元运行' } };
+    }
+    const continuation: RunContinuationDecision = { kind: 'fresh', explicit: false, reason: '正式变更单元承接原需求的准入与交付责任' };
+    const { manifestPath } = createGoalRun({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot,
+      manifest: child, chain: [CONSTRUCTION_AUTHOR], continuation });
+    const runDir = path.resolve(options.projectRoot, child.report_dir);
+    ensureRunControl(runDir, child.run_id);
+    return { manifest: child, manifestPath, runDir, continuation };
   }
   const feature = options.feature.trim();
   const adapter = options.adapter.trim();
   const requirement = options.deliveryOrigin ? options.requirement : options.requirement.trim();
   if (!feature || !adapter || !requirement.trim()) {
     throw new Error('--prepare-run requires --feature, --adapter, and --requirement');
+  }
+  if ((options.requestedPhases?.length || designSubjectAvailable(options.projectRoot, feature)) && explicitRequestVerificationPhases(options).length) {
+    throw new Error('[goal-mode-entry] 单项核验使用原 request 入口准备，不复用完整交付 run。');
   }
   const existingInitial = findInitialDesignRun({ ...options, feature });
   const previousInitial = existingInitial ?? findInitialDesignRun({ projectRoot: options.projectRoot, feature });
@@ -273,12 +301,6 @@ export function prepareGoalModeRun(options: PrepareGoalModeRunOptions): {
     return { manifest, manifestPath: path.join(successorDir, 'manifest.json'), runDir: successorDir, continuation };
   }
   // D1.3：出生范围 = 转交时 feature 的**有效**范围（有记录时不重算候选）。
-  if (options.deliveryOrigin) {
-    const original = loadGoalRunManifestFromRun(options.projectRoot, options.deliveryOrigin.run_id, { feature: options.deliveryOrigin.feature });
-    if (!isInitialDesignManifest(original)) throw new Error('[goal-mode-entry] original request is not an initial-design request');
-    const issues = initialDesignScopeActionIssues(options.projectRoot, feature, initialDesignPhasePolicy(options.projectRoot, options.frameworkRoot, original));
-    if (issues.length) throw new Error(issues.join('\n'));
-  }
   const birth = resolveBirthExecutionScope(options.projectRoot, feature, workflow, options.frameworkRoot, requirement);
   const executionScope = birth.scope;
   if (executionScope && !executionScope.phase_chain.length) throw new Error('[goal-mode-entry] empty scope: verify existing results without creating a run');
@@ -615,13 +637,14 @@ function goalSessionCommand(options: Pick<GoalModeHostBridgeOptions, 'authorizat
     ...(options.sessionRef ? ['--session-ref', options.sessionRef] : []), ...action]);
 }
 
-function executionActionCommands(options: Pick<GoalModeHostBridgeOptions, 'authorization' | 'overrideManifest' | 'sessionRef'>, issued: IssuedSessionExecution): Record<string, string> {
+function executionActionCommands(options: Pick<GoalModeHostBridgeOptions, 'authorization' | 'overrideManifest' | 'sessionRef'>,
+  issued: IssuedSessionExecution, requestAdapter = issued.request.context.adapter): Record<string, string> {
   const context = issued.request.context;
   const request = path.resolve(context.runDir, issued.reference.path);
   return { execute_command: goalSessionCommand(options, context, '--request', request, '--execute-request'),
     observe_command: goalSessionCommand(options, context, '--request', request, '--observe'),
     interrupt_command: goalSessionCommand(options, context, '--request', request, '--interrupt'),
-    next_command: goalSessionCommand(options, context, '--next') };
+    next_command: goalSessionCommand(options, { ...context, adapter: requestAdapter }, '--next') };
 }
 
 function executionClaimStatus(issued: IssuedSessionExecution) {
@@ -680,17 +703,33 @@ function goalDeliveryAuthorization(manifest: GoalRunManifest, authorization: Goa
   return authorization;
 }
 
+
+function requestRuntimeTransport(runDir: string, runId: string, fromEpoch: number, target: 'process' | 'session'): void {
+  const current = readHandoffRequest(runDir);
+  if (current?.run_id === runId && current.from_epoch === fromEpoch && current.target_owner_kind === target
+    && (current.status === 'consumed' || current.status === 'pending' && Date.parse(current.expires_at) > Date.now())) return;
+  writeHandoffRequest(runDir, { run_id: runId, from_epoch: fromEpoch, target_owner_kind: target });
+}
+
 async function detachFromGoalMode(options: Parameters<typeof runGoalModeSessionStep>[0], manifest: GoalRunManifest,
   selection: GoalTransportChoice | undefined): Promise<Record<string, unknown> | null> {
   if (manifest.adapter !== options.adapter) throw new Error('[goal-mode-entry] attach adapter mismatch');
   const runDir = path.resolve(options.projectRoot, manifest.report_dir);
   const execution = isInitialDesignManifest(manifest) ? resolveOriginalDeliveryExecution(options.projectRoot, manifest) : undefined;
-  const owner = execution?.control?.owner ?? readRunControl(runDir, manifest.run_id)?.owner;
+  const actualRunDir = execution?.runDir ?? runDir;
+  const actualRunId = execution?.manifest.run_id ?? manifest.run_id;
+  const owner = execution?.control?.owner ?? readRunControl(actualRunDir, actualRunId)?.owner;
   const wait = { run_id: manifest.run_id, feature: manifest.feature,
     wait_command: goalStatusWaitCommand(options.projectRoot, options.frameworkRoot, manifest.feature, manifest.run_id),
     wait_timeout_ms: DEFAULT_GOAL_WAIT_TIMEOUT_MS };
   if (owner?.kind === 'process' && owner.state === 'active'
     && (owner.hostname !== os.hostname() || typeof owner.pid === 'number' && isPidAlive(owner.pid))) {
+    if (selection?.originalVerified && selection.mode === 'attended') {
+      const route = routeGoalCapability(loadGoalCapability(options.frameworkRoot, options.adapter), 'attended', { requireHandoff: true });
+      const detail = route.kind === 'halt' ? route.reason : '当前实际执行者会在下一安全边界保存交回并释放原 owner。';
+      if (route.kind !== 'halt') requestRuntimeTransport(actualRunDir, actualRunId, owner.epoch, 'session');
+      return { type: 'goal_session_result', status: 'waiting', detail, ...wait, next_command: goalSessionCommand(options, options, '--next') };
+    }
     return { type: 'goal_detach_result', detached: true, status: 'execution_running', ...wait, status_line: foregroundWaiting };
   }
   const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -699,6 +738,8 @@ async function detachFromGoalMode(options: Parameters<typeof runGoalModeSessionS
   const lastWasDetached = recentTransport?.type === 'agent_invoke_start' ? recentTransport.command !== 'phase_execute_request'
     : recentTransport?.driver === 'detached';
   const transport = selection?.originalVerified ? selection.mode : undefined;
+  const mailbox = readHandoffRequest(actualRunDir);
+  if (!transport && mailbox?.run_id === actualRunId && mailbox.target_owner_kind === 'session' && mailbox.status === 'consumed') return null;
   if (transport !== 'unattended' && (transport || !lastWasDetached)) return null;
   const lastEnd = resolveEffectiveRunEnd(events);
   if (lastEnd && (isInitialDesignManifest(manifest) ? lastEnd.status === 'COMPLETED' && projectInitialDesignDelivery({ ...options, manifest }).complete
@@ -706,7 +747,8 @@ async function detachFromGoalMode(options: Parameters<typeof runGoalModeSessionS
     return { type: 'goal_detach_result', ...wait, startup: { state: 'terminal', status: lastEnd.status } };
   }
   const cap = loadGoalCapability(options.frameworkRoot, options.adapter);
-  const route = routeGoalCapability(cap, 'unattended', { unattendedPreflightOk: true });
+  const route = routeGoalCapability(cap, 'unattended', { unattendedPreflightOk: true,
+    requireHandoff: owner?.kind === 'session' && owner.state === 'active' });
   const oneShotDsh = process.platform === 'win32' && options.adapter === 'deepseek-harness' && !!process.env.DSH_SESSION_ID
     && path.basename(process.env.DSH_PROFILE_DIR ?? '').toLowerCase() === 'headless';
   const resumeCommand = goalSessionCommand(options, options, '--next');
@@ -881,13 +923,17 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
     ? resolveOriginalDeliveryRequest(options.projectRoot, selected, options.requestPath)
     : executionRequestForInvoke(runDir, options.requestPath
       ? (JSON.parse(fs.readFileSync(sessionRunMaterialPath(runDir, options.requestPath), 'utf8')) as { invoke_id: string }).invoke_id : undefined);
+  if (!issued && options.action === 'observe') return { type: 'goal_session_result', run_id: selected.run_id,
+    current: readWorkUnitCompletion(options.projectRoot, selected.feature, selected.run_id) };
   if (!issued) throw new Error('[goal-mode-entry] no issued execution request');
   const actualRunDir = issued.request.context.runDir;
   if (options.requestPath && sessionRunMaterialPath(actualRunDir, options.requestPath) !== sessionRunMaterialPath(actualRunDir, path.resolve(actualRunDir, issued.reference.path))) throw new Error('[goal-mode-entry] execution request is not current');
-  if (issued.request.context.adapter !== options.adapter) throw new Error('[goal-mode-entry] execution adapter mismatch');
+  if (issued.request.context.adapter !== options.adapter && (options.action !== 'observe' || options.requestPath)) {
+    throw new Error('[goal-mode-entry] execution adapter mismatch');
+  }
   const view = () => ({ type: 'goal_session_result', run_id: issued.request.context.runId,
     observation: observeSessionExecution(actualRunDir, issued) });
-  if (options.action === 'observe') return view();
+  if (options.action === 'observe') return { ...view(), current: readWorkUnitCompletion(options.projectRoot, selected.feature, selected.run_id) };
   const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(actualRunDir, 'events.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
   if (options.action === 'interrupt') {
     const stopped = stopBoundExecution(actualRunDir, issued, emit);
@@ -898,7 +944,11 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
   if (accepted) return { ...view(), duplicate: true, status: accepted.event.status ?? accepted.report.status };
   const currentManifest = loadGoalRunManifestFromRun(options.projectRoot, issued.request.context.runId, { feature: issued.request.context.feature });
   const origin = originalDeliveryForManifest(options.projectRoot, currentManifest);
-  const modelBinding = adapterModelBinding((origin ?? currentManifest).adapter_model_pin);
+  const signed = issued.request.context;
+  const independent = [CONSTRUCTION_VERIFIER, DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE].includes(signed.phase);
+  const modelBinding = adapterModelBinding(independent
+    ? independentVerifierSelection(options.projectRoot, origin ?? currentManifest, signed).pin
+    : (origin ?? currentManifest).adapter_model_pin);
   const started = loadAuthoritativeEvents(path.join(actualRunDir, 'events.jsonl')).some(event => event.type === 'agent_process_bound' && event.invoke_id === issued.request.invoke_id)
     || phaseBindingStarted(actualRunDir, issued) || ['agent-events.jsonl', 'agent-output.log'].some(name => fs.existsSync(path.join(actualRunDir, path.dirname(issued.reference.path), name)));
   const expectedVisual = (origin ?? currentManifest).visual_provider_pin;
@@ -957,10 +1007,9 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
         const authority = { feature: manifest.feature, frameworkRoot: options.frameworkRoot, runId: manifest.run_id };
         const recovery = isInitialDesignManifest(manifest) ? resolveInitialDesignWriteRecovery(options.projectRoot, manifest, writeHistory, { authority }) : undefined;
         const conflicts = recovery?.conflicts ?? unresolvedPhaseWrites(options.projectRoot, writeHistory, authority);
-        if (recovery?.review && !recovery.review.readableForQuestioning && !conflicts.size && original.phase === 'initial-design-questioning') return { ...view(), status: 'waiting', status_line: foregroundWaiting,
-          detail: `框架评审展示尚未恢复：${recovery.review.file}；通过 --next 接回并重建。` };
         if (conflicts.size && !(original.instruction?.includes('## Restore only your previous unauthorized writes')
-          && [...conflicts].every(([file, conflict]) => conflict.restorable && original.instruction!.includes(`${file}: pre_sha256=${conflict.before ?? 'missing'}`)))) {
+          && [...conflicts].every(([file, conflict]) => conflict.restorable && conflict.start?.phase !== CONSTRUCTION_AUTHOR
+            && original.instruction!.includes(`${file}: pre_sha256=${conflict.before ?? 'missing'}`)))) {
           return { ...view(), status: 'waiting', status_line: foregroundWaiting,
             detail: `原交回的写界冲突仍需对应责任方核对：${[...conflicts.keys()].join('、')}` };
         }
@@ -969,7 +1018,8 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
         const observed = observeWorkUnitProviderSession(input);
         if ('status' in observed) return { ...view(), status: 'waiting', detail: observed.details,
           ...(observed.provider_session_id ? { provider_session_id: observed.provider_session_id } : {}) };
-        const context = createWorkUnitExecutionContext(input, observed);
+        const context = createWorkUnitExecutionContext(input, original.phase === DESIGN_COMPARISON_PHASE && original.provider_session_id
+          ? { ...observed, provider_session_id: original.provider_session_id } : observed);
         const capability = loadGoalCapability(context.frameworkRoot, context.adapter);
         if (!capability.valid || !capability.capability) throw new Error(capability.issues.join('; '));
         const promptFile = path.join(directory, 'execution-prompt.md');
@@ -1017,7 +1067,7 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
     }
     acceptedResult = acceptSessionExecution({ runDir: actualRunDir, issued, report: report!, emit });
   } finally { releaseLock(lockPath, lock.ownerId); }
-  const commands = executionActionCommands(options, issued);
+  const commands = executionActionCommands(options, issued, (origin ?? currentManifest).adapter ?? original.adapter);
   const acceptedStatus = acceptedSessionReport(actualRunDir, issued)?.event.status ?? report!.status;
   return { type: 'goal_session_report_received', run_id: original.runId, status: acceptedStatus, duplicate: acceptedResult!.duplicate,
     next_command: commands.next_command, observation: observeSessionExecution(actualRunDir, issued) };
@@ -1034,6 +1084,11 @@ export async function adoptGoalSessionExecution(options: Pick<GoalModeHostBridge
   const control = readRunControl(runDir, context.runId);
   if (control?.owner?.kind !== 'session' || control.current_epoch !== context.owner.epoch || control.owner.owner_id !== context.owner.owner_id
     || control.owner.state === 'released') return 'continue';
+  const actualAdapter = (execution?.manifest ?? manifest).adapter ?? context.adapter;
+  const route = routeGoalCapability(loadGoalCapability(options.frameworkRoot, actualAdapter), 'unattended',
+    { requireHandoff: true, unattendedPreflightOk: true });
+  if (route.kind === 'halt') { console.error('[goal-mode-entry] ' + route.reason); return 'waiting'; }
+  requestRuntimeTransport(runDir, context.runId, context.owner.epoch, 'process');
   const optionsFor = { ...options, feature: context.feature, runId: context.runId, adapter: context.adapter,
     runMode: 'attended', action: 'execute' as const, requestPath: path.resolve(runDir, issued.reference.path) };
   const lockPath = path.join(runDir, RUN_LOCK_NAME);
@@ -1056,7 +1111,10 @@ export async function adoptGoalSessionExecution(options: Pick<GoalModeHostBridge
       && latest.owner.state !== 'released') {
       if (readSessionExecution(runDir)?.reference.sha256 !== issued.reference.sha256 || !acceptedSessionReport(runDir, issued)) return 'waiting';
       resumeIssuedSessionOwner(runDir, context.owner);
-      releaseRunOwner(runDir, context.owner);
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'),
+        JSON.stringify({ ts: new Date().toISOString(), run_id: context.runId, ...event }) + '\n');
+      if (!yieldRuntimeHandoff(runDir, context.owner, options.frameworkRoot, actualAdapter, emit)) return 'waiting';
+      releaseRunOwner(runDir, context.owner, { allowQuiescing: true });
     }
   } finally { releaseLock(lockPath, lock.ownerId); }
   return 'continue';
@@ -1068,7 +1126,7 @@ async function main(): Promise<void> {
       'project-root', 'framework-root', 'feature', 'run-id', 'adapter', 'requirement', 'start', 'end',
       'authorization-mode', 'through-phase', 'run-mode', 'adapter-source', 'request', 'report-result',
       // D0.2 候选生成入参（主 Agent 四项职责的机器接口）
-      'completion-target', 'requested-results', 'requested-phases',
+      'completion-target', 'requested-results', 'requested-phases', 'target', 'test-target', 'allow-test-write', 'report-dir', 'cases', 'test-plan',
       'impact-behavior-change', 'impact-reason', 'impact-basis',
       // f9c2e6b4 t4：与 goal-runner 同名同义，共用同一读取函数（相对路径按 projectRoot 解析）
       'requirement-file', 'manifest', 'supersede', 'session-ref',
@@ -1084,6 +1142,7 @@ async function main(): Promise<void> {
       'Fresh attended run: add --prepare-run --requirement "<text>" (optionally --design-intent <json>, --external-source <plugin-id>:<locator>, --run-id/--start/--end; --force records an operator override).\n' +
       'Original request continuation: --prepare-run --supersede <current-run-id> preserves the audited request, real results and explicit user deadline.\n' +
       'Fresh full delivery needs no feature.yaml: --prepare-scope projects design/CU preparation; --prepare-run enters the same original-request runtime.\n' +
+      'An explicit review/UT/testing-only --prepare-run prepares the standalone request and returns its exact execution arguments. Pass the native --session-ref or explicit --target/--test-target.\n' +
       'Run from the selected project framework/harness; --requirement-file paths are relative to --project-root.\n' +
       'Scope preparation (optional read-only entry projection for a fresh original request; mutually exclusive with --prepare-run):\n' +
       '  --prepare-scope --feature <f> --completion-target <request|feature>\n' +
@@ -1130,6 +1189,9 @@ async function main(): Promise<void> {
   if (!prepareRun && (argv['design-intent'] !== undefined || argv['external-source'] !== undefined)) {
     throw new Error('--design-intent 和 --external-source 只用于原请求新开的 --prepare-run。');
   }
+  if (!prepareRun && !prepareScope && argv['requested-phases'] !== undefined) {
+    throw new Error('--requested-phases 只用于 --prepare-run 和 --prepare-scope。续跑沿原请求的阶段授权，专项核验须单独发起。');
+  }
   // 两件事、两步走：候选生成在出生**前**，创建 run 在出生**时**。同时给出即拒绝——
   // 否则 prepare-run 先执行、prepare-scope 被静默忽略，用户以为只生成了候选却已经建了 run。
   if (prepareRun && prepareScope) throw new Error('[goal-mode-entry] --prepare-scope 与 --prepare-run 互斥：先生成候选、核对投影后再单独创建 run');
@@ -1142,6 +1204,36 @@ async function main(): Promise<void> {
     throw new Error(`--adapter-source 非法：${adapterSourceRaw}`);
   }
   if (prepareRun) {
+    const cliPhases = argv['requested-phases'] === undefined ? undefined : [argv['requested-phases']].flat().flatMap(value => String(value).split(',')).map(value => value.trim()).filter(Boolean);
+    if (cliPhases && inputDefinition?.requestedPhases && JSON.stringify(cliPhases) !== JSON.stringify(inputDefinition.requestedPhases)) {
+      throw new Error('[goal-mode-entry] --requested-phases differs from --manifest');
+    }
+    const requestedPhases = cliPhases ?? inputDefinition?.requestedPhases;
+    const bounds = { startPhase: inputManifest?.start_phase ?? (typeof argv.start === 'string' ? argv.start : undefined),
+      endPhase: inputManifest?.end_phase ?? (typeof argv.end === 'string' ? argv.end : undefined) };
+    const verification = feature && (requestedPhases?.length || designSubjectAvailable(projectRoot, feature))
+      ? explicitRequestVerificationPhases({ projectRoot, frameworkRoot, requestedPhases, ...bounds }) : [];
+    if (verification.length) {
+      const { runExplicitRequest } = await import('./utils/request-phase');
+      const requests: Record<string, unknown>[] = [];
+      const harness = path.join(frameworkRoot, 'harness');
+      const root = fs.realpathSync(projectRoot);
+      for (const phase of verification) {
+        const reportDir = argv['report-dir'] && verification.length > 1 ? path.join(String(argv['report-dir']), phase) : argv['report-dir'];
+        const code = await runExplicitRequest({ projectRoot, frameworkRoot, args: { phase, 'prepare-request': true,
+          'session-ref': argv['session-ref'], target: argv.target, 'test-target': argv['test-target'],
+          'allow-test-write': argv['allow-test-write'], 'report-dir': reportDir, cases: argv.cases, 'test-plan': argv['test-plan'] },
+        onPrepared(result) {
+          requests.push({ ...result, execution: { command: process.execPath, cwd: harness,
+            args: [path.join(harness, 'node_modules', 'ts-node', 'dist', 'bin.js'), path.join(harness, 'harness-runner.ts'),
+              '--project-root', root, '--framework-root', frameworkRoot, '--phase', phase,
+              '--request-file', path.relative(root, result.requestFile), '--report-dir', path.relative(root, result.reportDir)] } });
+        } });
+        if (code !== 0) { process.exitCode = code; return; }
+      }
+      console.log(JSON.stringify({ type: 'request_verification_prepared', requests }, null, 2));
+      return;
+    }
     const model = resolveFinalModelPin({ cliPin: launchModelPin(argv, adapter, projectRoot, inputManifest?.adapter_model_pin),
       manifestPin: inputManifest?.adapter_model_pin, effectiveAdapter: adapter, originalAdapter: inputManifest?.adapter,
       isResume: false, hasManifestFlag: !!inputManifest, isSuccessor: Boolean(argv.supersede),
@@ -1185,9 +1277,7 @@ async function main(): Promise<void> {
             : resolved.sources.length > 0 ? { requirementSourceFiles: resolved.sources } : {}),
         };
       })(),
-      startPhase: inputManifest?.start_phase ?? (typeof argv.start === 'string' ? argv.start : undefined),
-      endPhase: inputManifest?.end_phase ?? (typeof argv.end === 'string' ? argv.end : undefined),
-      requestedPhases: inputDefinition?.requestedPhases,
+      ...bounds, requestedPhases,
       requestedResults: inputDefinition?.requestedResults,
       userDeadlineAt: inputManifest?.user_deadline_at ?? (typeof argv['user-deadline-at'] === 'string' ? argv['user-deadline-at'] : undefined),
       forceFresh: Boolean(argv.force),

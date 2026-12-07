@@ -12,7 +12,8 @@ import * as path from 'path';
 
 import { clearFrameworkConfigCache, featureFilePath } from '../../config';
 import { assessFeature, type AssessedObligation, type FeatureAssessment } from '../../scripts/utils/feature-assessment';
-import { executionScopeEvidenceIssues, generateFeatureCompletion } from '../../scripts/utils/verify-feature-completion';
+import { executionScopeEvidenceIssues } from '../../scripts/utils/verify-feature-completion';
+import { seedLegacyFeatureCompletion } from '../utils/legacy-phase-completion-fixture';
 import type { ExecutionScope } from '../../scripts/utils/execution-scope';
 import { seedCleanCompletionChain } from '../utils/completion-chain-seed';
 import type { UnitCaseResult } from '../run-unit';
@@ -33,7 +34,7 @@ function withSeededCompletion(run: (root: string) => void): void {
   try {
     const now = () => new Date('2026-07-13T00:00:00.000Z');
     seedCleanCompletionChain({ projectRoot: root, feature: SEED_FEATURE, chain: ['spec', 'plan'], now });
-    generateFeatureCompletion({
+    seedLegacyFeatureCompletion({
       projectRoot: root, feature: SEED_FEATURE, chain: ['spec', 'plan'], workflowTrack: 'full', runId: 'RUN1',
       runDirAbs: featureFilePath(root, SEED_FEATURE, path.join('goal-runs', 'RUN1')), phaseRunIds: {}, now,
     });
@@ -111,7 +112,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         seedCleanCompletionChain({ projectRoot: root, feature: SEED_FEATURE, chain: ['spec', 'plan'], now, phaseVerdict: phase => (phase === 'spec' ? verdict : 'PASS') });
         let refused = false;
         try {
-          generateFeatureCompletion({ projectRoot: root, feature: SEED_FEATURE, chain: ['spec', 'plan'], workflowTrack: 'full', runId: 'RUN1',
+          seedLegacyFeatureCompletion({ projectRoot: root, feature: SEED_FEATURE, chain: ['spec', 'plan'], workflowTrack: 'full', runId: 'RUN1',
             runDirAbs: featureFilePath(root, SEED_FEATURE, path.join('goal-runs', 'RUN1')), phaseRunIds: {}, now });
         } catch { refused = true; }
         const a = seededAssess(root, scope);

@@ -20,7 +20,6 @@ import { validateBlueprintViews } from './blueprint-views';
 import { validateBlueprintContracts } from './blueprint-contracts';
 import { validateRuntimeDataFlows } from './runtime-data-flow-check';
 import { validateCrossViewRelations } from './blueprint-cross-view';
-import { isIndependentQuestioningIssue, publishedQuestioningRef, questioningValidationIssues, readPublishedBlueprintQuestioning, validateBlueprintQuestioning } from './blueprint-questioning';
 import { validateBlueprintAdmission } from './blueprint-admission';
 import { inspectGeneratedBlueprintGraphs } from './blueprint-graph-generator';
 import { validateBlueprintMethodProjection } from './blueprint-method-projection';
@@ -41,7 +40,7 @@ export interface ComponentBlueprintValidationContext {
   /** Fresh A request parsing only; never copied from a blueprint's self-declared depth. */
   requestIntake?: RequestIntake;
   requestSourceItems?: readonly CurrentScopeItem[];
-  /** Draft readers explicitly supply the current independent answer; published consumers check the issued result. */
+  /** Kept for callers of the historical design diagnostics. Blueprint validity is independent of these results. */
   questioning?: { kind: 'draft'; result?: BlueprintRecord } | { kind: 'published' } | { kind: 'deferred' };
   requestExternalSource?: boolean;
   replacedSourceItems?: readonly CurrentScopeItem[];
@@ -60,10 +59,7 @@ export function validateComponentBlueprint(
   if (!blueprint) return [issue('component_blueprint_root_invalid', '$', 'canonical YAML 根对象必须是 map。')];
   const out = validateComponentBlueprintUpstream(blueprint, context);
   if (!isSmallBlueprintRequest(context)) {
-    // A later failure to verify the signed answer belongs to its independent provider.
-    const admissionInputs = context.questioning?.kind === 'published' && publishedQuestioningRef(blueprint)
-      ? out.filter(problem => !isIndependentQuestioningIssue(problem)) : out;
-    out.push(...validateBlueprintAdmission(blueprint, admissionInputs));
+    out.push(...validateBlueprintAdmission(blueprint, out));
   }
   return out;
 }
@@ -102,7 +98,7 @@ export function validateComponentBlueprintUpstream(
       ...validateTerminologyFacts(blueprint, context.projectRoot, context.architecture));
     return out;
   }
-  if (context.requestExternalSource) out.push(...requestSourceIssues(blueprint, context));
+  if (context.requestSourceItems?.length) out.push(...requestSourceIssues(blueprint, context));
   const generatedGraphs = inspectGeneratedBlueprintGraphs(blueprint);
   const upstream = [
     ...validateBlueprintProvenance(blueprint),
@@ -112,7 +108,6 @@ export function validateComponentBlueprintUpstream(
     ...validateBlueprintMethodProjection(blueprint),
     ...validateRuntimeDataFlows(blueprint),
     ...validateCrossViewRelations(blueprint),
-    ...validateQuestioningContext(blueprint, context),
     ...generatedGraphs.issues,
     ...validateBlueprintReconciliation(blueprint),
     ...validateEvolutionDecisions(blueprint, context.projectRoot, context.architecture),
@@ -122,16 +117,6 @@ export function validateComponentBlueprintUpstream(
   out.push(...upstream);
   out.push(...diagnoseBlueprintPresentationShape(blueprint));
   return out;
-}
-
-function validateQuestioningContext(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
-  const questioning = context.questioning;
-  if (questioning?.kind === 'deferred') return [];
-  if (questioning?.kind === 'published' && context.projectRoot && context.canonicalPath) {
-    return readPublishedBlueprintQuestioning(context.projectRoot, blueprint, context.canonicalPath).issues;
-  }
-  if (questioning?.kind === 'draft' && questioning.result) return questioningValidationIssues(blueprint, questioning.result, context.projectRoot);
-  return validateBlueprintQuestioning(blueprint);
 }
 
 /** The same typed acceptance/contracts parser is shared with request consumers; no CU is fabricated. */

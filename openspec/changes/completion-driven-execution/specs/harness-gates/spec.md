@@ -2,7 +2,7 @@
 
 ### Requirement: Check tools and completion share current facts
 
-Public checks SHALL use the existing check/compile CLI, applicable obligations, current authorization and normalized input bindings. A phase selects a check family, not author eligibility. Missing phase closure MUST NOT prevent a check whose real inputs are available. The same current results SHALL feed readCurrentDispositionInput and resolveCurrentDisposition for feedback, completion and release readiness. Required unknown or failed facts MUST remain unsatisfied.
+Public checks SHALL use the existing check/compile CLI, applicable obligations, current authorization and normalized input bindings. A phase selects a check family, not author eligibility. Missing phase closure MUST NOT prevent a check whose real inputs are available. The current candidate's tool originals and source-grounded independent results SHALL feed readWorkUnitCompletion and the shared disposition for feedback, completion and release readiness. Required unknown or failed facts MUST remain unsatisfied.
 
 #### Scenario: Check during unfinished work
 - **WHEN** real inputs for an applicable check exist without an upstream closed phase
@@ -31,7 +31,7 @@ Valid results SHALL be reused using existing input, execution and material bindi
 
 ### Requirement: Completion consumers project one current disposition
 
-Assess, NEXT, report, status, progress, Feature, CU, component and release SHALL use the existing shared reader/resolver/evaluation, without another completion state, collector or dispatcher. Same-call currentResults/dispositions SHALL be propagated. A source read error SHALL retain its original verification gap and independently determined repairs. Event-only liveness and elapsed time MAY remain readable, but missing originals MUST NOT sign completion. Component completion SHALL require formal writer artifacts and applicable assembly/independent evidence, not all completed CUs or an eligible evaluation. Release retains its distinct conditions within the same disposition.
+Assess, NEXT, report, status, progress, Feature, CU, component and release SHALL use the existing shared reader/resolver/evaluation, without another completion state, collector or dispatcher. Same-call currentResults/dispositions SHALL be propagated. A source read error SHALL retain its original verification gap and independently determined repairs. Event-only liveness and elapsed time MAY remain readable, but missing originals MUST NOT sign completion. The formal component writer SHALL project canonical inputs and actual combination evidence. Independently completed child units alone cannot sign the component endpoint. Release retains its distinct conditions within the same disposition.
 
 #### Scenario: A read fails beside a product failure
 - **WHEN** one source is unreadable while a real current check establishes a defect
@@ -39,7 +39,7 @@ Assess, NEXT, report, status, progress, Feature, CU, component and release SHALL
 
 ### Requirement: Late refusal arguments reach the independent request
 
-Eligibility SHALL depend on actual reviewable objects, reports and current work, not a phase whitelist or blanket script-FAIL exemption. A late refusal SHALL preserve full original ledger bytes and separately attribute matching request/window/fingerprint rows. The original writer SHALL bind changed arguments into a new current request before independent execution, retaining old originals without rerunning unaffected tools/authors. Repeated arguments with different timestamps or IDs MUST NOT create progress or comparison opportunities.
+Standalone review-tool eligibility depends on actual reviewable originals. The new work-unit loop delivers the open business gap and closing condition without a phase refusal ledger. A late refusal SHALL preserve full original ledger bytes and separately attribute matching request/window/fingerprint rows. The original writer SHALL bind changed arguments into a new current request before independent execution, retaining old originals without rerunning unaffected tools/authors. Repeated arguments with different timestamps or IDs MUST NOT create progress or comparison opportunities.
 
 #### Scenario: Refusal arrives after request issuance
 - **WHEN** an author writes a real refusal after prompt/material issuance
@@ -53,7 +53,7 @@ Eligibility SHALL depend on actual reviewable objects, reports and current work,
 
 ### Requirement: Full-track closure is published by staged summary commit
 
-The existing formal finalizer SHALL validate actual evidence and construct the final summary bytes, generate the evidence manifest using the staged summary hash at the canonical path, publish the receipt pointer and strict state, then atomically publish the canonical summary last. It SHALL recognize only a provable same-finalization partial transaction and finish its missing steps idempotently. Missing request/requirement binding, changed executed inputs, stale owner/fence or a closed-summary hash mismatch SHALL remain untrusted; current bytes MUST NOT be rebound as if they were executed. This producer transaction SHALL NOT create a closure author loop, default quota or synthetic native completion. No new journal or sidecar is introduced.
+For an explicit phase tool, its finalizer SHALL validate actual evidence and construct the final summary bytes, generate the evidence manifest using the staged summary hash at the canonical path, publish the receipt pointer and strict state, then atomically publish the canonical summary last. It SHALL recognize only a provable same-finalization partial transaction and finish its missing steps idempotently. Missing request/requirement binding, changed executed inputs, stale owner/fence or a closed-summary hash mismatch SHALL remain untrusted; current bytes MUST NOT be rebound as if they were executed. This producer transaction SHALL NOT create a closure author loop, default quota or synthetic native completion. This transaction is not a work-unit completion prerequisite.
 
 Enforcement: `harness/scripts/utils/phase-closure-finalizer.ts`, `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-state.ts`, `harness/scripts/utils/phase-evidence-manifest.ts`
 

@@ -42,10 +42,10 @@ import {
 } from './skill-contract';
 import { collectBlockedCapabilityFacts, type BlockedCapabilityFact } from './capability-resolution';
 import { assessFeature as assessFeatureCompletion } from './feature-assessment';
-import { resolveChangeUnitExpectedExecution } from './change-unit-completion';
 import type { CapabilityResolution } from './capability-resolution';
 import { requiredSummaryCheckGaps, renderCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import { resolveCompletionDisposition } from './verify-feature-completion';
+import { readWorkUnitCompletion } from './work-unit-completion';
 
 export type AssessGapKind =
   | 'missing'
@@ -462,7 +462,16 @@ function collectPrunedPropagations(
       .join('|')
       .localeCompare([b.producer_phase, b.producer_capability, b.downstream_phase, b.downstream_capability, b.input_id].join('|')));
 }
-export function observeFeatureState(options: AssessFeatureOptions): AssessObservation {
+export function observeFeatureState(options: AssessFeatureOptions, current = readWorkUnitCompletion(options.projectRoot, options.feature, options.runId)): AssessObservation {
+  if (current) {
+    const completion = hash(current);
+    return {
+      currentDisposition: current, schema_version: '1.0', feature: options.feature,
+      workflow: options.workflow?.name ?? 'construction', track: 'full', goal_end: options.goalEnd ?? 'construction', phases: [], reconcile: null,
+      fingerprints: { workflow: 'construction', track: 'full', goal: options.goalEnd ?? 'construction',
+        run_attempt: current.runId, summaries: hash([]), evidence: completion, reconcile: hash(null), observed: completion },
+    };
+  }
   options = { ...options, authorityReaders: options.authorityReaders ?? createIdentityNeutralDigestReaders() };
   let workflow = options.workflow ?? resolveWorkflowSpec(options.projectRoot, {
     frameworkRoot: options.frameworkRoot,
@@ -693,7 +702,8 @@ function gapsFromObservation(observation: AssessObservation): AssessGap[] {
   const current = observation.currentDisposition;
   if (!current) return [{ phase: '*', kind: 'missing', detail: '缺当前完成事实；由共同协调器读取当前输入与证据后继续。' }];
   return current.completionBlocking.map(problem => ({ phase: problem.owner ?? problem.phase,
-    kind: problem.action === 'wait' ? 'deferred' : problem.id === 'lineage_fresh' ? 'stale' : 'failed',
+    kind: problem.action === 'wait' ? 'deferred' : problem.id === 'lineage_fresh' ? 'stale'
+      : 'workUnitResults' in current && problem.id === 'required_check_conclusion' ? 'missing' : 'failed',
     detail: `${problem.id}: ${problem.detail}` }));
 }
 
@@ -701,9 +711,9 @@ function recommendationForObservation(observation: AssessObservation): AssessRec
   const current = observation.currentDisposition;
   if (!current) return { action: 'stop', phase: null, reason: '缺当前完成事实，不能从旧阶段回执推断下一步。', requires_driver_authorization: true };
   const reason = renderCurrentDisposition(current);
-  return { action: current.completionEligible ? 'validate_feature_completion'
+  return { action: current.completionEligible ? 'workUnitResults' in current ? 'feature_completed' : 'validate_feature_completion'
     : current.completionBlocking.every(problem => problem.action === 'wait') ? 'resolve_deferred' : 'continue_work_unit',
-    phase: null, reason, requires_driver_authorization: true };
+    phase: null, reason, requires_driver_authorization: !current.completionEligible || !('workUnitResults' in current) };
 }
 
 export function assessObservation(
@@ -725,6 +735,7 @@ export function assessObservation(
   }
   const reconciled = gaps.length === 0 && !fused &&
     recommendation.action === 'validate_feature_completion';
+  const completed = recommendation.action === 'feature_completed';
   const resultWithoutProjection = {
     schema_version: '1.0' as const,
     kind: 'assess@1' as const,
@@ -747,8 +758,8 @@ export function assessObservation(
     recommendation,
     alternatives: [] as AssessRecommendation[],
     stop: { fused, reason: recommendation.action === 'stop' ? recommendation.reason : null },
-    run_status_candidate: reconciled ? 'CHAIN_SLICE_COMPLETED' as const : null,
-    feature_completion: reconciled ? 'REQUIRES_VALIDATION' as const : null,
+    run_status_candidate: completed || reconciled ? 'CHAIN_SLICE_COMPLETED' as const : null,
+    feature_completion: completed ? 'VALIDATED' as const : reconciled ? 'REQUIRES_VALIDATION' as const : null,
   };
   return {
     ...resultWithoutProjection,
@@ -781,7 +792,6 @@ export function writeNextProjection(
 function featureCompletionAssessment(options: AssessFeatureOptions): ReturnType<typeof assessFeatureCompletion> | null {
   try {
     return assessFeatureCompletion(options.projectRoot, options.feature, {
-      ...resolveChangeUnitExpectedExecution(options.projectRoot, options.feature, false, options.frameworkRoot),
       frameworkRoot: options.frameworkRoot,
       authorityReaders: options.authorityReaders,
     });
@@ -792,6 +802,12 @@ function featureCompletionAssessment(options: AssessFeatureOptions): ReturnType<
 
 export function assessFeature(options: AssessFeatureOptions): AssessResult {
   options = { ...options, authorityReaders: options.authorityReaders ?? createIdentityNeutralDigestReaders() };
+  const current = readWorkUnitCompletion(options.projectRoot, options.feature, options.runId);
+  if (current) {
+    const result = assessObservation(observeFeatureState(options, current), options.authorization);
+    if (options.writeProjection) writeNextProjection(options.projectRoot, options.feature, result);
+    return result;
+  }
   // 无 run 身份：完成记录带 run_id 时按该 run 的执行范围观察，不落到全工作流链（plan a2f7c9e4 §3.4）。
   const completion = options.runId ? null : featureCompletionAssessment(options);
   const recordRunId = completion && completion.record.state !== 'absent' ? completion.record.run_id : null;

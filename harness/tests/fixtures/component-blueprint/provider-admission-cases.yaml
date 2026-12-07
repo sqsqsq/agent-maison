@@ -30,7 +30,7 @@ cases:
     mutator: remove-questioning-scope
     expected_issue: blueprint_questioning_coverage_missing
   - id: admission-is-derived-not-self-asserted
-    mutator: remove-questioning-scope
+    mutator: self-report-contract-readiness
     expected_issue: blueprint_admission_self_asserted
   - id: admission-consumes-source-fingerprint-blockers
     mutator: source-fingerprint-self-reported

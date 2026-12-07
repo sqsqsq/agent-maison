@@ -179,7 +179,7 @@ Enforcement: `specs/workflow-schema.json`, `harness/workflow-loader.ts`, `workfl
 
 ### Requirement: Phase transition policy supports goal_mode resolution
 
-The system SHALL implement `resolveAutoChain` and `classifyPhaseVerdict` in `phase-transition-policy.ts` for goal-runner consumption.
+Explicit standalone phase tools and historical records MAY consume phase-policy behavior. New original-request and formal-CU construction SHALL use the shared work-unit disposition to dispatch and continue.
 
 Enforcement: `harness/scripts/utils/phase-transition-policy.ts`
 
@@ -220,7 +220,7 @@ testing 阶段结论 MUST 由 runner 依可信 device session 派生：当 `targ
 
 ### Requirement: Full-track closure is published by staged summary commit
 
-The existing formal finalizer SHALL validate actual evidence and construct the final summary bytes, generate the evidence manifest using the staged summary hash at the canonical path, publish the receipt pointer and strict state, then atomically publish the canonical summary last. It SHALL recognize only a provable same-finalization partial transaction and finish its missing steps idempotently. Missing request/requirement binding, changed executed inputs, stale owner/fence or a closed-summary hash mismatch SHALL remain untrusted; current bytes MUST NOT be rebound as if they were executed. This producer transaction SHALL NOT create a closure author loop, default quota or synthetic native completion. No new journal or sidecar is introduced.
+When an explicit phase check publishes its own closed summary, the finalizer SHALL validate actual evidence and construct the final summary bytes, generate the evidence manifest using the staged summary hash at the canonical path, publish the receipt pointer and strict state, then atomically publish the canonical summary last. It SHALL recognize only a provable same-finalization partial transaction and finish its missing steps idempotently. Missing request/requirement binding, changed executed inputs, stale owner/fence or a closed-summary hash mismatch SHALL remain untrusted; current bytes MUST NOT be rebound as if they were executed. Its summary and state remain tool records, with no authority over new work-unit completion. No new journal or sidecar is introduced.
 
 Enforcement: `harness/scripts/utils/phase-closure-finalizer.ts`, `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-state.ts`, `harness/scripts/utils/phase-evidence-manifest.ts`
 
@@ -253,7 +253,7 @@ non-qualifying until regenerated or explicitly validating-migrated.
 - **THEN** summary projection SHALL be at least INCOMPLETE and closure finalization SHALL reject PASS closure
 
 ### Requirement: Phase-state persistence is strict during closure
-The closure finalizer MUST treat `.current-phase.json` write failure as a failed finalization rather than logging a warning and publishing closed summary state.
+The standalone phase finalizer MUST treat `.current-phase.json` write failure as a failed finalization rather than logging a warning and publishing closed summary state.
 
 #### Scenario: Current-phase state cannot be persisted
 - **WHEN** strict phase-state writing fails after evidence artifacts are staged
@@ -304,7 +304,7 @@ Enforcement: `harness/scripts/check-spec.ts`, `profiles/hmos-app/harness/asset-c
 - **THEN** the crop SHALL not be admitted and SHALL follow placeholder, FAIL, or capability-defer policy
 
 ### Requirement: Capability-resolution freshness participates in evidence closure
-The closure finalizer SHALL add only project-local applicability-provider and every
+The standalone phase finalizer SHALL add only project-local applicability-provider and every
 actual source-attempt dependency through the resolving or invalid terminating attempt
 to phase evidence manifest inputs. The existing missing-file representation SHALL be
 used for absent paths. The contract fingerprint SHALL remain in the report, summary,
@@ -414,9 +414,9 @@ Enforcement: `harness/harness-runner.ts`, `harness/scripts/utils/quality-axes.ts
 
 ### Requirement: Formal goal testing gate force-installs and writes the sole evidence
 
-goal 模式 testing 的外层 gate harness 内，device_test.install MUST 在`HARNESS_DEVICE_TEST_FORCE_INSTALL`（既有开关，仅由 runner 注入 gate harness 子进程 env）在场时跳过复用、真实执行 `hdc install -r`。install provider MUST 在调用 hdc install 之前计算完整 64 hex 的 HAP sha256 并随结果回传（12 hex 截断指纹的既有消费者 MUST NOT 受影响）。
+独立 testing gate harness 内，device_test.install MUST 在`HARNESS_DEVICE_TEST_FORCE_INSTALL`（既有开关，仅由 runner 注入 gate harness 子进程 env）在场时跳过复用、真实执行 `hdc install -r`。install provider MUST 在调用 hdc install 之前计算完整 64 hex 的 HAP sha256 并随结果回传（12 hex 截断指纹的既有消费者 MUST NOT 受影响）。
 
-device-test-evidence.json 的正式写者 MUST 为 goal runtime。check-testing 协调层在已知装机与 run 完成后纯组装同一 doc 放入 pipeline holder/check structured proposal；native/legacy 同 gate 检查与 verifier preview MUST 消费此 doc，MUST NOT 依赖旧正式文件。proposal 要求 run/attempt、设备元组、装机前后完整 HAP sha 与本轮 holder trace 路径一致；旧 gate flag 不切换职责。
+旧式 testing gate 的 device-test-evidence.json 正式写者 MUST 为 goal runtime。新施工循环核当前受测包、设备、实际运行及独立逐项证据，精确消费适用设备工具原件。check-testing 协调层在已知装机与 run 完成后纯组装同一 doc 放入 pipeline holder/check structured proposal；native/legacy 同 gate 检查与 verifier preview MUST 消费此 doc，MUST NOT 依赖旧正式文件。proposal 要求 run/attempt、设备元组、装机前后完整 HAP sha 与本轮 holder trace 路径一致；旧 gate flag 不切换职责。
 
 runtime MUST 在当前正式 gate 完成后、collector/正式 phase manifest/Feature completion 读取前，验证 gate 窗口、attempt/device/HAP/trace 与已有 native artifact binding，再原子提交正式文件。compose 失败 MUST 由 check-testing 产出 device_test_evidence BLOCKER FAIL；正式提交失败 MUST 沿既有 closure_finalization_failed 路径保持 open。上游 install/run 失败继续由原门禁负责。独立非 goal CLI 的装机复用和 evidence 行为不变。
 
@@ -617,25 +617,14 @@ harness-runner 的 personal-setup 前置校验失败时 MUST 在退出前输出�
 
 > **Enforced by:** `harness/scripts/check-coding.ts`, `specs/phase-rules/coding-rules.yaml`
 
-### Requirement: Receipt hard blocks dispatch by policy
+### Requirement: Receipt checks report explicit method evidence
 
-check-receipt 的 verifier / trace_json / context_exploration / self_check 硬必需块 MUST 先查 evidence policy：`required` 走现有校验；`off` 记 `skipped_by_policy` 不 FAIL；`optional` 缺失仅 WARN；lite feature MUST 整体返回 exit 0 + 顶层 `not_applicable` 机读标注。
+The explicit receipt checker SHALL assess its requested method's actual verifier, trace, context and self-check evidence under the applicable evidence policy. Required evidence is checked, optional absence is a diagnostic and disabled evidence is marked inapplicable. Its result and location SHALL NOT govern dispatch, feedback continuation or completion of a new original-request or CU work unit.
 
-verifier 块 MUST 消费共享 verifier plan。disabled 记 `skipped_by_policy` / `not_applicable`，同材料已有的有效否决仍生效。enabled 时按当前 subject 或可验证等价材料读取完整报告，终态块的 subject 与结论必须自洽。历史回执字段只读兼容，不能跳过当前核验义务。
+#### Scenario: No phase receipt exists for a verified candidate
 
-#### Scenario: balanced 下 verifier off 的 receipt 通过
-- **WHEN** full×balanced 的 review phase receipt 无 verifier 节
-- **THEN** check-receipt 记 verifier=skipped_by_policy 且 exit 0
-
-#### Scenario: strict 行为不变
-- **WHEN** strict 策略下阶段的共享 verifier plan 已启用、策略要求核验且 receipt 缺 verifier verdict
-- **THEN** BLOCKER FAIL（与现状一致）
-
-#### Scenario: off 档不因缺 verifier 机器证据而失败
-- **WHEN** `policy.verifier=off` 的阶段既无 verifier JSON 也无 MD
-- **THEN** check-receipt MUST 记 `skipped_by_policy` 并 exit 0，且 MUST NOT 调用证据 loader
-
-> **Enforced by:** `harness/scripts/check-receipt.ts`
+- **WHEN** a new work unit has no receipt but its independent results and applicable machine evidence satisfy its original promises on the current candidate
+- **THEN** the completion coordinator SHALL accept the candidate and status, NEXT, assess, CU readiness and assembly SHALL read the same result
 
 ### Requirement: Two-layer evidence snapshot
 
@@ -647,15 +636,14 @@ receipt frontmatter 与 `.current-phase.json` MUST 记录 `evidence_policy_snaps
 
 > **Enforced by:** `harness/scripts/check-receipt.ts`, `harness/harness-runner.ts`
 
-### Requirement: Closure source dispatches by policy
+### Requirement: Work-unit completion consumes current candidate evidence
 
-closure MUST 按 policy 分派三态：full = receipt `passed`；lite = exit 报告 PASS + change.md checkbox 全勾（`closed_by_exit_report`）；`not_applicable` MUST NOT 映射为 receipt-passed。Resume Gate 对 not_applicable MUST 走 lite 闭环判据。
+New original-request and CU completion SHALL read the same scoped independent expectations, actual candidate input and tool observations, independent handback, and applicable assembly facts. Completion SHALL use no phase receipt, fixed report bundle, phase closure status or legacy lite rule. A successful static source observation MAY satisfy its own promise. Tool success alone SHALL NOT substitute for a specific behavior.
 
-#### Scenario: lite feature 跨会话续跑不误判
-- **WHEN** 新会话对已完成 lite feature 跑 Resume Gate（check-receipt 返回 not_applicable）
-- **THEN** 闭环判定读 exit 报告 + checkbox，而非要求 receipt
+#### Scenario: A referenced device screenshot is missing
 
-> **Enforced by:** `harness/harness-runner.ts`, `harness/scripts/check-receipt.ts`, `agents/claude/templates/hooks/check-phase-completion.mjs`
+- **WHEN** a result cites a trace descriptor whose actual image cannot be resolved or whose bytes disagree
+- **THEN** the result SHALL remain missing evidence, while another item with current evidence may remain satisfied
 
 ### Requirement: Legacy phase id alias with warning
 
@@ -761,7 +749,7 @@ simulated init materialization.
 
 ### Requirement: Base summary is receipt-independent and atomic
 
-writeRunSummary MUST 拆为 base 与 closure patch 两段：base summary MUST 不依赖任何 receipt 校验结果、MUST 为完整 schema-valid 快照（next_action 以"未闭环/等待 receipt"初值填充、closure_status=open）、MUST 原子写入；closure patch MUST 只更新 receipt_status/closure_status/next_action，MUST NOT 首建文件。进程在 patch 前中断时，磁盘上 MUST 仍是合法 open 态 summary。
+独立 phase 工具的 writeRunSummary MUST 拆为 base 与 closure patch 两段：base summary MUST 不依赖任何 receipt 校验结果、MUST 为完整 schema-valid 快照（next_action 以"未闭环/等待 receipt"初值填充、closure_status=open）、MUST 原子写入；closure patch MUST 只更新 receipt_status/closure_status/next_action，MUST NOT 首建文件。进程在 patch 前中断时，磁盘上 MUST 仍是合法 open 态 summary。
 
 #### Scenario: patch 前崩溃
 - **WHEN** base summary 已写、closure patch 未执行时进程终止
@@ -787,7 +775,7 @@ After phase and Feature identity are valid and a safe report directory is availa
 
 ### Requirement: check-receipt reads current-run base summary
 
-Closure SHALL read the current run's base summary, the script verdict and the resolved verifier policy directly. The receipt SHALL NOT be an input to closure and SHALL NOT enter the freshness hash. `check-receipt` SHALL remain as a read-only re-check of the same facts. feature/phase match, `verdict=PASS`, `blocker_count=0` and gate-fingerprint recomputation SHALL be judged from the base summary.
+For an explicit standalone phase check, closure SHALL read the current invocation's base summary, the script verdict and the resolved verifier policy directly. The receipt SHALL NOT be an input to closure and SHALL NOT enter the freshness hash. `check-receipt` SHALL remain as a read-only re-check of the same facts. feature/phase match, `verdict=PASS`, `blocker_count=0` and gate-fingerprint recomputation SHALL be judged from the base summary.
 
 Enforcement: `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-closure-finalizer.ts`, `harness/harness-runner.ts`
 
@@ -798,7 +786,7 @@ Enforcement: `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-cl
 
 ### Requirement: Slim receipt keeps only non-derivable self-attestation
 
-The receipt SHALL be a machine-generated read-only projection of closure facts. It SHALL contain no agent-filled fields: no agent model, timestamps, commit sha, verifier paths, testing artifact paths or anti-assumption checkboxes. Agent remarks SHALL go to `<phase>/notes.md`, which is non-gating.
+An explicitly requested phase tool MAY expose a machine-generated read-only receipt projection of its facts. It SHALL contain no agent-filled fields: no agent model, timestamps, commit sha, verifier paths, testing artifact paths or anti-assumption checkboxes. Agent remarks SHALL go to `<phase>/notes.md`, which is non-gating.
 
 Enforcement: `harness/templates/phase-completion-receipt.md`, `harness/scripts/check-receipt.ts`, `harness/harness-runner.ts`
 
@@ -2325,7 +2313,7 @@ Enforcement: `harness/scripts/utils/closure-attestation.ts`, `harness/scripts/ch
 
 ### Requirement: check-receipt adjudicates verifier evidence by subject echo
 
-The finalize step SHALL adjudicate verifier evidence from the resolved plan alone. plan `disabled` → nothing required; plan `enabled` → load `<reports>/verifier.report.<subject>.md` for the current subject through the shared loader, which SHALL accept it only when the terminal block echoes `summary.verifier_subject_id` and `verdict` agrees with `blocker_count`.
+For the standalone phase result, the finalize step SHALL adjudicate that invocation's verifier evidence from its applicable tool plan. plan `disabled` → nothing required; plan `enabled` → load `<reports>/verifier.report.<subject>.md` for the current subject through the shared loader, which SHALL accept it only when the terminal block echoes `summary.verifier_subject_id` and `verdict` agrees with `blocker_count`.
 
 Adjudication SHALL NOT dispatch on `summary.schema_version`. Splitting the read surface into a current generation and a grandfathered one made "the capability was legitimately turned off" indistinguishable from "this is an old artifact"; a phase re-validated without a current report is simply reviewed again, which costs one review and removes an entire dispatch axis.
 
@@ -2365,7 +2353,7 @@ Enforcement: `harness/scripts/check-receipt.ts`, `harness/scripts/utils/phase-cl
 
 ### Requirement: The review closure attestation records the reviewed verifier subject
 
-The review closure attestation SHALL record `verifier_subject_id` as a readable anchor naming which material a verified phase verifier examined. It SHALL record `null` when there is no verified phase verifier report. Its `schema_version` SHALL advance to `1.2`. It SHALL NOT hash the verifier report.
+An explicit Review tool attestation SHALL record `verifier_subject_id` as a readable anchor naming which material a verified phase verifier examined. It SHALL record `null` when there is no verified phase verifier report. Its `schema_version` SHALL advance to `1.2`. It SHALL NOT hash the verifier report.
 
 Hashing the report would reintroduce, through the attestation, exactly the tamper detection this change removes from the loader: a report whose modification is deliberately undetectable must not simultaneously stale a closure when edited. The conclusion the closure adopted is already recorded in the summary.
 
@@ -2424,7 +2412,7 @@ Enforcement: `harness/scripts/utils/ac-coverage-report.ts`, `harness/scripts/che
 
 ### Requirement: A diagnosable product failure still issues a verifier request
 
-Verifier request production SHALL be decided by one shared pure predicate consumed by both the prompt assembly step and the summary writer. It SHALL consume the resolved verifier plan, current script verdict and checks, existing quality projections and available diagnostic issue rows. No caller SHALL re-derive eligibility on its own. The predicate SHALL NOT read a model, execute a provider, or persist state.
+Explicit phase-tool verifier request production SHALL be decided by one shared pure predicate consumed by both the prompt assembly step and the summary writer. It SHALL consume the resolved verifier plan, current script verdict and checks, existing quality projections and available diagnostic issue rows. No caller SHALL re-derive eligibility on its own. The predicate SHALL NOT read a model, execute a provider, or persist state.
 
 `disabled` SHALL produce nothing. The built-in workflows SHALL leave the Review and Testing phase verifiers undeclared. Review findings SHALL be handled through ordinary independent Review and the current issue rows. Testing SHALL use its actual device, visual and report checks.
 

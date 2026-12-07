@@ -9,6 +9,7 @@ import {
   recomputePhaseEvidenceStaleness,
 } from './phase-evidence-manifest';
 import { ScriptReport } from './types';
+import { readWorkUnitAuthorityObservations, type WorkUnitAuthorityObservation, type WorkUnitCompletion } from './work-unit-completion';
 
 interface ClosureEvidenceIdentityPayload {
   schema: 'component-closure-evidence@1';
@@ -114,7 +115,7 @@ export function verifyClosureEvidenceIdentity(
     if (sha256Bytes(bytes) !== payload.source_sha256) {
       return { evidence_identity: identity, authority_ref: payload.authority_ref, source_sha256: payload.source_sha256, status: 'stale' };
     }
-    const current = payload.feature_ids.every(featureId => hasCurrentAuthoritativeExecution(
+    const current = inputs.constructionEvidence ? hasCurrentWorkUnitExecution(projectRoot, inputs, payload) : payload.feature_ids.every(featureId => hasCurrentAuthoritativeExecution(
       projectRoot,
       inputs,
       featureId,
@@ -132,6 +133,27 @@ export function verifyClosureEvidenceIdentity(
   } catch {
     return { evidence_identity: identity, authority_ref: payload.authority_ref, source_sha256: payload.source_sha256, status: 'invalid' };
   }
+}
+
+const workUnitAssemblyEvidence = new WeakMap<WorkUnitCompletion, WorkUnitAuthorityObservation[]>();
+
+function hasCurrentWorkUnitExecution(projectRoot: string, inputs: ResolvedComponentClosureInputs, payload: ClosureEvidenceIdentityPayload): boolean {
+  const source = splitProjectEvidenceRef(payload.authority_ref);
+  const root = inputs.constructionEvidence;
+  if (!source || !root || payload.provider_id === 'human-acceptance-risk') return false;
+  const owner = payload.feature_ids.length === 1 ? inputs.currentUnits.find(unit => unit.input.feature_id === payload.feature_ids[0]) : undefined;
+  const hasCase = (feature: string, current: WorkUnitCompletion, results: WorkUnitCompletion['workUnitResults']): boolean => {
+    let observations = workUnitAssemblyEvidence.get(current);
+    if (!observations) {
+      observations = readWorkUnitAuthorityObservations(projectRoot, feature, current.runId, results);
+      workUnitAssemblyEvidence.set(current, observations);
+    }
+    return observations.some(item => (payload.provider_id !== 'ui-device-visual-evidence' || item.operation === 'testing')
+      && normalizedReportPath(item.inputPath) === source.pathPart && item.caseId === source.symbol);
+  };
+  if (root.combinationResults?.length && hasCase(inputs.blueprintRef.blueprint_id, root, root.combinationResults)) return true;
+  const local = owner?.completionObservation.workUnit;
+  return !!local && owner.input.completion === 'VALID' && hasCase(owner.input.feature_id, local, local.workUnitResults);
 }
 
 function allowedEvidencePhases(providerId: ClosureProviderObservation['provider_id']): Set<string> {
@@ -273,4 +295,11 @@ export function applyEvidenceProviderAvailability(
     if (row.evidence_identities.some(identity => observations.get(identity) === 'stale')) return { ...row, observation: 'stale' };
     return row;
   });
+}
+
+export function retainCurrentCoverageEvidence(rows: ComponentClosureCoverageRow[], providers: ClosureProviderObservation[]): ComponentClosureCoverageRow[] {
+  const valid = new Set(providers.filter(provider => provider.available && provider.status !== 'conflict')
+    .flatMap(provider => provider.observations.filter(item => item.status === 'current').map(item => item.evidence_identity)));
+  return rows.map(row => providerForEvidenceLevel(row.evidence_level)
+    ? { ...row, evidence_identities: row.evidence_identities.filter(identity => valid.has(identity)) } : row);
 }

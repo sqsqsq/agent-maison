@@ -9,6 +9,7 @@ import { realProjectPath } from './project-relative-path';
 import type { PreparedRequest } from './capability-resolution-entry-input';
 import { prepareBlueprintSourceItems } from './blueprint-discovery';
 import type { CurrentScopeItem } from './blueprint-requirement-traceability';
+import type { BlueprintRecord } from './component-blueprint-model';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import type { ScopeUserControlSource } from './execution-scope';
 import type { AcceptanceSpec } from './types';
@@ -30,6 +31,7 @@ export function requestTestingScope(projectRoot: string, intake: RequestIntake |
 
 /** Canonical original Goal is an existing requirement source, never a second mutable request. */
 export function readDesignGoalOrigin(root: string, reference: string): { manifest: InitialDesignGoalManifest; reference: string; controls: ScopeUserControlSource[] } {
+  root = fs.realpathSync(root);
   const file = realProjectPath(root, reference, 'original design Goal');
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   const { loadGoalRunManifestFromRun, isInitialDesignManifest } = require('./goal-manifest') as typeof import('./goal-manifest');
@@ -220,7 +222,8 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
       reportDir: options.reportDir ?? path.relative(root, path.dirname(existingFile!)) });
     if (options.sessionRef === undefined && options.targets === undefined) readonlyIntake = parsed.intake_context;
   }
-  const location = resolveRequestSessionReference(options.sessionRef ?? (previous?.intake_context as RequestIntake | undefined)?.session_ref, root);
+  const sessionRef = options.sessionRef ?? (previous?.intake_context as RequestIntake | undefined)?.session_ref;
+  const location = origin && !sessionRef ? {} : resolveRequestSessionReference(sessionRef, root);
   let intake: RequestIntake | undefined, originGap = location.gap;
   if (location.sessionRef) try {
     intake = readonlyIntake?.session_ref === location.sessionRef ? readonlyIntake : readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: location.sessionRef,
@@ -246,7 +249,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   if (origin && previous?.origin_request && previous.origin_request !== origin.reference) throw new Error('design request belongs to another original Goal');
   if (origin && !intake) {
     intake = resumeAcceptedDesignIntake(root, previous?.intake_context as RequestIntake | undefined, origin);
-    if (intake) originGap = undefined;
+    if (intake || !location.sessionRef && !previous?.intake_context && !options.externalSource) originGap = undefined;
   } else if (intake && origin) intake = applyDesignGoalControl(intake, origin.controls);
   if (intake && accepted) intake = { ...intake, design_intent: accepted };
   const userDeadlineAt = earliestDesignDeadline(previous?.user_deadline_at, options.userDeadlineAt, origin?.manifest.user_deadline_at);
@@ -333,7 +336,8 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
       inputs: {}, allowed_test_writes: [], requirement_sources: sourceRefs, ...(designTarget ? { design_target: designTarget } : {}), ...(origin ? { origin_request: origin.reference } : {}),
       ...(externalSource ? { external_source: externalSource } : {}),
       ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
-      ...(intake ? { intake_context: intake } : { origin_gap: originGap ?? '原生用户来源未核' }), ...(previous?.blueprint ? { blueprint: previous.blueprint } : {}) };
+      ...(intake ? { intake_context: intake } : origin && !originGap ? {} : { origin_gap: originGap ?? '原生用户来源未核' }),
+      ...(previous?.blueprint ? { blueprint: previous.blueprint } : {}) };
     const old = fs.existsSync(requestFile) ? fs.readFileSync(requestFile) : undefined;
     try {
       publish(requestFile, JSON.stringify(raw, null, 2) + '\n');
@@ -359,8 +363,6 @@ function hasCurrentSourceJudgments(intake: RequestIntake, source: ExternalDesign
 function isInsideReport(root: string, file: string): boolean { const relative = path.relative(root, file); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 
 /** Publish only an actually validated blueprint identity into the existing design request. */
-export class RequestDesignReviewRequired extends Error {}
-
 export function bindDesignRequestBlueprint(options: { projectRoot: string; frameworkRoot: string; requestFile: string; blueprintId: string; acceptanceIds?: string[]; write?: DesignPreparationWrite }): PreparedRequest['blueprint'] {
   const prepared = prepareDesignRequest({ ...options, readonly: true });
   if (!prepared.intake || prepared.originGap) throw new Error(`blueprint binding source is unverified: ${prepared.originGap ?? 'native intake missing'}`);
@@ -377,23 +379,12 @@ export function bindDesignRequestBlueprint(options: { projectRoot: string; frame
   const criteria = (content.acceptance?.criteria ?? []) as Array<{ id?: string }>;
   const available = criteria.map(criterion => criterion.id).filter((id): id is string => typeof id === 'string');
   const raw = JSON.parse(fs.readFileSync(prepared.requestFile, 'utf8'));
-  const previous = raw.blueprint as PreparedRequest['blueprint'];
-  const ids = options.acceptanceIds ?? previous?.acceptance_ids ?? available;
+  const ids = options.acceptanceIds ?? available;
   if (!ids.length || ids.some(id => !available.includes(id))) throw new Error('blueprint request must bind actual acceptance IDs');
   const binding = { ref, acceptance_ids: [...new Set(ids)] };
-  if (previous && JSON.stringify(previous) !== JSON.stringify(binding)) {
-    const { prepareExplicitRequest, readRequestScriptConclusion } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
-    try {
-      const dir = path.join(prepared.reportDir, 'review');
-      const review = prepareExplicitRequest({ ...options, phase: 'review',
-        requestFile: path.relative(options.projectRoot, path.join(dir, 'request.json')), reportDir: path.relative(options.projectRoot, dir) });
-      const conclusion = readRequestScriptConclusion(options.projectRoot, options.frameworkRoot, review);
-      if (review.origin_request !== prepared.requestFile || JSON.stringify(review.blueprint) !== JSON.stringify(binding) || conclusion.summary.verdict !== 'PASS') {
-        throw new Error('原 request 的 review 尚未通过当前蓝图、验收与契约');
-      }
-    } catch (error) { throw new RequestDesignReviewRequired(`先沿原设计 request 复核当前蓝图和原用户要求，再重签：${String(error)}`); }
+  if (JSON.stringify(raw.blueprint) !== JSON.stringify(binding)) {
+    (options.write ?? atomicText)(prepared.requestFile, JSON.stringify({ ...raw, blueprint: binding }, null, 2) + '\n');
   }
-  (options.write ?? atomicText)(prepared.requestFile, JSON.stringify({ ...raw, blueprint: binding }, null, 2) + '\n');
   return binding;
 }
 
@@ -494,8 +485,75 @@ export function prepareAutomaticRequest(projectRoot: string, frameworkRoot: stri
   return { requestFile: path.relative(projectRoot, file).replace(/\\/g, '/'), reportDir: path.relative(projectRoot, reportDir).replace(/\\/g, '/') };
 }
 
+/** Resolve a tool process back to the concrete work unit and the authorized start record. */
+export function readManagedVerificationTool(projectRoot: string, frameworkRoot: string, originFile: string, reportDir: string | undefined, operation: string) {
+  const locator = process.env.MAISON_WORK_UNIT_TOOL;
+  if (!locator) return;
+  const { feature, runId, invokeId } = JSON.parse(locator);
+  if (typeof feature !== 'string' || typeof runId !== 'string' || typeof invokeId !== 'string' || !/^[\w.-]+$/.test(invokeId)) {
+    throw new Error('受管专项工具身份不完整。');
+  }
+  const { loadGoalRunManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+  const { originalDeliveryForManifest } = require('./delivery-origin') as typeof import('./delivery-origin');
+  const { initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+  const { workUnitToolRoot, workUnitToolCurrent } = require('./work-unit-tools') as typeof import('./work-unit-tools');
+  const { loadAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
+  const { captureWorkUnitCandidate } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+  const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
+  const origin = originalDeliveryForManifest(projectRoot, manifest);
+  if (!origin || path.resolve(projectRoot, initialDesignRequestOptions(projectRoot, frameworkRoot, origin).requestFile) !== path.resolve(projectRoot, originFile)
+    || !reportDir || path.resolve(projectRoot, reportDir) !== path.join(workUnitToolRoot(projectRoot, runId), invokeId)) {
+    throw new Error('受管专项必须绑定同一原请求及本次独立工具报告目录。');
+  }
+  const runDir = path.resolve(projectRoot, manifest.report_dir);
+  const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+  const started = events.find(event => event.type === 'harness_start' && event.invoke_id === invokeId && event.phase === operation
+    && event.work_unit_evidence_tool === operation);
+  const candidate = started?.candidate_sha256;
+  const subject = started && 'work_unit_subject' in started ? started.work_unit_subject as { origin_request?: string; targets: string[];
+    tests: string[]; visual_checks?: Array<{ case_id: string; reference: string }> } : undefined;
+  if (!candidate || !subject?.origin_request || path.resolve(projectRoot, subject.origin_request) !== path.resolve(projectRoot, originFile)
+    || events.some(event => event.type === 'harness_end' && event.invoke_id === invokeId)
+    || candidate !== captureWorkUnitCandidate(projectRoot, feature, runId)) {
+    throw new Error('本次专项工具启动原件、原请求或候选已失配。');
+  }
+  const { assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
+  if (typeof started?.owner_id !== 'string' || typeof started.owner_epoch !== 'number') throw new Error('本次专项工具缺少实际签发 owner。');
+  assertFencedOwner(runDir, { run_id: runId, owner_id: started.owner_id, epoch: started.owner_epoch }, '当前专项工具来源');
+  const normalize = (files: string[]) => [...new Set(files.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, '受管专项文件')).split(path.sep).join('/')))].sort();
+  const declaredVisual = subject.visual_checks ?? [];
+  const { independentRequestSources } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+  const sourceImages = declaredVisual.length ? independentRequestSources(projectRoot, origin) : [];
+  const visualChecks = declaredVisual.map(item => {
+    const source = sourceImages.find(entry => entry.source_ref === item.reference && entry.sha256 && /\.(?:png|jpe?g|webp|bmp|gif)$/i.test(entry.source_ref));
+    if (!source?.sha256 || !/^[\w.-]+$/.test(item.case_id)) throw new Error('本轮视觉用例必须指向原请求已核对的图片。');
+    return { caseId: item.case_id, reference: source.source_ref, sha256: source.sha256.replace(/^sha256:/, '') };
+  });
+  if (new Set(visualChecks.map(item => item.caseId)).size !== visualChecks.length) throw new Error('同一设备用例重复绑定视觉参考。');
+  const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
+    && event.work_unit_tool_result?.operation === 'compile' && event.work_unit_tool_result.successful
+    && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
+  const compile = currentCompile?.work_unit_tool_result?.evidence.find(file => path.basename(file.path) === 'compile-report.json');
+  return { feature, origin, changeUnitFeature: manifest.delivery_origin ? manifest.feature : undefined, targets: normalize(subject.targets),
+    tests: normalize(subject.tests), visualChecks, ...(compile ? { compileReport: path.resolve(projectRoot, compile.path) } : {}) };
+}
+
+interface DesignVerificationRequest {
+  file: string;
+  source: PreparedDesignRequest;
+  intake?: RequestIntake;
+  managed?: ReturnType<typeof readManagedVerificationTool>;
+  binding?: PreparedRequest['blueprint'];
+  blueprint?: BlueprintRecord;
+  acceptance?: AcceptanceSpec;
+  targets: string[];
+  baseline: PreparedRequest['baseline'];
+  requestedResult: string;
+}
+
 /** Reopen the verified original subject without writing a new request. */
-export function readDesignVerificationRequest(projectRoot: string, frameworkRoot: string, requestFile: string, options?: { phase?: string; targets?: string[]; compile?: boolean }) {
+export function readDesignVerificationRequest(projectRoot: string, frameworkRoot: string, requestFile: string,
+  options?: { phase?: string; targets?: string[]; compile?: boolean; reportDir?: string }): DesignVerificationRequest {
   const file = realProjectPath(projectRoot, requestFile, 'design request');
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (raw.phase !== 'component-design') throw new Error('original component-design request is required');
@@ -509,6 +567,36 @@ export function readDesignVerificationRequest(projectRoot: string, frameworkRoot
   const prepared = prepareRequestInput({ projectRoot, frameworkRoot, phase: 'component-design', requestFile: path.relative(projectRoot, file),
     reportDir: path.relative(projectRoot, source.reportDir) });
   const nativeIntake = source.intake;
+  const managed = readManagedVerificationTool(projectRoot, frameworkRoot, file, options?.reportDir, options?.phase ?? 'compile');
+  if (managed) {
+    if (source.originGap) throw new Error(source.originGap);
+    if (options?.targets?.length) {
+      const declared = [...new Set(options.targets.map(target => path.relative(projectRoot, realProjectPath(projectRoot, target, '受管专项目标')).split(path.sep).join('/')))].sort();
+      if (JSON.stringify(declared) !== JSON.stringify(managed.targets)) throw new Error('CLI 目标须匹配本次受管专项签发。');
+    }
+    const contextResult = { file, source, managed, intake: nativeIntake, targets: managed.targets,
+      baseline: prepared.baseline, requestedResult: raw.requested_result as string };
+    if (nativeIntake?.policy.blueprint === 'none' && !managed.changeUnitFeature) return contextResult;
+    const { loadCanonicalBlueprint, resolveComponentBlueprintRef } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
+    const { validateComponentBlueprint } = require('./component-blueprint-validator') as typeof import('./component-blueprint-validator');
+    const { loadCanonicalChangeUnit, asChangeUnitArtifact, parseChangeUnitFeatureId } = require('./change-unit-path') as typeof import('./change-unit-path');
+    const { selectBlueprintSkillContent, selectBlueprintRequestContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    const loaded = loadCanonicalBlueprint(projectRoot, managed.origin.feature);
+    const context = { projectRoot, canonicalPath: loaded.canonicalPath, requestIntake: nativeIntake, requestSourceItems: source.currentScopeItems,
+      requestExternalSource: !!source.externalSource };
+    const errors = validateComponentBlueprint(loaded.blueprint, context).filter(issue => issue.severity === 'BLOCKER');
+    if (errors.length) throw new Error(errors.map(issue => issue.message).join('；'));
+    const unit = managed.changeUnitFeature ? parseChangeUnitFeatureId(managed.changeUnitFeature) : undefined;
+    const cu = unit && asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit);
+    if (cu) resolveComponentBlueprintRef(projectRoot, cu.component_blueprint_ref, loaded);
+    const selected = cu ? selectBlueprintSkillContent(loaded.blueprint, cu) : selectBlueprintRequestContent(loaded.blueprint);
+    const acceptance = selected.acceptance as unknown as AcceptanceSpec | undefined;
+    const ref = { artifact: 'component-blueprint@1' as const, component_id: String(loaded.blueprint.component_id), blueprint_id: managed.origin.feature,
+      revision: Number(loaded.blueprint.revision), source_fingerprint: String(loaded.blueprint.source_fingerprint), artifact_sha256: loaded.artifactSha256,
+      target: { kind: 'blueprint' as const, id: managed.origin.feature } };
+    const binding = { ref, acceptance_ids: acceptance?.criteria?.map(item => item.id) ?? [] };
+    return { ...contextResult, binding, blueprint: loaded.blueprint, acceptance };
+  }
   if (!nativeIntake || source.originGap) {
     if (options?.compile) return { file, source, intake: nativeIntake, targets: prepared.targets.files, baseline: prepared.baseline, requestedResult: raw.requested_result as string };
     throw new Error(`original design source is not ready: ${source.originGap ?? 'missing native intake'}`);
@@ -534,7 +622,28 @@ export function readDesignVerificationRequest(projectRoot: string, frameworkRoot
 /** Continue the original design request through the existing verification writer/provider. */
 export function prepareDesignVerificationRequest(projectRoot: string, frameworkRoot: string, args: Record<string, unknown>): { requestFile: string; reportDir: string } {
   const phase = String(args.phase);
-  const { file, source, intake, binding, requestedResult, baseline } = readDesignVerificationRequest(projectRoot, frameworkRoot, String(args['request-file']), { phase });
+  const directory = typeof args['report-dir'] === 'string' ? args['report-dir'] : undefined;
+  const { file, source, intake, managed, binding, requestedResult, baseline } = readDesignVerificationRequest(projectRoot, frameworkRoot, String(args['request-file']),
+    { phase, reportDir: directory, targets: list(args.target) });
+  if (managed) {
+    const requestedTests = list(args['test-target']).map(target => path.relative(projectRoot, realProjectPath(projectRoot, target, '受管测试文件')).split(path.sep).join('/')).sort();
+    if (requestedTests.length && JSON.stringify(requestedTests) !== JSON.stringify(managed.tests)) throw new Error('CLI 测试文件须匹配本次受管专项签发。');
+    const reportDir = standaloneReportDir(projectRoot, frameworkRoot, directory!);
+    const requestFile = path.join(reportDir, 'request.json');
+    const relative = (target: string) => path.relative(projectRoot, target).split(path.sep).join('/');
+    const inputs = typeof args['test-plan'] === 'string' ? { test_plan: args['test-plan'] } : {};
+    if (typeof args.cases === 'string') Object.assign(inputs, { cases: args.cases });
+    const request = {
+      schema_version: '1.0', phase, requested_result: requestedResult,
+      targets: { files: managed.targets.filter(target => !managed.tests.includes(target)), tests: managed.tests },
+      baseline, inputs, allowed_test_writes: [],
+      origin_request: relative(file), blueprint: binding, requirement_sources: source.sourceRefs,
+      ...(intake ? { intake_context: intake } : {}),
+    };
+    fs.mkdirSync(reportDir, { recursive: true });
+    atomicJson(requestFile, request);
+    return { requestFile: relative(requestFile), reportDir: relative(reportDir) };
+  }
   if (!intake) throw new Error('原设计请求缺少已核实的用户来源');
   return prepareAutomaticRequest(projectRoot, frameworkRoot, { ...args,
     'session-ref': intake.session_ref, 'report-dir': typeof args['report-dir'] === 'string' ? args['report-dir'] : path.relative(projectRoot, path.join(source.reportDir, phase)) },
@@ -543,6 +652,7 @@ export function prepareDesignVerificationRequest(projectRoot: string, frameworkR
 
 /** Native author decisions plus current bytes actually read by the existing request parser. */
 export function materializeAutomaticFacts(prepared: PreparedRequest, projectRoot: string, resolvedInputs?: import('./capability-resolution').ResolvedPhaseInputs): void {
+  if (prepared.managed_tool) return;
   const intake = prepared.intake_context;
   if (!intake && !prepared.origin_gap) return;
   if (fs.existsSync(prepared.factsPath) && fs.readFileSync(prepared.factsPath, 'utf8').includes(`request_sha256: ${prepared.request_sha256}`)) return;

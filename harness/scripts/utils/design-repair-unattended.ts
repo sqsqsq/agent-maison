@@ -1271,7 +1271,7 @@ function priorRepairFeedback(projectRoot: string, runs: readonly { manifest: { r
 export interface UnattendedDesignRepairInput {
   /** Original unattended task, supplied by the runner, not a draft or a new requirement. */
   requirement?: string;
-  requestSource?: Pick<import('./automatic-request').PreparedDesignRequest, 'sourceRefs' | 'materialSources' | 'currentScopeItems' | 'replacedSourceItems'>;
+  requestSource?: Pick<import('./automatic-request').PreparedDesignRequest, 'requestFile' | 'intake' | 'externalSource' | 'sourceRefs' | 'materialSources' | 'currentScopeItems' | 'replacedSourceItems'>;
   projectRoot: string;
   frameworkRoot: string;
   feature: string;
@@ -1431,9 +1431,15 @@ function snapshotRoots(projectRoot: string): string[] {
 }
 
 /** 运行时写回准入：只用校验器同源的派生函数；不复用作者对象（YAML 别名可能共享节点），整段换成新对象。 */
-export function writeBackAdmission(draft: BlueprintRecord, context: { projectRoot: string; canonicalPath: string; architecture?: ArchitectureDsl }, result?: BlueprintRecord): ReturnType<typeof deriveBlueprintAdmission> {
+export function writeBackAdmission(draft: BlueprintRecord,
+  context: import('./component-blueprint-validator').ComponentBlueprintValidationContext & { projectRoot: string; canonicalPath: string },
+  result?: BlueprintRecord): ReturnType<typeof deriveBlueprintAdmission> {
   const derived = deriveBlueprintAdmission(draft, validateComponentBlueprintUpstream(draft, { ...context, questioning: { kind: 'draft', result } }));
   const review = reviewOf(draft);
+  if (context.requestIntake?.policy.blueprint === 'compact') {
+    delete review.admission;
+    return derived;
+  }
   const sliceId = currentBlueprintSliceId(draft);
   draft.review_summary = {
     ...review,
@@ -1633,7 +1639,10 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
   const changeUnitId = target.artifact === 'change-unit@1' ? target.change_unit_id : undefined;
   const canonicalPath = componentBlueprintPath(projectRoot, blueprintId);
   const canonicalRel = path.relative(projectRoot, canonicalPath).replace(/\\/g, '/');
-  const context: { projectRoot: string; canonicalPath: string; architecture?: ArchitectureDsl } = { projectRoot, canonicalPath };
+  const compact = !changeUnitId && input.requestSource?.intake?.policy.blueprint === 'compact';
+  const context: Parameters<typeof writeBackAdmission>[1] = { projectRoot, canonicalPath,
+    ...(compact ? { requestIntake: input.requestSource?.intake, requestSourceItems: input.requestSource?.currentScopeItems,
+      requestExternalSource: !!input.requestSource?.externalSource } : {}) };
   const base = {
     type: 'design_authority_repair', phase: input.phase, blueprint_id: blueprintId, action: 'content_repair', signature: input.signature,
     checks: input.brief.items.map(item => ({ check: item.check, codes: item.codes })),
@@ -1770,7 +1779,10 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           .map(file => [path.relative(projectRoot, file).replace(/\\/g, '/'), fs.readFileSync(file).toString('base64')])),
         eventOriginals: Object.fromEntries(workspaceEventFiles(changeUnitDirectory(projectRoot, blueprintId))
           .map(file => [path.relative(projectRoot, file).replace(/\\/g, '/'), fs.readFileSync(file).toString('base64')])),
-        ...(input.requirement ? { ...(changeUnitId ? { cu: loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId).bytes.toString('base64') } : {}), config: fs.readFileSync(configFile).toString('base64') } : {}),
+        ...(input.requirement ? {
+          ...(changeUnitId ? { cu: loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId).bytes.toString('base64') } : {}),
+          ...(!compact ? { config: fs.readFileSync(configFile).toString('base64') } : {}),
+        } : {}),
         startedAt: new Date().toISOString() };
       fs.mkdirSync(draftDir, { recursive: true });
       const bytes = JSON.stringify(original, null, 2) + '\n';
@@ -1819,7 +1831,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const auxiliaryDrafts = [...(originalCu ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : []), ...(configBaseline ? [architectureDraftFile] : [])];
     const authorDrafts = [draftFile, ...auxiliaryDrafts];
     const repairWorkFiles = [...authorDrafts, ...knowledgeAssets, ...(original.pendingCandidates && pendingCandidatesFile ? [pendingCandidatesFile] : [])];
-    if (input.requirement) context.architecture = JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')) as ArchitectureDsl;
+    if (configBaseline) context.architecture = JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')) as ArchitectureDsl;
     let candidateEditsOutsideBrief = false;
     const readBatchCandidates = (): ChangeUnitCandidate[] => {
       if (!batchDraftFile) return [];
@@ -1877,7 +1889,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       ? manifest.requirement_source_files : [`${input.reportDir}/manifest.json#requirement`] : [];
     const prepareDraft = (doc: BlueprintRecord): BlueprintRecord => {
       const declared = currentScopeItems(doc).map(item => item.source_ref);
-      const prepared = prepareBlueprintDesignDraft(doc, { blueprintId, observedAt: original.startedAt,
+      const prepared = compact ? structuredClone(doc) : prepareBlueprintDesignDraft(doc, { blueprintId, observedAt: original.startedAt,
         currentScopeItems: input.requestSource?.currentScopeItems ?? prepareBlueprintSourceItems(projectRoot, declared.length ? declared : sourceRefs, original.startedAt),
         preserveScopeItems: !!input.requestSource, replacedScopeItems: input.requestSource?.replacedSourceItems });
       delete asRecord(prepared.review_summary)?.questioning;
@@ -1888,10 +1900,10 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const transactionTiming = [
       `本事务真实基线：blueprint_id=${String(baseDoc.blueprint_id)}；revision=${String(baseDoc.revision)}；source_fingerprint=${String(baseDoc.source_fingerprint)}；artifact_sha256=sha256:${sha256Hex(baseline)}。`,
       `本次可写的是本事务当前未发布候选，首轮从基线准备，后续承接已生成候选；相对基线只预留同一个revision=${Number(baseDoc.revision) + 1}，身份由框架维护，作者不自行升版。`,
-      ...(originalCu ? ['CU候选的component_blueprint_ref、design_refs和touches.design_ref中的revision/source_fingerprint/artifact_sha256在发布前可仍绑定已核基线；作者须显式选择本单元要交付的目标及其选型决定，依赖闭包只作机器校验、不回写design_refs。待质询通过并发布最终蓝图字节后，才用最终身份统一重绑，再经原CU consumer、调和与readiness严格复验。不得要求作者在发布前伪填未来hash或把候选冒充已可施工。'] : []),
-      ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已锁定的CU或已冻结的待接受候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，独立Q核对整批真实变化后交原原子consumer事务。${pendingIds.size ? `当前草稿预装待接受候选（${[...pendingIds].join('、')}）。按本次简报所列对象修改；若简报仅授蓝图，直接在蓝图增加真实验收，候选引用由原分解方在发布后补齐，预装候选留原样。` : '初始批次为空，没有获准新增项时保持空数组。'}`] : []),
-      ...(pendingDecomposition ? [`本轮待接受候选由原 decompose 持有；作者提交前在 ${frameworkRoot}/harness 运行 npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(blueprintId)} --precheck --draft ${JSON.stringify(draftFile)} --candidates ${JSON.stringify(batchDraftFile)} --pending-decomposition --json。预检和质询均使用原候选；decomposition_followup 中的目标由原 decompose 在发布后认领。`] : []),
-      '质询必须核对正确blueprint_id、稳定target的存在与语义、契约、原需求和真实内容；上述事务时点不豁免错蓝图、错目标、无依据身份或实际内容缺陷，仍可依据具体证据否定。',
+      ...(originalCu ? ['CU候选的component_blueprint_ref、design_refs和touches.design_ref中的revision/source_fingerprint/artifact_sha256在发布前可仍绑定已核基线；作者须显式选择本单元要交付的目标及其选型决定，依赖闭包只作机器校验、不回写design_refs。同版蓝图发布后，才用最终身份统一重绑，再经原CU consumer、调和与readiness严格复验。不得要求作者在发布前伪填未来hash或把候选冒充已可施工。'] : []),
+      ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已锁定的CU或已冻结的待接受候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，正式接收方核对整批真实变化并原子接受。${pendingIds.size ? `当前草稿预装待接受候选（${[...pendingIds].join('、')}）。按本次简报所列对象修改；若简报仅授蓝图，直接在蓝图增加真实验收，候选引用由原分解方在发布后补齐，预装候选留原样。` : '初始批次为空，没有获准新增项时保持空数组。'}`] : []),
+      ...(pendingDecomposition ? [`本轮待接受候选由原 decompose 持有；作者提交前在 ${frameworkRoot}/harness 运行 npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(blueprintId)} --precheck --draft ${JSON.stringify(draftFile)} --candidates ${JSON.stringify(batchDraftFile)} --pending-decomposition --json。预检使用原候选；decomposition_followup 中的目标由原 decompose 在发布后认领。`] : []),
+      '正式接收核对正确blueprint_id、稳定target的存在与语义、契约、原需求和真实内容；上述事务时点不豁免错蓝图、错目标、无依据身份或实际内容缺陷，仍可依据具体证据否定。',
     ];
     // 核对范围：本任务的工作区（蓝图工作区：canonical 蓝图、全部 CU、各 run 的 manifest / run-control）不套用通用的运行时目录排除；
     // 本任务实际引用的输入（蓝图 source_ref 指向的项目内文件）即使在通常排除的目录里也逐个核；只排除调用期间运行时自己会写的路径。
@@ -2191,13 +2203,11 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     };
     const evaluationOf = (doc: BlueprintRecord, work: ArtifactSnapshot, completed: boolean, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, candidateCu?: ChangeUnitArtifact,
       identityIssues = blueprintIdentityIssues(doc), questioning?: BlueprintRecord): CompletionEvaluation => {
-      const blueprintIssues = identityIssues.length ? identityIssues : [...validateComponentBlueprint(doc, { ...context, questioning: { kind: 'draft', result: questioning } }),
+      const blueprintIssues = identityIssues.length ? identityIssues : [...validateComponentBlueprint(doc, context),
         ...(input.phase === 'initial-design' && !changeUnitId && !pendingIds.size
           ? blueprintDeclaredAcceptanceIssues(projectRoot, blueprintId, doc) : [])];
       const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: canonicalPath,
-        blueprint: doc, blueprintIssues, checks: identityIssues.length ? [] : contentChecks(doc, candidateCu),
-        questioningResult: questioning, questioningFindings: !identityIssues.length && questioning ? attachedQuestioningBlockers(doc, questioning) : [],
-        phase: 'component-design', providerState: completed ? 'available' : 'unknown' }));
+        blueprint: doc, blueprintIssues, checks: identityIssues.length ? [] : contentChecks(doc, candidateCu), phase: 'component-design' }));
       const inputs = { ...work };
       let known = !!pre && !pre.failureReason;
       for (const file of blueprintSourceRefFiles(projectRoot, doc, true)) {
@@ -2263,7 +2273,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const revision = Number(baseDoc.revision) + 1;
     let cuCandidate: ReturnType<typeof asChangeUnitArtifact> | undefined;
     let batchCandidates: ChangeUnitCandidate[] = [];
-    let questioningPreimage: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
+    let authorInputPreimage: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
     let architectureChanged = false;
     let questioned: BlueprintRecord = baseDoc;
     let text = '';
@@ -2393,13 +2403,12 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         || activeDesignDeclaration && !verifiedQuestion);
       // A verified finding that triggered this transaction is invisible to the draft's own machine checks:
       // the design owner must receive it once before independent questioning.
-      const verifiedTriggerUndelivered = (input.brief.items.some(item => item.check === 'initial-design:questioning'
-        || /repair_candidate:[a-f0-9]{64}/.test(item.basis)) || authorFeedback.length > 0)
+      const verifiedTriggerUndelivered = input.brief.items.length > 0
         && !repairRoleStart(sessionEvents(runDir).slice(transactionAt + 1), 'author');
       let preAuthor: ReturnType<typeof capturePhaseInvocationSnapshot>;
       let authorStart: GoalRunEvent | undefined;
-      if (!returningToQuestioning && (identityIssues.length > 0 || retryRestoredAuthor || !supplementQuestioningFormat
-        && (preparedDisposition.completionBlocking.some(problem => problem.action === 'repair') || cuNeedsAuthor || verifiedTriggerUndelivered))) {
+      if (!returningToQuestioning && (identityIssues.length > 0 || retryRestoredAuthor
+        || preparedDisposition.completionBlocking.some(problem => problem.action === 'repair') || cuNeedsAuthor || verifiedTriggerUndelivered)) {
         const authorBase = authorPrompt(input, draftFile, canonicalRel, authorDrafts, transactionTiming, currentCuInput ?? undefined, knowledgeAssets);
         const authorMaterial = [authorBase,
           ...preparedDisposition.completionBlocking.map(problem => `${problem.id}: ${problem.detail}\n对象与证据：${(problem.evidence ?? []).join('、')}`), ...authorFeedback,
@@ -2432,7 +2441,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       const questioningAfter = authorStart?.invoke_id ?? (resumedComplete ? resumedStart?.invoke_id : undefined) ?? afterQuestioning;
       let authored = readDraft('author');
       for (const field of ['questioning'] as const) {
-        if (canon(reviewOf(causalAuthorOutput ?? authored)[field]) !== canon(reviewOf(authorPreimage)[field])) throw new AttemptFailure('self_reported', `编写调用改了 review_summary.${field}（自报，不予采信）`);
+        if (canon(reviewOf(causalAuthorOutput ?? authored)[field]) !== canon(reviewOf(authorPreimage)[field])) throw new AttemptFailure('self_reported', `编写调用改了 review_summary.${field}（独立原件由运行器接收）`);
       }
       const collisions = blueprintIdentityIssues(authored);
       const declineGates = new Set(designRepairCandidateIds(input.brief.items));
@@ -2457,52 +2466,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         continue;
       }
       if (declined.length) {
-        const reasons = declined.map(decision => ({ id: String(decision.decision_id), reason: String(decision.rationale) }));
-        const verifiedBasis = (reason: string) => verifiedDeclineBasis(reason, input.requirement ?? '',
-          text => readableIssueEvidence(projectRoot, text).length > 0) !== null;
-        const declineReason = '\n本次作者拒修理由：\n'
-          + reasons.map(({ id, reason }) => `${id}：${reason}`).join('\n')
-          + '\n逐条读取所引当前产物，在既有 questioning.items 为每条拒修分开回答，填写实际 scope_kind 与 scope_ref。普通 scope 答复保留，同一 scope 可另列多条拒修答复。每条拒修答复在 verification_refs 填本题的完整 decision_id。依据成立才用 answered_with_evidence，answer 用自己的话说明判断，evidence_refs 引用实际核过的原件。不要为了发布而改设计。';
-        const candidates = new Set(reasons.map(({ id }) => id));
-        let declinedQuestioning: Awaited<ReturnType<typeof guarded>>;
-        for (;;) {
-          const decline = { candidates, signedMaterial: declineReason, verifiedBasis: reasons.every(({ reason }) => verifiedBasis(reason)) };
-          const material: unknown[] = [];
-          const runInputs: string[] = [];
-          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, transactionTiming, material,
-            original.knowledgeOriginals ?? {}, runInputs, family?.runs, publishedQuestion, decline);
-          try {
-            declinedQuestioning = await guarded('questioning', prompt + declineReason,
-              [...blueprintSourceRefFiles(projectRoot, authored), ...runInputs].map(relOf), questioningAfter, [...material, declineReason], decline);
-            break;
-          } catch (error) {
-            if (!(error instanceof QuestioningFormatFailure) || !error.declineRetry) throw error;
-          }
-        }
-        if ('handoff' in declinedQuestioning) { release(); return { outcome: 'handoff', reason: 'session execution request committed' }; }
-        const questioned = readDraft('questioning');
-        const questioning = usedQuestioningResult;
-        const result = questioning && declineScopeCoverage(questioning, candidates);
-        const declineProof = structuredClone(questioned);
-        const decisions = asRecord(declineProof.decisions_and_gaps);
-        if (decisions) decisions.decisions = asRecords(decisions.decisions).filter(decision => !declineGates.has(String(decision.decision_id)));
-        // 恢复时草稿准入含临时拒修决定，仅在已剥离决定的证明副本重算，仍走原校验。
-        writeBackAdmission(declineProof, context, result);
-        const invalidProof = blockerIssues(validateComponentBlueprint(declineProof, { ...context, questioning: { kind: 'draft', result } }));
-        const gaps = invalidProof.map(issue => `${issue.id}@${issue.path}：${issue.message}`);
-        if (questioning?.status !== 'complete') gaps.push('独立质询结果缺 complete 状态');
-        const currentAnswers = asRecords(parseIndependentQuestioningOutput(usedQuestioningOutput ?? '').items);
-        for (const { id, reason } of reasons) {
-          const problem = verifiedBasis(reason) ? declineAnswerProblem(currentAnswers, id) : '拒修依据缺可核对的目标原文或当前文件定位';
-          if (problem) gaps.push(`${id}：${problem}`);
-        }
-        if (gaps.length) throw new AttemptFailure('questioning', `拒修复核仍待补证：${gaps.join('；')}`);
-        release();
-        const reason = reasons.map(item => item.reason).join('；');
-        input.emit({ ...base, stage: 'failed', failed_step: 'declined', reason,
-          declined_candidates: [...candidates],
-          declined_reasons: Object.fromEntries(declined.map(item => [String(item.decision_id), item.rationale])) });
-        return { outcome: 'failed', step: 'declined', reason };
+        const reasons = declined.map(decision => String(decision.rationale)).join('；');
+        throw new AttemptFailure('declined', `设计作者已交回有据异议，当前兑现差距仍留在原验收：${reasons}`);
       }
       authored = prepareDraft(authored);
       // ③ 候选不继承原发布结论；旧派生结果按 revision 和指纹失效。
@@ -2519,7 +2484,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         }
       }
       architectureChanged = false;
-      if (input.requirement) {
+      if (configBaseline) {
         const architecture = asRecord(JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')));
         if (!architecture) throw new AttemptFailure('architecture', '目标 architecture 不是对象');
         validateArchitectureDsl(architecture as unknown as ArchitectureDsl);
@@ -2534,69 +2499,17 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (Array.isArray(baseDoc.derived_results)) {
         authored.derived_results = reconcileP1DerivedResults(asRecords(baseDoc.derived_results), revision, String(authored.source_fingerprint), String(authored.decision_fingerprint));
       } else delete authored.derived_results;
-      const invalidated = writeBackAdmission(authored, context);
-      evidence.admission_after_invalidation = invalidated.status;
-      if (!returningToQuestioning) writeDraft(authored);
-      const auxFiles = auxiliaryDrafts;
-      const auxBeforeQuestioning = auxFiles.map(file => fs.readFileSync(file));
-      const staleResults = asRecords(authored.derived_results).filter(result => result.status === 'stale');
-      const questioningPreparation = [
-        `本事务准备状态：基线revision=${String(baseDoc.revision)}；当前待发布候选revision=${revision}；architectureChanged=${architectureChanged}（相对本事务原始配置的真实比较，不从候选文件存在推断变更）。`,
-        ...(staleResults.length ? [
-          `框架本次派生后的stale结果及原input_revision（未盖current）：\n${JSON.stringify(staleResults.map(result => ({ result_id: result.result_id, kind: result.kind, input_revision: result.input_revision, status: result.status, superseded_by_revision: result.superseded_by_revision })), null, 2)}`,
-          `图分级依 ${path.join(input.frameworkRoot, 'skills/reference/app-component-blueprint-workflow.md')} §2：时序图及未声明relation_refs的作者展示图自身stale/input_revision等问题是WARN并如实披露，不单独升级blocker；声明relation_refs的关系结构图真实错误仍是BLOCKER。作者仍负责受影响图的真实content与调用/关系/恢复设计一致，具体源关系、原需求或验收缺失仍可否定，不以换元标签代替重核。`,
-        ] : []),
-        ...(cuCandidate ? [`CU候选当前身份指针原值（component_blueprint_ref、design_refs、touches.design_ref；发布后才由框架统一重绑，仍须原consumer/readiness校验）：\n${JSON.stringify(blueprintIdentityPointers(cuCandidate as unknown as Record<string, unknown>), null, 2)}`] : []),
-        ...(pendingDecomposition ? readChangeUnitDesignOwnership(projectRoot, blueprintId, batchCandidates.map(candidate => candidate.artifact), authored)
-          .filter(finding => finding.claimTargets?.length).map(finding => `原候选仍有效。此项由原 decompose 在蓝图发布后处理，继续核验设计本身与验收：${finding.message}`) : []),
-      ];
-
-      // ④ 独立质询：隔离的第二次调用，只许改质询结果。
-      let questioningStep: Awaited<ReturnType<typeof guarded>>;
-      for (;;) {
-        try {
-          const material: unknown[] = [];
-          const runInputs: string[] = [];
-          const prompt = questioningPrompt(input, draftFile, readDraft('questioning'), auxiliaryDrafts, [...transactionTiming, ...questioningPreparation], material, original.knowledgeOriginals ?? {}, runInputs, family?.runs, publishedQuestion);
-          questioningStep = await guarded('questioning', prompt, [...new Set([...baselineRefs, ...draftRefs, ...runInputs.map(relOf)])], questioningAfter, material);
-          break;
-        } catch (error) {
-          if (!(error instanceof QuestioningFormatFailure)) throw error;
-          // The fixed format feedback changes conditions once; the existing dispatcher pauses identical retries.
-        }
+      delete reviewOf(authored).questioning;
+      const derived = writeBackAdmission(authored, context);
+      evidence.admission_after_validation = derived.status;
+      writeDraft(authored);
+      questioned = authored;
+      text = YAML.stringify(authored);
+      const checks = evaluationOf(authored, designWorkSnapshot(repairWorkFiles), true, preAuthor, cuCandidate);
+      if (derived.status !== 'pass' || !checks.disposition.completionEligible) {
+        throw new AttemptFailure('author', checks.disposition.reasons.join('\n') || '当前设计检查仍有未完项。');
       }
-      if ('handoff' in questioningStep) { release(); return { outcome: 'handoff', reason: 'session execution request committed' }; }
-      questioningPreimage = questioningStep;
-      questioned = readDraft('questioning');
-      if (auxFiles.some((file, index) => !fs.readFileSync(file).equals(auxBeforeQuestioning[index]))) {
-        throw new AttemptFailure('questioning', '质询调用改写了CU或架构候选');
-      }
-      const questioning = usedQuestioningResult;
-      if (!questioning || !usedQuestioningReference) throw new AttemptFailure('questioning', '质询未交回本轮可核的独立原件。');
-      const derived = publishBlueprintQuestioning(questioned, questioning, usedQuestioningReference, context);
-      evidence.admission_after_questioning = derived.status;
-      // 发布使用同一份经真实宿主校验的字节。
-      text = YAML.stringify(questioned);
-      const blockers = blockerIssues(validateComponentBlueprint(YAML.parse(text), { ...context, questioning: { kind: 'draft', result: questioning } }));
-      const denied = attachedQuestioningBlockers(questioned, questioning);
-      const issues = [...blockers.map(issue => `${issue.id}@${issue.path}: ${issue.message}`),
-        ...denied.map(item => `${String(item.scope_ref)}：${String(item.question)}；${String(item.answer ?? "")}`),
-        ...contentChecks(questioned, cuCandidate).map(check => check.details ?? check.id)];
-      if (derived.status !== 'pass' || issues.length) {
-        const currentEvaluation = evaluationOf(questioned, designWorkSnapshot(repairWorkFiles), true, questioningStep, cuCandidate, undefined, questioning);
-        if (currentEvaluation.disposition.completionBlocking.length && currentEvaluation.disposition.completionBlocking.every(problem => problem.action !== 'repair')) {
-          throw new AttemptFailure('questioning', `独立质询/验证仍有未完项，保留本次原件和设计，不重派无关作者：\n${issues.join('\n')}`);
-        }
-        const questionStart = sessionEvents(runDir).find(event => event.type === 'agent_invoke_start' && event.invoke_id === usedQuestioningInvokeId);
-        if (!questionStart?.invoke_id) throw new AttemptFailure('questioning', '缺本轮真实质询调用标识，不能凭摘要返修。');
-        const source = path.join(runDir, 'phases', String(questionStart.phase), questionStart.invoke_id);
-        authorFeedback = [`本事务当前全部机器问题与独立质询未过项：${source}\n${issues.join('\n')}\n保留当前未发布候选，在原授权写集内修复并由同一独立职责重新核实；不要改写质询或准入结果，不把旧运输成功当作本轮完成。`];
-        delete asRecord(questioned.review_summary)?.questioning;
-        writeDraft(questioned);
-        input.emit({ ...base, stage: 'failed', failed_step: 'questioning', reason: authorFeedback[0], ...evidence });
-        release();
-        return { outcome: 'failed', step: 'questioning', reason: authorFeedback[0], evaluation: currentEvaluation };
-      }
+      authorInputPreimage = preAuthor;
       break;
     }
     fs.writeFileSync(draftFile, text);
@@ -2628,6 +2541,10 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       throw new AttemptFailure('publish', `发布写出失败（canonical 保持原字节）：${(error as Error).message}`);
     }
     published = { revision };
+    if (compact && input.requestSource) {
+      const { bindDesignRequestBlueprint } = require('./automatic-request') as typeof import('./automatic-request');
+      bindDesignRequestBlueprint({ projectRoot, frameworkRoot, blueprintId, requestFile: relOf(input.requestSource.requestFile) });
+    }
     // ⑦ 同一锁内调和（CU 指针升到新 revision）。抛错或自行回滚 = 已发布、调和未完成，不回滚发布。
     let reconcileNote: string;
     let reconciled = false;
@@ -2684,8 +2601,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           candidate.providerId = candidate.artifact.provenance.extraction_method;
         }
         const relative = path.relative(projectRoot, current.canonicalPath).replace(/\\/g, '/');
-        const observed = questioningPreimage?.entries.find(entry => entry.path === relative && entry.kind === 'file');
-        if (!observed || observed.sha256 !== sha256Hex(current.bytes)) throw new Error(`同批消费者 ${candidate.artifact.change_unit_id} 的canonical输入不再匹配本次真实Q快照，保留候选后按原责任重核。`);
+        const observed = authorInputPreimage?.entries.find(entry => entry.path === relative && entry.kind === 'file');
+        if (!observed || observed.sha256 !== sha256Hex(current.bytes)) throw new Error(`同批消费者 ${candidate.artifact.change_unit_id} 的canonical输入不再匹配本次设计调用前像，保留候选后按原责任重核。`);
         revisions.push({ expectedRef: createChangeUnitRef(current), candidate });
       }
       const pending = batchCandidates.filter(candidate => pendingIds.has(candidate.artifact.change_unit_id));

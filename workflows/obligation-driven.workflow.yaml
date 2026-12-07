@@ -1,7 +1,7 @@
 schema_version: "1.2"
 name: obligation-driven
-description: New requests resolve their phase chain from obligations and bound
-  inputs; order is a preference, not a mandatory pipeline.
+description: Catalog of production checks selected for applicable obligations
+  and the candidate under verification.
 transition_policy: manual
 auto_chain:
   - spec

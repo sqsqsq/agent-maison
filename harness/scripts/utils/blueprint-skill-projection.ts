@@ -558,11 +558,15 @@ export function deriveRequestBlueprintSkillInput(projectRoot: string, request: i
     const { prepareDesignRequest } = require('./automatic-request') as typeof import('./automatic-request');
     const source = prepareDesignRequest({ projectRoot, frameworkRoot, blueprintId: request.blueprint.ref.blueprint_id,
       requestFile: path.relative(projectRoot, request.origin_request), readonly: true });
-    if (!source.intake || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
+    if (!source.intake && !request.managed_tool || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
     const resolved = resolveComponentBlueprintRef(projectRoot, request.blueprint.ref, undefined,
       { requestIntake: source.intake, requestSourceItems: source.currentScopeItems });
     for (const file of [resolved.canonicalPath, ...blueprintSourceRefFiles(projectRoot, resolved.blueprint)]) dependencies.push({ path: file, exists: fs.existsSync(file), sha256: fs.existsSync(file) ? digest(file) : null, role: 'artifact' });
-    const selected = selectBlueprintRequestContent(resolved.blueprint);
+    const feature = request.managed_tool?.changeUnitFeature;
+    const unit = feature ? parseChangeUnitFeatureId(feature) : undefined;
+    const selected = unit ? selectBlueprintSkillContent(resolved.blueprint,
+      asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit))
+      : selectBlueprintRequestContent(resolved.blueprint);
     const acceptance = selected.acceptance && structuredClone(selected.acceptance);
     if (acceptance) {
       const criteria = asRecords(acceptance.criteria);

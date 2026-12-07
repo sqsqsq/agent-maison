@@ -19,7 +19,7 @@ derived_from:
     - change_unit_id: ledger-summary
       binding: bound
       identity_neutral_digest: d9c391859bb9d10dcbcd61d82aa05ae4f43573f67c07c664262f9aacc7e1ed3d
-projection: component-blueprint-review@14
+projection: component-blueprint-review@15
 ---
 
 # Ledger App component blueprint
@@ -95,6 +95,8 @@ flowchart TD
 
 ## 5 代码落在哪（开发）
 
+蓝图尚未说明此项。
+
 ## 6 装在哪、跑在哪（部署）
 
 No deployment delta for this slice.
@@ -145,4 +147,3 @@ Deliver the ledger-summary vertical slice from the admitted ledger blueprint.
 | [待决定事项](./component-blueprint.yaml#L408 "cloud-sync-future") | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
 
 - [打开设计原件](./component-blueprint.yaml)
-- [独立质询原件](../../../../doc/reports/request/ledger-design/component-design/questioning-output.d3986c2b6e94462c90fb98575eace6de261337172e98f808adef45f80ee13aca.json)

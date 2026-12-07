@@ -5,10 +5,8 @@ import { authoredBlueprintGraphs, generateMermaidModuleDependencyGraph, generate
 import { asRecord, asRecords, asStrings, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
 import { reviewChangeUnitBindings, type BlueprintReviewInputs } from './blueprint-review-inputs';
 import { currentScopeItems } from './blueprint-requirement-traceability';
-import { selectBlueprintRequestContent } from './blueprint-skill-projection';
-import { isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './component-blueprint-validator';
 
-export const BLUEPRINT_REVIEW_FORMAT = 'component-blueprint-review@14';
+export const BLUEPRINT_REVIEW_FORMAT = 'component-blueprint-review@15';
 
 const VIEW_TITLES: Record<string, string> = {
   scenarios: '2 用户怎么走（场景）', logical: '3 谁负责什么（逻辑）', runtime: '4 跑起来是什么顺序（运行）',
@@ -147,7 +145,8 @@ function decisionTitle(row: BlueprintRecord): string {
 }
 
 function decisionExplanation(row: BlueprintRecord): string[] {
-  return [...new Set([decisionText(row).trim(), firstWords(row.rationale)])].filter(Boolean);
+  return [...new Set([decisionText(row).trim(), firstWords(row.rationale),
+    row.kind === 'design_choice' ? firstWords(row.impact) : ''])].filter(Boolean);
 }
 
 function alternativeText(row: BlueprintRecord): string {
@@ -383,25 +382,7 @@ function renderRuntime(
 }
 
 export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifactSha256: string,
-  inputs: BlueprintReviewInputs = { units: [], sourceGaps: [], closureExists: false }, context: ComponentBlueprintValidationContext = {}): string {
-  if (isSmallBlueprintRequest(context)) {
-    const content = selectBlueprintRequestContent(blueprint);
-    return [
-      '# 小型请求设计', '',
-      `蓝图 ${text(blueprint.blueprint_id)} · revision ${text(blueprint.revision)} · ${text(artifactSha256)}`, '',
-      '授权终点为本请求的局部设计；不代表完整设计准入、CU或Component完成。', '',
-      '## 改动点', '', ...paragraph(context.requestIntake?.user.text),
-      ...table(['来源', '原始内容摘要'], currentScopeItems(blueprint).map(item => [text(item.source_ref), text(item.source_sha256)])),
-      '## 可检验验收', '',
-      ...table(['ID', '操作/输入', '可观察预期', '验证方式'], asRecords(content.acceptance?.criteria).map(item =>
-        [item.id, item.verification_steps, item.expected_result, item.ut_layer].map(text))),
-      '## 当前文件目标', '', ...list(asStrings(content.contracts?.files).map(text)),
-      ...asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions).flatMap(decision => [
-        ...heading(decision.decision_id), ...paragraph(decision.resolution ?? decision.rationale), ...paragraph(decision.impact),
-        ...table(['选项', '取舍'], asRecords(decision.alternatives).map(option => [text(option.option), text(option.rejected_reason)])),
-      ]),
-    ].join('\n');
-  }
+  inputs: BlueprintReviewInputs = { units: [], sourceGaps: [], closureExists: false }): string {
   if (!nonEmptyString(blueprint.component_id) || !nonEmptyString(blueprint.blueprint_id)) throw new Error('生成评审投影前必须有 component_id 与 blueprint_id。');
   const review = asRecord(blueprint.review_summary) ?? {};
   const views = asRecords(blueprint.design_views);
@@ -457,7 +438,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
   const decisionLines = (section: string): string[] => {
     const rows = decisions.filter(row => row.kind !== 'component_asset_selection' && decisionView(row) === section);
     const detailed = rows.filter(row => explicit.has(row));
-    const condensed = rows.filter(row => !explicit.has(row) && asRecords(row.alternatives).length);
+    const condensed = rows.filter(row => !explicit.has(row) && (asRecords(row.alternatives).length || row.kind === 'design_choice'));
     if (!detailed.length && !condensed.length) return [];
     return [...heading('设计取舍'),
       ...detailed.flatMap(row => {
@@ -473,13 +454,14 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
     ];
   };
   const chapter = (name: string, section: string) => out.push(...heading(name, '##'), ...decisionLines(section), ...graphLines(section));
-  const canonicalQuestioning = asRecord(review.questioning);
-  const original = canonicalQuestioning?.path;
   const currentSlice = asRecord(asRecord(review.admission)?.current_slice);
   const whenNeeded = (gap: BlueprintRecord): string => words(gap.needed_by) && (
     gap.needed_by === review.current_slice_id || gap.needed_by === currentSlice?.slice_id ? '当前切片' : words(gap.needed_by));
   out.push(...heading('1 一页看懂', '##'), ...paragraph(review.background), ...paragraph(review.problem), ...paragraph(review.summary), ...paragraph(review.positioning),
     ...list(asRecords(review.goals).map(goal => text([words(goal.statement), words(goal.success_measures)].filter(Boolean).join(' · ')))));
+  if (!firstWords(review.background, review.problem, review.summary, review.positioning) && !asRecords(review.goals).length) {
+    out.push(...list(currentScopeItems(blueprint).map(item => `原请求来源 · ${text(item.source_ref)}`)));
+  }
   if (words(review.in_scope)) out.push(...heading('本次范围'), ...list((Array.isArray(review.in_scope) ? review.in_scope : [review.in_scope]).map(text)));
   if (words(review.non_goals)) out.push(...heading('范围之外'), ...list((Array.isArray(review.non_goals) ? review.non_goals : [review.non_goals]).map(text)));
   if (gaps.length) out.push(...heading('需要决定'), ...list(gaps.map(gap => [
@@ -526,6 +508,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
     return [[details(key, item), text(roles[String(item.role)] ?? item.role), text(actions), text(entry), text(destination)]];
   }));
   if (interfaces.length) out.push(...heading('界面与入口'), ...table(['界面', '用途', '触发动作', '进入条件', '去向'], interfaces, [3, 4]));
+  if (!scenarios.length && !interfaces.length) out.push(...list(useCases.map(({ value }) => text(firstWords(value.description, value.title)))));
 
   chapter(VIEW_TITLES.logical, 'logical');
   const logical = view('logical');
@@ -641,6 +624,8 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
 
   out.push(...heading('7 怎么拆着做', '##'));
   const units = inputs.units.filter(item => item.binding === 'bound' && !item.retiredBy && item.unit);
+  if (!inputs.units.length) out.push(...paragraph(review.delivery_order ?? '蓝图未列出独立交付单元。'));
+  else if (!units.length) out.push(...paragraph('正式交付单元待完成当前蓝图绑定。'));
   for (const item of units) {
     const unit = item.unit!;
     const location = `../${item.id}/change-unit.yaml`;
@@ -655,14 +640,13 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
   out.push(...heading('8 怎么算做完', '##'));
   for (const group of acceptance) {
     out.push(...heading(labelOf(group.target, detailId(group.address))),
-      ...list(group.rows.map(({ row }) => [details(String(row.id), row), text(acceptanceResult(row))].filter(Boolean).join(' · '))));
+      ...table(['验收', '操作与输入', '可观察结果', '验证重点'], group.rows.map(({ row }) =>
+        [details(String(row.id), row), text(row.verification_steps ?? row.scenario),
+          text(acceptanceResult(row)), text([row.ut_focus, row.device_focus])]), [1, 3]));
   }
   if (gaps.length) out.push(...heading('待定问题及解锁条件'), ...table(['问题', '状态', '适用时点', '责任方', '解锁条件'], gaps.map(row => [
     gapLink(row, false), GAP_STATES[String(row.status)], text(whenNeeded(row)), text(labels(row.owner)), text(row.unlock_condition),
   ])));
-  const relativeOriginal = typeof original === 'string' && /^(?![\\/.])[^:\\\u0000]+$/.test(original)
-    && !original.split('/').some(part => part === '.' || part === '..') ? original : undefined;
-  const originalLink = relativeOriginal ? localLink('独立质询原件', [inputs.sourceRootRelative, relativeOriginal].filter(Boolean).join('/')) : '';
-  out.push(...list([details('打开设计原件'), originalLink, inputs.closureExists ? localLink('组件施工完成情况', './component-closure.md') : '']));
-  return out.join('\n');
+  out.push(...list([details('打开设计原件'), inputs.closureExists ? localLink('组件施工完成情况', './component-closure.md') : '']));
+  return out.join('\n').replace(/(^## [1-8] .+\n\n)(?=## [1-8] )/gm, '$1蓝图尚未说明此项。\n\n');
 }

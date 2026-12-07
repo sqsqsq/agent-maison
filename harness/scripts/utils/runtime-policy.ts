@@ -312,7 +312,7 @@ export function assertSupportedPhaseChain(phases: readonly string[]): void {
   }
 }
 
-/** track 声明已退出调度；现代请求由义务范围决定。 */
+/** 历史阶段工具仍使用 track 读取配置；Goal 施工从原请求或正式 CU 的当前证据决定动作。 */
 export function resolveFeatureTrack(decl?: FeatureTrackDecl | null, frozenChain?: readonly string[]): FeatureTrack {
   if (frozenChain) assertSupportedPhaseChain(frozenChain);
   return 'full';

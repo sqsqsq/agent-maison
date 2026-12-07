@@ -270,10 +270,14 @@ export function requestFailure(id: string, details: string): CheckResult {
 }
 export function checkRequestInputs(ctx: RequestCheckContext): CheckResult[] {
   const failures = Object.entries(ctx.resolvedInputs.values).filter(([, value]) => value.state !== 'resolved').map(([id, value]) => requestFailure('request_input_unresolved', `${id}: ${value.state === 'resolved' ? '' : value.detail}`));
-  return [...failures, ...checkFactsArtifact(ctx.projectRoot, undefined, ctx.phase, { request: ctx.request, resolvedInputs: ctx.resolvedInputs, factsContext: ctx.factsContext, frameworkRoot: ctx.frameworkRoot, profileName: ctx.resolvedProfile.name, phaseRule: ctx.phaseRule })];
+  return ctx.request.managed_tool ? failures : [...failures, ...checkFactsArtifact(ctx.projectRoot, undefined, ctx.phase, {
+    request: ctx.request, resolvedInputs: ctx.resolvedInputs, factsContext: ctx.factsContext, frameworkRoot: ctx.frameworkRoot,
+    profileName: ctx.resolvedProfile.name, phaseRule: ctx.phaseRule,
+  })];
 }
 
-export async function runExplicitRequest(options: { projectRoot: string; frameworkRoot: string; args: Record<string, unknown> }): Promise<number> {
+export async function runExplicitRequest(options: { projectRoot: string; frameworkRoot: string; args: Record<string, unknown>;
+  onPrepared?: (result: Omit<PreparedRequest, 'sourceContents'> & Record<string, unknown>) => void }): Promise<number> {
   options = { ...options, projectRoot: fs.realpathSync(options.projectRoot), frameworkRoot: fs.realpathSync(options.frameworkRoot) };
   const args = { ...options.args };
   if (typeof args['request-file'] === 'string') {
@@ -328,10 +332,13 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
         contracts: resolvedInputs?.artifacts?.['contracts@1'],
         instructions: '以用户原话、已核更正及附件为依据，逐项审核当前蓝图的操作条件、预期行为、验收层级、契约与实际依赖。写入 review_report 的「原请求验收对照」表，列为「验收项 | 原用户依据 | 当前承诺 | 结论 | 差异」。按条引用真实原文，结论填保持或差异；报告描述具体丢失、弱化或新增的要求，原要求未完整保留时拒绝通过。',
       } : undefined;
-      console.log(JSON.stringify({ ...output, ...(review ? { request_review: review } : {}), knowledge: { ...knowledge, instructions: renderKnowledge(knowledge) },
+      const result = { ...output, ...(review ? { request_review: review } : {}), knowledge: { ...knowledge, instructions: renderKnowledge(knowledge) },
         ...(prepared.phase === 'testing' && device ? { device_acceptance: device.items, ...(device.required ? { next: '对照 device_acceptance 的操作和预期准备 inputs.test_plan，用「关联 AC」列关联原验收，然后沿本请求正式执行 testing。' } : {}) } : {}),
         ...(notApplicable ? { applicability: 'not_applicable', reason: testingExcluded ? '原用户明确排除设备验证' : '无适用的设备验收或内容影响验证' } : {}),
-        gaps: notApplicable ? [] : [...output.gaps, ...requestCapabilityGaps(profile, options.projectRoot, prepared)] }, null, 2)); return 0;
+        gaps: notApplicable ? [] : [...output.gaps, ...requestCapabilityGaps(profile, options.projectRoot, prepared)] };
+      if (options.onPrepared) options.onPrepared(result);
+      else console.log(JSON.stringify(result, null, 2));
+      return 0;
     }
     if (notApplicable) {
       console.log(JSON.stringify({ subject: 'request', request_sha256: prepared.request_sha256, phase: prepared.phase, applicability: 'not_applicable',

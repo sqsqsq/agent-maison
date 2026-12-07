@@ -47,7 +47,7 @@ import { dispositionFacts, type CompletionEvaluation } from '../../scripts/utils
 
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [
   ...(['process', 'session'] as const).flatMap(transport => (['author', 'verifier', 'legacy'] as const).map(kind => ({
-    name: `86c4d5be frozen ${kind} material survives ${transport} issuance return and cold preparation`,
+    name: `${kind} original remains readable after ${transport} settlement and cold preparation`,
     run() {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'frozen-business-input-'));
       const runDir = path.join(root, 'run'); fs.mkdirSync(runDir); fs.mkdirSync(path.join(root, 'product'));
@@ -99,11 +99,10 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
         const waiting = (value: WorkUnitExecutionContext) => {
           for (const kernel of [runtime, new GoalPhaseRuntime()]) assert.equal((kernel.prepareExecutionContext(value) as { status?: string }).status, 'waiting');
         };
-        waiting(next);
         const displayed = verifier ? `new audit hint check-i2/report.json\n${renderVerifierRequest({ ...request, prompt_sha256: 'c'.repeat(64), source_commit_sha: 'd'.repeat(40) })}`
           : 'original requirement\nreport-i2: the same required object is missing\nprevious final answer and rebuilt native session display';
-        if (kind === 'legacy') assert(!('status' in new GoalPhaseRuntime().prepareExecutionContext({ ...next, instruction: displayed })), 'old originals keep their strict instruction comparison');
-        else {
+        if (verifier) {
+          waiting(next);
           waiting({ ...next, instruction: displayed });
           assert(workUnitFeedbackDelivered(saved.request.context, disposition), 'the signed frozen evaluation proves actual feedback delivery');
           const newFeedback = structuredClone(disposition); newFeedback.problems[0].detail = 'overwritten report-i2: same object';
@@ -112,8 +111,14 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
             material: { ...raw.workInput!.material, segments: [...raw.workInput!.material.segments, 'real new repair notes or approved capability'] } } })), 'real non-disposition input still reaches the role');
           assert(!('status' in new GoalPhaseRuntime().prepareExecutionContext({ ...next, workInput: { ...raw.workInput!,
             material: { ...raw.workInput!.material, purpose: 'new-approved-responsibility' } } })), 'a new actual responsibility is not merged');
-          assert.deepEqual(executionRequestForInvoke(runDir, invokeId)!.request.context.workInput, saved.request.context.workInput, 'current input preparation never backfills an old original');
+        } else {
+          const before = fs.readFileSync(path.join(runDir, 'events.jsonl'));
+          const current = new GoalPhaseRuntime().prepareExecutionContext({ ...next, instruction: displayed });
+          assert(!('status' in current), 'transport must permit a settled original to be resumed when the common coordinator dispatches feedback');
+          assert.equal(current.instruction?.includes(displayed), true);
+          assert(before.equals(fs.readFileSync(path.join(runDir, 'events.jsonl'))), 'transport preparation must not dispatch or amend the saved handback');
         }
+        assert.deepEqual(executionRequestForInvoke(runDir, invokeId)!.request.context.workInput, saved.request.context.workInput, 'current input preparation never backfills an old original');
         fs.writeFileSync(path.join(root, 'product/input.txt'), 'actual changed product');
         assert(!('status' in new GoalPhaseRuntime().prepareExecutionContext(next)), 'a real product change remains dispatchable');
       } finally { fs.rmSync(root, { recursive: true, force: true }); }

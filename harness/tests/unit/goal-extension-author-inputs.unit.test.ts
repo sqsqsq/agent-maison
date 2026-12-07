@@ -8,6 +8,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
  *  t4 manifest 非法：warn、不注入、invoke 仍发生  t5 extensionInputsForPhase 三态顺序
  */
 import assert from 'assert';
+import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -16,23 +17,21 @@ import type { UnitCaseResult } from '../run-unit';
 import type { GoalManifest } from '../../scripts/utils/goal-manifest';
 import {
   __testing_resetGoalRunnerSeams,
-  __testing_setDeviceReadinessGate,
   __testing_setInvokeAgent,
-  __testing_setRepoLayout,
-  __testing_setRunHarnessPhase,
-  __testing_setValidateReceipt,
   buildPhasePrompt,
   extensionInputsForPhase,
-  main as goalMain,
 } from '../../scripts/goal-runner';
 import { setupMinimalHost } from '../utils/existing-goal-delivery-fixture';
-import { inferRepoLayout } from '../../repo-layout';
+import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { clearFrameworkConfigCache } from '../../config';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readExecutionRequestOriginal } from '../../scripts/utils/session-execution-handoff';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
+import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const READ_INSTRUCTION =
@@ -77,31 +76,20 @@ function captureWarn(): { warns: string[]; restore: () => void } {
   return { warns, restore: () => { console.warn = prev; } };
 }
 
-/**
- * 驱动一次 spec-only goal run（seam 布置同 goal-canary-hard-cli-d7f3a9c4）；主断言材料是
- * 注入的 invoke 回调内读到的 prompt——先写盘再 invoke（runtime :6639），只查落盘不够，
- * 其后仍可能在能力检查处停下而未调作者。
- */
-async function driveSpecRun(
+/** Drive the current construction loop through its actual signed author transport. */
+async function driveWorkUnit(
   feature: string,
   extFiles: Record<string, string>,
   beforeAuthorSignature?: (root: string, prompt: string) => void,
-): Promise<{ exitCode: number; prompts: string[]; warns: string[]; root: string }> {
+) {
   const root = setupMinimalHost(feature);
-  for (const [rel, body] of Object.entries(extFiles)) {
-    const abs = path.join(root, ...rel.split('/'));
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, body, 'utf-8');
-  }
-  const { spawnSync } = require('child_process') as typeof import('child_process');
-  spawnSync('git', ['add', '-A'], { cwd: root, encoding: 'utf-8' });
-  spawnSync('git', ['commit', '-qm', 'ext'], { cwd: root, encoding: 'utf-8' });
-
-  const prompts: string[] = [];
-  const prevArgv = process.argv;
-  const prevCwd = process.cwd();
-  const prevTrustDir = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  const requirement = '作者前置输入送达测试：更新 Demo 中的显示结果。';
+  const original = 'doc/requirement.md';
+  const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+  const previousExpectations = observations.readIndependentRequestExpectations;
   const warn = captureWarn();
+  const prompts: string[] = [];
   const write = fs.writeFileSync;
   const observePrompt = beforeAuthorSignature ? mock.method(require('fs') as typeof fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
     write(...args);
@@ -110,55 +98,64 @@ async function driveSpecRun(
       beforeAuthorSignature(root, String(data));
     }
   }) : undefined;
-  process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
+  let received = false;
   try {
-    __testing_setInvokeAgent((async (_plan: unknown, _root: unknown, o: unknown) => {
-      const phase = (o as { extraEnv?: Record<string, string> })?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE;
-      if (phase === 'work-unit-author') {
-        const plan = _plan as { stdin?: string; argv?: string[] };
-        prompts.push(plan.stdin ?? (plan.argv ?? []).join('\n'));
-      }
-      return { exitCode: 0, stdout: 'done', stderr: '', command: 'fake-agent' };
-    }) as never);
-    __testing_setRunHarnessPhase((async () => ({ exitCode: 0, timedOut: false })) as never);
-    __testing_setRepoLayout({
-      kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '',
-    } as ReturnType<typeof inferRepoLayout>);
-    __testing_setDeviceReadinessGate(((_o: { phase: string }) => ({
-      env: { HARNESS_HDC_TARGET: 'fake-device', MAISON_DEVICE_TARGET_KIND: 'physical' },
-      target: { serial: 'fake-device', targetKind: 'physical' as const },
-      notes: ['test seam'],
-    })) as never);
-    __testing_setValidateReceipt(((_hr: string, _pr: string, ph: string, feat: string) => ({
-      status: 'passed' as const,
-      receipt_path: `doc/features/${feat}/${ph}/phase-completion-receipt.md`,
-      exit_code: 0,
-    })) as never);
-    process.argv = [
-      'node', 'goal-runner.ts',
-      '--feature', feature,
-      '--requirement', '作者前置输入送达测试：非 UI 需求',
-      '--start', 'spec', '--end', 'spec',
-      '--adapter', 'cursor',
-      '--foreground-ok', '--force',
-    ];
-    process.chdir(root);
+    const config = path.join(root, 'framework.config.json');
+    write(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), active_workflow: 'obligation-driven',
+      project_profile: { name: 'hmos-app' },
+      architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared'] } }));
+    for (const [file, body] of Object.entries({ [original]: requirement, 'src/demo/value.ts': 'export const value = 1;\n', ...extFiles })) {
+      const absolute = path.join(root, file);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      write(absolute, body);
+    }
     clearFrameworkConfigCache();
-    const exitCode = await withRuntimeTest({ root: root }, () => goalMain());
-    return { exitCode, prompts, warns: warn.warns, root };
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
+    const { manifest, runDir } = prepareInitialDesignRun({ projectRoot: root, frameworkRoot: REPO_ROOT, feature, adapter: 'cursor',
+      requirement, requirementSourceFiles: [original], requestedPhases: [] });
+    const runId = manifest.run_id;
+    const ledger = path.join(runDir, 'events.jsonl');
+    const control = ensureRunControl(runDir, runId);
+    const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'native-author-driver', pid: process.pid });
+    assert(owner.ok);
+    Object.assign(observations, { readIndependentRequestExpectations: () => ({
+      items: [{ source_ref: original, initial_state: '已有 Demo', action: '打开结果页',
+        expected_result: '显示更新后的数值', close_condition: '检查结果页上的数值' }],
+      interpretations: [], sources: [], invokeId: 'source-proof', providerSessionId: 'independent-source',
+    }) });
+    const emit = (event: Record<string, unknown>): void => fs.appendFileSync(ledger, JSON.stringify({ ...event,
+      ts: new Date().toISOString(), run_id: runId, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch }) + '\n');
+    __testing_setInvokeAgent(async (plan, _cwd, transport) => {
+      assert.equal(transport?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE, 'work-unit-author');
+      assert.equal(prompts.length, 0, 'fixture should reach the actual native author only once');
+      prompts.push(plan.stdin ?? plan.argv.join('\n'));
+      return { exitCode: 1, stdout: '', stderr: 'controlled author paused before any action', command: plan.label };
+    });
+    try {
+      emit({ type: 'run_start' });
+      const result = await withRuntimeTest({ root }, () => new GoalPhaseRuntime().constructWorkUnit(manifest, root, REPO_ROOT, owner.token, emit));
+      const events = loadAuthoritativeEvents(ledger);
+      const starts = events.filter(event => event.type === 'agent_invoke_start');
+      const start = starts[0];
+      const issued = start?.invoke_id ? readExecutionRequestOriginal(runDir, start.invoke_id, events) : null;
+      received = true;
+      return { result, prompts, warns: warn.warns, root, issued, events, starts };
+    } finally { releaseRunOwner(runDir, owner.token); }
   } finally {
     observePrompt?.mock.restore();
+    Object.assign(observations, { readIndependentRequestExpectations: previousExpectations });
     __testing_resetGoalRunnerSeams();
-    process.argv = prevArgv;
-    process.chdir(prevCwd);
-    if (prevTrustDir === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
-    else process.env.MAISON_GOAL_CHECKPOINT_DIR = prevTrustDir;
+    clearFrameworkConfigCache();
+    if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
     warn.restore();
+    if (!received) fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
+
 const authorAt = 'feature.before_phase_work@1';
-const knowledge = (ref: string, phase = 'spec') => ({ at: authorAt, kind: 'knowledge', ref, phase, enabled_by_default: true });
+const knowledge = (ref: string, phase = 'coding') => ({ at: authorAt, kind: 'knowledge', ref, phase, enabled_by_default: true });
 function pluginFixture(id: string, bindings: Record<string, unknown>, files: Record<string, string>, skills: string[] = []): Record<string, string> {
   return {
     'doc/extensions/manifest.yaml': YAML.stringify({ schema_version: '2.0', kind: 'host', plugins: {
@@ -172,14 +169,14 @@ function pluginFixture(id: string, bindings: Record<string, unknown>, files: Rec
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
   {
-    name: 'CU waits for extension management, rebuilds stale material, and signs automatically in the same run',
+    name: 'the current work unit waits for extension management, rebuilds stale material, and signs automatically in the same run',
     run: async () => {
       const feature = 'author-extension-race';
       const body = '竞态夹具的旧知识正文';
       let oldPrompts = 0;
       let managementCompletedAt: number | undefined;
       let managementError: unknown;
-      const r = await driveSpecRun(feature, {
+      const r = await driveWorkUnit(feature, {
         ...pluginFixture('guide', { read: knowledge('knowledge/guide.md') }, { 'knowledge/guide.md': body }),
         'framework/specs/instance-extension-manifest.schema.yaml':
           fs.readFileSync(path.join(REPO_ROOT, 'specs/instance-extension-manifest.schema.yaml'), 'utf8'),
@@ -205,15 +202,14 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         if (managementError) throw managementError;
         assert(managementCompletedAt);
         assert.equal(oldPrompts, 1, 'old material was assembled before management closed selection');
-        assert(r.prompts.length > 0 && r.prompts.every(prompt => !prompt.includes(body)));
-        const runs = path.join(r.root, 'doc/features', feature, 'goal-runs');
-        const runDir = path.join(runs, fs.readdirSync(runs).find(name => !name.startsWith('.'))!);
-        const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
-        const start = events.find(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author');
+        assert.equal(r.prompts.length, 1);
+        assert(!r.prompts[0].includes(body));
+        assert.equal(r.starts.length, 1);
+        const [start] = r.starts;
         assert(start?.handoff_request, 'direct transport must append the first original reference');
         assert(Date.parse(start.ts!) >= managementCompletedAt, 'the start must timestamp actual issuance after the lock releases');
-        assert(!events.slice(0, events.indexOf(start)).some(event => event.type === 'phase_halt' || event.type === 'run_end'));
-        const issued = readExecutionRequestOriginal(runDir, start.invoke_id, events);
+        assert(!r.events.slice(0, r.events.indexOf(start)).some(event => event.type === 'phase_halt' || event.type === 'run_end'));
+        const issued = r.issued;
         assert(issued && !issued.request.context.instruction?.includes(body));
         assert(!issued.request.context.workInput?.material.segments.some(segment => JSON.stringify(segment).includes('extension_feature_bindings')));
       } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
@@ -241,63 +237,52 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     },
   },
   {
-    name: 't3 送达接线：Feature 前置时点匹配插件知识 → 注入的 invoke 实收 prompt 含标题 / 路径 / 读取指令；落盘 prompt.md 同内容',
+    name: 'current author receives applicable plugin knowledge and host glossary, including the exact path in the issued request',
     run: async () => {
       const feature = 'ext-author-inputs';
-      const r = await driveSpecRun(feature, {
-        ...pluginFixture('author-guide', { guide: knowledge('knowledge/spec-author.md') }, {
-          'knowledge/spec-author.md': '# spec 作者要求\n- 写 spec 前必读\n',
+      const r = await driveWorkUnit(feature, {
+        ...pluginFixture('author-guide', {
+          guide: knowledge('knowledge/author.md'), unrelated: knowledge('knowledge/other.md', 'spec'),
+        }, {
+          'knowledge/author.md': '# 实现作者要求\n- 施工前必读\n',
+          'knowledge/other.md': '# 仅供独立 spec 的 unrelated material',
         }),
         'doc/glossary.yaml': 'schema_version: "1.0"\nterms:\n  - term: 作者前置输入\n    canonical_module: Demo\n    aliases: [送达测试]\n    easily_confused_with: [{ term: 后置核对, module: Review, disambiguation: 动笔之前发现，不等价于完成审查 }]\n',
       });
       try {
-        assert(r.prompts.length > 0, `专用作者的正式 invoke 必须发生，exit=${r.exitCode}`);
+        assert.equal(r.prompts.length, 1, JSON.stringify(r.result));
         const p = r.prompts[0];
         assert(p.includes(UNIT_READ_INSTRUCTION), '读取指令句须在单元作者实收 prompt 中');
         assert(p.includes('## Instance extension inputs') && p.includes('feature.before_phase_work@1'), '主干同款标题');
-        assert(p.includes('doc/extensions/author-guide/knowledge/spec-author.md'), '相对路径须在作者实收 prompt 中');
+        assert(p.includes('doc/extensions/author-guide/knowledge/author.md'), '相对路径须在作者实收 prompt 中');
+        assert(!p.includes('unrelated material') && !p.includes('knowledge/other.md'), 'a spec-only binding does not apply to the construction author');
         assert(p.includes('canonical_module') && p.includes('动笔之前发现，不等价于完成审查'), '原生术语候选与消歧也必须送达实际作者');
         assert(!r.warns.some(w => w.includes('作者前置输入诊断')), '合法 manifest 不得 warn');
-        // 辅助断言：落盘 prompt.md 同内容
-        const runsDir = path.join(r.root, 'doc', 'features', feature, 'goal-runs');
-        const onDisk = fs.readdirSync(runsDir)
-          .filter(n => !n.startsWith('.'))
-          .flatMap(n => {
-            const runDir = path.join(runsDir, n);
-            return fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean)
-              .map(line => JSON.parse(line) as { type?: string; phase?: string; invoke_id?: string })
-              .filter(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author' && event.invoke_id)
-              .map(event => path.join(runDir, 'phases', event.phase!, event.invoke_id!, 'prompt.md'));
-          })
-          .filter(f => fs.existsSync(f));
-        assert(onDisk.length > 0, '落盘 prompt.md 须存在');
-        assert(fs.readFileSync(onDisk[0], 'utf-8').includes('doc/extensions/author-guide/knowledge/spec-author.md'));
+        assert(r.issued);
+        assert(r.issued.request.context.instruction?.includes('doc/extensions/author-guide/knowledge/author.md'));
       } finally {
         fs.rmSync(r.root, { recursive: true, force: true });
       }
     },
   },
   {
-    name: '5247db24 actual signed Feature author receives extension text and the retained action resource location',
+    name: '5247db24 the signed work-unit author receives knowledge and the selectable action resource with matching bytes',
     run: async () => {
       const feature = 'signed-feature-extensions';
-      const r = await driveSpecRun(feature, {
+      const r = await driveWorkUnit(feature, {
         ...pluginFixture('actual-feature-bindings', {
           facts: knowledge('knowledge/facts.md'),
-          action: { at: authorAt, phase: 'spec', kind: 'action', ref: 'design-intake', enabled_by_default: true },
+          action: { at: authorAt, phase: 'coding', kind: 'action', ref: 'design-intake', enabled_by_default: true },
         }, { 'knowledge/facts.md': '# 当前作者的唯一验收材料', 'skills/design-intake/SKILL.md': '# 已安装动作' }, ['design-intake']),
       });
       try {
+        assert(r.issued?.request.write_boundary);
+        const boundary = r.issued.request.write_boundary;
         assert(r.prompts[0]?.includes('当前作者的唯一验收材料'));
         assert(r.prompts[0]?.includes('doc/extensions/actual-feature-bindings/skills/design-intake/SKILL.md'));
-        const runsDir = path.join(r.root, 'doc/features', feature, 'goal-runs');
-        const first = fs.readdirSync(runsDir).filter(name => !name.startsWith('.')).flatMap(name => {
-          const runDir = path.join(runsDir, name);
-          const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
-          const start = events.find(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author');
-          return start?.invoke_id ? [readExecutionRequestOriginal(runDir, start.invoke_id, events)] : [];
-        })[0];
-        const segments = first?.request.context.workInput?.material.segments as Array<Record<string, unknown>> | undefined;
+        assert(!r.prompts[0]?.includes('# 已安装动作'), 'the resource is selectable, not an executed or inlined action');
+        assert(!r.events.some(event => event.type === 'harness_start'));
+        const segments = r.issued?.request.context.workInput?.material.segments as Array<Record<string, unknown>> | undefined;
         const signed = segments?.find(segment => typeof segment === 'object' && 'extension_feature_bindings' in segment);
         const rows = signed?.extension_feature_bindings as Array<Record<string, unknown>>;
         assert.deepEqual(rows?.map(row => [row.ability, row.id, row.delivery, row.path]), [
@@ -305,21 +290,27 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
           ['actual-feature-bindings', 'action', 'action', 'doc/extensions/actual-feature-bindings/skills/design-intake/SKILL.md'],
         ]);
         assert(rows.every(row => row.plugin_manifest === 'doc/extensions/actual-feature-bindings/manifest.yaml'
-          && /^[0-9a-f]{64}$/.test(String(row.resource_sha256))));
+          && row.resource_sha256 === createHash('sha256').update(fs.readFileSync(path.join(r.root, String(row.path)))).digest('hex')));
+        assert(workUnitMayWritePath(boundary, 'src/demo/value.ts'));
+        assert(rows.every(row => !workUnitMayWritePath(boundary, String(row.path))));
       } finally {
         fs.rmSync(r.root, { recursive: true, force: true });
       }
     },
   },
   {
-    name: 't4 保留 3.0 平铺根，普通作者继续且给出手工接入提示',
+    name: 'the ordinary work-unit author still starts with no extensions or a preserved legacy layout',
     run: async () => {
-      const r = await driveSpecRun('ext-author-inputs-bad', {
+      const r = await driveWorkUnit('ext-author-inputs-bad', {
         'doc/extensions/manifest.yaml': 'schema_version: "1.0"\nname: old\nprovides:\n  knowledge: [knowledge/old.md]\n',
         'doc/extensions/knowledge/old.md': '# 旧扩展正文',
       });
+      let uninstalled: Awaited<ReturnType<typeof driveWorkUnit>> | undefined;
       try {
-        assert(r.prompts.length > 0, `manifest 非法不得阻止作者 invoke，exit=${r.exitCode}`);
+        uninstalled = await driveWorkUnit('ext-author-inputs-uninstalled', {});
+        assert.equal(r.prompts.length, 1, JSON.stringify(r.result));
+        assert.equal(uninstalled.prompts.length, 1, JSON.stringify(uninstalled.result));
+        assert(!uninstalled.warns.some(w => w.includes('作者前置输入诊断')));
         assert(!r.prompts[0].includes('Instance extension inputs') && !r.prompts[0].includes('旧扩展正文'));
         assert.equal(fs.readFileSync(path.join(r.root, 'doc/extensions/knowledge/old.md'), 'utf8'), '# 旧扩展正文');
         assert(
@@ -328,6 +319,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         );
       } finally {
         fs.rmSync(r.root, { recursive: true, force: true });
+        if (uninstalled) fs.rmSync(uninstalled.root, { recursive: true, force: true });
       }
     },
   },
@@ -347,7 +339,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         assert(!extensionInputsForPhase(root, 'spec').includes('Instance extension inputs'));
         assert.strictEqual(warn.warns.length, 0, '无 manifest 不出声');
 
-        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/missing.md') } } });
+        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/missing.md', 'spec') } } });
         clearFrameworkConfigCache();
         assert(!extensionInputsForPhase(root, 'spec').includes('Instance extension inputs'));
         assert(warn.warns.some(w => w.includes('extension_binding_invalid') && w.includes('作者前置输入诊断')), 'errors 须出声');

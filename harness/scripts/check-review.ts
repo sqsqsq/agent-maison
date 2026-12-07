@@ -787,7 +787,8 @@ function checkReviewScopeToDesign(ctx: CheckContext<'feature' | 'request'>, repo
   }];
 }
 
-function checkRequestAcceptanceReview(ctx: CheckContext<'request'>, report: string): CheckResult[] {
+export function checkRequestAcceptanceReview(ctx: Pick<CheckContext<'request'>, 'projectRoot' | 'frameworkRoot' | 'request' | 'resolvedInputs'>,
+  report: string): CheckResult[] {
   if (!ctx.request.blueprint) return [];
   const artifacts = new SpecLoader(ctx.projectRoot, undefined, undefined, ctx.frameworkRoot).loadRequestArtifacts(ctx.resolvedInputs!);
   const ids = [...new Set([...ctx.request.blueprint.acceptance_ids, ...(artifacts.acceptance?.boundaries ?? []).map(item => item.id),

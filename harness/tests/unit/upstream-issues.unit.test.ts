@@ -79,6 +79,7 @@ function signCurrentIssues(root: string, phase: 'coding' | 'ut' = 'coding') {
 }
 
 export function runAll(): UnitCaseResult[] {
+  const blueprintAuthority = 'doc/features/bp/blueprint/component-blueprint.yaml';
   const cases: Array<[string, () => void]> = [
     ['a same-ID replacement requires a new signed request and only accepts the new nonverbatim answer', () => withProject(root => {
       const input = { projectRoot: root, frameworkRoot: FW, feature: FEATURE, phase: 'coding' };
@@ -338,18 +339,25 @@ export function runAll(): UnitCaseResult[] {
       fs.unlinkSync(proposal);
       assert.strictEqual(buildVerifierMaterialView(input).material_sha256, ordinary.material_sha256);
     })],
-    ['verified blueprint, CU and DSL proposals route to external design findings, never coding', () => withProject(root => {
-      for (const authority of ['doc/features/bp/blueprint/component-blueprint.yaml', 'doc/features/bp/cu/change-unit.yaml', 'framework.config.json']) {
+    ['verified blueprint proposal becomes an external blocker without a coding repair candidate', () => withProject(root => {
+      writeFile(path.join(root, blueprintAuthority), 'current authority\n');
+      writeIssues(root, 'coding', issue(blueprintAuthority));
+      const base = writer(root, 'coding', [compileFail]);
+      const dir = featurePhaseReportsDir(root, FEATURE, 'coding', FW);
+      publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: FEATURE, phase: 'coding', subjectId: base.verifier_subject_id, reportText: verification(), skipSummaryPatch: true });
+      const summary = writer(root, 'coding', [compileFail]);
+      assert(!summary.repair_candidates?.length);
+      assert(summary.blockers.some(blocker => blocker.id === 'coding:UP-001' && blocker.repair_owner === 'external'));
+    })],
+    ...([
+      ['blueprint', blueprintAuthority],
+      ['CU', 'doc/features/bp/cu/change-unit.yaml'],
+      ['DSL', 'framework.config.json'],
+    ] as const).map(([source, authority]) => [
+      `verified ${source} proposal keeps its external design authority and repair signature when renamed`,
+      () => withProject(root => {
         if (authority !== 'framework.config.json') writeFile(path.join(root, authority), 'current authority\n');
         writeIssues(root, 'coding', issue(authority));
-        if (authority.endsWith('/component-blueprint.yaml')) {
-          const base = writer(root, 'coding', [compileFail]);
-          const dir = featurePhaseReportsDir(root, FEATURE, 'coding', FW);
-          publishFixtureVerifierEvidence({ projectRoot: root, reportsDir: dir, feature: FEATURE, phase: 'coding', subjectId: base.verifier_subject_id, reportText: verification(), skipSummaryPatch: true });
-          const summary = writer(root, 'coding', [compileFail]);
-          assert(!summary.repair_candidates?.length);
-          assert(summary.blockers.some(blocker => blocker.id === 'coding:UP-001' && blocker.repair_owner === 'external'));
-        }
         const findings = verifiedPhaseDesignFindings({ phaseIssues: signCurrentIssues(root), verifierReportText: verification() });
         assert.deepStrictEqual(findings[0].artifacts, [authority]);
         writeIssues(root, 'coding', issue(authority, '`build.log:1`', 'RENAMED'));
@@ -357,8 +365,8 @@ export function runAll(): UnitCaseResult[] {
         const signature = designRepairSignature(FEATURE, 'coding', findings, 'same-authority');
         const renamedSignature = designRepairSignature(FEATURE, 'coding', renamed, 'same-authority');
         assert.strictEqual(renamedSignature, signature);
-      }
-    })],
+      }),
+    ] as [string, () => void]),
     ['a late verified upstream proposal survives actual finalizer publication', () => withProject(root => {
       writeIssues(root, 'coding');
       const base = writer(root, 'coding', [passed]);

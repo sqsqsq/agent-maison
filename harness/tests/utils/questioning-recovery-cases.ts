@@ -136,7 +136,7 @@ export function questioningRecoveryCases() {
     }
   }));
 
-  results.push(test('7d2c49e8 questioning attaches unique signed bare scopes and sends unattached denials back to verification', () => {
+  results.push(test('7d2c49e8 archived questioning preserves unattached denials without controlling current design', () => {
     const blueprint = validBlueprint();
     const prior = ledgerQuestioningFixture();
     const ref = 'view:logical', flow = 'flow:ledger-refresh-flow';
@@ -155,11 +155,12 @@ export function questioningRecoveryCases() {
     const conflict = normalizeQuestioningItems(blueprint, [answer, { ...answer, scope_ref: ref, disposition: 'answered_with_evidence' }], signed);
     assert(conflict.length === 2 && conflict[0].scope_ref === 'logical', 'conflicting claims must retain their original attachment');
     const report = mergeIndependentQuestioningResult(blueprint, { items: [forged] }, 'independent-q', undefined, undefined, undefined, signed);
+    assert(validateBlueprintQuestioning(blueprint, report).some(problem => problem.id === 'blueprint_questioning_scope_invalid'),
+      'the archived reader still reports the malformed scope');
     const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot: FIXTURE_ROOT,
       blueprintPath: path.join(FIXTURE_ROOT, 'component-blueprint.yaml'), blueprint, blueprintIssues: validateBlueprintQuestioning(blueprint, report),
       questioningResult: report, questioningFindings: independentQuestioningBlockers(report) }));
-    assert(disposition.completionBlocking.some(problem => problem.id.includes('blueprint_questioning_scope_invalid'))
-      && disposition.completionBlocking.every(problem => problem.action === 'verify'), 'unattached denial must keep the verification gap without becoming author work');
+    assert(!disposition.completionBlocking.some(problem => problem.id.includes('questioning')), 'archived questioning must not block current design');
   }));
 
   results.push(test('a920 independent questioning scopes follow structural dependencies and retain item original references', () => {

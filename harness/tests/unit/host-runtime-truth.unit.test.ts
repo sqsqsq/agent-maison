@@ -63,6 +63,8 @@ import { clearFrameworkConfigCache } from '../../config';
 import { writeLocalConfig } from '../../scripts/utils/framework-local-config';
 import { VISION_CANARY_PROBE_VERSION } from '../../scripts/utils/vision-canary';
 import { withRuntimeTest } from '../utils/runtime-test-control';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
@@ -781,283 +783,71 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   // ==========================================================================
   // H. runner 集成回归（plan c4e8a1f7 T4 冻结计数）
   // ==========================================================================
-  {
-    name: 'H 集成：Codex 0.138 模型兼容 400 → adapter_cli_hard_failure 早停（formal_invoke_attempts=1 / harness=0 / content_retry=0）',
-    run: async () => {
-      const root = setupMinimalHost('hard-400');
-      const specAbs = path.join(root, 'doc', 'features', 'hard-400', 'spec', 'spec.md');
-      fs.writeFileSync(specAbs, '```yaml\nui_change: new_or_changed\n```\n', 'utf-8');
-      fs.mkdirSync(path.join(root, 'app'), { recursive: true });
-      fs.writeFileSync(path.join(root, 'app', '.keep'), '', 'utf-8');
-      const { spawnSync } = require('child_process') as typeof import('child_process');
-      spawnSync('git', ['add', '-A'], { cwd: root, encoding: 'utf-8' });
-      spawnSync('git', ['commit', '-qm', 'ui'], { cwd: root, encoding: 'utf-8' });
-      // 跳过真实金丝雀探测（local override）：本次回归聚焦正式 phase invoke 硬失败
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        agent_adapter: 'cursor',
-        vision: { image_input_override: 'none' },
-      });
-      const invokedPhases: string[] = [];
-      const harnessPhases: string[] = [];
-      const prevArgv = process.argv;
-      const prevCwd = process.cwd();
-      const prevTrustDir = process.env.MAISON_GOAL_CHECKPOINT_DIR;
-      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
-      try {
-        __testing_setInvokeAgent((async (_plan: unknown, _root: unknown, _o: unknown) => ({
-          exitCode: 1,
-          stdout: '',
-          stderr: `${CODEX_400_ENVELOPE}\n`,
-          command: 'fake-codex',
-        })) as never);
-        __testing_setRunHarnessPhase((async (_pr: string, _fr: string, ph: string) => {
-          harnessPhases.push(String(ph));
-          return { exitCode: 0, timedOut: false };
-        }) as never);
-        __testing_setRepoLayout({ kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '' } as ReturnType<typeof inferRepoLayout>);
-        __testing_setDeviceReadinessGate(((_o: { phase: string }) => ({
-          env: { HARNESS_HDC_TARGET: 'fake-device', MAISON_DEVICE_TARGET_KIND: 'physical' },
-          target: { serial: 'fake-device', targetKind: 'physical' as const },
-          notes: ['test seam'],
-        })) as never);
-        __testing_setValidateReceipt(((_hr: string, _pr: string, ph: string, feat: string) => ({
-          status: 'passed' as const,
-          receipt_path: `doc/features/${feat}/${ph}/phase-completion-receipt.md`,
-          exit_code: 0,
-        })) as never);
-        process.argv = [
-          'node', 'goal-runner.ts',
-          '--feature', 'hard-400',
-          '--requirement', '银行卡开卡需求，含7个页面，参考图还原布局。',
-          '--start', 'spec', '--end', 'spec',
-          '--adapter', 'cursor',
-          '--foreground-ok', '--force',
-        ];
-        process.chdir(root);
-        clearFrameworkConfigCache();
-        const exitCode = await withRuntimeTest({ root: root }, () => goalMain());
-        assert.strictEqual(exitCode, 1, `run 应以 1 退出（BLOCKER），实得 ${exitCode}`);
-        const runsDir = path.join(root, 'doc/features', 'hard-400', 'goal-runs');
-        const runs = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter((n) => !n.startsWith('.')) : [];
-        const reportDir =
-          runs.length > 0
-            ? path.join(runsDir, runs.map((n) => ({ n, t: fs.statSync(path.join(runsDir, n)).mtimeMs })).sort((a, b) => a.t - b.t).slice(-1)[0].n)
-            : '';
-        const events = readEvents(reportDir);
-        // 冻结计数：formal_invoke_attempts=1
-        assert.strictEqual(
-          events.filter((e) => e.type === 'agent_invoke_start').length, 1,
-          `formal_invoke_attempts 应为 1（实得 ${events.filter((e) => e.type === 'agent_invoke_start').length}）`,
-        );
-        // harness=0
-        assert.strictEqual(events.filter((e) => e.type === 'harness_start').length, 0, '不得跑 harness');
-        // content_retry=0：无第二次 invoke（既有事件已证明）
-        assert.strictEqual(invokedPhases.length, 0, 'invoke spy 不应被调（injected 之外无真实 invoke）');
-        assert.deepStrictEqual(harnessPhases, [], '不得有任何 gate harness spawn');
-        // 早停事件 + external 分类
-        const halt = events.find((e) => e.type === 'phase_halt' && e.halt_reason === 'adapter_cli_hard_failure') as Record<string, unknown> | undefined;
-        assert(halt, '须落 phase_halt(adapter_cli_hard_failure)');
-        assert.ok(String(halt!.reason ?? '').includes('Codex 模型兼容硬错误'), `reason 应定性 400：${String(halt!.reason)}`);
-        // 无伪 spec_file_exists 归因
-        assert.ok(!events.some((e) => e.type === 'phase_halt' && e.halt_reason === 'spec_file_exists'), '不得伪归因 spec_file_exists');
-      } finally {
-        __testing_resetGoalRunnerSeams();
-        process.argv = prevArgv;
-        if (prevTrustDir === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
-        else process.env.MAISON_GOAL_CHECKPOINT_DIR = prevTrustDir;
-        try { process.chdir(prevCwd); } catch { /* ignore */ }
-        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-      }
-    },
-  },
-  {
-    name: 'H 集成：宿主 0457a6 形态（codex turn.failed 400 model is not supported）→ adapter_cli_hard_failure 早停；不进门禁、无 code_regression；run_end 与 goal-report 首行带原文',
-    run: async () => {
-      const feature = 'hard-model-400';
+
+  ...([
+    { name: 'Codex 0.138 current model requires newer CLI', result: { exitCode: 1, stdout: '', stderr: CODEX_400_ENVELOPE },
+      detail: 'Codex 模型兼容硬错误' },
+    { name: 'Codex model unsupported by current account', result: { exitCode: 1, stderr: '', ...hostModelUnsupportedInvoke(),
+      terminal_failure_observed: true }, detail: HOST_MODEL_UNSUPPORTED_MESSAGE, modelGuidance: true },
+    { name: 'guardian CreateProcess is denied before child release', result: {
+      exitCode: 2, stdout: '', stderr: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5（argv=...）',
+      spawn_error: { code: 'maison_guardian_containment_failed', message: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5' },
+    }, detail: 'guardian containment 建立失败', guardian: true },
+  ]).map(scenario => ({
+    name: 'H new delivery stops after one actual author transport failure: ' + scenario.name,
+    async run() {
+      const feature = 'transport-failure';
       const root = setupMinimalHost(feature);
-      const specAbs = path.join(root, 'doc', 'features', feature, 'spec', 'spec.md');
-      fs.writeFileSync(specAbs, '```yaml\nui_change: new_or_changed\n```\n', 'utf-8');
-      fs.mkdirSync(path.join(root, 'app'), { recursive: true });
-      fs.writeFileSync(path.join(root, 'app', '.keep'), '', 'utf-8');
-      const { spawnSync } = require('child_process') as typeof import('child_process');
-      spawnSync('git', ['add', '-A'], { cwd: root, encoding: 'utf-8' });
-      spawnSync('git', ['commit', '-qm', 'ui'], { cwd: root, encoding: 'utf-8' });
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        agent_adapter: 'cursor',
-        vision: { image_input_override: 'none' },
-      });
-      const host = hostModelUnsupportedInvoke();
-      const harnessPhases: string[] = [];
-      const prevArgv = process.argv;
-      const prevCwd = process.cwd();
-      const prevTrustDir = process.env.MAISON_GOAL_CHECKPOINT_DIR;
-      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
+      const previousTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const originalExpectations = observations.readIndependentRequestExpectations;
+      const requirement = '银行卡申请提交后显示实际写卡结果，回到原来的添加卡片页。';
+      let attempts = 0;
       try {
-        __testing_setInvokeAgent((async (_plan: unknown, _root: unknown, _o: unknown) => ({
-          exitCode: 1,
-          stdout: host.stdout,
-          stderr: '',
-          command: 'fake-codex',
-          terminal_failure_observed: true,
-          terminal_error_excerpt: host.terminal_error_excerpt,
-        })) as never);
-        __testing_setRunHarnessPhase((async (_pr: string, _fr: string, ph: string) => {
-          harnessPhases.push(String(ph));
-          return { exitCode: 0, timedOut: false };
-        }) as never);
-        __testing_setRepoLayout({ kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '' } as ReturnType<typeof inferRepoLayout>);
-        __testing_setDeviceReadinessGate(((_o: { phase: string }) => ({
-          env: { HARNESS_HDC_TARGET: 'fake-device', MAISON_DEVICE_TARGET_KIND: 'physical' },
-          target: { serial: 'fake-device', targetKind: 'physical' as const },
-          notes: ['test seam'],
-        })) as never);
-        __testing_setValidateReceipt(((_hr: string, _pr: string, ph: string, feat: string) => ({
-          status: 'passed' as const,
-          receipt_path: `doc/features/${feat}/${ph}/phase-completion-receipt.md`,
-          exit_code: 0,
-        })) as never);
-        process.argv = [
-          'node', 'goal-runner.ts',
-          '--feature', feature,
-          '--requirement', '银行卡开卡需求，含7个页面，参考图还原布局。',
-          '--start', 'spec', '--end', 'spec',
-          '--adapter', 'cursor',
-          '--foreground-ok', '--force',
-        ];
-        process.chdir(root);
+        const configFile = path.join(root, 'framework.config.json');
+        const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        fs.writeFileSync(configFile, JSON.stringify({ ...config, active_workflow: 'obligation-driven', project_profile: { name: 'hmos-app' } }));
         clearFrameworkConfigCache();
-        const exitCode = await withRuntimeTest({ root: root }, () => goalMain());
-        assert.strictEqual(exitCode, 1, `run 应以 1 退出，实得 ${exitCode}`);
-        const runsDir = path.join(root, 'doc/features', feature, 'goal-runs');
-        const runs = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter((n) => !n.startsWith('.')) : [];
-        const reportDir =
-          runs.length > 0
-            ? path.join(runsDir, runs.map((n) => ({ n, t: fs.statSync(path.join(runsDir, n)).mtimeMs })).sort((a, b) => a.t - b.t).slice(-1)[0].n)
-            : '';
-        const events = readEvents(reportDir);
-        assert.strictEqual(events.filter((e) => e.type === 'agent_invoke_start').length, 1, '只烧一次 invoke');
-        assert.strictEqual(events.filter((e) => e.type === 'harness_start').length, 0, '不得跑门禁');
-        assert.deepStrictEqual(harnessPhases, [], '不得有 gate harness spawn');
-        assert.ok(
-          !events.some((e) => e.failure_kind_classified === 'code_regression'),
-          '适配器终端失败不得归为 code_regression',
-        );
-        assert.ok(
-          !events.some((e) => e.type === 'phase_verdict' && typeof e.blocker_signature === 'string'),
-          '不得把门禁 BLOCKER 写成阶段失败原因',
-        );
-        const halt = events.find((e) => e.type === 'phase_halt' && e.halt_reason === 'adapter_cli_hard_failure') as Record<string, unknown> | undefined;
-        assert(halt, '须落 phase_halt(adapter_cli_hard_failure)');
-        assert.ok(String(halt!.reason ?? '').includes(HOST_MODEL_UNSUPPORTED_MESSAGE), `reason 须带原文：${String(halt!.reason)}`);
-        const end = [...events].reverse().find((e) => e.type === 'run_end') as Record<string, unknown> | undefined;
-        assert(end, '须落 run_end');
-        assert.strictEqual(end!.halt_reason, 'adapter_cli_hard_failure');
-        assert.ok(String(end!.error ?? '').includes(HOST_MODEL_UNSUPPORTED_MESSAGE), `run_end 须带原文：${String(end!.error)}`);
-        assert.ok(String(end!.error ?? '').includes('--adapter-model'), 'run_end 须带钉模型指引');
-        const md = fs.readFileSync(path.join(reportDir, 'goal-report.md'), 'utf-8');
-        const row = md.split('\n').find((l) => l.startsWith(`| ${String(halt.phase)} |`)) ?? '';
-        assert.ok(row.includes(HOST_MODEL_UNSUPPORTED_MESSAGE), `goal-report 阶段行 Reason 须带原文：${row}`);
+        process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
+        // The independent source read is already settled for this fixture. Only the author CLI gets the injected failure.
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({
+          items: [{ source_ref: '#requirement', initial_state: '结果页', action: '完成', expected_result: '添加卡片页', close_condition: '页面标题匹配' }],
+          interpretations: [], sources: [], invokeId: 'independent-1', providerSessionId: 'independent-sid',
+        }) });
+        writeLocalConfig(root, { schema_version: '1.0', agent_adapter: 'cursor', vision: { image_input_override: 'none' } });
+        const prepared = prepareInitialDesignRun({ projectRoot: root, frameworkRoot: REPO_ROOT, feature, adapter: 'cursor', requirement });
+        __testing_setInvokeAgent(async () => {
+          attempts++;
+          return { ...scenario.result, command: 'controlled native CLI' } as Awaited<ReturnType<NonNullable<Parameters<typeof __testing_setInvokeAgent>[0]>>>;
+        });
+        const code = await withRuntimeTest({ root }, () => new GoalPhaseRuntime({
+          args: ['--feature', feature, '--resume', prepared.manifest.run_id, '--foreground-ok'],
+          layout: { kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '' },
+          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+        }).run());
+        const events = readEvents(prepared.runDir);
+        const end = [...events].reverse().find(event => event.type === 'run_end');
+        assert.equal(code, 1);
+        assert.equal(attempts, 1, JSON.stringify(end));
+        assert.equal(events.filter(event => event.type === 'agent_invoke_start').length, 1);
+        assert(!events.some(event => event.type === 'harness_start' || event.failure_kind_classified === 'code_regression'));
+        if (scenario.guardian) assert(!events.some(event => event.type === 'agent_process_bound'));
+        assert.equal(end?.halt_reason, 'adapter_cli_hard_failure');
+        assert(String(end?.error).includes(scenario.detail), JSON.stringify(end));
+        if (scenario.modelGuidance) assert(String(end?.error).includes('--adapter-model'));
+        const report = fs.readFileSync(path.join(prepared.runDir, 'goal-report.json'), 'utf8');
+        assert(report.includes('adapter_cli_hard_failure') && report.includes(scenario.detail), report);
       } finally {
+        Object.assign(observations, { readIndependentRequestExpectations: originalExpectations });
         __testing_resetGoalRunnerSeams();
-        process.argv = prevArgv;
-        if (prevTrustDir === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
-        else process.env.MAISON_GOAL_CHECKPOINT_DIR = prevTrustDir;
-        try { process.chdir(prevCwd); } catch { /* ignore */ }
-        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+        clearFrameworkConfigCache();
+        if (previousTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+        else process.env.MAISON_GOAL_CHECKPOINT_DIR = previousTrust;
+        fs.rmSync(root, { recursive: true, force: true });
       }
     },
-  },
-  {
-    name: 'H 集成：guardian CreateProcess error 5 → adapter_cli_hard_failure 早停（guardian_attempts=1 / agent_process_started=0 / harness=0）',
-    run: async () => {
-      const root = setupMinimalHost('hard-guardian');
-      const specAbs = path.join(root, 'doc', 'features', 'hard-guardian', 'spec', 'spec.md');
-      fs.writeFileSync(specAbs, '```yaml\nui_change: new_or_changed\n```\n', 'utf-8');
-      fs.mkdirSync(path.join(root, 'app'), { recursive: true });
-      fs.writeFileSync(path.join(root, 'app', '.keep'), '', 'utf-8');
-      const { spawnSync } = require('child_process') as typeof import('child_process');
-      spawnSync('git', ['add', '-A'], { cwd: root, encoding: 'utf-8' });
-      spawnSync('git', ['commit', '-qm', 'ui'], { cwd: root, encoding: 'utf-8' });
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        agent_adapter: 'cursor',
-        vision: { image_input_override: 'none' },
-      });
-      const harnessPhases: string[] = [];
-      const boundEvents: string[] = [];
-      const prevArgv = process.argv;
-      const prevCwd = process.cwd();
-      const prevTrustDir = process.env.MAISON_GOAL_CHECKPOINT_DIR;
-      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
-      try {
-        // 注入 guardian 失败形态：exit 2 + [maison-guardian] + CreateProcess(CREATE_SUSPENDED) + 投影 spawn_error
-        __testing_setInvokeAgent((async (_plan: unknown, _root: unknown, _o: unknown) => ({
-          exitCode: 2,
-          stdout: '',
-          stderr: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5（argv=...）\n',
-          command: 'fake-guardian',
-          spawn_error: { code: 'maison_guardian_containment_failed', message: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5' },
-        })) as never);
-        __testing_setRunHarnessPhase((async (_pr: string, _fr: string, ph: string) => {
-          harnessPhases.push(String(ph));
-          return { exitCode: 0, timedOut: false };
-        }) as never);
-        __testing_setRepoLayout({ kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '' } as ReturnType<typeof inferRepoLayout>);
-        __testing_setDeviceReadinessGate(((_o: { phase: string }) => ({
-          env: { HARNESS_HDC_TARGET: 'fake-device', MAISON_DEVICE_TARGET_KIND: 'physical' },
-          target: { serial: 'fake-device', targetKind: 'physical' as const },
-          notes: ['test seam'],
-        })) as never);
-        __testing_setValidateReceipt(((_hr: string, _pr: string, ph: string, feat: string) => ({
-          status: 'passed' as const,
-          receipt_path: `doc/features/${feat}/${ph}/phase-completion-receipt.md`,
-          exit_code: 0,
-        })) as never);
-        process.argv = [
-          'node', 'goal-runner.ts',
-          '--feature', 'hard-guardian',
-          '--requirement', '银行卡开卡需求，含7个页面，参考图还原布局。',
-          '--start', 'spec', '--end', 'spec',
-          '--adapter', 'cursor',
-          '--foreground-ok', '--force',
-        ];
-        process.chdir(root);
-        clearFrameworkConfigCache();
-        const exitCode = await withRuntimeTest({ root: root }, () => goalMain());
-        assert.strictEqual(exitCode, 1, `run 应以 1 退出（BLOCKER），实得 ${exitCode}`);
-        const runsDir = path.join(root, 'doc/features', 'hard-guardian', 'goal-runs');
-        const runs = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter((n) => !n.startsWith('.')) : [];
-        const reportDir =
-          runs.length > 0
-            ? path.join(runsDir, runs.map((n) => ({ n, t: fs.statSync(path.join(runsDir, n)).mtimeMs })).sort((a, b) => a.t - b.t).slice(-1)[0].n)
-            : '';
-        const events = readEvents(reportDir);
-        // guardian_attempts=1（一次 invoke 尝试）
-        assert.strictEqual(events.filter((e) => e.type === 'agent_invoke_start').length, 1, 'guardian 尝试应恰 1 次');
-        // agent_process_started=0（guardian 建立失败，agent 从未被放行）
-        const bound = events.filter((e) => e.type === 'agent_process_bound').length;
-        assert.strictEqual(bound, 0, `agent_process_bound 应为 0（实得 ${bound}）`);
-        boundEvents.push(String(bound));
-        // harness=0
-        assert.strictEqual(events.filter((e) => e.type === 'harness_start').length, 0, '不得跑 harness');
-        assert.deepStrictEqual(harnessPhases, [], '不得有任何 gate harness spawn');
-        const halt = events.find((e) => e.type === 'phase_halt' && e.halt_reason === 'adapter_cli_hard_failure') as Record<string, unknown> | undefined;
-        assert(halt, '须落 phase_halt(adapter_cli_hard_failure)');
-        assert.ok(String(halt!.reason ?? '').includes('guardian containment 建立失败'), `reason 应定性 guardian：${String(halt!.reason)}`);
-        assert.strictEqual(boundEvents[0], '0');
-        // 普通内容失败/无 guardian 诊断 exit 2 的场景由 C 组纯函数覆盖（不误升）
-      } finally {
-        __testing_resetGoalRunnerSeams();
-        process.argv = prevArgv;
-        if (prevTrustDir === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
-        else process.env.MAISON_GOAL_CHECKPOINT_DIR = prevTrustDir;
-        try { process.chdir(prevCwd); } catch { /* ignore */ }
-        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-      }
-    },
-  },
+  })),
+
   {
     name: 'H5 集成：--supersede + --manifest + --requirement-file + --override-manifest → 来源=源∪增量，manifest 自带旧来源忽略（评审 P1 复现）',
     run: async () => {

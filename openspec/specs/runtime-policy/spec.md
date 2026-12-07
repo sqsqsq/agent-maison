@@ -74,6 +74,8 @@ Enforcement: `harness/scripts/utils/runtime-policy.ts`, `agents/shared/guard-fra
 
 ### Requirement: Resolved phase chains expose ownership inputs without becoming an owner registry
 
+The original request and current published CU establish the Goal work unit's responsibility and write scope. Workflow artifact and phase names select applicable methods and tool contracts. Goal execution SHALL preserve the original owner when changing methods, retain observed write-boundary evidence and send shared design or contract changes through the actual authorized writer.
+
 Runtime policy SHALL expose the validated execution scope's phase set and order (legacy full/lite/custom chains only under their birth protocol) to the phase write-boundary resolver. Artifact ownership SHALL still come from phase-contract `produces` plus artifact/evidence resolvers, and source ownership SHALL still come from coding scope and profile-specific UT/testing resolvers. Runtime policy MUST NOT add a path-owner manifest, hard-code the canonical six phases, or grant a custom phase source ownership merely because it exists in the chain.
 
 Enforcement: `harness/scripts/utils/runtime-policy.ts`, `harness/scripts/utils/skill-contract.ts`, `harness/scripts/utils/phase-write-boundary.ts`

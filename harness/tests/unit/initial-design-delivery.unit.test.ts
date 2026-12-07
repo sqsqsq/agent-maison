@@ -48,7 +48,69 @@ function publicCli(project:Project,script:string,args:string[]):Record<string,an
   const result=script==='goal-mode-entry'?runRuntimeTestChild({root:project.root},invoke):invoke();
   assert.equal(result.status,0,`${script}: ${result.stderr}\n${result.stdout}\n${result.error??''}`);return JSON.parse(result.stdout.trim());
 }
+type SessionStep = (extra?: { requestPath?: string; report?: import('../../scripts/utils/session-execution-handoff').SessionExecutionReport }) =>
+  ReturnType<typeof import('../../scripts/goal-mode-entry').runGoalModeSessionStep>;
+async function nextDesignAuthor(next: SessionStep) {
+  const first = await next();
+  assert.equal(first.type, 'phase_execute_request');
+  const path = (first.request as { path: string }).path;
+  const request = JSON.parse(fs.readFileSync(path, 'utf8'));
+  assert.equal(request.context.phase, 'initial-design-expectations');
+  assert.equal(request.write_boundary.executionRole, 'verifier');
+  assert(!request.context.instruction.includes('component-blueprint.yaml'));
+  await next({ requestPath: path, report: { status: 'failed', phase: request.context.phase, details: '用例模拟原独立执行暂不可用。' } });
+  return next();
+}
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
+  name: 'source-only independent return precedes the writer and survives as a current original',
+  async run() {
+    const { createGoalRun } = require('../../scripts/utils/goal-run-creation') as typeof import('../../scripts/utils/goal-run-creation');
+    const { buildInitialDesignGoalManifest } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+    const { GoalPhaseRuntime } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+    const { componentBlueprintPath } = require('../../scripts/utils/component-blueprint-path') as typeof import('../../scripts/utils/component-blueprint-path');
+    const { REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+    await withProject(async project => {
+      const { root: projectRoot, frameworkRoot, feature, requirement, requirementSourceFiles } = project;
+      const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'independent-source-first', adapter: 'claude',
+        requirement, requirement_source_files: requirementSourceFiles,
+        initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot });
+      createGoalRun({ projectRoot, manifest, chain: [] });
+      const observed: string[] = [];
+      const item = { source_ref: 'doc/requirement.md', initial_state: '两条未读', action: '执行批量已读',
+        expected_result: '两条记录均读', close_condition: '两个状态均为已读，单条已读仍可操作。' };
+      const runtime = new GoalPhaseRuntime({
+        args: ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
+        executor: { async execute(context) {
+          observed.push(context.phase);
+          const base = { phase: context.phase, stdout: '', stderr: '', command: 'source-first fixture' };
+          if (context.phase === REQUEST_EXPECTATIONS_PHASE) {
+            assert(!fs.existsSync(componentBlueprintPath(projectRoot, feature)));
+            assert(context.instruction?.includes(requirement));
+            assert(!context.instruction?.includes('component-blueprint.yaml'));
+            assert.equal(context.executionRole, 'verifier');
+            return { ...base, status: 'passed', exitCode: 0, provider_session_id: 'independent-native', readonly_enforced: true,
+              stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native',
+                result: JSON.stringify({ items: [item], interpretations: [] }) }) };
+          }
+          assert.equal(context.phase, 'initial-design-author');
+          assert(context.instruction?.includes(item.close_condition), 'the original author sees the observable closure');
+          return { ...base, status: 'waiting', exitCode: 1, details: '测试在原作者拿到当前材料后停止。' };
+        } },
+      });
+      await withRuntimeTest({ root: projectRoot }, () => runtime.run());
+      assert.deepEqual(observed, [REQUEST_EXPECTATIONS_PHASE, 'initial-design-author']);
+      const retained = readIndependentRequestExpectations(projectRoot, manifest);
+      assert.deepEqual(retained?.items, [item]);
+      const result = path.join(projectRoot, manifest.report_dir, 'phases', REQUEST_EXPECTATIONS_PHASE, retained!.invokeId, 'design-result.json');
+      const original = fs.readFileSync(result);
+      fs.appendFileSync(result, '\n');
+      assert.equal(readIndependentRequestExpectations(projectRoot, manifest), undefined, 'a replacement file cannot become the independent return');
+      fs.writeFileSync(result, original);
+      fs.appendFileSync(path.join(projectRoot, requirementSourceFiles[0]), '后来的来源变更');
+      assert.equal(readIndependentRequestExpectations(projectRoot, manifest), undefined);
+    });
+  },
+}, {
   name: '3ec91fa7 same native followup selects original run transport only when the request is identified',
   async run() {
     const entry = require('../../scripts/goal-mode-entry') as typeof import('../../scripts/goal-mode-entry');
@@ -220,12 +282,15 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
         '--foreground-ok', '--authorize-autonomy', '--runtime-executor', 'detached', '--runtime-owner', 'process', '--adapter-model', 'claude-opus-5-5',
         '--adapter-provider', 'anthropic', '--adapter-model-config', path.join(project.root, 'native/settings.json')];
       const result = await withRuntimeTest({ root: project.root }, () => new runtime.GoalPhaseRuntime({ args, ownerKind: 'process', executor: {
-        async execute(context) { calls++; observed = context; return { status: 'failed', phase: context.phase, exitCode: 1, stdout: '', stderr: '',
+        async execute(context) {
+          if (context.phase === 'initial-design-expectations') return { status: 'failed', phase: context.phase, exitCode: 1,
+            stdout: '', stderr: '', command: 'controlled-independent-failure' };
+          calls++; observed = context; return { status: 'failed', phase: context.phase, exitCode: 1, stdout: '', stderr: '',
           command: 'controlled-model-result', provider_session_id: 'wrong-native-sid', model_binding_mismatch: 'controlled native provider mismatch' }; },
       } }).run());
       assert.notEqual(result, 0); assert.equal(calls, 1); assert(observed);
       const events = fs.readFileSync(path.join(observed.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      const ended = events.find(event => event.type === 'agent_invoke_end');
+      const ended = events.find(event => event.type === 'agent_invoke_end' && event.phase === 'initial-design-author');
       assert.equal(ended.model_binding_mismatch, 'controlled native provider mismatch');
       const recovered = phases.observeWorkUnitProviderSession({ ...observed, attemptId: 'cold-model-retry' });
       assert(!('status' in recovered)); assert.equal(recovered.provider_session_id, undefined);
@@ -308,7 +373,7 @@ cases.push({
         runId: prepared.manifest.run_id, runMode: 'attended', authorization: { mode: 'goal_mode' as const, autonomyAuthorized: true } };
       const next = (changes: Partial<typeof options & { requestPath: string; report: import('../../scripts/utils/session-execution-handoff').SessionExecutionReport }> = {}) =>
         withRuntimeTest({ root: project.root }, () => entry.runGoalModeSessionStep({ ...options, ...changes }));
-      const first = await next();
+      const first = await nextDesignAuthor(next);
       assert.equal(first.type, 'phase_execute_request');
       const reference = first.request as { path: string };
       const issued = handoff.readSessionExecution(prepared.runDir, reference.path)!;
@@ -382,7 +447,7 @@ cases.push({
         requirementSourceFiles: project.requirementSourceFiles, unattended: UNATTENDED, autonomyAuthorized: true });
       const options = { projectRoot: project.root, frameworkRoot: project.frameworkRoot, feature: project.feature, adapter: 'claude',
         runId: prepared.manifest.run_id, runMode: 'attended', authorization: { mode: 'goal_mode' as const, autonomyAuthorized: true } };
-      const first = await withRuntimeTest({ root: project.root }, () => entry.runGoalModeSessionStep(options));
+      const first = await nextDesignAuthor(extra => withRuntimeTest({ root: project.root }, () => entry.runGoalModeSessionStep({ ...options, ...extra })));
       assert.equal(first.type, 'phase_execute_request');
       const reference = first.request as { path: string };
       const issued = handoff.readSessionExecution(prepared.runDir, reference.path)!;
@@ -469,16 +534,16 @@ cases.push({
       assert.deepEqual(fs.readFileSync(old.eventsPath), stoppedBytes, 'successor cannot rewrite its source history');
       assert(stoppedBytes.subarray(0, originalBytes.length).equals(originalBytes));
       const step = { ...options, runId: successor.manifest.run_id, runMode: 'attended', authorization: { mode: 'goal_mode' as const, autonomyAuthorized: true } };
-      const next = await withRuntimeTest({ root: step.projectRoot }, () => entry.runGoalModeSessionStep(step));
+      const next = await nextDesignAuthor(extra => withRuntimeTest({ root: step.projectRoot }, () => entry.runGoalModeSessionStep({ ...step, ...extra })));
       assert.equal(next.type, 'phase_execute_request');
       const request = handoff.readSessionExecution(successor.runDir, (next.request as { path: string }).path)!;
       const instruction = request.request.context.instruction!;
       assert(instruction.includes('事故原调用最终正文3'), 'session successor must read the old process output');
-      assert(instruction.includes(old.note) && instruction.includes('必须实际编写或补齐'));
+      assert(instruction.includes('蓝图写') && instruction.includes(project.requirement));
       assert(!instruction.includes('TOOL-DATA') && instruction.length < 20000, 'tool stdout must not inflate continuation');
-      assert.equal(origin.readOriginalDeliveryActivity(project.root, successor.manifest)!.calls, 4);
+      assert.equal(origin.readOriginalDeliveryActivity(project.root, successor.manifest)!.calls, 5);
       assert.deepEqual((await withRuntimeTest({ root: step.projectRoot }, () => entry.runGoalModeSessionStep(step))).request, next.request);
-      assert.equal(origin.readOriginalDeliveryActivity(project.root, successor.manifest)!.calls, 4);
+      assert.equal(origin.readOriginalDeliveryActivity(project.root, successor.manifest)!.calls, 5);
       assert.throws(() => entry.prepareGoalModeRun({ ...options, supersede: [successor.manifest.run_id], runId: 'blocked-by-pending' }), /尚未报告/);
       const rejoined = entry.prepareGoalModeRun({ ...options, runId: 'must-not-fork' });
       assert.equal(rejoined.manifest.run_id, successor.manifest.run_id, 'stale target must rejoin the current audited successor');
@@ -513,14 +578,17 @@ cases.push({
         assert(!recoveryArgs.includes('--requirement') && !recoveryArgs.includes('--authorize-autonomy'));
         let calls = 0;
         const driver = new runtime.GoalPhaseRuntime({ args: recoveryArgs,
-          executor: { async execute(context) { calls++; assert(context.instruction?.includes('事故原调用最终正文3'));
+          executor: { async execute(context) {
+            if (context.phase === 'initial-design-expectations') return { status: 'failed', phase: context.phase, exitCode: 1,
+              stdout: '', stderr: '', command: 'controlled-independent-failure' };
+            calls++; assert(context.instruction?.includes('事故原调用最终正文3'));
             return { status: 'waiting', phase: context.phase, details: 'Bounded transport observation.', exitCode: 0, stdout: '', stderr: '', command: 'bounded-executor' }; } } });
         assert.equal(await withRuntimeTest({ root: project.root }, () => driver.run()), 1);
         assert.equal(calls, 1);
         const current = origin.currentOriginalDelivery(project.root, old.manifest as never);
         assert.notEqual(current.run_id, old.manifest.run_id);
         assert.equal(current.successor_of, old.manifest.run_id);
-        assert.equal(origin.readOriginalDeliveryActivity(project.root, current)!.calls, 4);
+        assert.equal(origin.readOriginalDeliveryActivity(project.root, current)!.calls, 5);
         assert.equal(current.budget, undefined);
         assert.deepEqual(fs.readFileSync(old.eventsPath), historyBefore, 'runtime supersede preserves the legacy source events');
       }
@@ -549,14 +617,17 @@ cases.push({
         let calls = 0;
         const driver = new runtime.GoalPhaseRuntime({ args: ['--project-root', project.root, '--framework-root', project.frameworkRoot,
           '--feature', project.feature, '--adapter', 'codex', '--requirement', increment, '--supersede', old.manifest.run_id],
-          executor: { async execute(context) { calls++; assert(context.instruction?.includes(project.requirement) && context.instruction.includes(increment));
+          executor: { async execute(context) {
+            if (context.phase === 'initial-design-expectations') return { status: 'failed', phase: context.phase, exitCode: 1,
+              stdout: '', stderr: '', command: 'controlled-independent-failure' };
+            calls++; assert(context.instruction?.includes(project.requirement) && context.instruction.includes(increment));
             return { status: 'waiting', phase: context.phase, details: 'Only observe increment delivery.', exitCode: 0, stdout: '', stderr: '', command: 'bounded-executor' }; } } });
         assert.equal(await withRuntimeTest({ root: project.root }, () => driver.run()), 1);
         assert.equal(calls, 1);
         const next = origin.currentOriginalDelivery(project.root, old.manifest);
         assert.equal(next.successor_of, current.manifest.run_id);
         assert(next.requirement!.includes(increment));
-        assert.equal(origin.readOriginalDeliveryActivity(project.root, next)!.calls, 4);
+        assert.equal(origin.readOriginalDeliveryActivity(project.root, next)!.calls, 5);
       }
     });
   },
@@ -587,123 +658,29 @@ cases.push({
 });
 
 cases.push({
-  name: '9f6c2e41 current authority reaches both roles and first versus repeat questioning keeps the existing reading contract',
+  name: 'attended design keeps source-only verification and the original writer authorization distinct',
   async run() {
-    const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'initial-authority-')));
-    const frameworkRoot = path.resolve(__dirname, '../../..');
-    const delivery = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
-    const manifests = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
-    const { createGoalRun } = require('../../scripts/utils/goal-run-creation') as typeof import('../../scripts/utils/goal-run-creation');
-    const entry = require('../../scripts/goal-mode-entry') as typeof import('../../scripts/goal-mode-entry');
-    const { readSessionExecution } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
-    const { renderDesignAuthorityBoundary } = require('../../scripts/utils/design-repair-unattended') as typeof import('../../scripts/utils/design-repair-unattended');
-    const { mandatoryQuestioningScopes, requiredQuestioningScopes } = require('../../scripts/utils/blueprint-questioning') as typeof import('../../scripts/utils/blueprint-questioning');
-    try {
-      fs.writeFileSync(path.join(directory, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'AuthorityPrompt',
-        project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features' }));
-      clearFrameworkConfigCache();
-      const requirement = 'ORIGINAL_SOURCE_ONLY_AFTER_READING';
-      const manifest = manifests.buildInitialDesignGoalManifest({ feature: 'authority-design', run_id: 'authority-root', adapter: 'codex', requirement,
-        requirement_source_files: ['doc/requirement.md'], initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] },
-        budget: ORIGINAL_BUDGET, unattended: UNATTENDED }, { projectRoot: directory });
-      const blueprintPath = path.join(directory, 'doc/features/authority-design/blueprint/component-blueprint.yaml');
-      const candidatesPath = path.join(path.dirname(blueprintPath), 'change-unit-candidates.json');
-      fs.mkdirSync(path.dirname(blueprintPath), { recursive: true });
-      const blueprint = { blueprint_id: manifest.feature, design_views: ['logical', 'runtime', 'development', 'deployment', 'scenarios'].map((view_id, index) => ({
-        view_id, applicability: 'applicable', evolution_impact: 'changed', runtime_data_flows: index < 2 ? [{ flow_id: `flow-${index}` }] : [],
-      })), relations: [{ relation_id: 'r1' }, { relation_id: 'r2' }], review_summary: {} };
-      fs.writeFileSync(blueprintPath, YAML.stringify(blueprint));
-      const review = path.join(path.dirname(blueprintPath), 'component-blueprint.review.md');
-      fs.writeFileSync(review, '# 设计\n## 方案\n正文\n<a id="reference"></a>\n## 技术与追溯参考\n参考\n');
-      const designText = '# 仅设计作者取得的完整宿主知识\n';
-      putPlugin(directory, 'author-knowledge', { declaration: { bindings: {
-        intake: { at: 'component-design.before_discovery@1', kind: 'knowledge', ref: 'intake.md' },
-      } }, files: { 'intake.md': designText } });
-      for (const authorized of [false, true]) for (const kind of ['author', 'questioning'] as const) {
-        const prompt = delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest,
-          observation: { kind, blueprintPath, candidatesPath, issues: ['当前机器缺口'] }, autonomyAuthorized: authorized, deliveryRuns: [] });
-        assert.equal(prompt.includes('本次控制入口已核实可信原请求'), authorized, 'default never and goal mode must not supply authority');
-        for (const line of renderDesignAuthorityBoundary(kind)) assert.equal(prompt.includes(line), authorized);
-        assert.equal(prompt.includes('§9 自动决议'), authorized);
-        assert.equal(prompt.includes(designText), kind === 'author');
-        if (kind === 'questioning') {
-          assert(!prompt.includes(requirement), 'first reader receives source locations, not original requirement text');
-          assert(prompt.includes('doc/requirement.md') && prompt.includes('正文阅读后'));
-          assert(prompt.includes('这是首次独立阅读') && prompt.includes('八章正文'));
-          assert(!prompt.includes('前次真实否定仍待复核'));
-          assert(!prompt.includes('执行前读取工程AGENTS'));
-          assert.equal(requiredQuestioningScopes(blueprint).size, 19, 'historical scopes remain recognizable');
-          const scopes = mandatoryQuestioningScopes(blueprint);
-          assert.equal(scopes.length, 9);
-          for (const scope of scopes) assert(prompt.includes(`- ${scope}（`), 'all substantive scopes remain required');
-        }
-      }
-      for (const kind of ['decompose', 'scope'] as const) {
-        const scope = kind === 'scope' ? { feature: 'bounded-scope', candidatePath: path.join(directory, 'doc/features/bounded-scope/feature.yaml'), command: 'prepare-scope --overwrite' } : undefined;
-        const prompt = delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest, autonomyAuthorized: true,
-          observation: { kind, blueprintPath, candidatesPath, issues: [], ...(scope ? { scope } : {}) }, deliveryRuns: [] });
-        assert(prompt.includes('本次控制入口已核实可信原请求') && prompt.includes('§9 自动决议'));
-        assert(prompt.includes('留痕只记入当前写集内既有设计材料，不另写phase账本'));
-        assert(prompt.includes('只在本次签发写集内完成'));
-        assert(!prompt.includes(designText));
-        assert(!prompt.includes('可补节点、选型、关系') && !prompt.includes('原文有不同表述时'));
-      }
-      const runDir = path.join(directory, manifest.report_dir);
-      const publicReply = 'FIRST_REAL_ERROR\n' + '完整公开反馈与拒修依据\n'.repeat(1000) + 'LAST_PUBLIC_DENIAL doc/requirement.md#evidence';
-      const renderPreviousAuthor = (invokeId: string, body: string, status = 'passed', timedOut = false) => {
-        const folder = path.join(runDir, 'phases/initial-design-author', invokeId);
-        fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(path.join(folder, 'agent-output.log'), [
-          JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: body } }),
-          JSON.stringify({ type: 'turn.completed' }),
-        ].join('\n'));
-        return delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest, autonomyAuthorized: false,
-          observation: { kind: 'author', blueprintPath, candidatesPath, issues: ['同一真实缺口'] },
-          deliveryRuns: [{ manifest, events: [{ type: 'agent_invoke_end', phase: 'initial-design-author', invoke_id: invokeId,
-            status, exit_code: status === 'passed' ? 0 : 1, timed_out: timedOut }] }] });
-      };
-      const priorAuthor = renderPreviousAuthor('initial-design-author-i1', publicReply);
-      assert.equal(renderPreviousAuthor('initial-design-author-i2', publicReply), priorAuthor,
-        'only a new invocation ID or audit log location must not create new author work');
-      assert(priorAuthor.includes(publicReply) && priorAuthor.includes(path.join(runDir, 'events.jsonl')),
-        'the complete real public reply, evidence reference and existing audit entry stay reachable');
-      assert.notEqual(renderPreviousAuthor('initial-design-author-i3', publicReply + '\n新的真实错误'), priorAuthor, 'real feedback changes must remain visible');
-      assert.notEqual(renderPreviousAuthor('initial-design-author-i4', publicReply, 'failed'), priorAuthor, 'actual failed status is not audit jitter');
-      assert.notEqual(renderPreviousAuthor('initial-design-author-i5', publicReply, 'passed', true), priorAuthor, 'actual timeout remains a real condition');
-      const priorDir = path.join(runDir, 'phases/initial-design-questioning/previous-questioning');
-      fs.mkdirSync(priorDir, { recursive: true });
-      fs.writeFileSync(path.join(priorDir, 'draft-output.yaml'), YAML.stringify({ ...blueprint, review_summary: { questioning: {
-        status: 'complete', items: [{ disposition: 'blocker', scope_ref: 'view:runtime', question: '旧交接问题是否已修复？', answer: '前次真实否定仍待复核' }],
-      } } }));
-      const previous = { ...manifest, run_id: 'previous-root', unattended: { ...UNATTENDED, approval_mode: 'never' as const } };
-      const events = [{ type: 'agent_invoke_end', phase: 'initial-design-questioning', invoke_id: 'previous-questioning', status: 'passed', exit_code: 0 }];
-      // The published draft no longer contains questioning after the author repair; the archived role result still does.
-      const recheck = delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest, autonomyAuthorized: false,
-        observation: { kind: 'questioning', blueprintPath, candidatesPath, issues: [] }, deliveryRuns: [{ manifest: previous, events }] });
-      assert(recheck.includes('这是首次独立阅读'), 'a loose postimage without a completed clean invocation is not a trusted previous review');
-      assert(recheck.includes('八章正文') && !recheck.includes('本次控制入口已核实可信原请求'));
-      assert(!recheck.includes('前次真实否定仍待复核') && !recheck.includes('旧交接问题是否已修复？'));
-      assert(!recheck.includes(path.join(priorDir, 'draft-output.yaml')));
-      for (const scope of mandatoryQuestioningScopes(blueprint)) assert(recheck.includes(`- ${scope}（`));
-      fs.unlinkSync(path.join(priorDir, 'draft-output.yaml'));
-      const unfinished = delivery.initialDesignAuthorInstruction({ projectRoot: directory, frameworkRoot, manifest, autonomyAuthorized: false,
-        observation: { kind: 'questioning', blueprintPath, candidatesPath, issues: [] }, deliveryRuns: [{ manifest: previous, events }] });
-      assert(unfinished.includes('这是首次独立阅读'), 'an exited call without a questioning artifact cannot skip the first reading');
-      assert(!unfinished.includes('前次真实否定仍待复核'));
+    await withProject(async project => {
+      const entry = require(path.join(project.harnessDir, 'scripts/goal-mode-entry')) as typeof import('../../scripts/goal-mode-entry');
+      const handoff = require(path.join(project.harnessDir, 'scripts/utils/session-execution-handoff')) as typeof import('../../scripts/utils/session-execution-handoff');
+      const { renderDesignAuthorityBoundary } = require(path.join(project.harnessDir, 'scripts/utils/design-repair-unattended')) as typeof import('../../scripts/utils/design-repair-unattended');
       for (const authorized of [false, true]) {
-        const live = manifests.buildInitialDesignGoalManifest({ ...manifest, feature: `authority-${authorized}`, run_id: `runtime-${authorized}`, report_dir: undefined }, { projectRoot: directory });
-        const born = createGoalRun({ projectRoot: directory, manifest: live, chain: [] });
-        const result = await withRuntimeTest({ root: directory }, () => entry.runGoalModeSessionStep({ projectRoot: directory, frameworkRoot, feature: live.feature, runId: live.run_id,
-          adapter: 'codex', runMode: 'attended', authorization: { mode: 'goal_mode', autonomyAuthorized: authorized } }));
-        assert.equal(result.type, 'phase_execute_request', 'lack of autonomy must not block the original author duty');
-        const issued = readSessionExecution(path.dirname(born.manifestPath), (result.request as { path: string }).path)!;
-        assert.equal(issued.request.context.instruction!.includes('本次控制入口已核实可信原请求'), authorized, 'runtime passes current policy before transport dispatch');
+        const options = { projectRoot: project.root, frameworkRoot: project.frameworkRoot, feature: `authority-${authorized}`,
+          runId: `runtime-${authorized}`, adapter: 'claude', runMode: 'attended', requirement: project.requirement,
+          requirementSourceFiles: project.requirementSourceFiles, authorization: { mode: 'goal_mode' as const, autonomyAuthorized: authorized } };
+        const born = entry.prepareGoalModeRun(options);
+        const request = await nextDesignAuthor(extra => withRuntimeTest({ root: project.root }, () => entry.runGoalModeSessionStep({ ...options, ...extra })));
+        assert.equal(request.type, 'phase_execute_request', JSON.stringify(request));
+        const issued = handoff.readSessionExecution(born.runDir, (request.request as { path: string }).path)!;
+        const instruction = issued.request.context.instruction!;
+        assert.equal(issued.request.context.phase, 'initial-design-author');
+        assert.equal(issued.request.write_boundary?.executionRole, 'author');
+        assert(instruction.includes(project.requirement));
+        assert.equal(instruction.includes('本次控制入口已核实可信原请求'), authorized);
+        for (const line of renderDesignAuthorityBoundary('author')) assert.equal(instruction.includes(line), authorized);
+        assert(!instruction.includes('首次先读原句'));
       }
-    } finally {
-      clearFrameworkConfigCache();
-      assert(directory.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
-      fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
+    });
   },
 });
 

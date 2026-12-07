@@ -1,13 +1,13 @@
 # goal-runner Specification
 
 ## Purpose
-TBD - created by archiving change tool-agnostic-goal-runner. Update Purpose after archive.
+Goal manages the original request, its authorized work units, and independent evidence for the current candidate. The current work-unit requirements govern requests created in this release. Historical phase requirements describe their recorded protocol and the corresponding explicit harness tools.
 ## Requirements
 ### Requirement: Goal runner orchestrates feature phases deterministically
 
 The system SHALL coordinate the original request through work units and one current-disposition loop in `GoalPhaseRuntime`. Each unit SHALL retain its dedicated author context and exact native session identity. Spec, plan, coding, review, UT and testing select applicable methods or check families; they SHALL NOT create a cold author queue or establish dispatch eligibility by phase closure. The same current disposition SHALL select authorized repair, executable checks, independent verification, concrete waiting or the satisfied endpoint.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/verify-feature-completion.ts`
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
 #### Scenario: A unit repairs and verifies its current gap
 - **WHEN** current evidence identifies an authorized product repair
@@ -16,6 +16,36 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/ver
 #### Scenario: Required evidence is unavailable
 - **WHEN** current required evidence is unknown and no independent repair or executable producer is available
 - **THEN** the run waits with the concrete missing producer or object condition and does not manufacture PASS or no-progress
+
+#### Scenario: Source names refer to different objects
+
+- **WHEN** sources use a name for different objects, or use different names for one object, and the readings could change product behavior
+- **THEN** the independent verifier SHALL state the readings, observable outcomes, chosen reading and source evidence before comparing the design
+- **AND** for a page it SHALL record the title shown by the source or distinguish the page using sourced visible evidence when the title is absent or unknown
+- **AND** on the candidate a different observed name or title SHALL be reported as a difference unless evidence identifies the same object; unresolved identity SHALL remain a required evidence gap, while an observable contradiction with the sourced reading SHALL be returned as a counterexample
+
+#### Scenario: A driver exits with an independent result still to deliver
+
+- **WHEN** the result is already persisted and its feedback has not reached the single active unit author
+- **THEN** an attended session SHALL receive that feedback on the next request for work and a resumed unattended driver SHALL continue the same unit using the existing execution records
+- **AND** duplicate receipt SHALL NOT start another concurrent writer or count as a new opportunity to make progress
+
+#### Scenario: A necessary observation is missing after a valid tool execution
+
+- **WHEN** a current candidate has valid tool evidence and the independent result still lacks a necessary observation with no author action
+- **THEN** an explicit continuation SHALL request a new independent observation route and reuse applicable current tool evidence
+- **AND** an already running invocation SHALL keep its existing request and fence
+
+#### Scenario: A verification-only request observes a counterexample
+
+- **WHEN** the independent verification has actual current evidence for the requested outcome
+- **THEN** the verification endpoint SHALL report the observation, including any confirmed counterexample, and product completion SHALL retain the current disposition
+- **AND** unavailable required observations SHALL remain open
+
+#### Scenario: One local design decision obstructs an admitted unit
+
+- **WHEN** a construction author traces a current difference to a local decision within the admitted design and gives the observation that would close it
+- **THEN** the authorized design writer SHALL receive the affected decision and evidence, and publication SHALL reconcile the CU before the original native author continues
 
 ### Requirement: Goal run evidence layer
 

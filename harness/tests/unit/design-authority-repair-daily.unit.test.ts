@@ -6,46 +6,30 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, featureArtifactPath, featureFilePath, featurePhaseReportsDir, loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
-import { loadResolvedProfile } from '../../profile-loader';
-import checkSpec from '../../scripts/check-spec';
-import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
-import { resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
-import { resolveExecutionScope } from '../../scripts/utils/execution-scope';
-import { SpecLoader } from '../../scripts/utils/spec-loader';
+import { clearFrameworkConfigCache, featureArtifactPath, featureFilePath, resolveFeatureArtifact } from '../../config';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
 import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { reconcileChangeUnitBlueprintRefs, BLUEPRINT_RECONCILE_LOCK_NAME } from '../../scripts/utils/change-unit-design-preparation';
 import { diagnoseBlueprintSkillAuthority, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
-import { assessDesignQuestioning, writeBackAdmission, publishBlueprintQuestioning, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { assessDesignQuestioning, writeBackAdmission, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { archiveIndependentQuestioningOutput, questioningOriginalRef, readPublishedBlueprintQuestioning, hasQuestioningCounterexampleSourceRule, mergeIndependentQuestioningResult, renderQuestioningResultInstructions, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
-import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, resolvePhaseWriteBoundary, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, classifyPhaseInvocationChanges, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, resolvePhaseWriteBoundary, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { tryAcquireLock, releaseLock, FEATURE_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { fixture as projectionFixture, planContracts } from './blueprint-skill-projection.unit.test';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
-import { buildPhasePrompt, main as runGoal, __testing_setInvokeCapabilityGate, __testing_setRunHarnessPhase } from '../../scripts/goal-phase-runtime';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
-import { assertScopeAcceptanceRevision, collectResolvedScopeFacts, prepareFeatureScopeCandidate, projectPublishedAcceptance, readScopeAcceptance,
-  refreshOwnedAcceptanceScopeInput, refreshScopeBindingInput, resolveScopeRevisionProposal } from '../../scripts/utils/feature-track';
+import { assertScopeAcceptanceRevision, prepareFeatureScopeCandidate, projectPublishedAcceptance, readScopeAcceptance, refreshOwnedAcceptanceScopeInput, resolveScopeRevisionProposal } from '../../scripts/utils/feature-track';
 import { resolveWorkflowSpec } from '../../workflow-loader';
-import { initialDesignAuthorInstruction, type InitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
-import { predecessorQuestioningSources } from '../../scripts/utils/design-questioning-sources';
-import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
-import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke, issueSessionExecution, sessionEvents, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, sessionEvents, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
-import { recordIndependentReview, reviewFindingBody } from './standalone-coding-review.unit.test';
-import { readIndependentReviewFindings } from '../../scripts/utils/repair-candidates';
-import { computeRunRequirementSha } from '../../scripts/utils/fidelity-shared';
-import { generateScriptReport } from '../../scripts/utils/report-generator';
-import { readSignedStageVerifier } from '../../scripts/utils/stage-verifier-execution';
-import { resolveVerifierPlan, workflowVerifierPrompt } from '../../scripts/utils/verifier-plan';
-import { prepareFixtureVerifierMaterial, publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
-import { resolvePhaseVerdict, writeRunSummaryBase } from '../../harness-runner';
-import { withRuntimeTest } from '../utils/runtime-test-control';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
+import { blueprintRefAddress } from '../../scripts/utils/change-unit-model';
+import { blueprintReviewPath, loadBlueprintReviewSource } from '../../scripts/utils/blueprint-review-materialization';
+import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentComparisonMaterial, independentExpectationsInstruction,
+  independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 
 type Json = Record<string, any>;
 const FRAMEWORK = path.resolve(__dirname, '../../..'), BLUEPRINT = 'ledger-app-blueprint';
@@ -70,6 +54,40 @@ async function withProject(run: (root: string, fixture: ReturnType<typeof projec
     architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared', 'data', 'domain', 'presentation'], inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ts' } }));
   try { clearFrameworkConfigCache(); await run(root, fixture); }
   finally { clearFrameworkConfigCache(); assert.equal(path.dirname(root), path.resolve(os.tmpdir())); fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+function independentRun(root: string, requirement: string, sourceFiles: string[], runId = 'current-independent-design') {
+  const manifest = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: runId, adapter: 'codex',
+    requirement, requirement_source_files: sourceFiles,
+    initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: root });
+  const { eventsPath } = createGoalRun({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest, chain: [] });
+  const runDir = path.dirname(eventsPath);
+  const record = (phase: string, invocation: string, material: unknown[], output: unknown, readonly = true) => {
+    const invokeId = phase + '-' + invocation;
+    const issuedAt = new Date().toISOString();
+    const issued = writePhaseExecutionRequestMaterial({ invokeId, issuedAt, purpose: 'questioning',
+      preSnapshot: null, gateTimeoutMs: 0, cleanupReserveMs: 0,
+      writeBoundary: { projectRoot: root, feature: BLUEPRINT, executionRole: 'verifier', phaseOrder: [], domains: [],
+        diagnostics: [], unresolvedSourcePhases: [], protectedRoots: [] },
+      context: { projectRoot: root, frameworkRoot: FRAMEWORK, runDir, reportDir: manifest.report_dir,
+        feature: BLUEPRINT, runId: manifest.run_id, workflowId: 'obligation-driven', track: 'full',
+        phase, chain: [phase], attemptId: invocation, owner: { run_id: manifest.run_id, owner_id: 'fixture-verifier', kind: 'process', epoch: 1 },
+        adapter: 'codex', adapterModel: 'gpt-test', runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {},
+        workInput: { material: { purpose: 'questioning', segments: material } } },
+    });
+    const bytes = JSON.stringify({ outcome: { ok: true, invokeId, output: JSON.stringify(output) } });
+    fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'design-result.json'), bytes);
+    const bound = { phase, invoke_id: invokeId, ts: issuedAt, purpose: 'questioning' };
+    const events = [
+      { ...bound, type: 'agent_invoke_start', handoff_request: issued.reference },
+      { ...bound, type: 'agent_invoke_end', status: 'passed', exit_code: 0, completion_observed: true,
+        provider_session_id: 'independent-native', readonly_enforced: readonly,
+        independent_output_sha256: 'sha256:' + createHash('sha256').update(bytes).digest('hex') },
+    ];
+    fs.appendFileSync(eventsPath, events.map(event => JSON.stringify(event)).join('\n') + '\n');
+    return invokeId;
+  };
+  return { manifest, record };
 }
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
@@ -134,174 +152,34 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       } finally { releaseRunOwner(runDir, owner.token); }
     }),
   },
-  ...(['interrupted', 'compatible'] as const).map(scenario => ({
-    name: scenario === 'interrupted'
-      ? 'spec re-signs an interrupted acceptance write after a no-write retry and UT reads the new binding'
-      : 'a compatible contract refresh waits for the checked acceptance while a second review finding stays with spec',
-    run: () => withProject(async (root, fixture) => {
-      const { feature } = fixture;
-      const project = { projectRoot: root, frameworkRoot: FRAMEWORK, feature, requirement: 'Refresh ledger' };
-      const runId = scenario + '-spec', workflow = resolveWorkflowSpec(root, { frameworkRoot: FRAMEWORK });
-      fs.symlinkSync(FRAMEWORK, path.join(root, 'framework'), process.platform === 'win32' ? 'junction' : 'dir');
-      const configPath = path.join(root, 'framework.config.json');
-      fs.writeFileSync(configPath, JSON.stringify({ ...read(configPath), materialized_adapters: ['generic'] }));
-      fs.copyFileSync(path.join(FRAMEWORK, 'templates/AGENTS.md.template'), path.join(root, 'AGENTS.md'));
-      clearFrameworkConfigCache();
-      materializeBlueprintSkillInputs(root, feature, FRAMEWORK, undefined, 'spec');
-      const file = resolveFeatureArtifact(root, feature, 'acceptance.yaml').actualPath;
-      const contract = resolveFeatureArtifact(root, feature, 'contracts.yaml').canonicalPath;
-      write(contract, planContracts(fixture));
-      fs.writeFileSync(path.join(root, 'src/ledger/LedgerFeature.ets'), 'export const refresh = () => true;\n');
-      const { candidate } = prepareFeatureScopeCandidate({ ...project, completionTarget: 'request',
-        requestedResults: [project.requirement], requestedPhases: ['spec', 'review'] });
-      const definition = candidate.facts.find(fact => fact.kind === 'acceptance-context')!;
-      delete definition.satisfied_by; // The frozen acceptance still binds UT while spec is open for repair.
-      const scope = resolveExecutionScope(candidate, workflow, readScopeAcceptance(root, candidate, project), collectResolvedScopeFacts(candidate, project));
-      const manifest = buildGoalManifestFromInput({ feature, run_id: runId, adapter: 'generic', requirement: project.requirement,
-        execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, project);
-      const { eventsPath } = createGoalRun({ ...project, manifest, chain: scope.phase_chain, resolveHead: () => 'f'.repeat(40) });
-      const runDir = path.dirname(eventsPath);
-      const emit = (event: object) => fs.appendFileSync(eventsPath, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
-      const load = (phase: string) => {
-        const entry = resolveCapabilityResolutionEntryInput({ ...project, phase, featuresDir: 'doc/features', goalRunId: runId });
-        return { inputs: resolveCapabilityInputs({ ...project, phase, track: 'full', ...entry }).inputs!, factsContext: entry.factsContext };
-      };
-      const acceptance = read(file);
-      const relative = (file: string) => path.relative(root, file).replace(/\\/g, '/');
-      const other = resolveFeatureArtifact(root, feature, 'spec.md').canonicalPath;
-      fs.mkdirSync(path.dirname(other), { recursive: true });
-      fs.writeFileSync(other, '# Ledger spec\nDescribe the refresh failure.\n');
-      const rows = [file, other].map((target, i) => ({ id: 'CR-00' + (i + 1), files: relative(target),
-        fix: `核对 \`${relative(target)}:1\` 补充需求依据` }));
-      const secondRow = reviewFindingBody(rows[1]).split('\n').find(line => line.startsWith('| CR-002 '));
-      assert(secondRow);
-      const reviewText = reviewFindingBody(rows[0]).replace('## 问题统计', secondRow + '\n## 问题统计').replace('| MAJOR | 1 |', '| MAJOR | 2 |')
-        .split('src/demo/value.ts').join('src/ledger/LedgerFeature.ets');
-      const review = resolveFeatureArtifact(root, feature, 'review-report.md').canonicalPath;
-      fs.mkdirSync(path.dirname(review), { recursive: true });
-      fs.writeFileSync(review, reviewText);
-      emit({ type: 'run_start', run_id: runId });
-      recordIndependentReview({ root, manifest, profileDir: path.join(FRAMEWORK, 'profiles/generic') }, 'review-two-spec',
-        undefined, rows.map(row => row.files));
-      const issues = () => readIndependentReviewFindings({ ...project, runId }).findings;
-      const before = issues();
-      assert.deepEqual(before.map(row => [row.id, row.owner]), [['CR-001', 'spec'], ['CR-002', 'spec']]);
-      const source = 'requirements/ledger.md';
-      const anchor = { source_path: source, snippet: fs.readFileSync(path.join(root, source), 'utf8').split(/\r?\n/)[0] };
-      const phase = 'work-unit-author', first = phase + '-i1', retry = phase + '-i2';
-      if (scenario === 'compatible') fs.appendFileSync(contract, '# Equivalent contract bytes\n');
-      emit({ type: 'agent_invoke_start', phase, invoke_id: first });
-      acceptance.criteria[0].requirement_ref = anchor;
-      write(file, acceptance);
-      emit({ type: 'phase_write_observed', phase, invoke_id: first, owned: [{ owner: 'spec', path: path.relative(root, file).replace(/\\/g, '/'),
-        post_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') }] });
-      emit({ type: 'agent_invoke_end', phase, invoke_id: first, ...(scenario === 'interrupted'
-        ? { exit_code: 1, timed_out: true } : { exit_code: 0, completion_observed: true }) });
-      const retryOwner = casAcquireRunOwner(runDir, runId, ensureRunControl(runDir, runId).current_epoch,
-        { kind: 'process', owner_id: 'retrying-author', pid: process.pid });
-      assert(retryOwner.ok);
-      const boundary = resolvePhaseWriteBoundary({ ...project, runId, phaseOrder: scope.phase_chain, executionRole: 'author',
-        track: 'full', profileDir: path.join(FRAMEWORK, 'profiles/generic'), productLayerDirs: ['src'] });
-      const retryRequest = writePhaseExecutionRequestMaterial({ invokeId: retry, issuedAt: new Date().toISOString(),
-        writeBoundary: boundary, preSnapshot: capturePhaseInvocationSnapshot(boundary),
-        gateTimeoutMs: 60_000, cleanupReserveMs: 0, context: { ...project, runId, runDir, reportDir: manifest.report_dir,
-          phase, attemptId: 'i2', owner: { ...retryOwner.token, kind: 'process' }, workflowId: workflow.name, track: 'full', chain: scope.phase_chain,
-          adapter: 'generic', childEnv: {}, runtimeFacts: { receiptRequired: false, resume: false, successor: false } } });
-      emit({ type: 'agent_invoke_start', phase, invoke_id: retry, owner_id: retryOwner.token.owner_id, owner_epoch: retryOwner.token.epoch, handoff_request: retryRequest.reference });
-      emit({ type: 'agent_invoke_end', phase, invoke_id: retry, exit_code: 0, completion_observed: true });
-      releaseRunOwner(runDir, retryOwner.token);
-      assert.equal(load('ut').inputs.values.acceptance.state, 'invalid');
-
-      const facts = featureFilePath(root, feature, 'context/facts.md');
-      fs.mkdirSync(path.dirname(facts), { recursive: true });
-      const sources = ['src/ledger/LedgerFeature.ets', 'src/ledger/LedgerSourceSeam.ts', 'src/ledger/LedgerIntakeConsumer.ts'];
-      fs.writeFileSync(facts, '---\n' + YAML.stringify({ schema_version: '1.1', feature, run_id: runId, established_by: 'spec',
-        ready_to_produce: true, has_blocker_coverage_risk: false, source_code_paths: sources, key_inputs_read: sources,
-        files_inspected_count: 4, searches_performed_estimate: 3, decisions_unlocked: ['Keep the ledger refresh behavior'], exploration_mode: 'sequential' })
-        + '---\n## Code Facts\n| 路径 | 事实 | 影响 |\n|---|---|---|\n'
-        + sources.map(source => `| ${source} | ledger input | verify refresh |\n`).join(''));
-      const context = { ...project, runId, runDir };
-      const local = refreshOwnedAcceptanceScopeInput(context, scope, sessionEvents(runDir));
-      assert(local && !local.published);
-      assert.deepEqual(refreshOwnedAcceptanceScopeInput(context, scope, []), local);
-      if (scenario === 'compatible') assert(refreshScopeBindingInput(project, scope), 'the compatible refresh has an actual proposal');
-      const reportsDir = featurePhaseReportsDir(root, feature, 'spec', FRAMEWORK);
-      const stop = new AbortController();
-      const checkpoint = process.env.MAISON_GOAL_CHECKPOINT_DIR, active = process.env.MAISON_GOAL_RUN_ID;
-      process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'checkpoint');
-      process.env.MAISON_GOAL_RUN_ID = runId;
-      let checked = false, verified = false;
-      __testing_setInvokeCapabilityGate(() => null);
-      __testing_setRunHarnessPhase(async (_, __, phase) => {
-        assert.equal(phase, 'spec');
-        assert(!checked, 'the machine check must not loop on the other finding');
-        const { inputs, factsContext } = load('spec');
-        const loader = new SpecLoader(root, undefined, undefined, FRAMEWORK);
-        const checks = await checkSpec.check({ ...project, subject: 'feature', phase, harnessRoot: path.join(FRAMEWORK, 'harness'), frameworkRel: '',
-          factsContext, resolvedInputs: inputs, featureSpec: loader.loadFeatureSpec(feature, inputs), phaseRule: loader.loadPhaseRule(phase),
-          resolvedProfile: loadResolvedProfile(root, loadFrameworkConfig(root)) });
-        assert.deepEqual(checks.filter(check => check.status === 'FAIL').map(check => check.id), []);
-        assert(checks.some(check => check.id === 'design_scope_facts' && check.status === 'PASS' && check.scope_revision_input));
-        const script = generateScriptReport(path.join(FRAMEWORK, 'harness'), phase, feature, root, checks, FRAMEWORK);
-        const verifierPlan = resolveVerifierPlan({ phase, track: 'full', runtimeMode: 'goal', policy: { verifier: 'required' },
-          workflowVerifierPrompt: workflowVerifierPrompt(workflow, phase) });
-        const options = { verifierPlan, resolvedInputs: inputs, factsContext, phaseVerdict: resolvePhaseVerdict(root, script, FRAMEWORK) };
-        const summary = writeRunSummaryBase(root, script, FRAMEWORK, prepareFixtureVerifierMaterial({ ...project, report: script, options }));
-        assert(summary.verifier_subject_id && summary.verifier_request);
-        writePhaseEvidenceManifest(root, resolvePhaseEvidenceManifest({ ...project, phase, factsContext, resolvedInputs: inputs,
-          requirementSha: computeRunRequirementSha(root, feature, runId), extraOutputs: ['script-report.json', 'summary.json'].map(name => path.join(reportsDir, name)) }));
-        checked = true;
-        return { exitCode: 1, timedOut: false, currentCheckObserved: true };
-      });
-      try {
-        await withRuntimeTest({ root }, () => runGoal({
-          args: ['--feature', feature, '--resume', runId, '--adapter', 'generic', '--foreground-ok'],
-          layout: { kind: 'standalone', projectRoot: root, frameworkRoot: FRAMEWORK, frameworkRel: '' },
-          authorization: { mode: 'goal_mode', autonomyAuthorized: true },
-          executionControls: { signal: stop.signal },
-          onScopeRevision() {
-            assert(verified, 'neither the compatible refresh nor a pending independent verifier can re-sign');
-            stop.abort();
-          },
-          executor: { async execute(ctx) {
-            assert.equal(ctx.phase, 'spec-verifier-format-repair');
-            assert(checked && !verified);
-            assert(!sessionEvents(runDir).some(event => event.type === 'scope_revised'));
-            const signed = readSignedStageVerifier({ ...project, phase: 'spec' });
-            const draft = executionRequestForInvoke(runDir, ctx.phase + '-' + ctx.attemptId)?.request.write_boundary?.verifierResultPath;
-            assert(signed && draft);
-            publishFixtureVerifierEvidence({ ...project, phase: 'spec', reportsDir, subjectId: signed.request.subject_id,
-              draftPath: path.resolve(root, draft), skipSummaryPatch: true,
-              reportText: '| id | status | severity | 证据 |\n|---|---|---|---|\n| acceptance_testable | PASS | BLOCKER | ledger requirement anchor matches AC-1 |\n' });
-            verified = true;
-            return { phase: ctx.phase, status: 'passed', exitCode: 0, completion_observed: true, stdout: '', stderr: '', command: 'controlled verifier' };
-          } },
-        }));
-      } finally {
-        __testing_setInvokeCapabilityGate(null);
-        __testing_setRunHarnessPhase(null);
-        if (active === undefined) delete process.env.MAISON_GOAL_RUN_ID; else process.env.MAISON_GOAL_RUN_ID = active;
-        if (checkpoint === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = checkpoint;
-      }
-      const revisions = sessionEvents(runDir).filter(event => event.type === 'scope_revised');
-      assert.deepEqual(revisions.map(event => (event as Json).trigger), [{ phase: 'spec', check_id: 'owned_acceptance_binding' }]);
-      const after = issues();
-      assert.deepEqual(after.map(row => [row.id, row.owner]), [['CR-001', 'review'], ['CR-002', 'spec']]);
-      assert.equal(after[1].item_fingerprint, before[1].item_fingerprint);
-      assert(!after[1].verificationRequired);
-      if (scenario === 'compatible') {
-        const contracts = load('plan').inputs.values.contracts;
-        assert(contracts.state === 'resolved' && contracts.binding.dependencies.some(dep =>
-          path.resolve(root, dep.path) === contract && dep.sha256 === createHash('sha256').update(fs.readFileSync(contract)).digest('hex')));
-      }
-      const downstream = load('ut').inputs.values.acceptance;
-      assert(downstream.state === 'resolved');
-      assert.deepEqual((downstream.value as Json).criteria[0].requirement_ref, anchor);
-      acceptance.criteria[0].expected_result = 'unchecked result';
-      write(file, acceptance);
-      assert.equal(refreshOwnedAcceptanceScopeInput(context, scope, []), undefined, 'a manual edit cannot replace an approved result');
+  {
+    name: 'current independent expectations survive compatible design edits and expire with changed original wording',
+    run: () => withProject((root, fixture) => {
+      const source = 'requirements/current.md';
+      const original = '提交后显示新余额，重启后保留相同金额。';
+      const absolute = path.join(root, source);
+      fs.writeFileSync(absolute, original);
+      const { manifest, record } = independentRun(root, original, [source]);
+      const material = () => [independentExpectationsInstruction(independentRequestSources(root, manifest))];
+      const expected = { source_ref: source, initial_state: '已有余额', action: '提交并重启',
+        expected_result: '读取新余额', close_condition: '重启后仍显示本次提交的余额' };
+      record(REQUEST_EXPECTATIONS_PHASE, 'unverified', material(), { items: [expected], interpretations: [] }, false);
+      assert.equal(readIndependentRequestExpectations(root, manifest), undefined, 'self-reported green without read-only execution is insufficient');
+      record(REQUEST_EXPECTATIONS_PHASE, 'returned', material(), { items: [expected], interpretations: [] });
+      const trusted = readIndependentRequestExpectations(root, manifest);
+      assert.deepEqual(trusted?.items, [expected]);
+      const blueprint = read(fixture.blueprintFile);
+      node(blueprint).acceptance.criteria[0].expected_result = '提交后只显示首页。';
+      write(fixture.blueprintFile, blueprint);
+      const contract = path.join(root, 'contracts/ledger-api.yaml');
+      fs.appendFileSync(contract, '\n# Same contract, refreshed presentation\n');
+      assert.deepEqual(readIndependentRequestExpectations(root, manifest), trusted,
+        'an unverified technical edit or false design promise cannot replace the original user expectation');
+      fs.writeFileSync(absolute, '提交后保持旧余额，重启后显示新余额。');
+      assert.equal(readIndependentRequestExpectations(root, manifest), undefined, 'changed original bytes invalidate independent expectations');
     }),
-  })),
+  },
+
   {
     name: 'published parent acceptance can re-sign only the child scope with matching old and new canonical bytes',
     run: () => withProject((root, fixture) => {
@@ -364,62 +242,36 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     }),
   },
   {
-    name: '9f54a0c7 named predecessor spec locates the terminology that the current original actually uses',
+    name: 'the independent source reader receives a predecessor design when the user names it',
     run: () => withProject((root, fixture) => {
       const spec = featureArtifactPath(root, 'earlier-release', 'spec.md');
-      const requirement = path.join(root, 'requirements/current.md');
-      fs.writeFileSync(requirement, '失败时回到已有分组入口。\n');
+      const requirement = '失败时回到已有分组入口。';
       const blueprint = read(fixture.blueprintFile);
       blueprint.review_summary.background = '上一轮（earlier-release）交付了已有入口。';
+      blueprint.review_summary.problem = '仅在作者设计中可见的建议不要给独立来源读者。';
       write(fixture.blueprintFile, blueprint);
-      fs.writeFileSync(path.join(path.dirname(fixture.blueprintFile), 'component-blueprint.review.md'), '# 评审正文\n正文\n## 技术与追溯参考\n参考\n');
-      const manifest = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'predecessor-read', adapter: 'generic',
-        requirement: '核对原需求。', requirement_source_files: ['requirements/current.md'],
-        initial_design: { completion_target: 'feature', requested_results: ['核对原需求。'], requested_phases: [] } }, { projectRoot: root });
-      const dispatch = (questioning?: InitialDesignQuestioning) => {
-        const material: unknown[] = [], questioningInputs: string[] = [];
-        const prompt = initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest, autonomyAuthorized: true,
-          observation: { kind: 'questioning', blueprintPath: fixture.blueprintFile, candidatesPath: path.join(path.dirname(fixture.blueprintFile), 'change-unit-candidates.json'),
-            issues: [], questioning }, deliveryRuns: [], material, questioningInputs });
-        return { prompt, material: JSON.stringify(material), questioningInputs };
-      };
-      const resolve = (design = blueprint, refs = [requirement]) => predecessorQuestioningSources(root, BLUEPRINT, design, undefined, refs);
-      assert.equal(resolve(), undefined);
-      assert(!dispatch().prompt.includes('## 已具名的前序来源'));
       fs.mkdirSync(path.dirname(spec), { recursive: true });
-      fs.writeFileSync(spec, [
-        '# 前序设计', '## 0. 术语映射表', '', '| 原始术语 | 解释 |', '| --- | --- |',
-        '| 分组入口 | 导航链中的已有入口 |', '| 其它选项 | 前序设计另有处理 |', '',
-      ].join('\n'));
-      const named = resolve();
-      assert(named && named.instruction.includes('spec.md#L6 · | 分组入口 | 导航链中的已有入口 |'));
-      assert(!named.instruction.includes('其它选项'));
-      assert.deepEqual(named.files, [spec]);
-      const first = dispatch();
-      assert(first.prompt.includes('只用八章正文逐题作答') && first.prompt.indexOf('只用八章正文逐题作答') < first.prompt.indexOf('## 已具名的前序来源'));
-      assert(first.material.includes('只用八章正文逐题作答') && first.material.indexOf('只用八章正文逐题作答') < first.material.indexOf('## 已具名的前序来源'));
-      for (const visible of [first.prompt, first.material]) {
-        assert(visible.includes('doc/features/earlier-release/spec/spec.md#L6') && !visible.includes('导航链中的已有入口'));
-      }
-      assert(first.questioningInputs.includes(spec));
-      const answer = ledgerQuestioningFixture();
-      const recheck = dispatch({ original: { invokeId: 'initial-design-questioning-i1', beforeBlueprint: YAML.stringify(blueprint),
-        beforeSource: fixture.blueprintFile, output: JSON.stringify(answer), source: path.join(root, 'prior-questioning.json'),
-        completed: true, providerId: 'initial-design-questioning', additionalInputs: {}, requireCounterexampleSources: true },
-        previous: answer, questioningCurrent: false, questioningResult: null, affectedDependencies: [], validationIssues: [], unavailable: false });
-      for (const visible of [recheck.prompt, recheck.material]) assert(visible.includes('spec.md#L6 · | 分组入口 | 导航链中的已有入口 |'));
-      assert(recheck.questioningInputs.includes(spec));
-      assert(!resolve(blueprint, [])?.instruction.includes('#L6'), 'an unmatched term stays in the source');
-      delete blueprint.review_summary.background;
-      assert.equal(resolve(), undefined, 'an available spec without a current mention is not discovered');
-      write(fixture.blueprintFile, blueprint);
-      assert(!dispatch().questioningInputs.includes(spec));
-      node(blueprint).current_state_ref = path.relative(root, spec).replace(/\\/g, '/');
-      assert.deepEqual(resolve(), named, 'an explicit source reference reaches the same spec');
+      fs.writeFileSync(spec, '# 前序设计\n## 术语映射\n| 分组入口 | 导航链中的已有入口 |\n');
+      const sourceRef = path.relative(root, spec).replace(/\\/g, '/');
+      const original = independentRun(root, requirement, []);
+      assert(!independentRequestSources(root, original.manifest).some(source => source.source_ref === sourceRef),
+        'the author mentioning a predecessor does not make it an original user source');
+      const named = independentRun(root, requirement + ' 名称和入口以 ' + sourceRef + ' 为准。', [], 'named-predecessor');
+      const sources = independentRequestSources(root, named.manifest);
+      assert.match(sources.find(source => source.source_ref === sourceRef)?.text ?? '', /分组入口 \| 导航链中的已有入口/);
+      const instruction = independentExpectationsInstruction(sources);
+      assert.match(instruction, /不同读法分别说明动作后的可观察结果、采信读法及依据/);
+      assert.match(instruction, /引用可见标题原文/);
+      assert(!instruction.includes('仅在作者设计中可见的建议') && !instruction.includes('component-blueprint.yaml'));
+      const expectation = { source_ref: sourceRef, initial_state: '失败结果页', action: '点击完成',
+        expected_result: '回到前序具名的分组入口', close_condition: '观察与术语表指向同一个导航入口' };
+      named.record(REQUEST_EXPECTATIONS_PHASE, 'predecessor', [instruction], { items: [expectation], interpretations: [] });
+      assert.deepEqual(readIndependentRequestExpectations(root, named.manifest)?.items, [expectation]);
     }),
   },
+
   {
-    name: '9f54a0c7 fresh CU questioning receives the signed write domain and matching machine results for a real move',
+    name: '9f54a0c7 a real CU rename keeps both sides in the signed author domain and rejects a protected write',
     run: () => withProject((root, fixture) => {
       const feature = fixture.feature;
       const requirement = 'Keep the ledger behavior while moving its helper. Do not change src/ledger/sensitive.ts.';
@@ -451,116 +303,56 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert.deepEqual(diff.changes.map(change => change.how).sort(), ['added', 'removed']);
       assert(diff.changes.every(change => resolvePhasePathOwnership(boundary, change.path).owner === 'coding' && workUnitMayWritePath(boundary, change.path)));
       assert(!workUnitMayWritePath(boundary, excluded));
-      const report = (phase: 'coding' | 'ut', ids: string[]) => {
-        const dir = featurePhaseReportsDir(root, feature, phase, FRAMEWORK);
-        fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, 'script-report.json');
-        fs.writeFileSync(file, JSON.stringify({ feature, phase, timestamp: '2026-11-28T05:01:00.000Z',
-          checks: ids.map(id => ({ id, status: 'PASS', details: `fixture ${id}` })) }));
-        fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ run_id: manifest.run_id }));
-        writePhaseEvidenceManifest(root, resolvePhaseEvidenceManifest({ projectRoot: root, frameworkRoot: FRAMEWORK, feature, phase,
-          extraInputs: [moved], extraOutputs: [file, path.join(dir, 'summary.json')] }));
-        return file;
-      };
-      const codingReport = report('coding', ['diff_within_scope', 'coding_compile']);
-      report('ut', ['ut_tsc_compiles']);
-      const inputs: string[] = [];
-      const prompt = () => initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest: original,
-        autonomyAuthorized: true, observation: { kind: 'questioning', issues: [], blueprintPath: fixture.blueprintFile,
-          candidatesPath: path.join(path.dirname(fixture.blueprintFile), 'change-unit-candidates.json') },
-        deliveryRuns: [{ manifest, events: [{ type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: invoke, ts: issuedAt, handoff_request: signed.reference }] }],
-        questioningInputs: inputs });
-      const presented = prompt();
-      for (const bit of ['view:development', 'signed_author_request', excluded, 'fixture diff_within_scope', 'fixture coding_compile', 'fixture ut_tsc_compiles']) assert(presented.includes(bit), bit);
-      assert(inputs.includes(codingReport) && inputs.some(file => file.endsWith('request-e1.json')));
-      fs.appendFileSync(codingReport, '\n');
-      assert(!prompt().includes('fixture diff_within_scope'), 'a report outside the signed result bytes is no current check');
+      const signedBoundary = signed.request.write_boundary!;
+      assert.deepEqual(signedBoundary, boundary);
+      const classified = classifyPhaseInvocationChanges(signedBoundary, 'work-unit-author', diff.changes);
+      assert.deepEqual(classified.allowed.map(change => [change.path, change.how]).sort(),
+        [[moved, 'added'], [old, 'removed']].sort());
+      assert.deepEqual(classified.violations, []);
+      assert.equal(fs.readFileSync(path.join(root, moved), 'utf8'), 'export const stableHelper = true;\n');
+      fs.writeFileSync(path.join(root, excluded), 'export const outsideOriginalAuthority = true;\n');
+      const mixed = diffPhaseInvocationSnapshots(pre, capturePhaseInvocationSnapshot(signedBoundary));
+      assert(mixed.kind === 'changed');
+      const rejected = classifyPhaseInvocationChanges(signedBoundary, 'work-unit-author', mixed.changes);
+      assert.deepEqual(rejected.violations.map(change => [change.path, change.violation]), [[excluded, 'outside_authority']]);
     }),
   },
   {
-    name: '9f54a0c7 admitted construction reminders enter only the responsible CU plan',
+    name: 'the current independent comparison routes its open finding to the CU that owns its design address',
     run: () => withProject((root, fixture) => {
-      const blueprint = read(fixture.blueprintFile);
-      const report = ledgerQuestioningFixture();
-      const [answer, optional, rejected] = report.items;
-      const publish = (doc: Json, result = report) => {
-        const bytes = Buffer.from(JSON.stringify(result));
-        const file = path.join(root, 'doc/reports/request/test/component-design', `questioning-output.${createHash('sha256').update(bytes).digest('hex')}.json`);
-        archiveIndependentQuestioningOutput(fixture.blueprintFile, file, bytes);
-        refreshBlueprintFingerprints(doc);
-        const admission = publishBlueprintQuestioning(doc, result, questioningOriginalRef(root, file),
-          { projectRoot: root, canonicalPath: fixture.blueprintFile });
-        write(fixture.blueprintFile, doc); fixture.bind();
-        return admission;
-      };
-      answer.answer += '\n施工交接 acceptance:AC-1：先选中项目使按钮可用，再点击保存。';
-      answer.verification_refs.push('acceptance:AC-1');
-      optional.answer += '\n可把按钮的显示文案缩短。\n施工交接 acceptance:AC-2：另一个验收。';
-      optional.verification_refs.push('acceptance:AC-2');
-      rejected.answer += '\n施工交接 acceptance:AC-1：不应取用未通过的裁决。';
-      rejected.verification_refs.push('acceptance:AC-1');
-      rejected.disposition = 'open_decision';
-      assert.equal(publish(blueprint).status, 'pass');
-      const prompt = (feature: string, phase: 'plan' | 'spec') => buildPhasePrompt(buildGoalManifestFromInput({
-        feature, run_id: 'handoff-check', requirement: 'Save the selected ledger entry', start_phase: phase, end_phase: phase,
-      }, { projectRoot: root }), root, phase, FRAMEWORK, []);
-      const plan = prompt(fixture.feature, 'plan');
-      assert(plan.includes('AC-1：先选中项目使按钮可用，再点击保存。'));
-      assert(!plan.includes('另一个验收') && !plan.includes('不应取用未通过的裁决') && !plan.includes('缩短'));
-      assert(!prompt(fixture.feature, 'spec').includes('先选中项目') && !prompt(BLUEPRINT, 'plan').includes('先选中项目'));
-
-      const original = structuredClone(blueprint);
-      const deniedReport = structuredClone(report);
-      const denied = deniedReport.items[0];
-      denied.disposition = 'blocker'; denied.answer = '原请求明示协议文字，当前 AC-1 缺该观察。';
-      assert.equal(publish(original, deniedReport).status, 'blocker');
-      assert(!prompt(fixture.feature, 'plan').includes('先选中项目'), 'an actual product denial stays with design');
-      const ref = read(fixture.cuFile).design_refs[0];
-      const acceptance = (resolveBlueprintTarget(blueprint, ref.target) as Json).acceptance.criteria[0];
-      acceptance.expected_result += '，保存前显示原请求的协议文字';
-      const returned = report.items[2];
-      returned.disposition = 'answered_with_evidence';
-      returned.answer = 'Development ownership is supported.';
-      assert.equal(publish(blueprint).status, 'pass');
-      const projected = deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance');
-      assert.equal(projected.state, 'resolved', projected.detail);
-      assert((projected.value as Json).criteria.find((item: Json) => item.id === 'AC-1').expected_result.includes('协议文字'));
-      assert(prompt(fixture.feature, 'plan').includes('先选中项目'));
-
-      const otherId = 'ledger-consumer', otherFeature = deriveChangeUnitFeatureId(BLUEPRINT, otherId);
-      const otherFile = featureFilePath(root, otherFeature, 'change-unit.yaml');
-      const other = read(otherFile), main = read(fixture.cuFile);
-      const otherRef = other.design_refs.find((row: Json) => row.target.id === 'add-entry-scenario');
-      const otherTarget = resolveBlueprintTarget(blueprint, otherRef.target) as Json;
-      otherTarget.provenance ??= { source_ref: 'requirements/ledger.md', evidence_strength: 'authoritative' };
-      otherTarget.acceptance = { criteria: [{ ...acceptance, expected_result: 'Observe the other CU' }] };
-      main.design_refs = main.design_refs.filter((row: Json) => row.target.id !== otherRef.target.id);
-      write(fixture.cuFile, main);
-      other.design_refs = [otherRef];
-      other.target_predicates[0].verification_refs = ['acceptance:AC-1'];
-      const oldDigest = other.component_blueprint_ref.artifact_sha256, oldSource = other.component_blueprint_ref.source_fingerprint;
-      const refresh = () => {
-        assert.equal(publish(blueprint).status, 'pass');
-        const digest = loadCanonicalBlueprint(root, BLUEPRINT).artifactSha256;
-        fs.writeFileSync(otherFile, YAML.stringify(other).split(oldDigest).join(digest).split(oldSource).join(blueprint.source_fingerprint));
-      };
-      refresh();
-      assert(!prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'));
-      for (const predicate of main.target_predicates) {
-        predicate.verification_refs = predicate.verification_refs.filter((entry: string) => entry !== 'acceptance:AC-1');
-      }
-      write(fixture.cuFile, main); refresh();
-      assert(!prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'),
-        'a predicate reference cannot claim another CU’s distinct acceptance criterion with the same ID');
-      const criterionField = '/design_views/0/nodes/0/acceptance/criteria/0/expected_result';
-      for (const address of ['#' + criterionField, criterionField, 'blueprint:' + criterionField,
-        path.relative(root, fixture.blueprintFile).replace(/\\/g, '/') + '#' + criterionField]) {
-        answer.verification_refs = ['acceptance:AC-1', address];
-        refresh();
-        assert(prompt(fixture.feature, 'plan').includes('先选中项目') && !prompt(otherFeature, 'plan').includes('先选中项目'), address);
-      }
+      const { manifest, record } = independentRun(root, '选中账目再保存。保存按钮在未选中时禁用。', []);
+      const sources = independentRequestSources(root, manifest);
+      const expected = { source_ref: sources[0].source_ref, initial_state: '未选中账目', action: '选择账目后点击保存',
+        expected_result: '保存按钮可用并保存已选择账目', close_condition: '未选中时按钮禁用，选中后保存成功' };
+      record(REQUEST_EXPECTATIONS_PHASE, 'source', [independentExpectationsInstruction(sources)], { items: [expected], interpretations: [] });
+      const expectations = readIndependentRequestExpectations(root, manifest);
+      assert(expectations);
+      const review = loadBlueprintReviewSource(root, BLUEPRINT);
+      fs.writeFileSync(blueprintReviewPath(root, BLUEPRINT), review.markdown);
+      const material = independentComparisonMaterial(root, manifest, expectations);
+      assert(material, JSON.stringify(review.inputs));
+      const unit = material.units.find(row => row.change_unit_id === 'ledger-refresh');
+      assert(unit);
+      const designRef = blueprintRefAddress(unit.design_refs.find(ref => ref.target.kind === 'node' && ref.target.id === 'ledger-domain')!);
+      const finding = { expectation: 0, design_ref: designRef, difference: '设计漏写选中前的禁用状态。', close_condition: expected.close_condition };
+      const publish = (invocation: string, change_unit_id: string) => record(DESIGN_COMPARISON_PHASE, invocation,
+        [material.instruction, material.basis], { findings: [finding], ownership: [{ expectation: 0, design_ref: designRef, owner: { change_unit_id } }] });
+      publish('wrong-unit', 'unrelated');
+      const wrong = readIndependentDesignComparison(root, manifest);
+      assert(wrong);
+      assert.deepEqual(wrong.ownership, [{ expectation: 0, owner: 'unassigned' }]);
+      assert.deepEqual(wrong.findings, [finding]);
+      publish('responsible-unit', 'ledger-refresh');
+      const accepted = readIndependentDesignComparison(root, manifest);
+      assert(accepted);
+      assert.deepEqual(accepted.ownership, [{ expectation: 0, owner: { change_unit_id: 'ledger-refresh' } }]);
+      assert.deepEqual(accepted.findings, [finding]);
+      assert(accepted.matchesCurrentDesign);
+      assert.equal(deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance').state, 'resolved',
+        'an open independent finding cannot cut off a valid design projection');
     }),
   },
+
   {
     name: 'daily design Q: shared P0 writes need evidence of both operations and unrelated calls cannot stand in',
     run: async () => {
@@ -891,14 +683,18 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     }),
   },
   {
-    name: 'daily design content: author self-reported admission cannot hide missing required design evidence',
+    name: 'machine admission accepts a design without a questionnaire and rejects a self-certified missing contract',
     run: () => withProject(root => {
       const loaded = loadCanonicalBlueprint(root, BLUEPRINT), doc = structuredClone(loaded.blueprint) as Json;
       delete doc.review_summary.questioning;
       doc.review_summary.admission = { status: 'pass', root_questions_complete: true, current_slice: { contracts_ready: true, design_refs_ready: true }, blocker_refs: [] };
-      const derived = writeBackAdmission(doc, { projectRoot: root, canonicalPath: loaded.canonicalPath });
-      assert.equal(derived.status, 'blocker'); assert.equal(doc.review_summary.admission.status, 'blocker');
-      assert(doc.review_summary.admission.blocker_refs.length > 0);
+      const options = { projectRoot: root, canonicalPath: loaded.canonicalPath };
+      assert.equal(writeBackAdmission(doc, options).status, 'pass');
+      doc.contracts[0].operation.source_ref = 'contracts/nonexistent.yaml#/operations/createEntry';
+      const rejected = writeBackAdmission(doc, options);
+      assert.equal(rejected.status, 'blocker');
+      assert.equal(doc.review_summary.admission.status, 'blocker');
+      assert(rejected.blocker_ids.some(id => id.startsWith('blueprint_contract_')), JSON.stringify(rejected.blocker_ids));
     }),
   },
   {

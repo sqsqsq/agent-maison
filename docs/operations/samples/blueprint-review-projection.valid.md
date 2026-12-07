@@ -13,7 +13,7 @@ derived_from:
     - change_unit_id: ledger-report
       binding: bound
       identity_neutral_digest: e5b7b2d3a4facda824432fac8fb073229df8b1c2ae488af545f62e81ba6c43ed
-projection: component-blueprint-review@14
+projection: component-blueprint-review@15
 ---
 
 # Ledger 完整设计表达样本（非真实需求）
@@ -291,21 +291,27 @@ Host-owned ledger seam
 
 ### 共同金额与账户隔离约束
 
-- [AC-1](./component-blueprint.yaml#L81) · 金额保留十进制字符串，两个切片只读取当前账号
-- [BD-1](./component-blueprint.yaml#L93) · 旧账号缓存全部丢弃
-- [NFR-1](./component-blueprint.yaml#L103) · 本地首次读取时间 &lt;= 500 ms
+| 验收 | 操作与输入 | 可观察结果 | 验证重点 |
+| --- | --- | --- | --- |
+| [AC-1](./component-blueprint.yaml#L81) | 建立账号内测试数据；执行本切片动作并检查结果 | 金额保留十进制字符串，两个切片只读取当前账号 | 持久化、发布与账号隔离 |
+| [BD-1](./component-blueprint.yaml#L93) | 账号切换 | 旧账号缓存全部丢弃 | 状态保持与恢复 |
+| [NFR-1](./component-blueprint.yaml#L103) |  | 本地首次读取时间 &lt;= 500 ms | 可重复的计时样本 |
 
 ### 账目刷新模块
 
-- [AC-2](./component-blueprint.yaml#L644) · 提交成功后账页显示新余额，重启后保持一致
-- [BD-2](./component-blueprint.yaml#L656) · 保留旧快照，不发布新余额
-- [NFR-2](./component-blueprint.yaml#L666) · 提交到消费者可见时间 &lt;= 500 ms
+| 验收 | 操作与输入 | 可观察结果 | 验证重点 |
+| --- | --- | --- | --- |
+| [AC-2](./component-blueprint.yaml#L644) | 建立账号内测试数据；执行本切片动作并检查结果 | 提交成功后账页显示新余额，重启后保持一致 | 账页显示新余额且重启后保留 |
+| [BD-2](./component-blueprint.yaml#L656) | 持久化失败 | 保留旧快照，不发布新余额 | 状态保持与恢复 |
+| [NFR-2](./component-blueprint.yaml#L666) |  | 提交到消费者可见时间 &lt;= 500 ms | 可重复的计时样本 |
 
 ### 账页报表模块
 
-- [AC-3](./component-blueprint.yaml#L768) · 月度报表等于本地已提交账目聚合
-- [BD-3](./component-blueprint.yaml#L780) · 返回空报表，不修改账目
-- [NFR-3](./component-blueprint.yaml#L790) · 本地报表聚合时间 &lt;= 500 ms
+| 验收 | 操作与输入 | 可观察结果 | 验证重点 |
+| --- | --- | --- | --- |
+| [AC-3](./component-blueprint.yaml#L768) | 建立账号内测试数据；执行本切片动作并检查结果 | 月度报表等于本地已提交账目聚合 | 持久化、发布与账号隔离 |
+| [BD-3](./component-blueprint.yaml#L780) | 月份无账目 | 返回空报表，不修改账目 | 状态保持与恢复 |
+| [NFR-3](./component-blueprint.yaml#L790) |  | 本地报表聚合时间 &lt;= 500 ms | 可重复的计时样本 |
 
 ### 待定问题及解锁条件
 
@@ -314,4 +320,3 @@ Host-owned ledger seam
 | [待决定事项](./component-blueprint.yaml#L1259 "cloud-sync-future") | 待决 | cu-cloud-sync-future | cloud-contract-owner | Approved cloud sync contract becomes accessible. |
 
 - [打开设计原件](./component-blueprint.yaml)
-- [独立质询原件](../../../../doc/reports/request/ledger-review/component-design/questioning-output.5190989a3027cfbb8649267a39832af9dccb113e5723484e765014d07975ad49.json)

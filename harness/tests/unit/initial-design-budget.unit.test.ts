@@ -112,6 +112,14 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
         deliveryOrigin: { feature: family.original.feature, run_id: family.original.run_id } });
       assert.equal(repeated.manifest.run_id, prepared.manifest.run_id);
       assert.deepEqual(fs.readFileSync(repeated.manifestPath), childBytes);
+      const another = buildInitialDesignGoalManifest({ ...family.original, run_id: 'different-original', report_dir: undefined },
+        { projectRoot: family.root });
+      createGoalRun({ projectRoot: family.root, manifest: another, chain: [],
+        continuation: { kind: 'fresh', explicit: false, reason: 'independent original for this fixture' } });
+      assert.throws(() => prepareGoalModeRun({ projectRoot: family.root, frameworkRoot: FRAMEWORK, feature: family.feature,
+        runId: prepared.manifest.run_id, adapter: 'claude', requirement,
+        deliveryOrigin: { feature: another.feature, run_id: another.run_id } }), /different original request/);
+      assert.deepEqual(fs.readFileSync(prepared.manifestPath), childBytes);
       const current = child(family, 'ledger-consumer', 'default-child');
       assert.equal(current.budget, undefined, 'a fresh child has no default quota');
       assert.equal(readOriginalDeliveryActivity(family.root, current, EPOCH + MINUTE)!.calls, 0);

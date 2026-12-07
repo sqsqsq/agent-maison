@@ -13,7 +13,10 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'node:child_process';
 import type { UnitCaseResult } from '../run-unit';
+import { setupMinimalHost } from '../utils/existing-goal-delivery-fixture';
+import { testCliArgs } from '../utils/test-cli-args';
 import {
   defaultHeadlessInvokePlan,
   resolveHeadlessInvokePlan,
@@ -626,7 +629,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 't1/t2 接线：applyManifestCliOverrides 之前捕获原始 adapter；dry-run 回显 pin（源码接线断言）',
+    name: 't1/t2 captures the original adapter before overriding the manifest and shows the selected model in public dry-run',
     run: () => {
       const src = require('fs').readFileSync(
         require('path').join(__dirname, '../../scripts/goal-phase-runtime.ts'),
@@ -643,9 +646,22 @@ const cases: Array<{ name: string; run: () => void }> = [
         /originalAdapter: manifestAdapterBeforeCliOverrides/.test(src),
         'resolveFinalModelPin 须以 manifestAdapterBeforeCliOverrides 作 originalAdapter',
       );
-      // dry-run 在 plan 输出回显 pin
-      assert(src.includes('[dry-run] work unit ${manifest.feature} checks=${familiesNow().join'), 'dry-run 应回显当前单元与检查族');
-      assert(/adapter_model_pin=\$\{manifest\.adapter_model_pin\.adapter\}/.test(src), 'dry-run 应回显 adapter_model_pin');
+      const feature = 'pin-preview';
+      const root = setupMinimalHost(feature);
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      try {
+        const result = spawnSync(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/goal-runner.ts')),
+          '--project-root', root, '--framework-root', frameworkRoot, '--feature', feature, '--run-id', 'preview-only',
+          '--requirement', '核对账目标题。', '--start', 'spec', '--end', 'spec', '--adapter', 'cursor',
+          '--adapter-model', 'gpt-fixture-preview', '--dry-run',
+        ], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20_000,
+          env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
+        assert(!result.error, String(result.error));
+        assert([0, 2].includes(result.status ?? -1), result.stdout + result.stderr);
+        assert.match(result.stdout, /pin-preview/);
+        assert.match(result.stdout, /adapter_model_pin[^\r\n]*cursor[^\r\n]*gpt-fixture-preview/);
+        assert(!fs.existsSync(path.join(root, 'doc/features', feature, 'goal-runs', 'preview-only')), 'preview must not create an authoritative run');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
   {

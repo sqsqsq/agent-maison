@@ -129,12 +129,11 @@ const cases: Array<{ name: string; run: () => void }> = [
         const opencode = renderFor('opencode');
         for (const adapter of ['cursor', 'claude', 'codeagent', 'codex', 'opencode', 'chrys', 'generic']) {
           const output = renderFor(adapter); assert.equal(output, cursor);
-          assert(output.includes('请求终点') && output.includes('prepare-run/next/report-result')
-            && output.includes('一个完成协调器'));
-          assert(output.includes('--next') && output.includes("--report-result '@<当前请求结果输入文件>' --request '<已签发请求绝对路径>'"));
-          assert(output.includes('只写该请求指定的结果输入文件，原请求、身份与时限保持原件'));
-          assert(output.includes('一个完成协调器') && output.includes('真实独立质询')
-            && output.includes('公开检查用原作者request/owner/fence'));
+          assert(output.includes('请求终点') && output.includes('goal-mode-entry --prepare-run --run-mode attended'));
+          assert.match(output, /--next[^。]*execute_command[^。]*next_command/);
+          assert.match(output, /只有已签请求已在外部实际执行并取得原始结果，才[^。]*--report-result/);
+          assert(output.includes('单个交付结果使用原请求身份') && output.includes('进入同一施工循环'));
+          assert(output.includes('当前候选上核验') && output.includes('原生作者') && output.includes('真实授权'));
           assert(!output.includes('拿不准一律进 lite') && !output.includes('档位经 `feature.track` 确认'));
         }
         assert.strictEqual(cursor, opencode, '共享 AGENTS.md 不得因 active adapter 不同而变化');

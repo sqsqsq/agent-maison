@@ -10,7 +10,7 @@ import { BlueprintRecord, asRecord, asRecords } from '../../scripts/utils/compon
 import { validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
 import { evaluateComponentClosure } from '../../scripts/utils/component-closure-validator';
 import { enumerateCanonicalChangeUnits } from '../../scripts/utils/change-unit-path';
-import { runChangeUnitProgression } from '../../scripts/utils/change-unit-progress-loop';
+import { deriveChangeUnitReadySet } from '../../scripts/utils/change-unit-ready-set';
 // P3 套件的现场装配（施工投影 + 可信证据链 + 哈希重绑）唯一实现，MG 直接复用，不另造夹具。
 import { prepareCompleteProject } from './component-closure.unit.test';
 import type { UnitCaseResult } from '../run-unit';
@@ -103,16 +103,6 @@ function probeAllLayers(projectRoot: string): LayerProbe {
     p3Messages = [(error as Error).message];
   }
   return { p1, p2, p2Messages: p2Messages.join(' | '), p3, p3Messages: p3Messages.join(' | '), p3Verdict };
-}
-
-/** Fixture coordinator calls the same current-fact step once per actual canonical CU. */
-async function runCanonicalFixtureSteps(projectRoot: string, options: Parameters<typeof runChangeUnitProgression>[2]) {
-  let decision = await runChangeUnitProgression(projectRoot, COMPONENT, options);
-  for (const _unit of enumerateCanonicalChangeUnits(projectRoot, COMPONENT).slice(1)) {
-    if (decision.action !== 'select_one') return decision;
-    decision = await runChangeUnitProgression(projectRoot, COMPONENT, options);
-  }
-  return decision;
 }
 
 export async function runAll(): Promise<UnitCaseResult[]> {
@@ -230,29 +220,14 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     };
   }
 
-  results.push(await asyncTest('design questioning never ran blocks every downstream layer', async () => {
-    // MG-B2①（与 design bypass 同属"设计未准入/被绕过"这一类断点的另一半）：
-    // 质询根本没跑过的蓝图，不得被 P2 消费，更不得进入部件闭环。
+  results.push(await asyncTest('a blueprint without historical questioning is constructable and still needs real component evidence', async () => {
     await withChainProject(async projectRoot => {
-      const p1 = checkCanonicalComponentBlueprint(projectRoot, COMPONENT).issues.map(issue => issue.id);
-      assert(
-        p1.includes('blueprint_questioning_provider_missing'),
-        `P1 未识破"未经质询"的蓝图：${p1.join(',')}`,
-      );
-      const decision = await runCanonicalFixtureSteps(projectRoot, {
-        caller: async () => { throw new Error('蓝图未过质询时不得启动任何 CU'); },
-      });
-      assert(decision.action === 'blocked', `未经质询的蓝图仍被推进：${decision.action}`);
-      assert(
-        decision.reasons.some(reason => reason.includes('blueprint_questioning_provider_missing')),
-        `阻塞原因未携质询诊断：${decision.reasons.join('；').slice(0, 200)}`,
-      );
       const probe = probeAllLayers(projectRoot);
-      assert(
-        probe.p3.some(id => id.startsWith('component_closure_evaluation_failed'))
-          || probe.p3Verdict === 'FAIL',
-        `P3 在蓝图未过质询时仍放行：${probe.p3Verdict}`,
-      );
+      assert(probe.p1.length === 0, `当前有效蓝图不可读：${probe.p1.join(',')}`);
+      assert(probe.p2.length === 0, `当前有效 CU 设计不可用：${probe.p2Messages}`);
+      assert(deriveChangeUnitReadySet(projectRoot, COMPONENT).ready.length > 0, '不应因缺历史质询阻止可执行 CU');
+      assert(probe.p3Verdict === 'FAIL' && probe.p3.some(id => id.startsWith('component_closure_completion_')),
+        `P3 须保留实际完成缺口：${probe.p3Verdict} ${probe.p3Messages}`);
     }, {
       mutateBlueprint: blueprint => {
         delete asRecord(blueprint.review_summary)!.questioning;

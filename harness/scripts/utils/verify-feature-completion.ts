@@ -4,13 +4,11 @@ import { readRepairDependencyContext, repairResponsibilityContext, resolveRepair
 import { resolveWorkflowSpec, type WorkflowSpec } from '../../workflow-loader';
 import { workflowVerifierPrompt } from './verifier-plan';
 // ============================================================================
-// verify-feature-completion.ts — feature 完成凭证：生成与唯一验证入口
-// （goal-fakepass-hardening t8；openspec goal-runner delta）
+// 当前完成读取及历史 Feature 完成凭证核验。
 // ============================================================================
 // 事故背景：run1 HALTED 后 run2 截断链（ut→testing）报 COMPLETED，被读成"需求完成"；
-// 上游 PASS 仅是 manifest 文本断言。修复：feature 级完成只认 feature-completion——
-// 且消费方**禁止**看文件存在性/自报字段，一切经 `assessFeature()`（feature-assessment.ts）重算：
-// 本文件提供它的记录自洽段 `inspectCompletionRecord`（VALID | INVALID，只管记录本身）与 clean-pass。
+// 新版施工由 readWorkUnitCompletion 核当前事实；历史记录仍可验证身份、内容和真实证据。
+// assessFeature 读取同一结果；文件存在性、自报字段和旧阶段标签均不能替代当前完成事实。
 //
 // 当前完成资格从同一处置投影：真实结果/有效输入与独立核验支撑全部适用义务，
 // 必修、必要未知、未恢复写入均未闭合时不能签完成。原始比较 FAIL 可以由当前真实
@@ -18,8 +16,8 @@ import { workflowVerifierPrompt } from './verifier-plan';
 //   plan 1741b6f2 T3：基线在场时的普通源码漂移不在此重判——它已由责任 checker 分级为
 //   WARN 并经 readiness signal 披露；这里再判一次会把"披露"变成第三次阻断。
 //
-// 原件落 runner-owned run 目录（goal-runs/<run_id>/feature-completion.json，原子写），
-// feature 根只放投影（路径+sha256 指针）。手工伪造：投影/原件哈希对不上、或重算
+// 历史原件位于 runner-owned run 目录，Feature 根的路径和 SHA 指向原件。
+// 核对投影/原件哈希或重算的
 // 血缘失配 → 记录 INVALID；源码/输入后改 → 义务 uncovered；更晚未终局 run → blocking。
 // ============================================================================
 
@@ -69,7 +67,7 @@ import { evaluateCompletionProgress, compareRelatedInputSnapshots, nativeCompile
 import { isProviderToolResult } from './codex-terminal-events';
 import { asRecord, blueprintAuthorContent, type BlueprintRecord, type BlueprintIssue } from './component-blueprint-model';
 import { stableAddressIndex } from './blueprint-addressing';
-import { isIndependentQuestioningIssue, questioningRepairTargets, type QuestioningValidationIssue } from './blueprint-questioning';
+import { isIndependentQuestioningIssue } from './blueprint-questioning';
 import { readCurrentActionableEvidence, type ActionableCollectResult } from './actionable-evidence';
 import * as YAML from 'yaml';
 import { assuranceSatisfies, type Assurance, type MinimumAssurance } from './skill-contract';
@@ -1007,6 +1005,7 @@ function blueprintIssueReferences(blueprint: BlueprintRecord | undefined, locati
 
 export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequestDispositionOptions | CurrentDesignDispositionOptions):
   CurrentDispositionInput & {
+    workUnitCompletion?: import('./work-unit-completion').WorkUnitCompletion;
     acceptanceStrength?: Array<
       ReturnType<typeof import('./acceptance-review-strength').readTaggedAcceptanceStrength>[number]
       | ReturnType<typeof import('./acceptance-review-strength').readDeviceAcceptanceStrength>[number]>;
@@ -1015,39 +1014,11 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
   if ('blueprintIssues' in opts) {
     const phase = opts.phase ?? 'component-design';
     const problems: NonNullable<CurrentDispositionInput['additionalProblems']>[number][] = [];
-    const providers = new Set(['blueprint_questioning_provider_missing', 'blueprint_required_provider_missing', 'blueprint_conventions_provider_unreadable']);
-    const items = opts.questioningResult?.items;
-    const scopeIdentity = (item: BlueprintRecord) => JSON.stringify([item.scope_kind, item.scope_ref]
-      .map(value => typeof value === 'string' ? value : null));
-    const unattachedScopes = new Set(opts.blueprintIssues.flatMap(issue => {
-      if (!['blueprint_questioning_scope_invalid', 'blueprint_questioning_scope_duplicate'].includes(issue.id)) return [];
-      const index = /^\$\.items\[(\d+)\]\.scope_ref$/.exec(issue.path)?.[1];
-      const item = index !== undefined && Array.isArray(items) ? asRecord(items[Number(index)]) : undefined;
-      return item ? [scopeIdentity(item)] : [];
-    }));
     for (const issue of opts.blueprintIssues) {
-      if (issue.severity !== 'BLOCKER') continue;
-      const itemIndex = /^\$\.items\[(\d+)\]\.disposition$/.exec(issue.path)?.[1];
-      const item = itemIndex !== undefined && Array.isArray(items) ? asRecord(items[Number(itemIndex)]) : undefined;
-      const realNegative = issue.id === 'blueprint_admission_false_pass' && item?.disposition === 'blocker'
-        && !unattachedScopes.has(scopeIdentity(item)) && opts.questioningFindings?.some(finding => finding.scope_ref === item.scope_ref);
-      // The explicit Q finding below already names this scope; array positions are not another defect.
-      if (realNegative) continue;
-      const independentFormat = isIndependentQuestioningIssue(issue);
-      const action = providers.has(issue.id) ? opts.providerState === 'unavailable' ? 'wait' : 'verify' : independentFormat ? 'verify' : 'repair';
-      problems.push({ phase, id: `open_finding:${issue.id}@${issue.path}`, action, affects: 'completion', severity: 'BLOCKER', owner: phase,
+      if (issue.severity !== 'BLOCKER' || isIndependentQuestioningIssue(issue)) continue;
+      problems.push({ phase, id: `open_finding:${issue.id}@${issue.path}`, action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: phase,
         detail: `${issue.id} ${issue.path}: ${issue.message}`, files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')],
-        evidence: issue.evidence ?? (independentFormat
-          ? [(issue as QuestioningValidationIssue).scope_ref].filter((ref): ref is string => !!ref)
-          : blueprintIssueReferences(opts.blueprint, issue.path)) });
-    }
-    const targets = opts.blueprint ? questioningRepairTargets(opts.blueprint, opts.projectRoot, opts.blueprintPath, opts.questioningFindings ?? []) : undefined;
-    for (const item of opts.questioningFindings ?? []) {
-      if (unattachedScopes.has(scopeIdentity(item))) continue;
-      const scope = typeof item.scope_ref === 'string' ? item.scope_ref : '';
-      problems.push({ phase, id: `open_finding:questioning:${scope}`, action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: phase,
-        detail: `独立质询否定 ${scope}：${String(item.question ?? '')}；${String(item.answer ?? '')}`,
-        files: [path.relative(opts.projectRoot, opts.blueprintPath).replace(/\\/g, '/')], evidence: scope ? [scope, ...(targets?.get(item) ?? [])] : [] });
+        evidence: issue.evidence ?? blueprintIssueReferences(opts.blueprint, issue.path) });
     }
     if (!opts.blueprint && !problems.length) problems.push({ phase, id: 'verdict_pass', action: 'verify', affects: 'completion', severity: 'BLOCKER', detail: '蓝图事实尚不可读取，不能由空问题集推通过。' });
     return { endpoint: 'request', phases: opts.checks?.length ? [{ phase, summaryPresent: false, verdict: null,
@@ -1086,6 +1057,9 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
       ...(checks === undefined ? { additionalProblems: [{ phase: opts.request.phase, id: 'verdict_pass', action: 'verify' as const,
         affects: 'completion' as const, severity: 'BLOCKER' as const, detail: `当前专项请求 ${opts.request.request_sha256} 尚无可用结果${missingResult ? '：' + missingResult : ''}` }] } : {}) };
   }
+  const currentUnit = (require('./work-unit-completion') as typeof import('./work-unit-completion'))
+    .readWorkUnitCompletion(opts.projectRoot, opts.feature, opts.runId);
+  if (currentUnit) return { endpoint: opts.endpoint ?? 'feature-completion', phases: [], additionalProblems: currentUnit.problems, workUnitCompletion: currentUnit };
   opts = { ...opts, authorityReaders: opts.authorityReaders ?? (require('./identity-neutral-digest') as typeof import('./identity-neutral-digest')).createIdentityNeutralDigestReaders() };
   if (!opts.executionScope && opts.runId) opts = { ...opts, executionScope: resolveEffectiveScopeSource(opts.projectRoot, opts.feature, opts.runId)?.scope };
   const { projectRoot, feature, chain } = opts;
@@ -1724,7 +1698,10 @@ export function readCurrentDispositionInput(opts: CleanPassOptions | CurrentRequ
 
 /** 同一次评估的处置（纯判定）：完成/发布/披露都从这个结果投影。 */
 export function resolveCompletionDisposition(opts: CleanPassOptions): CurrentDisposition {
-  try { return resolveCurrentDisposition(readCurrentDispositionInput(opts)); }
+  try {
+    const input = readCurrentDispositionInput(opts);
+    return input.workUnitCompletion ?? resolveCurrentDisposition(input);
+  }
   catch (error) {
     const phases: CurrentDispositionInput['phases'] = (opts.currentResults ?? []).map(result => {
       const raw = asRecord(result.summary);
@@ -1853,24 +1830,6 @@ export function hasPendingHumanReview(opts: CleanPassOptions): boolean {
   return classifyCleanPassIssues(collectCleanPassIssues(opts)).needsHuman;
 }
 
-// ----------------------------------------------------------------------------
-// 生成（runner-owned）
-// ----------------------------------------------------------------------------
-
-export interface GenerateCompletionOptions extends Omit<CleanPassOptions, 'runId'> {
-  workflowTrack: string;
-  /** D1：feature 载体（无 run）传 null。 */
-  runId: string | null;
-  /** 原件目录绝对路径：run 载体 = `goal-runs/<run_id>`；feature 载体 = `<feature>/completion/`。 */
-  runDirAbs: string;
-  phaseRunIds: Record<string, string>;
-  /** per-phase attempt 身份（events 回放序数）；缺省 null */
-  phaseAttempts?: Record<string, string>;
-  parentRunId?: string | null;
-  supersedes?: string[];
-  now?: () => Date;
-}
-
 /** 需求 SSOT 聚合哈希（内联 manifest.requirement + 解引用文档 + ux-reference 的稳定摘要） */
 export function computeRequirementSsotAggregate(projectRoot: string, feature: string, runId?: string, frameworkRoot?: string): string | null {
   const scope = runId ? loadEffectiveExecutionScope(projectRoot, feature, runId) : undefined;
@@ -1897,126 +1856,6 @@ export function computeRequirementSsotAggregate(projectRoot: string, feature: st
   }
   parts.sort();
   return crypto.createHash('sha256').update(parts.join('\n'), 'utf-8').digest('hex');
-}
-
-/**
- * 「现在可以生成完成凭证了吗」的**唯一判据**——goal runtime 与无 run 出口共用，判据零复制。
- *
- *  · 有范围时：`completion_target === 'feature'` 且 `unresolved` 为空（范围本身还没交代完，
- *    谈不上完成）；无范围（legacy run）沿用旧语义，只看 clean-pass；
- *  · 完整完成链的每个阶段都过既有 `collectCleanPassIssues`（血缘 fresh / attestation /
- *    must-review / waiver / verdict / 运行时证据，含「完成链与冻结范围失配」那一条）。
- *
- * 记录中的 phase_chain 保持原样；完成只消费当前有效证明投影，不用历史队列推断完成。
- */
-export function shouldGenerateFeatureCompletion(
-  scope: ExecutionScope | undefined,
-  opts: CleanPassOptions,
-): { eligible: boolean; issues: CleanPassIssue[] } {
-  if (scope && (scope.completion_target !== 'feature' || scope.unresolved.length > 0)) return { eligible: false, issues: [] };
-  const issues = collectCleanPassIssues({ ...opts, executionScope: scope });
-  if (scope && !issues.length) {
-    const { resolveCurrentScopeView } = require('./feature-track') as typeof import('./feature-track');
-    const { resolveWorkflowSpec, workflowForExistingRun } = require('../../workflow-loader') as typeof import('../../workflow-loader');
-    const { resolveProbeFrameworkRoot } = require('../../repo-layout') as typeof import('../../repo-layout');
-    const frameworkRoot = opts.frameworkRoot ?? resolveProbeFrameworkRoot(opts.projectRoot, path.resolve(__dirname, '../..'));
-    let workflow = opts.workflow ?? resolveWorkflowSpec(opts.projectRoot, { frameworkRoot });
-    if (!opts.workflow && opts.runId) workflow = workflowForExistingRun(workflow, loadGoalManifestFromRun(opts.projectRoot, opts.runId, { feature: opts.feature }), frameworkRoot, opts.projectRoot);
-    const view = resolveCurrentScopeView({ ...opts, frameworkRoot, workflow, previous: scope, currentRunId: opts.runId });
-    for (const phase of view.phase_chain) issues.push({ phase, condition: 'execution_scope', kind: 'needs_fix', detail: '当前义务尚无本次修复之后的有效证明' });
-  }
-  return { eligible: issues.length === 0, issues };
-}
-
-export function generateFeatureCompletion(opts: GenerateCompletionOptions): {
-  originalAbs: string;
-  projectionAbs: string;
-  completion: FeatureCompletion;
-} {
-  const runId = opts.runId ?? undefined;
-  const carrier = resolveEffectiveScopeSource(opts.projectRoot, opts.feature, runId);
-  const scope = carrier?.scope;
-  if (!scope && opts.executionScope) throw new Error('[feature-completion] 调用期候选不能替代真实出生范围');
-  // 完成链从**同一有效范围**派生：调用方传的是本轮 replay 链（可能因某次修订把阶段移入
-  // reused_phases 而少一段），而消费侧 inspectCompletionRecord 按 executionCompletionPhases
-  // 对账。两处必须同一事实，否则会生成一份自己就判 INVALID 的完成原件。
-  if (scope) opts = { ...opts, executionScope: scope, chain: executionCompletionPhases(scope) };
-  const completionGate = shouldGenerateFeatureCompletion(scope, {
-    ...opts,
-    runId,
-    currentRequirementSha: opts.currentRequirementSha ?? computeRunRequirementSha(opts.projectRoot, opts.feature, runId),
-  });
-  const issues = completionGate.issues;
-  if (!completionGate.eligible) {
-    const brief = issues.slice(0, 6).map((i) => `[${i.phase}] ${i.condition}: ${i.detail}`).join('；');
-    throw new Error(`[feature-completion] 非 clean_pass，禁止生成完成凭证：${brief || '范围目标或未决义务尚未闭合'}${issues.length > 6 ? '…' : ''}`);
-  }
-  const { projectRoot, feature } = opts;
-
-  const phases: CompletionPhaseRecord[] = opts.chain.map((phase) => {
-    const manifest = loadPhaseEvidenceManifest(projectRoot, feature, phase);
-    return {
-      phase,
-      run_id: opts.phaseRunIds[phase] ?? opts.runId ?? null,
-      attempt: opts.phaseAttempts?.[phase] ?? null,
-      gate_fingerprint: manifest?.manifest.environment.gate_fingerprint ?? null,
-      receipt_sha256: null,
-      evidence_manifest_aggregate: manifest?.manifest.aggregate_sha256 ?? null,
-      // D1 H2：feature 载体把阶段闭环指纹写进凭证，verify 侧与 summary 重算对账。
-      ...(carrier?.source === 'feature' ? { closure_fingerprint: readPhaseClosureFingerprint(projectRoot, feature, phase, opts.frameworkRoot) } : {}),
-    };
-  });
-
-  const art = (name: string): string | null => {
-    const r = resolveFeatureArtifact(projectRoot, feature, name);
-    return r.exists ? sha256File(r.actualPath) : null;
-  };
-  const attestation = loadReviewClosureAttestation(projectRoot, feature);
-
-  const completion: FeatureCompletion = {
-    schema_version: scope ? FEATURE_COMPLETION_SCHEMA_VERSION : LEGACY_COMPLETION_SCHEMA_VERSION,
-    feature,
-    generated_at: (opts.now ? opts.now() : new Date()).toISOString(),
-    run_id: opts.runId,
-    ...(carrier ? { scope_source: carrier.source } : {}),
-    workflow_track: opts.workflowTrack,
-    ...(scope ? { execution_scope_fingerprint: executionScopeFingerprint(scope),
-      // D2.6: how many revisions produced this effective scope — reconciled on verify.
-      // D1：feature 载体的修订记在冻结记录的 `revisions[]` 里，数的是同一件事。
-      scope_revision_count: runId
-        ? loadScopeRevisions(loadAuthoritativeRunEvents(opts.projectRoot, opts.feature, runId), loadFrozenExecutionScope(opts.projectRoot, opts.feature, runId)!, { projectRoot: opts.projectRoot, feature: opts.feature, runId }).length
-        : (readFeatureFrozenScope(opts.projectRoot, opts.feature)?.revisions.length ?? 0) } : {}),
-    chain: [...opts.chain],
-    artifact_hashes: {
-      spec_md: art('spec.md'),
-      acceptance_yaml: art('acceptance.yaml'),
-      contracts_yaml: art('contracts.yaml'),
-    },
-    requirement_sha256: computeRequirementSsotAggregate(projectRoot, feature, runId, opts.frameworkRoot),
-    review_attestation_aggregate: attestation?.inventory.aggregate_sha256 ?? null,
-    testing_source_aggregate: buildSourceInventory(projectRoot, { expectProductSources: false }).aggregate_sha256,
-    phases,
-    parent_run_id: opts.parentRunId ?? null,
-    supersedes: opts.supersedes ?? [],
-  };
-
-  const originalAbs = path.join(opts.runDirAbs, FEATURE_COMPLETION_FILENAME);
-  fs.mkdirSync(path.dirname(originalAbs), { recursive: true });
-  const text = JSON.stringify(completion, null, 2) + '\n';
-  const tmp = `${originalAbs}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, text, 'utf-8');
-  fs.renameSync(tmp, originalAbs);
-
-  const projection: CompletionProjection = {
-    schema_version: completion.schema_version,
-    original_path: path.relative(projectRoot, originalAbs).split(path.sep).join('/'),
-    original_sha256: crypto.createHash('sha256').update(text, 'utf-8').digest('hex'),
-  };
-  const projectionAbs = featureFilePath(projectRoot, feature, FEATURE_COMPLETION_FILENAME);
-  fs.mkdirSync(path.dirname(projectionAbs), { recursive: true });
-  fs.writeFileSync(projectionAbs, JSON.stringify(projection, null, 2) + '\n', 'utf-8');
-
-  return { originalAbs, projectionAbs, completion };
 }
 
 // ----------------------------------------------------------------------------
@@ -2187,7 +2026,7 @@ export interface VerifyCompletionOptions {
  * `closure_fingerprint`（`phase-closure-finalizer.ts:502`/`:746`：staged summary 的 sha256）同义。
  * 只有 `closure_commit` 合法的已闭环 summary 才给值——open 的阶段没有闭环可言。
  */
-function readPhaseClosureFingerprint(projectRoot: string, feature: string, phase: string, frameworkRoot?: string): string | null {
+export function readPhaseClosureFingerprint(projectRoot: string, feature: string, phase: string, frameworkRoot?: string): string | null {
   try {
     const abs = path.join(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), 'summary.json');
     if (!fs.existsSync(abs)) return null;
@@ -2235,6 +2074,7 @@ function featureCarrierPhaseLineageIssues(
  */
 export interface CompletionRecordInspection extends CompletionVerdict {
   completion?: FeatureCompletion;
+  currentDisposition?: import('./work-unit-completion').WorkUnitCompletion;
   /** 覆盖用的当前有效范围（1.2）：run 载体 = 该 run 有效范围；feature 载体 = 冻结记录最新有效范围；legacy 1.1 为 undefined。 */
   scope?: ExecutionScope;
   /** 记录值与当前阶段证据 / legacy 顶层绑定不符：交义务侧（按责任阶段），不是记录不可信。 */
@@ -2248,6 +2088,11 @@ export function inspectCompletionRecord(opts: VerifyCompletionOptions): Completi
   const reasons: string[] = [];
   const drift: CompletionRecordInspection['drift'] = [];
   const invalid = (reason: string, completion?: FeatureCompletion): CompletionRecordInspection => ({ verdict: 'INVALID', reasons: [reason], completion, drift: [], laterRuns: [] });
+  try {
+    const current = (require('./work-unit-completion') as typeof import('./work-unit-completion')).readWorkUnitCompletion(projectRoot, feature);
+    if (current) return { verdict: current.completionEligible ? 'VALID' : 'INVALID', reasons: current.reasons,
+      currentDisposition: current, drift, laterRuns: [] };
+  } catch (error) { return invalid(String(error)); }
   if (!Array.isArray(opts.expectedChain) || opts.expectedChain.length === 0) {
     return invalid('expectedChain 缺失——消费方必须独立解析 workflow 链，不得信凭证自报');
   }

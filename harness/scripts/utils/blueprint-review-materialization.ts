@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './component-blueprint-validator';
+import type { ComponentBlueprintValidationContext } from './component-blueprint-validator';
 import { asRecord } from './component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint } from './component-blueprint-path';
 import { collectBlueprintReviewInputs, reviewChangeUnitBindings } from './blueprint-review-inputs';
@@ -39,9 +39,8 @@ export function summarizeBlueprintReviewResults(...results: Array<BlueprintRevie
 }
 
 /** 展示写入独立于设计/施工判定：任何失败均返回诊断，不抛入原事务。 */
-export function materializeBlueprintReview(projectRoot: string, blueprintId: string, context: ComponentBlueprintValidationContext = {},
+export function materializeBlueprintReview(projectRoot: string, blueprintId: string, _context: ComponentBlueprintValidationContext = {},
   options: { requireTrustedSources?: boolean } = {}): BlueprintReviewResult {
-  if (isSmallBlueprintRequest(context)) return { path: blueprintReviewPath(projectRoot, blueprintId), status: 'not_applicable', writtenPaths: [], sourceGaps: [], reason: '小型请求只显示原蓝图摘要，不生成独立评审文档或完整准入。', rebuildCommand: '' };
   const target = blueprintReviewPath(projectRoot, blueprintId);
   const result: BlueprintReviewResult = { path: target, status: 'failed', writtenPaths: [], sourceGaps: [], rebuildCommand: blueprintReviewRebuildCommand(blueprintId) };
   const temporary = `${target}.tmp-${process.pid}-review`;
@@ -95,8 +94,7 @@ export function blueprintReviewDifferences(projection: string, source: ReturnTyp
   return reasons;
 }
 
-export function inspectBlueprintReview(projectRoot: string, blueprintId: string, context: ComponentBlueprintValidationContext = {}) {
-  if (isSmallBlueprintRequest(context)) return { path: blueprintReviewPath(projectRoot, blueprintId), status: 'not_applicable', sourceGaps: [], rebuildCommand: '', reasons: [] };
+export function inspectBlueprintReview(projectRoot: string, blueprintId: string) {
   const target = blueprintReviewPath(projectRoot, blueprintId);
   try {
     const source = loadBlueprintReviewSource(projectRoot, blueprintId);

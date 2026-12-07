@@ -2,6 +2,8 @@
 
 ### Requirement: Goal runner orchestrates feature phases deterministically
 
+The historical title refers to this capability's former phase path. A new original request or formal CU SHALL enter the common work-unit loop with its actual authorization, not a replay of a phase order.
+
 The system SHALL coordinate the original request through work units and one current-disposition loop in `GoalPhaseRuntime`. Each unit SHALL retain its dedicated author context and exact native session identity. Spec, plan, coding, review, UT and testing select applicable methods or check families; they SHALL NOT create a cold author queue or establish dispatch eligibility by phase closure. The same current disposition SHALL select authorized repair, executable checks, independent verification, concrete waiting or the satisfied endpoint.
 
 Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/verify-feature-completion.ts`
@@ -58,7 +60,9 @@ Enforcement: `harness/scripts/utils/goal-progress.ts`
 
 ### Requirement: Repair candidates carry signal-level identity and converge by cumulative one-shot accounting
 
-Repair candidates SHALL retain actual signal-level `item_fingerprint`, source, object and input identity. Those identities SHALL NOT be a per-item attempted quota or a one-shot author entitlement. The shared current disposition and existing completed-comparable evaluation SHALL determine repair, verification, waiting and semantic no-progress. New invoke IDs, timestamps, subjects or unchanged refusal text SHALL NOT manufacture progress or reset the comparison. A real corrective change still requires affected verification before completion.
+Historical diagnostic references remain readable in standalone checking. New work-unit continuation SHALL compare source promises, actual observations and closing conditions. A renamed finding or another issue number MUST NOT give a new repair opportunity.
+
+Standalone review diagnostics may retain their existing signal references. Work-unit comparison SHALL use the original promise, exact observation and its closing condition, with no requirement for an opinion ID, fingerprint or attempted-item allowance. New invocation IDs, timestamps or unchanged refusals do not create progress or new author eligibility. Real correction requires current affected verification.
 
 Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/repair-candidates.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
 
@@ -68,9 +72,11 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/rep
 
 ### Requirement: Candidate round repetition requires unchanged comparable repair inputs
 
+For new work the comparison SHALL concern current proof and the same real result. Stage-round fingerprints remain diagnostic history.
+
 Comparable repair inputs SHALL come from the existing actual request, accepted reports, effective evidence, authorization, acceptance and related-input snapshots. A changed source or newly verified material is not completion by itself. Only completed relevant verification after real feedback and a real author opportunity may establish progress or semantic no-progress through the existing evaluation. Cached replay, missing input sets, unknown results and unended native/tool calls SHALL NOT create a new comparable evaluation. No round-set exit, attempted-item quota or separate comparison ledger is introduced.
 
-Original input sets and hashes SHALL remain original; current bytes, mtime, HEAD, report prose or repeated IDs/timestamps SHALL NOT replace missing baselines. Independently established repairs SHALL remain visible beside read faults or environmental gaps. Actual refusal originals remain fully bound for independent reading; repeated semantically identical refusal rows do not create new opportunity.
+Existing actual tool and handback originals retain their original input and object bindings. Changes in current bytes, report text or timestamps cannot substitute for those originals. Independently established repairs SHALL remain visible beside read faults or environmental gaps. Actual refusal originals remain fully bound for independent reading; repeated semantically identical refusal rows do not create new opportunity.
 
 Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
 
@@ -93,6 +99,8 @@ Enforcement: `harness/scripts/utils/verify-feature-completion.ts`, `harness/scri
 - **THEN** the shared view names its real repair/verification duty or concrete missing condition, preserves other actionable findings and never falls through to a fabricated upstream PASS
 
 ### Requirement: Closure recovery precedes generic freshness rejection
+
+The staged closure transaction is a standalone method boundary. Recovery of a new work unit SHALL read the settled call and current original evidence.
 
 The real formal producer SHALL recognize a staged summary and published closure components only when they prove the same finalization, expected canonical path/hash, actual run/request and manifest binding. It SHALL finish only missing transaction steps idempotently before normal consumption. A closed-summary mismatch without existing runner-owned equivalence proof SHALL remain untrusted and require current authorized repair or verification; it MUST NOT publish a new executed-input binding for arbitrary current bytes. Summary closed words and mtime SHALL NOT synthesize a native end, phase PASS or lifecycle advancement.
 
@@ -118,23 +126,25 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goa
 
 ### Requirement: Goal birth freezes the normalized actual phase chain
 
-Fresh runs SHALL persist the normalized birth chain and immutable scope identity in the original manifest and `run_created` event. These are original scope/check metadata, not an author queue or permanent upper bound on current required work. Current active obligations and valid `scope_revised` facts SHALL determine applicable check families. Reused results remain valid only through their actual bindings; an invalidated or newly active authorized obligation SHALL be reconsidered through the same reader. Workflow edits alone SHALL NOT expand the original authorization or rewrite birth identity.
+This historical title describes old phase birth. A new work-unit birth SHALL bind the original request, actual authorization and exact applicable CU, without a mandatory former phase order.
+
+Fresh work-unit runs SHALL retain the original manifest identity and `run_created` inputs. Actual applicable checks derive from currently authorized promises and their evidence requirements. Reused results retain their actual bindings. An authorized obligation newly exposed during implementation uses the same fact reader without creating a phase order. Workflow edits alone SHALL NOT alter source authorization or the birth identity.
 
 Enforcement: `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/goal-phase-runtime.ts`
 
 #### Scenario: Definition work exposes an already required construction duty
-- **WHEN** a birth chain omitted a check temporarily while the original authorized obligation remained active
-- **THEN** the current shared view includes that duty when its real inputs become available without rewriting the birth chain or creating a same-named phase author
+- **WHEN** an already authorized result becomes concretely verifiable after the relevant candidate is available
+- **THEN** the current shared view includes that duty when its real inputs become available through the same work-unit loop
 
 ### Requirement: Fresh goal runs have one immutable birth contract
 
-Attended and detached fresh runs SHALL use `createGoalRun` after actual scope resolution. A real active construction duty with a source grant in the shared write boundary SHALL freeze the exact 40-hex Git HEAD before publication, even when definition gaps temporarily shorten the birth check chain. Future owner names without actual source authorization SHALL NOT require a construction baseline. Creation SHALL publish manifest then exactly one `run_created` binding original identity and the baseline digest. Resume and attach SHALL validate those original facts and MUST NOT invent a missing birth event or silently replace the original baseline.
+Attended and detached births SHALL persist one request or CU identity and the applicable canonical authority. Original manifest and `run_created` records remain the basis for resume and attach. Actual tools shall bind the inputs and baseline they use; no default phase order, scope transfer or HEAD-derived authorization is required for new work-unit construction.
 
 Enforcement: `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/utils/goal-manifest.ts`, `harness/scripts/goal-phase-runtime.ts`
 
-#### Scenario: A construction grant exists behind an unfinished definition
-- **WHEN** the original authorized scope includes an active implementation duty and actual source write domain while the birth chain currently contains only definition checks
-- **THEN** creation freezes the actual HEAD before the unit author is invoked
+#### Scenario: An authorization change cannot be inferred from a required result
+- **WHEN** a promise needs implementation outside the current write domain
+- **THEN** the runtime seeks an actual authorization and can continue independent in-scope work
 
 #### Scenario: A genuinely documentation-only request has no source grant
 - **WHEN** the actual original scope has no active construction source grant

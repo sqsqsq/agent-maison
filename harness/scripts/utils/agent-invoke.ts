@@ -383,12 +383,16 @@ export function withFrozenModelArguments(plan: HeadlessInvokePlan): HeadlessInvo
   return { ...plan, argv };
 }
 
+export function supportsProviderSessionResume(adapterName: string): boolean {
+  return ['codex', 'claude', 'deepseek-harness', 'opencode'].includes(adapterName);
+}
+
 export function providerSessionRebuildReason(adapterName: string, options: {
   previousAuthorization?: UnattendedContract;
   authorization?: UnattendedContract;
   instructionsChanged?: boolean;
 }): string | undefined {
-  if (!['codex', 'claude', 'deepseek-harness', 'opencode'].includes(adapterName)) return 'provider_session_resume_unsupported';
+  if (!supportsProviderSessionResume(adapterName)) return 'provider_session_resume_unsupported';
   const key = (value: UnattendedContract | undefined): string => JSON.stringify(value && {
     write_mode: value.write_mode, approval_mode: value.approval_mode,
     ...(value.allowed_tools === undefined ? {} : { allowed_tools: [...value.allowed_tools].sort() }),
@@ -420,9 +424,14 @@ export function providerSessionUnavailableReason(
   return undefined;
 }
 
+export function supportsNativeReadonlyInvocation(adapter?: string): boolean {
+  return adapter === 'codex' || adapter === 'claude' || adapter === 'deepseek-harness';
+}
+
 export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: AgentInvokeOptions): HeadlessInvokePlan {
-  const readonly = options.readonlyInvocation === true && ['codex', 'claude'].includes(plan.adapterName ?? '')
-    || plan.adapterName === 'deepseek-harness' && plan.readonlyInvocation === true;
+  const readonly = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
+    : options.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
+  if (options.readonlyInvocation && !readonly) throw new Error(`provider_authorization_unsupported: ${plan.adapterName ?? 'custom'} readonly invocation`);
   if (!options.authorization && !readonly) return plan;
   const argv = [...plan.argv];
   const authority = options.authorization;
@@ -1904,8 +1913,8 @@ export async function invokeAgentHeadless(
   const result = await spawnHeadlessAsync(plan, cwd, { ...opts, ...(Number.isFinite(invokeDeadline)
     ? { deadlineMs: invokeDeadline, timeoutMs: Math.max(1, invokeDeadline - Date.now()) } : {}) });
   if (opts?.readonlyInvocation || plan.readonlyInvocation) {
-    result.readonly_enforced = ['codex', 'claude'].includes(plan.adapterName ?? '')
-      || plan.adapterName === 'deepseek-harness' && plan.readonlyInvocation === true;
+    result.readonly_enforced = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
+      : opts?.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
     if (!result.readonly_enforced) result.readonly_diagnostic =
       '当前 adapter 未强制原生只读；调用方须以既有调用前后快照核对实际写入，不能据此签发通过。';
   }

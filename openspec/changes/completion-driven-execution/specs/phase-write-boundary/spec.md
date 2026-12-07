@@ -2,7 +2,7 @@
 
 ### Requirement: Work-unit authority follows artifact responsibility
 
-For work-unit calls the boundary SHALL derive writable source, test inputs and candidate artifacts from existing Skill I/O, profile and trusted scope. A phase name MUST NOT prevent the authorized author from repairing implementation and writing tests. Original requirements, shared published design, framework and formal result evidence MUST remain protected. Enforcement: phase-write-boundary.ts and repair-responsibility.ts.
+For work-unit calls the boundary SHALL derive writable source, test inputs and candidate artifacts from the actual authorized request or canonical CU, applicable design and project workspace. A phase name MUST NOT prevent the authorized author from repairing implementation and writing tests. Original requirements, shared published design, framework and formal result evidence MUST remain protected. Available write-mode, hooks and tool restrictions SHALL apply before action; actions requiring stronger protection wait for an authorized entry. Enforcement: phase-write-boundary.ts and repair-responsibility.ts.
 
 #### Scenario: The author writes code and test input
 - **WHEN** both changes belong to the existing authorized work unit

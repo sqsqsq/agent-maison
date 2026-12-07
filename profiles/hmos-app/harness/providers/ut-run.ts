@@ -149,18 +149,21 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   if (blocking) reject(blocking.message);
   const missingCarrier = inspected.typedGaps.find(gap => gap.kind === 'carrier');
   if (missingCarrier) reject(missingCarrier.message, 'capability_missing');
-  const groups = new Map<string, { name: string; srcPath: string; classes: Set<string>; count: number }>();
+  const groups = new Map<string, { name: string; srcPath: string; classes: Set<string>; count: number;
+    sources: Array<{ file: string; cases: string[] }> }>();
   for (const [file, module] of inspected.cases) {
     const source = ctx.request.sourceContents.find(item => item.path === file)?.content;
     const classes = hypiumClassNames(source ?? '');
     if (!classes.length) reject(`${file} 缺少字符串字面量 Hypium 组名，请用 describe('group_name', …)`);
     const invalid = classes.find(name => !isHypiumClassName(name));
     if (invalid !== undefined) reject(`${file} 的 Hypium 组名 ${JSON.stringify(invalid)} 非法，仅允许 ASCII 字母、数字及 ._-`);
-    const count = extractUtItBlocks(source ?? '').length;
-    if (!count) reject(`${file} 缺少可执行的 Hypium it(...) 用例`);
-    const group = groups.get(module.name) ?? { ...module, classes: new Set<string>(), count: 0 };
+    const cases = extractUtItBlocks(source ?? '').map(test => test.name);
+    if (!cases.length) reject(`${file} 缺少可执行的 Hypium it(...) 用例`);
+    const group = groups.get(module.name) ?? { ...module, classes: new Set<string>(), count: 0, sources: [] };
     for (const name of classes) { if (group.classes.has(name)) reject(`duplicate selected UT class: ${name}`); group.classes.add(name); }
-    group.count += count; groups.set(module.name, group);
+    group.count += cases.length;
+    group.sources.push({ file, cases });
+    groups.set(module.name, group);
   }
   if (!groups.size) reject('no selected UT module');
   const selection = resolveProductSelection({ projectRoot: ctx.projectRoot, purpose: 'ut' });
@@ -222,7 +225,9 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     const external = result.toolMissing || result.skippedByEnv ? 'capability_missing' : diagnosis?.blockingClass === 'externalBlocked' ? diagnosis.failureKind : undefined;
     checks.push({ id: 'request_ut_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : external ? 'SKIP' : 'FAIL', description: '指定 Hypium 类的原生执行', details: group.name + ': requested=' + group.count + '; actual=' + (result.testResult?.total ?? 0) + (reused ? '; reused_by_execution_key' : '') + '\n' + result.logExcerpt,
       ...(external ? { failure_kind: external, blocking_class: 'externalBlocked' } : diagnosis ? { failure_kind: diagnosis.failureKind, blocking_class: diagnosis.blockingClass } : {}),
-      ...(ok ? {} : { suggestion: diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
+      ...(ok ? { structured: { request_ut_sources: group.sources },
+        affected_files: [path.relative(ctx.projectRoot, resultFile).replace(/\\/g, '/')] }
+        : { suggestion: diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
     evidence_paths.push(resultFile);
     if (fs.existsSync(nativeLog)) evidence_paths.push(nativeLog);
     const buildLog = path.join(runDir, 'hvigor-build.' + group.name + '.log');

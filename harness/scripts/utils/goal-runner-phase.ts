@@ -204,6 +204,11 @@ export interface GoalRunEvent {
   author_tool_evidence_sha256?: string;
   author_tool_device?: { serial: string | null; target_kind: string | null; session_id: string | null };
   provider_session_id?: string;
+  readonly_enforced?: boolean;
+  independent_output_sha256?: string;
+  candidate_sha256?: string;
+  work_unit_evidence_tool?: string;
+  work_unit_tool_result?: import('./work-unit-tools').WorkUnitToolObservation;
   interrupted?: boolean;
   command?: string;
   handoff_request?: import('./session-execution-handoff').HandoffReference;

@@ -549,7 +549,7 @@ function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExe
     const { request } = issued;
     const { phase, projectRoot, owner } = request.context;
     const authorPhase = (phase === 'initial-design-author' && request.purpose === 'author')
-      || (phase === 'work-unit-author' && !request.purpose && request.write_boundary?.executionRole === 'author');
+      || (phase === 'work-unit-author' && request.write_boundary?.executionRole === 'author');
     const binding = readPhaseBinding(runDir, issued, events);
     const windows = phaseWriteWindows(request.pre_snapshot!, binding, post,
       authorPhase ? { projectRoot, events, invokeId: request.invoke_id, owner, phase } : undefined);
@@ -561,6 +561,41 @@ function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExe
 export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
   events: readonly GoalRunEvent[]) {
   return readSessionWriteWindowEvidence(runDir, issued, post, events)?.windows ?? null;
+}
+
+export function hasReadonlySnapshotScope(request?: SessionExecutionRequest): boolean {
+  return request?.write_boundary?.executionRole === 'verifier' && request.snapshot_options?.wholeProject === true
+    && request.snapshot_options.strictRead === true && !!request.pre_snapshot && request.pre_snapshot.failureReason === null;
+}
+
+export function cleanReadonlyWriteWindow(windows: ReturnType<typeof phaseWriteWindows> | null): boolean {
+  return windows?.kind === 'checked' && !windows.beforeBinding.length && !windows.returned.length;
+}
+
+export function readIndependentProcessOutcome(runDir: string, issued: IssuedSessionExecution, end: GoalRunEvent) {
+  if (!end.independent_output_sha256) return;
+  const bytes = fs.readFileSync(path.join(runDir, path.dirname(issued.reference.path), 'design-result.json'));
+  if (end.independent_output_sha256 !== 'sha256:' + digest(bytes)) return;
+  const { outcome } = JSON.parse(bytes.toString('utf8')) as { outcome?: import('./design-repair-unattended').DesignRepairInvokeOutcome };
+  return outcome?.invokeId === issued.request.invoke_id ? outcome : undefined;
+}
+
+/** A verifier return can use the invocation's original write window when the CLI cannot enforce read-only tools. */
+export function verifiedReadonlyReturn(runDir: string, issued: IssuedSessionExecution, end: GoalRunEvent,
+  events: readonly GoalRunEvent[]): boolean {
+  const { request } = issued;
+  if (request.write_boundary?.executionRole !== 'verifier'
+    || events.some(event => event.invoke_id === request.invoke_id && event.type === 'phase_write_violation')) return false;
+  const settled = events.find(event => event.type === 'agent_process_settled' && event.invoke_id === request.invoke_id);
+  if (end.handoff_report && (!settled || !invocationCompleted({ ...settled, exitCode: settled.exit_code }))) return false;
+  const nativeReadonly = end.handoff_report ? settled?.readonly_enforced === true : end.readonly_enforced === true;
+  if (nativeReadonly) return true;
+  if (!hasReadonlySnapshotScope(request)) return false;
+  try {
+    const outcome = !end.handoff_report && readIndependentProcessOutcome(runDir, issued, end);
+    const post = end.handoff_report ? acceptedSessionReport(runDir, issued, events)?.postSnapshot : outcome && outcome.ok && outcome.postSnapshot;
+    return !!post && cleanReadonlyWriteWindow(readSessionWriteWindows(runDir, issued, post, events));
+  } catch { return false; }
 }
 
 function reportArchivePath(runDir: string, issued: IssuedSessionExecution): string {
@@ -693,6 +728,9 @@ export function acceptSessionExecution(input: {
         violations: violations.map(write => ({ path: write.path, how: write.how, violation: write.violation, window: write.window, authority_confirmed: write.authority_confirmed,
           pre_sha256: write.preSha256, post_sha256: write.postSha256, owner: write.owner, roles: write.roles })),
       });
+    }
+    if (!rejectedWrites && hasReadonlySnapshotScope(issued.request) && nativeEnd?.readonly_enforced !== true && !cleanReadonlyWriteWindow(windows)) {
+      rejectedWrites = windows.kind === 'unverifiable' ? windows.reason : '独立交回的当前前后像有变化，不能采信。';
     }
     if (windows.kind === 'checked') {
       const writes = classifyPhaseInvocationChanges(boundary, report.phase, windows.returned, { events, invokeId: issued.request.invoke_id });

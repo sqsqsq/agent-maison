@@ -2,6 +2,8 @@
 
 ### Requirement: Execution scope has one authority and preserves obligations
 
+New work-unit scope SHALL come from the original request, current genuine authorization and the applicable canonical design or CU. This section's frozen phase-scope schema governs historical records and explicit phase tooling. Both paths SHALL honor actual user constraints and preserve the original promises.
+
 新协议 SHALL 区分 required / not_applicable / unknown、已有满足依据、执行可用性与完成证据；失败、manual、超时或设备离线 MUST NOT 消除义务或生成 PASS。零设备义务 SHALL 根据有效验收内容的同一分层规则判定，不强制物理 acceptance.yaml；performance 只有确需设备证明时才触发设备义务。
 
 feature.yaml.execution_scope MUST 仅为运行前候选。完整 Feature 交付 MUST 有唯一的冻结范围权威：本次关联的 run 存在时以该 run 的**有效范围**（出生 + 已应用 scope_revised）为权威。首次执行任一 feature phase 且无任何权威时，MUST 由机器从候选冻结一次；权威缺失或损坏（有阶段报告却无任一权威，或记录声明已转入某 run 而该 run 不存在/损坏）MUST 明确报错，MUST NOT 回退候选或选边。manifest.execution_scope 与 phase_chain MUST 保持出生值并绑定出生事实，运行期消费方 MUST 读有效范围。恢复 MUST 读取有效范围；显式 runId 的 manifest 缺失/损坏 MUST NOT 回退候选。全复用只核验真实既有完成记录，不造空链假 run。

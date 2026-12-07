@@ -52,6 +52,9 @@ import { setupMinimalHost } from '../utils/existing-goal-delivery-fixture';
 import { inferRepoLayout } from '../../repo-layout';
 import { clearFrameworkConfigCache } from '../../config';
 import { withRuntimeTest } from '../utils/runtime-test-control';
+import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { readGoalVisualProviderEnv } from '../../scripts/utils/phase-state';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 
@@ -605,139 +608,27 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: 't3 runner 启动 smoke：UI blind 不再等待授权，直接交 requirement/capability 链裁决',
+    name: 'UI blind proceeds to the original author and the selected visual provider reaches the real invocation',
     run: async () => {
-      const roots: string[] = [];
-      const prevArgv = process.argv;
-      const prevCwd = process.cwd();
-      const prevTrustDir = process.env.MAISON_GOAL_CHECKPOINT_DIR;
-
-      const prepareUiBlindHost = (feature: string): string => {
-        const root = setupMinimalHost(feature);
-        roots.push(root);
-        const specAbs = path.join(root, 'doc', 'features', feature, 'spec', 'spec.md');
-        fs.writeFileSync(specAbs, '```yaml\nui_change: new_or_changed\n```\n', 'utf-8');
-        const { spawnSync } = require('child_process') as typeof import('child_process');
-        spawnSync('git', ['add', '-A'], { cwd: root, encoding: 'utf-8' });
-        spawnSync('git', ['commit', '-qm', 'ui'], { cwd: root, encoding: 'utf-8' });
-        writeLocalConfig(root, {
-          schema_version: '1.0',
-          agent_adapter: 'cursor',
-          vision: { image_input_override: 'none' },
+      for (const withProvider of [false, true]) {
+        const original = await runOriginalAuthor({
+          feature: withProvider ? 'visual-binding-provider' : 'visual-binding-unset',
+          requirement: UI_REQ, adapter: 'cursor', withProvider,
+          invoke: () => ({
+            exitCode: 2, stdout: '', stderr: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5',
+            command: 'controlled native launcher',
+            spawn_error: { code: 'maison_guardian_containment_failed', message: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5' },
+          }),
         });
-        return root;
-      };
-
-      const newestReportDir = (root: string, feature: string): string => {
-        const runsDir = path.join(root, 'doc', 'features', feature, 'goal-runs');
-        const runs = fs.readdirSync(runsDir).filter(n => !n.startsWith('.'));
-        assert(runs.length > 0, `${feature}: 须创建可监控 run`);
-        const newest = runs
-          .map(n => ({ n, t: fs.statSync(path.join(runsDir, n)).mtimeMs }))
-          .sort((a, b) => a.t - b.t)
-          .slice(-1)[0].n;
-        return path.join(runsDir, newest);
-      };
-
-      const executorEnvs: Array<Record<string, string>> = [];
-      const installSeams = (root: string): void => {
-        __testing_setRepoLayout({
-          kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '',
-        } as ReturnType<typeof inferRepoLayout>);
-        __testing_setInvokeAgent((async (_plan: unknown, _cwd: string, options: { extraEnv?: Record<string, string> }) => {
-          executorEnvs.push({ ...options.extraEnv });
-          return {
-            exitCode: 2,
-            stdout: '',
-            stderr: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5（t7 smoke）\n',
-            command: 'fake-guardian',
-            spawn_error: {
-              code: 'maison_guardian_containment_failed',
-              message: '[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5',
-            },
-          };
-        }) as never);
-        __testing_setRunHarnessPhase((async () => {
-          throw new Error('t7 startup smoke 不得进入 harness');
-        }) as never);
-        __testing_setDeviceReadinessGate((() => ({
-          env: { HARNESS_HDC_TARGET: 'fake-device', MAISON_DEVICE_TARGET_KIND: 'physical' },
-          target: { serial: 'fake-device', targetKind: 'physical' as const },
-          notes: ['t7 smoke seam'],
-        })) as never);
-        __testing_setValidateReceipt((() => ({
-          status: 'passed' as const,
-          receipt_path: 'unused',
-          exit_code: 0,
-        })) as never);
-        process.chdir(root);
-        process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, 'trust-cp');
-        clearFrameworkConfigCache();
-      };
-
-      const freshArgs = (feature: string, extra: string[] = []): string[] => [
-        'node', 'goal-runner.ts',
-        '--feature', feature,
-        '--requirement', UI_REQ,
-        '--start', 'spec', '--end', 'spec',
-        '--adapter', 'cursor',
-        '--foreground-ok', '--force',
-        ...extra,
-      ];
-
-      try {
-        // UI + primary blind + 无 provider：不再进入人工授权门；本例为非 hard pixel，
-        // 因而越过 capability preflight，随后由注入的正式 invoke 硬失败收口。
-        const deniedFeature = 't7-blind-denied';
-        const deniedRoot = prepareUiBlindHost(deniedFeature);
-        fs.mkdirSync(path.join(deniedRoot, 'app'), { recursive: true });
-        installSeams(deniedRoot);
-        process.argv = freshArgs(deniedFeature);
-        assert.strictEqual(await withRuntimeTest({ root: deniedRoot }, () => goalMain()), 1);
-        const deniedDir = newestReportDir(deniedRoot, deniedFeature);
-        const deniedEvents = readEvents(deniedDir);
-        assert(
-          !deniedEvents.some(e => e.type === 'phase_halt' && e.halt_reason === 'blind_visual_authorization_required'),
-          'blind capability 不得再创建人工授权 halt',
-        );
-        assert.strictEqual(
-          deniedEvents.filter(e => e.type === 'agent_invoke_start').length,
-          1,
-          '非严格视觉需求应直接进入正式 phase invoke',
-        );
-        const deniedManifest = JSON.parse(fs.readFileSync(path.join(deniedDir, 'manifest.json'), 'utf-8')) as Record<string, unknown>;
-        assert.strictEqual(deniedManifest.allow_blind_visual, undefined, '新 manifest 不得写盲跑授权键');
-
-        // 合法 provider 同样进入正式 phase；provider 本身不在本 smoke 调用。
-        const providerFeature = 't7-provider-allowed';
-        const providerRoot = prepareUiBlindHost(providerFeature);
-        fs.mkdirSync(path.join(providerRoot, 'app'), { recursive: true });
-        installSeams(providerRoot);
-        process.argv = freshArgs(providerFeature, [
-          '--visual-adapter', 'claude', '--visual-model', 'smoke-vision-model',
-          '--visual-provider', 'anthropic', '--visual-model-config', path.join(providerRoot, 'native-claude/settings.json'),
-        ]);
-        assert.strictEqual(await withRuntimeTest({ root: providerRoot }, () => goalMain()), 1);
-        const providerDir = newestReportDir(providerRoot, providerFeature);
-        const providerEvents = readEvents(providerDir);
-        assert(!providerEvents.some(e => e.halt_reason === 'blind_visual_authorization_required'), '不得存在已退役的 blind 授权门');
-        assert.strictEqual(providerEvents.filter(e => e.type === 'agent_invoke_start').length, 1, '合法 provider 后须进入正式 phase invoke');
-        const providerManifest = JSON.parse(fs.readFileSync(path.join(providerDir, 'manifest.json'), 'utf-8')) as Record<string, unknown>;
-        assert.strictEqual(providerManifest.allow_blind_visual, undefined, 'provider 路径不应伪造 blind 授权');
-        assert.deepStrictEqual(providerManifest.visual_provider_pin, { adapter: 'claude', model: 'smoke-vision-model',
-          provider: 'anthropic', config_source: path.join(providerRoot, 'native-claude/settings.json') });
-        assert.strictEqual(executorEnvs.at(-1)?.MAISON_GOAL_VISUAL_PROVIDER_ADAPTER, 'claude');
-        assert.deepStrictEqual(require('../../scripts/utils/phase-state').readGoalVisualProviderEnv(executorEnvs.at(-1)), providerManifest.visual_provider_pin,
-          'detached 执行者自检必须继承与正式 gate 相同的完整视觉绑定');
-      } finally {
-        __testing_resetGoalRunnerSeams();
-        process.argv = prevArgv;
-        if (prevTrustDir === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
-        else process.env.MAISON_GOAL_CHECKPOINT_DIR = prevTrustDir;
-        try { process.chdir(prevCwd); } catch { /* ignore */ }
-        for (const root of roots) {
-          try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-        }
+        assert.equal(original.code, 1);
+        assert.equal(original.calls.length, 1, JSON.stringify(original.events.slice(-4)));
+        assert.equal(original.events.filter(e => e.type === 'agent_invoke_start').length, 1);
+        assert(!original.events.some(e => e.halt_reason === 'blind_visual_authorization_required' || e.type === 'harness_start'));
+        assert.equal(original.events.at(-1)?.halt_reason, 'adapter_cli_hard_failure');
+        assert(!('allow_blind_visual' in original.manifest));
+        assert.deepEqual(readGoalVisualProviderEnv(original.calls[0]), original.manifest.visual_provider_pin,
+          'the real author invocation must use the same optional visual binding as its source manifest');
+        if (withProvider) assert.equal(original.manifest.visual_provider_pin?.model, 'smoke-vision-model');
       }
     },
   },
@@ -816,6 +707,57 @@ function modelOf(plan: unknown): string | null {
   const i = argv.indexOf('--model');
   return i >= 0 ? argv[i + 1] ?? null : null;
 }
+
+async function runOriginalAuthor(options: {
+  feature: string;
+  requirement: string;
+  adapter: 'cursor' | 'deepseek-harness';
+  withProvider?: boolean;
+  invoke: () => Awaited<ReturnType<InvokeFnType>>;
+}) {
+  const root = setupMinimalHost(options.feature);
+  const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+  const originalExpectations = observations.readIndependentRequestExpectations;
+  const calls: Array<Record<string, string>> = [];
+  try {
+    const configFile = path.join(root, 'framework.config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, active_workflow: 'obligation-driven',
+      project_profile: { name: 'hmos-app' }, materialized_adapters: [options.adapter] }));
+    clearFrameworkConfigCache();
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(root, '.trust');
+    writeLocalConfig(root, { schema_version: '1.0', agent_adapter: options.adapter, vision: { image_input_override: 'none' } });
+    // This regression starts after the independently verified source read.
+    Object.assign(observations, { readIndependentRequestExpectations: () => ({
+      items: [{ source_ref: '#requirement', initial_state: '已有应用', action: '执行请求',
+        expected_result: '打开请求页面', close_condition: '按原请求核对应页面' }],
+      interpretations: [], sources: [], invokeId: 'source-proof', providerSessionId: 'independent-source',
+    }) });
+    const visualProviderPin = options.withProvider ? { adapter: 'claude', model: 'smoke-vision-model',
+      provider: 'anthropic', config_source: path.join(root, 'native-claude/settings.json') } as const : undefined;
+    const { manifest, runDir } = prepareInitialDesignRun({ projectRoot: root, frameworkRoot: REPO_ROOT, feature: options.feature,
+      requirement: options.requirement, adapter: options.adapter, visualProviderPin });
+    __testing_setInvokeAgent(async (_plan, _cwd, invocation) => {
+      calls.push({ ...invocation?.extraEnv });
+      return options.invoke();
+    });
+    const code = await withRuntimeTest({ root }, () => new GoalPhaseRuntime({
+      args: ['--feature', options.feature, '--resume', manifest.run_id, '--foreground-ok'],
+      layout: { kind: 'standalone', projectRoot: root, frameworkRoot: REPO_ROOT, frameworkRel: '' },
+      authorization: { mode: 'goal_mode', autonomyAuthorized: true },
+    }).run());
+    return { code, calls, manifest, events: loadAuthoritativeEvents(path.join(runDir, 'events.jsonl')) };
+  } finally {
+    Object.assign(observations, { readIndependentRequestExpectations: originalExpectations });
+    __testing_resetGoalRunnerSeams();
+    clearFrameworkConfigCache();
+    if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
+    else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 
 interface ModelChainProbe {
   exitCode: number;
@@ -919,33 +861,25 @@ function backdateSession(reportDir: string, consumedMs: number): void {
 
 cases.push(
   {
-    name: 'DSH 缺凭据经正式 Goal 调用立即停为外部硬失败：内容重试 0、总调用仍计 1',
+    name: 'DSH missing credentials stop the original delivery after one transport attempt without product or test work',
     run: async () => {
-      const feature = 'dsh-missing-credential';
-      const root = modelHost(feature, undefined, false);
-      try {
-        // 复用生产 runner 的调用传输缝；硬失败分类本身不按 adapter 分叉。
-        const result = await runModelChain({
-          root, feature, ui: false, args: REQ_ARGS('更新纯文本说明，无 UI 改动'),
-          formal: () => ({
-            exitCode: 1, stdout: '', stderr: DSH_MISSING_CREDENTIAL, command: 'dsh --profile headless',
-          }),
-        });
-        assert.notStrictEqual(result.exitCode, 0);
-        assert.strictEqual(result.formalModels.length, 1);
-        const halt = result.events.find(e => e.type === 'phase_halt' && e.halt_reason === 'adapter_cli_hard_failure');
-        assert(halt, JSON.stringify(result.events.map(e => e.type)));
-        assert.match(String(halt.halt_guidance), /所选模型来源要求的密钥/);
-        assert(!result.events.some(e => e.type === 'harness_start'), '缺产物不应再触发 harness 内容判定');
-        assert(!result.events.some(e => e.type === 'phase_verdict'), '不得产生内容 retry 裁决');
-        const budget = resolveResumedBudget(loadAuthoritativeEvents(path.join(result.reportDir, 'events.jsonl')));
-        assert.strictEqual(budget.totalTurns, 1, '实际调用不能从总预算抹掉');
-        assert(budget.priorActiveMs > 0, '实际活跃时间仍须记账');
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
+      const result = await runOriginalAuthor({ feature: 'dsh-missing-credential',
+        requirement: '更新纯文本说明，无 UI 改动', adapter: 'deepseek-harness',
+        invoke: () => ({ exitCode: 1, stdout: '', stderr: DSH_MISSING_CREDENTIAL, command: 'dsh --profile headless' }),
+      });
+      assert.equal(result.code, 1);
+      assert.equal(result.calls.length, 1, JSON.stringify(result.events.slice(-5)));
+      const halt = result.events.find(event => event.type === 'run_end');
+      assert.equal(halt?.halt_reason, 'adapter_cli_hard_failure', JSON.stringify(result.events.slice(-5)));
+      assert(halt && 'halt_guidance' in halt);
+      assert.match(String(halt.halt_guidance), /所选模型来源要求的密钥/);
+      assert(!result.events.some(event => event.type === 'harness_start' || event.type === 'phase_verdict'));
+      const activity = resolveResumedBudget(result.events);
+      assert.equal(activity.totalTurns, 1);
+      assert(activity.priorActiveMs > 0, 'failed actual native invocation still records active time');
     },
   },
+
   {
     name: 'P3 A8①：型号由用户显式钉死 → 不替换，交还并写明用户钉死；实际调用的型号只有钉值',
     run: async () => {

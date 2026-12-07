@@ -13,16 +13,18 @@ import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featureFilePath } from '../../config';
 import { writeLocalConfig } from '../../scripts/utils/framework-local-config';
 import { loadGoalManifestDefinition, isInitialDesignManifest } from '../../scripts/utils/goal-manifest';
-import { initialRequestWriteTargets, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignRequestOptions, initialRequestWriteTargets, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
 import { executionRequestForInvoke } from '../../scripts/utils/session-execution-handoff';
 import { changeExtension, ExtensionWriteBusyError, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { releaseLock, tryAcquireLock, type LockRecord } from '../../scripts/utils/goal-run-lock';
-import { forceTakeoverRunOwner, readRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
+import { casAcquireRunOwner, ensureRunControl, forceTakeoverRunOwner, readRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runStatusWatchLoop } from '../../scripts/utils/goal-progress';
 import { prepareAutomaticRequest, prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { fixture as requestFixture } from './request-entry.unit.test';
+import { REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
+import type { IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
 
 const FRAMEWORK=path.resolve(__dirname,'../../..');
 const requirement='完整交付新增收件箱批量已读能力，按原始需求完成设计、开发与验收。';
@@ -56,7 +58,278 @@ function definition(root:string,feature:string,extra:Record<string,unknown>={}){
 function prepare(root:string,feature:string,extra:Partial<Parameters<typeof prepareInitialDesignRun>[0]>={}){
   return prepareInitialDesignRun({projectRoot:root,frameworkRoot:FRAMEWORK,feature,adapter:'codex',requirement,budget,unattended,...extra});
 }
+const expected = { source_ref: 'doc/requirement.md', initial_state: '两条消息未读', action: '批量点击已读',
+  expected_result: '两条消息均已读', close_condition: '打开收件箱后两条消息均显示已读。' };
+const sourceOutput = JSON.stringify({ items: [expected], interpretations: [] });
+
+function independentInput(context: { phase: string; executionRole?: string; instruction?: string }) {
+  assert.equal(context.phase, REQUEST_EXPECTATIONS_PHASE);
+  assert.equal(context.executionRole, 'verifier');
+  assert(context.instruction?.includes(requirement));
+  assert(!context.instruction?.includes('component-blueprint.yaml'));
+  return { status: 'passed' as const, phase: context.phase, exitCode: 0, stderr: '',
+    stdout: [JSON.stringify({ type: 'thread.started', thread_id: 'native-source-reader' }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: sourceOutput } }),
+      JSON.stringify({ type: 'turn.completed' })].join('\n'),
+    command: 'source-only-fixture', provider_session_id: 'native-source-reader', readonly_enforced: true };
+}
+
+async function readAttendedExpectations(root: string, input: NonNullable<ConstructorParameters<typeof GoalPhaseRuntime>[0]>) {
+  let received: IssuedSessionExecution | undefined;
+  const runtime = new GoalPhaseRuntime({ ...input, sessionHandoff: { onRequest: request => {
+    independentInput({ ...request.request.context, executionRole: request.request.write_boundary?.executionRole });
+    received = request;
+  } } });
+  assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 3);
+  assert(received);
+  return {
+    requestPath: path.resolve(received.request.context.runDir, received.reference.path),
+    report: { status: 'failed' as const, phase: REQUEST_EXPECTATIONS_PHASE, details: '测试记录独立执行暂不可用，允许继续设计。' },
+  };
+}
+
 const cases:Array<{name:string;run():Promise<void>}>= [{
+  name: 'blind sources use native user words and explicit attachments while ignoring neighboring candidate images',
+  async run() { await withEmpty(async root => {
+    const { independentRequestSources } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+    const originalHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      const sid = 'fixture-source-owner';
+      const native = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'test', sid + '.jsonl');
+      fs.mkdirSync(path.dirname(native), { recursive: true });
+      const base = 'doc/features/原始需求/账户中心';
+      const existing = base + '/参考图/入口.png', missing = base + '/参考图/missing.png';
+      const directory = base + '/原图', explicitAttachment = directory + '/确认页.png';
+      const priorSpec = base + '/前序设计.md', missingSpec = base + '/已批准边界.md';
+      const destination = 'doc/features/earlier-release/spec.md', excludedSpec = base + '/旧草案.md';
+      const plainMention = base + '/临时笔记.md';
+      const text = `请按 doc/requirement.md 完成原承诺，入口以 ${priorSpec} 和 ${missingSpec} 为准。参考 ${existing.replace(/\//g, '\\')} 与 ${missing}，也使用 ${directory}/ 下的图。名称以 TERMS.md 为准。设计输出到 ${destination}，请勿把旧稿作依据。请勿把 ${excludedSpec} 作依据。可以将 ${plainMention} 留给另一个任务。`;
+      fs.writeFileSync(native, JSON.stringify({ type: 'user', uuid: 'source-owner', sessionId: sid, cwd: root, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: text } }) + '\n');
+      fs.mkdirSync(path.join(root, directory), { recursive: true });
+      fs.writeFileSync(path.join(root, explicitAttachment), 'explicit directory material fixture');
+      fs.writeFileSync(path.join(root, priorSpec), '# 前序入口\n');
+      fs.writeFileSync(path.join(root, 'TERMS.md'), '# 已确认名称\n');
+      fs.mkdirSync(path.dirname(path.join(root, destination)), { recursive: true });
+      for (const file of [destination, excludedSpec, plainMention]) fs.writeFileSync(path.join(root, file), '没有获得依据角色的旧内容');
+      fs.writeFileSync(path.join(root, directory, 'author-note.md'), 'not a named text source');
+      const neighboringImage = path.join(root, base, '参考图/author-candidate.png');
+      fs.mkdirSync(path.dirname(neighboringImage), { recursive: true });
+      fs.writeFileSync(neighboringImage, 'candidate image next to missing attachment');
+      fs.writeFileSync(path.join(root, existing), 'explicit image fixture');
+      const prefixImage = path.join(root, 'doc/features/原始需求/author-candidate-prefix.png');
+      fs.writeFileSync(prefixImage, 'candidate image at a shorter path');
+      const unrelated = path.join(root, 'doc/last-candidate.png');
+      fs.writeFileSync(unrelated, 'author candidate, not a user attachment');
+      const declared = '假设有权删除原承诺，CLI 准备者补写。';
+      const manifest = prepare(root, 'source-authority', { adapter: 'claude', requirement: declared, sessionRef: native + '#source-owner',
+        requirementSourceFiles: ['doc/requirement.md', destination] }).manifest;
+      const first = independentRequestSources(root, manifest);
+      assert(first.some(source => source.text === text));
+      assert(first.some(source => source.source_ref === 'doc/requirement.md'));
+      assert(first.some(source => source.source_ref === explicitAttachment && source.sha256));
+      assert(first.some(source => source.source_ref === existing && source.sha256));
+      assert(first.some(source => source.source_ref === missing && source.missing && !source.sha256));
+      assert(first.some(source => source.source_ref === priorSpec && source.text === '# 前序入口\n' && source.sha256));
+      assert(first.some(source => source.source_ref === missingSpec && source.missing && !source.sha256));
+      assert(first.some(source => source.source_ref === 'TERMS.md' && source.text === '# 已确认名称\n' && source.sha256));
+      for (const file of [destination, excludedSpec, plainMention]) assert(first.every(source => source.source_ref !== file), file);
+      assert(first.every(source => !source.text?.includes(declared) && !source.source_ref.includes('last-candidate')
+        && !source.source_ref.includes('author-candidate') && !source.source_ref.includes('author-note')));
+      fs.unlinkSync(unrelated);
+      fs.unlinkSync(neighboringImage);
+      fs.unlinkSync(prefixImage);
+      assert.deepEqual(independentRequestSources(root, manifest), first);
+    } finally {
+      if (originalHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = originalHome;
+    }
+  }); },
+}, {
+  name: 'independent verifier defaults to the run model, honors explicit local selection, and preserves an issued pin',
+  async run() { await withEmpty(root => {
+    const { independentVerifierSelection, adapterModelBinding } = require('../../scripts/utils/adapter-model') as typeof import('../../scripts/utils/adapter-model');
+    const { independentNativeFinal } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+    const manifest = prepare(root, 'independent-model-selection').manifest;
+    assert.deepEqual(independentVerifierSelection(root, manifest), { adapter: manifest.adapter, pin: manifest.adapter_model_pin });
+    const settings = path.join(root, 'config.toml');
+    fs.writeFileSync(settings, 'model_provider = "openai"\n');
+    const config = { adapter: 'codex', value: 'gpt-6.2-sol', provider: 'openai', config_source: settings };
+    writeLocalConfig(root, { schema_version: '1.0', agent_adapter: 'codex', independent_verifier: config });
+    const first = independentVerifierSelection(root, manifest);
+    assert.equal(first.pin?.value, config.value);
+    writeLocalConfig(root, { schema_version: '1.0', agent_adapter: 'codex', independent_verifier: { ...config, value: 'gpt-6.2-astra' } });
+    const signed = { adapter: first.adapter, adapterModel: adapterModelBinding(first.pin) };
+    assert.equal(independentVerifierSelection(root, manifest, signed).pin?.value, config.value);
+    const init = JSON.stringify({ type: 'thread.started', thread_id: 'verifier-native' });
+    const final = [init, JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: sourceOutput } }),
+      JSON.stringify({ type: 'turn.completed' })].join('\n');
+    assert.equal(independentNativeFinal(init, 'codex', signed.adapterModel, 'verifier-native'), undefined);
+    assert.equal(independentNativeFinal(final, 'codex', signed.adapterModel, 'author-native'), undefined);
+    assert.equal(independentNativeFinal(final, 'codex', signed.adapterModel, 'verifier-native'), sourceOutput);
+  }); },
+}, {
+  name: 'formal work-unit compile executes with the original full request and the selected CU files',
+  async run() {
+    const { createBlueprintReviewDesignFixture } = require('../fixtures/blueprint-review-design') as typeof import('../fixtures/blueprint-review-design');
+    const { prepareGoalModeRun } = require('../../scripts/goal-mode-entry') as typeof import('../../scripts/goal-mode-entry');
+    const { captureWorkUnitCandidate } = require('../../scripts/utils/work-unit-completion') as typeof import('../../scripts/utils/work-unit-completion');
+    const { loadCanonicalChangeUnit, asChangeUnitArtifact } = require('../../scripts/utils/change-unit-path') as typeof import('../../scripts/utils/change-unit-path');
+    const { runWorkUnitTool, workUnitToolRoot } = require('../../scripts/utils/work-unit-tools') as typeof import('../../scripts/utils/work-unit-tools');
+    const { refreshBlueprintFingerprints } = require('../../scripts/utils/design-repair-unattended') as typeof import('../../scripts/utils/design-repair-unattended');
+    const f = createBlueprintReviewDesignFixture();
+    const framework = path.join(f.root, 'framework');
+    try {
+      fs.unlinkSync(framework);
+      fs.mkdirSync(framework);
+      fs.copyFileSync(path.join(FRAMEWORK, 'package.json'), path.join(framework, 'package.json'));
+      for (const name of ['harness', 'docs', 'specs', 'skills', 'agents', 'workflows']) {
+        fs.symlinkSync(path.join(FRAMEWORK, name), path.join(framework, name), process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      const profile = path.join(framework, 'profiles/hmos-app/harness');
+      fs.mkdirSync(profile, { recursive: true });
+      fs.writeFileSync(path.join(profile, '../profile.yaml'), 'name: hmos-app\nphases_disabled: []\ncapabilities: {}\npersonal_prerequisites: {}\n');
+      fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'tool integration',
+        project_profile: { name: 'hmos-app' }, features_dir: 'doc/features' }));
+      const target = 'src/ledger/LedgerFeature.ets';
+      const app = 'entry/build/current-signed.hap';
+      fs.writeFileSync(path.join(f.root, target), 'const currentAmount = 42;\n');
+      fs.writeFileSync(path.join(profile, 'request-build-inputs.js'),
+        `const fs=require('fs'),path=require('path'),sha=bytes=>require('crypto').createHash('sha256').update(bytes).digest('hex');
+        exports.readRequestBuildInputs=(root,_framework,_phase,files)=>({scope:['src/ledger'],sha256:sha(Buffer.concat(files.map(file=>fs.readFileSync(path.join(root,file)))))});
+        exports.readRequestCompileHap=root=>{const file=path.join(root,${JSON.stringify(app)});return fs.existsSync(file)?{path:${JSON.stringify(app)},module:'entry',sha256:sha(fs.readFileSync(file))}:null;};`);
+      fs.writeFileSync(path.join(profile, 'coding-host-rules.js'), `const fs=require('fs'),path=require('path'),cp=require('child_process');
+        exports.profileCodingHost={sourceFileSuffixes:['.ets'],runStructureChecks:()=>[],runTraceabilityChecks:()=>[], checkCodingCompile:()=>[],
+        compileProject(ctx){const input=fs.readFileSync(path.join(ctx.projectRoot,${JSON.stringify(target)}),'utf8');const result=cp.spawnSync(process.execPath,['--check'],{input, encoding:'utf8'});
+        if(result.status===0){const app=path.join(ctx.projectRoot,${JSON.stringify(app)});fs.mkdirSync(path.dirname(app),{recursive:true});fs.writeFileSync(app,'Fixture package: '+input);}
+        return {checks:[],execution:{executed:result.status!==null,exitCode:result.status,command:'node --check'}};}};`);
+      const rootId = 'ledger-app-blueprint';
+      const reference = 'requirements/expected-screen.png';
+      const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
+      fs.writeFileSync(path.join(f.root, reference), picture);
+      fs.writeFileSync(path.join(f.root, 'requirements/author-candidate.png'), picture);
+      const initial = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: framework, feature: rootId, adapter: 'codex',
+        requirement: '原始请求要求提交账目并验证持久化。页面需像素级还原 requirements/expected-screen.png。', requirementSourceFiles: ['requirements/ledger.md'] });
+      const request = prepareDesignRequest(initialDesignRequestOptions(f.root, framework, initial.manifest));
+      const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+      blueprint.discovery.inputs.current_scope_items = request.currentScopeItems;
+      blueprint.discovery.requirement_traceability = request.currentScopeItems.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:logical/node:ledger-domain'] }));
+      refreshBlueprintFingerprints(blueprint);
+      fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint));
+      f.bind();
+      const child = prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: framework, feature: f.feature, adapter: 'codex',
+        requirement: initial.manifest.requirement!, deliveryOrigin: { feature: rootId, run_id: initial.manifest.run_id } });
+      const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, rootId, 'ledger-refresh').changeUnit);
+      assert(unit.touches.some(touch => touch.write_refs.some(file => target.startsWith(file.replace(/^planned:/, '') + '/'))));
+      const originRequest = path.relative(f.root, request.requestFile).split(path.sep).join('/');
+      const control = ensureRunControl(child.runDir, child.manifest.run_id);
+      const owner = casAcquireRunOwner(child.runDir, child.manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'fixture-tool-owner', pid: process.pid });
+      assert(owner.ok);
+      const candidate = captureWorkUnitCandidate(f.root, f.feature, child.manifest.run_id);
+      const events = path.join(child.runDir, 'events.jsonl');
+      const tool = await runWorkUnitTool({ projectRoot: f.root, frameworkRoot: framework, runId: child.manifest.run_id,
+        feature: f.feature, runDir: child.runDir, originRequest, targets: [target], allowed: ['compile'], candidate, invokeId: 'checked-original-compile',
+        tool: { operation: 'compile' }, visualEnv: {}, history: () => eventRows(events),
+        emit: event => fs.appendFileSync(events, JSON.stringify({ ...event, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch }) + '\n') });
+      const reportDir = path.join(workUnitToolRoot(f.root, child.manifest.run_id), tool.invoke_id);
+      const report = json(path.join(reportDir, 'compile-report.json'));
+      assert.equal(report.request_file, originRequest);
+      assert.deepEqual(report.targets, [target]);
+      assert.equal(report.execution.command, 'node --check');
+      assert.equal(report.execution_artifact.path, app);
+      assert.equal(report.execution_artifact.sha256, createHash('sha256').update(fs.readFileSync(path.join(f.root, app))).digest('hex'));
+      assert.equal(tool.executed, true, tool.detail);
+      assert.equal(tool.successful, true, tool.detail);
+      const repeated = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), path.join(FRAMEWORK, 'harness/scripts/compile.ts'),
+        '--project-root', f.root, '--request-file', originRequest, '--report-dir', path.relative(f.root, reportDir), '--target', target, '--json'],
+      { cwd: path.join(FRAMEWORK, 'harness'), encoding: 'utf8', timeout: 30_000, env: { ...process.env,
+        MAISON_WORK_UNIT_TOOL: JSON.stringify({ feature: f.feature, runId: child.manifest.run_id, invokeId: tool.invoke_id }) } });
+      assert.notEqual(repeated.status, 0);
+      assert.match(repeated.stdout + repeated.stderr, /启动原件、原请求或候选已失配/);
+      const prepareTesting = (planInvoke: string, chosen = reference) => {
+        const planDir = path.relative(f.root, path.join(workUnitToolRoot(f.root, child.manifest.run_id), planInvoke));
+        fs.appendFileSync(events, JSON.stringify({ type: 'harness_start', phase: 'testing', invoke_id: planInvoke, candidate_sha256: candidate,
+          work_unit_evidence_tool: 'testing', owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch,
+          work_unit_subject: { origin_request: originRequest, targets: [target], tests: [], visual_checks: [{ case_id: 'TC-001', reference: chosen }] } }) + '\n');
+        const testing = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), path.join(FRAMEWORK, 'harness/harness-runner.ts'),
+          '--project-root', f.root, '--framework-root', framework, '--request-file', originRequest,
+          '--report-dir', planDir, '--phase', 'testing', '--target', target, '--prepare-request'],
+        { cwd: path.join(FRAMEWORK, 'harness'), encoding: 'utf8', timeout: 30_000, env: { ...process.env,
+          MAISON_WORK_UNIT_TOOL: JSON.stringify({ feature: f.feature, runId: child.manifest.run_id, invokeId: planInvoke }) } });
+        if (chosen !== reference) {
+          assert.notEqual(testing.status, 0);
+          assert.match(testing.stdout + testing.stderr, /指向原请求已核对的图片/);
+          return;
+        }
+        assert.equal(testing.status, 0, testing.stdout + testing.stderr);
+        return JSON.parse(testing.stdout.slice(testing.stdout.indexOf('{')));
+      };
+      const planned = prepareTesting('checked-testing-input');
+      assert.deepEqual(planned.targets.files, [target]);
+      assert.deepEqual(planned.blueprint.acceptance_ids.sort(), ['AC-1', 'AC-2']);
+      assert.deepEqual(planned.managed_tool.visualChecks,
+        [{ caseId: 'TC-001', reference, sha256: createHash('sha256').update(picture).digest('hex') }]);
+      assert.equal(planned.managed_tool.compileReport, path.join(reportDir, 'compile-report.json'));
+      prepareTesting('reject-unrelated-visual-reference', 'requirements/author-candidate.png');
+      fs.appendFileSync(path.join(f.root, app), 'incorrect installed output');
+      assert.equal(prepareTesting('changed-package-testing-input').managed_tool.compileReport, undefined);
+    } finally {
+      clearFrameworkConfigCache();
+      assert(path.dirname(f.root) === fs.realpathSync(os.tmpdir()));
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  },
+}, {
+  name: 'native process starts its sole design writer while the source-only independent invocation is open',
+  async run() { await withEmpty(async root => {
+    const feature = 'parallel-design-source';
+    const manifest = prepare(root, feature, { requirementSourceFiles: ['doc/requirement.md'] }).manifest;
+    const runDir = path.join(root, manifest.report_dir);
+    const blueprint = path.join(root, 'doc/features', feature, 'blueprint/component-blueprint.yaml');
+    let startWriter!: () => void;
+    const writerStarted = new Promise<void>(resolve => { startWriter = resolve; });
+    const invocations: string[] = [];
+    __testing_setInvokeAgent(async (plan, _cwd, options) => {
+      const phase = options?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE ?? '';
+      invocations.push(phase);
+      options?.beforeSpawn?.();
+      const base = { stdout: '', stderr: '', command: 'native process fixture' };
+      if (phase === REQUEST_EXPECTATIONS_PHASE) {
+        assert(options?.readonlyInvocation);
+        assert(plan.stdin?.includes(requirement));
+        assert(!plan.stdin?.includes('component-blueprint.yaml'));
+        assert(!fs.existsSync(blueprint));
+        await writerStarted;
+        return { ...base, exitCode: 0, readonly_enforced: true, provider_session_id: 'independent-native',
+          stdout: [JSON.stringify({ type: 'thread.started', thread_id: 'independent-native' }),
+            JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: sourceOutput } }),
+            JSON.stringify({ type: 'turn.completed' })].join('\n') };
+      }
+      assert.equal(phase, 'initial-design-author');
+      assert(!options?.readonlyInvocation);
+      const draft = YAML.parse(fs.readFileSync(blueprint, 'utf8'));
+      draft.review_summary.summary = '本次可核的独立设计成果';
+      fs.writeFileSync(blueprint, YAML.stringify(draft));
+      startWriter();
+      return { ...base, exitCode: 1, interrupted: true, provider_session_id: 'author-native' };
+    });
+    try {
+      const runtime = new GoalPhaseRuntime({ args: ['--feature', feature, '--resume', manifest.run_id, '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok'], authorization });
+      await withRuntimeTest({ root }, () => runtime.run());
+      assert.deepEqual(invocations, [REQUEST_EXPECTATIONS_PHASE, 'initial-design-author']);
+      const events = eventRows(path.join(runDir, 'events.jsonl'));
+      const author = events.findIndex(event => event.type === 'agent_invoke_start' && event.phase === 'initial-design-author');
+      const independentEnd = events.findIndex(event => event.type === 'agent_invoke_end' && event.phase === REQUEST_EXPECTATIONS_PHASE);
+      assert(author >= 0 && independentEnd > author);
+      const completed = events[independentEnd];
+      const raw = json(path.join(runDir, 'phases', REQUEST_EXPECTATIONS_PHASE, completed.invoke_id, 'design-result.json'));
+      assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [expected],
+        JSON.stringify({ end: completed, ok: raw.outcome.ok, detail: raw.outcome.detail, output: raw.outcome.output }));
+      assert.match(fs.readFileSync(blueprint, 'utf8'), /本次可核的独立设计成果/);
+    } finally { __testing_setInvokeAgent(null); }
+  }); },
+}, {
   name:'a920 true i13 original shows passed call with three blockers and six open decisions through public status after same-run recovery',
   async run(){await withEmpty(root=>{
     // Historical read-only subset: no canonical product/design is manufactured or admitted.
@@ -124,7 +397,7 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
     assert.equal(session.start_phase,'spec');assert.equal(session.end_phase,'testing');assert.deepEqual(fs.readFileSync(sessionInput),inputBefore);
     const backendInput=definition(root,'backend-entry'),backendBefore=fs.readFileSync(backendInput);let calls=0;
     const exit=await withRuntimeTest({ root: root }, () => new GoalPhaseRuntime({args:['--manifest',backendInput,'--project-root',root,'--framework-root',FRAMEWORK,'--foreground-ok','--authorize-autonomy'],authorization,
-      executor:{async execute(context){calls++;assert.equal(context.phase,'initial-design-author');assert(context.instruction?.includes(requirement));assert(!context.instruction?.includes('## Knowledge inputs'));return {status:'waiting',phase:context.phase,details:'受控运输仅证明原始输入出生，不产生设计或通过结果。',exitCode:0,stdout:'',stderr:'',command:'bounded-phase-input-observer'};}}}).run());
+      executor:{async execute(context){if(context.phase===REQUEST_EXPECTATIONS_PHASE)return independentInput(context);calls++;assert.equal(context.phase,'initial-design-author');assert(context.instruction?.includes(requirement));assert(!context.instruction?.includes('## Knowledge inputs'));return {status:'waiting',phase:context.phase,details:'受控运输仅证明原始输入出生，不产生设计或通过结果。',exitCode:0,stdout:'',stderr:'',command:'bounded-phase-input-observer'};}}}).run());
     assert.equal(calls,1);assert.notEqual(exit,0);
     const runs=featureFilePath(root,'backend-entry','goal-runs');const ids=fs.readdirSync(runs).filter(id=>!id.startsWith('.'));assert.equal(ids.length,1);
     const backend=json(path.join(runs,ids[0],'manifest.json'));assert(isInitialDesignManifest(backend));
@@ -145,6 +418,10 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
     const exit=await withRuntimeTest({root},()=>new GoalPhaseRuntime({
       args:['--manifest',input,'--project-root',root,'--framework-root',FRAMEWORK,'--foreground-ok','--authorize-autonomy'],authorization,
       executor:{async execute(context){
+        if (context.phase === REQUEST_EXPECTATIONS_PHASE) {
+          assert(!context.instruction?.includes(body));
+          return independentInput(context);
+        }
         calls++;
         const issued=executionRequestForInvoke(context.runDir,context.attemptId);
         assert(issued,'原作者执行前须真实签发请求');
@@ -192,10 +469,11 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       }
     });
     try {
+      const options = { args: ['--manifest', input, '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok', '--authorize-autonomy'], authorization };
+      const previous = await readAttendedExpectations(root, options);
       const exit = await withRuntimeTest({ root }, () => new GoalPhaseRuntime({
-        args: ['--manifest', input, '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok', '--authorize-autonomy'],
-        authorization,
-        sessionHandoff: { onRequest: issued => {
+        ...options,
+        sessionHandoff: { ...previous, onRequest: issued => {
           deliveries++;
           assert.equal(starts, 1);
           const { context } = issued.request;
@@ -248,25 +526,29 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
         }, 350);
       });
       try {
-        const runtime = new GoalPhaseRuntime({
+        const options = {
           args: ['--feature', feature, '--resume', manifest.run_id, '--project-root', root, '--framework-root', FRAMEWORK,
             '--foreground-ok', '--authorize-autonomy'],
           authorization, executionControls: { signal: abort.signal },
-          sessionHandoff: { onRequest: () => assert.fail('expired or cancelled author request must not be issued') },
+        };
+        const previous = await readAttendedExpectations(root, options);
+        const runtime = new GoalPhaseRuntime({
+          ...options,
+          sessionHandoff: { ...previous, onRequest: () => assert.fail('expired or cancelled author request must not be issued') },
         });
         if (reason === 'owner') {
           await assert.rejects(withRuntimeTest({ root, expectedInterruption: 'stale owner rejected' }, () => runtime.run()),
             /stale owner rejected/);
           assert(fs.existsSync(lockPath));
           const events = eventRows(path.join(runDir, 'events.jsonl'));
-          assert(!events.some(event => ['agent_invoke_start', 'run_end'].includes(event.type)));
+          assert(!events.some(event => event.type === 'run_end' || event.type === 'agent_invoke_start' && event.phase === 'initial-design-author'));
           assert.equal(readRunControl(runDir, manifest.run_id)?.owner?.owner_id, 'replacement');
           return;
         }
         assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 1);
         assert(lock && fs.existsSync(lockPath), 'the original authority boundary ends the wait while management still holds its lock');
         const events = eventRows(path.join(runDir, 'events.jsonl'));
-        assert(!events.some(event => event.type === 'agent_invoke_start'));
+        assert(!events.some(event => event.type === 'agent_invoke_start' && event.phase === 'initial-design-author'));
         const end = [...events].reverse().find(event => event.type === 'run_end');
         assert.match(end.error, reason === 'deadline' ? /时限已到/ : /请求已取消/);
         if (deadline) assert.equal(json(path.join(runDir, 'manifest.json')).user_deadline_at, deadline);

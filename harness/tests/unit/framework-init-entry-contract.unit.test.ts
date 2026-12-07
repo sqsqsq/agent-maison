@@ -287,12 +287,16 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'D0.2 AGENTS template and entry docs hand the candidate to the machine, not to hand-written bindings',
+    name: 'AGENTS template hands the request sources and authority to the delivery runtime',
     run: () => {
       // The machine derives bindings; the entry forwards the actual request and authority.
       const template = read('templates/AGENTS.md.template');
-      for (const token of ['请求终点', '请求结果', '原请求/来源/影响与可信授权', 'manifest.execution_scope']) {
-        assert(template.includes(token), `AGENTS 模板缺 D0.2 四项职责要素: ${token}`);
+      for (const token of ['请求终点', '原请求/来源/影响与可信授权', '独立方在当前候选上核验', '本单元的原生作者']) {
+        assert(template.includes(token), `AGENTS 模板缺项目入口约定: ${token}`);
+      }
+      for (const text of [template, read('README.md'), read('MIGRATION.md').split('# Framework 升级与迁移说明')[0]]) {
+        assert.match(text, /实际运行返回的 `execute_command`，交回后按 `next_command` 继续/);
+        assert.match(text, /已签请求已?在外部实际执行并取得原始结果.*才.*`--report-result`/);
       }
       const entryTexts = [
         template,
@@ -619,25 +623,14 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'the entry separates the scope candidate from the freeze',
+    name: 'the entry sends a single result through its original request and real CU through the same loop',
     run: () => {
-      // R2：三个关键承诺必须同时在 §4.0 节内。要把入口写成「prepare-scope 冻结范围」，
-      // 必须先删掉其中一句 → 红。
-      // **不锁**「候选写入 feature.yaml」「核对范围投影」「完整命令行」这些步骤细节——
-      // 完整步骤由模板正文承载、由宿主观察点 H1 核验。
       const template = read('templates/AGENTS.md.template');
       const section = template.slice(template.indexOf('### 4.0 需求路由'), template.indexOf('### 4.0.1'));
-      assert(section.length > 0, '模板缺 §4.0 需求路由节');
-      const DESIGN_HANDOFF_SENTENCE =
-        '无CU先受管设计、真实独立质询和发布，再持续全部适用CU和原部件终点';
-      const CANDIDATE_NOT_FREEZE_SENTENCE = '正常 CU/Feature 的 `feature.yaml.execution_scope` 是出生前候选，run 的 `manifest.execution_scope` 是冻结范围权威';
-      for (const [why, sentence] of [
-        ['设计交接是候选的输入（需求 R2 第二条）', DESIGN_HANDOFF_SENTENCE],
-        ['候选与冻结分清，不得写成 prepare-scope 冻结范围（需求 R2 第一条）', CANDIDATE_NOT_FREEZE_SENTENCE],
-      ] as const) {
-        assert(section.includes(sentence), `AGENTS 模板 §4.0 缺原句：${why}。期望逐字包含：\n${sentence}`);
-      }
-      assert(section.includes('无 CU 的受管初始设计变体没有施工范围，不代表写产品获准'), '受管设计出生不能冒充施工范围或产品写权限');
+      assert.match(section, /单个交付结果使用原请求身份.*多个可独立交付结果按正式 CU 及实际依赖进入同一施工循环/);
+      assert.match(section, /独立方先读原始来源确定可观察结果.*对照同版设计一次/);
+      assert.match(section, /产品写入按当前有效授权和必要设计依据进行/);
+      assert(!/独立质询|manifest\.execution_scope/.test(section), '已退役的派工手续不应成为施工前置');
     },
   },
   {
@@ -650,7 +643,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const BOUNDARY_PARALLEL_SENTENCE =
         '**准备工作（读代码、看截图、查依据）可以并行**，禁的只是依赖未满足就提前施工。';
       const BOUNDARY_LOCAL_REQUEST_SENTENCE =
-        '**局部 review / UT / testing 请求**先按终点用共享方法；只审查/解释/设计用例不要求 request、facts 或报告，实际写/跑测试或要求 checker 校验报告才走 request，不强迫建蓝图或 Feature；**无 Feature 的独立测试请求，落笔写测试之前完成载体与允许写界准备；自动准备并入首次能力调用**，显式 request-file 仍可先跑 `--prepare-request`；**已有 Feature/CU 上下文的测试沿其有效范围和阶段入口执行**，不得把正式交付中的测试拆成独立请求。';
+        '**局部 review / UT / testing 请求**先按终点用共享方法；只审查/解释/设计用例不要求 request、facts 或报告，实际写/跑测试或要求 checker 校验报告才走 request，不强迫建蓝图或 Feature；**无 Feature 的独立测试请求，落笔写测试之前完成载体与允许写界准备；自动准备并入首次能力调用**，显式 request-file 仍可先跑 `--prepare-request`；**正式工作单元内的测试沿本单元有效范围和当前候选执行**，不得把正式交付中的测试拆成独立请求。';
       const BOUNDARY_RESUME_SENTENCE =
         '**恢复已有任务**复用既有有效范围与证据，不因本节重跑完整链。';
       for (const [why, sentence] of [
@@ -676,30 +669,23 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       // f3b8e6a1: the controlled runtime carries the original authorization to the endpoint.
       const AUTHORITY_CONTINUATION_SENTENCE =
-        '完整交付授权后持续执行，不重复phase确认；真实范围变化、秘密、不可逆操作和用户限制仍按原授权';
+        '完整交付授权后持续执行，扩写域、秘密、不可逆动作和用户限制沿真实授权';
       const template = read('templates/AGENTS.md.template');
       const section = template.slice(template.indexOf('### 4.0 需求路由'), template.indexOf('### 4.0.1'));
       assert(section.includes(AUTHORITY_CONTINUATION_SENTENCE), `AGENTS 模板 §4.0 缺交付授权延续原句（需求 R4）。期望逐字包含：\n${AUTHORITY_CONTINUATION_SENTENCE}`);
       const entry = read('docs/operations/project-entry.md');
-      assert(entry.includes('相同授权、能力、事实和控制边界下同处置') && entry.includes('仅运输/呈现不同'),
+      assert(entry.includes('两种入口按相同授权、能力、事实和控制边界作同一处置'),
         'project-entry must preserve actual authority and facts across transports');
     },
   },
   {
-    name: 'the freeze wording is mirrored in the downstream docs',
+    name: 'entry and upgrade instructions preserve the original request and define recovery for this version',
     run: () => {
-      // R2 第三条：三份下游文档同步。**结构性断言，措辞如实**——只防这两个标记串被删，
-      // **不证明**三处口径一致、也不证明这些句子的语义正确（句式随各文件上下文，
-      // 无法整句同源；语义一致留人工审 diff）。
-      for (const rel of [
-        'docs/operations/project-entry.md',
-        'MIGRATION.md',
-        'skills/project/change-unit-progression/SKILL.md',
-      ]) {
-        const text = read(rel);
-        for (const marker of ['run 出生时', '只生成候选、不冻结范围']) {
-          assert(text.includes(marker), `${rel} 未与入口同步冻结口径标记: ${marker}（需求 R2 第三条）`);
-        }
+      const migration = read('MIGRATION.md').split('# Framework 升级与迁移说明')[0];
+      for (const text of [read('docs/operations/project-entry.md'), migration]) {
+        assert.match(text, /新版.*新建|当前新版的 active run/);
+        assert.match(text, /旧 Feature.*原始需求.*新版/);
+        assert(text.includes('当前候选'), '恢复须保留原请求与对应的候选证据');
       }
     },
   },

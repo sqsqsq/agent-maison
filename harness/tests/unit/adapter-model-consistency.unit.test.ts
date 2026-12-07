@@ -515,16 +515,21 @@ for(const row of [{type:'session',sessionId:'session-controlled'},{type:'request
     } finally { f.cleanup(); }
   },
 }, {
-  name: 'A5 A8 provider-only and effort-only binding changes permit dispatch, exclude old SID, invalidate canary; equal bindings retain dedup',
+  name: 'A5 A8 an active owner prevents a second dispatch, and changed model bindings exclude its SID after return',
   run() {
     const f = fixture();
     try {
       const issued = f.issue();
       fs.writeFileSync(path.join(f.runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: 'provider-one-sid' }) + '\n');
-      f.emit({ type: 'agent_invoke_end', phase: f.context.phase, invoke_id: 'old-invoke', exit_code: 0 });
       const same = { ...f.context, attemptId: 'new', adapterModel: adapterModelBinding(JSON.parse(JSON.stringify(f.manifest.adapter_model_pin))) };
+      const runtime = new GoalPhaseRuntime();
+      const blocked = runtime.prepareExecutionContext(same);
+      assert('status' in blocked && blocked.status === 'waiting' && blocked.details?.includes('old-invoke'),
+        'the active native owner must settle before another author starts');
+      f.emit({ type: 'agent_invoke_end', phase: f.context.phase, invoke_id: 'old-invoke', exit_code: 0 });
       assert.equal(observeWorkUnitProviderSession(same).provider_session_id, 'provider-one-sid');
-      assert('status' in new GoalPhaseRuntime().prepareExecutionContext(same), 'same business input and binding must remain deduplicated');
+      const resumed = runtime.prepareExecutionContext(same);
+      assert(!('status' in resumed) && resumed.provider_session_id === 'provider-one-sid', 'authorized continuation keeps the original native author');
       for (const changed of [{ ...f.manifest.adapter_model_pin!, provider: 'route-two' }, { ...f.manifest.adapter_model_pin!, reasoning_effort: 'xhigh' }]) {
         const next = { ...same, adapterModel: adapterModelBinding(changed) };
         const observed = observeWorkUnitProviderSession(next); assert(!('status' in observed)); assert.equal(observed.provider_session_id, undefined);

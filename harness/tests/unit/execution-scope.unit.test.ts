@@ -31,6 +31,8 @@ import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition
 import { tryAcquireLock, releaseLock } from '../../scripts/utils/goal-run-lock';
 import { buildGoalManifestFromInput, resolveRequirementInput } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { prepareInitialDesignRun, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
+import { readDesignGoalOrigin } from '../../scripts/utils/automatic-request';
 import { runUiDiffWithinDeclaredFiles } from '../../scripts/utils/ui-scope-gate';
 import { featureTrackDeclPath } from '../../scripts/utils/feature-track';
 import { SCOPE_REVISION_FIELDS as SCOPE_REVISION_FIELDS_CONST } from '../../scripts/utils/goal-manifest';
@@ -53,7 +55,8 @@ import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { buildSummaryRepairCandidates, collectReviewRepairCandidates, itemFingerprintOf, phaseIssuesForVerifierSubject, readPhaseRepairIssues, scopeRevisionInputFromRepairCandidates } from '../../scripts/utils/repair-candidates';
 import { prepareGoalModeRun, runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { runRevalidate, REVALIDATION_RECORD_FILE } from '../../scripts/utils/revalidate';
-import { completedCheckResultsFromOutput, readCurrentDispositionInput, readPhaseChecks, generateFeatureCompletion, inspectCompletionRecord, verifyReusedExecutionScope, executionScopeEvidenceIssues } from '../../scripts/utils/verify-feature-completion';
+import { completedCheckResultsFromOutput, readCurrentDispositionInput, readPhaseChecks, inspectCompletionRecord, verifyReusedExecutionScope, executionScopeEvidenceIssues } from '../../scripts/utils/verify-feature-completion';
+import { seedLegacyFeatureCompletion } from '../utils/legacy-phase-completion-fixture';
 import { finalizePhaseClosure } from '../../scripts/utils/phase-closure-finalizer';
 import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
 import { computeGateFingerprint } from '../../scripts/utils/gate-fingerprint';
@@ -89,7 +92,7 @@ function request(phases: string[], completion_target: 'request' | 'feature' = 'r
 function legacyFeatureCompletionFixture(input: Parameters<typeof applyFeatureScopeRevisionsThenMaybeComplete>[0]): { revisionApplied: boolean; completionPath: string } {
   const scope = featureEffectiveScope(readFeatureFrozenScope(input.projectRoot, input.feature)!);
   const chain = executionCompletionPhases(scope).map(String);
-  const { originalAbs } = generateFeatureCompletion({ projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot,
+  const { originalAbs } = seedLegacyFeatureCompletion({ projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot,
     feature: input.feature, chain, workflowTrack: input.workflowTrack, runId: null,
     runDirAbs: featureFilePath(input.projectRoot, input.feature, 'completion'), phaseRunIds: {}, executionScope: scope });
   return { revisionApplied: false, completionPath: originalAbs };
@@ -2911,34 +2914,42 @@ cases.push({ name: 'B user-control: completion inspection replays accepted sourc
     assert.deepEqual(inspect(), before);
   } finally { native.restore(); fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
 } });
-cases.push({ name: 'B user-control: public next constructs the source proposal and same-run resume keeps the original goal and baseline', async run() {
+cases.push({ name: 'B user-control: public next persists a native testing exclusion on the original request and same-run resume reuses it', async run() {
   const { root, frameworkRoot, feature } = setupRunlessProject({ chain: ['ut', 'testing'], completionTarget: 'request' });
   const runId = 'user-control-public', native = nativeScopeControl(root, feature, runId), repo = path.resolve(__dirname, '../../..');
   try {
     const configFile = path.join(root, 'framework.config.json'), config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    config.project_profile = { name: 'hmos-app' };
+    config.active_workflow = 'obligation-driven';
     config.materialized_adapters = ['codex']; fs.writeFileSync(configFile, JSON.stringify(config));
     const localFile = path.join(root, 'framework.local.json'), local = JSON.parse(fs.readFileSync(localFile, 'utf8')); local.agent_adapter = 'codex'; fs.writeFileSync(localFile, JSON.stringify(local)); clearFrameworkConfigCache();
     fs.writeFileSync(path.join(root, '.gitignore'), 'framework/\n.native-control/\ndoc/reports/\n');
     execFileSync('git', ['init', '-q'], { cwd: root }); execFileSync('git', ['add', '-A'], { cwd: root });
     execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=f@e.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline'], { cwd: root });
-    const prepared = prepareGoalModeRun({ projectRoot: root, frameworkRoot, feature, runId, adapter: 'codex', requirement: '把 value 改成 42' });
-    const original = JSON.parse(fs.readFileSync(prepared.manifestPath, 'utf8'));
+    const requirement = '把 value 改成 42，并用单测和真机验证。';
+    fs.writeFileSync(path.join(root, 'doc/requirement.md'), requirement);
+    const prepared = prepareInitialDesignRun({ projectRoot: root, frameworkRoot, feature, runId, adapter: 'codex',
+      requirement, requirementSourceFiles: ['doc/requirement.md'], requestedPhases: ['ut', 'testing'] });
+    const original = fs.readFileSync(prepared.manifestPath);
     const invoke = (ref?: string) => spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
       '--next', '--run-mode', 'attended', '--adapter', 'codex', '--feature', feature, '--run-id', runId, '--project-root', root, '--framework-root', frameworkRoot,
       ...(ref ? ['--session-ref', ref] : [])], { cwd: root, encoding: 'utf8', timeout: 45000,
       env: { ...process.env, CLAUDE_CONFIG_DIR: native.home, TS_NODE_PROJECT: path.join(repo, 'harness/tsconfig.json') } });
     const first = invoke(native.source('skip').session_ref);
-    const eventsFile = path.join(prepared.runDir, 'events.jsonl'), events = loadAuthoritativeEvents(eventsFile);
-    const revisions = events.filter(event => event.type === 'scope_revised') as Array<import('../../scripts/utils/goal-runner-phase').GoalRunEvent & { revision_input: ExecutionScopeInput; execution_scope: ExecutionScope }>;
-    assert.equal(revisions.length, 1, first.stderr + first.stdout);
-    assert.equal(revisions[0].revision_input.request.user_control?.run_id, runId); assert(!revisions[0].execution_scope.phase_chain.includes('testing'));
+    const eventsFile = path.join(prepared.runDir, 'events.jsonl');
+    const controls = () => readDesignGoalOrigin(root, path.relative(root, prepared.manifestPath)).controls;
+    const accepted = controls();
+    assert.equal(accepted.length, 1, first.stderr + first.stdout);
+    assert.deepEqual(accepted[0].excluded, ['testing']);
+    assert.equal(accepted[0].run_id, runId);
+    assert.equal(accepted[0].session_ref, native.source('skip').session_ref);
+    assert(readInitialDesignSource(root, frameworkRoot, prepared.manifest)?.intake?.control.excluded.includes('testing'),
+      'the current original request projection must carry the native exclusion');
     await withRuntimeTest({ root }, () => runGoalModeSessionStep({ projectRoot: root, frameworkRoot, feature, runId, adapter: 'codex', runMode: 'attended' }));
-    assert.equal(loadAuthoritativeEvents(eventsFile).filter(event => event.type === 'scope_revised').length, 1);
-    assert(!loadEffectiveExecutionScope(root, feature, runId)!.phase_chain.includes('testing'));
-    const current = JSON.parse(fs.readFileSync(prepared.manifestPath, 'utf8'));
-    assert.equal(current.requirement, original.requirement); assert.equal(current.run_base_sha, original.run_base_sha); assert.deepEqual(current.execution_scope, original.execution_scope);
+    assert.deepEqual(controls(), accepted);
+    assert(fs.readFileSync(prepared.manifestPath).equals(original));
     assert.equal(fs.readdirSync(featureFilePath(root, feature, 'goal-runs')).length, 1, 'control created another run');
-    assert(!loadAuthoritativeEvents(eventsFile).some(event => event.type === 'phase_verdict' && event.phase === 'testing' && event.verdict === 'PASS'), 'user exclusion fabricated a test PASS');
+    assert(!loadAuthoritativeEvents(eventsFile).some(event => event.type === 'harness_start' && event.phase === 'testing'), 'excluded testing was dispatched');
   } finally { native.restore(); fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
 } });
 

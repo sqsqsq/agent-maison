@@ -113,14 +113,16 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-prefl
 
 ### Requirement: Truncated-chain runs machine-verify upstream closures before starting
 
-A run whose start_phase is not the first phase of the resolved workflow chain SHALL verify, for every upstream phase, the existence and freshness of its closure (receipt closure state, gate fingerprint, phase_closure_fingerprint staleness recomputation, and — for review — the closure attestation). Textual assertions in `manifest.requirement` SHALL NOT substitute for verification. Verification failure SHALL refuse the run and name the missing/stale phase. HALTED/PARTIAL prior runs SHALL be resumed or superseded with an audited event — either explicitly (`--resume`, `--supersede <run_id>`) or by the shared continuation decision when the same request is re-issued; they SHALL NOT be silently displaced. A `CREATION_INCOMPLETE` residue is not a HALTED/PARTIAL occupant and SHALL NOT block a replacement creation. When supersede also changes the accountability baseline, it MUST use the paired runtime-external `--rebaseline-to <exact-40hex-sha>` management command; a supervisor MUST never infer or initiate rebaseline.
+The standalone method and historical tool-record compatibility described here SHALL preserve actual input checks. New work-unit construction SHALL use required observations on the current candidate.
+
+A standalone verification tool SHALL require the actual inputs, prior decisions or measured operations relevant to its requested method. It shall preserve the genuine source, actual tested object and original result identity. A truncated stage chain or text claiming upstream PASS cannot qualify a new work unit. Supersede and rebaseline within an existing historic tool path still require their explicit authorized transition and preserve original records.
 
 Enforcement: `harness/scripts/goal-runner.ts`（preflight）, `harness/scripts/utils/phase-evidence-manifest.ts`, `harness/scripts/utils/goal-run-creation.ts`
 
 #### Scenario: requirement text asserting upstream PASS is ignored
 
-- **WHEN** a new run declares start_phase=ut and its manifest text claims "上游已 PASS" but spec closure inputs have since changed
-- **THEN** preflight SHALL recompute staleness, judge the spec closure STALE, and refuse to start
+- **WHEN** an explicitly requested UT check has no valid actual test inputs even though its text claims "上游已 PASS"
+- **THEN** the tool SHALL report the local input gap rather than infer a preceding phase failure
 
 #### Scenario: incomplete residue does not require supersede
 
@@ -134,26 +136,23 @@ Enforcement: `harness/scripts/goal-runner.ts`（preflight）, `harness/scripts/u
 
 ### Requirement: Wall-clock budget accumulates active runtime across resume sessions
 
-The run budget SHALL measure active execution time, not calendar span: prior activity is the sum of per-session durations partitioned by `run_start` events, where a session without `run_end` (crash/hard-kill) is conservatively credited up to one heartbeat cadence beyond its last event (capped by the next session start or the current process start — cumulative undercount SHALL be zero and per-session overcount SHALL not exceed one cadence), and dry sessions are excluded. The hard-deadline semantics (agent/harness/backoff pre-checks minus the finalize reserve) are unchanged; only the baseline becomes `sessionStart + max(0, wall − priorActive)`. Artifact-since consumers (partial-resume feed) SHALL keep the true first authoritative session start, never a synthetic time. Budget halts SHALL carry `halt_reason` and `halt_guidance` on the outcome, the `phase_halt` event and the console banner (and thus `run_end`), and the guidance SHALL name only real routes: after an authorized budget edit, the filled-in explicit `--resume <run> --override-manifest --force-resume` as the primary route; re-issuing the same request with `--override-manifest` MAY be named only as effective when the halted run is itself the contract source of the task (otherwise the successor inherits its source's budget) — never a bare restart and never a user-assembled new run.
+This section records the previous active-time accounting contract. New work-unit construction SHALL honor the user's explicit deadline and actual tool limits across resumes without a default call or wall-clock quota.
 
-Startup time SHALL also count: a `run_start` carrying `session_started_at` SHALL start its session at that time (never earlier than what is already counted), and a `run_end` carrying `session_started_at` that follows the session's first `run_end` (a startup that exited before `run_start`) SHALL add `[max(session_started_at, counted), ts]`. Each session SHALL expose its real active intervals, whose sum equals its active time, so interval consumers never treat non-contiguous startup time as one span. Event streams without the field SHALL compute exactly as before.
+For historical reporting, active execution time is partitioned by actual invocation sessions and excludes dry runs. Resume keeps that activity history. New work-unit continuation is governed by the real user deadline, cancellation, affected evidence and actual tool deadlines; historical default wall budgets do not determine current eligibility.
+
+Startup records remain visible in the activity history, including an attempt that exited before a normal session start.
 
 Enforcement: `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/await-confirm-guidance.ts`
 
-#### Scenario: an overnight resume of a 74-minute run does not instantly halt
+#### Scenario: Time away from the work unit is not an invented quota failure
 
-- **WHEN** a run consumed ~74 minutes of active time, halted, and is resumed 13 hours later with a 480-minute wall budget
-- **THEN** the budget check SHALL pass and the run SHALL continue with the remaining active budget
+- **WHEN** a work unit is resumed after an interruption with no explicit deadline
+- **THEN** current results and genuine remaining work determine recovery; prior inactive time remains activity history
 
-#### Scenario: genuine exhaustion halts with visible reason and real routes
+#### Scenario: User deadline persists across startup and resume
 
-- **WHEN** accumulated active time reaches the wall budget at resume
-- **THEN** the run SHALL halt with `budget_wall_clock` present on outcome/phase_halt/run_end and guidance offering, after the budget edit, the filled-in explicit `--override-manifest --force-resume` resume as the primary route, and stating that a re-issued request with `--override-manifest` takes effect only when this run is the contract source
-
-#### Scenario: Startup probe time before run_start is counted
-
-- **WHEN** a run spends time in the startup canary before `run_start`, or exits during startup before `run_start`
-- **THEN** the prior active time read on the next resume or successor SHALL include that startup time, and a successor SHALL NOT regain the consumed probe budget
+- **WHEN** a work unit reaches a user-authorized deadline during startup or resume
+- **THEN** it stops before new work, preserves current results and names the actual deadline
 
 ### Requirement: Formal phase invoke hard CLI/guardian failures halt before harness with zero content retry
 
@@ -373,6 +372,8 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goa
 - **THEN** the successor's restart count SHALL start from the inherited number, and the supervisor SHALL stop restarting once the total reaches three
 
 ### Requirement: Budget and deadline are established before startup probes
+
+For a new work unit the only user timing constraint here is its actual explicit deadline; diagnostic startup MUST NOT establish a synthetic wall budget or grant another opportunity.
 
 The run budget, delivery-cycle folding, session start, and wall-clock deadline SHALL be established before the first startup probe, using the same metering source. Every probe and every approved-alternative attempt SHALL consume that budget and respect the same deadline. An approved-alternative decision SHALL require a positive remaining budget. Resume and successor SHALL NOT reset consumed budget.
 

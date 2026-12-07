@@ -1441,11 +1441,12 @@ export function resolveRequirementReferenceImages(
   projectRoot: string,
   feature: string,
   requirement: string | undefined,
-  opts?: { requirementSourceFiles?: string[] },
+  opts?: { requirementSourceFiles?: string[]; explicitOnly?: boolean; explicitSourcePaths?: string[] },
 ): string[] {
   const found = new Set<string>();
   if (requirement) {
-    for (const abs of extractExistingRequirementPathRefs(requirement, projectRoot)) {
+    const requested = opts?.explicitOnly ? opts.explicitSourcePaths ?? [] : extractExistingRequirementPathRefs(requirement, projectRoot);
+    for (const abs of requested) {
       if (OCR_PRESCAN_IMAGE_EXTENSIONS.has(path.extname(abs).toLowerCase())) {
         if (fs.existsSync(abs) && fs.statSync(abs).isFile()) found.add(abs);
         continue;
@@ -1453,6 +1454,7 @@ export function resolveRequirementReferenceImages(
       for (const img of listImageFilesInDir(abs)) found.add(img);
     }
   }
+  if (opts?.explicitOnly) return [...found].sort();
   // 项目内 source 直接父目录一层扫描（项目外 source 不扫描）。
   const projectRootAbs = path.resolve(projectRoot);
   for (const src of opts?.requirementSourceFiles ?? []) {

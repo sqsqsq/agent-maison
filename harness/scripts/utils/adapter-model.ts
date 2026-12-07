@@ -571,6 +571,19 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
   return launchStandaloneModelPin(argv, adapter, projectRoot, frozen);
 }
 
+/** An issued independent context retains its route across resume and local config changes. */
+export function independentVerifierSelection(projectRoot: string, manifest: import('./goal-manifest').GoalRunManifest,
+  prior?: { adapter: string; adapterModel?: string }): { adapter: string; pin?: AdapterModelPin } {
+  if (prior) return { adapter: prior.adapter, pin: parseAdapterModelBinding(prior.adapter, prior.adapterModel) };
+  const { loadLocalConfig } = require('./framework-local-config') as typeof import('./framework-local-config');
+  const configured = loadLocalConfig(projectRoot)?.independent_verifier;
+  if (!configured) return { adapter: manifest.adapter ?? 'generic', pin: manifest.adapter_model_pin };
+  const pin = freezeModelPin(normalizeAdapterModelPin(configured), projectRoot);
+  if (!pin) throw modelSelectionWait('独立核验配置缺少真实模型身份');
+  assertModelReplay(pin, projectRoot, process.env, manifest.user_deadline_at ? Date.parse(manifest.user_deadline_at) : Infinity);
+  return { adapter: pin.adapter, pin: launchStageVerifierModelPin({}, pin.adapter, projectRoot, pin) };
+}
+
 export function launchDesignPublicationModelPin(argv: Record<string, any>, adapter: string, projectRoot: string,
   publication: PublicationInvocation, frozen?: AdapterModelPin): AdapterModelPin | undefined {
   return launchStandaloneModelPin(argv, adapter, projectRoot, frozen, publication);

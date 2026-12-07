@@ -1,13 +1,11 @@
 # change-unit-continuous-progression Specification
 
 ## Purpose
-定义 Change Unit 最小契约、蓝图设计切片消费、设计可施工门、Feature ID-only 施工映射、ready/blocker 派生、既有 Goal Mode 单并发连续推进与滚动重派生；不建立跨单元运行或完成权威。
-> 动态工作流 g1 已对齐目标规范；新协议的生产接线与验收由 P1–P7 分别完成。
-> 本次规范修改不表示动态运行能力已上线，旧运行仍依出生协议兼容。
+定义正式 Change Unit 契约、同版设计投影、真实依赖和 ready 派生，以及原请求父层对共同施工结果和实际组装的消费。旧 Feature 和旧施工 run 不进入新版新建请求的执行范围。
 ## Requirements
 ### Requirement: Canonical Change Unit identity has one blueprint owner
 
-凡归属复杂能力蓝图的 Change Unit MUST 使用 `change-unit@1` canonical YAML，唯一位置为该次演进工作区内的 `<features_dir>/<blueprint_id>/<change_unit_id>/change-unit.yaml`（`<features_dir>` 即 `paths.features_dir`，默认 `doc/features`，经既有配置解析；文件名固定为 `change-unit.yaml`，目录名即 `change_unit_id`）。该目录同时就是该 CU 派生 Feature 的施工目录，CU 契约与其 phase-scoped 施工产物同目录内聚。`blueprint_id` 与 `change_unit_id` MUST 是安全单路径段（`^[A-Za-z0-9][A-Za-z0-9._-]*$`，拒绝 `.`、`..` 与分隔符），`change_unit_id` MUST NOT 为保留名 `blueprint`；loader MUST 由 `(blueprint_id, change_unit_id)` 两个 identity 经 `paths.features_dir` 确定性解析精确路径，不接受调用方任意 path，不读取或回退已废止的 `blueprint/component/<component_id>/change-units/` 根路径，不扫描 legacy 目录，不新增全局 registry。按蓝图装载单元集合时只允许枚举**同一工作区**下含 `change-unit.yaml` 的子目录（跳过保留目录 `blueprint/`），按目录名稳定排序，且每个 YAML 根 `change_unit_id` MUST 等于其目录名；另一 `blueprint_id` 工作区的 CU MUST NOT 进入该集合。
+凡归属复杂能力蓝图的 Change Unit MUST 使用 `change-unit@1` canonical YAML，唯一位置为该次演进工作区内的 `<features_dir>/<blueprint_id>/<change_unit_id>/change-unit.yaml`（`<features_dir>` 即 `paths.features_dir`，默认 `doc/features`，经既有配置解析；文件名固定为 `change-unit.yaml`，目录名即 `change_unit_id`）。该目录同时就是该 CU 派生 Feature 的施工目录，CU 契约和该单元的实际施工、工具及运行记录同目录内聚。`blueprint_id` 与 `change_unit_id` MUST 是安全单路径段（`^[A-Za-z0-9][A-Za-z0-9._-]*$`，拒绝 `.`、`..` 与分隔符），`change_unit_id` MUST NOT 为保留名 `blueprint`；loader MUST 由 `(blueprint_id, change_unit_id)` 两个 identity 经 `paths.features_dir` 确定性解析精确路径，不接受调用方任意 path，不读取或回退已废止的 `blueprint/component/<component_id>/change-units/` 根路径，不扫描 legacy 目录，不新增全局 registry。按蓝图装载单元集合时只允许枚举**同一工作区**下含 `change-unit.yaml` 的子目录（跳过保留目录 `blueprint/`），按目录名稳定排序，且每个 YAML 根 `change_unit_id` MUST 等于其目录名；另一 `blueprint_id` 工作区的 CU MUST NOT 进入该集合。
 
 根 `blueprint_id`/`change_unit_id` MUST 与 path 段一致，根 `component_id` MUST 与 owner 蓝图的 `component_id` 一致，并包含正整数 `revision`。`component_blueprint_ref` MUST 指向 `target.kind: blueprint`，其 `blueprint_id` MUST 等于根 `blueprint_id`，因此一个 CU MUST 只归属一份蓝图。`ChangeUnitRef` MUST 包含必填 `blueprint_id`、`component_id`、`change_unit_id`、正整数 `revision` 与 `artifact_sha256`；`component_id` 只做所有权与一致性核验，不充当路径键或 CLI 定位参数，CLI `check-change-unit` 与 Skill 命令以 `--blueprint <blueprint_id> --unit <change_unit_id>` 定位。根 `provenance` MUST 复用 P1 的 `source_kind/source_ref/source_revision?/observed_at/evidence_strength/extraction_method` 结构并指向正式蓝图/权威输入：`source_ref` MUST 是 owner blueprint canonical ref 或已由该 P1 blueprint 收录的来源；外部来源若声明 `authoritative`，MUST 位于 P1 authoritative provenance 覆盖下。Provider 身份不得冒充权威来源。根对象 MUST NOT 含可手改 `execution.feature_id`、`status`、`ready`、`completed`、P2 选择队列或 P3 closure 字段；蓝图 MUST NOT 反向登记 CU 运行状态。
 
@@ -59,7 +57,7 @@ CU 目录与 Feature 目录合一后，派生 Feature 绑定 MUST 按以下状�
 
 ### Requirement: Change Unit minimum contract proves an independent bounded transformation
 
-CU MUST 声明非空 `purpose`、至少一个 `provides`、至少一个 `design_ref`、`touches` 及所有权、`preserved_invariants`、`target_predicates`、`verification_refs`、非空 `safe_intermediate_state` 和 `priority`。`preconditions`、`requires`、`blockers` 允许在语义确实不存在时为空；需要前置或 blocker 却以空数组绕过 MUST 阻塞。CU MUST 定义稳定 `predicate_id`/`provide_id`、相关 design refs 和验证义务，但 MUST NOT 在 Feature plan 产生前要求或编造文件、符号、测试落点。
+CU MUST 声明非空 `purpose`、至少一个 `provides`、至少一个 `design_ref`、`touches` 及所有权、`preserved_invariants`、`target_predicates`、`verification_refs`、非空 `safe_intermediate_state` 和 `priority`。`preconditions`、`requires`、`blockers` 允许在语义确实不存在时为空；需要前置或 blocker 却以空数组绕过 MUST 阻塞。CU MUST 定义稳定 `predicate_id`/`provide_id`、相关 design refs 和验证义务，记录已有真实或计划写集。确定性文件、符号或测试位置由当前设计和施工事实产生，缺少独立阶段 plan 文件不影响合法准入。
 
 单元 MUST 能解释独立合入后为何可构建、兼容、受控隐藏或可恢复，且每项 target predicate MUST 有本单元 provide 与 verification obligation。CU design gate 只裁决该定义是否可施工；具体文件/符号/测试映射由 Feature mapping gate 负责。无法形成安全中间态、必须依赖未来单元才可解释当前正确性的工作 MUST 合并或重新拆分，不得取得设计可施工或 completion 资格。
 
@@ -77,7 +75,7 @@ CU MUST 声明非空 `purpose`、至少一个 `provides`、至少一个 `design_
 
 ### Requirement: Design refs resolve through the current canonical blueprint
 
-`design_refs` MUST 统一使用 P1 `component_blueprint_ref`，可引用 blueprint、view/node、relation、flow、decision、contract；MUST NOT 新增 per-view refs 或复制蓝图正文。对于尚未完成 CU，owner ref 与所有 design refs 的 component、blueprint、revision、`source_fingerprint`、`artifact_sha256` MUST 完全一致并指向当前 canonical blueprint；每个 target MUST 经 P1 canonical schema/完整性门和 stable address index 真实解析。 已发布蓝图的有效准入及 CU 施工提醒从绑定正本消费；运行日志或独立答卷原件缺席时，plan 仍按同一 `handoff` 摘录及已选择的 typed 验收归属生成相同提醒。
+`design_refs` MUST 统一使用 P1 `component_blueprint_ref`，可引用 blueprint、view/node、relation、flow、decision、contract；MUST NOT 新增 per-view refs 或复制蓝图正文。对于尚未完成 CU，owner ref 与所有 design refs 的 component、blueprint、revision、`source_fingerprint`、`artifact_sha256` MUST 完全一致并指向当前 canonical blueprint；每个 target MUST 经 P1 canonical schema/完整性门和 stable address index 真实解析。已发布蓝图的设计准入与施工提示 MUST 从绑定正本读取。独立对照记录原承诺的责任归属和具体差距；旧全卷质询原件、逐范围覆盖或对照状态 MUST NOT 控制蓝图可读、发布与 CU 准入。
 
 尚未完成 CU 的蓝图 revision/source/artifact 任一不匹配、target 悬空、relation/decision/contract 不存在、或 hash 匹配但蓝图结构非法时，CU MUST 标为 stale/invalid 并退出 ready set。已完成 CU 保留原始 binding，并按 Reconciliation requirement 对当前稳定 target 做“整体 carry-forward 或不满足依赖”的派生；P2 MUST 自行重派生，不要求 P1 修改 ready set。
 
@@ -113,26 +111,19 @@ CU MUST 声明非空 `purpose`、至少一个 `provides`、至少一个 `design_
 
 ### Requirement: Feature artifacts bind the exact Change Unit revision
 
-归属 CU 的派生 Feature MUST 在机器施工契约中携带 `change_unit_ref`，至少包含 `artifact: change-unit@1`、`blueprint_id`、`component_id`、`change_unit_id`、正整数 revision 与 CU canonical YAML 原始字节 `artifact_sha256`。`contracts.yaml.change_unit` MUST 只按 canonical CU 的稳定 ID 保存施工映射：每个 `predicate_id`/`provide_id` 映射到真实 implementation/test refs，每个完整 `design_ref` 映射到 implementation/verification refs。Feature MUST NOT 复制或重新定义 CU purpose、predicate/provide 描述、verification obligation，也不得映射 canonical CU 中不存在的 ID。
+正式 CU 的派生 Feature MUST 与当前 canonical CU 和原请求身份绑定。施工 MUST 消费 CU 的 `design_refs`、`requires`、`provides`、独立预期归属、实际可写范围及所需局部输入。可从当前蓝图/CU 推导的数据直接作为施工投影，无需补同义 spec/plan 或阶段回执。
 
-适用的验收内容 SHALL 以引用方式解释 purpose、用户可见语义和目标谓词；需要补充设计时 `plan.md` SHALL 精确展开当前 delta。已有获准切片可提供完整施工投影时 MUST NOT 强制重跑 spec/plan 或生成占位文件，但上述 `contracts.yaml.change_unit` 机器映射 MUST 保持完整。CU design gate 负责 predicate/provide/design-ref/验证义务是否形成可施工设计；Feature mapping gate MUST 独立验证 canonical CU 中每个 required ID 都有具体文件/符号/测试落点且没有未知 ID。Feature 产物不得复制完整 review summary、全部 design views、全量 decisions/flows 或把 `contracts.yaml` 升级为第二蓝图。CU/派生 Feature/Goal Mode identity MUST 一致；CU revision/hash 变化后，旧 Feature mapping 即 stale。
+如独立检查消费了 `contracts.yaml.change_unit`，其中 `change_unit_ref` MUST 精确绑定 CU 原件 revision 与 SHA；谓词、提供项和设计引用的映射 MUST 只引用 canonical CU 现有 ID 及真实实现或测试位置。该投影继续受身份、形状和契约检查。公共设计修订和引用变化由原设计责任方调和。
 
-#### Scenario: Feature projection is bound and minimal
+#### Scenario: The current CU projection supplies work-unit inputs
 
-- **WHEN** plan 阶段为 `cu-ledger-write` 生成施工产物
-- **THEN** contracts 的 ID-only mappings 可精确追到 canonical CU 定义和真实文件/符号/测试，plan 解释当前 delta，且产物不复制 CU 定义或整份蓝图
+- **WHEN** 已接受的 CU 有现行蓝图投影和清晰归属，目录中无同义阶段 spec/plan
+- **THEN** 运行器使用该投影、原始独立预期和既有授权启动共同施工；不存在的阶段文件不产生阶段派工
 
-#### Scenario: Feature cannot redefine a predicate
+#### Scenario: A written projection cannot redefine a predicate
 
-- **WHEN** contracts 为已有 `predicate_id` 复制一份不同描述，或映射一个 canonical CU 不存在的 predicate
-- **THEN** Feature mapping gate 必须失败；修改定义只能发布新的 CU revision
-
-#### Scenario: Old feature artifacts cannot satisfy a revised CU
-
-- **WHEN** CU YAML 升至 revision 2 并改变字节 hash，而 Feature contracts/completion 仍绑定 revision 1
-- **THEN** P2 必须把施工投影判为 stale，旧完成事实保留但不得满足 revision 2
-
-> **Enforced by (P2 implementation):** `specs/artifact-schemas/contracts.schema.yaml`, `specs/artifact-schemas/use-cases.schema.yaml`, `harness/scripts/utils/change-unit-feature-projection.ts`, `harness/scripts/check-plan.ts`
+- **WHEN** 有明确消费方的施工映射引用不存在的 canonical predicate，或另写相反业务描述
+- **THEN** 消费者 MUST 报具体契约失配，并保留原始承诺及有效 CU 原件
 
 ### Requirement: Runtime flow construction projection preserves conditional closure
 
@@ -181,41 +172,32 @@ CU MUST 只保存 P1 runtime flow/design 的稳定 refs，不得新增或复制 
 
 ### Requirement: Completion observation distinguishes absence from stale or invalid evidence
 
-CU completion SHALL 先从 CU identity 派生 Feature identity，再独立验证真实 Goal run 的冻结执行范围、出生绑定与当前 CU 目标覆盖，解析 expected completion；MUST NOT 信任 completion artifact 自报的范围或按当前 workflow/track 重算新协议 expected chain。旧出生协议才沿既有 `resolveWorkflowSpec()`、`resolveFeatureTrack(loadFeatureTrackDecl())`、`featurePhasesFromWorkflow()` 兼容路径解析。
+CU completion SHALL 从 canonical CU 派生 Feature 身份并核对原请求归属，读取共同施工结果，再投影为 `ABSENT`、`VALID`、`INCOMPLETE` 或 `INVALID`。当前根范围还未形成该 CU 的共同施工事实时为 `ABSENT`；身份冲突或绑定运行原件不可读时为 `INVALID`；有事实但任一归属承诺是反例或缺必需证据时为 `INCOMPLETE`；全部归属承诺及适用工具证据满足时为 `VALID`。同根以外的子运行、旧阶段回执、旧评估范围或链、汇总 PASS 或成功退出均不能替代当前结果。
 
-P2 adapter SHALL 从唯一完成评估入口 `assessFeature` 投影 `ABSENT|VALID|INCOMPLETE|INVALID`，但不持久化该结果。评估入口给出记录三态（`absent` / `ok` / `broken`）与逐义务 `covered|uncovered`：没有 completion projection，且既有 reducer/`run_end` 权威事实未表明成功跨过 completion 生成边界时，observation MUST 为 `ABSENT/not_completed`，覆盖从未启动、active、failed、paused 或 awaiting-human；若权威终局事实已声称完成但 projection/original 缺失，或记录为 `broken`（凭证不可信），observation MUST 为 `INVALID`；记录 `ok` 且 `complete` 时为 `VALID`；记录 `ok` 但存在 uncovered 义务或 blocking 世界事实时为 `INCOMPLETE`，并原样附 uncovered 清单（义务、责任阶段、`binding|evidence|result|unknown` 类别与原因）。输入过期（绑定 stale、复用证据失效、Feature↔CU 精确绑定失配）只表现为 uncovered 义务，MUST NOT 判成 `INVALID`。projection 存在时，P2 MUST 以独立验证的 expected scope（旧协议为 chain/track）调用评估入口，不另跑第二道投影门。
+#### Scenario: A second root cannot borrow the first root's results
 
-#### Scenario: Never-run Feature is absent, not corrupt
+- **WHEN** 同一工作区的新原请求没有自己的 CU 施工运行，而较早请求保存了有效结果
+- **THEN** 当前原请求的 CU 仍未完成；历史结果保留供追溯
 
-- **WHEN** a derived Feature has no run and no completion projection
-- **THEN** completion observation is `ABSENT/not_completed`, so the CU may be considered for ready derivation if all other gates pass
+#### Scenario: Valid completion without stage receipts
 
-#### Scenario: Valid completion uses independently verified scope
+- **WHEN** 当前 CU 的真实工具和独立观察在同一候选上证明全部归属承诺
+- **THEN** readiness 和组装 MUST 读取 `VALID`，即使从未生成旧阶段报告、回执或完成凭证
 
-- **WHEN** a completion is valid for the real run's independently verified frozen scope and current CU target coverage
-- **THEN** the adapter reports `VALID` only after `assessFeature` finds the record `ok` and every required obligation `covered` under those independently derived expectations
+#### Scenario: A changed execution input affects the corresponding proof
 
-#### Scenario: Tampered or missing completed evidence is invalid
-
-- **WHEN** a completion projection is tampered, or an authoritative terminal run claims completion but the required projection/original is missing
-- **THEN** the adapter reports `INVALID`, not `ABSENT`, and the provider CU cannot satisfy downstream requires
-
-#### Scenario: Changed inputs make obligations uncovered, not invalid
-
-- **WHEN** a completed CU's blueprint pointers were bumped in place, or its acceptance input changed, while the completion record itself is intact
-- **THEN** the adapter reports `INCOMPLETE` with the affected obligations `uncovered` (for example the plan obligation as `binding` when `contracts.yaml` `change_unit_ref` no longer matches the canonical CU), not `INVALID`
-
-> **Enforced by (P2 implementation):** `harness/workflow-loader.ts`, `harness/scripts/utils/feature-track.ts`, `harness/scripts/utils/runtime-policy.ts`, `harness/scripts/utils/phase-transition-policy.ts`, `harness/scripts/utils/feature-assessment.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/change-unit-completion.ts`
+- **WHEN** 候选、本次运行实际输入或受测物已变，使某一独立观察失去当前性
+- **THEN** 该项 MUST 记缺证并返回原始关闭条件，仍有效的其他观察继续适用
 
 ### Requirement: Ready set is derived from blueprint, blockers, and authoritative completion
 
-P2 SHALL 每次从有效 CU artifacts、当前 blueprint identity、design gate、blocker probes、派生 Feature 的现有 Goal Mode run 状态与四态 completion observation 重建 gate-specific ready set。execution-ready CU MUST 绑定当前 blueprint revision、设计可施工、全部 requires 已由 `VALID` 且对当前蓝图仍有效的 provider CU 满足、无 design/execution blocker、且同一 `blueprint_id` 工作区没有应优先恢复的 active Goal run。`ABSENT` 表示首次/继续执行候选；`INCOMPLETE` 表示完成后修正候选，合法重执行范围只取评估入口给出的 uncovered 义务及其责任阶段；`INVALID` 表示证据完整性故障并阻塞，三者 MUST NOT 混成同一原因。
+P2 SHALL 每次从有效 CU artifacts、当前 blueprint identity、design gate、blocker probes、派生 Feature 的现有 Goal Mode run 状态与四态 completion observation 重建 gate-specific ready set。execution-ready CU MUST 绑定当前 blueprint revision、设计可施工、全部 requires 已由 `VALID` 且对当前蓝图仍有效的 provider CU 满足、无 design/execution blocker、且同一 `blueprint_id` 工作区没有应优先恢复的 active Goal run。`ABSENT` 表示首次/继续执行候选；`INCOMPLETE` 表示完成后修正候选，继续时只核当前未完的具体承诺与证据差额，由有授权的原责任方处理；`INVALID` 表示证据完整性故障并阻塞，三者 MUST NOT 混成同一原因。
 
 ready set MUST 只表示当前可选择，可以含多个单元，但 MUST NOT 表示并发授权。派生结果、报告或缓存 MUST 可删除后重建；provider 退出、蓝图/CU hash 变化或完成事实变化时 MUST stale 并重新派生。文件存在、Markdown 结论、CU 自报或未经验证的 completion MUST NOT 放行。
 
 #### Scenario: Fake ready and fake done do not pass
 
-- **WHEN** CU 自报 ready，或 Feature 目录存在 `feature-completion.json` 但评估入口判为 INCOMPLETE/INVALID
+- **WHEN** CU 自报 ready，或另有旧完成报告但当前证据判为 INCOMPLETE/INVALID
 - **THEN** 该 CU 不得被视为完成或 ready，结果必须给出对应权威失败原因
 
 #### Scenario: Multiple candidates remain a set
@@ -263,28 +245,25 @@ P2 不提供多 writer/distributed lock 保证，不新增锁或常驻 scheduler
 
 ### Requirement: Thin progression reuses Goal Mode facts and recovery
 
-薄推进循环 MUST 只做“读取事实→派生→选择一个→调用既有 Goal Mode→重新读取”。选中 CU 的派生 Feature identity MUST 与 Goal manifest/Feature artifacts 一致；传给 Goal Mode 的 requirement MUST 绑定 canonical CU path/ref/hash，并要求 phase 读取正式 CU 与蓝图，而不是复制其正文。
+父层 MUST 以实际原请求身份读取正式 CU 和同源的当前完成结果。基于真实依赖从 ready set 选择一个单元，或者恢复已有的本根子运行。子单元与单需求进入同一施工循环，消费自己的候选、独立预期、当前设计投影、写域、用户期限与取消。已有准确原生作者时继续其会话；确认原调用已结束且不可续接时以同一单元、现有候选与反馈重建。
 
-单元完成 MUST 只认评估入口 `assessFeature().complete`（其中已含与当前 `change_unit_ref` 一致的施工契约核对）；失败、暂停、待人工、resume、retry 和 Feature 内 backtrack MUST 继续由既有 Goal Mode events/reducer/receipt/evidence 负责。循环中断后 MUST 可通过重读这些事实恢复，不得创建跨单元 checkpoint/ledger 或直接写 completion。
+原父层继续读取子单元完成处置、选取下一可执行单元，并核适用组装与组合证据。调用成功状态只说明调用自身结束。协作中断后以既有调用和交回原件恢复。推进 SHALL NOT 创造跨单元恢复台账或直接编写子完成记录。
 
-caller 返回 `completed` 后，薄循环 MUST 立即重读当前 CU completion；若结果不是 `VALID`，MUST 以 no-progress blocker 停止，且 MUST NOT 再次选择同一 CU。caller 返回值本身不得充当完成事实。
+#### Scenario: A provider unlocks only its real consumers
 
-#### Scenario: Three dependent units progress continuously
+- **WHEN** CU-A 的当前独立证据满足其提供项，CU-B 的独立验收仍缺证
+- **THEN** A 保持 `VALID` 并解锁对该提供项的依赖；B 和根保留未完项
 
-- **WHEN** fixture 有 A→B→C 三个合法 CU，fake Goal Mode 每次为选中 Feature 产生可验证 completion
-- **THEN** 薄循环依次派生并调用 A、B、C，每次只启动一个，且三次完成均由既有验证入口确认
+#### Scenario: An interrupted child resumes the owning author
 
-#### Scenario: Failed unit stops the outer loop
+- **WHEN** 本根子运行已保存独立差距而反馈尚未送达
+- **THEN** 活动运行器或下次 next MUST 从同一断点把原件和关闭条件交回准确作者，不开启第二个施工作者
 
-- **WHEN** Goal Mode 对当前 CU 返回失败、暂停或 awaiting-human 且无 VALID completion
-- **THEN** P2 停止选择新 CU，返回同一 run 的恢复/阻塞信息，不把失败投影成 provides 已满足
+#### Scenario: A returned child has no trustworthy completed result
 
-#### Scenario: Completed return without completion fact makes no progress
-
-- **WHEN** caller 返回 `completed`，但重读后当前 CU completion 仍为 ABSENT、INCOMPLETE 或 INVALID
-- **THEN** P2 立即返回 no-progress blocker，只调用该 CU 一次，不循环重启同一 Feature
-
-> **Enforced by (P2 implementation):** `harness/scripts/utils/change-unit-progress-loop.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/verify-feature-completion.ts`
+- **WHEN** 子调用返回成功但当前共同处置仍为未完成
+- **THEN** 父层保留反例或缺证，不能用成功退出解锁依赖；
+  无新的合规补验、续接或修复动作时保全成果并说明未完条件
 
 ### Requirement: Reconciliation re-resolves stable targets without a semantic diff engine
 
@@ -294,7 +273,7 @@ CU 身份规则 SHALL 区分未完成内容修订、仅指针调和与完成后�
 
 | 变化 | 处置 |
 |---|---|
-| 补证据、机械修复、验收/文案/蓝图输入变化，契约字段不变 | 同一 CU；评估入口给出的 uncovered 义务由 successor 按责任阶段补齐 |
+| 补证据、机械修复、验收/文案/蓝图输入变化，契约字段不变 | 同一 CU；由同一原责任方补齐受影响证据 |
 | 蓝图升 admitted revision，且 carry-forward 通过 | 原位升版：三处身份指针（`component_blueprint_ref`、`design_refs[]`、`touches[].design_ref`）的 revision / `source_fingerprint` / `artifact_sha256` 改为当前蓝图值，CU `revision + 1`，`change_unit_id` 与契约字段不变 |
 | carry-forward 失败 | 不升版；历史 provides 不满足依赖，路由 `reconcile_blueprint` 回 P1 调和或新建 CU |
 | 同一未完成交付的未退役 CU，且无运行或运行已停住，修订职责/谓词/范围/设计引用 | consumer 内容修订入口保留 ID、Feature 和目录，框架 revision +1；运行中/锁竞争 busy，不写 |
@@ -303,7 +282,7 @@ CU 身份规则 SHALL 区分未完成内容修订、仅指针调和与完成后�
 
 carry-forward SHALL 以历史 refs 的每个稳定 target `kind/id/view_id?` 构造当前 blueprint ref，并只复用当前 P1 resolver/admission：仅当全部 target 在当前有效蓝图中仍可解析且仍获准、无 unknown/open decision/blocker 时通过，整个 CU 的历史 provides 才 carry forward；carry-forward 只在同一 `blueprint_id` 内跨 revision 生效，另一 `blueprint_id` 工作区的历史 CU MUST NOT 参与任何 carry-forward 或依赖满足。任一 target 缺失、因替换而原 ID 不再解析、当前 disposition 为 unknown/open decision/blocker，或蓝图/相关设计未准入时，历史 provides MUST NOT 满足依赖，未来 CU MUST 阻塞并回到 P1 调和。
 
-原位升版 MUST 只由唯一 consumer writer（设计准备段，在派生 readiness 前）执行：三处指针身份本就不一致的 CU 属契约变化，MUST 跳过；待写 CU MUST 先过 canonical 全量校验，任一失败整批不落盘；结果（升版与跳过及原因）MUST 对调用方可见，重复执行 MUST 无变化。精确引用解析器 MUST NOT 为此放宽。原位升版后 Feature 的 `change_unit_ref` 与 CU 不再一致，评估入口 SHALL 把它判为 plan 义务 uncovered（binding），由 successor 只补 uncovered 义务的责任阶段。已完成 CU 的 Goal Mode events/receipt/evidence/completion MUST 保留，MUST NOT 因重新规划改回 pending。
+原位升版 MUST 只由唯一 consumer writer（设计准备段，在派生 readiness 前）执行：三处指针身份本就不一致的 CU 属契约变化，MUST 跳过；待写 CU MUST 先过 canonical 全量校验，任一失败整批不落盘；结果（升版与跳过及原因）MUST 对调用方可见，重复执行 MUST 无变化。精确引用解析器 MUST NOT 为此放宽。原位升版后 Feature 的 `change_unit_ref` 与 CU 不再一致，消费者 SHALL 定位实际契约绑定差异，只重算因此失效的结果，交原设计/施工责任方处理。已完成 CU 的 Goal Mode events/receipt/evidence/completion MUST 保留，MUST NOT 因重新规划改回 pending。
 
 首期判定 MUST 是全有或全无的地址/准入重校验，不得假设 P1 存在 semantic diff、`invalidates` 或 decision-flip 引擎，也不得新增此类 registry/ledger。结果 MUST 可从正式产物和当前蓝图重建。`revises` 仅供旧数据读取，MUST NOT 再生成，也不承载任何行为。P2 MUST NOT 创建或修改 P3 closure 状态。
 
@@ -315,13 +294,13 @@ carry-forward SHALL 以历史 refs 的每个稳定 target `kind/id/view_id?` 构
 #### Scenario: Blueprint bump with every target resolving re-points the completed CU in place
 
 - **WHEN** 蓝图升 admitted revision，已完成 CU 的全部 target 仍解析且获准，契约字段未变
-- **THEN** 设计准备段把该 CU 三处指针原位升到当前蓝图、revision 加一、`change_unit_id` 不变；评估入口判 plan 义务 uncovered，successor 只补 uncovered 义务，不新建 CU、不重走全链
+- **THEN** 设计准备段把该 CU 三处指针原位升到当前蓝图、revision 加一、`change_unit_id` 不变；原消费方只重核受影响的契约和候选证据，不新建 CU、不重走全链
 
 #### Scenario: Unfinished content revision preserves the change unit identity
 
 - **WHEN** 同一未完成活动 CU 无运行或运行已停住，以旧精确 ChangeUnitRef 提交合法内容修订
 - **THEN** consumer SHALL 在锁内重读完成/run/退役事实及引用，复用 schema、provenance、设计/角色/授权和依赖检查，经原子事务保留 ID/Feature/目录并 revision +1；无变化不增版，旧 ref 竞争或批次失败不写
-- **AND** 旧业务产物 SHALL 保持原字节，停住 run SHALL 沿现有 cu:feature-binding 或合同 binding 缺口回 plan 更新映射/范围，保留出生 manifest、历史和累计预算，不手填最终结果
+- **AND** 旧业务产物 SHALL 保持原字节，停住 run SHALL 当面定位新旧合同绑定与范围变化并按真实授权恢复，保留原始 manifest、历史及用户明示期限，不手填最终结果
 
 #### Scenario: Historical completion cannot be treated as unfinished
 
@@ -399,15 +378,15 @@ Design-only projection SHALL skip componentProjectionErrors because it depends o
 P2 MUST 暴露一个**设计准备子流程**，关闭"首个 canonical CU 由谁创建"的责任空档。它 MUST 完全复用上表 `CU decomposition` Seam Card 的既有机制（provider 只产临时候选 → consumer validator 校验后写 canonical），MUST NOT 新增第二套 CU 写入机制、第二个状态机或新 CLI。
 
 - **入口**：admitted blueprint。**初始 canonical CU 数量为 0 MUST 是合法入口**，MUST NOT 判为推进故障；推进决策 MUST 把该情形与"有 CU 但无 ready"区分开。
-- **候选**：decomposition provider 或人工/Agent 设计者 MUST 只产出内存/临时报告中的候选，候选 provenance MUST 只记入 extraction method。作者 MUST 对照原请求、已确认范围及准入设计，先尝试一个能完成交付的 CU。多出的候选 MUST 在已有字段说明独立验收方及其结果、可观察结果或稳定契约及实际消费、安全合入和合并所失去的真实边界。技术单元 MUST 有稳定契约、实际消费者或可执行验证，并遵守安全中间态。自动预测 SHALL NOT 决定数量；用户明确的单 CU、分批与施工范围仍有效。
+- **候选**：decomposition provider 或人工/Agent 设计者 MUST 只产出内存/临时报告中的候选，候选 provenance MUST 只记入 extraction method。作者 MUST 从原请求、真实验收和安全中间态确认是否应拆分。仅一个独立结果的需求沿原请求施工，并不生成形式 CU。多出的候选 MUST 在已有字段说明独立验收方及其结果、可观察结果或稳定契约及实际消费、安全合入和合并所失去的真实边界。技术单元 MUST 有稳定契约、实际消费者或可执行验证，并遵守安全中间态。自动预测 SHALL NOT 决定数量；用户明确的单 CU、分批与施工范围仍有效。
 - **接受**：只有 consumer validator MAY 接受候选，且**全仓 MUST 只有一个 canonical CU 写入实现**——单候选接受 MUST 是批量接受的 1 元包装，MUST NOT 保留第二份 provenance/schema/design-gate/落盘逻辑；设计准备段只做入口/readiness 编排并委托该唯一 consumer。它 MUST 校验 schema、canonical identity、设计闭包（设计可施工门）、provenance 与来源权威，全部通过后 MUST **原子**写出 1..N canonical `change-unit@1`：任一候选不通过即整批拒绝且一个字节都不落盘；写入中途失败 MUST 回滚本批已落盘目标。
 
 预检与接收 MUST 定位可判定的契约错误，例如不存在的蓝图目标、predicate 引用本 CU 未声明的 provide 或缺少验证引用。分解作者负责据原件判断独立交付和技术切片的实际价值。
 - **重复接受 fail-closed**：目标 canonical 文件已存在时 MUST 拒绝，MUST NOT 覆盖。未完成内容修订 SHALL 使用上文显式 consumer 接点，不改变普通接受语义；蓝图升版造成的纯指针漂移仍由原位升版处理。
 - **指针原位升版**：派生 readiness 前，设计准备段 MUST 按「Reconciliation re-resolves stable targets without a semantic diff engine」执行三处蓝图指针原位升版；它 MUST 复用同一 canonical 校验与同一落盘原语（整批校验后写、中途失败回滚），MUST NOT 改动契约字段，不构成第二套写入机制。
-- **完整只读内容检查**：指针调和非 busy 后，readiness MUST 对全部未退役（包括已完成）且原设计判定 constructable 的 CU，复用 deriveBlueprintSkillInput 默认只读路径检查蓝图/CU 已声明的 acceptance/contracts/use_cases，MUST NOT 用阶段自产物反向判定设计合法性；阶段用例与当前投影的差异 SHALL 交原 plan 对齐门及定义缺口。三类内容 MUST 分别检查，另一类 absent 不得漏掉蓝图已声明的非法 use_cases；MUST 保持 validateChangeUnitDesign 原职责、不形成投影循环。absent MUST 披露“设计期未写入，将由 spec/plan 补”及责任，不新增缺字段门禁；invalid MUST 使用已有原因将 perUnit 判 blocked、交接 not-ready，不新增检查 ID、停机原因或持久状态。校验 MUST NOT 物化 sidecar/Feature 产物、写 phase PASS/receipt、选择或重启 CU。
+- **完整只读内容检查**：指针调和非 busy 后，readiness MUST 对全部未退役（包括已完成）且原设计判定 constructable 的 CU，复用 deriveBlueprintSkillInput 默认只读路径检查蓝图/CU 已声明的 acceptance/contracts/use_cases，MUST NOT 用阶段自产物反向判定设计合法性；阶段用例与当前投影的差异 SHALL 交原 plan 对齐门及定义缺口。三类内容 MUST 分别检查，另一类 absent 不得漏掉蓝图已声明的非法 use_cases；MUST 保持 validateChangeUnitDesign 原职责、不形成投影循环。当运行所需输入缺失时 MUST 披露具体内容与实际责任方，不新增缺字段门禁；invalid MUST 使用已有原因将 perUnit 判 blocked、交接 not-ready，不新增检查 ID、停机原因或持久状态。校验 MUST NOT 物化 sidecar/Feature 产物、写 phase PASS/receipt、选择或重启 CU。
 - **终点**：派生 design gate / readiness 并返回后续施工入口。子流程 MUST **停在 selector 与 Goal Mode 执行之前**，MUST NOT 选择 CU、启动 run 或触碰 P3 closure。
-- **施工段前提不放宽**：selector 与 Goal Mode 施工段 MUST 仍要求至少一个 canonical CU；设计准备段的入口放宽 MUST NOT 传导到施工段。
+- **施工段前提不放宽**：已经确定需要真实拆分时，CU selector MUST 等至少一个正式 CU；单需求直接进入共同施工。
 
 #### Scenario: Admitted blueprint with zero CUs enters design preparation
 
@@ -434,10 +413,10 @@ P2 MUST 暴露一个**设计准备子流程**，关闭"首个 canonical CU 由�
 - **WHEN** 某候选的目标 canonical 路径已存在已接受的 CU
 - **THEN** 接受必须失败并定位该路径，已有 canonical CU 与其 provenance 保持不变
 
-#### Scenario: Construction still requires at least one CU
+#### Scenario: CU selection requires a canonical CU
 
-- **WHEN** 设计准备段尚未写出任何 canonical CU，调用方试图进入 selector 或 Goal Mode
-- **THEN** 施工段入口必须拒绝并说明至少需要一个 canonical CU
+- **WHEN** 设计准备段尚未写出任何 canonical CU，调用方试图为已确定拆分的请求选取施工 CU
+- **THEN** CU selector 说明需先产生正式 CU；单结果的原请求入口不受此限制
 
 #### Scenario: Declared invalid content is checked before construction
 
@@ -520,7 +499,7 @@ CU-bound lite Feature MUST 使用与 full 轨**同一个** `contracts.yaml.chang
 
 ### Requirement: A single-CU blueprint is a normal forward path
 
-蓝图只分解出**一个** Change Unit MUST 是正常正向路径，MUST NOT 被判为退化、异常或"应当合并成普通 Feature"：枚举 1 个 CU、ready set 单候选、单并发推进、完成后交给 P3 评估，全部沿用既有算法。
+已有实际正当归属的一个正式 Change Unit SHALL 沿同一协议推进；单结果新请求的施工无需另造 CU：枚举 1 个 CU、ready set 单候选、单并发推进、完成后交给 P3 评估，全部沿用既有算法。
 
 推进过程中发现第二个 Change Unit MUST 按**正常蓝图调和追加单元**处理——它 MUST NOT 被建模为档位升级、协议迁移或蓝图类型变更；已完成单元的事实 MUST 保留，MUST NOT 因追加单元被抹去或重算为 pending。
 
@@ -538,14 +517,14 @@ CU-bound lite Feature MUST 使用与 full 轨**同一个** `contracts.yaml.chang
 
 ### Requirement: Compatibility and P2/P3 boundaries remain explicit
 
-无 `change_unit_ref` 的既有独立 Feature MUST 保持现有 spec/plan/Goal Mode 行为，不因 P2 缺蓝图而失败；它在显式归属前 MUST NOT 参与 Component closure。P2 SHALL 输出 `ready_for_component_closure` 作为“没有未完成 CU 且当前事实可交给 P3 评估”的派生动作，但 MUST NOT 宣称 closure pass、创建 closure artifact 或聚合跨单元覆盖。
+按单需求身份施工的结果 MUST 在原请求终点读取，MUST NOT 因缺 `change_unit_ref` 失败或在未经真实归属时进入部件组装。P2 SHALL 输出 `ready_for_component_closure` 作为“没有未完成 CU 且当前事实可交给 P3 评估”的派生动作，但 MUST NOT 宣称 closure pass、创建 closure artifact 或聚合跨单元覆盖。
 
 P2 MUST NOT 创建跨单元 ledger、常驻 daemon、全局事件日志、第二恢复目录、通用图执行器或动态 provider 系统。framework fixture 通过只证明机械契约；真实宿主语义验收必须使用 AI 记账真实蓝图、真实依赖 CU、真实 build/test/evidence。
 
-#### Scenario: Legacy standalone Feature remains valid
+#### Scenario: One result needs no manufactured CU
 
-- **WHEN** 消费者运行一个不属于复杂能力蓝图的既有小 Feature
-- **THEN** 其现有 Goal Mode/phase 门行为不变，P2 不要求补造 CU；该 Feature 也不会被 P3 当作某蓝图单元
+- **WHEN** 新建原请求只承诺一个可独立验收的结果
+- **THEN** 共同施工沿原请求身份继续。该单元没有被正式归属时不参与另一蓝图的部件组装
 
 #### Scenario: Last CU completion is not component closure
 
@@ -653,7 +632,7 @@ UT SHALL strip planned: before the existing safe path/file/symbol validation for
 
 ### Requirement: Unattended original-scope design and architecture repair uses the existing owner chain
 
-For an authorized original-scope complete delivery the runtime SHALL dispatch the design owner before retrying an incapable downstream stage. B1/B2 labels and the legacy personal opt-in SHALL NOT replace task authorization. Design/CU changes and all existing architecture_impact variants SHALL use drafts, isolated questioning, existing validation and writers, and re-evaluation. The current caller MAY lend its existing locks to the CU content consumer; unrelated live runs SHALL remain busy. Runtime publication SHALL preserve identity and unrelated configuration, and source/verification changes SHALL NOT reset accumulated budget.
+For an authorized original-scope complete delivery the runtime SHALL dispatch the design owner before reissuing the affected construction action. B1/B2 labels and the legacy personal opt-in SHALL NOT replace task authorization. Design/CU changes and existing architecture_impact variants SHALL use the existing authorized design writer, validation and current evidence. Independent comparison records the finding and its observable closure condition. The current caller MAY lend its existing locks to the CU content consumer; unrelated live runs SHALL remain busy. Runtime publication SHALL preserve identity and unrelated configuration, and source or verification changes SHALL retain the user's actual deadline and prior invocation originals.
 
 If bindings remain valid, the same run SHALL continue; otherwise the existing continuation decision SHALL automatically select the successor, without an outer Agent or a human re-issuing the request. New effective input SHALL be distinguished from unchanged repeated failure using existing events and bounded recovery. Missing facts SHALL NOT be fabricated. Changes to original requirements or substantive acceptance, explicit prohibitions, secrets, irreversible external actions and user budget limits retain their real authority boundaries. Attended entry SHALL obtain autonomy only from the current non-persistent input retransmitted by the main Agent from a trusted original human grant; detached SHALL retain its existing complete-delivery authorization source. Unauthorized sessions SHALL keep existing confirmation rules.
 
@@ -667,6 +646,6 @@ If bindings remain valid, the same run SHALL continue; otherwise the existing co
 
 #### Scenario: A repair changes architecture permission
 - **WHEN** a necessary original-scope dependency or module decision requires a new DSL value
-- **THEN** the design owner SHALL provide the decision and candidate DSL, the existing init writer SHALL publish the validated configuration before construction, and questioning SHALL inspect the original request and both candidates
+- **THEN** the design owner SHALL provide the decision and candidate DSL, the existing init writer SHALL publish the validated configuration before construction, and the design owner shall record the changed constraint, original request and evidence on the resulting candidate
 
 Enforcement: `harness/scripts/utils/design-repair-unattended.ts`, `harness/scripts/utils/change-unit-design-preparation.ts`, `harness/scripts/utils/init-task-executor.ts`, `harness/scripts/goal-phase-runtime.ts`

@@ -16,6 +16,8 @@ npm run compile -- --project-root <host> --session-ref '<绝对transcript>#<原�
 
 ## Agent / adapter 执行顺序
 
+支持设计的项目中，公开 `goal-mode-entry --prepare-run` 收到明确仅包含 review、UT 或 testing 的新请求时，会按专项入口准备。它返回 `request_verification_prepared` 和各项 `requests[].execution`。以返回的命令、参数和工作目录执行核验。已有完整交付继续使用该交付自己的 `--next --run-id`。
+
 1. 首轮按[统一前门](project-entry.md)核对原请求、已确认范围、既有归属、验收与实际代码。在正常助手文本给出 Q1/Q2/Q3、依赖结果、跨部件、预期明确、做法唯一的值、理由与当前可读路径。首次能力命令由真实原生 payload 或环境定位用户，已有引用沿同一 `session_ref`。原 request 保留真实用户原话、引用、已核控制与所需的业务输入。
 2. **无 `--request-file` 时自动准备**：现有 writer 在本次 `reportDir/request.json` 写执行派生件，使用同一 parser/provider/报告。显式 `--report-dir` 须位于项目内、framework/.git/features_dir 外；省略默认落 `doc/reports/request/<原生请求身份短哈希>/<phase>`，同请求恢复复用。按实际目标可传重复的 `--target`、`--test-target`、`--allow-test-write`。独立 testing 用 `--cases`，可用 `--test-plan` 绑定现有可执行计划路径。这些参数是本次目标/许可，不是可执行命令字符串。
 3. 首次 UT 写入前完成载体准备，自动路径并入首次能力调用；需要先查看 `gaps` 时带原 `--prepare-request`。直接使用返回的 request 路径、哈希、基线、bindings、reportDir/factsPath 与 allowed writes，不自算身份。模块/载体缺口在既有授权内继续补齐，未覆盖才指出具体缺失授权；不得先写到不可执行目录再探载体。自动 prepare 会落上述派生 request/上下文；**显式 request-file 的旧 prepare 仍只读**。

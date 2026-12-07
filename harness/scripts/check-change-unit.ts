@@ -60,14 +60,14 @@ function main(): void {
     if (args.precheck) {
       const result = inspectChangeUnitCandidateBatch({ projectRoot: path.resolve(args['project-root']!), blueprintId: args.blueprint,
         draftPath: args.draft, candidatesPath: args.candidates, pendingDecomposition: args['pending-decomposition'] });
-      const status = result.ready_for_questioning ? 'READY_FOR_QUESTIONING' : 'REPAIR';
+      const status = result.ready ? 'READY' : 'REPAIR';
       if (args.json) console.log(JSON.stringify({ status, ...result }, null, 2));
       else {
-        console.log(result.ready_for_questioning ? '机器预检已就绪，正式准入仍需真实独立质询及原接收。' : '机器预检需要原责任方修复：');
+        console.log(result.ready ? '机器预检已就绪，正式接收时复核当前绑定。' : '机器预检需要原责任方修复：');
         for (const issue of result.issues) console.log(`  [${issue.owner}] ${issue.code}: ${issue.message}`);
         for (const issue of result.decomposition_followup ?? []) console.log(`  [decompose] ${issue.code}: ${issue.message}`);
       }
-      process.exitCode = result.ready_for_questioning ? 0 : 1;
+      process.exitCode = result.ready ? 0 : 1;
       return;
     }
     if (preparation) {
