@@ -25,7 +25,7 @@ import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scrip
 import { acceptChangeUnitDecomposition } from '../../scripts/utils/change-unit-design-preparation';
 import { ChangeUnitCandidateRejected, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
 import { designRepairTarget, designRepairSignature, outOfScopePaths, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
-import { blueprintSourceRefFiles, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { blueprintDeclaredAcceptanceIssues, blueprintSourceRefFiles, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
 import { initialDesignCandidateRejection, initialDesignRequestOptions, prepareInitialDesignDraft, readInitialDesignCompletionDisposition, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { withRuntimeTest } from '../utils/runtime-test-control';
@@ -685,6 +685,21 @@ function initialMachinePreparation(): void {
     assert.equal(ready.kind, 'construction', ready.issues.join('\n'));
     assert(ready.request?.implementation);
     assert.equal(fs.readFileSync(f.blueprintFile, 'utf8'), preparedBytes);
+    // plan 4688: construction reads a design without CUs through the request selection, so a merge it cannot settle returns to the author first.
+    const split = read(f.blueprintFile);
+    const view = (id: string): Document => split.design_views.find((item: Document) => item.view_id === id);
+    const [owner] = view('development').nodes as Document[];
+    owner.provenance = structuredClone(view('logical').nodes[0].provenance);
+    owner.contracts = { navigation: { mode: 'stack' }, module_dependencies: { first: ['a'] } };
+    view('development').nodes.push({ ...structuredClone(owner), node_id: 'second-module', contracts: { navigation: { mode: 'tabs' }, module_dependencies: { first: ['b'] } } });
+    write(f.blueprintFile, split);
+    const unsettled = readInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest });
+    assert.equal(unsettled.kind, 'author');
+    // Both disagreements come back in one handback, each naming the nodes that declare it.
+    const merge = unsettled.blueprintIssues?.filter(issue => issue.path === '$.design_views' && issue.message.startsWith('typed内容不能确定消费')) ?? [];
+    assert.deepEqual(merge.map(issue => /contracts\.(\w+) 存在冲突/.exec(issue.message)?.[1]).sort(), ['module_dependencies', 'navigation'], unsettled.issues.join('\n'));
+    assert(merge.every(issue => issue.message.includes(`development/${owner.node_id}#`) && issue.message.includes('development/second-module#')), unsettled.issues.join('\n'));
+    fs.writeFileSync(f.blueprintFile, preparedBytes);
 
     const changed = read(f.blueprintFile);
     changed.design_views[0].purpose = '';
@@ -1106,6 +1121,14 @@ async function duplicateContractReturnsToAuthor(): Promise<void> {
     const contract = blueprint.contracts[0];
     const duplicateIndex = blueprint.contracts.length;
     blueprint.contracts.push(structuredClone(contract));
+    // A device-preparation declaration the author never touches: without CUs it must not hold the repair open (plan 0dad87e7 §3.2a).
+    const unitRow = (blueprint.design_views as Document[]).flatMap(view => (view.nodes ?? []) as Document[])
+      .flatMap(node => (node.acceptance?.criteria ?? []) as Document[]).find(row => row.ut_layer === 'unit');
+    assert(unitRow);
+    unitRow.device_focus = '设备上再看一遍';
+    const repaired = structuredClone(blueprint);
+    repaired.contracts.splice(duplicateIndex, 1);
+    assert(blueprintDeclaredAcceptanceIssues(f.root, feature, repaired).length, 'the repaired design still carries the declaration');
     write(f.blueprintFile, blueprint);
     const validation = { projectRoot: f.root, canonicalPath: f.blueprintFile };
     const collision = validateComponentBlueprint(blueprint, validation).find(issue => issue.evidence?.includes(`${feature}/contract:${contract.contract_id}`));

@@ -27,7 +27,7 @@
 
 专项 UT 用 `--test-target` 选择实际用例文件。需要补同模块 `src/ohosTest/ets/test/List.test.ets` 注册时，另传该文件的 `--allow-test-write`，并在 prepare 返回的授权列表确认后修改。注册入口导出 `testsuite` 并调用所选套件，注册字节参与输入核验。逐条登记预期来源和执行计数都针对实际用例。
 
-`describe` 的组名须是单引号或双引号包裹的字符串字面量。只允许 ASCII 字母、数字及 `._-`。例如 `bank_search_unit` 合法，`bank search unit` 中的空格会使专项执行失败。
+`describe` 的组名须是单引号或双引号包裹的字符串字面量。只允许 ASCII 字母、数字及 `._-`。例如 `sample_unit` 合法，`sample unit` 中的空格会使专项执行失败。
 
 ### skill-assets.yaml 键
 

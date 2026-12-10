@@ -1017,3 +1017,39 @@ export function prepareFreshHylyreRunDir(opts: {
   }
   return { ok: true, runDir, hylyrePlanAbsPath, copiedManifest };
 }
+
+/** A request device case as the independent verifier writes it; `acceptance` only navigates. */
+export interface RequestDeviceCase {
+  id: string;
+  name?: string;
+  precondition?: string;
+  steps: unknown[];
+  expected: string;
+  acceptance: string[];
+}
+
+/** The framework owns the plan's header, section and escaping; the verifier only writes cases. */
+export function renderRequestDevicePlan(cases: readonly RequestDeviceCase[]): string {
+  const cell = (value: string) => value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+  const step = (value: unknown) => typeof value === 'string' ? value.trim() : JSON.stringify(value);
+  return ['# 设备测试计划', '', '## 测试用例', '',
+    '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |', '|---|---|---|---|---|---|---|',
+    ...cases.map(item => `| ${[item.id, item.name ?? item.id, item.precondition ?? '', item.steps.map(step).join(' ; '),
+      item.expected, 'P0', item.acceptance.join(', ')].map(cell).join(' | ')} |`), ''].join('\n');
+}
+
+/** The request plan's own parse and step checks, shared by the device entry and the runner's pre-flight. */
+export function requestDevicePlanProblems(plan: string): string[] {
+  const lint = lintHylyrePlanMarkdown(plan, undefined, { forbidStartApp: true, canonicalTouch: true });
+  if (!lint.ok) return ['request test_plan invalid: ' + JSON.stringify(lint.violations)];
+  const rows = extractDerivedPlanCases(plan);
+  if (!rows.length || new Set(rows.map(row => row.tc_id)).size !== rows.length || rows.some(row => !row.expected.trim())) {
+    return ['request plan needs unique test cases with explicit expected results'];
+  }
+  return rows.flatMap(row => {
+    const parsed = parsePlannedStepsFromCell(row.steps_raw);
+    if (!parsed.ok || !parsed.steps.length) return [`invalid executable steps: ${row.tc_id}${parsed.ok ? '' : `: ${parsed.error}`}`];
+    return parsed.steps.some(step => ['wait_for', 'wait_gone', 'assert_toast'].some(key => key in step
+      || (step.action as { type?: string } | undefined)?.type === key)) ? [] : [`request case needs a native assertion: ${row.tc_id}`];
+  });
+}

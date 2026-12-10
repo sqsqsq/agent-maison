@@ -645,6 +645,37 @@ New original-request and CU completion SHALL read the same scoped independent ex
 - **WHEN** a result cites a trace descriptor whose actual image cannot be resolved or whose bytes disagree
 - **THEN** the result SHALL remain missing evidence, while another item with current evidence may remain satisfied
 
+#### Scenario: A citation reads back only what the cited text original holds
+
+- **WHEN** the verifier cites a text original by a quote, or by lines `L3`/`L3-L5` optionally followed by a wrapped quote and an unwrapped note
+- **THEN** a bare quote SHALL count only where it appears in that file, and a quote after lines only where it appears within those lines, whitespace aside; bare lines SHALL read back as written; the unwrapped note SHALL be ignored
+- **AND** a paraphrase, a quote absent from the file or found only outside the named lines, a line out of range or an empty line SHALL NOT read back, and a JSON original SHALL be cited by pointer only
+
+#### Scenario: A failed device run proves only its passed cases
+
+- **WHEN** one case of a device run passes its own native checks and another fails, and a result claims an expectation satisfied from that run
+- **THEN** the claim SHALL be accepted only when it cites an original of the passed case; citing the failed case SHALL leave it missing evidence, while a counterexample from the failed case SHALL stand
+
+#### Scenario: A read-through defect has no expectation number
+
+- **WHEN** the verifier, reading the unit's changed files in the same round, reports a defect with a location, a concrete counterexample, one of the four consequence classes and a close condition
+- **THEN** completion SHALL remain incomplete and the defect SHALL return to the original author; only a later verifier result on a different candidate SHALL close it against its original close condition, the identical claim raised again on the candidate it was closed on SHALL NOT reopen it, and a finding without a counterexample or close condition SHALL be shown only as a suggestion
+- **AND** a reported defect that differs from an open claim in location, wrong behavior, consequence or close condition SHALL stay a separate open claim; only an identical one SHALL merge with it
+
+#### Scenario: Step results and the requirement page are not candidate input
+
+- **WHEN** tool results land under the unit's step reports and the requirement page is rebuilt
+- **THEN** the candidate identity SHALL stay unchanged, while an author test, plan or assertion beside those reports SHALL change it
+- **AND** inside an author window, new step results and a page rebuild SHALL NOT be write-boundary conflicts; the page is a projection that each rebuild overwrites, not a guarded file
+- **AND** an execution's own issued outputs under its execution directory SHALL be the only tool files held immutable; the author's own inputs to that execution (plans, cases) SHALL stay writable, and changing one SHALL only end the earlier evidence's currency
+
+#### Scenario: Build state the author leaves behind is not candidate input
+
+- **WHEN** the author's changes include paths Git ignores, or generated files the profile identifies as rewritten from its template by every build
+- **THEN** those generated files SHALL stay out of the candidate identity wherever they sit, while a same-named file whose content does not match the template SHALL still count
+- **AND** Git-ignored paths SHALL stay out of a single request's Git-listed product files and out of the author's changes, and so out of the tool targets, the verifier's read-through list and the default UT targets
+- **AND** the unit's test input directories and a change unit's declared write scope SHALL count as a whole without Git-ignore filtering, and where the project is not a Git repository or Git cannot run, no Git-ignore filtering SHALL apply
+
 ### Requirement: Legacy phase id alias with warning
 
 The harness SHALL accept legacy phase ids `prd` and `design` as aliases for

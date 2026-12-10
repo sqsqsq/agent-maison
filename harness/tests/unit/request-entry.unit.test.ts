@@ -469,8 +469,8 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const run = runUt(f, ['tests/unmarked.test.cjs'], ['tests/unmarked.test.cjs']);
-    assert.equal(run.expectation.status, 'FAIL', run.expectation.details);
-    assert.equal(run.verdict, 'FAIL', '未登记的新增断言必须压住 verdict');
+    assert.equal(run.expectation.status, 'WARN', run.expectation.details);
+    assert.equal(run.verdict, 'PASS', '来源登记只作导航，不压结论（plan 0dad87e7 §3.4）');
     assert(run.expectation.details.includes('既无预期来源、也未标注 characterization'), run.expectation.details);
     // 补齐方法逐字进 suggestion——宿主 agent 拿到的就是这几句。
     for (const hint of ['文件头或 describe 上的标注不算登记', '在每条用例名前加 [CHAR-…]，或在紧邻该行上方加 // characterization', '保留原测试与期望值，不要为过检查改断言']) {
@@ -493,7 +493,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const run = runUt(f, ['tests/scope.test.cjs'], ['tests/scope.test.cjs']);
-    assert.equal(run.expectation.status, 'FAIL', run.expectation.details);
+    assert.equal(run.expectation.status, 'WARN', run.expectation.details);
     const rows = run.expectation.structured!.expectation_classes!;
     assert.equal(rows.length, 2, JSON.stringify(rows));
     assert.equal(rows.filter(row => row.class === 'unregistered').length, 1, '文件头标注被继承了：' + JSON.stringify(rows));
@@ -508,7 +508,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const first = runUt(f, ['tests/sameline.test.cjs'], ['tests/sameline.test.cjs']);
-    assert.equal(first.expectation.status, 'FAIL', first.expectation.details);
+    assert.equal(first.expectation.status, 'WARN', first.expectation.details);
     assert(first.expectation.details.includes('声明条数对账不等'), first.expectation.details);
     assert(first.expectation.details.includes('分类器识别 1 条 it(，执行器同源提取器 2 条'), first.expectation.details);
     assert(first.expectation.suggestion?.includes('每条断言单独成行'), first.expectation.suggestion);
@@ -521,10 +521,10 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
     ].join('\n'));
     f.options.reportDir = 'doc/reports/skipmix';
     const second = runUt(f, ['tests/skipmix.test.cjs'], ['tests/skipmix.test.cjs']);
-    assert.equal(second.expectation.status, 'FAIL', second.expectation.details);
+    assert.equal(second.expectation.status, 'WARN', second.expectation.details);
     assert(second.expectation.details.includes('识别总数 1 与 provider 实际执行 total=2 不等'), second.expectation.details);
     assert(second.expectation.suggestion?.includes('每条断言单独成行'), '第二道对账也须给出版式补齐方法：' + second.expectation.suggestion);
-    assert.equal(second.verdict, 'FAIL', '第二道对账不等必须压住 verdict');
+    assert.equal(second.verdict, 'PASS', '对账不等只作提示，不压结论');
   } },
   { name: 'a block comment neither annotates nor hides a real declaration', phase: 'ut', run(f) {
     // 第二笔代码 review 必改 2 的反例：块注释里的假声明（+1）与真实多行声明被漏认（-1）如果互相抵消，
@@ -544,7 +544,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const run = runUt(f, ['tests/blockcomment.test.cjs'], ['tests/blockcomment.test.cjs']);
-    assert.equal(run.expectation.status, 'FAIL', run.expectation.details);
+    assert.equal(run.expectation.status, 'WARN', run.expectation.details);
     const rows = run.expectation.structured!.expectation_classes!;
     assert(!rows.some(row => row.it.includes('fake declaration inside a block comment')), '块注释里的声明被当成断言：' + JSON.stringify(rows));
     const real = rows.find(row => row.it === 'real assertion right below the block comment');
@@ -553,7 +553,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
     assert(run.expectation.details.includes('现状记录 0 条'), '未登记被洗成现状记录：' + run.expectation.details);
     // 抵消不成立的凭据：分类器 2 条（真实 1 + 无法分类 1）对执行器同源提取器 3 条（多数了块注释那条）。
     assert(run.expectation.details.includes('分类器识别 2 条 it(，执行器同源提取器 3 条'), run.expectation.details);
-    assert(run.expectation.details.split('\n').some(line => line.startsWith('BLOCKER: ') && line.includes('无法分类')), run.expectation.details);
+    assert(run.expectation.details.split('\n').some(line => line.startsWith('提示: ') && line.includes('无法分类')), run.expectation.details);
   } },
   { name: 'an ambiguous comment boundary on a declaration line is not silently classified', phase: 'ut', run(f) {
     // 第二轮必改 C：`/* 关了 */ /*` 同行先关后开 + `*/ test(...)` 同行收尾，正好制造
@@ -568,12 +568,12 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const run = runUt(f, ['tests/ambiguous.test.cjs'], ['tests/ambiguous.test.cjs']);
-    assert.equal(run.expectation.status, 'FAIL', run.expectation.details);
+    assert.equal(run.expectation.status, 'WARN', run.expectation.details);
     const rows = run.expectation.structured!.expectation_classes!;
     const ambiguous = rows.filter(row => row.class === 'unclassifiable' && row.it.includes('注释边界可疑'));
     assert.equal(ambiguous.length, 1, '同行关注释后的真实声明被静默吞掉：' + JSON.stringify(rows));
-    assert(run.expectation.details.split('\n').some(line => line.startsWith('BLOCKER: ') && line.includes('注释边界可疑')),
-      '可疑行必须以 BLOCKER 出现（只判 FAIL 会被别的判据掩盖）：' + run.expectation.details);
+    assert(run.expectation.details.split('\n').some(line => line.startsWith('提示: ') && line.includes('注释边界可疑')),
+      '可疑行必须逐条列出（只看状态会被别的判据掩盖）：' + run.expectation.details);
     assert(run.expectation.details.includes('现状记录 0 条'), '注释里的假声明被洗成现状记录：' + run.expectation.details);
     // 抵消不成立的凭据：第一道对账也不等（分类器 0 条 it(，执行器同源提取器仍数到注释里那条）。
     assert(run.expectation.details.includes('声明条数对账不等'), run.expectation.details);
@@ -590,9 +590,9 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
     assert.equal(inline.expectation.structured!.expectation_classes![0].class, 'characterization', JSON.stringify(inline.expectation.structured));
     assert.equal(inline.verdict, 'PASS', JSON.stringify(inline.report.summary));
   } },
-  { name: 'a dead source reference is blocking only in the file this request authorized', phase: 'ut', run(f) {
-    // 必改 3：`// expectation:` 指向的文件不存在——**同一份内容**在两种身份下结论不同。
-    // 授权写入＝本次请求的责任，BLOCKER；只读历史目标引用的文档可能早已删除，只 WARN。
+  { name: 'a dead source reference is an unregistered row only in the file this request authorized; neither blocks the verdict', phase: 'ut', run(f) {
+    // `// expectation:` 指向的文件不存在——同一份内容在两种身份下分类不同：授权写入记未登记行，
+    // 只读历史目标计入历史未登记。来源登记只作导航，两者都不压结论（plan 0dad87e7 §3.4）。
     const body = [
       "const test=require('node:test'),assert=require('node:assert/strict');",
       '// expectation: doc/已删除的依据.md',
@@ -602,31 +602,30 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
     fs.writeFileSync(path.join(f.root, 'tests/deadref-owned.test.cjs'), body);
     fs.writeFileSync(path.join(f.root, 'tests/deadref-legacy.test.cjs'), body);
     const owned = runUt(f, ['tests/deadref-owned.test.cjs'], ['tests/deadref-owned.test.cjs']);
-    assert.equal(owned.expectation.status, 'FAIL', owned.expectation.details);
-    assert(owned.expectation.details.split('\n').some(line => line.startsWith('BLOCKER: ') && line.includes('登记的来源不可核验')), owned.expectation.details);
+    assert.equal(owned.expectation.status, 'WARN', owned.expectation.details);
+    assert(owned.expectation.details.split('\n').some(line => line.startsWith('提示: ') && line.includes('登记的来源不可核验')), owned.expectation.details);
     assert.equal(owned.expectation.structured!.expectation_classes![0].class, 'unregistered', '死引用仍被记成已登记来源');
-    assert.equal(owned.verdict, 'FAIL', JSON.stringify(owned.report.summary));
+    assert.equal(owned.verdict, 'PASS', JSON.stringify(owned.report.summary));
     f.options.reportDir = 'doc/reports/deadref-legacy';
     const legacy = runUt(f, ['tests/deadref-legacy.test.cjs'], []);
     assert.equal(legacy.expectation.status, 'WARN', legacy.expectation.details);
-    assert(legacy.expectation.details.split('\n').some(line => line.startsWith('WARN: ') && line.includes('登记的来源不可核验')), legacy.expectation.details);
+    assert(legacy.expectation.details.split('\n').some(line => line.startsWith('提示: ') && line.includes('登记的来源不可核验')), legacy.expectation.details);
     assert(legacy.expectation.details.includes('历史未登记 1 条（只读目标，不问责）'), legacy.expectation.details);
     assert.equal(legacy.verdict, 'PASS', '只读历史目标的死引用不得新增阻断：' + JSON.stringify(legacy.report.summary));
   } },
-  { name: 'an unparsable target is blocking only when this request authorized it', phase: 'ut', run(f) {
+  { name: 'an unparsable target is listed for authorized and read-only targets alike without blocking the verdict', phase: 'ut', run(f) {
     // 授权面：零解析。**注意重叠**——授权文件零解析时第二道对账（识别 0 ≠ provider total）必然同时触发，
-    // 光断言 status=FAIL 会被那条掩盖（变异 P6 就是这么漏过去的）。所以这里**断言到具体那一行的级别**：
-    // 零解析必须以 `BLOCKER:` 出现；一旦被降级成 WARN，本断言立刻红。
+    // 光断言状态会被那条掩盖（变异 P6 就是这么漏过去的）。所以这里断言到具体那一行：零解析必须逐条列出。
     fs.writeFileSync(path.join(f.root, 'tests/nodecl.test.cjs'), [
       "const assert=require('node:assert/strict');",
       'assert.ok(true);',
       '',
     ].join('\n'));
     const authorized = runUt(f, ['tests/nodecl.test.cjs'], ['tests/nodecl.test.cjs']);
-    assert.equal(authorized.expectation.status, 'FAIL', authorized.expectation.details);
+    assert.equal(authorized.expectation.status, 'WARN', authorized.expectation.details);
     assert(
-      authorized.expectation.details.split('\n').some(line => line.startsWith('BLOCKER: ') && line.includes('解析不到可识别的断言声明')),
-      '授权文件零解析必须是 BLOCKER（WARN 压不住 verdict）：' + authorized.expectation.details,
+      authorized.expectation.details.split('\n').some(line => line.startsWith('提示: ') && line.includes('解析不到可识别的断言声明')),
+      '授权文件零解析必须逐条列出：' + authorized.expectation.details,
     );
     // 只读面：同样认不出声明（用例被包在 forEach 里），但执行照常 —— 只 WARN，不得新增阻断。
     fs.writeFileSync(path.join(f.root, 'tests/wrapped.test.cjs'), [
@@ -682,7 +681,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
       '',
     ].join('\n'));
     const run = runUt(f, ['tests/badref.test.cjs'], ['tests/badref.test.cjs']);
-    assert.equal(run.expectation.status, 'FAIL', run.expectation.details);
+    assert.equal(run.expectation.status, 'WARN', run.expectation.details);
     assert(run.expectation.details.includes('登记的来源不可核验'), run.expectation.details);
   } },
   // ==========================================================================

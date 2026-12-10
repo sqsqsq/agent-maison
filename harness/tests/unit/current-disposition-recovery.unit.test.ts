@@ -13,9 +13,9 @@ import { issueSessionExecution, writePhaseExecutionRequestMaterial, acceptSessio
 import { runVisionCanaryProbe } from '../../scripts/utils/goal-preflight';
 import { generateRandomCanaryAnswerKey } from '../../scripts/utils/vision-canary';
 import { loadLocalConfig } from '../../scripts/utils/framework-local-config';
-import { countAgentInvokeStarts, resolveResumedBudget } from '../../scripts/utils/goal-runner-phase';
+import { countAgentInvokeStarts, loadAuthoritativeEvents, resolveResumedBudget } from '../../scripts/utils/goal-runner-phase';
 import { invocationCompleted } from '../../scripts/utils/invocation-completion';
-import { buildVerificationNoProgressGuidance } from '../../scripts/goal-phase-runtime';
+import { buildVerificationNoProgressGuidance, issuedDesignEvaluations } from '../../scripts/goal-phase-runtime';
 import type { GoalManifest } from '../../scripts/utils/goal-manifest';
 import type { AgentInvokeResult } from '../../scripts/utils/agent-invoke';
 import { loadWorkflowSpec } from '../../workflow-loader';
@@ -96,14 +96,15 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
         const { executionRequestForInvoke } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
         const saved = executionRequestForInvoke(runDir, invokeId)!; assert(saved);
         const next = { ...raw, attemptId: 'i2' };
-        const waiting = (value: WorkUnitExecutionContext) => {
-          for (const kernel of [runtime, new GoalPhaseRuntime()]) assert.equal((kernel.prepareExecutionContext(value) as { status?: string }).status, 'waiting');
+        // The coordinator decides whether work goes back; transport dispatches it (plan 0dad87e7 §3.1).
+        const dispatchable = (value: WorkUnitExecutionContext) => {
+          for (const kernel of [runtime, new GoalPhaseRuntime()]) assert.equal((kernel.prepareExecutionContext(value) as { status?: string }).status, undefined);
         };
         const displayed = verifier ? `new audit hint check-i2/report.json\n${renderVerifierRequest({ ...request, prompt_sha256: 'c'.repeat(64), source_commit_sha: 'd'.repeat(40) })}`
           : 'original requirement\nreport-i2: the same required object is missing\nprevious final answer and rebuilt native session display';
         if (verifier) {
-          waiting(next);
-          waiting({ ...next, instruction: displayed });
+          dispatchable(next);
+          dispatchable({ ...next, instruction: displayed });
           assert(workUnitFeedbackDelivered(saved.request.context, disposition), 'the signed frozen evaluation proves actual feedback delivery');
           const newFeedback = structuredClone(disposition); newFeedback.problems[0].detail = 'overwritten report-i2: same object';
           assert(workUnitFeedbackDelivered(saved.request.context, newFeedback), 'current report wording cannot invalidate already-delivered feedback');
@@ -125,6 +126,60 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
     },
   }))),
 
+ {
+  name: '0dad87e7 transport dispatches what the coordinator sends back to a settled author; same or no problems are the coordinator\'s no-progress call',
+  run() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'frozen-author-feedback-'));
+    const runDir = path.join(root, 'run'); fs.mkdirSync(runDir); fs.mkdirSync(path.join(root, 'product'));
+    fs.writeFileSync(path.join(root, 'product/input.txt'), 'returned design');
+    try {
+      ensureRunControl(runDir, 'run');
+      const acquired = casAcquireRunOwner(runDir, 'run', 0, { kind: 'process', owner_id: 'owner', lease_ms: 60000 });
+      assert(acquired.ok); if (!acquired.ok) return;
+      const disposition = resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [{ phase: 'spec', verdict: 'FAIL', schemaCurrent: true, closureCommitted: false,
+        checks: [{ id: 'design_content_incomplete', status: 'FAIL', severity: 'MAJOR', repair_owner: 'spec', affected_files: ['product/input.txt'], details: 'report-i1: item lacks its source' }] }] });
+      const evaluation = (value: typeof disposition, family = 'request'): CompletionEvaluation => ({ acceptanceKey: 'original-acceptance',
+        inputs: { 'product/input.txt': { exists: true, contentHash: 'same-product' } }, disposition: value, completed: true, checkFamilies: [family] });
+      const raw: WorkUnitExecutionContext = { runId: 'run', feature: 'demo', workflowId: 'obligation-driven', track: 'full', chain: ['design-publication-author'],
+        phase: 'design-publication-author', attemptId: 'i1', owner: { ...acquired.token, kind: 'process' }, projectRoot: root, frameworkRoot: FRAMEWORK_SOURCE_ROOT,
+        runDir, reportDir: 'run', adapter: 'claude', executionRole: 'author', instruction: 'original requirement',
+        workInput: { material: { purpose: 'author', segments: ['independent expectations'] } },
+        runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} };
+      const boundary = { projectRoot: root, feature: 'demo', executionRole: 'author' as const, phaseOrder: [],
+        domains: [{ owner: 'design-publication-author', kind: 'source' as const, match: 'exact' as const, path: 'product/input.txt', source: 'signed fixture input' }],
+        immutableInputPaths: [], diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['product'] };
+      const snapshotOptions = { runtimeExcluded: ['run'] };
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+      const settle = (value: WorkUnitExecutionContext, invokeId: string) => {
+        const prepared = new GoalPhaseRuntime().prepareExecutionContext(value); assert(!('status' in prepared)); if ('status' in prepared) return;
+        const pre = capturePhaseInvocationSnapshot(boundary, snapshotOptions); assert(!pre.failureReason, pre.failureReason ?? '');
+        const issued = writePhaseExecutionRequestMaterial({ context: prepared, invokeId, purpose: 'author', issuedAt: new Date().toISOString(),
+          gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: pre, writeBoundary: boundary, snapshotOptions });
+        emit({ type: 'agent_invoke_start', phase: value.phase, invoke_id: invokeId, purpose: 'author', handoff_request: issued.reference });
+        emit({ type: 'agent_invoke_end', phase: value.phase, invoke_id: invokeId, purpose: 'author', exit_code: 0, status: 'passed' });
+      };
+      const status = (value: WorkUnitExecutionContext) => (new GoalPhaseRuntime().prepareExecutionContext(value) as { status?: string }).status;
+      const withProblems = (value: typeof disposition, attemptId: string, family?: string): WorkUnitExecutionContext => ({ ...raw, attemptId,
+        instruction: `original requirement\n${value.problems.map(problem => problem.detail).join('\n')}`, workInput: { ...raw.workInput!, evaluation: evaluation(value, family) } });
+      settle(raw, 'design-publication-author-i1');
+      assert.equal(status({ ...raw, attemptId: 'i2' }), undefined, 'no problems on either side: whether to send it back is the coordinator\'s call');
+      assert.equal(status(withProblems(disposition, 'i2')), undefined, 'problems the returned author never received are dispatched');
+      settle(withProblems(disposition, 'i2'), 'design-publication-author-i2');
+      assert.equal(status(withProblems(disposition, 'i3')), undefined, 'the same problems on the same product are judged by the design loop no-progress guard, not by transport');
+      const added = structuredClone(disposition); added.problems.push({ ...added.problems[0], id: 'design_flow_incomplete' });
+      added.completionBlocking.push({ ...added.completionBlocking[0], id: 'design_flow_incomplete' });
+      assert.equal(status(withProblems(added, 'i3')), undefined, 'a newly found problem is new author work');
+      settle(withProblems(added, 'i3', 'component-design'), 'design-publication-author-i3');
+      // A new process has no memory: the design loop reads each family's previous evaluation back from the issued originals.
+      const records = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+      const ids = (family: string, key = 'original-acceptance') => issuedDesignEvaluations(runDir, records, key, family)
+        .map(item => item.disposition.problems.map(problem => problem.id));
+      assert.deepEqual(ids('request'), [disposition.problems.map(problem => problem.id)], 'the request family reads back its signed evaluation');
+      assert.deepEqual(ids('component-design'), [added.problems.map(problem => problem.id)], 'so does the component-design family');
+      assert.deepEqual(ids('request', 'other-acceptance'), [], 'another acceptance key starts fresh');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  },
+},
  {
   name: 'c6 no-progress guidance names the current verification subject gap and preserves content-repair wording selection',
   run() {

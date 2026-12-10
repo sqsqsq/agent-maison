@@ -11,7 +11,7 @@
 3. 每例写明前置状态、输入/步骤、可观察预期与来源。比如脱敏修复要断言该显示值及敏感原值未暴露，不能只断言页面存在。优先覆盖修复触发条件和直接邻接回归；不凑无关用例数量。
 4. 正式 Feature 从 acceptance 的 device/both 与 device_focus 派生并保持 AC/BD/NFR/视觉追溯。独立请求从用户目标或有效依据派生；沿 `device-test-case-kernel` 的既有 adhoc case 结构提供步骤和 expected，不复制 case schema、不编造 AC。
 5. **只设计时停止**：交付场景、预期和未验证项，不调用 setup、dump、安装或设备。用户已要求执行时继续：从明确应用的工程配置确定 bundle/ability，核对当前构建；使用 Step 4.B 做导航/观察，业务预期走主 Skill 所链 testing request/provider。派生语法和 selector 候选消费现有 hint/catalog；实际合法性以 native 结果为准。
-6. 读取本次真实 trace/原生断言/expected check，逐例分开通过、失败、未执行。能力不可用或观察不足时保留未验证；touch 成功不代表断言通过，旧安装包不证明当前修复。只验证不改产品，真实缺陷交所属责任处理。
+6. 读取本次真实 trace/原生断言和用例结束时留下的真机事实（控件树、文字清单、截图），断言覆盖不到的预期由你按事实判定并引用所见原文，逐例分开通过、失败、未执行。能力不可用或观察不足时保留未验证；touch 成功不代表断言通过，旧安装包不证明当前修复。只验证不改产品，真实缺陷交所属责任处理。
 
 以下 Step 1.5/4.5/4.6 的正式产物责任仅用于 Feature；独立执行使用 Step 4.B 和 request 文档给出的落点与输入。两者沿用同一操作约束，不把正式报告/凭证作为用共享方法的前置。
 
@@ -65,7 +65,7 @@
 | `wait requires seconds` | wait 误用 timeout 或缺 seconds | 改用 `{"wait":{"seconds":N}}` |
 | `Unsupported touch payload`/STEP-TOUCH | touch 嵌套 selector | 改用 `{"touch":{"by_text":"…"}}` |
 
-其余约束：保留目录名 `_adhoc`；bundle 须对应用户明确的目标应用，优先从其工程配置解析，多候选才澄清；默认单 TC-001；步骤裸 JSON 数组不含 start_app；不跑 `harness-runner --feature _adhoc`；执行链 `ensureHylyreReady`→resolve ability→(可选)warmup→lint→run（禁止未 ensure 前让用户 pip install）；不写 receipt/verifier，交付 `trace.json cases[]` 摘要；ensure 失败读 `hylyre-doctor.log`/`hylyre-ready.meta.json` 后重跑；默认 run 后 `app page save`（`--skip-page-save`/`--observe-ui` 可跳过）；结果 SSOT 为 `ADHOC_TRACE_FILE=`/`ADHOC_DERIVE_FILE=`/`ADHOC_HYLYRE_RUN_DIR=`（禁止 glob timestamp）；execute 默认冷重启清 Nav 栈，非全 pass 后禁止假设仍在首页 Tab，`--continue-session` 显式保留，见 `ADHOC_UI_RESET_RECOMMENDED=1` 须去掉该参数或确认已冷重启；`--accept-cold-start` 只跳过 snapshot warmup不能代替冷重启；warmup 软失败仍继续 run（WARN）。
+其余约束：保留目录名 `_adhoc`；结果属于某个已有需求或 CU 时可加 `--owner-feature <该身份>`，写进其 `testing/reports/adhoc-<ts>/` 并刷新需求首页，只供诊断，不点名不认领；bundle 须对应用户明确的目标应用，优先从其工程配置解析，多候选才澄清；默认单 TC-001；步骤裸 JSON 数组不含 start_app；不跑 `harness-runner --feature _adhoc`；执行链 `ensureHylyreReady`→resolve ability→(可选)warmup→lint→run（禁止未 ensure 前让用户 pip install）；不写 receipt/verifier，交付 `trace.json cases[]` 摘要；ensure 失败读 `hylyre-doctor.log`/`hylyre-ready.meta.json` 后重跑；默认 run 后 `app page save`（`--skip-page-save`/`--observe-ui` 可跳过）；结果 SSOT 为 `ADHOC_TRACE_FILE=`/`ADHOC_DERIVE_FILE=`/`ADHOC_HYLYRE_RUN_DIR=`（禁止 glob timestamp）；execute 默认冷重启清 Nav 栈，非全 pass 后禁止假设仍在首页 Tab，`--continue-session` 显式保留，见 `ADHOC_UI_RESET_RECOMMENDED=1` 须去掉该参数或确认已冷重启；`--accept-cold-start` 只跳过 snapshot warmup不能代替冷重启；warmup 软失败仍继续 run（WARN）。
 
 ## Step 4.6 视觉 diff 回环（visual_diff · ui_change=new_or_changed 时）
 

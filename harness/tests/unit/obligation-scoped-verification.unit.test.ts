@@ -211,13 +211,16 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
       native.runHylyreDeviceTest = (opts: any) => { calls++; assert.equal(opts.feature, undefined); assert(fs.existsSync(opts.stepsFilePath)); const value = structuredClone(steps); if (mode === 'fake') value[0].device_session = false; const logPath = path.join(opts.reportDir, 'device-test-run.log'); fs.writeFileSync(logPath, JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2, results: value.map((step: any, index: number) => ({ index, status: 'ok', ...(mode !== 'flat' ? { step_result: step } : {}) })) })); return { executed: true, exitCode: 0, logPath }; };
       const planFile = path.join(f.root, 'doc/requests/plan.md'); fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('详情可见', '详情显示余额 0 元'));
+      // plan 0dad87e7: only device facts, never a Hylyre model command; 'missing_expected' now means the facts could not be kept.
       hylyre.spawnHylyre = (opts: any) => {
-        expectedCalls++; assert.deepStrictEqual(opts.hylyreArgv.slice(0, 3), ['ai', 'assert', '详情显示余额 0 元']);
-        const response = { result_protocol: 'hylyre.step-outcome/1', ...(mode === 'missing_expected' ? {} : { step_result: { index: 0, kind: 'expected_check', role: 'assertion', duration_ms: 1, device_session: true, outcome: { status: 'passed', observation: { kind: 'assertion', assertion_type: 'expected', matched: true, facts: { channel: 'vlm', instruction_checked: true, matched: true } } }, selector: null, artifacts: [], diagnostic: null, extensions: {} } }) };
-        const stdout = JSON.stringify(response); fs.writeFileSync(opts.logPath, stdout); return { status: 0, stdout, stderr: '' };
+        assert(['dump-ui', 'screenshot'].includes(opts.hylyreArgv[0]), 'never ai: ' + opts.hylyreArgv.join(' '));
+        if (opts.hylyreArgv[0] === 'dump-ui' && (expectedCalls++, mode === 'missing_expected')) return { status: 1, stdout: '', stderr: 'no tree' };
+        fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
+          : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,0][100,100]', type: 'Text', text: '余额 0 元' }, children: [] }] }] } }));
+        return { status: 0, stdout: '', stderr: '' };
       };
       const before = tree(path.join(f.root, 'doc/features'));
-      assert.equal(await runRequest(f), 1, 'element visibility does not prove the declared balance');
+      assert.equal(await runRequest(f), 1, 'steps that passed without device facts are missing evidence, not a pass');
       mode = 'valid';
       assert.equal(await runRequest(f), 0, fs.readFileSync(path.join(f.root, f.options.reportDir, 'script-report.json'), 'utf8')); assert.equal(calls, 2); assert.equal(expectedCalls, 2); assert.deepStrictEqual(tree(path.join(f.root, 'doc/features')), before);
       mode = 'fake'; assert.equal(await runRequest(f), 1); mode = 'flat'; assert.equal(await runRequest(f), 1);
@@ -225,6 +228,43 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       const raw = JSON.parse(fs.readFileSync(path.join(f.root, f.options.requestFile), 'utf8')); raw.requested_result = 'pixel_1to1 visual verification';
       fs.writeFileSync(path.join(f.root, f.options.requestFile), JSON.stringify(raw)); f.options.reportDir = 'doc/reports/visual-request';
       assert.equal(await runRequest(f), 1); assert.equal(calls, beforeVisual);
+    } finally { hylyre.spawnHylyre = oldSpawn; native.ensureHylyreReady = oldReady; native.runHylyreDeviceTest = oldRun; hdc.resolveExecutionDeviceIdentity = oldIdentity; gate.applyPhaseEntryDeviceGate = oldGate; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+  } },
+  { name: '0dad87e7 a case that also names an acceptance outside the request still runs; that acceptance shows unlinked and is not proven by it', async run() {
+    const f = requestFixture('testing'); const native = require('../../../profiles/hmos-app/harness/providers/device-test-run');
+    const { runRequestTests } = require('../../../profiles/hmos-app/harness/providers/device-test-request');
+    const gate = require('../../scripts/utils/device-readiness-gate'); const oldReady = native.ensureHylyreReady; const oldRun = native.runHylyreDeviceTest; const oldGate = gate.applyPhaseEntryDeviceGate;
+    const hylyre = require('../../../profiles/hmos-app/harness/hylyre-spawn'); const oldSpawn = hylyre.spawnHylyre;
+    const hdc = require('../../../profiles/hmos-app/harness/hdc-runner'); const oldIdentity = hdc.resolveExecutionDeviceIdentity;
+    try {
+      nativeProfile(f); fs.mkdirSync(path.join(f.root, 'AppScope')); fs.writeFileSync(path.join(f.root, 'AppScope/app.json5'), JSON.stringify({ app: { bundleName: 'com.fixture.app' } }));
+      const steps = JSON.parse(fs.readFileSync(path.join(frameworkRoot, 'harness/tests/fixtures/hylyre-contracts-0.4-p0/contracts/golden/trace/valid/all-passed.json'), 'utf8')).cases[0].steps;
+      native.ensureHylyreReady = () => ({ ok: true, pythonPath: 'fixture-python' });
+      gate.applyPhaseEntryDeviceGate = async () => ({ ok: true });
+      hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
+      let calls = 0;
+      native.runHylyreDeviceTest = (opts: any) => { calls++; const logPath = path.join(opts.reportDir, 'device-test-run.log'); fs.writeFileSync(logPath, JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2, results: steps.map((step: any, index: number) => ({ index, status: 'ok', step_result: step })) })); return { executed: true, exitCode: 0, logPath }; };
+      hylyre.spawnHylyre = (opts: any) => {
+        fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
+          : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [] }] } }));
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const plan = '# Plan\n## 测试用例\n| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |\n|---|---|---|---|---|---|---|\n'
+        + '| TC-001 | open | 应用已启动 | {"touch":{"by_text":"打开","match":"exact"}}; {"wait_for":{"by_id":"detail","timeout":5}} | 详情显示余额 0 元 | P1 | AC-1, AC-9 |\n';
+      const acceptance = { criteria: [{ id: 'AC-1', description: '打开详情', ut_layer: 'device', verification_steps: ['打开'], expected_result: '详情显示余额 0 元' }] };
+      const prepared = prepareExplicitRequest(f.options);
+      const reportDir = path.join(f.root, 'doc/reports/unlinked'); fs.mkdirSync(reportDir, { recursive: true });
+      const { loadResolvedProfile } = require('../../profile-loader'); const { loadFrameworkConfig } = require('../../config');
+      const result = await runRequestTests({ phase: 'testing', subject: 'request', projectRoot: f.root, frameworkRoot: f.framework, frameworkRel: 'framework', harnessRoot: path.join(f.framework, 'harness'),
+        resolvedProfile: loadResolvedProfile(f.root, loadFrameworkConfig(f.root), f.framework), reportDir, factsContext: {},
+        request: { ...prepared, blueprint: { ref: { blueprint_id: 'fixture' }, acceptance_ids: ['AC-1'] } },
+        resolvedInputs: { values: { test_plan: { state: 'resolved', value: plan }, cases: { state: 'resolved', value: acceptance } } } } as any);
+      assert.equal(calls, 1, 'the case runs instead of the whole plan being refused');
+      const check = result.checks.find((item: any) => item.id === 'request_device_native');
+      assert.equal(check.status, 'PASS', check.details);
+      assert.deepStrictEqual(check.structured.request_device_case.acceptance_ids, ['AC-1'], 'only the acceptance in this request can be proven by the case');
+      assert.deepStrictEqual(check.structured.request_device_case.unlinked_acceptance_ids, ['AC-9']);
+      assert.match(check.details, /未关联到该承诺：AC-9/);
     } finally { hylyre.spawnHylyre = oldSpawn; native.ensureHylyreReady = oldReady; native.runHylyreDeviceTest = oldRun; hdc.resolveExecutionDeviceIdentity = oldIdentity; gate.applyPhaseEntryDeviceGate = oldGate; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
   // ==========================================================================

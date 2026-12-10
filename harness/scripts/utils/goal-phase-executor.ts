@@ -378,7 +378,10 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
     const plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
     if (readonly && context.adapter === 'deepseek-harness' && !plan.readonlyInvocation) {
       plan.readonlyInvocation = true;
-      plan.argv = [...plan.argv, '--patch', path.resolve(context.frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml')];
+      // Launcher patches must precede --json; the DSH launcher hands every later argument to the inner app.
+      const json = plan.argv.indexOf('--json');
+      const at = json < 0 ? plan.argv.length : json;
+      plan.argv = [...plan.argv.slice(0, at), '--patch', path.resolve(context.frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml'), ...plan.argv.slice(at)];
     }
     let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke(plan, invocation.cwd, { ...options,
       extraEnv: { ...options.extraEnv, ...managedWriteRequestEnv(context.runDir, originalRequest) },

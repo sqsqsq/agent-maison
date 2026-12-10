@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureFilePath, loadFrameworkConfig, relFeaturesDir, resolveFeatureArtifact } from '../../config';
+import { featureFilePath, featurePhaseReportsDir, loadFrameworkConfig, relFeaturesDir, resolveFeatureArtifact } from '../../config';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import { tryLoadProfileCodingHost } from '../../profile-host-loader';
+import { loadResolvedProfile } from '../../profile-loader';
 import { readInvokeFinalText } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
 import { type ChangeUnitArtifact, blueprintRefAddress } from './change-unit-model';
@@ -16,8 +18,9 @@ import { filterAuthoritativeEvents, loadEventsJsonlStrict, type GoalRunEvent } f
 import { capturePhaseInvocationSnapshot, phaseWriteConflictProblems } from './phase-write-boundary';
 import { isInsideProjectRoot } from './project-relative-path';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn, type HandoffReference } from './session-execution-handoff';
-import { stableStringify } from './phase-evidence-manifest';
-import { workUnitToolCurrent, workUnitToolRoot, type WorkUnitToolObservation } from './work-unit-tools';
+import { sha256File, stableStringify } from './phase-evidence-manifest';
+import { WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation } from './work-unit-tools';
+import { requirementHomePath } from './requirement-home';
 import { resolveArtifact, SCREEN_ARTIFACT_KINDS } from './hylyre-artifact-resolution';
 import { reduceCase } from './hylyre-crossrow-verifier';
 import { loadHylyreOutputSchema } from './hylyre-contract-schema';
@@ -49,6 +52,106 @@ export interface WorkUnitCompletion extends CurrentDisposition {
   candidateSha256?: string;
   workUnitResults: WorkUnitEvidenceResult[];
   verificationComplete: boolean;
+  /** Open defects from the independent read-through that have consequences but no expectation number. */
+  qualityDefects?: QualityDefect[];
+  /** Non-blocking read-through suggestions; they never start a repair round. */
+  qualitySuggestions?: string[];
+}
+
+export type QualityConsequence = 'correctness' | 'authorization' | 'budget' | 'recovery';
+const CONSEQUENCES: readonly QualityConsequence[] = ['correctness', 'authorization', 'budget', 'recovery'];
+export interface QualityDefect {
+  location: string; consequence: QualityConsequence; counterexample: string; evidence: string[]; close_condition: string;
+  /** The author disputed it with facts and the verifier kept it open without new facts: open and reported, not sent back. */
+  held?: true;
+  /** The verifier's new facts answering the author's dispute; they go back to the author with the defect. */
+  reply?: string;
+}
+export interface QualityReview {
+  coverage: { read: string[]; unread: Array<{ path: string; reason: string }> };
+  defects: QualityDefect[]; suggestions: string[]; demoted: number; closed: number[];
+  /** Offered defects the verifier found still open, by index; `facts` answers the author's dispute with something new. */
+  open: Array<{ defect: number; facts?: string }>;
+}
+
+/**
+ * Only a literally identical claim is the same claim: location, wrong behavior, consequence and close condition all equal.
+ * Anything else is a new claim; an occasional near-duplicate is the price of never swallowing a different error.
+ */
+export function qualityKey(defect: Pick<QualityDefect, 'location' | 'consequence' | 'counterexample' | 'close_condition'>): string {
+  return stableStringify([defect.location.trim(), defect.counterexample.trim(), defect.consequence, defect.close_condition.trim()]);
+}
+
+/**
+ * One reader for every construction return (author and verifier): the whole reply, else its last fenced block,
+ * else an object closing the reply. Explanatory prose around the JSON is allowed.
+ */
+export function readReplyObject(text: string | undefined): { value?: Record<string, unknown>; problem?: string } {
+  const body = text?.trim();
+  if (!body) return { problem: '交回为空' };
+  const fenced = [...body.matchAll(/\x60{3}[^\n\x60]*\n([\s\S]*?)\x60{3}/g)].map(match => match[1]).reverse();
+  const closing: string[] = [];
+  for (let at = body.lastIndexOf('\n{'); at > 0; at = body.lastIndexOf('\n{', at - 1)) closing.push(body.slice(at + 1));
+  const parse = (source: string): Record<string, unknown> | string => {
+    try {
+      const parsed = JSON.parse(source) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : '顶层不是 JSON 对象';
+    } catch (error) { return (error as Error).message; }
+  };
+  for (const item of [body, ...fenced, ...closing]) {
+    const value = parse(item);
+    if (typeof value !== 'string') return { value };
+  }
+  // Where and why: the reply's own last JSON block when it has one, else the whole reply.
+  return { problem: parse(fenced[0] ?? body) as string };
+}
+
+/** Read the verifier's `review` block. A defect without a concrete counterexample or close condition stays a suggestion. */
+export function parseQualityReview(text: string | undefined): QualityReview | undefined {
+  const parsed = readReplyObject(text).value?.review;
+  const review = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  if (!review) return undefined;
+  const textOf = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const list = (value: unknown) => Array.isArray(value) ? value : [];
+  const coverage = (review.coverage && typeof review.coverage === 'object' ? review.coverage : {}) as Record<string, unknown>;
+  const defects: QualityDefect[] = [];
+  const suggestions = list(review.suggestions).map(textOf).filter(Boolean);
+  let demoted = 0;
+  for (const row of list(review.defects)) {
+    const item = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+    const defect = { location: textOf(item.location), consequence: textOf(item.consequence) as QualityConsequence,
+      counterexample: textOf(item.counterexample), close_condition: textOf(item.close_condition),
+      evidence: list(item.evidence).map(textOf).filter(Boolean) };
+    if (defect.location && defect.counterexample && defect.close_condition && CONSEQUENCES.includes(defect.consequence)) defects.push(defect);
+    else if (defect.location || defect.counterexample) { demoted += 1; suggestions.push([defect.location, defect.counterexample].filter(Boolean).join('：')); }
+  }
+  return { coverage: { read: list(coverage.read).map(textOf).filter(Boolean),
+    unread: list(coverage.unread).flatMap(entry => {
+      const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      return textOf(row.path) ? [{ path: textOf(row.path), reason: textOf(row.reason) }] : [];
+    }) }, defects, suggestions, demoted, closed: list(review.closed).filter((value): value is number => Number.isInteger(value)),
+    open: list(review.open).flatMap(entry => {
+      const row = (entry && typeof entry === 'object' ? entry : { defect: entry }) as Record<string, unknown>;
+      return Number.isInteger(row.defect) ? [{ defect: row.defect as number, ...(textOf(row.facts) ? { facts: textOf(row.facts) } : {}) }] : [];
+    }) };
+}
+
+/**
+ * How one review accounts for the open defects it was offered: each index closed or still open, the rest unaccounted
+ * and unchanged. A listed defect identical to an offered claim is that claim repeated; any other listed defect is new.
+ */
+export function accountOffered(offered: readonly QualityDefect[], quality: QualityReview): {
+  closed: number[]; open: Map<number, string | undefined>; unaccounted: number[]; added: QualityDefect[];
+} {
+  const closed = [...new Set(quality.closed)].filter(index => offered[index]);
+  const open = new Map(quality.open.filter(item => offered[item.defect] && !closed.includes(item.defect)).map(item => [item.defect, item.facts] as const));
+  const added: QualityDefect[] = [];
+  for (const defect of quality.defects) {
+    const index = offered.findIndex((item, at) => !closed.includes(at) && qualityKey(item) === qualityKey(defect));
+    if (index < 0) added.push(defect);
+    else if (!open.has(index)) open.set(index, undefined);
+  }
+  return { closed, open, unaccounted: offered.flatMap((_, index) => closed.includes(index) || open.has(index) ? [] : [index]), added };
 }
 
 interface WorkUnitConstructionEvidence extends WorkUnitCompletion {
@@ -61,7 +164,7 @@ type WorkUnitRunEvent = GoalRunEvent & {
   original?: HandoffReference;
   work_unit_evidence_tool?: string;
   work_unit_tool_result?: WorkUnitToolObservation;
-  work_unit_subject?: { tests?: string[]; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: string } };
+  work_unit_subject?: { tests?: string[]; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: unknown[] } };
   completion_target?: string;
   required_operations?: string[];
 };
@@ -119,16 +222,21 @@ function candidateInputs(projectRoot: string, feature: string): { paths: string[
 
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
 function singleRequestProductRoots(projectRoot: string): string[] | undefined {
+  // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
+  const listed = (...roots: string[]) => {
+    const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots], {
+      cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    });
+    return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : undefined;
+  };
   const layers = (loadFrameworkConfig(projectRoot).architecture?.outer_layers ?? []).map(layer => layer.id);
-  if (layers.some(layer => fs.existsSync(path.resolve(projectRoot, layer)))) return [
+  if (!layers.some(layer => fs.existsSync(path.resolve(projectRoot, layer)))) return listed();
+  const roots = [
     ...layers, 'framework.config.json', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
     'tsconfig.json', 'jsconfig.json', 'AppScope', 'build-profile.json5', 'hvigorfile.ts', 'hvigorfile.js', 'hvigor',
     'oh-package.json5', 'oh-package-lock.json5',
   ];
-  const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--'], {
-    cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-  });
-  return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : undefined;
+  return listed(...roots) ?? roots;
 }
 
 function readCandidate(projectRoot: string, feature: string, runId: string) {
@@ -137,23 +245,93 @@ function readCandidate(projectRoot: string, feature: string, runId: string) {
   const featuresDirectory = relFeaturesDir(projectRoot).replace(/\\/g, '/');
   const testInputDirs = ['testing', 'device-testing', 'ut'].map(dir => `${featureDirectory}/${dir}`);
   const generatedTestReport = resolveFeatureArtifact(projectRoot, feature, 'test-report.md').actualPath;
+  // Step result trees and the generated home page are outputs of verification, not candidate input.
+  // Author-owned tests, plans, cases and assertions beside them stay in the candidate.
+  const generatedResults = [...WORK_UNIT_REPORT_PHASES.map(phase => featurePhaseReportsDir(projectRoot, feature, phase)),
+    requirementHomePath(projectRoot, feature)].map(file => path.relative(projectRoot, file).replace(/\\/g, '/'));
   const runtimeExcluded = ['framework', 'framework.local.json', '.codex', '.cursor', '.claude', '.maison', generatedTestReport,
-    '.hylyre', 'tmp_hypium', 'doc/app-snapshot-cache',
+    '.hylyre', 'tmp_hypium', 'doc/app-snapshot-cache', ...generatedResults,
     ...testInputDirs.map(dir => `${dir}/trace.json`)];
   const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
-  const observedFiles = eventsForRun(runDir).flatMap(event => {
-    if (event.type !== 'phase_write_observed' || event.phase !== 'work-unit-author' || !('owned' in event) || !Array.isArray(event.owned)) return [];
-    return event.owned.flatMap(row => typeof row?.path === 'string' ? [row.path] : []);
-  }).filter(file => isInsideProjectRoot(projectRoot, path.resolve(projectRoot, file)));
+  const observedFiles = authorChanges(projectRoot, eventsForRun(runDir)).map(write => write.path);
   const productRoots = unit?.paths ?? singleRequestProductRoots(projectRoot);
   const roots = [...productRoots ?? [], ...testInputDirs, ...observedFiles];
   const snapshot = capturePhaseInvocationSnapshot({ projectRoot, protectedRoots: roots, executionRole: 'author' }, {
     wholeProject: !productRoots, runtimeExcluded, strictRead: true,
   });
   if (snapshot.failureReason) throw new Error(snapshot.failureReason);
-  const entries = snapshot.entries.filter(entry => !(entry.path === featuresDirectory || entry.path.startsWith(featuresDirectory + '/'))
-    || testInputDirs.some(dir => entry.path.startsWith(dir + '/')));
+  const rebuildable = rebuildableSource(projectRoot);
+  const entries = snapshot.entries.filter(entry => (!(entry.path === featuresDirectory || entry.path.startsWith(featuresDirectory + '/'))
+    || testInputDirs.some(dir => entry.path.startsWith(dir + '/'))) && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
   return { sha256: sha256(JSON.stringify([unit?.binding, entries])), files: new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path)) };
+}
+
+/**
+ * Files the profile regenerates on every build are not candidate bytes: each build mode rewrites them, so a tool's own build
+ * would otherwise change the candidate it checks (real run e28ffd). Without the profile hook nothing is skipped.
+ */
+export function rebuildableSource(projectRoot: string): (file: string, sha256?: string) => boolean {
+  let check: ((root: string, file: string, post: string) => boolean) | undefined;
+  try {
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), resolveProbeFrameworkRoot(projectRoot));
+    check = tryLoadProfileCodingHost(profile.profileDir)?.isRebuildableSourceWrite;
+  } catch { check = undefined; }
+  if (!check) return () => false;
+  return (file, sha256) => {
+    try {
+      const current = sha256 ?? sha256File(path.resolve(projectRoot, file));
+      return !!current && check!(projectRoot, file, current);
+    } catch { return false; }
+  };
+}
+
+function gitIgnored(projectRoot: string, files: readonly string[]): Set<string> {
+  if (!files.length) return new Set();
+  const git = spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: projectRoot, input: files.join('\0'), windowsHide: true,
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return new Set(git.status === 0 ? git.stdout.split('\0').filter(Boolean) : []);
+}
+
+/**
+ * The files this unit's author changed in its own windows after `since`: its owned writes, and the writes a refused return
+ * made inside the author's own domains, which stay on disk and in the candidate (real run dev3). Git-ignored paths and files
+ * the profile regenerates on every build are build state, not changes. The one reading behind the candidate, tool targets,
+ * the verifier's read-through list and default UT targets.
+ */
+export function authorChanges(projectRoot: string, events: readonly GoalRunEvent[], since = 0): Array<{ path: string; how: string }> {
+  const rows = events.slice(since).flatMap(event => {
+    if (event.type !== 'phase_write_observed' || event.phase !== 'work-unit-author') return [];
+    const { owned, observations } = event as { owned?: unknown; observations?: unknown };
+    const own = (Array.isArray(observations) ? observations : []).filter(row => row?.owner === event.phase
+      && Array.isArray(row.roles) && row.roles.some((role: { kind?: unknown }) => role?.kind === 'source' || role?.kind === 'artifact'));
+    return [...Array.isArray(owned) ? owned : [], ...own].flatMap(row => typeof row?.path === 'string'
+      && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, row.path)) ? [{ path: String(row.path), how: String(row.how ?? 'modified') }] : []);
+  });
+  const latest = [...new Map(rows.map(row => [row.path, row])).values()];
+  const ignored = gitIgnored(projectRoot, latest.map(row => row.path));
+  const rebuildable = rebuildableSource(projectRoot);
+  return latest.filter(row => !ignored.has(row.path) && !rebuildable(row.path));
+}
+
+/** A released author's tool targets: the files it changed that still exist. */
+export function authorToolTargets(projectRoot: string, events: readonly GoalRunEvent[]): string[] {
+  return authorChanges(projectRoot, events).map(write => write.path).filter(file => fs.existsSync(path.resolve(projectRoot, file))).sort();
+}
+
+/**
+ * A released single result's tools check what its author changed. With no change of this run's author still present
+ * (the product already holds, or a later run checks an earlier run's change), compile and testing check the whole
+ * released layer; UT runs the existing tests the verifier selected inside that layer, without a coverage duty on source
+ * nobody changed, and reports a missing target when it selected none there.
+ */
+export function releasedToolTargets(projectRoot: string, events: readonly GoalRunEvent[],
+  tool: { operation: string; test_targets?: readonly string[] }, layer: readonly string[]): string[] {
+  const changed = authorToolTargets(projectRoot, events);
+  if (changed.length) return changed;
+  // ponytail: the whole-layer fallback lists every layer file in the tool subject; record directories instead if a huge layer makes events heavy.
+  if (tool.operation !== 'ut') return [...layer];
+  const inLayer = (file: string) => layer.some(root => file === root || file.startsWith(root.replace(/\/+$/, '') + '/'));
+  return (tool.test_targets ?? []).map(file => file.replace(/\\/g, '/')).filter(inLayer);
 }
 
 export function captureWorkUnitCandidate(projectRoot: string, feature: string, runId: string): string {
@@ -246,7 +424,24 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     const content = fs.readFileSync(original, 'utf8');
     if (!locator.startsWith('/')) {
       if (toolOriginal && path.extname(file) === '.json') return;
-      return content.includes(locator) && locator.trim() ? { ref: `${file}#${locator}`, value: locator } : undefined;
+      // A verifier quotes the original verbatim, or names lines `L12`/`L12-L14`, optionally with a wrapped quote such as
+      // `L12 \`text\`` (spaces for tabs) and an unwrapped note after. A bare quote must appear in the file and a quote
+      // after lines within those lines, whitespace aside; lines without a wrapped quote read back as written; a paraphrase
+      // never does. No line drift is tolerated: the verifier cites the same immutable original it read (plan 0dad87e7).
+      const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
+      const found = (quoted: string, within: string) => {
+        const quote = squash(quoted);
+        return quote && squash(within).includes(quote) ? { ref: `${file}#${locator}`, value: quote } : undefined;
+      };
+      const lines = /^L(\d+)(?:-L?(\d+))?(?![\w-])/.exec(locator);
+      if (!lines) return found(/`([^`]*)`/.exec(locator)?.[1] ?? locator.trim().replace(/^["'“「]+|["'”」]+$/g, ''), content);
+      const [first, last] = [Number(lines[1]), Number(lines[2] ?? lines[1])];
+      const rows = content.split(/\r?\n/);
+      const text = first >= 1 && last >= first && last <= rows.length ? rows.slice(first - 1, last).join('\n') : '';
+      const rest = locator.slice(lines[0].length);
+      const wrapped = /`([^`]*)`/.exec(rest) ?? /"([^"]*)"|“([^”]*)”|「([^」]*)」|'([^']*)'/.exec(rest);
+      if (wrapped) return found(wrapped.slice(1).find(part => part !== undefined) ?? '', text);
+      return text.trim() ? { ref: `${file}#${locator}`, value: text } : undefined;
     }
     const artifacts = new Set<string>();
     let nativeCase: CaseResultV1 | undefined;
@@ -280,6 +475,18 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
   } catch { /* An unresolved locator supplies no observation. */ }
 }
 
+/** Within a device run that failed on another case, the originals of the cases whose steps and native assertions passed (plan 0dad87e7). */
+function passedCaseOriginals(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
+  const observed = new Set(tool.observations?.map(ref => ref.path) ?? []);
+  const report = tool.evidence.find(ref => ref.path.endsWith('/script-report.json'))?.path;
+  if (tool.operation !== 'testing' || !report) return new Set();
+  try {
+    const { checks } = JSON.parse(fs.readFileSync(path.resolve(projectRoot, report), 'utf8')) as { checks?: CheckResult[] };
+    return new Set((checks ?? []).flatMap(check => check.id === 'request_device_native' && check.status === 'PASS' ? check.affected_files ?? [] : [])
+      .filter(file => observed.has(file)));
+  } catch { return new Set(); }
+}
+
 export interface WorkUnitAuthorityObservation {
   operation: 'ut' | 'testing';
   inputPath: string;
@@ -305,7 +512,7 @@ export function readWorkUnitAuthorityObservations(projectRoot: string, feature: 
   return [...toolFacts].flatMap(([id, { tool }]) => {
     if (!tool.successful || tool.operation === 'compile' || !tool.binding) return [];
     const subject = events.find(event => event.type === 'harness_start' && event.invoke_id === id)?.work_unit_subject;
-    const reportFile = path.join(workUnitToolRoot(projectRoot, runId), id, 'script-report.json');
+    const reportFile = path.join(workUnitToolDir(projectRoot, feature, runId, tool.operation, id), 'script-report.json');
     const reportPath = path.relative(projectRoot, reportFile).replace(/\\/g, '/');
     if (!subject || !tool.evidence.some(item => item.path === reportPath)) return [];
     const { checks } = JSON.parse(fs.readFileSync(reportFile, 'utf8')) as { checks?: CheckResult[] };
@@ -331,7 +538,7 @@ export function readWorkUnitAuthorityObservations(projectRoot: string, feature: 
         const caseId = record?.request_device_case?.tc_id;
         if (typeof source?.test_plan !== 'string' || typeof caseId !== 'string' || typeof source.original !== 'string'
           || !originals.has(source.original) || !check.affected_files?.includes(source.original)) return [];
-        const plan = subject.selection?.device_plan ? path.posix.join(path.posix.dirname(reportPath), 'independent-test-plan.md') : subject.selection?.test_plan;
+        const plan = subject.selection?.device_plan?.length ? path.posix.join(path.posix.dirname(reportPath), 'independent-test-plan.md') : subject.selection?.test_plan;
         if (!plan || path.resolve(projectRoot, plan) !== path.resolve(projectRoot, source.test_plan)) return [];
         const input = subject.inputs?.find(item => item.path === source.test_plan);
         if (!input || !tool.evidence.some(ref => ref.path === input.path && ref.sha256 === input.sha256)) return [];
@@ -361,18 +568,22 @@ interface IndependentMaterial {
   required_operations?: WorkUnitToolObservation['operation'][];
   expectations?: WorkUnitExpectation[];
   tools?: WorkUnitToolObservation[];
+  open_defects?: QualityDefect[];
+  /** Indices of open_defects the author disputed with facts before this check. */
+  disputed?: number[];
 }
 
 function parseIndependentResults(text: string): IndependentResult[] {
-  try {
-    const fenced = text.match(/^\s*\x60{3}(?:json)?\s*([\s\S]*?)\x60{3}\s*$/)?.[1];
-    const rows = (JSON.parse(fenced ?? text) as { results?: unknown }).results;
-    return Array.isArray(rows) ? rows.filter(item => item && typeof item === 'object') : [];
-  } catch { return []; }
+  const rows = readReplyObject(text).value?.results;
+  return Array.isArray(rows) ? rows.filter(item => item && typeof item === 'object') : [];
 }
 
 function readActualResults(projectRoot: string, manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], expectations: WorkUnitExpectation[],
-  currentCandidate: ReturnType<typeof readCandidate>): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean } {
+  currentCandidate: ReturnType<typeof readCandidate>): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
+    qualityDefects: QualityDefect[]; qualitySuggestions: string[] } {
+  const openDefects = new Map<string, QualityDefect>();
+  const closedOn = new Map<string, string | undefined>();
+  const suggestions = new Set<string>();
   const runDir = path.resolve(projectRoot, manifest.report_dir);
   const { sha256: candidate, files } = currentCandidate;
   const results = new Map<string, { result: WorkUnitEvidenceResult; observations: EvidenceObservation[]; observedAt: number }>();
@@ -396,6 +607,7 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
     if (!end || !verifierSession || authorSessions.has(verifierSession)) continue;
     let material: IndependentMaterial;
     let response: IndependentResult[];
+    let quality: QualityReview | undefined;
     try {
       const issued = readExecutionRequestOriginal(runDir, id, [...events]);
       const saved = issued?.request.context.workInput?.material.segments.at(-1) as IndependentMaterial | undefined;
@@ -418,10 +630,34 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
         ?? readInvokeFinalText('', path.join(issuedDirectory, 'agent-output.log'), issued.request.context.adapter);
       if (output !== terminal) continue;
       response = parseIndependentResults(output);
+      quality = parseQualityReview(output);
       material = saved;
     } catch { continue; }
     handled.add(id);
     requiredOperations = material.required_operations!;
+    if (quality) {
+      // Only the verifier closes a defect, re-checked against its original close condition on a later candidate.
+      // Each offered claim stays open until the verifier closes its index; new claims always join (plan 0dad87e7 实施记录).
+      const offered = Array.isArray(material.open_defects) ? material.open_defects : [];
+      const disputed = new Set(Array.isArray(material.disputed) ? material.disputed : []);
+      const account = accountOffered(offered, quality);
+      for (const index of account.closed) {
+        closedOn.set(qualityKey(offered[index]), material.candidate_sha256);
+        openDefects.delete(qualityKey(offered[index]));
+      }
+      // A dispute the verifier keeps open without new facts is held: open and reported, not sent back to the author.
+      for (const [index, offeredClaim] of offered.entries()) {
+        const facts = account.open.get(index);
+        const known = openDefects.get(qualityKey(offeredClaim));
+        if (!known || account.closed.includes(index) || !facts && !disputed.has(index)) continue;
+        const { held: _held, reply: _reply, ...claim } = known;
+        openDefects.set(qualityKey(claim), facts ? { ...claim, reply: facts } : { ...claim, held: true });
+      }
+      // The identical claim raised again on the candidate it was closed on stays closed; a different candidate can bring it back.
+      for (const defect of account.added) if (!openDefects.has(qualityKey(defect))
+        && closedOn.get(qualityKey(defect)) !== material.candidate_sha256) openDefects.set(qualityKey(defect), defect);
+      for (const suggestion of quality.suggestions) suggestions.add(suggestion);
+    }
     const tools = new Map(material.tools!.flatMap(item => {
       const fact = actualTools.get(item.invoke_id);
       if (!fact || fact.index >= index || fact.candidate !== material.candidate_sha256) return [];
@@ -443,11 +679,14 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
       const named = Array.isArray(row.required_tools) ? row.required_tools : [];
       const canUseSource = material.candidate_sha256 === candidate && named.every(id => tools.get(id)?.tool.operation === 'compile');
       const eligibleTools = [...tools].filter(([id, { tool }]) => (!named.length || named.includes(id)) && tool.operation !== 'compile'
-        && (tool.successful || row.status === 'counterexample' && tool.conclusive_failure));
+        && (tool.successful || tool.conclusive_failure && (row.status === 'counterexample' || row.status === 'satisfied' && tool.operation === 'testing')));
       const observationsByReference = row.evidence.map(reference => {
         if (typeof reference !== 'string') return [];
         const related = eligibleTools.flatMap(([, fact]) => {
-          const found = observationAt(projectRoot, reference, new Set(fact.tool.observations?.map(ref => ref.path) ?? []), true);
+          // A satisfied claim from a failed device run may cite only a case whose own steps and native assertions passed.
+          const originals = fact.tool.successful || row.status !== 'satisfied' ? new Set(fact.tool.observations?.map(ref => ref.path) ?? [])
+            : passedCaseOriginals(projectRoot, fact.tool);
+          const found = observationAt(projectRoot, reference, originals, true);
           return found ? [{ ...found, index: fact.index }] : [];
         });
         if (related.length || !canUseSource) return related;
@@ -458,27 +697,35 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
       const observations = [...new Map(observed.map(({ ref, value }) => [ref, { ref, value }])).values()]
         .sort((left, right) => left.ref.localeCompare(right.ref));
-      const explicit = observed.length > 0 && observationsByReference.every(matches => matches.length > 0) && named.every(ref => tools.has(ref));
+      // One readable direct original from the current candidate settles the row; unread auxiliary references stay hints.
+      const explicit = observed.length > 0 && named.every(ref => tools.has(ref));
+      const unreadHints = row.evidence.filter((reference, at) => !observationsByReference[at].length).map(String);
+      const actual = unreadHints.length ? `${row.actual}\n（未读回的辅助引用，仅作提示：${unreadHints.join('；')}）` : row.actual;
       if (explicit && row.status === 'counterexample') {
         if (prior && stableStringify(prior.observations) === stableStringify(observations)) continue;
         if (prior?.result.status === 'satisfied' && observedAt < prior.observedAt) continue;
       } else if (!(explicit && row.status === 'satisfied' && (prior?.result.status !== 'counterexample' || observedAt > prior.observedAt))) {
+        // An unproven counterexample is not a verified one, but its words still reach the author.
+        const unread = [...unreadHints, ...named.filter(ref => !tools.has(ref)).map(ref => `调用 ${ref}`)];
+        const claimed = row.status === 'counterexample';
         if (!prior || prior.result.status === 'missing_evidence') results.set(key, { observedAt: -1, observations: [], result: {
-          ...missingEvidence(expectation, row.status === 'missing_evidence' ? row.actual : '缺可定位且可复核的当前候选业务观察'),
-          ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
+          ...missingEvidence(expectation, row.status === 'missing_evidence' ? row.actual
+            : claimed ? `${row.actual}\n原件定位未能读回：${unread.join('；') || '未给出原件'}` : '缺可定位且可复核的当前候选业务观察'),
+          ...(claimed || row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
         continue;
       }
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(key, { observations,
         observedAt: Math.max(observedAt, prior?.observedAt ?? -1), result: {
-        expectation, status: row.status, actual: row.actual,
+        expectation, status: row.status, actual,
         evidence: [event.original.path, ...new Set(observed.flatMap(item => [item.ref, ...item.artifacts ?? []]))],
       } });
     }
   }
   const outcomes = expectations.map(expectation => results.get(expectationKey(expectation))?.result
     ?? missingEvidence(expectation, '缺当前候选的独立验收原件'));
-  return { results: outcomes, missingOperations: requiredOperations.filter(operation => !successfulOperations.has(operation)),
+  return { results: outcomes, qualityDefects: [...openDefects.values()], qualitySuggestions: [...suggestions],
+    missingOperations: requiredOperations.filter(operation => !successfulOperations.has(operation)),
     verificationComplete: outcomes.length > 0 && outcomes.every(result => result.status !== 'missing_evidence')
       && requiredOperations.every(operation => observedOperations.has(operation)) };
 }
@@ -504,6 +751,13 @@ function problemFor(result: WorkUnitEvidenceResult, owner = 'construction'): Cur
     action: result.status === 'counterexample' || result.author_action ? 'repair' : 'verify', affects: 'completion', severity: 'BLOCKER', owner,
     detail: `${source_ref}；初态 ${initial_state}；执行 ${action}；预期 ${expected_result}；实际 ${result.actual}；关闭条件 ${close_condition}`,
     evidence: result.evidence }];
+}
+
+/** An open read-through defect keeps the same completion reader incomplete, without a made-up expectation. */
+export const HELD = '；作者有据不同意，独立方维持且未给新事实，留在报告、不再交回作者';
+function qualityProblem(defect: QualityDefect): CurrentDispositionProblem {
+  return { phase: 'construction', id: 'open_finding', action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: 'construction',
+    detail: `通读缺陷 ${defect.location}（${defect.consequence}）：${defect.counterexample}；关闭条件 ${defect.close_condition}${defect.held ? HELD : ''}`, evidence: defect.evidence };
 }
 
 function missingProblem(detail: string, owner = 'construction'): CurrentDispositionProblem {
@@ -543,6 +797,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   let parent = false;
   let childRuns: ReadonlyMap<string, string> | undefined;
   let combinationResults: WorkUnitEvidenceResult[] | undefined;
+  let quality: Pick<WorkUnitCompletion, 'qualityDefects' | 'qualitySuggestions'> = {};
 
   if (isInitialDesignManifest(manifest) && origin) {
     const { expectations, owners, units } = rootInputs(projectRoot, origin);
@@ -623,6 +878,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       candidate = current.sha256;
       const observed = readActualResults(projectRoot, manifest, events, inputs.expectations, current);
       results = observed.results;
+      quality = { qualityDefects: observed.qualityDefects, qualitySuggestions: observed.qualitySuggestions };
+      problems.push(...observed.qualityDefects.map(qualityProblem));
       verificationComplete = observed.verificationComplete;
       problems.push(...observed.missingOperations.map(operation => missingProblem(`缺当前候选的 ${operation} 实际检查`)));
     } catch (error) {
@@ -635,7 +892,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   problems.push(...writeConflicts);
   return { ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: problems }), runId,
     ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns } : {}),
-    ...(combinationResults ? { combinationResults } : {}), workUnitResults: results,
+    ...(combinationResults ? { combinationResults } : {}), ...quality, workUnitResults: results,
     verificationComplete: verificationComplete && writeConflicts.length === 0 };
 }
 

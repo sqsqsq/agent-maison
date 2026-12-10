@@ -3,9 +3,9 @@ import { goalStatusWaitCommand,DEFAULT_GOAL_WAIT_TIMEOUT_MS } from './utils/goal
 import { adapterModelBinding,freezeModelPin,independentVerifierSelection,launchModelPin,modelMismatchInEvents,rebindTaskModel } from './utils/adapter-model';
 import { resolveCurrentHapSha256Full,validateDeviceTestEvidenceBinding,type ActionableDefect,type DeviceTestCollectContext } from './utils/actionable-evidence';
 import { isDesignQuestioningWriteRecovery,pendingPublishedDesignRepair } from './utils/design-repair-unattended';
-import { sessionExecutionDeadlineMs,sessionExecutionTransportInstructionSuffix,issueSessionExecution,writePhaseExecutionRequestMaterial,resignSessionExecution,readSessionExecution,inspectSessionExecutionBeforeRuntime,undeliveredSessionInvocation,executionRequestForInvoke,readExecutionRequestOriginal,sessionExecutionForInvoke,readHandoffMaterial,acceptedSessionReport,handbackInvocationCompleted,acceptSessionExecution,uncommittedSessionReport,sessionValidationOnlyEligibility,readPhaseBinding,type IssuedSessionExecution,type SessionExecutionReport } from './utils/session-execution-handoff';
+import { sessionExecutionDeadlineMs,issueSessionExecution,writePhaseExecutionRequestMaterial,resignSessionExecution,readSessionExecution,inspectSessionExecutionBeforeRuntime,undeliveredSessionInvocation,executionRequestForInvoke,readExecutionRequestOriginal,sessionExecutionForInvoke,readHandoffMaterial,acceptedSessionReport,handbackInvocationCompleted,acceptSessionExecution,uncommittedSessionReport,sessionValidationOnlyEligibility,readPhaseBinding,type IssuedSessionExecution,type SessionExecutionReport } from './utils/session-execution-handoff';
 import { cleanReadonlyWriteWindow, hasReadonlySnapshotScope, verifiedReadonlyReturn } from './utils/session-execution-handoff';
-import { AttendedGoalPhaseExecutor,observeWorkUnitProviderSession,authorUnit,workUnitFeedbackDelivered,type WorkUnitInput } from './utils/goal-phase-executor';
+import { AttendedGoalPhaseExecutor,observeWorkUnitProviderSession,workUnitFeedbackDelivered,type WorkUnitInput } from './utils/goal-phase-executor';
 import { changeUnitQuestioningPlanHandoff } from './utils/design-questioning-construction';
 import {
 launchStandaloneVerifierWorker,phaseBindingCapture,spawnIndependentWorker
@@ -32,9 +32,6 @@ function explicitUserContinuation(forceResume: boolean, events: readonly GoalRun
   if (!forceResume) return false;
   const restart = events.map(event => event.type === 'supervisor_restart').lastIndexOf(true);
   return restart < 0 || events.slice(restart + 1).some(event => event.type === 'run_start' || event.type === 'resume');
-}
-function hasNewWorkConditions(facts: { returned: boolean; explicitlyContinued: boolean; materialChanged: boolean; productChanged: boolean; scopeChanged: boolean }): boolean {
-  return !facts.returned || facts.explicitlyContinued || facts.materialChanged || facts.productChanged || facts.scopeChanged;
 }
 
 import { resumeIssuedSessionOwner } from './utils/goal-run-control';
@@ -66,7 +63,7 @@ import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
-import { findInitialDesignRun,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
+import { findInitialDesignRun,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
 import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,publicationArchivePending,publicationConstructionReleased } from './utils/design-publication';
 import {
 currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOriginalDeliveryRuns,originalDeliveryForManifest,resolveOriginalDeliveryExecution,
@@ -78,7 +75,7 @@ import { loadCanonicalBlueprint,componentBlueprintPath } from './utils/component
 import { asRecord } from './utils/component-blueprint-model';
 import { blueprintReviewPath,materializeBlueprintReview } from './utils/blueprint-review-materialization';
 import {
-REQUEST_EXPECTATIONS_PHASE,DESIGN_COMPARISON_PHASE,independentRequestSources,independentExpectationsInstruction,
+REQUEST_EXPECTATIONS_PHASE,DESIGN_COMPARISON_PHASE,independentRequestSources,independentExpectationsInstruction,independentExpectationProblems,
 independentComparisonMaterial,independentNativeFinal,readIndependentRequestExpectations,readIndependentDesignComparison
 } from './utils/independent-request-observations';
 import { bindDesignRequestBlueprint } from './utils/automatic-request';
@@ -102,10 +99,10 @@ import { deleteEnvKeyCaseInsensitive,sanitizeSpawnEnv } from './utils/process-in
 // M5A §4.3：逻辑 featureId → 物理相对路径唯一 SSOT（goal-runs 等路径必须经它展开）
 import { featureRelativePath,tryParseCuFeatureId } from './utils/feature-identity';
 import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER, runWorkUnitConstruction, type WorkUnitDesignFeedback } from './utils/work-unit-construction';
-import { blueprintRefAddress } from './utils/change-unit-model';
-import { currentWorkUnitFiles, runWorkUnitTool, workUnitToolRoot, type WorkUnitToolOperation } from './utils/work-unit-tools';
-import { readRequestExecutionInputs } from './utils/request-execution-inputs';
-import { readWorkUnitCompletion,readWorkUnitExpectations } from './utils/work-unit-completion';
+import { currentWorkUnitFiles, issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, type WorkUnitToolOperation } from './utils/work-unit-tools';
+import { namedStepReportDir } from './utils/standalone-report-dir';
+import { releasedToolTargets, readWorkUnitCompletion,readWorkUnitExpectations } from './utils/work-unit-completion';
+import { STEPS_FILE_CONTRACT } from './utils/adhoc-derive-helpers';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
 deviceTestEvidencePath,
@@ -434,6 +431,30 @@ function productLayerDirsOf(projectRoot: string): string[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * A single result the user asked to have delivered, without naming files, writes the product layer minus protected
+ * paths; a CU, a verification-only or design-only request and one that names its files keep the original boundary
+ * (plan 0dad87e7 §3.3).
+ */
+export function releasesProductLayer(input: { unit: boolean; original: boolean; verifyOnly: boolean; phases: readonly string[];
+  intake?: { design_intent?: { design_only?: boolean }; control?: { exempt?: boolean }; explicit_targets?: readonly unknown[]; targets?: readonly unknown[] } }): boolean {
+  const { intake } = input;
+  return !input.unit && input.original && !input.verifyOnly && !intake?.design_intent?.design_only && !intake?.control?.exempt
+    && (!input.phases.length || input.phases.includes('coding')) && !intake?.explicit_targets?.length && !intake?.targets?.length;
+}
+
+/** The construction author's write domains; a declared product layer is a directory before its first file exists. */
+export function constructionAuthorDomains(projectRoot: string, owner: string, targets: readonly string[], layerDirs: readonly string[],
+  testWrites: ReadonlyArray<{ path: string; match: 'exact' | 'prefix' }>): PhaseWriteBoundaryResolution['domains'] {
+  return [...targets.map(file => ({ owner, kind: 'source' as const, path: file,
+    match: layerDirs.includes(file) || fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory() ? 'prefix' as const : 'exact' as const,
+    source: 'current authorized work unit' })),
+  ...testWrites.map(item => ({ owner, kind: 'source' as const, path: item.path, match: item.match, source: 'requested unit tests' })),
+  // The ad-hoc device tool's staging directory holds the author's self-check steps and scratch: workspace, never a product change.
+  { owner, kind: 'phase_workspace' as const, path: path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path), match: 'prefix' as const,
+    source: 'ad-hoc device self-check workspace' }];
 }
 
 interface BacktrackProcessLocations {
@@ -1220,6 +1241,14 @@ export function resolveLastHaltReason(outcomes: GoalPhaseOutcome[]): string | un
 // 仓内既有先例（__testing_setDigestReadFile / __testing_setDetectScanForEnsure）：
 // 注入点只在测试里被替换，生产路径零行为差异。
 // ===========================================================================
+
+/**
+ * A delivery closes out an archive only when its accepted user asked to publish. A request without a native intake (such as
+ * a Goal started from its manifest requirement) carries no publication intent and completes without it (plan 0dad87e7).
+ */
+export function closeoutPublication<T>(plan: { mode: string } | undefined, publish: () => T): (() => T) | undefined {
+  return plan && plan.mode !== 'none' ? publish : undefined;
+}
 
 /** agent 调用注入（测试用；null=走真实 invokeAgentHeadless） */
 type InvokeAgentFn = typeof invokeAgentHeadless;
@@ -4081,90 +4110,11 @@ function rejectsContinuationRequestedPhases(argv: minimist.ParsedArgs): boolean 
   return true;
 }
 
-/** Use an accepted postimage when available. Current evidence readers own individual proof gaps. */
-function readReturnedWorkProduct(context: WorkUnitExecutionContext, original: NonNullable<ReturnType<typeof executionRequestForInvoke>>,
-  history: readonly GoalRunEvent[], at: number): { failureReason: string | null; productChanged: boolean } {
-  const role = workUnitExecutionRole(context);
-  const start = history[at];
-  const prior = original.request.pre_snapshot, boundary = original.request.write_boundary;
-  if (!boundary) return { failureReason: null, productChanged: false };
-  const current = capturePhaseInvocationSnapshot(boundary, original.request.snapshot_options);
-  const writeObservations = history.slice(at + 1).flatMap(event => {
-    const value = asRecord(event);
-    return prior && event.type === 'phase_write_observed' && event.invoke_id === start.invoke_id && value?.pre_snapshot === prior.sha256
-      && typeof value.post_snapshot === 'string' && /^[0-9a-f]{64}$/.test(value.post_snapshot)
-      && (Array.isArray(value.owned) || Array.isArray(value.observations)) ? [value] : [];
-  });
-  const writes = writeObservations.map(value => value.post_snapshot as string);
-  let returnedSnapshot: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
-  try {
-    const received = acceptedSessionReport(context.runDir, original, history);
-    if (received?.event.handoff_report && received.report.status === 'passed'
-      && handbackInvocationCompleted(context.runDir, original, received.event, history)) {
-      returnedSnapshot = readHandoffMaterial<{ post_snapshot?: NonNullable<typeof prior> }>(context.runDir,
-        received.event.handoff_report).post_snapshot;
-    }
-    const designResult = path.resolve(context.runDir, path.dirname(original.reference.path), 'design-result.json');
-    if (!returnedSnapshot && prior && !writes.length && fs.existsSync(designResult)) {
-      const outcome = JSON.parse(fs.readFileSync(designResult, 'utf8')).outcome as DesignRepairInvokeOutcome;
-      if (outcome.preSnapshot?.sha256 === prior.sha256) returnedSnapshot = outcome.postSnapshot;
-    }
-  } catch { /* Missing historical observation cannot decide current proof or start new work. */ }
-  const returned = returnedSnapshot && !returnedSnapshot.failureReason ? returnedSnapshot : undefined;
-  const basis = returned ?? prior;
-  if (!basis) return { failureReason: current.failureReason, productChanged: false };
-  const handedBackSha = returned?.sha256 ?? writes.at(-1) ?? prior?.sha256;
-  const observedDelta = diffPhaseInvocationSnapshots(basis, current);
-  let productChanged = current.sha256 !== handedBackSha && observedDelta.kind === 'changed'
-    && observedDelta.changes.some(change => affectsInvocationAuthority(boundary, change.path, original.request.snapshot_options)
-      || (role === 'author' && workUnitMayWritePath(boundary, change.path)));
-  if (productChanged && ['initial-design-questioning', 'design-repair-questioning'].includes(context.phase) && boundary.verifierResultPath) {
-    const questioning = readDesignQuestioningOriginal(context.runDir, start, history, context.projectRoot);
-    if (questioning?.completed && questioning.preSnapshot && questioning.postSnapshot && questioning.postSnapshot.sha256 === handedBackSha
-      && diffPhaseInvocationSnapshots(questioning.preSnapshot, questioning.postSnapshot).kind === 'clean'
-      && fs.existsSync(boundary.verifierResultPath) && fs.readFileSync(boundary.verifierResultPath, 'utf8') === questioning.output) {
-      const returned = diffPhaseInvocationSnapshots(questioning.postSnapshot, current);
-      const originalPath = path.relative(context.projectRoot, boundary.verifierResultPath).replace(/\\/g, '/');
-      // The runner archives raw Q output after the read-only window; that receipt is not new design work.
-      if (returned.kind === 'changed' && returned.changes.every(change => change.path === originalPath)) productChanged = false;
-    }
-  }
-  if (productChanged && !current.failureReason && role === 'verifier') {
-    // Keep full snapshots for write protection; machine publication between calls is not new product work.
-    const publications = new Set([...new Set([...context.chain, context.phase])].flatMap(phase => {
-      const reports = featurePhaseReportsDir(context.projectRoot, context.feature, phase, context.frameworkRoot);
-      const summary = asRecord(readPhaseSummary(context.projectRoot, context.feature, phase as FeaturePhase).summary);
-      const declared = ['script_report', 'merged_report', 'ai_prompt', 'summary_json'].flatMap(key => {
-        if (typeof summary?.[key] !== 'string') return [];
-        try {
-          const file = path.resolve(context.projectRoot, validateProjectRelativePath(context.projectRoot, summary[key], 'published report'));
-          return path.dirname(file) === path.resolve(reports) ? [file] : [];
-        } catch { return []; }
-      });
-      return [...declared,
-        phaseEvidenceManifestPath(context.projectRoot, context.feature, phase),
-        path.join(receiptDirPath(context.projectRoot, context.feature, phase), 'phase-completion-receipt.md')];
-    }).map(file => path.relative(context.projectRoot, file).replace(/\\/g, '/')));
-    const runtime = (file: string): boolean => publications.has(file);
-    const returned = new Map<string, { how: unknown; hash: string | null }>();
-    let attributable = true;
-    for (const event of writeObservations) for (const value of [...(Array.isArray(event.owned) ? event.owned : []), ...(Array.isArray(event.observations) ? event.observations : [])]) {
-      const row = asRecord(value);
-      if (!row || typeof row.path !== 'string') { attributable = false; continue; }
-      if (runtime(row.path)) continue;
-      const hash = row.post_sha256 !== undefined ? row.post_sha256 : row.postSha256;
-      if (hash !== null && (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))) { attributable = false; continue; }
-      returned.set(row.path, { how: row.how, hash });
-    }
-    const delta = observedDelta;
-    if (attributable && delta.kind !== 'unverifiable') {
-      const actual = new Map(current.entries.map(entry => [entry.path, entry.sha256]));
-      const onlyReturned = delta.kind === 'clean' || delta.changes.every(change => runtime(change.path)
-        || returned.get(change.path)?.how === change.how && returned.get(change.path)?.hash === change.postSha256);
-      if (onlyReturned && [...returned].every(([file, value]) => (actual.get(file) ?? null) === value.hash)) productChanged = false;
-    }
-  }
-  return { failureReason: current.failureReason, productChanged };
+/** Design evaluations signed into the issued author originals, oldest first; a new process starts from these (plan 0dad87e7 §3.1). */
+export function issuedDesignEvaluations(runDir: string, records: readonly GoalRunEvent[], acceptanceKey: string, family: string): CompletionEvaluation[] {
+  return records.filter(event => event.type === 'agent_invoke_start' && (event as { purpose?: string }).purpose === 'author' && event.invoke_id)
+    .flatMap(event => { const value = executionRequestForInvoke(runDir, event.invoke_id!)?.request.context.workInput?.evaluation;
+      return value?.acceptanceKey === acceptanceKey && value.checkFamilies?.includes(family) ? [value] : []; });
 }
 
 export class GoalPhaseRuntime {
@@ -4174,8 +4124,8 @@ export class GoalPhaseRuntime {
   lastRunId?: string;
   private acceptedSessionInvokeId?: string;
 
-  /** Decide from current originals before recording or constructing another native invocation. */
-  prepareExecutionContext(context: WorkUnitExecutionContext, explicitlyContinued = false): WorkUnitExecutionContext | GoalPhaseExecutorResult {
+  /** The coordinator decides whether work goes back; transport only refuses an expired grant or a live writer (plan 0dad87e7 §3.1). */
+  prepareExecutionContext(context: WorkUnitExecutionContext): WorkUnitExecutionContext | GoalPhaseExecutorResult {
     if (context.user_deadline_at && Date.parse(context.user_deadline_at) <= Date.now() || this.options.executionControls?.signal?.aborted) {
       return { status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: '', command: 'phase_execute_request', skipped: true,
         details: context.user_deadline_at && Date.parse(context.user_deadline_at) <= Date.now()
@@ -4184,55 +4134,6 @@ export class GoalPhaseRuntime {
     const observed = observeWorkUnitProviderSession(context);
     if ('status' in observed) return observed;
     if (context.phase === CONSTRUCTION_AUTHOR || context.phase === CONSTRUCTION_VERIFIER) return createWorkUnitExecutionContext(context, observed);
-    if (context.owner.owner_id !== 'dry-run') {
-      const history = loadAuthoritativeEvents(path.join(context.runDir, 'events.jsonl'));
-      const role = workUnitExecutionRole(context);
-      const actorName = role === 'author' ? '原作者' : '原独立核验';
-      const verifier = role === 'verifier' && parseVerifierRequestFromInstruction(context.instruction ?? '');
-      const unit = role === 'author' ? authorUnit(context, history, history.length)
-        : verifier ? canonicalRequestInput(verifier) : context.phase;
-      const material = (value: WorkUnitExecutionContext, frozen: boolean, purpose?: string, invokeId?: string, requestSha?: string) => {
-        let instruction = value.instruction;
-        if (invokeId && requestSha && history.some(event => event.type === 'phase_start' && event.driver === 'session'
-          && event.invoke_id === invokeId && event.handoff_request?.sha256 === requestSha)) {
-          const suffix = sessionExecutionTransportInstructionSuffix(value, invokeId);
-          if (instruction?.endsWith(suffix)) instruction = instruction.slice(0, -suffix.length);
-        }
-        return { ...(frozen ? { work: value.workInput!.material } : { instruction }), purpose,
-          facts: value.factsContext, authority: value.authority, chain: value.chain,
-          adapter: value.adapter, model: value.adapterModel, visual: readGoalVisualProviderEnv(value.childEnv ?? {}), deadline: value.user_deadline_at };
-      };
-      for (let at = history.length - 1; unit && at >= 0; at--) {
-        const start = history[at];
-        if (start.type !== 'agent_invoke_start' || !start.invoke_id) continue;
-        const original = executionRequestForInvoke(context.runDir, start.invoke_id);
-        if (!original || original.request.context.runId !== context.runId || original.request.context.feature !== context.feature
-          || path.resolve(original.request.context.projectRoot) !== path.resolve(context.projectRoot)
-          || workUnitExecutionRole(original.request.context, original.request.purpose) !== role) continue;
-        const previousVerifier = role === 'verifier' && parseVerifierRequestFromInstruction(original.request.context.instruction ?? '');
-        if ((role === 'author' ? authorUnit(original.request.context, history, at)
-          : previousVerifier ? canonicalRequestInput(previousVerifier) : original.request.context.phase) !== unit) continue;
-        const end = history.slice(at + 1).find(event => event.type === 'agent_invoke_end' && event.invoke_id === start.invoke_id);
-        if (!end || !handbackInvocationCompleted(context.runDir, original, end, history) && end.status !== 'waiting'
-          || role === 'verifier' && ['initial-design-questioning', 'design-repair-questioning'].includes(context.phase)
-            && history.some(event => isDesignQuestioningWriteRecovery(event, context.phase, start.invoke_id))) break;
-        const frozen = !!context.workInput?.material && !!original.request.context.workInput?.material;
-        const nextMaterial = stableStringify(material({ ...context, ...observed }, frozen, context.workInput?.material.purpose));
-        const requestedMaterial = stableStringify(material(context, frozen, context.workInput?.material.purpose));
-        const previousMaterial = stableStringify(material(original.request.context, frozen,
-          frozen ? original.request.purpose ?? original.request.context.workInput?.material.purpose : context.workInput?.material.purpose,
-          original.request.invoke_id, original.reference.sha256));
-        const materialChanged = nextMaterial !== previousMaterial && requestedMaterial !== previousMaterial;
-        if (hasNewWorkConditions({ returned: true, explicitlyContinued, materialChanged, productChanged: false, scopeChanged: false })) break;
-        const { failureReason, productChanged } = readReturnedWorkProduct(context, original, history, at);
-        if (!failureReason && hasNewWorkConditions({ returned: true, explicitlyContinued, materialChanged,
-          productChanged, scopeChanged: false })) break;
-        return { status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: '', command: 'phase_execute_request', skipped: true,
-          details: failureReason
-            ? `${actorName} ${start.invoke_id} 已真实交回；当前签发输入暂不可读取：${failureReason}。由对应核验处理该输入，不重发原操作。`
-            : `${actorName} ${start.invoke_id} 已真实交回；当前尚无可确认的新增作者工作。沿原交回验证当前成果，相关反馈或输入发生变化后再派对应工作。` };
-      }
-    }
     if (workUnitExecutionRole(context) === 'author' && context.owner.owner_id !== 'dry-run' && LEGACY_FEATURE_PHASE_ORDER.includes(context.phase as FeaturePhase)) {
       const options = { projectRoot: context.projectRoot, frameworkRoot: context.frameworkRoot, feature: context.feature,
         runId: context.runId, chain: [...context.chain], authority: context.authority };
@@ -4461,14 +4362,16 @@ export class GoalPhaseRuntime {
     let preserveOwner = false;
     const expectationCancellation = new AbortController();
     let expectationWork: Promise<DesignRepairInvokeOutcome | undefined> | undefined;
-    const conclude = (reason: string, detail: string, disposition?: Record<string, unknown>): number => {
+    const conclude = (reason: string, rawDetail: string, disposition?: Record<string, unknown>): number => {
+      const failure = independentCallFailure(history(), manifest.adapter);
+      const detail = failure ? `${rawDetail}\n第一手原因：${failure.summary}` : rawDetail;
       const snapshot = emit({ type: 'run_end', status: 'HALTED', halt_reason: reason, error: detail, halt_guidance: detail,
         ...runDispositionFields(decide({ incident: reason, phase: 'initial-design', detail }, NO_AUTHORITY,
           { orchestration: 'goal', owner_kind: transport, can_prompt_now: transport === 'session', invocation: argv.resume ? 'resume' : 'fresh' })), ...disposition });
       let report: unknown;
       try { report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest }); }
       catch { report = { run_id: manifest.run_id, feature: manifest.feature, status: 'HALTED', halt_reason: reason, detail }; }
-      fs.writeFileSync(path.join(runDir, 'goal-report.json'), JSON.stringify(report, null, 2) + '\n');
+      writeInitialDesignGoalReport(projectRoot, runDir, report);
       return 1;
     };
     const repairStop = (result: UnattendedDesignRepairResult): number => {
@@ -4593,9 +4496,9 @@ export class GoalPhaseRuntime {
       let processAuthorWait: { phase: string; detail: string } | undefined;
       const independentDesignPhase = (phase: unknown) => phase === REQUEST_EXPECTATIONS_PHASE || phase === DESIGN_COMPARISON_PHASE;
       const askIndependent = async (label: string, instruction: string, files: string[], extra: unknown[] = [],
-        providerSessionId?: string, parallel = false) => {
+        providerSessionId?: string, parallel = false, handback?: string) => {
         const events = history();
-        const attempted = [...events].reverse().find(event => {
+        const attempted = !handback && [...events].reverse().find(event => {
           if (event.type !== 'agent_invoke_start' || event.phase !== label || !event.invoke_id) return false;
           const request = readExecutionRequestOriginal(runDir, event.invoke_id, events)?.request;
           return request?.context.workInput?.material.segments[0] === instruction;
@@ -4613,8 +4516,10 @@ export class GoalPhaseRuntime {
           includeFiles: files.filter(file => isInsideProjectRoot(projectRoot, file)) };
         const pre = capturePhaseInvocationSnapshot(resolution, options);
         if (pre.failureReason) return;
-        return this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token!, 'questioning', instruction,
-          { pre, resolution, options, material: [instruction, ...extra] }, emit, resumeDesignWork, undefined, label, providerSessionId,
+        return this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token!, 'questioning', handback ? `${instruction}
+
+${handback}` : instruction,
+          { pre, resolution, options, material: [instruction, ...extra, ...(handback ? [handback] : [])] }, emit, resumeDesignWork, undefined, label, providerSessionId,
           parallel ? expectationCancellation.signal : undefined);
       };
       emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [] });
@@ -4749,11 +4654,23 @@ export class GoalPhaseRuntime {
           if (sources?.length) {
             const files = sources.map(source => source.source_ref.split('#', 1)[0])
               .filter(file => !path.isAbsolute(file) && fs.existsSync(path.resolve(projectRoot, file)));
-            const parallel = transport === 'process' && observed.kind === 'author' && !observed.designRepair
+            // A return that cannot be read back goes once to the same independent session, item by item; an explicit continuation still asks afresh.
+            const rejected = resumeDesignWork ? undefined : independentExpectationProblems(projectRoot, manifest);
+            const asked = rejected ? history().filter(event => event.type === 'agent_invoke_start' && event.phase === REQUEST_EXPECTATIONS_PHASE && event.invoke_id
+              && readExecutionRequestOriginal(runDir, event.invoke_id, history())?.request.context.workInput?.material.segments[0] === rejected.instruction).length : 0;
+            const unreadable = (problems: string[]) => conclude('executor_waiting', `独立预期退回一次后仍不能读回：${problems.join('；')}`);
+            if (rejected && asked >= 2) return unreadable(rejected.problems);
+            const parallel = !rejected && transport === 'process' && observed.kind === 'author' && !observed.designRepair
               && supportsNativeReadonlyInvocation(manifest.adapter) && !loadFrameworkLocalConfig(projectRoot)?.independent_verifier
               && !prior.some(event => event.type === 'agent_invoke_start' && event.phase === REQUEST_EXPECTATIONS_PHASE);
-            const work = askIndependent(REQUEST_EXPECTATIONS_PHASE, independentExpectationsInstruction(sources), files, [], undefined, parallel);
-            if (parallel) expectationWork = work.catch(error => {
+            const work = askIndependent(REQUEST_EXPECTATIONS_PHASE, independentExpectationsInstruction(sources), files, [], rejected?.providerSessionId, parallel,
+              rejected && `上次交回不能读回：${rejected.problems.join('；')}。请在本会话按同一说明重交完整 JSON，source_ref 只用上方给定的可读来源。`);
+            // A failed independent call is visible the moment it returns; parallel design work keeps going.
+            if (parallel) expectationWork = work.then(result => {
+              const failure = result && !result.ok ? independentCallFailure(history(), manifest.adapter) : undefined;
+              if (failure) console.error(`[initial-design] ${failure.summary}`);
+              return result;
+            }, error => {
               console.error(`[initial-design] 独立预期调用未能交回：${(error as Error).message}`);
               return undefined;
             });
@@ -4761,6 +4678,8 @@ export class GoalPhaseRuntime {
               const result = await work;
               if (result?.handoff) { preserveOwner = true; runConcluded = true; return 3; }
               if (result?.containmentUnresolved) return conclude('agent_containment_unresolved', result.detail);
+              const still = rejected && independentExpectationProblems(projectRoot, manifest);
+              if (still) return unreadable(still.problems);
             }
           }
         }
@@ -4966,7 +4885,8 @@ export class GoalPhaseRuntime {
         }
         if (observed.kind === 'construction') {
           if (observed.request) {
-            const result = await this.continueRequestConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude, () => runPublication('closeout'));
+            const result = await this.continueRequestConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude,
+              closeoutPublication(publicationPlan, () => runPublication('closeout')));
             if (typeof result === 'number') {
               if (result === 3) preserveOwner = rootAwaitsItsReport();
               return result;
@@ -4999,7 +4919,7 @@ export class GoalPhaseRuntime {
             const next = await this.continueInitialDesignConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude, () => {
               if (token) { releaseRunOwner(runDir, token); token = undefined; }
             }, () => { releaseLock(lockPath, lock.ownerId); }, undefined,
-            publicationPlan && publicationPlan.mode !== 'none' ? () => runPublication('closeout') : undefined);
+            closeoutPublication(publicationPlan, () => runPublication('closeout')));
             if (typeof next === 'number') {
               if (next === 3) preserveOwner = rootAwaitsItsReport();
               return next;
@@ -5032,7 +4952,7 @@ export class GoalPhaseRuntime {
           replacedSourceItems: external?.replacedSourceItems,
           observedAt: new Date(sessionStart).toISOString() });
         const workBaseFiles = [observed.blueprintPath, observed.candidatesPath, ...(observed.scope ? [observed.scope.candidatePath] : []),
-          ...(observed.request ? [observed.request.prepared.requestFile, ...['review', 'ut', 'testing'].map(phase => path.join(observed.request!.prepared.reportDir, phase, 'request.json')),
+          ...(observed.request ? [observed.request.prepared.requestFile, ...['review', 'ut', 'testing'].map(phase => path.join(namedStepReportDir(projectRoot, observed.request!.prepared.requestFile, phase), 'request.json')),
             ...initialRequestWriteTargets(projectRoot, frameworkRoot, observed).map(file => path.resolve(projectRoot, file))] : [])];
         // Directory dependencies have their own signed questioning comparison. This snapshot compares files.
         const comparableSources = (blueprint: unknown) => blueprintSourceRefFiles(projectRoot, blueprint, true)
@@ -5047,10 +4967,11 @@ export class GoalPhaseRuntime {
             ...(observed.request ? { request_frame: observed.request.frame } : {}),
             authority: manifest.unattended && { write_mode: manifest.unattended.write_mode, approval_mode: manifest.unattended.approval_mode, allowed_tools: manifest.unattended.allowed_tools } })).digest('hex');
           const records = history() as Array<GoalRunEvent & { purpose?: string }>;
-          if (observed.request && !previousDesignEvaluation) {
-            const prior = records.filter(event => event.type === 'agent_invoke_start' && event.purpose === 'author' && event.invoke_id)
-              .flatMap(event => { const value = executionRequestForInvoke(runDir, event.invoke_id)?.request.context.workInput?.evaluation;
-                return value?.acceptanceKey === acceptanceKey && value.checkFamilies?.includes('request') ? [value] : []; });
+          const family = observed.request ? 'request' : 'component-design';
+          // Every design family reads its previous evaluation back from the issued author originals, so the
+          // no-improvement guard holds across processes (plan 0dad87e7 §3.1).
+          if (!previousDesignEvaluation) {
+            const prior = issuedDesignEvaluations(runDir, records, acceptanceKey, family);
             designEvaluations.push(...prior.slice(0, -1)); previousDesignEvaluation = prior.at(-1) ?? null;
           }
           const returned = [...records].reverse().find(event => event.type === 'agent_invoke_end'
@@ -5069,7 +4990,7 @@ export class GoalPhaseRuntime {
               ?? deliveredProblems.every(problem => returnedContext.instruction?.includes(renderCurrentDisposition({
                 ...previousDesignEvaluation!.disposition, problems: [problem] }))));
           const evaluation: CompletionEvaluation = { acceptanceKey,
-            inputs: workNow, disposition: observed.disposition, checkFamilies: [observed.request ? 'request' : 'component-design'],
+            inputs: workNow, disposition: observed.disposition, checkFamilies: [family],
             completed: !observed.disposition.completionBlocking.some(problem => problem.action === 'verify' || problem.action === 'wait') };
           currentDesignEvaluation = evaluation;
           if (previousEnd?.halt_reason === 'no_progress_guard' && !argv['force-resume'] && evaluation.completed
@@ -5130,7 +5051,7 @@ export class GoalPhaseRuntime {
           runDir, reportDir: manifest.report_dir, adapter: manifest.adapter ?? 'generic', adapterModel: adapterModelBinding(manifest.adapter_model_pin),
           instruction: prompt, workInput: { material: { purpose, segments }, evaluation: currentDesignEvaluation },
           runtimeFacts: { receiptRequired: false, resume: !!argv.resume, successor: false,
-            ...(observed.request?.prepared.intake?.baseline.base ? { runBaseSha: observed.request.prepared.intake.baseline.base } : {}) }, childEnv }, explicitlyContinued);
+            ...(observed.request?.prepared.intake?.baseline.base ? { runBaseSha: observed.request.prepared.intake.baseline.base } : {}) }, childEnv });
         if ('status' in prepared) {
           const detail = prepared.details ?? '等待原设计调用的真实交回。';
           return conclude('executor_waiting', observed.kind === 'decompose' && observed.issues.length > 1
@@ -5270,7 +5191,10 @@ export class GoalPhaseRuntime {
           throw error;
         }
       }
-      emit({ type: 'run_end', status: 'INTERRUPTED', error: (error as Error).message });
+      const snapshot = emit({ type: 'run_end', status: 'INTERRUPTED', error: (error as Error).message });
+      // The report is best effort; failing to write it never replaces the runner's own error.
+      try { writeInitialDesignGoalReport(projectRoot, runDir, snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest })); }
+      catch { /* events.jsonl keeps the first-hand error */ }
       throw error;
     } finally {
       try {
@@ -5458,7 +5382,7 @@ export class GoalPhaseRuntime {
        workInput: { material: { purpose: requestPurpose, segments: [...guard?.material ?? [text], ...(guard?.evaluation ? [{
         acceptanceKey: guard.evaluation.acceptanceKey, inputs: guard.evaluation.inputs,
         disposition: dispositionFacts(guard.evaluation.disposition) }] : [])] }, evaluation: guard?.evaluation },
-      runtimeFacts: { receiptRequired: false, resume: true, successor: false }, childEnv }, explicitlyContinued);
+      runtimeFacts: { receiptRequired: false, resume: true, successor: false }, childEnv });
     if ('status' in prepared) return { started: false, ok: false, status: 'waiting', detail: prepared.details ?? '等待原设计调用的真实交回。' };
     const resumeIndependent = providerSessionId && supportsProviderSessionResume(prepared.adapter);
     const context = resumeIndependent ? { ...prepared, provider_session_id: providerSessionId } : prepared;
@@ -5609,14 +5533,12 @@ export class GoalPhaseRuntime {
       try { return loadCanonicalBlueprint(projectRoot, rootName); } catch { return undefined; }
     };
     const blueprint = observation?.request?.frame === 'trivial' ? undefined : readBlueprint();
-    const design = [blueprint ? `同版设计 ${blueprint.canonicalPath}；八章稿 ${blueprintReviewPath(projectRoot, rootName)}。` : '',
+    const design = [blueprint ? `同版设计 ${blueprint.canonicalPath}；八章稿 ${blueprintReviewPath(projectRoot, rootName)}。这两个文件只读，不要改。` : '',
       ...(unitArtifact ? [`当前正式 CU：${JSON.stringify(unitArtifact)}。按本单元约定处理；原请求完整内容只用于理解。`] : []),
     ].join('\n');
     const rel = (file: string) => path.relative(projectRoot, path.resolve(projectRoot, file)).replace(/\\/g, '/');
     const unitRoots = unitArtifact ? unitArtifact.touches.flatMap(touch => touch.write_refs
       .map(ref => ref.replace(/^planned:/, '').split('#', 1)[0]).filter(file => file && !file.includes(':'))) : [];
-    const targetFiles = [...new Set((unit ? unitRoots : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation)
-      : [...request?.intake?.targets ?? [], ...productLayerDirsOf(projectRoot)]).map(rel))];
     const scope = !original && manifest.execution_scope
       ? loadEffectiveExecutionScope(projectRoot, manifest.feature, manifest.run_id, frameworkRoot) ?? manifest.execution_scope : undefined;
     const phases = original?.initial_design.requested_phases ?? scope?.phase_chain ?? manifest.phase_chain ?? [];
@@ -5627,6 +5549,12 @@ export class GoalPhaseRuntime {
       && completionPhases.every(phase => phase === 'compile' || isRequestVerificationPhase(phase))
       && !scope?.obligations.some(duty => duty.kind === 'implementation' && duty.applicability === 'required'));
     const repairAuthorized = !verifyOnly;
+    const intake = request?.intake;
+    const layerDirs = productLayerDirsOf(projectRoot).map(rel);
+    const releasedLayers = releasesProductLayer({ unit: !!unit, original: !!original, verifyOnly, phases, intake }) ? layerDirs : [];
+    const released = releasedLayers.length > 0;
+    const targetFiles = [...new Set((released ? releasedLayers : unit ? unitRoots : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation)
+      : [...intake?.targets ?? [], ...layerDirs]).map(rel))];
     const direct = observation?.request?.frame === 'trivial';
     const execution = workUnitExecutionInputs(manifest, undefined, projectRoot);
     const projected = blueprint && (unitArtifact ? selectBlueprintSkillContent(blueprint.blueprint, unitArtifact) : selectBlueprintRequestContent(blueprint.blueprint));
@@ -5649,24 +5577,43 @@ export class GoalPhaseRuntime {
       stableStringify(expectation) === stableStringify(rootExpectations[finding.expectation]))).map(finding =>
       `${finding.design_ref} ${finding.difference}；可观察关闭条件 ${finding.close_condition}`) ?? [];
     const protectedPaths = [path.relative(projectRoot, frameworkRoot).replace(/\\/g, '/'), ...sourcePaths.map(file => rel(file.split('#')[0])),
-      ...workUnitProtectedRecordPaths(projectRoot, manifest.feature, runDir), rel(workUnitToolRoot(projectRoot, manifest.run_id)),
+      ...workUnitProtectedRecordPaths(projectRoot, manifest.feature, runDir),
       ...(request?.requestFile ? [rel(request.requestFile)] : []), ...(blueprint ? [rel(blueprint.canonicalPath)] : []),
       ...(unit ? [rel(unit.canonicalPath)] : [])].filter(value => value && value !== '.' && value !== '..' && !value.startsWith('../') && !path.isAbsolute(value));
     const writeTargets = targetFiles.filter(file => file && !file.startsWith('../') && !(protectedPaths.some(protectedPath => file === protectedPath || file.startsWith(protectedPath + '/'))));
     const isTest = (file: string) => /\.(?:test|spec)\.(?:[cm]?[jt]sx?|ets)$/i.test(file);
+    // One module list for what the author may write and what may run, planned files included.
     let testModules: string[] | undefined;
+    const unitModules = () => testModules ??= unitTestModules(projectRoot, frameworkRoot, writeTargets);
     const canTest = (file: string) => {
       try {
         const normalized = validateProjectRelativePath(projectRoot, file, 'unit test target');
         if (!isTest(normalized) || !fs.statSync(path.resolve(projectRoot, normalized), { throwIfNoEntry: false })?.isFile()) return false;
         if (writeTargets.some(target => normalized === target || normalized.startsWith(target + '/'))) return true;
-        testModules ??= readRequestExecutionInputs(projectRoot, frameworkRoot, 'ut', currentWorkUnitFiles(projectRoot, writeTargets))?.scope ?? [];
-        return testModules.some(module => normalized.startsWith(module + '/'));
+        return unitModules().some(module => normalized.startsWith(module + '/'));
       } catch { return false; }
     };
+    // A request that asks for UT gives the author its test files (user ruling 2026-12-08); derived per launch, outside the authority basis.
+    // A released single result already holds its test locations inside the product layer.
+    const testWrites = released || verifyOnly || !mandatory.includes('ut') ? [] : requestedUnitTestWrites(projectRoot, frameworkRoot, unitModules(), isTest, mandatory);
+    const namedTests = (intake?.targets ?? []).filter(isTest);
+    // Tools check what this candidate actually changed, or the released layer when its author changed nothing.
+    const toolTargets = (tool: WorkUnitToolOperation) => releasedToolTargets(projectRoot, history(), tool, writeTargets);
+    // The author may run UT on its own tests through the same request entry the tools use; those reports only serve the
+    // author's iteration, sit outside the candidate and are not observed as its writes (plan 0dad87e7 §6.1).
+    const authorReports = mandatory.includes('ut') && request?.requestFile
+      ? rel(path.join(namedStepReportDir(projectRoot, request.requestFile, 'ut'), `author-${manifest.run_id}`)) : undefined;
+    const authorUtCommand = authorReports && `需要自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。结果只供你迭代，不作独立证据。`;
+    let deviceStepGuide: string | undefined;
+    if (allowedTools.includes('testing')) try {
+      // The profile's device-testing references reach the verifier through the same skill knowledge channel as authors.
+      const knowledge = assembleKnowledge({ projectRoot, frameworkRoot, skill: 'device-testing', role: 'verifier', subject: 'request' });
+      const entries = knowledge.entries.filter(entry => entry.kind === 'profile-reference' && entry.path.includes('/device-testing/'));
+      if (entries.length) deviceStepGuide = `设备步骤按当前 profile 真机测试参考写：\n${renderKnowledge({ entries, notices: [], extensionInstructions: '' }, false)}`;
+    } catch { /* Without readable references the verifier still has the step check's own reasons. */ }
     const authorityBasis = stableStringify({ roles: workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority,
       targets: [...writeTargets].sort(), excluded: [...restricted].sort(), verifyOnly, repairAuthorized });
-    const designBases = Object.fromEntries(projected?.selected.map(item => [blueprintRefAddress(item.ref), stableStringify(item.target)]) ?? []);
+    const designBasis = blueprint ? createHash('sha256').update(stableStringify([blueprint.blueprint, unitArtifact ?? null])).digest('hex') : undefined;
     const events = history();
     const retryAfter = explicitUserContinuation(force || this.options.args?.includes('--force-resume') === true, events)
       ? [...events].reverse().find(event => event.type === 'run_start')?.ts : undefined;
@@ -5677,17 +5624,23 @@ export class GoalPhaseRuntime {
       requirement: (original ?? manifest).requirement, contracts: projected?.contracts as import('./utils/types').ContractsSpec | undefined };
     return runWorkUnitConstruction({
       projectRoot, frameworkRoot, runDir, feature: manifest.feature, runId: manifest.run_id, source, design,
-      writeScope: [`当前允许修改 ${writeTargets.join('、')}。保护原始需求、蓝图、框架、独立结果及正式运行记录。重新读取当前授权才可以扩展文件和测试范围。`,
-        ...(designFeedback.length ? ['独立设计对照中的本单事项及其关闭条件随施工核对。', ...designFeedback] : [])].join('\n'),
+      writeScope: [released
+        ? `按原始需求判断必要改动，可改已有页面、路由、资源、共用工具和测试；用户没限定不等于授权无关改造。当前产品层 ${writeTargets.join('、')}。保护原始需求、蓝图、框架、独立结果及正式运行记录。`
+        : `当前允许修改 ${writeTargets.join('、')}。${testWrites.length ? `本请求要求执行 UT，单测文件也归你写：${testWrites.map(item => item.match === 'prefix' ? `${item.path}/ 下的文件（可新建）` : item.path).join('、')}。` : ''}保护原始需求、蓝图、框架、独立结果及正式运行记录。重新读取当前授权才可以扩展文件和测试范围。`,
+        ...(authorUtCommand ? [authorUtCommand] : []),
+        ...(designFeedback.length ? [unit ? '独立设计对照中的本单事项及其关闭条件随施工核对。'
+          : '独立设计对照中的本单事项按最终候选上的可观察行为关闭；关闭条件里针对设计文字的部分不改设计稿，在实现里落实，并在 local_design 写明怎么落实。', ...designFeedback] : [])].join('\n'),
       allowAuthor: !verifyOnly && !!writeTargets.length, allowRepair: repairAuthorized && !!writeTargets.length, verifyOnly: verifyOnly && !combination, direct, combination,
-      authorityBasis, designBases, retryAfter, canTest, testTargets: mandatory.includes('ut') ? currentWorkUnitFiles(projectRoot, writeTargets).filter(canTest) : [],
+      authorityBasis, designBasis, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: namedTests.length > 0,
+      // Tests the user named are the UT targets themselves; otherwise the unit's current tests.
+      testTargets: !mandatory.includes('ut') || released ? [] : namedTests.length ? namedTests : currentWorkUnitFiles(projectRoot, writeTargets).filter(canTest),
       requestedTools: mandatory, deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal,
       history, emit, yieldAtBoundary: () => yieldRuntimeHandoff(runDir, token, frameworkRoot, manifest.adapter ?? 'generic', emit),
-      invoke: async (label, prompt, material) => {
+      invoke: async (label, prompt, material, session) => {
         const writes = unresolvedPhaseWrites(projectRoot, history(), { feature: manifest.feature, frameworkRoot, runId: manifest.run_id });
         if (writes.size) return { started: false, ok: false, detail: `原调用写界冲突仍待恢复 ${[...writes.keys()].join('、')}。` };
         const author = label === CONSTRUCTION_AUTHOR;
-        const runtimeExcluded = [manifest.report_dir];
+        const runtimeExcluded = [manifest.report_dir, ...(author && authorReports ? [authorReports] : [])];
         for (let changes = 0; ; changes = Math.min(changes + 1, 4)) {
           const selection = author ? captureExtensionAuthorSelection(projectRoot, frameworkRoot) : undefined;
           const extension = author ? prepareWorkUnitExtensions(projectRoot, authorMethods, extensionContext) : undefined;
@@ -5701,21 +5654,19 @@ export class GoalPhaseRuntime {
             continue;
           }
           bindExtensionAuthorMaterials(selection, resources, segments);
-          const immutableInputPaths = [...new Set([...protectedPaths, ...resources])];
+          const immutableInputPaths = [...new Set([...protectedPaths, ...issuedToolOutputs(projectRoot, manifest.feature, manifest.run_id, history()), ...resources])];
           const resolution = {
             projectRoot, feature: manifest.feature, phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
             executionRole: author ? 'author' as const : 'verifier' as const,
             protectedRoots: fs.readdirSync(projectRoot).filter(name => name !== '.git'), immutableInputPaths,
-            domains: author ? writeTargets.map(file => ({ owner: label, kind: 'source' as const, path: file,
-              match: fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory() ? 'prefix' as const : 'exact' as const,
-              source: 'current authorized work unit' })) : [],
+            domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, layerDirs, testWrites) : [],
           };
           const snapshotOptions = { wholeProject: true, runtimeExcluded, includeFiles: immutableInputPaths, strictRead: true };
           const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
           if (pre.failureReason) return { started: false, ok: false, detail: pre.failureReason };
           const outcome = await this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token, author ? 'author' : 'questioning',
             instruction, { resolution, options: snapshotOptions, pre, material: segments }, emit, true, undefined, label,
-            undefined, undefined, selection ? { selection, changes } : undefined);
+            session, undefined, selection ? { selection, changes } : undefined);
           if (!outcome.extensionSelectionChanged) return outcome;
         }
       },
@@ -5726,7 +5677,7 @@ export class GoalPhaseRuntime {
           successful: false, executed: false, evidence: [], detail: `本单元无法启动范围外或不可读的单测 ${outsideTests.join('、')}。` });
         return runWorkUnitTool({ projectRoot, frameworkRoot, runDir, runId: manifest.run_id, feature: manifest.feature,
           originRequest: request?.requestFile && !direct ? rel(request.requestFile) : undefined,
-          targets: writeTargets, allowed: allowedTools, tool, candidate, invokeId,
+          targets: released ? toolTargets(tool) : writeTargets, allowed: allowedTools, tool, candidate, invokeId,
           deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal, retryAfter, visualEnv, history,
           emit: event => emit({ ...event, owner_id: token.owner_id, owner_epoch: token.epoch }) });
       },
@@ -5740,14 +5691,13 @@ export class GoalPhaseRuntime {
     finalizePublication?: () => Promise<number | undefined>): Promise<number | InitialDesignObservation> {
     const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, Boolean(argv['force-resume']));
     if (result.status === 'handoff' || result.status === 'transferred') { runConcluded = true; return 3; }
-    if (result.design?.length) return { ...observation, issues: [result.detail],
-      designRepair: { feature: manifest.feature, brief: this.constructionDesignBrief(projectRoot, manifest.feature, result.design) } };
+    // A single result's author revises derived design itself (plan 0dad87e7 §4.1); only CU children return design work.
     if (result.status === 'wait') return stop(result.noProgress ? 'no_progress_guard' : 'executor_waiting', result.detail,
       { run_disposition: 'WAITING', run_wait_kind: 'external' });
     const pendingPublication = result.status === 'verified' ? undefined : await finalizePublication?.();
     if (typeof pendingPublication === 'number') return pendingPublication;
     const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail });
-    if (view) fs.writeFileSync(path.resolve(projectRoot, manifest.report_dir, 'goal-report.json'), JSON.stringify(view, null, 2) + '\n');
+    if (view) writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), view);
     return 0;
   }
 
@@ -5853,7 +5803,7 @@ export class GoalPhaseRuntime {
       if (typeof pendingPublication === 'number') return pendingPublication;
       const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。' });
       const report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
-      fs.writeFileSync(path.resolve(projectRoot, manifest.report_dir, 'goal-report.json'), JSON.stringify(report, null, 2) + '\n');
+      writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), report);
       return 0;
     }
     if (decision.action !== 'resume_active' && (decision.action !== 'select_one' || !decision.selected)) {

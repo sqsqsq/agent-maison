@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { createHash } from 'crypto';
-import { deriveBlueprintSkillInput, deriveBlueprintCandidateSkillInput, materializeBlueprintSkillInputs, BlueprintContentError, BlueprintProjectionPreparationError, designScopeRevisionChecks, checkTypedConstructionContent, checkAuthoritativeContentAligned, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority, mergeBlueprintTargetContent, selectBlueprintSkillContent, resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { deriveBlueprintSkillInput, deriveBlueprintCandidateSkillInput, materializeBlueprintSkillInputs, BlueprintContentError, BlueprintProjectionPreparationError, designScopeRevisionChecks, checkTypedConstructionContent, checkAuthoritativeContentAligned, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority, mergeBlueprintTargetContent, selectBlueprintRequestContent, selectBlueprintSkillContent, resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { asRecord, asRecords, type BlueprintRecord, type ComponentBlueprintRef } from '../../scripts/utils/component-blueprint-model';
 import { resolveFeatureArtifact, clearFrameworkConfigCache, loadFrameworkConfig, loadArchitectureDsl } from '../../config';
@@ -765,6 +765,20 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
       { flows: { refresh: ['start'] } }, { flows: { refresh: ['finish'] } },
       { flows: { refresh: ['start'] } }, { boundaries: [] },
     ]), ['source-0', 'source-1', 'source-2'].map(source => [source, 'acceptance.flows']));
+  } },
+  { name: 'plan 4688 a design without CUs reads typed content from every view: scenario, logical and runtime-flow acceptance with development contracts', run() {
+    const node = (id: string, content: BlueprintRecord) => ({ node_id: id, provenance: fixtureEvidence, ...content });
+    const content = selectBlueprintRequestContent({ blueprint_id: 'demo', design_views: [
+      { view_id: 'scenarios', nodes: [node('journey-a', { acceptance: { criteria: [{ id: 'AC-1', ut_layer: 'device', description: 'a' }] } })] },
+      { view_id: 'logical', nodes: [node('domain-a', { acceptance: { criteria: [{ id: 'AC-2', ut_layer: 'unit', description: 'b' }] } })] },
+      { view_id: 'runtime', nodes: [{ node_id: 'plain-process' }], runtime_data_flows: [{ flow_id: 'open-flow', provenance: fixtureEvidence,
+        acceptance: { criteria: [{ id: 'AC-3', ut_layer: 'device', description: 'c' }] } }, { flow_id: 'plain-flow' }] },
+      { view_id: 'development', nodes: [node('module-a', { contracts: { files: ['src/a.ets'] } }), { node_id: 'plain-module' }] },
+    ] });
+    assert.deepEqual(asRecords(content.acceptance?.criteria).map(row => row.id), ['AC-1', 'AC-2', 'AC-3']);
+    assert.deepEqual(content.contracts?.files, ['src/a.ets']);
+    assert.deepEqual(content.selected.map(part => `${part.ref.target.view_id}/${part.ref.target.kind}:${part.ref.target.id}`),
+      ['scenarios/node:journey-a', 'logical/node:domain-a', 'runtime/flow:open-flow', 'development/node:module-a']);
   } },
   { name: 'typed method projection preserves legacy async returns and reports real conflicts without losing independent content', run(f) {
     const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));

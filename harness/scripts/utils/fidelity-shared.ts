@@ -1406,19 +1406,23 @@ function listSiblingImageFilesInDir(absDir: string): string[] {
  * 天然跳过"目录下"这类不存在的伪路径段，不必理解中文语法。
  */
 function extractExistingRequirementPathRefs(requirement: string, projectRoot: string): string[] {
+  return requirementPathRefMatches(requirement, projectRoot).map(match => match.file);
+}
+
+/** Same anchored extraction, with the match position for callers that also read the surrounding clause. */
+export function requirementPathRefMatches(requirement: string, projectRoot: string): Array<{ index: number; text: string; file: string }> {
   const anchor = relFeaturesDir(projectRoot).replace(/\\/g, '/');
   if (!anchor) return [];
   const escapedAnchor = anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`${escapedAnchor}(?:[\\\\/][\\w.\\u4e00-\\u9fa5-]+)*`, 'g');
-  const matches = requirement.match(re) ?? [];
-  const resolved: string[] = [];
-  for (const m of matches) {
-    const segments = m.split(/[\\/]/).filter(Boolean);
+  const resolved: Array<{ index: number; text: string; file: string }> = [];
+  for (const m of requirement.matchAll(re)) {
+    const segments = m[0].split(/[\\/]/).filter(Boolean);
     for (let end = segments.length; end >= 1; end--) {
       const candidate = segments.slice(0, end).join('/');
       const abs = path.resolve(projectRoot, candidate);
       if (fs.existsSync(abs)) {
-        resolved.push(abs);
+        resolved.push({ index: m.index, text: m[0], file: abs });
         break; // 取最长存在前缀，命中即停，不再回缩更短的
       }
     }
@@ -1454,8 +1458,7 @@ export function resolveRequirementReferenceImages(
       for (const img of listImageFilesInDir(abs)) found.add(img);
     }
   }
-  if (opts?.explicitOnly) return [...found].sort();
-  // 项目内 source 直接父目录一层扫描（项目外 source 不扫描）。
+  // 项目内 source 直接父目录一层扫描（项目外 source 不扫描）。explicitOnly 只扫调用方点名的 source。
   const projectRootAbs = path.resolve(projectRoot);
   for (const src of opts?.requirementSourceFiles ?? []) {
     const srcAbs = path.isAbsolute(src) ? src : path.resolve(projectRoot, src);
@@ -1463,6 +1466,7 @@ export function resolveRequirementReferenceImages(
     const parentDir = path.dirname(srcAbs);
     for (const img of listSiblingImageFilesInDir(parentDir)) found.add(img);
   }
+  if (opts?.explicitOnly) return [...found].sort();
   if (found.size === 0) {
     const uxRefDir = featureFilePath(projectRoot, feature, 'ux-reference');
     for (const img of listImageFilesInDir(uxRefDir)) found.add(img);

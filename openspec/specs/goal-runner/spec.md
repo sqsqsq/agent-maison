@@ -42,10 +42,57 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **THEN** the verification endpoint SHALL report the observation, including any confirmed counterexample, and product completion SHALL retain the current disposition
 - **AND** unavailable required observations SHALL remain open
 
-#### Scenario: One local design decision obstructs an admitted unit
+#### Scenario: One local design decision obstructs an admitted CU
 
-- **WHEN** a construction author traces a current difference to a local decision within the admitted design and gives the observation that would close it
+- **WHEN** a CU construction author traces a current difference to a local decision within the admitted design and gives the observation that would close it
 - **THEN** the authorized design writer SHALL receive the affected decision and evidence, and publication SHALL reconcile the CU before the original native author continues
+
+### Requirement: A single-result delivery constructs in the product layer and converges on outcomes
+
+A single-result initial request that the user asked to have delivered, with no named files, no design-only intent, no exemption and no verification-only phase list, SHALL let its construction author write the product layer minus protected paths; every other request SHALL keep its original boundary. The single-result author SHALL revise derived design details itself and list them as `local_design`; the requirement page and the final report SHALL list every such adjustment with the author return it came from, while the issued blueprint and review draft stay unchanged. Construction tools SHALL check the files the author actually changed, and default UT targets SHALL be the tests the author actually wrote unless the user named the tests; when the author changed nothing, compile and testing SHALL check the whole product layer and UT SHALL run only the existing tests the verifier selected inside it. A verified delivery SHALL close out an archive only when its accepted user asked to publish. The expectation-source registration and acceptances that no device case selected this time SHALL only navigate and SHALL NOT decide a tool verdict or exit code. Open defects already offered SHALL be accounted by index: the verifier closes them in `closed` or keeps them in `open`, and an unaccounted one stays open. A newly reported defect SHALL merge with an open one only when location, wrong behavior, consequence and close condition are all identical; otherwise it SHALL join as a new claim. The author MAY dispute an open defect with facts, and the next independent check SHALL settle it. Progress SHALL be judged on promise states, substantive tool observations, authority and the open-defect count; rewording, line drift, new invocation IDs or added defects SHALL NOT count as progress. An unreadable return, or an empty or invalid tool selection, SHALL go back once to the session that produced it and SHALL NOT dispatch the product author.
+
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/request-phase.ts`
+
+#### Scenario: An unnamed delivery writes the product layer
+
+- **WHEN** a single-result delivery names no files and the author edits an existing page and a shared utility in the product layer
+- **THEN** those writes SHALL NOT be recorded as write violations, and a write to a protected path SHALL still be recorded
+
+#### Scenario: A reworded defect is not progress
+
+- **WHEN** the verifier restates the same open defects in new words for two rounds after the author had the feedback, and promise states and tool observations are unchanged
+- **THEN** the run SHALL pause with `no_progress_guard` and keep the candidate and every open item
+
+#### Scenario: An invalid device plan returns to its verifier
+
+- **WHEN** the device plan rendered from the verifier's cases fails the plan or step checks
+- **THEN** the verifier SHALL receive the reasons once in the same session, a still invalid testing item SHALL be recorded as not executed, and the product author SHALL NOT be dispatched for it
+
+#### Scenario: An author who changed nothing still gets tools
+
+- **WHEN** the author changed no file and the verifier selects compile, testing and UT with one existing test in the product layer
+- **THEN** compile and testing SHALL run against the whole product layer and UT against that test only; with no test selected, UT SHALL report that it has no file to check
+
+#### Scenario: A Goal without a native intake completes without archiving
+
+- **WHEN** a single result started from the Goal manifest requirement, with no native intake and so no publication request, passes delivery verification
+- **THEN** the run SHALL end `COMPLETED` without an archive closeout, while a delivery whose accepted user asked to archive SHALL still archive first
+
+### Requirement: Independent failures, takeover and per-requirement results are reported from the originals
+
+An independent call that fails SHALL be reported with its role, invoke ID, exit code and its own diagnostic text, together with whether the design has been handed back and whether construction has started. The status text, `goal-report.json` and the same-source `goal-report.md` SHALL state the same cause. When the runner itself fails, the run SHALL end `INTERRUPTED` and the same places, the requirement page and the status wait SHALL read it as a runner interruption carrying the runner's own error, until a later start of that run supersedes it. When a framework fault blocks the formal path, the main session MAY take over construction only after the original author has ended or released write access, within the original authorization and without a concurrent writer; the taking-over author and its subagents SHALL NOT sign independent acceptance, and the formal run SHALL keep its incomplete conclusion. Tool results SHALL land under the requirement or CU actually verified, at `<step>/reports/<execution>/`, and a generated requirement `README.md` SHALL be rebuilt from the originals after each result lands; it SHALL be a projection only.
+
+Enforcement: `harness/scripts/utils/initial-design-delivery.ts`, `harness/scripts/utils/requirement-home.ts`, `harness/scripts/utils/work-unit-tools.ts`, `skills/project/goal-mode/SKILL.md`
+
+#### Scenario: The independent expectation call fails while the design author succeeds
+
+- **WHEN** the independent expectation call exits 1 with `unknown option '--patch'` and the concurrent design author hands back its blueprint
+- **THEN** status, JSON, Markdown and the requirement page SHALL show that cause and that the design was handed back while construction has not started
+
+#### Scenario: A takeover result is findable but not accepted
+
+- **WHEN** the main session takes over after a framework fault and runs a named compile bound to the requirement
+- **THEN** the result SHALL appear on the requirement page as a named execution, the conclusion SHALL read as not independently verified, and the formal run SHALL remain incomplete
 
 ### Requirement: Goal run evidence layer
 

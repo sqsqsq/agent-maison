@@ -17,6 +17,7 @@ import { collectUnitScopeIds } from './acceptance-layering';
 import { describePhaseWriteConflicts, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, readPhaseRecoveryFile, unresolvedPhaseWrites } from './phase-write-boundary';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
 import { realProjectPath, isInsideProjectRoot } from './project-relative-path';
+import { namedStepReportDir } from './standalone-report-dir';
 import type { AcceptanceSpec, CheckResult } from './types';
 import { buildInitialDesignGoalManifest, isInitialDesignManifest, isRepeatedRequirement, deriveSuccessorRequirement,
   loadGoalRunManifestFromRun, type GoalManifest, type InitialDesignGoalManifest, type GoalBudget,
@@ -25,7 +26,7 @@ import { assertGoalRunAttachable, createGoalRun, decideRunContinuation, buildSup
 import { ensureRunControl } from './goal-run-control';
 import { FEATURE_LOCK_NAME, readLockRecord, isLockStale, tryAcquireLock, releaseLock } from './goal-run-lock';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef } from './component-blueprint-path';
-import { validateComponentBlueprint } from './component-blueprint-validator';
+import { requestContentMergeIssues, validateComponentBlueprint } from './component-blueprint-validator';
 import { enumerateCanonicalChangeUnits, asChangeUnitArtifact, deriveChangeUnitFeatureId, changeUnitPath, buildChangeUnitTestingLocationHint } from './change-unit-path';
 import { blueprintDeclaredAcceptanceIssues, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority } from './blueprint-skill-projection';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
@@ -404,19 +405,16 @@ export function initialRequestWriteTargets(projectRoot: string, frameworkRoot: s
   // are not a permanent construction lock and no parallel authorization artifact is introduced.
   const { prepareExplicitRequest } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
   for (const phase of ['review', 'ut', 'testing']) try {
-    const dir = path.join(observed.request.prepared.reportDir, phase), file = path.join(dir, 'request.json');
+    const dir = namedStepReportDir(projectRoot, observed.request.prepared.requestFile, phase), file = path.join(dir, 'request.json');
     if (!fs.existsSync(file)) continue;
     const prepared = prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, dir), allowPlannedTargets: true });
     if (path.resolve(prepared.origin_request ?? '') === path.resolve(observed.request.prepared.requestFile)) files.push(...prepared.allowed_test_writes);
   } catch { /* An invalid/stale preparation never expands an author's write boundary. */ }
   if (observed.request.frame !== 'trivial') try {
-    const { selectBlueprintRequestContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-    const loaded = loadCanonicalBlueprint(projectRoot, path.basename(path.dirname(path.dirname(observed.blueprintPath))));
-    const issues = validateComponentBlueprint(loaded.blueprint, { projectRoot, canonicalPath: loaded.canonicalPath,
-      requestIntake: observed.request.prepared.intake, requestSourceItems: observed.request.prepared.currentScopeItems });
-    if (!issues.some(issue => issue.severity === 'BLOCKER')) {
-      files.push(...(selectBlueprintRequestContent(loaded.blueprint).contracts?.files as string[] ?? []));
-    }
+    // Contract files widen the boundary through the same narrow read the managed tool uses, not a zero-BLOCKER design (plan 0dad87e7 §3.2c).
+    const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    files.push(...readBlueprintToolContent(loadCanonicalBlueprint(projectRoot, path.basename(path.dirname(path.dirname(observed.blueprintPath))))
+      .blueprint).contractFiles);
   } catch { /* Trivial work has no mandatory blueprint; original intake targets still apply. */ }
   return [...new Set(files)].map(file => realProjectPath(projectRoot, file, 'original request target')).filter(file => !protectedPaths.some(directory => {
     const relative = path.relative(directory, file); return relative === '' || !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative);
@@ -657,9 +655,13 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
     const context = { projectRoot: input.projectRoot, canonicalPath: blueprintPath, requestSourceItems: external?.currentScopeItems,
       requestExternalSource: Boolean(external?.externalSource) };
     const units = enumerateCanonicalChangeUnits(input.projectRoot, input.manifest.feature);
+    const withoutUnits = !units.length && !fs.existsSync(candidatesPath);
     const blueprintIssues = [...validateComponentBlueprint(blueprint, context),
-      ...((designOnly || !units.length && !fs.existsSync(candidatesPath))
-        ? blueprintDeclaredAcceptanceIssues(input.projectRoot, input.manifest.feature, blueprint) : [])];
+      // Device-preparation declarations are design-only delivery facts; construction without CUs is judged by the
+      // independent expectations and final verification instead (plan 0dad87e7 §3.2a).
+      ...(designOnly ? blueprintDeclaredAcceptanceIssues(input.projectRoot, input.manifest.feature, blueprint) : []),
+      // Construction reads this design through the request selection, so a merge it cannot settle returns to the author now.
+      ...(withoutUnits ? requestContentMergeIssues(blueprint) : [])];
     const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot: input.projectRoot,
       blueprintPath, blueprint, blueprintIssues, phase: 'component-design' }));
     const state = { ...base, blueprintIssues, disposition };
@@ -789,6 +791,22 @@ export function initialDesignInvocationLabel(observation: InitialDesignObservati
     : `initial-design-${observation.kind === 'questioning' ? 'questioning' : 'author'}`;
 }
 
+/** The latest public reply of the design author, read from its own original. */
+export function latestInitialDesignAuthorReply(projectRoot: string, runs: readonly DeliveryRunFacts[]) {
+  const prior = runs.flatMap(run => run.events.flatMap(event =>
+    event.type === 'agent_invoke_end' && event.phase === 'initial-design-author' && event.invoke_id ? [{ run, event }] : []))
+    .sort((left, right) => String(left.event.ts ?? '').localeCompare(String(right.event.ts ?? ''))).at(-1);
+  if (!prior) return;
+  const runDir = path.resolve(projectRoot, prior.run.manifest.report_dir);
+  const original = path.join(runDir, 'phases', 'initial-design-author', prior.event.invoke_id!, 'agent-output.log');
+  try {
+    const details = prior.event.handoff_report
+      ? readHandoffMaterial<{ report: SessionExecutionReport }>(runDir, prior.event.handoff_report).report.details
+      : fs.existsSync(original) ? extractProviderFinalText(fs.readFileSync(original, 'utf8'), prior.run.manifest.adapter ?? 'generic') : undefined;
+    return details ? { details, runDir, event: prior.event } : undefined;
+  } catch { return undefined; /* An unavailable original supplies no author reply. */ }
+}
+
 export function initialDesignAuthorInstruction(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; autonomyAuthorized: boolean; designOnly?: boolean; deliveryRuns?: readonly DeliveryRunFacts[]; material?: unknown[]; checkerResultPath?: string; questioningInputs?: string[] }): string {
   const { manifest, observation, frameworkRoot, projectRoot } = input;
   const request = observation.request;
@@ -824,28 +842,17 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       : '按适用的逻辑、运行、开发、场景和部署视图保存可观察行为及共享事实，明确文件、责任、失败恢复和取证方式。机器准入和八章稿由运行器维护。',
     ...(prepared && compact ? [`校验与派生：npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --request-file ${JSON.stringify(path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/'))} --prepare-source --json`] : []),
     renderBlueprintFieldResponsibilities(),
+    '交回文字带一段以「预计安排：」开头的说明，用现有 workflow 步骤名（spec、plan、coding、compile、ut、testing、review）写复用哪些蓝图项、哪些需要实做、要验证哪些承诺。它只给人看，不进入候选、授权、必做项或完成判定；随新事实调整时下次交回更新。',
   ];
   const splitInstructions = [
     `只有确实存在多个可独立交付及验收的结果时才写 ${observation.candidatesPath}。每个候选以 purpose、design_refs 和 target_predicates 指向可单独观察的结果，provides、requires 与 verification_refs 记录实际依赖及验证，safe_intermediate_state 说明可独立合入的状态。一个结果直接交回本请求。`,
     '已验证的分批、消费关系或独立交付边界才支持拆分。多个页面、实现层或测试项本身不构成独立结果。',
     '候选为 JSON 数组 [{providerId,artifact,construction_mapping}]。component_blueprint_ref 锁定同版蓝图，design_refs 以真实 target、implementation_refs、verification_refs 交回；construction_mapping 写实有的 predicate_mappings 与 provide_mappings。',
-    `只读预检：npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --candidates ${JSON.stringify(observation.candidatesPath)} --json`,
+    // Shown only once a candidates file exists (decompose); a single result needs no split precheck (plan 0dad87e7 §7).
+    ...(fs.existsSync(observation.candidatesPath) ? [`只读预检：npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --candidates ${JSON.stringify(observation.candidatesPath)} --json`] : []),
   ];
-  const prior = input.deliveryRuns?.flatMap(run => run.events.flatMap(event =>
-    event.type === 'agent_invoke_end' && event.phase === 'initial-design-author' && event.invoke_id ? [{ run, event }] : []))
-    .sort((left, right) => String(left.event.ts ?? '').localeCompare(String(right.event.ts ?? ''))).at(-1);
-  let previousReply: string | undefined;
-  if (prior) {
-    const runDir = path.resolve(projectRoot, prior.run.manifest.report_dir);
-    const phaseDir = path.join(runDir, 'phases', 'initial-design-author', prior.event.invoke_id!);
-    const original = path.join(phaseDir, 'agent-output.log');
-    try {
-      const details = prior.event.handoff_report
-        ? readHandoffMaterial<{ report: SessionExecutionReport }>(runDir, prior.event.handoff_report).report.details
-        : fs.existsSync(original) ? extractProviderFinalText(fs.readFileSync(original, 'utf8'), prior.run.manifest.adapter ?? 'generic') : undefined;
-      if (details) previousReply = `原作者公开交回（${prior.event.timed_out ? '超时' : String(prior.event.status)}，${path.join(runDir, 'events.jsonl')}）：\n${details}`;
-    } catch { /* An unavailable original supplies no author feedback. */ }
-  }
+  const prior = latestInitialDesignAuthorReply(projectRoot, input.deliveryRuns ?? []);
+  const previousReply = prior && `原作者公开交回（${prior.event.timed_out ? '超时' : String(prior.event.status)}，${path.join(prior.runDir, 'events.jsonl')}）：\n${prior.details}`;
   return [
     `原始正式需求：
 ${manifest.requirement}`,
@@ -870,10 +877,12 @@ ${JSON.stringify(evidence, null, 2)}`] : []),
 
 export interface InitialDesignDeliveryProjection {
   kind: 'initial_design_delivery'; feature: string; run_id: string;
-  status: 'RUNNING' | 'HALTED' | 'COMPLETED';
+  status: 'RUNNING' | 'HALTED' | 'INTERRUPTED' | 'COMPLETED';
   stage: 'author' | 'questioning' | 'decompose' | 'construction';
   complete: boolean;
   halt_reason?: string;
+  /** The runner itself failed; one sentence carrying its first-hand error, shown wherever the stop reason is. */
+  interruption?: string;
   recovery?: Record<string, unknown>;
   publication?: import('./design-publication').DesignPublicationResult;
   current?: { feature: string; run_id?: string; phase?: string; deadline?: string };
@@ -886,6 +895,73 @@ export interface InitialDesignDeliveryProjection {
   next_action: string;
   /** Read-only cursor across this request's original and origin-bound run events. */
   event_count: number;
+  /** First-hand cause of an independent call that failed and has not since returned usable work. */
+  independent_failure?: IndependentCallFailure;
+}
+
+export interface IndependentCallFailure { phase: string; invoke_id: string; exit_code?: number; cause: string; summary: string; /** Run-relative directory of the call's own request and events, when issued from a written original. */ original?: string }
+
+const INDEPENDENT_ROLES: Readonly<Record<string, string>> = {
+  'initial-design-expectations': '独立预期', 'initial-design-comparison': '独立设计对照', 'work-unit-verifier': '独立候选核验',
+};
+
+/** Read from the call's own end event: phase, invoke_id, exit and its diagnostic, plus who has actually written so far. */
+export function independentCallFailure(events: readonly GoalRunEvent[], adapter?: string): IndependentCallFailure | undefined {
+  const ends = events.filter(event => event.type === 'agent_invoke_end' && event.invoke_id && INDEPENDENT_ROLES[String(event.phase)]);
+  // Only a call that actually failed; a waiting or interrupted call is not a failure yet.
+  const failed = [...ends].reverse().find(event => event.status === 'failed');
+  if (!failed || ends.slice(ends.indexOf(failed) + 1).some(event => event.phase === failed.phase && event.status === 'passed')) return;
+  const record = failed as Record<string, unknown>;
+  const exit = typeof record.exit_code === 'number' ? record.exit_code : undefined;
+  const cause = String(record.terminal_error_excerpt ?? record.spawn_error ?? (record.timed_out ? '调用超时' : `退出码 ${exit ?? '未知'}`));
+  const designReturned = events.some(event => event.type === 'agent_invoke_end' && event.phase === 'initial-design-author' && event.status === 'passed');
+  const constructionStarted = events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author');
+  const request = events.find(event => event.type === 'agent_invoke_start' && event.invoke_id === failed.invoke_id)?.handoff_request?.path;
+  return { phase: String(failed.phase), invoke_id: failed.invoke_id!, ...(exit === undefined ? {} : { exit_code: exit }), cause,
+    ...(request ? { original: path.posix.dirname(request) } : {}),
+    summary: `${adapter ? `${adapter} ` : ''}${INDEPENDENT_ROLES[String(failed.phase)]}调用失败（${failed.invoke_id}，退出码 ${exit ?? '未知'}）：${cause}；`
+      + `${designReturned ? '设计稿已交回' : '设计稿尚未交回'}，${constructionStarted ? '施工作者已启动' : '施工作者尚未启动'}` };
+}
+
+/** One rendering for status text and goal-report.md, so both say the same thing as goal-report.json. */
+export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjection): string[] {
+  return [
+    `Goal ${delivery.feature} · run ${delivery.run_id}`,
+    delivery.interruption ? `状态：运行器异常中断；交付完成：${delivery.complete}`
+      : `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${delivery.stage}；交付完成：${delivery.complete}`,
+    delivery.independent_failure ? `独立调用失败：${delivery.independent_failure.summary}${delivery.independent_failure.original ? `；原件 ${delivery.independent_failure.original}/` : ''}` : null,
+    delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
+    `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
+    delivery.last_invocation ? `最近调用：${delivery.last_invocation.invoke_id}；调用交回=${delivery.last_invocation.call_status}；结果可消费=${delivery.last_invocation.result_usable ?? '未核'}` : null,
+    delivery.last_invocation?.questioning ? `独立质询：${delivery.last_invocation.questioning.blockers} blocker；${delivery.last_invocation.questioning.open_decisions} open_decision；来源=${delivery.last_invocation.questioning.source}` : null,
+    `下一步：${delivery.next_action}`,
+    delivery.interruption ? null : `下一责任方：${[...new Set(delivery.current_disposition.completionBlocking.map(problem => problem.owner))].join('、') || delivery.stage}`,
+    delivery.halt_reason ? `停止原因：${delivery.halt_reason}` : null,
+    delivery.interruption ? `停止原因：${delivery.interruption}` : null,
+    delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null,
+    ...delivery.issues.map(issue => `待处理：${issue}`),
+  ].filter((line): line is string => !!line);
+}
+
+/** Write goal-report.json and its same-source Markdown, then rebuild the requirement home page. */
+export function writeInitialDesignGoalReport(projectRoot: string, runDir: string, report: unknown): void {
+  fs.writeFileSync(path.join(runDir, 'goal-report.json'), JSON.stringify(report, null, 2) + '\n');
+  const record = asRecord(report);
+  const lines = record?.kind === 'initial_design_delivery' ? initialDesignDeliveryLines(report as InitialDesignDeliveryProjection)
+    : Object.entries(record ?? {}).map(([key, value]) => `${key}：${typeof value === 'string' ? value : JSON.stringify(value)}`);
+  try {
+    const { constructionAuthorityNotes, constructionDesignAdjustments } = require('./work-unit-construction') as typeof import('./work-unit-construction');
+    const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+    lines.push(...constructionDesignAdjustments(runDir, events).map(item =>
+      `施工中的派生调整：${item.design_ref}：${item.change}${item.reason ? `（${item.reason}）` : ''}（来自作者交回 ${item.invoke_id}）`),
+    ...constructionAuthorityNotes(runDir, events).map(item => `作者授权说明：${item.attempted}；${item.reason}（来自作者交回 ${item.invoke_id}）`));
+  } catch { /* The report keeps its delivery lines when author returns are unreadable. */ }
+  fs.writeFileSync(path.join(runDir, 'goal-report.md'),
+    `# Goal 报告\n\n${lines.map(line => `- ${line.replace(/\n/g, ' ')}`).join('\n')}\n\n原始数据：[goal-report.json](goal-report.json)\n`);
+  if (typeof record?.feature === 'string') {
+    const { refreshRequirementHome } = require('./requirement-home') as typeof import('./requirement-home');
+    refreshRequirementHome(projectRoot, record.feature);
+  }
 }
 
 export function readInitialDesignWriteEvents(projectRoot: string, manifest: InitialDesignGoalManifest, current?: readonly GoalRunEvent[]): GoalRunEvent[] {
@@ -1038,10 +1114,16 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const verificationEnded = verificationEnd && 'verificationComplete' in currentDisposition && currentDisposition.verificationComplete === true;
   const publication = (end as { publication?: InitialDesignDeliveryProjection['publication'] } | undefined)?.publication;
   const stage = observed.kind === 'scope' || complete || verificationEnd ? 'construction' : observed.kind;
+  const failure = complete ? undefined : independentCallFailure(events.events, manifest.adapter);
+  // An unsuperseded runner crash keeps its own status; its first-hand error is the stop reason.
+  const interrupted = !complete && !verificationEnded && end?.status === 'INTERRUPTED';
+  const crash = asRecord(end)?.error;
+  const interruption = interrupted ? `运行器异常中断${typeof crash === 'string' && crash ? `：${crash}` : ''}` : undefined;
   return { kind: 'initial_design_delivery', feature: manifest.feature, run_id: manifest.run_id,
-    status: complete || verificationEnded ? 'COMPLETED' : verificationEnd || end?.status === 'HALTED' || end?.status === 'INTERRUPTED' ? 'HALTED' : 'RUNNING', stage, complete,
+    status: complete || verificationEnded ? 'COMPLETED' : interrupted ? 'INTERRUPTED' : verificationEnd || end?.status === 'HALTED' ? 'HALTED' : 'RUNNING', stage, complete,
     ...(verificationEnded ? { completion_target: 'verification' as const } : {}),
     ...(typeof end?.halt_reason === 'string' ? { halt_reason: end.halt_reason } : {}),
+    ...(interruption ? { interruption } : {}),
     ...(end && 'recovery' in end && end.recovery && typeof end.recovery === 'object' ? { recovery: end.recovery as Record<string, unknown> }
       : end && disposition ? { recovery: { run_disposition: disposition,
         ...(waitKind ? { run_wait_kind: waitKind } : {}),
@@ -1053,8 +1135,9 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     activity: { calls: activity.calls, active_ms: activity.active_ms },
     ...(lastInvocation ? { last_invocation: lastInvocation } : {}),
     ...(publication ? { publication } : {}),
-    next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : pending ? 'execute_signed_request'
+    next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : interrupted ? 'inspect_interruption' : pending ? 'execute_signed_request'
       : publication?.status === 'waiting' ? 'resume_publication' : active ? 'resume_active' : stage,
     event_count: activity.events.length,
+    ...(failure ? { independent_failure: failure } : {}),
   };
 }

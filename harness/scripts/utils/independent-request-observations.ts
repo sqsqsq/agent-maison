@@ -6,8 +6,8 @@ import { stableAddressIndex } from './blueprint-addressing';
 import { resolveCurrentScopeSource } from './blueprint-requirement-traceability';
 import { blueprintReviewPath, loadBlueprintReviewSource } from './blueprint-review-materialization';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
-import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
-import { resolveRequirementReferenceImages } from './fidelity-shared';
+import { asRecord, asRecords, blueprintAuthorContent, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
+import { requirementPathRefMatches, resolveRequirementReferenceImages } from './fidelity-shared';
 import { realProjectPath } from './project-relative-path';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
@@ -65,14 +65,22 @@ function namedRequestPaths(projectRoot: string, text: string) {
   for (const clause of text.split(/[。！？；，!?;,\r\n]/u)) {
     let role: NamedPathRole = 'mentioned';
     let lastPathEnd = 0;
+    // Prose glued to an anchored features path ("请按doc/features/…") introduces the path; it is not a segment.
+    const anchored = requirementPathRefMatches(clause, projectRoot);
     for (const match of clause.matchAll(token)) {
-      const introduction = clause.slice(lastPathEnd, match.index).replace(/[\s`"“]+$/u, '');
-      lastPathEnd = match.index + match[0].length;
+      const end = match.index + match[0].length;
+      const anchor = anchored.find(row => row.index >= match.index && row.index < end);
+      const start = anchor?.index ?? match.index;
+      const named = clause.slice(start, end);
+      const introduction = clause.slice(lastPathEnd, start).replace(/[\s`"“]+$/u, '');
+      lastPathEnd = end;
       if (/(?:请勿|不要|不得)(?:把|将|使用|参考|依据)?$|(?:输出|写入|保存|归档)(?:到|至|为)?$|\b(?:do not use|write to|save to|output to)$/iu.test(introduction)) role = 'excluded';
       else if (/(?:按(?:照)?|根据|参考|依据|参照)$|\b(?:according to|based on|refer to)$/iu.test(introduction)
         || introduction.endsWith('以') && clause.indexOf('为准', lastPathEnd) >= 0) role = 'source';
       try {
-        const file = realProjectPath(projectRoot, match[0], '原请求指定来源');
+        const exact = realProjectPath(projectRoot, named, '原请求指定来源');
+        // Like the shared extraction, glued trailing prose backs off to the real path; a named file keeps its own path.
+        const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : exact;
         const ref = relative(projectRoot, file);
         if (!paths.has(ref) || role !== 'mentioned') paths.set(ref, { file, role });
       } catch { /* This is not a safe project path. */ }
@@ -102,6 +110,7 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const namedText: string[] = [];
   const excluded = new Set<string>();
   const textExtension = /\.(?:md|txt|rst|adoc|ya?ml|json)$/i;
+  const siblingSources: string[] = [];
   for (const [source_ref, { file, role }] of namedRequestPaths(projectRoot, userText)) {
     if (role === 'excluded') {
       excluded.add(source_ref);
@@ -114,14 +123,21 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
     else if (!stat && (textInput || /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i.test(file))) {
       sources.set(source_ref, { source_ref, missing: true });
     }
+    // A document the user named as a source brings its one-level sibling images, whatever the wording and however the run was started.
+    if (textInput && stat?.isFile()) siblingSources.push(file);
   }
   const externalDir = prepared?.externalSource?.materialization && path.posix.dirname(prepared.externalSource.materialization);
-  const primary = (ref: string) => named.has(ref.split('#', 1)[0]) || Boolean(externalDir && ref.startsWith(externalDir + '/'));
-  const refs = [...(manifest.requirement_source_files ?? []).filter(ref => !intake || primary(ref)),
+  // A front-door source survives a second natural-language parse when the user's own words still name it.
+  const primary = (ref: string) => named.has(ref.split('#', 1)[0]) || userText.includes(ref.split('#', 1)[0])
+    || Boolean(externalDir && ref.startsWith(externalDir + '/'));
+  const registered = (manifest.requirement_source_files ?? []).filter(ref => !intake || primary(ref));
+  const refs = [...registered,
     ...(prepared?.sourceRefs ?? []).filter(ref => !intake || ref !== original && primary(ref)),
     ...(prepared?.materialSources ?? []), ...namedText];
+  // A registered source brings its sibling images here as it does for the design author, so both read the same pictures.
+  for (const ref of registered) if (!excluded.has(ref.split('#', 1)[0])) siblingSources.push(ref.split('#', 1)[0]);
   const images = resolveRequirementReferenceImages(projectRoot, manifest.feature, userText, {
-    explicitOnly: true, explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)),
+    explicitOnly: true, explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
   });
   const imageRefs = new Set(images.map(file => relative(projectRoot, file)));
   for (const source_ref of [...refs, ...imageRefs]) {
@@ -206,22 +222,42 @@ function* independentReturns(projectRoot: string, manifest: InitialDesignGoalMan
   } catch { /* A partial or unverifiable return supplies no independent result. */ }
 }
 
-export function readIndependentRequestExpectations(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentRequestExpectations | undefined {
+function latestIndependentExpectations(projectRoot: string, manifest: InitialDesignGoalManifest) {
   let sources: RequestSource[];
   try { sources = independentRequestSources(projectRoot, manifest); } catch { return; }
   const instruction = independentExpectationsInstruction(sources);
   const returned = independentReturns(projectRoot, manifest, REQUEST_EXPECTATIONS_PHASE, segments => segments[0] === instruction).next().value;
   if (!returned) return;
-  const { output, invokeId, providerSessionId } = returned;
-  if (!Array.isArray(output.items) || !output.items.length || !Array.isArray(output.interpretations) || !output.interpretations.every(nonEmptyString)) return;
-  const items = asRecords(output.items).flatMap(item => {
-    const { source_ref, initial_state, action, expected_result, close_condition } = item;
-    if (![initial_state, action, expected_result, close_condition].every(nonEmptyString)
-      || !sources.some(source => source.source_ref === source_ref && !source.missing)) return [];
-    return [{ source_ref, initial_state, action, expected_result, close_condition } as IndependentRequestExpectation];
+  const { output } = returned;
+  const problems: string[] = [];
+  const rows: unknown[] = Array.isArray(output.items) ? output.items : [];
+  if (!rows.length) problems.push('items 须为非空数组');
+  if (!Array.isArray(output.interpretations) || !output.interpretations.every(nonEmptyString)) problems.push('interpretations 须为非空字符串数组');
+  rows.forEach((row, index) => {
+    const item = asRecord(row);
+    const blank = ['initial_state', 'action', 'expected_result', 'close_condition'].filter(field => !nonEmptyString(item?.[field]));
+    if (blank.length) problems.push(`items[${index}] 缺 ${blank.join('、')}`);
+    if (!sources.some(source => source.source_ref === item?.source_ref && !source.missing)) {
+      problems.push(`items[${index}] 的 source_ref ${JSON.stringify(item?.source_ref ?? null)} 不在给定的可读来源内`);
+    }
   });
-  if (items.length !== output.items.length) return;
-  return { items, interpretations: output.interpretations, sources, invokeId, providerSessionId };
+  return { returned, sources, instruction, problems };
+}
+
+/** Why the latest independent expectation return cannot be read back, named item by item. */
+export function independentExpectationProblems(projectRoot: string, manifest: InitialDesignGoalManifest) {
+  const latest = latestIndependentExpectations(projectRoot, manifest);
+  return latest?.problems.length ? { instruction: latest.instruction, problems: latest.problems,
+    invokeId: latest.returned.invokeId, providerSessionId: latest.returned.providerSessionId } : undefined;
+}
+
+export function readIndependentRequestExpectations(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentRequestExpectations | undefined {
+  const latest = latestIndependentExpectations(projectRoot, manifest);
+  if (!latest || latest.problems.length) return;
+  const { returned: { output, invokeId, providerSessionId }, sources } = latest;
+  const items = asRecords(output.items).map(({ source_ref, initial_state, action, expected_result, close_condition }) =>
+    ({ source_ref, initial_state, action, expected_result, close_condition }) as IndependentRequestExpectation);
+  return { items, interpretations: output.interpretations as string[], sources, invokeId, providerSessionId };
 }
 
 /** Share the exact blueprint addresses and formal unit relationships with the comparison. */
@@ -232,7 +268,8 @@ export function independentComparisonMaterial(projectRoot: string, manifest: Ini
   if (inputs.hasSourceErrors || !fs.existsSync(review.path) || fs.readFileSync(review.path, 'utf8') !== markdown) return;
   const units = inputs.units.flatMap(unit => unit.binding === 'bound' && !unit.retiredBy && unit.unit && unit.loaded
     ? [{ artifact_sha256: unit.loaded.artifactSha256, ...unit.unit }] : []);
-  const basis = { blueprint: blueprint.artifactSha256, review: sha(markdown), units: units.map(unit => unit.artifact_sha256), expectations: expectations.invokeId };
+  // The design the author owns is compared; machine-written admission and fingerprints do not make it a different design.
+  const basis = { design: sha(stableStringify(blueprintAuthorContent(blueprint.blueprint))), units: units.map(unit => unit.artifact_sha256), expectations: expectations.invokeId };
   const instruction = [
     '对照已经从原始来源固定的预期和同版设计一次。仅交回影响兑现的矛盾或遗漏，写明设计位置、差距和可观察关闭条件。已有明确归属的工作可继续。',
     '多 CU 时依据真实设计地址、提供项、依赖和可单独验收的边界标明归属。共享契约由提供者证明，组合结果标成 combination。无法定位标成 unassigned 并指出遗漏。',

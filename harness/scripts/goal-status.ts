@@ -8,7 +8,7 @@ import { detectRepoLayout, inferRepoLayout } from '../repo-layout';
 import { loadFrameworkConfig } from '../config';
 import { resolveWorkflowSpec, workflowForExistingRun } from '../workflow-loader';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './utils/goal-manifest';
-import { projectInitialDesignDelivery } from './utils/initial-design-delivery';
+import { initialDesignDeliveryLines, projectInitialDesignDelivery } from './utils/initial-design-delivery';
 import {
   buildLiveGoalStatusSnapshot,
   formatGoalStatusJson,
@@ -111,19 +111,7 @@ Goal status — progress projection reader
     if (isInitialDesignManifest(manifest)) {
       const delivery = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       if (wantJson) console.log(JSON.stringify(delivery, null, 2));
-      else console.log([
-        `Goal ${delivery.feature} · run ${delivery.run_id}`,
-        `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${delivery.stage}；交付完成：${delivery.complete}`,
-        delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
-        `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
-        delivery.last_invocation ? `最近调用：${delivery.last_invocation.invoke_id}；调用交回=${delivery.last_invocation.call_status}；结果可消费=${delivery.last_invocation.result_usable ?? '未核'}` : null,
-        delivery.last_invocation?.questioning ? `独立质询：${delivery.last_invocation.questioning.blockers} blocker；${delivery.last_invocation.questioning.open_decisions} open_decision；来源=${delivery.last_invocation.questioning.source}` : null,
-        `下一步：${delivery.next_action}`,
-        `下一责任方：${[...new Set(delivery.current_disposition.completionBlocking.map(problem => problem.owner))].join('、') || delivery.stage}`,
-        delivery.halt_reason ? `停止原因：${delivery.halt_reason}` : null,
-        delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null,
-        ...delivery.issues.map(issue => `待处理：${issue}`),
-      ].filter(Boolean).join('\n'));
+      else console.log(initialDesignDeliveryLines(delivery).join('\n'));
       return;
     }
     const snapshot = buildLiveGoalStatusSnapshot({

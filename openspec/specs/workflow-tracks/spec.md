@@ -60,3 +60,15 @@ workflow-loader MUST 同时接受 `schema_version: "1.0"`（全量视作 full �
 
 > **Enforced by (planned P2/P6/P7):** `harness/scripts/utils/runtime-policy.ts`、
 > `harness/workflow-loader.ts`、`workflows/obligation-driven.workflow.yaml`；旧 spec-driven 定义只供原出生协议兼容。
+
+### Requirement: Workflow steps stay visible without per-step dispatch
+
+workflow 的步骤名 MUST 用于让用户看到预计与实绩，MUST NOT 成为按步骤换冷会话、步骤之间冻结、签发或否决的依据。退役的只是这类轮派与关卡，工作步骤、独立结果和实际工具前提 MUST 保留。作者在蓝图交回时 MAY 附一段预计安排，它只作解释，MUST NOT 进入候选身份、授权、必做项或完成判定；缺省或与实际经过不一致都不派工、不停机。每次实际执行 MUST 落在被验需求或 CU 的 `<步骤>/reports/<执行>/`，需求首页 MUST 只从原件重建。
+
+#### Scenario: The author changes order after new facts
+- **WHEN** 作者预计先 UT 后实现，实际先改实现再补 UT
+- **THEN** 首页 MUST 同时显示该预计段和两次真实执行原件，MUST NOT 因顺序不同而阻断或派工
+
+#### Scenario: Only a named tool runs without a design
+- **WHEN** 请求只发起专项工具、没有设计交回
+- **THEN** 首页 MUST 显示本需求没有走设计，MUST NOT 伪造预计安排

@@ -313,6 +313,33 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       }
     },
   },
+  {
+    name: '4688c97d --owner-feature 只认点名的已有需求：写进其执行目录并刷新首页；未点名不认领任何需求',
+    run: () => {
+      const root = tmpProject('adhoc-owner-cli-');
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, TS_NODE_PROJECT: path.join(HARNESS_ROOT, 'tsconfig.json') };
+        for (const k of ['MAISON_DEVICE_ATTEMPT_FROZEN', 'HARNESS_HDC_TARGET', 'MAISON_DEVICE_TARGET_KIND', 'MAISON_GOAL_RUN_ID']) delete env[k];
+        const cli = (args: string[]) => spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'),
+          path.join(HARNESS_ROOT, 'scripts', 'adhoc-device-test.ts'), '--bundle', 'com.example.owner', '--project-root', root, '--install-current-build', ...args],
+        { cwd: HARNESS_ROOT, encoding: 'utf8', env, timeout: 180_000 });
+        fs.mkdirSync(featureDir(root, 'demo-feature'), { recursive: true });
+        const home = path.join(featureDir(root, 'demo-feature'), 'README.md');
+        const anonymous = cli([]);
+        assert.strictEqual(anonymous.status, 1, anonymous.stderr);
+        assert.ok(!fs.existsSync(home), '未点名的即席不按邻近目录认领需求');
+        const reserved = cli(['--owner-feature', '_adhoc']);
+        assert.strictEqual(reserved.status, 2, reserved.stderr);
+        assert.ok(reserved.stderr.includes('--owner-feature 须是已有需求或 CU'), reserved.stderr);
+        const owned = cli(['--owner-feature', 'demo-feature']);
+        assert.strictEqual(owned.status, 1, owned.stderr);
+        assert.ok(owned.stderr.includes('ADHOC_PHASE=device_gate'), owned.stderr);
+        assert.ok(fs.readFileSync(home, 'utf8').startsWith('# demo-feature'), '点名后退出时刷新该需求首页');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  },
 ];
 
 export async function runAll(): Promise<UnitCaseResult[]> {

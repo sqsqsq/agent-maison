@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { enumerateFeatures } from '../../config';
+import { enumerateFeatures, featuresDirPath } from '../../config';
 import { loadGoalRunManifestFromRun } from './goal-manifest';
 import { executionRequestForInvoke, type SessionExecutionRequest } from './session-execution-handoff';
 import { loadAuthoritativeEvents, loadEventsJsonlStrict, type GoalRunEvent } from './goal-runner-phase';
@@ -24,7 +24,10 @@ export function resolveManagedGoalInvocation(input: {
   const actorPhase = env.MAISON_GOAL_ATTEMPT_PHASE?.trim();
   const attemptId = env.MAISON_GOAL_ATTEMPT?.trim();
   if (!runId || !actorPhase || !attemptId) return undefined;
-  const features = input.feature ? [input.feature] : enumerateFeatures(input.projectRoot).map(item => item.featureId);
+  // A single result's run sits on its blueprint workspace, which enumerateFeatures lists only through its CUs.
+  const featuresDir = featuresDirPath(input.projectRoot);
+  const runRoots = fs.existsSync(featuresDir) ? fs.readdirSync(featuresDir).filter(name => fs.existsSync(path.join(featuresDir, name, 'goal-runs', runId))) : [];
+  const features = input.feature ? [input.feature] : [...new Set([...runRoots, ...enumerateFeatures(input.projectRoot).map(item => item.featureId)])];
   for (const feature of features) {
     try {
       const manifest = loadGoalRunManifestFromRun(input.projectRoot, runId, { feature });
@@ -62,20 +65,32 @@ function allowsManagedAuthorCheck({ context, purpose }: SessionExecutionRequest)
     && workUnitExecutionRole(context, purpose) === 'author';
 }
 
-/** The harness process signs its own tool observation under the current author invocation. */
-export function beginManagedAuthorCheck(input: {
-  projectRoot: string; frameworkRoot: string; feature: string; phase: string;
-}): ManagedAuthorCheck {
+/** The signed work-unit author still working under its run owner, framework and user deadline. */
+export function activeManagedAuthor(input: { projectRoot: string; frameworkRoot: string; feature?: string; phase?: string }):
+  { actor: ManagedGoalInvocation; original: SessionExecutionRequest } {
   const actor = resolveManagedGoalInvocation(input);
-  if (!actor || !['coding', 'ut', 'testing'].includes(input.phase)) {
-    throw new Error('本检查需要当前已签发的工作单元作者及其原有构建、UT 或设备职责。');
-  }
+  if (!actor) throw new Error('本检查需要当前已签发的工作单元作者及其原有构建、UT 或设备职责。');
   const original = executionRequestForInvoke(actor.run_dir, actor.invoke_id)?.request;
   if (!original || path.resolve(original.context.frameworkRoot) !== path.resolve(input.frameworkRoot)
     || original.context.user_deadline_at && Date.parse(original.context.user_deadline_at) <= Date.now()) {
     throw new Error('本检查的框架路径或用户时限与原工作单元不符。');
   }
   if (!allowsManagedAuthorCheck(original)) throw new Error('本次职责不授权启动正式检查。');
+  assertFencedOwner(actor.run_dir, actor.owner, 'managed_author_check');
+  if (loadAuthoritativeEvents(path.join(actor.run_dir, 'events.jsonl')).some(event => event.type === 'agent_invoke_end' && event.invoke_id === actor.invoke_id)) {
+    throw new Error('原工作单元作者已交回，不能再用该调用启动检查。');
+  }
+  return { actor, original };
+}
+
+/** The harness process signs its own tool observation under the current author invocation. */
+export function beginManagedAuthorCheck(input: {
+  projectRoot: string; frameworkRoot: string; feature: string; phase: string;
+}): ManagedAuthorCheck {
+  if (!['coding', 'ut', 'testing'].includes(input.phase)) {
+    throw new Error('本检查需要当前已签发的工作单元作者及其原有构建、UT 或设备职责。');
+  }
+  const { actor, original } = activeManagedAuthor(input);
   for (const key of ['HARNESS_DEVICE_TEST_PRODUCT', 'HARNESS_DEVICE_TEST_BUILD_MODE', 'HARNESS_HDC_TARGET',
     'MAISON_DEVICE_TARGET_KIND', 'MAISON_DEVICE_SESSION_ID', 'MAISON_DEVICE_CREDENTIAL_REF', 'MAISON_DEVICE_ATTEMPT_FROZEN']) {
     const issued = original.context.childEnv?.[key];

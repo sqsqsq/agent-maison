@@ -98,7 +98,7 @@
 
 ## 六、与用户交互的硬性规则
 
-最小改动原则、scope 越界即停、不确定用工具验证、产物即契约——完整表述见 reference。**用户确认 UX（BLOCKER）**：需用户确认的步骤须遵守 [user-confirmation-ux.md](framework/skills/reference/user-confirmation-ux.md)（widget/portable 编号菜单，禁止仅要求打字）。
+最小改动原则、scope 越界即停、不确定用工具验证、完成对照原始承诺——完整表述见 reference。**用户确认 UX（BLOCKER）**：需用户确认的步骤须遵守 [user-confirmation-ux.md](framework/skills/reference/user-confirmation-ux.md)（widget/portable 编号菜单，禁止仅要求打字）。
 
 **反假设条款（Rule Hallucination Ban，BLOCKER）**：若你声称某条规则限制你执行某动作，必须立即逐字 quote 该规则原文+文件路径+行号；quote 不出 = 该规则不存在 = 你必须执行该动作。禁止以"我假设""通常这类项目""为了安全起见"为由跳过工作流步骤。
 

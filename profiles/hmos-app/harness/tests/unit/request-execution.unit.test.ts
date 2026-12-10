@@ -35,6 +35,15 @@ import { VISUAL_PROVIDER_REVIEW_SCHEMA_VERSION } from '../../visual-provider-rev
 const repo = path.resolve(__dirname, '../../../../..');
 const golden = path.join(repo, 'profiles/hmos-app/vendor/hylyre/src/hylyre/contracts/golden/step/valid');
 function step(file: string, index = 0) { return { ...JSON.parse(fs.readFileSync(path.join(golden, file + '.json'), 'utf8')), index }; }
+/** The device commands a request case may use after its steps: the control tree or a screenshot, never a Hylyre model command. */
+function deviceFacts(argv: string[]) {
+  assert(argv[0] === 'dump-ui' || argv[0] === 'screenshot', 'no other Hylyre command, and never ai: ' + argv.join(' '));
+  const out = argv[argv.indexOf('--out') + 1];
+  fs.writeFileSync(out, argv[0] === 'screenshot' ? 'png' : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [
+    { attributes: { bounds: '[0,0][1080,80]', type: 'Text', text: '12:00' }, children: [] },
+    { attributes: { bounds: '[0,80][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,100][1080,200]', type: 'Text', text: 'Title' }, children: [] }] }] } }));
+  return { status: 0, stdout: '' };
+}
 function fixture(phase: 'ut' | 'testing') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'request-execution-'));
   const reportDir = path.join(root, 'reports'); fs.mkdirSync(reportDir);
@@ -171,7 +180,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         return { executed: true, exitCode: 0, successMarkerFound: true, durationMs: 1, logExcerpt: 'BUILD SUCCESSFUL', logPath, errors: [], builtHap: { path: hap, sha256: computeHapSha256Full(hap) } };
       }, restores);
       patch(hvigor, 'runHvigorTest', (opts: { reportDir: string; testClasses: string[] }) => {
-        executions++; assert.deepEqual(opts.testClasses, ['bank_search_unit']);
+        executions++; assert.deepEqual(opts.testClasses, ['sample_unit']);
         const logPath = path.join(opts.reportDir, 'hdc-test.entry.log'); fs.writeFileSync(logPath, 'OHOS_REPORT_RESULT: PASSED');
         return { executed: true, exitCode: 0, durationMs: 1, logExcerpt: 'native results', logPath, testResult: { total, passed: total, failed: 0, skipped: 0, failures: [] }, errors: [] };
       }, restores);
@@ -182,16 +191,16 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       };
       const run = () => checkRequestTests(f.ctx);
       for (const [content, detail] of [
-        [sourceText.replace("'Selected'", "'bank search unit'"), '"bank search unit" 非法，仅允许 ASCII 字母、数字及 ._-'],
+        [sourceText.replace("'Selected'", "'sample unit'"), '"sample unit" 非法，仅允许 ASCII 字母、数字及 ._-'],
         [sourceText.replace("'Selected'", 'groupName'), '缺少字符串字面量 Hypium 组名'],
-        ["describe('bank_search_unit', () => {});\n", '缺少可执行的 Hypium it(...) 用例'],
+        ["describe('sample_unit', () => {});\n", '缺少可执行的 Hypium it(...) 用例'],
       ]) {
         updateTest(content, prepareLegacy);
         const checks = await run();
         assert(checks.some(check => check.id === 'request_ut_native' && check.status === 'FAIL' && check.details.includes(test) && check.details.includes(detail)), JSON.stringify(checks));
       }
       assert.equal(builds, 0); assert.equal(executions, 0);
-      updateTest(sourceText.replace("'Selected'", "'bank_search_unit'"));
+      updateTest(sourceText.replace("'Selected'", "'sample_unit'"));
       f.ctx.reportDir = path.join(f.root, written.reportDir);
       patch(setupGate, 'ensurePersonalSetup', () => ({ ok: true }), restores);
       assert.equal(await publicRequest({ phase: 'ut', 'request-file': written.requestFile, 'report-dir': written.reportDir }), 0,
@@ -289,12 +298,15 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { restores.reverse().forEach(restore => restore()); }
   },
 }, {
-  name: '1804 device request reuses complete native steps plus expected assertions and reruns changed inputs, gaps or new failures',
+  name: '1804 device request reuses complete native steps plus device facts and reruns changed inputs, gaps or new failures; no Hylyre model is called',
   async run() {
     const f = fixture('testing'); const restores: Array<() => void> = [];
     const old = process.env.HARNESS_HDC_TARGET; process.env.HARNESS_HDC_TARGET = 'serial';
+    // plan 0dad87e7: the expectation is the caller's to judge; no HYLYRE_VLM_* is needed or read.
+    const vlm = Object.keys(process.env).filter(key => key.startsWith('HYLYRE_VLM_')).map(key => [key, process.env[key]] as const);
+    for (const [key] of vlm) delete process.env[key];
     try {
-      let executions = 0, assertions = 0, unreadable = false, packageByte = 'a', failed = false, blocked = false, nativeInternal = false;
+      let executions = 0, dumps = 0, unreadable = false, packageByte = 'a', failed = false, blocked = false, nativeInternal = false, factsUnavailable = false, actionsOnly = false;
       const plan = (expected = 'The title is visible') => ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |', '|---|---|---|---|---|---|---|', '| TC-001 | title | already open | {"back":{}} ; {"wait_for":{"by_text":"Title","match":"exact"}} | ' + expected + ' | P0 | AC-1 |'].join('\n');
       f.ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan() }, cases: { state: 'resolved', value: [{ id: 'TC-001' }] } } as unknown as RequestCheckContext['resolvedInputs']['values'];
       fs.writeFileSync(f.ctx.request.inputs.test_plan, plan());
@@ -305,7 +317,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '0.5.0', manifestVersion: '0.5.0' }), restores);
       patch(native, 'runHylyreDeviceTest', (opts: { reportDir: string; stepsFilePath: string }) => {
         executions++; assert.equal(JSON.parse(fs.readFileSync(opts.stepsFilePath, 'utf8')).length, 2);
-        const result = step(nativeInternal ? 'failed-internal-unexpected-exception' : failed ? 'failed-assertion-mismatch-presence' : 'passed-assertion-presence', 1);
+        const result = actionsOnly ? { ...step('passed-action-no-selector-wait', 1), kind: 'wait_for' }
+          : step(nativeInternal ? 'failed-internal-unexpected-exception' : failed ? 'failed-assertion-mismatch-presence' : 'passed-assertion-presence', 1);
         const setup = { ...step('passed-action-no-selector-wait'), kind: 'back' };
         const logPath = path.join(opts.reportDir, 'device-test-run.log');
         fs.writeFileSync(logPath, 'extend value: {}\n' + JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 2, executed: 2, results: [{ index: 0, step_result: setup }, { index: 1, step_result: result }] }, null, 2));
@@ -315,12 +328,16 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         return { executed: true, exitCode: failed ? 1 : 0, logPath };
       }, restores);
       patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
-      patch(spawn, 'spawnHylyre', (opts: { logPath: string }) => { assertions++; const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, step_result: step('passed-assertion-expected-vlm') }); fs.writeFileSync(opts.logPath, stdout); return { status: 0, stdout }; }, restores);
+      // Only model-free device commands: the control tree and a screenshot at the end of each case.
+      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => {
+        if (opts.hylyreArgv[0] === 'dump-ui' && (dumps++, factsUnavailable)) return { status: 1, stdout: '', stderr: 'device disconnected' };
+        return deviceFacts(opts.hylyreArgv);
+      }, restores);
       const run = () => checkRequestTests(f.ctx);
       const first = await run(); assert(first.some(check => check.id === 'request_test_execution' && check.status === 'PASS'), JSON.stringify(first));
-      const second = await run(); assert(second.some(check => check.details.includes('reused_by_execution_key'))); assert.equal(executions, 1); assert.equal(assertions, 1);
-      const history = listExecutionKeyRuns(f.ctx.reportDir)[0]; fs.unlinkSync(path.join(history.runDir, 'frozen.case-1.expected-check.response.json'));
-      await run(); assert.equal(executions, 2, 'missing expected native evidence must execute');
+      const second = await run(); assert(second.some(check => check.details.includes('reused_by_execution_key'))); assert.equal(executions, 1); assert.equal(dumps, 1);
+      const history = listExecutionKeyRuns(f.ctx.reportDir)[0]; fs.unlinkSync(path.join(history.runDir, 'frozen.case-1.ui-texts.txt'));
+      await run(); assert.equal(executions, 2, 'missing device facts must execute');
       packageByte = 'b'; await run(); assert.equal(executions, 3, 'changed installed HAP must execute');
       f.ctx.resolvedInputs.values.test_plan = { state: 'resolved', value: plan('The new expectation holds') } as RequestCheckContext['resolvedInputs']['values'][string]; await run(); assert.equal(executions, 4);
       f.ctx.forceDevice = true; failed = true;
@@ -334,6 +351,23 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       f.ctx.forceDevice = true; nativeInternal = true;
       const internal = await run(); assert.equal(generateRequestScriptReport(f.ctx, internal).verdict, 'INCOMPLETE', JSON.stringify(internal));
       assert(internal.some(check => check.id === 'request_device_native' && check.failure_kind === 'framework_bug'));
+      nativeInternal = false; factsUnavailable = true;
+      const noFacts = await run();
+      const gapRow = noFacts.find(check => check.id === 'request_device_native');
+      assert(gapRow?.status === 'SKIP' && gapRow.failure_kind === 'verification_evidence_gap' && gapRow.details.includes('未留下真机事实'),
+        'steps that passed without device facts are missing evidence, not a pass: ' + JSON.stringify(noFacts));
+      assert(noFacts.some(check => check.id === 'request_test_execution' && check.status !== 'PASS'));
+      factsUnavailable = false; actionsOnly = true;
+      // A case with no native assertion only runs its steps; the expectation is left to the caller with the facts.
+      const plain = await run();
+      const plainRow = plain.find(check => check.id === 'request_device_native');
+      assert.equal(plainRow?.status, 'PASS', JSON.stringify(plain));
+      assert(plainRow?.details.includes('预期未由工具核对，由发起方读本用例真机事实判定'), plainRow?.details);
+      const plainCase = JSON.parse(fs.readFileSync(path.join(f.root, (plainRow?.structured as { request_device_case_source: { original: string } }).request_device_case_source.original), 'utf8'));
+      assert.deepEqual([plainCase.expected_check_mode, plainCase.verification], ['disabled_by_flag', 'inconclusive'], 'the tool never records the expectation as checked');
+      const texts = plainRow?.affected_files?.find(file => file.endsWith('ui-texts.txt'));
+      assert.equal(texts && fs.readFileSync(path.join(f.root, texts), 'utf8'), 'Text\t[0,0][1080,80]\t12:00\nText\t[0,100][1080,200]\tTitle\n');
+      actionsOnly = false;
       nativeInternal = false; failed = false; f.ctx.forceDevice = true;
       let selectedB = false;
       patch(readiness, 'applyPhaseEntryDeviceGate', async () => { selectedB = true; process.env.HARNESS_HDC_TARGET = 'device-B'; return { ok: true, notes: [] }; }, restores);
@@ -367,12 +401,20 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const nativeCase = JSON.parse(fs.readFileSync(path.join(f.root, link.original), 'utf8'));
       assert.deepEqual([nativeCase.id, nativeCase.status, nativeCase.execution, nativeCase.verification, nativeCase.evidence],
         ['TC-001', '通过', 'completed', 'passed', 'complete']);
-      assert(row?.affected_files?.some(file => file.endsWith('expected-check.response.json')));
+      assert.equal(nativeCase.expected_check_mode, 'disabled_by_flag');
+      assert(['ui-dump.json', 'ui-texts.txt', 'screenshot.png'].every(name => row?.affected_files?.some(file => file.endsWith('/' + name))));
       assert.equal(executions, beforeGroup + 1);
+      // A case that also names an acceptance outside this request's device scope still runs (plan 0dad87e7 second review B2);
+      // that acceptance is shown as unlinked and the case cannot prove it.
       bindPlan('AC-1, AC-3');
       const outside = await run();
-      assert(outside.some(check => check.id === 'request_device_native' && check.status === 'FAIL' && check.details.includes('AC-3')));
-      assert.equal(executions, beforeGroup + 1);
+      const unlinked = outside.find(check => check.id === 'request_device_native');
+      assert.equal(unlinked?.status, 'PASS', JSON.stringify(outside));
+      assert.deepEqual((unlinked?.structured as { request_device_case: unknown }).request_device_case, {
+        tc_id: 'TC-001', acceptance_ids: ['AC-1'], expected: 'The title is visible', unlinked_acceptance_ids: ['AC-3'],
+      });
+      assert(unlinked?.details.includes('未关联到该承诺：AC-3'), unlinked?.details);
+      assert.equal(executions, beforeGroup + 2, 'the plan is not refused; its changed acceptance link runs once');
       f.ctx.forceDevice = false;
       f.ctx.resolvedInputs.values.test_plan = { state: 'resolved', value: plan()
         + '\n| TC-002 | matching rows | already open | {"back":{}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks are visible | P0 | AC-2 |' } as RequestCheckContext['resolvedInputs']['values'][string];
@@ -381,7 +423,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.equal(two.filter(check => check.id === 'request_device_native' && check.status === 'PASS').length, 2);
       assert.equal(executions, beforeTwo + 2);
       const saved = listExecutionKeyRuns(f.ctx.reportDir)[0];
-      fs.unlinkSync(path.join(saved.runDir, 'frozen.case-2.expected-check.response.json'));
+      fs.unlinkSync(path.join(saved.runDir, 'frozen.case-2.ui-texts.txt'));
       const restored = (await run()).filter(check => check.id === 'request_device_native');
       assert.equal(executions, beforeTwo + 3, 'only the TC with missing evidence runs again');
       assert.match(restored[0].details, /TC-001 \(reused_by_execution_key\)/);
@@ -441,7 +483,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         fs.writeFileSync(logPath, originalLog);
         return { ...execution, logPath };
       }, restores);
-      const previousAssertions = assertions;
+      const previousDumps = dumps;
       for (const [executed, exitCode, kind] of [[true, 0, 'framework_bug'], [true, 1, 'capability_missing'], [false, null, 'capability_missing']] as const) {
         execution = { executed, exitCode };
         const checks = await run();
@@ -462,8 +504,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.equal(rejection.status, 'FAIL');
       assert.equal(rejection.failure_kind, undefined);
       assert.match(rejection.details, /contract\.invalid_step/);
-      assert.equal(assertions, previousAssertions);
-    } finally { restores.reverse().forEach(restore => restore()); if (old === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+      assert.equal(dumps, previousDumps, 'no device facts are taken for a case that never ran');
+    } finally { restores.reverse().forEach(restore => restore()); if (old === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = old; for (const [key, value] of vlm) process.env[key] = value; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }, {
   name: '1804 UT producer capability gaps are INCOMPLETE while unsupported targets stay input FAIL',
@@ -482,7 +524,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { if (old === undefined) delete process.env.HARNESS_SKIP_HVIGOR_TEST; else process.env.HARNESS_SKIP_HVIGOR_TEST = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }, {
-  name: 'B daily regression: a blueprint request with absent derived acceptance remains blocked without an artifacts TypeError',
+  name: 'B daily regression: a blueprint request with absent derived acceptance is listed for navigation without an artifacts TypeError',
   async run() {
     const f = fixture('ut'), old = process.env.HARNESS_SKIP_HVIGOR_TEST;
     try {
@@ -490,7 +532,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       f.ctx.request.blueprint = { ref: { artifact: 'component-blueprint@1', component_id: 'missing-derived', blueprint_id: 'missing-derived', revision: 1,
         source_fingerprint: 'sha256:' + 'a'.repeat(64), artifact_sha256: 'sha256:' + 'b'.repeat(64), target: { kind: 'blueprint', id: 'missing-derived' } }, acceptance_ids: ['AC-1'] };
       const checks = await checkRequestTests(f.ctx);
-      assert(checks.some(check => check.id === 'request_expectation_source' && check.status === 'FAIL' && check.details.includes('验收分层输入不可用')));
+      // request_expectation_source only navigates (plan 0dad87e7 §3.4); the unavailable input is still named.
+      assert(checks.some(check => check.id === 'request_expectation_source' && check.status === 'WARN' && check.details.includes('验收分层输入不可用')));
     } finally { if (old === undefined) delete process.env.HARNESS_SKIP_HVIGOR_TEST; else process.env.HARNESS_SKIP_HVIGOR_TEST = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }, {
@@ -554,6 +597,8 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         patch(visualIdentity, 'resolveActiveVisualProvider', () => ({ pin: { adapter: 'deepseek-harness', model: 'verified-route/visual' } }), restores);
         patch(screenshot, 'buildHylyreVisualDiffScreenshotFn', (setup: { deviceSn: string; logPath: string }) =>
           (selected: { screenId: string; destAbs: string; deviceSn: string }) => {
+            // Every case keeps its own end-of-case screenshot as a device fact; only the visual review is counted here.
+            if (path.basename(selected.destAbs) === 'screenshot.png') return deviceFacts(['screenshot', '--out', selected.destAbs]) && { ok: true };
             assert.equal(tests, 2, 'must capture from the actual matching case');
             assert.equal(setup.deviceSn, target); assert.equal(selected.deviceSn, target); assert.equal(selected.screenId, 'TC-002');
             captures++;
@@ -619,10 +664,9 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         return { executed: true, exitCode: 0, logPath };
       }, restores);
       patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
-      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[]; logPath: string }) => {
+      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => {
         assert.deepEqual(opts.hylyreArgv.slice(-2), ['--device-sn', target]);
-        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, step_result: step('passed-assertion-expected-vlm') });
-        fs.writeFileSync(opts.logPath, stdout); return { status: 0, stdout };
+        return deviceFacts(opts.hylyreArgv);
       }, restores);
       const checks = await checkRequestTests(ctx);
       if (pixel) {

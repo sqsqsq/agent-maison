@@ -916,10 +916,11 @@ async function main(): Promise<void> {
   const existingRunId = process.env.MAISON_GOAL_RUN_ID?.trim();
   let executionAdapter = fwConfigEarly.agent_adapter;
   if (existingRunId && feature) {
-    const { loadGoalManifestFromRun } = require('./scripts/utils/goal-manifest') as typeof import('./scripts/utils/goal-manifest');
-    const manifest = loadGoalManifestFromRun(projectRoot, existingRunId, { feature });
+    // A single request's initial-design run has no Feature workflow of its own (plan 0dad87e7 §6.1).
+    const { loadGoalRunManifestFromRun, isInitialDesignManifest } = require('./scripts/utils/goal-manifest') as typeof import('./scripts/utils/goal-manifest');
+    const manifest = loadGoalRunManifestFromRun(projectRoot, existingRunId, { feature });
     executionAdapter = manifest.adapter?.trim() || executionAdapter;
-    workflowSpec = workflowForExistingRun(workflowSpec, manifest, resolvedFrameworkRoot, projectRoot);
+    if (!isInitialDesignManifest(manifest)) workflowSpec = workflowForExistingRun(workflowSpec, manifest, resolvedFrameworkRoot, projectRoot);
   }
   const phaseIds = workflowPhaseIdSet(workflowSpec);
   if (!phaseIds.has(phase)) {
@@ -1481,6 +1482,7 @@ async function main(): Promise<void> {
   // Step 3: 生成脚本报告
   console.log('\n📊 Step 3: 生成脚本报告...');
   const scriptReport = retainedAuthorReport ?? generateScriptReport(harnessRoot, phase, feature, projectRoot, checks, resolvedFrameworkRoot, capabilityReport);
+  (require('./scripts/utils/requirement-home') as typeof import('./scripts/utils/requirement-home')).refreshRequirementHome(projectRoot, feature);
   // plan f7045213 §5：阶段结论在内存求值一次，控制台、verifier 资格、合并报告与 summary 写入器共用。
   const scriptPhaseVerdict = resolvePhaseVerdict(projectRoot, scriptReport, resolvedFrameworkRoot);
   printReportToConsole(scriptReport, {

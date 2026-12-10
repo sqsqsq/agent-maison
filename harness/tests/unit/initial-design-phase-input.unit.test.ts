@@ -13,7 +13,9 @@ import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featureFilePath } from '../../config';
 import { writeLocalConfig } from '../../scripts/utils/framework-local-config';
 import { loadGoalManifestDefinition, isInitialDesignManifest } from '../../scripts/utils/goal-manifest';
-import { initialDesignRequestOptions, initialRequestWriteTargets, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignDeliveryLines, initialDesignRequestOptions, initialRequestWriteTargets, prepareInitialDesignRun, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import { requirementHomePath } from '../../scripts/utils/requirement-home';
+import { readGoalWaitObservation } from '../../scripts/utils/goal-status-wait';
 import { executionRequestForInvoke } from '../../scripts/utils/session-execution-handoff';
 import { changeExtension, ExtensionWriteBusyError, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { releaseLock, tryAcquireLock, type LockRecord } from '../../scripts/utils/goal-run-lock';
@@ -120,7 +122,9 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       fs.writeFileSync(path.join(root, existing), 'explicit image fixture');
       const prefixImage = path.join(root, 'doc/features/原始需求/author-candidate-prefix.png');
       fs.writeFileSync(prefixImage, 'candidate image at a shorter path');
-      const unrelated = path.join(root, 'doc/last-candidate.png');
+      // Outside every named source's directory; an image beside a named registered source is a reference image (plan 4688c97d review).
+      const unrelated = path.join(root, 'doc/candidates/last-candidate.png');
+      fs.mkdirSync(path.dirname(unrelated), { recursive: true });
       fs.writeFileSync(unrelated, 'author candidate, not a user attachment');
       const declared = '假设有权删除原承诺，CLI 准备者补写。';
       const manifest = prepare(root, 'source-authority', { adapter: 'claude', requirement: declared, sessionRef: native + '#source-owner',
@@ -141,6 +145,55 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       fs.unlinkSync(neighboringImage);
       fs.unlinkSync(prefixImage);
       assert.deepEqual(independentRequestSources(root, manifest), first);
+    } finally {
+      if (originalHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = originalHome;
+    }
+  }); },
+}, {
+  name: '4688c97d a source the user names or registers brings its one-level sibling images whatever the wording; mentioned or excluded files bring none',
+  async run() { await withEmpty(async root => {
+    const { independentRequestSources } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+    const originalHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      const sid = 'fixture-source-owner';
+      const native = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'test', sid + '.jsonl');
+      fs.mkdirSync(path.dirname(native), { recursive: true });
+      const dir = 'doc/features/demo-request', body = dir + '/requirement.md';
+      const notes = 'doc/features/demo-notes/notes.md', old = 'doc/features/demo-archive/old.md';
+      // No word about images; the source path is glued to the prose before it.
+      const text = '请按doc/features/demo-request/requirement.md，从头完成 demo-feature；另见doc/features/demo-notes/notes.md；不要参考doc/features/demo-archive/old.md。';
+      fs.writeFileSync(native, JSON.stringify({ type: 'user', uuid: 'source-owner', sessionId: sid, cwd: root, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: text } }) + '\n');
+      for (const file of [body, notes, old]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), file === body ? '# 需求\n完成后跳转到结果页。\n' : '# 其它\n');
+      }
+      const images = ['1.png', '2.png', '3.jpg', '4.webp'].map(name => `${dir}/${name}`);
+      const strayImages = ['doc/features/demo-notes/notes.png', 'doc/features/demo-archive/old.png'];
+      for (const image of [...images, ...strayImages]) fs.writeFileSync(path.join(root, image), 'reference ' + image);
+      const history = [`${dir}/component-blueprint.yaml`, `${dir}/earlier-answer.md`];
+      for (const file of history) fs.writeFileSync(path.join(root, file), 'earlier run material');
+      // A natural-language start registers no source file; a file start registers the document without naming it in the request text.
+      // Either way the document brings its sibling images, as it does for the design author. A registered note is a source too.
+      for (const [feature, registered, request, session] of [
+        ['demo-file', [body], '# 需求\n完成后跳转到结果页。\n', false], ['demo-feature', [body, notes, old], text, true], ['demo-natural', undefined, text, true],
+      ] as const) {
+      const manifest = prepare(root, feature, { adapter: 'claude', requirement: request, ...(session ? { sessionRef: native + '#source-owner' } : {}),
+        ...(registered ? { requirementSourceFiles: [...registered] } : {}) }).manifest;
+      assert.equal(!!manifest.requirement_source_files?.includes(body), !!registered, feature);
+      const sources = independentRequestSources(root, manifest);
+      const refs = JSON.stringify(sources.map(source => source.source_ref));
+      assert(sources.some(source => source.source_ref === body && source.text?.includes('跳转到结果页')), refs);
+      for (const image of images) assert(sources.some(source => source.source_ref === image && source.sha256 && !source.text), `${feature} source brings ${image}: ${refs}`);
+      const notesImage = sources.some(source => source.source_ref === strayImages[0]);
+      assert.equal(notesImage, feature === 'demo-feature', `only a registered note brings ${strayImages[0]}: ${refs}`);
+      assert(sources.every(source => source.source_ref !== strayImages[1]), `excluded file brings no ${strayImages[1]}: ${refs}`);
+      assert(sources.every(source => source.source_ref !== old), 'the excluded file itself stays out');
+      for (const file of history) assert(sources.every(source => source.source_ref !== file), file);
+      assert(sources.every(source => !source.source_ref.startsWith('请按')));
+      }
     } finally {
       if (originalHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = originalHome;
@@ -176,7 +229,7 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
     const { prepareGoalModeRun } = require('../../scripts/goal-mode-entry') as typeof import('../../scripts/goal-mode-entry');
     const { captureWorkUnitCandidate } = require('../../scripts/utils/work-unit-completion') as typeof import('../../scripts/utils/work-unit-completion');
     const { loadCanonicalChangeUnit, asChangeUnitArtifact } = require('../../scripts/utils/change-unit-path') as typeof import('../../scripts/utils/change-unit-path');
-    const { runWorkUnitTool, workUnitToolRoot } = require('../../scripts/utils/work-unit-tools') as typeof import('../../scripts/utils/work-unit-tools');
+    const { runWorkUnitTool, workUnitToolDir } = require('../../scripts/utils/work-unit-tools') as typeof import('../../scripts/utils/work-unit-tools');
     const { refreshBlueprintFingerprints } = require('../../scripts/utils/design-repair-unattended') as typeof import('../../scripts/utils/design-repair-unattended');
     const f = createBlueprintReviewDesignFixture();
     const framework = path.join(f.root, 'framework');
@@ -198,17 +251,22 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       fs.writeFileSync(path.join(profile, 'request-build-inputs.js'),
         `const fs=require('fs'),path=require('path'),sha=bytes=>require('crypto').createHash('sha256').update(bytes).digest('hex');
         exports.readRequestBuildInputs=(root,_framework,_phase,files)=>({scope:['src/ledger'],sha256:sha(Buffer.concat(files.map(file=>fs.readFileSync(path.join(root,file)))))});
-        exports.readRequestCompileHap=root=>{const file=path.join(root,${JSON.stringify(app)});return fs.existsSync(file)?{path:${JSON.stringify(app)},module:'entry',sha256:sha(fs.readFileSync(file))}:null;};`);
+        exports.readRequestCompileHap=root=>{if(process.env.FIXTURE_STALE_PACKAGE)return null;const file=path.join(root,${JSON.stringify(app)});return fs.existsSync(file)?{path:${JSON.stringify(app)},module:'entry',sha256:sha(fs.readFileSync(file))}:null;};`);
       fs.writeFileSync(path.join(profile, 'coding-host-rules.js'), `const fs=require('fs'),path=require('path'),cp=require('child_process');
         exports.profileCodingHost={sourceFileSuffixes:['.ets'],runStructureChecks:()=>[],runTraceabilityChecks:()=>[], checkCodingCompile:()=>[],
-        compileProject(ctx){const input=fs.readFileSync(path.join(ctx.projectRoot,${JSON.stringify(target)}),'utf8');const result=cp.spawnSync(process.execPath,['--check'],{input, encoding:'utf8'});
+        compileProject(ctx){if(process.env.FIXTURE_COMPILE_MUTATE)fs.appendFileSync(path.join(ctx.projectRoot,${JSON.stringify(target)}),'// changed while compiling\\n');
+        const input=fs.readFileSync(path.join(ctx.projectRoot,${JSON.stringify(target)}),'utf8');const result=cp.spawnSync(process.execPath,['--check'],{input, encoding:'utf8'});
         if(result.status===0){const app=path.join(ctx.projectRoot,${JSON.stringify(app)});fs.mkdirSync(path.dirname(app),{recursive:true});fs.writeFileSync(app,'Fixture package: '+input);}
-        return {checks:[],execution:{executed:result.status!==null,exitCode:result.status,command:'node --check'}};}};`);
+        return {checks:process.env.FIXTURE_COMPILE_BLOCK?[{id:'fixture_compile_block',category:'structure',severity:'BLOCKER',status:'FAIL',description:'fixture',details:'fixture'}]:[],
+        execution:{executed:result.status!==null,exitCode:result.status,command:'node --check'}};}};`);
       const rootId = 'ledger-app-blueprint';
       const reference = 'requirements/expected-screen.png';
       const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
       fs.writeFileSync(path.join(f.root, reference), picture);
-      fs.writeFileSync(path.join(f.root, 'requirements/author-candidate.png'), picture);
+      // Outside the registered source's directory: an image beside requirements/ledger.md is itself a reference image (plan 4688c97d review).
+      const unrelatedImage = 'doc/candidates/author-candidate.png';
+      fs.mkdirSync(path.dirname(path.join(f.root, unrelatedImage)), { recursive: true });
+      fs.writeFileSync(path.join(f.root, unrelatedImage), picture);
       const initial = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: framework, feature: rootId, adapter: 'codex',
         requirement: '原始请求要求提交账目并验证持久化。页面需像素级还原 requirements/expected-screen.png。', requirementSourceFiles: ['requirements/ledger.md'] });
       const request = prepareDesignRequest(initialDesignRequestOptions(f.root, framework, initial.manifest));
@@ -226,19 +284,25 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       const control = ensureRunControl(child.runDir, child.manifest.run_id);
       const owner = casAcquireRunOwner(child.runDir, child.manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'fixture-tool-owner', pid: process.pid });
       assert(owner.ok);
+      // The author already built this candidate (real run e28ffd): the managed compile below leaves the package bytes unchanged.
+      const authorBuild = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), path.join(FRAMEWORK, 'harness/scripts/compile.ts'),
+        '--project-root', f.root, '--json'], { cwd: path.join(FRAMEWORK, 'harness'), encoding: 'utf8', timeout: 30_000 });
+      assert(fs.existsSync(path.join(f.root, app)), authorBuild.stdout + authorBuild.stderr);
+      const built = createHash('sha256').update(fs.readFileSync(path.join(f.root, app))).digest('hex');
       const candidate = captureWorkUnitCandidate(f.root, f.feature, child.manifest.run_id);
       const events = path.join(child.runDir, 'events.jsonl');
       const tool = await runWorkUnitTool({ projectRoot: f.root, frameworkRoot: framework, runId: child.manifest.run_id,
         feature: f.feature, runDir: child.runDir, originRequest, targets: [target], allowed: ['compile'], candidate, invokeId: 'checked-original-compile',
         tool: { operation: 'compile' }, visualEnv: {}, history: () => eventRows(events),
         emit: event => fs.appendFileSync(events, JSON.stringify({ ...event, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch }) + '\n') });
-      const reportDir = path.join(workUnitToolRoot(f.root, child.manifest.run_id), tool.invoke_id);
+      const reportDir = workUnitToolDir(f.root, f.feature, child.manifest.run_id, 'compile', tool.invoke_id);
       const report = json(path.join(reportDir, 'compile-report.json'));
       assert.equal(report.request_file, originRequest);
       assert.deepEqual(report.targets, [target]);
       assert.equal(report.execution.command, 'node --check');
       assert.equal(report.execution_artifact.path, app);
       assert.equal(report.execution_artifact.sha256, createHash('sha256').update(fs.readFileSync(path.join(f.root, app))).digest('hex'));
+      assert.equal(report.execution_artifact.sha256, built, 'the package already current before this compile is its package');
       assert.equal(tool.executed, true, tool.detail);
       assert.equal(tool.successful, true, tool.detail);
       const repeated = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), path.join(FRAMEWORK, 'harness/scripts/compile.ts'),
@@ -248,7 +312,7 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       assert.notEqual(repeated.status, 0);
       assert.match(repeated.stdout + repeated.stderr, /启动原件、原请求或候选已失配/);
       const prepareTesting = (planInvoke: string, chosen = reference) => {
-        const planDir = path.relative(f.root, path.join(workUnitToolRoot(f.root, child.manifest.run_id), planInvoke));
+        const planDir = path.relative(f.root, workUnitToolDir(f.root, f.feature, child.manifest.run_id, 'testing', planInvoke));
         fs.appendFileSync(events, JSON.stringify({ type: 'harness_start', phase: 'testing', invoke_id: planInvoke, candidate_sha256: candidate,
           work_unit_evidence_tool: 'testing', owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch,
           work_unit_subject: { origin_request: originRequest, targets: [target], tests: [], visual_checks: [{ case_id: 'TC-001', reference: chosen }] } }) + '\n');
@@ -271,9 +335,25 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       assert.deepEqual(planned.managed_tool.visualChecks,
         [{ caseId: 'TC-001', reference, sha256: createHash('sha256').update(picture).digest('hex') }]);
       assert.equal(planned.managed_tool.compileReport, path.join(reportDir, 'compile-report.json'));
-      prepareTesting('reject-unrelated-visual-reference', 'requirements/author-candidate.png');
+      prepareTesting('reject-unrelated-visual-reference', unrelatedImage);
       fs.appendFileSync(path.join(f.root, app), 'incorrect installed output');
       assert.equal(prepareTesting('changed-package-testing-input').managed_tool.compileReport, undefined);
+      // No package without a successful, unblocked compile over unchanged inputs, nor when the profile judges the package stale.
+      const { runCompile } = require('../../scripts/compile') as typeof import('../../scripts/compile');
+      const packageAfter = (toggle: string, source?: string) => {
+        const original = fs.readFileSync(path.join(f.root, target), 'utf8');
+        process.env[toggle] = '1';
+        try {
+          if (source) fs.writeFileSync(path.join(f.root, target), source);
+          const result = runCompile({ projectRoot: f.root, frameworkRoot: framework, requestFile: originRequest, targets: [target] });
+          return JSON.parse(fs.readFileSync(path.join(result.reportDir, 'compile-report.json'), 'utf8')).execution_artifact;
+        } finally { delete process.env[toggle]; fs.writeFileSync(path.join(f.root, target), original); }
+      };
+      assert(packageAfter('FIXTURE_NOTHING'), 'a direct compile of the same request keeps its package');
+      assert.equal(packageAfter('FIXTURE_NOTHING', 'const = ;\n'), undefined, 'a failed compile has no package');
+      assert.equal(packageAfter('FIXTURE_COMPILE_BLOCK'), undefined, 'a blocking check leaves no package');
+      assert.equal(packageAfter('FIXTURE_COMPILE_MUTATE'), undefined, 'inputs changed while compiling leave no package');
+      assert.equal(packageAfter('FIXTURE_STALE_PACKAGE'), undefined, 'a package the profile judges stale is not this compile\'s');
     } finally {
       clearFrameworkConfigCache();
       assert(path.dirname(f.root) === fs.realpathSync(os.tmpdir()));
@@ -327,6 +407,45 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [expected],
         JSON.stringify({ end: completed, ok: raw.outcome.ok, detail: raw.outcome.detail, output: raw.outcome.output }));
       assert.match(fs.readFileSync(blueprint, 'utf8'), /本次可核的独立设计成果/);
+    } finally { __testing_setInvokeAgent(null); }
+  }); },
+}, {
+  name: '4688c97d an independent expectation return that cannot be read back goes once to the same session item by item, then stops naming the item',
+  async run() { for (const repaired of [true, false]) await withEmpty(async root => {
+    const feature = repaired ? 'handback-repaired' : 'handback-unrepaired';
+    const manifest = prepare(root, feature, { requirementSourceFiles: ['doc/requirement.md'] }).manifest;
+    const runDir = path.join(root, manifest.report_dir);
+    const stray = { ...expected, source_ref: 'doc/not-given.png' };
+    const calls: Array<{ phase: string; session?: string; stdin: string }> = [];
+    __testing_setInvokeAgent(async (plan, _cwd, options) => {
+      const phase = options?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE ?? '';
+      calls.push({ phase, session: options?.providerSessionId, stdin: plan.stdin ?? '' });
+      options?.beforeSpawn?.();
+      const base = { stdout: '', stderr: '', command: 'native process fixture' };
+      if (phase !== REQUEST_EXPECTATIONS_PHASE) return { ...base, exitCode: 1, interrupted: true, provider_session_id: 'author-native' };
+      const first = calls.filter(call => call.phase === phase).length === 1;
+      const text = JSON.stringify({ items: first || !repaired ? [expected, stray] : [expected], interpretations: [] });
+      return { ...base, exitCode: 0, readonly_enforced: true, provider_session_id: 'independent-native',
+        stdout: [JSON.stringify({ type: 'thread.started', thread_id: 'independent-native' }),
+          JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }), JSON.stringify({ type: 'turn.completed' })].join('\n') };
+    });
+    const run = () => withRuntimeTest({ root }, () => new GoalPhaseRuntime({ args: ['--feature', feature, '--resume', manifest.run_id,
+      '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok'], authorization }).run());
+    try {
+      await run();
+      await run();
+      const asks = calls.filter(call => call.phase === REQUEST_EXPECTATIONS_PHASE);
+      assert.equal(asks.length, 2, JSON.stringify(calls.map(call => call.phase)));
+      assert(asks[1].stdin.includes('items[1] 的 source_ref "doc/not-given.png" 不在给定的可读来源内'), asks[1].stdin.slice(-800));
+      assert.equal(asks[1].session, 'independent-native', 'the handback goes to the same independent session');
+      if (repaired) assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [expected]);
+      else {
+        const end = eventRows(path.join(runDir, 'events.jsonl')).filter(event => event.type === 'run_end').at(-1);
+        assert(end?.halt_reason === 'executor_waiting' && String(end.error).includes('doc/not-given.png'), JSON.stringify(end));
+        assert.equal(calls.at(-1)?.phase, REQUEST_EXPECTATIONS_PHASE, 'no design writer after the second unreadable return');
+        await run();
+        assert.equal(calls.filter(call => call.phase === REQUEST_EXPECTATIONS_PHASE).length, 2, 'a plain resume does not ask a third time');
+      }
     } finally { __testing_setInvokeAgent(null); }
   }); },
 }, {
@@ -493,6 +612,35 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       assert.equal(exit, 3);
       assert.equal(deliveries, 1);
     } finally { observeAppend.mock.restore(); }
+  }); },
+},{
+  name: 'plan 4688 a runner failure ends INTERRUPTED with its own error in status, report and home page; a later start clears it',
+  async run() { await withEmpty(async root => {
+    const feature = 'demo-runner-failure';
+    const { manifest } = prepare(root, feature);
+    const runDir = path.join(root, manifest.report_dir);
+    const args = ['--feature', feature, '--resume', manifest.run_id, '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok'];
+    const runtime = new GoalPhaseRuntime({ args, authorization, sessionHandoff: { onRequest: () => { throw new Error('demo runner failure'); } } });
+    await assert.rejects(withRuntimeTest({ root, expectedInterruption: 'demo runner failure' }, () => runtime.run()), /demo runner failure/);
+    const sentence = '运行器异常中断：demo runner failure';
+    const end = [...eventRows(path.join(runDir, 'events.jsonl'))].reverse().find(event => event.type === 'run_end');
+    assert.equal(end.status, 'INTERRUPTED');
+    const report = json(path.join(runDir, 'goal-report.json'));
+    assert.equal(report.status, 'INTERRUPTED');
+    assert.equal(report.interruption, sentence);
+    assert.equal(report.next_action, 'inspect_interruption');
+    const lines = initialDesignDeliveryLines(report);
+    assert.equal(lines[1], '状态：运行器异常中断；交付完成：false');
+    assert(lines.includes(`停止原因：${sentence}`) && !lines.some(line => line.startsWith('下一责任方')), lines.join('\n'));
+    assert(fs.readFileSync(path.join(runDir, 'goal-report.md'), 'utf8').includes(`- 停止原因：${sentence}`));
+    const home = fs.readFileSync(requirementHomePath(root, feature), 'utf8');
+    assert(home.includes(`| ${manifest.run_id} | INTERRUPTED | ${sentence} |`), home);
+    const waited = readGoalWaitObservation({ projectRoot: root, frameworkRoot: FRAMEWORK, featuresDir: 'doc/features', feature, runId: manifest.run_id });
+    assert(waited.stopped && waited.attention && waited.detail === sentence, JSON.stringify(waited));
+    fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'run_start', ts: new Date().toISOString(), run_id: manifest.run_id }) + '\n');
+    const resumed = projectInitialDesignDelivery({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest });
+    assert.equal(resumed.interruption, undefined, 'a later start supersedes the old crash');
+    assert.notEqual(resumed.status, 'INTERRUPTED');
   }); },
 },{
   name: 'initial design blocked on extension management honours the original deadline, cancellation, and owner before signing',

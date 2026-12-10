@@ -2186,7 +2186,9 @@ export function hasFeatureConstructionMarkers(dirAbs: string): boolean {
     if (FEATURE_MARKER_FILES.has(name)) return true;
     if (!FEATURE_MARKER_DIRS.has(name)) return false;
     try {
-      return fs.statSync(path.join(dirAbs, name)).isDirectory();
+      // A step directory holding only its reports tree carries results, not construction (plan 4688c97d §6).
+      return fs.statSync(path.join(dirAbs, name)).isDirectory()
+        && fs.readdirSync(path.join(dirAbs, name)).some(entry => entry !== 'reports');
     } catch {
       return false;
     }

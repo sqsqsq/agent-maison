@@ -2204,7 +2204,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const evaluationOf = (doc: BlueprintRecord, work: ArtifactSnapshot, completed: boolean, pre?: ReturnType<typeof capturePhaseInvocationSnapshot>, candidateCu?: ChangeUnitArtifact,
       identityIssues = blueprintIdentityIssues(doc), questioning?: BlueprintRecord): CompletionEvaluation => {
       const blueprintIssues = identityIssues.length ? identityIssues : [...validateComponentBlueprint(doc, context),
-        ...(input.phase === 'initial-design' && !changeUnitId && !pendingIds.size
+        // Same condition as the design observation: only a design-only delivery answers for device-preparation declarations (plan 0dad87e7 §3.2a).
+        ...(input.phase === 'initial-design' && !changeUnitId && !pendingIds.size && input.requestSource?.intake?.design_intent?.design_only === true
           ? blueprintDeclaredAcceptanceIssues(projectRoot, blueprintId, doc) : [])];
       const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot, blueprintPath: canonicalPath,
         blueprint: doc, blueprintIssues, checks: identityIssues.length ? [] : contentChecks(doc, candidateCu), phase: 'component-design' }));

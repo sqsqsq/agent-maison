@@ -350,6 +350,17 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert(accepted.matchesCurrentDesign);
       assert.equal(deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance').state, 'resolved',
         'an open independent finding cannot cut off a valid design projection');
+      // A machine-written admission after the comparison is not a different design; an author edit is.
+      const blueprintFile = loadCanonicalBlueprint(root, BLUEPRINT).canonicalPath;
+      const designed = YAML.parse(fs.readFileSync(blueprintFile, 'utf8'));
+      const designAfter = (blueprint: object) => {
+        fs.writeFileSync(blueprintFile, YAML.stringify(blueprint));
+        fs.writeFileSync(blueprintReviewPath(root, BLUEPRINT), loadBlueprintReviewSource(root, BLUEPRINT).markdown);
+        return independentComparisonMaterial(root, manifest, expectations)!.basis.design;
+      };
+      assert.equal(designAfter({ ...designed, review_summary: { ...designed.review_summary,
+        admission: { status: 'pass', root_questions_complete: true, blocker_refs: [] } } }), material.basis.design);
+      assert.notEqual(designAfter({ ...designed, title: `${String(designed.title ?? '')} 改` }), material.basis.design);
     }),
   },
 

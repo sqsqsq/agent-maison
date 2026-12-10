@@ -294,6 +294,7 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
       const deadline = '2031-01-01T00:00:00.000Z';
       const authorSession = 'actual-original-unit-author';
       let calls = 0;
+      let authorInstruction = '';
       try {
         const configPath = path.join(f.root, 'framework.config.json');
         const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -342,6 +343,12 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
           assert(!!before?.entries.some(item => item.path === requirementSource) && !before.entries.some(item => item.path === testFile),
             'original bytes and genuine new-file absence are bound before invoking the author');
           assert(issued?.request.context.user_deadline_at === deadline && issued.request.context.runId === manifest.run_id, 'the signed new work keeps its original deadline and run');
+          authorInstruction = issued?.request.context.instruction ?? '';
+          const ownRun = /--report-dir (\S+)\/<序号>/.exec(authorInstruction)?.[1];
+          if (ownRun) {
+            fs.mkdirSync(path.join(f.root, ownRun, '0'), { recursive: true });
+            fs.writeFileSync(path.join(f.root, ownRun, '0', 'summary.json'), '{"author_iteration":true}');
+          }
           fs.writeFileSync(path.join(f.root, source), 'export const value: number = 42;\n');
           fs.writeFileSync(path.join(f.root, testFile), ["import { describe, expect, it } from '@ohos/hypium';", "import { value } from '../../../../value';",
             "export default function valueTest() { describe('valueTest', () => { it('returns42', 0, () => { expect(value).assertEqual(42); }); }); }", ''].join('\n'));
@@ -362,6 +369,17 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
           'the common handback attributes a genuinely added UT source to the current original unit author');
         assert(fs.readFileSync(prepared.requestFile).equals(requestBytes) && fs.readFileSync(manifestPath).equals(manifestBytes)
           && fs.readFileSync(path.join(f.root, requirementSource)).equals(sourceBytes), 'execution leaves the original source and signed request bytes intact');
+        // plan 0dad87e7 §6.1: the author may run UT in its own session through the request entry the tools use.
+        const authorReports = /--report-dir (\S+)\/<序号>/.exec(authorInstruction)?.[1];
+        assert(!!authorReports?.endsWith('/author-' + manifest.run_id) && authorInstruction.includes('--phase ut'), authorInstruction);
+        assert(!additions!.some(write => write.path.startsWith(authorReports + '/')) && !events.some(event => event.type === 'phase_write_violation'),
+          'the author UT reports are neither candidate writes nor violations');
+        const { runExplicitRequest } = require('../../scripts/utils/request-phase') as typeof import('../../scripts/utils/request-phase');
+        let entered: { phase?: string; reportDir?: string } | undefined;
+        const exit = await runExplicitRequest({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, args: { phase: 'ut', 'request-file': path.relative(f.root, prepared.requestFile),
+          target: [source], 'test-target': [testFile], 'report-dir': authorReports + '/1', 'prepare-request': true }, onPrepared: result => { entered = result; } });
+        assert(exit === 0 && entered?.phase === 'ut', 'the request entry accepts the author UT command');
+        assert(path.resolve(entered!.reportDir!) === path.resolve(f.root, authorReports + '/1'), 'the author run writes where its prompt said');
       } finally {
         __testing_setInvokeAgent(null);
         if (priorNativeHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;

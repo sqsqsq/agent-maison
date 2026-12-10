@@ -70,6 +70,8 @@ export interface PreparedRequestInput {
   origin_request?: string;
   blueprint?: { ref: import('./component-blueprint-model').ComponentBlueprintRef; acceptance_ids: string[] };
   managed_tool?: { changeUnitFeature?: string; compileReport?: string; visualChecks?: Array<{ caseId: string; reference: string; sha256: string }> };
+  /** The current construction author's own UT run (plan 0dad87e7 §6.1); never independent evidence. */
+  author_check?: true;
 }
 export type PreparedRequest = Omit<PreparedRequestInput, 'phase'> & { phase: 'review' | 'ut' | 'testing' };
 
@@ -102,7 +104,7 @@ export function requestProtectedPaths(root: string, frameworkRoot: string): stri
   });
 }
 
-export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean }): PreparedRequestInput {
+export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean }): PreparedRequestInput {
   const root = fs.realpathSync(options.projectRoot);
   const requestFile = realRequestPath(root, options.requestFile, 'request-file');
   const raw = JSON.parse(fs.readFileSync(requestFile, 'utf8')) as Record<string, unknown>;
@@ -166,6 +168,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   let originRequest: string | undefined;
   let originBlueprint: PreparedRequestInput['blueprint'];
   let directOrigin = false;
+  let fullOrigin = false;
   let goalBacked = false;
   let managed: ReturnType<typeof import('./automatic-request').readDesignVerificationRequest> | undefined;
   if (raw.origin_request !== undefined) {
@@ -187,6 +190,14 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       }
       directOrigin = origin.intake_context?.policy.blueprint === 'none';
       originBlueprint = directOrigin ? undefined : origin.blueprint;
+      // A full design signs no request binding; its current canonical design is the original binding. A Goal started
+      // without a native session has no intake; only its current author's own check continues that Goal's design here.
+      if (!originBlueprint && (origin.intake_context ? origin.intake_context.policy.blueprint === 'full' : !origin.origin_gap && !!options.authorCheck)
+        && origin.origin_request) {
+        fullOrigin = true;
+        const { readDesignGoalOrigin, currentDesignBinding } = require('./automatic-request') as typeof import('./automatic-request');
+        originBlueprint = currentDesignBinding(root, readDesignGoalOrigin(root, path.relative(root, origin.origin_request)).manifest.feature).binding;
+      }
       if (origin.origin_request && !intake && origin.intake_context
         && origin.intake_context.session_id === submitted?.session_id && origin.intake_context.user.id === submitted?.user?.id
         && origin.intake_context.user.text === submitted.user.text) {
@@ -196,7 +207,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       if (origin.intake_context && (!intake || origin.intake_context.session_id !== intake.session_id || origin.intake_context.user.id !== intake.user.id)) {
         throw new Error('verification request must retain the original design user');
       }
-      if (!origin.intake_context && !managed?.managed) originGap ??= origin.origin_gap ?? '原用户请求尚未核实';
+      if (!origin.intake_context && !managed?.managed && !fullOrigin) originGap ??= origin.origin_gap ?? '原用户请求尚未核实';
       if (origin.origin_request) {
         const { readDesignGoalOrigin, applyDesignGoalControl } = require('./automatic-request') as typeof import('./automatic-request');
         if (intake) intake = applyDesignGoalControl(intake, readDesignGoalOrigin(root, path.relative(root, origin.origin_request)).controls);
@@ -229,14 +240,18 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       && blueprint.ref.blueprint_id === originBlueprint.ref.blueprint_id && blueprint.ref.component_id === originBlueprint.ref.component_id
       && blueprint.ref.revision >= originBlueprint.ref.revision
       && stableStringify(blueprint.acceptance_ids) === stableStringify(originBlueprint.acceptance_ids);
-    if (!candidateReview) throw new Error('verification blueprint and acceptance IDs must retain the original design binding');
+    // A work unit of a full design checks its own share of the current design's acceptance.
+    const unitShare = fullOrigin && blueprint && originBlueprint && stableStringify(blueprint.ref) === stableStringify(originBlueprint.ref)
+      && blueprint.acceptance_ids.every(id => originBlueprint!.acceptance_ids.includes(id));
+    if (!candidateReview && !unitShare) throw new Error('verification blueprint and acceptance IDs must retain the original design binding');
   }
-  if (blueprint && !managed?.managed) {
+  // A small design's own files join its check; a full design's check, like a managed tool's, keeps the targets it names.
+  if (blueprint && !managed?.managed && !fullOrigin) {
     const { loadCanonicalBlueprint } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
-    const { selectBlueprintRequestContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
     const current = loadCanonicalBlueprint(root, blueprint.ref.blueprint_id);
     if (current.artifactSha256 === blueprint.ref.artifact_sha256) {
-      const files = list(selectBlueprintRequestContent(current.blueprint).contracts?.files ?? [], 'blueprint contracts.files');
+      const files = readBlueprintToolContent(current.blueprint).contractFiles;
       requestedTargets.files = [...new Set([...requestedTargets.files, ...files.filter(file => !testSet.has(file))])].sort();
     }
   }
@@ -265,12 +280,15 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   inspectReportLinks(reportDir);
   const overlap = (left: string, right: string): boolean => isInsideProjectRoot(left, right) || isInsideProjectRoot(right, left);
   const protectedDirs = requestProtectedPaths(root, options.frameworkRoot);
+  // A design-bound step may write only inside its own requirement's step reports (plan 4688c97d §6).
+  const { isSignedToolReportDir, ownedStepReportDir } = require('./standalone-report-dir') as typeof import('./standalone-report-dir');
+  const ownedStep = ownedStepReportDir(root, reportDir, blueprint?.ref.blueprint_id, options.phase) || isSignedToolReportDir(root, reportDir, options.phase);
   for (const forbidden of protectedDirs) {
     const actual = fs.existsSync(forbidden) ? fs.realpathSync(forbidden) : path.resolve(forbidden);
-    if (overlap(reportDir, actual)) throw new Error(`report-dir overlaps protected directory: ${actual}`);
+    if (overlap(reportDir, actual) && !managed?.managed && !ownedStep) throw new Error(`report-dir overlaps protected directory: ${actual}`);
     if (allowed.some(file => isInsideProjectRoot(actual, realRequestPath(root, file, 'test write')))) throw new Error('test write overlaps a protected directory');
   }
-  const ownAutomaticFile = (submitted || originGap || design && goalBacked || managed?.managed) && requestFile === path.join(reportDir, 'request.json');
+  const ownAutomaticFile = (submitted || originGap || design && goalBacked || fullOrigin || managed?.managed) && requestFile === path.join(reportDir, 'request.json');
   for (const file of [...(ownAutomaticFile ? [] : [requestFile]), ...boundTargets.map(file => realRequestPath(root, file, 'target'))]) if (overlap(reportDir, file)) throw new Error('report-dir overlaps request/source target');
   const catalog = design ? undefined : phaseContractIndex(loadFeatureContracts(options.frameworkRoot)).get(options.phase)?.phase;
   if (!design && !catalog) throw new Error('active phase has no request input contract');
@@ -384,11 +402,12 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   if (options.phase === 'testing' && blueprint && !inputs.test_plan) gaps.push('inputs.test_plan');
   if (fs.existsSync(factsPath) && (parseContextExploration(fs.readFileSync(factsPath, 'utf8')).fm as Record<string, unknown>).request_sha256 !== request_sha256) gaps.push(path.relative(root, factsPath).replace(/\\/g, '/'));
   return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, ...(legacy_request_sha256 ? { legacy_request_sha256 } : {}), ...(comparisonGap ? { comparison_gap: comparisonGap } : {}), requestFile, reportDir, factsPath, targets, ...(registrations.length ? { test_registrations: registrations } : {}), baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(originGap ? { origin_gap: originGap } : {}),
-    ...(signedTool ? { managed_tool: { changeUnitFeature: signedTool.changeUnitFeature, compileReport: signedTool.compileReport, visualChecks: signedTool.visualChecks } } : {}) };
+    ...(signedTool ? { managed_tool: { changeUnitFeature: signedTool.changeUnitFeature, compileReport: signedTool.compileReport, visualChecks: signedTool.visualChecks } } : {}),
+    ...(options.authorCheck && !signedTool ? { author_check: true as const } : {}) };
 }
 
 /** Existing capability entry keeps its phase contract; design preparation uses the same parser core. */
-export function prepareExplicitRequest(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean }): PreparedRequest {
+export function prepareExplicitRequest(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean }): PreparedRequest {
   const prepared = prepareRequestInput(options);
   if (prepared.phase === 'component-design') throw new Error('component-design is checked by check:component-blueprint, not a verification phase');
   return prepared as PreparedRequest;

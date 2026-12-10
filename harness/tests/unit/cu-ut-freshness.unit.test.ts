@@ -22,7 +22,7 @@ import { readCurrentCheckObservation, readCurrentDispositionInput,
   resolveCompletionDisposition, resolvePhaseRunIds } from '../../scripts/utils/verify-feature-completion';
 import { BLUEPRINT_ID, CU_REQUIREMENT, CU_SOURCE, CU_TEST, provisionFrameworkUnder, withFreshCuHost, writeHostFile } from '../utils/real-chain-host';
 import { runUnitCasesAsync } from '../utils/unit-cases';
-import { runWorkUnitTool, workUnitToolCurrent, workUnitToolRoot } from '../../scripts/utils/work-unit-tools';
+import { runWorkUnitTool, workUnitToolCurrent, workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 
 const feature = deriveChangeUnitFeatureId(BLUEPRINT_ID, 'ledger-refresh');
 const helper = 'src/ledger/NativeHelper.ets';
@@ -207,7 +207,7 @@ export function runAll() {
         emit(event);
       } }), /coordinator stopped/);
       assert.deepEqual(history().map(event => event.type), ['harness_start']);
-      const reportDir = path.join(workUnitToolRoot(f.root, 'actual-ut'), 'independent-ut');
+      const reportDir = workUnitToolDir(f.root, 'ledger', 'actual-ut', 'ut', 'independent-ut');
       const report = path.join(reportDir, 'script-report.json');
       const reportBytes = fs.readFileSync(report);
       const log = path.join(reportDir, 'invocation.log');

@@ -930,6 +930,23 @@ export function runAll(): UnitCaseResult[] {
     assert(rejected.status === 1 && /verification request must retain the original requested result/.test(rejected.stderr), rejected.stderr + rejected.stdout);
     assert(fs.readFileSync(originalPath).equals(originalBytes), '正式准备与反例均不得改写原请求');
   }, { automaticStorage: true, requestSuffix: '\n\n' })));
+  results.push(test('plan 4688 acceptance on a scenario node with contracts on the development node reaches the UT request of a design without CUs', () => withPublicSmallBlueprint(({ root, canonical, prepareBoundRequest }) => {
+    const frameworkRoot = path.resolve(__dirname, '../../..');
+    const { prepareExplicitRequest } = require('../../scripts/utils/capability-resolution-entry-input') as typeof import('../../scripts/utils/capability-resolution-entry-input');
+    const { resolveRequestInputs } = require('../../scripts/utils/capability-resolution') as typeof import('../../scripts/utils/capability-resolution');
+    const blueprint = readYaml(canonical);
+    const owner = asRecords(asRecords(blueprint.design_views)[0]!.nodes)[0]!;
+    (blueprint.design_views as BlueprintRecord[]).unshift({ view_id: 'scenarios', nodes: [{ node_id: 'journey', owner: owner.owner, provenance: clone(owner.provenance), verification_refs: clone(owner.verification_refs), acceptance: owner.acceptance }] });
+    delete owner.acceptance;
+    refreshBlueprintFingerprints(blueprint);
+    fs.writeFileSync(canonical, YAML.stringify(blueprint));
+    const design = prepareBoundRequest('doc/reports/scenario-acceptance');
+    const carrier = prepareDesignVerificationRequest(root, frameworkRoot, { phase: 'ut', 'request-file': design.requestFile, 'prepare-request': true });
+    const resolved = resolveRequestInputs(root, frameworkRoot, prepareExplicitRequest({ projectRoot: root, frameworkRoot, phase: 'ut', ...carrier }));
+    const acceptance = resolved.values.acceptance;
+    assert(acceptance?.state === 'resolved', JSON.stringify(acceptance));
+    assert(asRecords((acceptance.value as BlueprintRecord).criteria).map(item => item.id).join() === 'AC-1', JSON.stringify(acceptance.value));
+  }, { automaticStorage: true })));
   results.push(test('B1 public review matches the original user quote across whitespace', () => withPublicSmallBlueprint(({ root, prepareBoundRequest, requestCli }) => {
     const frameworkRoot = path.resolve(__dirname, '../../..');
     const { prepareExplicitRequest } = require('../../scripts/utils/capability-resolution-entry-input') as typeof import('../../scripts/utils/capability-resolution-entry-input');

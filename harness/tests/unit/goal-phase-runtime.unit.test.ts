@@ -6,7 +6,8 @@ import * as path from 'path';
 import { AttendedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, DetachedGoalPhaseExecutor, validateWorkUnitExecutionContext, PHASE_EXECUTION_CONTEXT_FORBIDDEN_FIELDS, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { GoalPhaseRuntime } from '../../scripts/utils/goal-phase-runtime';
 import { readExecutionRequestOriginal, writePhaseExecutionRequestMaterial, type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
-import { __testing_setInvokeAgent, enrichOutcomesWithProjection } from '../../scripts/goal-phase-runtime';
+import { __testing_setInvokeAgent, closeoutPublication, constructionAuthorDomains, enrichOutcomesWithProjection, releasesProductLayer } from '../../scripts/goal-phase-runtime';
+import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 import { projectCanonicalLifecycle } from '../../scripts/utils/goal-canonical-lifecycle';
 import type { HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { recordDesignRepairInvocation } from '../../scripts/utils/design-repair-unattended';
@@ -86,6 +87,7 @@ const cases: Case[] = [                      {
     run: async () => {
       const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
       const saved = observations.readIndependentRequestExpectations;
+      const savedComparison = observations.readIndependentDesignComparison;
       const expected = { source_ref: 'doc/requirement.md', initial_state: 'Card exists',
         action: 'Tap Done on failure', expected_result: 'Add Card page', close_condition: 'Done opens Add Card then Back opens Home' };
       const other = { ...expected, action: 'Request status banner', expected_result: 'Status shown', close_condition: 'Banner displays status' };
@@ -105,10 +107,12 @@ const cases: Case[] = [                      {
         { ownerKind: 'process', action: 'cancel', limit: 0 },
         { ownerKind: 'process', action: 'observe-only', limit: 0 },
         { ownerKind: 'process', action: 'observe-missing', limit: 0 },
-        { ownerKind: 'process', action: 'changed-observations', limit: 3 },
+        // plan 0dad87e7 §5: a reworded or changed counterexample with the same promise status is not progress.
+        { ownerKind: 'process', action: 'changed-observations', limit: 2 },
         { ownerKind: 'process', action: 'authorization-declined', limit: 1 },
-        { ownerKind: 'process', action: 'local-design', limit: 1 },
-        { ownerKind: 'process', action: 'other-design', limit: 1 },
+        { ownerKind: 'process', action: 'local-design', limit: 2 },
+        { ownerKind: 'process', action: 'suffixed-design', limit: 2 },
+        { ownerKind: 'process', action: 'changed-design', limit: 2 },
       ] as const;
       try { for (const scenario of scenarios) {
         const { ownerKind, action, limit } = scenario;
@@ -133,6 +137,11 @@ const cases: Case[] = [                      {
         const events = () => fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row));
         const source = 'app/result.ets';
         const second = 'app/banner.ets';
+        let authorPrompt: string | undefined;
+        // One design comparison item about the design text itself (plan 0dad87e7 real run 8cb57a).
+        Object.assign(observations, { readIndependentDesignComparison: action === 'local-design' ? () => ({ ownership: [], matchesCurrentDesign: true,
+          invokeId: 'comparison-original', findings: [{ expectation: 0, design_ref: 'view:development/node:return', difference: 'The design leaves the return page undefined',
+            close_condition: 'Define the return page as Add Card' }] }) : savedComparison });
         try {
           write('framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'Fixture', project_profile: { name: 'hmos-app' },
             architecture: { outer_layers: [{ id: 'app', can_depend_on: [], intra_layer_deps: 'forbid' }],
@@ -199,11 +208,13 @@ const cases: Case[] = [                      {
             assert(opts?.providerSessionId === 'original-author', 'feedback did not reach the original native identity: '
               + JSON.stringify({ id: opts?.providerSessionId, supplied: offered?.request.context.provider_session_id, prompt: plan.stdin?.split('\n').at(-1) }));
             assert(plan.stdin?.includes(expected.close_condition) && (repairs || plan.stdin.includes('Done opens Bank List')), 'original result and closing observation were omitted');
+            authorPrompt ??= plan.stdin;
             const outcome = action === 'cannot' || action === 'authorization-declined' ? { cannot_continue: [{ expectation: 0,
               attempted: 'Tried the authorized route', reason: 'Missing authority for the shared navigation', responsibility: 'authorization' }] }
               : action.endsWith('design') ? { cannot_continue: [{ expectation: 0, attempted: 'Checked the current flow contract',
                 reason: 'The accepted design itself points to Bank List', responsibility: 'local_design',
-                design_ref: action === 'local-design' ? 'view:development/node:return' : 'view:development/node:unowned' }] } : {};
+                design_ref: action === 'local-design' ? 'view:development/node:return'
+                  : action === 'suffixed-design' ? 'view:development/node:return#AC-1' : 'decision:untyped-choice' }] } : {};
             const text = [{ type: 'thread.started', thread_id: 'original-author' },
               { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(outcome) } },
               { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
@@ -239,14 +250,23 @@ const cases: Case[] = [                      {
               runMode: 'attended', adapter: 'codex', action: 'execute', requestPath: path.resolve(runDir, bound.reference.path) });
             assert(result.status !== 'waiting', JSON.stringify(result));
           } else {
-            assert(first.status === (action === 'repair' || action === 'changed-observations' ? 'complete' : action === 'observe-only' ? 'verified' : 'wait'),
+            assert(first.status === (action === 'repair' ? 'complete' : action === 'observe-only' ? 'verified' : 'wait'),
               `${manifest.requirement}: ${JSON.stringify(first)}`);
-            if (action === 'no-progress') assert(first.noProgress, JSON.stringify(first));
+            if (action === 'no-progress' || action === 'changed-observations') assert(first.noProgress, JSON.stringify(first));
             if (action === 'cannot') assert(first.detail.includes('Missing authority for the shared navigation'), first.detail);
             if (action === 'observe-missing') assert(first.detail.includes('Required device observation did not execute'), first.detail);
-            if (action === 'local-design') assert(first.design?.[0].ref === 'view:development/node:return'
-              && first.design[0].result.expectation.close_condition === expected.close_condition, JSON.stringify(first));
-            if (action === 'other-design') assert(!first.design, 'an out-of-scope design was forwarded to a writer');
+            // plan 0dad87e7 §4.1: a single-result author revises derived design itself; nothing goes to the design owner,
+            // and the unchanged result is bounded by the no-progress guard. CU routing is covered at the construction loop.
+            if (action.endsWith('design')) assert(first.noProgress && !first.design, JSON.stringify(first));
+          }
+          if (action === 'local-design') {
+            // The author is told the design files stay as signed; derived and comparison changes live in the code and local_design.
+            const blueprintFile = path.join(root, 'doc/features/demo/blueprint/component-blueprint.yaml');
+            const prompt = authorPrompt ?? '';
+            assert(prompt.includes(`同版设计 ${blueprintFile}；八章稿 `) && prompt.includes('这两个文件只读，不要改。'), prompt);
+            assert(prompt.includes('独立设计对照中的本单事项按最终候选上的可观察行为关闭；关闭条件里针对设计文字的部分不改设计稿，在实现里落实，并在 local_design 写明怎么落实。')
+              && prompt.includes('view:development/node:return The design leaves the return page undefined；可观察关闭条件 Define the return page as Add Card'), prompt);
+            assert(prompt.includes('按调整后的做法实现，不改蓝图和八章稿文件，只在最终 JSON 的 local_design 列出'), prompt);
           }
           assert(repairs === limit, `${action} used ${repairs} author requests, expected ${limit}`);
           if (action === 'repair') assert(fs.readFileSync(path.join(root, source), 'utf8').includes('Add Card'), 'native author did not make the repair');
@@ -259,7 +279,7 @@ const cases: Case[] = [                      {
           clearFrameworkConfigCache();
           fs.rmSync(root, { recursive: true, force: true });
         }
-      } } finally { Object.assign(observations, { readIndependentRequestExpectations: saved }); }
+      } } finally { Object.assign(observations, { readIndependentRequestExpectations: saved, readIndependentDesignComparison: savedComparison }); }
     },
   },
   {
@@ -583,6 +603,30 @@ const cases: Case[] = [                      {
     },
   },
   {
+    name: '4688c97d DSH readonly patch stays on the launcher side of --json; app arguments stay after it',
+    run: async () => {
+      const { defaultHeadlessInvokePlan, withInvocationAuthorization, withProviderSession } = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const readonlyPatch = path.resolve(frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml');
+      const full = { write_mode: 'full-access' as const, approval_mode: 'never' as const };
+      let sent: HeadlessInvokePlan | undefined;
+      const executor = new DetachedGoalPhaseExecutor(() => ({ plan: defaultHeadlessInvokePlan('deepseek-harness', full, 'source only'), cwd: frameworkRoot }),
+        async plan => { sent = plan; return { exitCode: 0, stdout: '', stderr: '', command: 'dsh' }; });
+      await executor.execute(context({ phase: 'initial-design-expectations', adapter: 'deepseek-harness', frameworkRoot, runDir: path.join(frameworkRoot, 'missing-run') }));
+      assert(sent?.readonlyInvocation === true, 'independent DSH call must carry the readonly patch');
+      const json = sent.argv.indexOf('--json');
+      // Same element order as the visual provider and headless constructions verified on DSH 0.2.2-rc.5.
+      assert(json === sent.argv.length - 1, JSON.stringify(sent.argv));
+      assert(sent.argv.lastIndexOf('--patch') + 1 === json - 1 && sent.argv[json - 1] === readonlyPatch, JSON.stringify(sent.argv));
+      assert(JSON.stringify(sent.argv.slice(1, 3)) === JSON.stringify(['--profile', 'headless']), JSON.stringify(sent.argv));
+      const authorized = withInvocationAuthorization(sent, { authorization: full, executionRole: 'verifier', readonlyInvocation: true });
+      const resumed = withProviderSession(authorized, 'native-1');
+      const appSide = resumed.argv.slice(resumed.argv.indexOf('--json') + 1);
+      assert(JSON.stringify(appSide) === JSON.stringify(['--session-id', 'native-1']), JSON.stringify(resumed.argv));
+      assert(!resumed.argv.slice(resumed.argv.indexOf('--json')).some(arg => arg === '--patch' || arg === '--profile'), 'a launcher option crossed into the app');
+    },
+  },
+  {
     name: 'M2 design invocation originals stay readonly; real end facts preserve completed waiting and failed outcomes without restoring drafts',
     run: () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'design-result-replay-'));
@@ -676,6 +720,75 @@ const cases: Case[] = [                      {
       const unknown = enrichOutcomesWithProjection([outcome], [...history,
         { type: 'phase_halt', phase: 'testing', run_disposition: 'WAITING', run_wait_kind: 'external', probe: 'current_evidence_missing' }])[0];
       assert(unknown.run_disposition === 'WAITING' && unknown.probe === 'current_evidence_missing', 'a later real unknown was cleared by historical PASS');
+    },
+  },
+  {
+    name: '0dad87e7 only an unnamed single-result delivery writes the product layer; protected inputs inside it stay read-only',
+    run: () => {
+      const base = { unit: false, original: true, verifyOnly: false, phases: [] as string[], intake: { control: {} } };
+      assert(releasesProductLayer(base), 'an unnamed single result writes the product layer');
+      assert(releasesProductLayer({ ...base, phases: ['coding', 'ut'] }), 'requested coding with its checks still writes the product layer');
+      const kept: Array<[string, Parameters<typeof releasesProductLayer>[0]]> = [
+        ['a CU', { ...base, unit: true }],
+        ['a request outside the original delivery', { ...base, original: false }],
+        ['verification only', { ...base, verifyOnly: true }],
+        ['review only', { ...base, phases: ['review'] }],
+        ['design only', { ...base, intake: { control: {}, design_intent: { design_only: true } } }],
+        ['an exempt request', { ...base, intake: { control: { exempt: true } } }],
+        ['named files', { ...base, intake: { control: {}, explicit_targets: ['src/a.ets'] } }],
+        ['named targets', { ...base, intake: { control: {}, targets: ['src/a.ets'] } }],
+      ];
+      for (const [why, input] of kept) assert(!releasesProductLayer(input), `${why} keeps the original boundary`);
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'released-write-')));
+      try {
+        for (const file of ['src/pages/Home.ets', 'src/feature/requirement.md', 'doc/requirement.md']) {
+          fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+          fs.writeFileSync(path.join(root, file), 'x');
+        }
+        const may = (file: string) => workUnitMayWritePath({ projectRoot: root, feature: 'demo', phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+          executionRole: 'author', protectedRoots: ['src', 'doc'], immutableInputPaths: ['doc/requirement.md', 'src/feature/requirement.md'],
+          domains: [{ owner: 'work-unit-author', kind: 'source', path: 'src', match: 'prefix', source: 'current authorized work unit' }] }, file);
+        assert(may('src/pages/Home.ets'), 'an existing page in the product layer is writable');
+        assert(may('src/pages/Added.ets'), 'a new file in the product layer is writable');
+        assert(!may('src/feature/requirement.md'), 'a protected input inside the product layer stays read-only');
+        assert(!may('doc/requirement.md'), 'outside the product layer stays read-only');
+        // A declared layer with no directory yet still takes the author's first file in it; a named file stays exact;
+        // the ad-hoc staging directory takes the author's self-check steps and scratch.
+        const domains = constructionAuthorDomains(root, 'work-unit-author', ['src', 'feature', 'doc/requirement.md'], ['src', 'feature'], []);
+        assert(domains.map(domain => domain.match).join() === 'prefix,prefix,exact,prefix', 'a named file stays exact, the ad-hoc staging directory is a prefix');
+        const mayIn = (file: string) => workUnitMayWritePath({ projectRoot: root, feature: 'demo', phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+          executionRole: 'author', protectedRoots: ['src', 'doc', 'feature'], immutableInputPaths: [], domains }, file);
+        assert(!fs.existsSync(path.join(root, 'feature')) && mayIn('feature/pages/First.ets'), 'a declared layer not yet on disk is writable');
+        assert(mayIn('src/pages/Added.ets') && !mayIn('doc/other.md'), 'other domains keep their match');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
+  {
+    // Real shape (plan 0dad87e7 run 6): a Goal started from its manifest requirement has no native intake, hence no
+    // publication plan; its verified single result used to stop for a human at the archive closeout.
+    name: '0dad87e7 a verified single result completes without an archive closeout unless the accepted user asked to publish',
+    run: async () => {
+      const manifest = { feature: 'demo', run_id: 'run-1', report_dir: 'doc/features/demo/goal-runs/run-1' } as InitialDesignGoalManifest;
+      const deliver = async (plan: { mode: string } | undefined) => {
+        const runtime = new GoalPhaseRuntime({}) as unknown as {
+          constructWorkUnit: () => Promise<{ status: string; detail: string }>;
+          continueRequestConstruction: (...args: unknown[]) => Promise<unknown>;
+        };
+        runtime.constructWorkUnit = async () => ({ status: 'complete', detail: 'every expectation satisfied on the current candidate' });
+        const events: Array<Record<string, unknown>> = [];
+        let archives = 0;
+        const result = await runtime.continueRequestConstruction(manifest, '/project', '/project/framework', {}, {}, undefined,
+          (event: Record<string, unknown>) => { events.push(event); return undefined; }, () => 9,
+          closeoutPublication(plan, async () => { archives++; return 2; }));
+        return { result, archives, end: events.find(event => event.type === 'run_end') };
+      };
+      for (const plan of [undefined, { mode: 'none' }]) {
+        const { result, archives, end } = await deliver(plan);
+        assert(result === 0 && archives === 0 && end?.status === 'COMPLETED' && end.completion_target === 'request',
+          `no requested archive completes the run: ${JSON.stringify({ plan, result, archives, end })}`);
+      }
+      const archived = await deliver({ mode: 'archive' });
+      assert(archived.archives === 1 && archived.result === 2 && !archived.end, `a requested archive still closes out first: ${JSON.stringify(archived)}`);
     },
   },
 ];

@@ -1,12 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import type { GoalRunEvent } from './goal-runner-phase';
 import { realProjectPath } from './project-relative-path';
+import { featurePhaseReportsDir } from '../../config';
 import { killProcessTree } from './agent-invoke';
 import { readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
-import { extractDerivedPlanCases, parsePlannedStepsFromCell } from './derived-hylyre-plan';
+import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type RequestDeviceCase } from './derived-hylyre-plan';
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
 import type { CheckResult } from './types';
 import { extractTrailingJsonObject } from './usage-capture';
@@ -16,7 +17,8 @@ export interface WorkUnitToolOperation {
   test_targets?: string[];
   test_plan?: string;
   cases?: string;
-  device_plan?: string;
+  /** Cases the independent verifier wrote; the runner renders the provider's plan from them. */
+  device_plan?: RequestDeviceCase[];
   visual_checks?: Array<{ case_id: string; reference: string }>;
 }
 export interface WorkUnitToolObservation {
@@ -51,8 +53,22 @@ interface Input {
   emit(event: Record<string, unknown>): void;
 }
 
-export function workUnitToolRoot(projectRoot: string, runId: string): string {
-  return path.join(projectRoot, 'doc', 'reports', 'request', `goal-${runId}`);
+/** Work-unit report phases; their output trees are results, never candidate input. */
+export const WORK_UNIT_REPORT_PHASES = ['compile', 'ut', 'testing', 'review'] as const;
+
+/** A result lives with the request or CU it verifies, whatever transport ran it. Run and invocation ids keep executions apart. */
+export function workUnitToolDir(projectRoot: string, feature: string, runId: string, operation: string, invokeId: string): string {
+  return path.join(featurePhaseReportsDir(projectRoot, feature, operation), `${runId}-${invokeId}`);
+}
+
+/** Each execution's own issued outputs. Its inputs (author plans, cases) stay the author's; changing them only ends the evidence's currency. */
+export function issuedToolOutputs(projectRoot: string, feature: string, runId: string, events: readonly GoalRunEvent[]): string[] {
+  return events.flatMap(event => {
+    const tool = event.type === 'harness_end' ? event.work_unit_tool_result : undefined;
+    if (!tool) return [];
+    const own = path.relative(projectRoot, workUnitToolDir(projectRoot, feature, runId, tool.operation, tool.invoke_id)).split(path.sep).join('/') + '/';
+    return tool.evidence.map(file => file.path).filter(file => file.startsWith(own));
+  });
 }
 
 export function currentWorkUnitFiles(root: string, authorized: readonly string[]): string[] {
@@ -69,6 +85,38 @@ export function currentWorkUnitFiles(root: string, authorized: readonly string[]
   }
   for (const file of authorized) visit(file);
   return [...targets].sort();
+}
+
+/** UT modules of the authorized work. A planned file not yet written belongs to its module already: modules are path prefixes. */
+export function unitTestModules(root: string, frameworkRoot: string, authorized: readonly string[]): string[] {
+  const planned = authorized.filter(file => !fs.lstatSync(path.resolve(root, file), { throwIfNoEntry: false }));
+  return readRequestExecutionInputs(root, frameworkRoot, 'ut', [...currentWorkUnitFiles(root, authorized), ...planned])?.scope ?? [];
+}
+
+/**
+ * When the request asks for UT, test files in the UT modules of the authorized files are the author's to write
+ * (user ruling 2026-12-08): existing tests and profile-recognized registrations exactly, new files only in a
+ * directory that holds nothing but tests. Derived from the project on each launch, never from the design.
+ */
+export function requestedUnitTestWrites(root: string, frameworkRoot: string, modules: readonly string[],
+  isTest: (file: string) => boolean, requested: readonly string[]): Array<{ path: string; match: 'exact' | 'prefix' }> {
+  if (!requested.includes('ut') || !modules.length) return [];
+  const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...modules],
+    { cwd: root, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (git.status !== 0) return [];
+  const files = git.stdout.split('\0').filter(Boolean);
+  let registrations: string[] = [];
+  try {
+    const { loadFrameworkConfig } = require('../../config') as typeof import('../../config');
+    const { loadResolvedProfile } = require('../../profile-loader') as typeof import('../../profile-loader');
+    const { dispatchRequestTargetProbe } = require('../../capability-registry') as typeof import('../../capability-registry');
+    registrations = dispatchRequestTargetProbe(loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot), 'ut', root, files.filter(isTest)).registrationFiles;
+  } catch { /* Without a readable profile only named test files are recognized. */ }
+  const tests = [...new Set([...files.filter(isTest), ...registrations])];
+  const dirs = [...new Set(tests.map(file => path.posix.dirname(file)))]
+    .filter(dir => files.every(file => path.posix.dirname(file) !== dir || tests.includes(file)));
+  return [...dirs.sort().map(dir => ({ path: dir, match: 'prefix' as const })),
+    ...tests.filter(file => !dirs.includes(path.posix.dirname(file))).sort().map(file => ({ path: file, match: 'exact' as const }))];
 }
 
 function toolPaths(root: string, files: readonly string[]): WorkUnitToolObservation['evidence'] {
@@ -198,12 +246,49 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const executed = code !== null && !!binding && (operation === 'compile' ? report.execution?.executed === true
     : reachedTests && ['PASS', 'FAIL'].includes(assertion?.status ?? ''));
   const successful = executed && code === 0 && (operation === 'compile' ? report.execution?.exitCode === 0 : assertion?.status === 'PASS');
-  const compileFailures = operation === 'compile' ? report.checks?.filter(check => isBlockingCheck(check)).map(check => check.details).join('；') : undefined;
+  const blocking = [...new Set(report.checks?.filter(check => isBlockingCheck(check)).map(check => check.details).filter(Boolean))].join('；');
+  const compileFailures = operation === 'compile' ? blocking : undefined;
   const conclusive_failure = executed && !unbound && (operation === 'compile'
     ? !!report.execution?.exitCode || !!compileFailures : assertion?.status === 'FAIL');
+  const counts = assertion?.details.match(/total=(\d+), failed=(\d+)/);
+  const untested = (report.checks ?? []).filter(check => check.id === 'request_device_acceptance' && check.status === 'WARN')
+    .map(check => (check.structured as { acceptance_id?: string } | undefined)?.acceptance_id).filter(Boolean);
+  const unlinked = (report.checks ?? []).flatMap(check => {
+    const row = (check.structured as { request_device_case?: { tc_id?: string; unlinked_acceptance_ids?: string[] } } | undefined)?.request_device_case;
+    return row?.unlinked_acceptance_ids?.length ? [`${row.tc_id} 的 ${row.unlinked_acceptance_ids.join('、')} 未关联到该承诺`] : [];
+  });
+  const unsourced = (report.checks?.find(check => check.id === 'request_expectation_source')?.structured as { missing_sources?: string[] } | undefined)?.missing_sources ?? [];
+  const notes = [subject.tests.length ? `目标 ${subject.tests.join('、')}` : '', untested.length ? `本次未测 ${untested.join('、')}` : '',
+    unsourced.length ? `缺来源断言（导航）${unsourced.join('、')}` : '', ...unlinked].filter(Boolean);
+  const ran = counts ? `本次 ${Number(counts[1]) - Number(counts[2])}/${counts[1]} 通过` : assertion?.details;
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
-    detail: `${operation} ${executed ? assertion?.details ?? (compileFailures || '已执行') : '缺完整或当前可比的真实执行'}；原件 ${reference}`,
+    detail: `${operation} ${executed ? ran ?? (compileFailures || '已执行') : `缺完整或当前可比的真实执行${blocking ? `：${blocking}` : ''}`}${notes.map(note => `；${note}`).join('')}；原件 ${reference}`,
     evidence, ...(reachedTests ? { observations: originals } : {}) };
+}
+
+/**
+ * Why a selected tool would run empty or be refused before it starts. The runner returns these to the verifier
+ * that chose the tool (plan 0dad87e7 §4.2, §5), never to the product author.
+ */
+export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToolOperation): string[] {
+  if (tool.operation === 'ut') return tool.test_targets?.length ? [] : ['ut 没有 test_targets：请选择本工作单元实际可执行的单测文件。'];
+  if (tool.operation !== 'testing') return [];
+  if (!tool.device_plan?.length && !tool.test_plan) return ['testing 没有用例：在 testing 项下给 device_plan 用例，或用 test_plan 指定现有用例文件。'];
+  let plan: string;
+  try {
+    plan = tool.device_plan?.length ? renderRequestDevicePlan(tool.device_plan)
+      : fs.readFileSync(realProjectPath(projectRoot, tool.test_plan!, 'independent device test plan'), 'utf8');
+  } catch (error) { return [(error as Error).message]; }
+  const rows = extractDerivedPlanCases(plan);
+  if (tool.device_plan?.length && rows.length !== tool.device_plan.length) return ['用例 id 须形如 TC-1，且每条用例都要有 id。'];
+  const sensitive = rows.filter(row => {
+    const steps = parsePlannedStepsFromCell(row.steps_raw);
+    return steps.ok && steps.steps.some(step => 'clear_app' in step || 'uninstall' in step || 'shell' in step
+      || /^(?:clear_app|uninstall|shell)$/.test(String((step.action as { type?: unknown } | undefined)?.type ?? '')));
+  }).map(row => `${row.tc_id}：设备操作涉及清除数据、卸载或 shell，需要走具备明确授权的设备操作入口。`);
+  const unmatched = (tool.visual_checks ?? []).filter(item => !rows.some(row => row.tc_id === item.case_id))
+    .map(item => `visual_checks 的 ${item.case_id} 不在本次用例里：参考图 ${item.reference} 要绑定到本计划中到达该界面的用例。`);
+  return [...requestDevicePlanProblems(plan), ...sensitive, ...unmatched];
 }
 
 export function workUnitToolCurrent(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation): boolean {
@@ -219,8 +304,8 @@ async function executeTool(input: Input, invokeId: string, args: string[], log: 
   for (const key of Object.keys(env)) if (/^MAISON_(GOAL_|FEATURE|CURRENT_PHASE|PHASE_|RUN_ID|ORCHESTRATION)/i.test(key)
     && !Object.prototype.hasOwnProperty.call(input.visualEnv, key)) delete env[key];
   env.TS_NODE_PROJECT = path.join(input.frameworkRoot, 'harness', 'tsconfig.json');
-  if (input.originRequest) env.MAISON_WORK_UNIT_TOOL = JSON.stringify({ feature: input.feature, runId: input.runId, invokeId });
-  else delete env.MAISON_WORK_UNIT_TOOL;
+  // Names the exact execution directory the runner chose; only an origin request makes the process a managed request tool.
+  env.MAISON_WORK_UNIT_TOOL = JSON.stringify({ feature: input.feature, runId: input.runId, invokeId });
   const child = spawn(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), ...args], {
     cwd: input.projectRoot, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -261,7 +346,7 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
   if (!input.allowed.includes(operation)) return { ...outcome, detail: `当前原请求未授权 ${operation} 操作。` };
   const { projectRoot, frameworkRoot } = input;
   const relative = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
-  const dir = realProjectPath(projectRoot, relative(path.join(workUnitToolRoot(projectRoot, input.runId), invokeId)), 'independent report directory');
+  const dir = realProjectPath(projectRoot, relative(workUnitToolDir(projectRoot, input.feature, input.runId, operation, invokeId)), 'independent report directory');
   const args = ['--project-root', projectRoot, '--report-dir', relative(dir)];
   const bound = input.originRequest && fs.existsSync(path.resolve(projectRoot, input.originRequest));
   if (input.originRequest && !bound) return { ...outcome, detail: '原工作单元请求原件尚不可读。' };
@@ -272,7 +357,8 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
   try {
     const scopedTargets = currentWorkUnitFiles(projectRoot, input.targets);
     if (!scopedTargets.length) throw new Error('当前获准作用域缺少可供工具核对的文件。');
-    for (const target of scopedTargets) args.push('--target', target);
+    // A managed tool reads its targets from the signed start below; listing a whole released layer here could overflow the command line.
+    if (!bound) for (const target of scopedTargets) args.push('--target', target);
     if (operation === 'ut') {
       for (const test of input.tool.test_targets ?? []) args.push('--test-target', relative(realProjectPath(projectRoot, test, 'independent unit test')));
       if (input.tool.test_targets?.length === 0 || !input.tool.test_targets) throw new Error('请选择本工作单元实际可执行的单测文件。');
@@ -296,21 +382,13 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
     }
     if (operation === 'testing') {
       if (!bound) throw new Error('设备实际执行需要当前原请求和候选包绑定。');
-      const testPlan = input.tool.device_plan ? path.join(dir, 'independent-test-plan.md')
-        : input.tool.test_plan ? realProjectPath(projectRoot, input.tool.test_plan, 'independent device test plan') : undefined;
-      if (!testPlan) throw new Error('缺独立方选定的设备操作及断言。');
-      const plan = input.tool.device_plan ?? fs.readFileSync(testPlan, 'utf8');
-      for (const row of extractDerivedPlanCases(plan)) {
-        const steps = parsePlannedStepsFromCell(row.steps_raw);
-        if (!steps.ok) throw new Error(steps.error);
-        if (steps.steps.some(step => 'clear_app' in step || 'uninstall' in step || 'shell' in step
-          || /^(?:clear_app|uninstall|shell)$/.test(String((step.action as { type?: unknown } | undefined)?.type ?? '')))) {
-          throw new Error('设备操作涉及清除数据、卸载或 shell，需要走具备明确授权的设备操作入口。');
-        }
-      }
-      if (input.tool.device_plan) {
+      const problems = workUnitSelectionProblems(projectRoot, input.tool);
+      if (problems.length) throw new Error(problems.join('；'));
+      const testPlan = input.tool.device_plan?.length ? path.join(dir, 'independent-test-plan.md')
+        : realProjectPath(projectRoot, input.tool.test_plan!, 'independent device test plan');
+      if (input.tool.device_plan?.length) {
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(testPlan, input.tool.device_plan, { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(testPlan, renderRequestDevicePlan(input.tool.device_plan), { encoding: 'utf8', flag: 'wx' });
       }
       args.push('--test-plan', relative(testPlan));
       declaredInputs.push(relative(testPlan));
@@ -335,9 +413,13 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
     const settledWithinGrant = !input.signal?.aborted && (!input.deadline || Date.parse(input.deadline) > Date.now());
     Object.assign(outcome, readToolObservation(input, invokeId, dir, subject, settledWithinGrant ? code : null));
   } catch (error) {
-    outcome.detail = (error as Error).message;
+    // A tool that wrote no report still said why; its last output line reaches the author and verifier, not only the log.
+    const log = path.join(dir, 'invocation.log');
+    const said = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1) : undefined;
+    outcome.detail = [(error as Error).message, said && `工具输出最后一行：${said.slice(0, 300)}`].filter(Boolean).join('；');
     outcome.evidence = toolPaths(projectRoot, [relative(path.join(dir, 'invocation.log'))]);
   }
   if (emitted) input.emit({ type: 'harness_end', ...facts, work_unit_tool_result: outcome });
+  (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(projectRoot, input.feature);
   return outcome;
 }

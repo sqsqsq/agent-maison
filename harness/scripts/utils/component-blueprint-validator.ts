@@ -130,6 +130,19 @@ function requestSourceIssues(blueprint: BlueprintRecord, context: ComponentBluep
     issue('component_blueprint_schema_invalid', '$.discovery.inputs.current_scope_items', `原request来源没有完整保留：${item.source_ref}`));
 }
 
+/** A design built without CUs is constructed through the request selection; content it cannot merge goes back to the design author. */
+export function requestContentMergeIssues(blueprint: BlueprintRecord): BlueprintIssue[] {
+  const out: BlueprintIssue[] = [];
+  // Every disagreement in one pass, each with the design nodes that declare it, so one author round can settle them all.
+  (require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection')).selectBlueprintRequestContent(blueprint, error => {
+    const where = ((error as { locations?: Array<{ target: { view_id?: string; id: string }; field: string }> }).locations ?? [])
+      .map(({ target, field }) => `${target.view_id ? `${target.view_id}/` : ''}${target.id}#${field}`);
+    const found = issue('component_blueprint_schema_invalid', '$.design_views', `typed内容不能确定消费：${(error as Error).message}${where.length ? `（声明处：${where.join('、')}）` : ''}；同一对象只在一个节点声明，或各处内容完全一致。`);
+    if (!out.some(known => known.message === found.message)) out.push(found);
+  });
+  return out;
+}
+
 function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const invalid = (at: string, message: string): void => { out.push(issue('component_blueprint_schema_invalid', at, message)); };

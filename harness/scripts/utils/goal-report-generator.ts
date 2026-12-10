@@ -750,5 +750,6 @@ export function writeGoalReport(
     }).trimEnd() + '\n\n' + featureReviewCoverageDisclosure(projectRoot, report.feature) + '\n',
     'utf-8',
   );
+  (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(projectRoot, report.feature);
   return { jsonPath, mdPath };
 }

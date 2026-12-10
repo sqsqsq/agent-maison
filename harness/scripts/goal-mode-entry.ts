@@ -846,7 +846,7 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
     const view = completedProjection?.feature === original.feature && completedProjection.run_id === original.run_id
       ? completedProjection : projectInitialDesignDelivery({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot, manifest: original });
     const status = view.complete ? 'completed' : exitCode === 3 || view.recovery?.run_disposition === 'WAITING' ? 'waiting' : 'fused';
-    const result = { status, exit_code: exitCode, halt_reason: view.halt_reason, recovery: view.recovery,
+    const result = { status, exit_code: exitCode, halt_reason: view.halt_reason, ...(view.interruption ? { interruption: view.interruption } : {}), recovery: view.recovery,
       issues: view.issues, current: view.current, next_action: view.next_action };
     return { type: 'goal_session_result', run_id: original.run_id, exit_code: status === 'waiting' ? 0 : exitCode, report_dir: runDir, log: controlLog,
       result, ...(view.recovery ? { recovery: view.recovery } : {}), ...(view.complete ? {} : { next_command: command('--next'), status_line: foregroundWaiting }) };

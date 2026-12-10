@@ -24,7 +24,9 @@ import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as YAML from 'yaml';
 import { buildGoalManifestFromInput, writeGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
-import { GoalPhaseRuntime, __testing_setDetachSpawn } from '../../scripts/goal-phase-runtime';
+import { GoalPhaseRuntime, __testing_setDetachSpawn, constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
+import { STEPS_FILE_CONTRACT } from '../../scripts/utils/adhoc-derive-helpers';
+import { authorChanges, authorToolTargets } from '../../scripts/utils/work-unit-completion';
 import { junctionSessionCli } from '../utils/session-recovery-cli';
 import { reconcileGuardianOwnership } from '../../scripts/utils/goal-containment-reconcile';
 import { invokeAgentHeadless as nativeInvokeAgentHeadless } from '../../scripts/utils/agent-invoke';
@@ -742,7 +744,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     } finally { f.cleanup(); }
   },
 }, {
-  name: 'historical handback without a preimage uses its accepted current product without replay',
+  name: 'historical handback without a preimage keeps its accepted product; preparing a follow-up neither replays it nor waits in transport',
   run() {
     const f = fixture();
     try {
@@ -761,8 +763,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
       const runtime = new GoalPhaseRuntime();
       fs.writeFileSync(path.join(f.root, 'parallel.txt'), 'another request\n');
       const duplicate = runtime.prepareExecutionContext(context);
-      assert('status' in duplicate && duplicate.status === 'waiting' && duplicate.details?.includes('沿原交回验证当前成果'));
-      assert(!duplicate.details?.includes('恢复该原观察'));
+      assert(!('status' in duplicate), 'whether to send work back is the coordinator decision; transport prepares it (plan 0dad87e7 §3.1)');
       fs.writeFileSync(path.join(f.root, 'src/value.ts'), 'current related correction\n');
       assert(!('status' in runtime.prepareExecutionContext(context)), 'an actual related change can be reassessed on current material');
       assert.equal(sessionEvents(f.runDir).filter(event => event.type === 'agent_invoke_start').length, 1);
@@ -796,6 +797,58 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
         const rows = (violation as { violations?: Array<{ authority_confirmed?: boolean }> } | undefined)?.violations;
         assert.equal(rows?.some(row => row.authority_confirmed === true) ?? false, native);
         assert.equal(fs.readFileSync(path.join(f.root, 'parallel.ts'), 'utf8'), 'current user bytes\n');
+      } finally { f.cleanup(); }
+    }
+  },
+}, {
+  name: '0dad87e7 the construction author may keep self-check steps and scratch in the ad-hoc staging directory; they are neither owned nor a tool target, scratch elsewhere stays refused',
+  run() {
+    const steps = STEPS_FILE_CONTRACT.recommended_write_path;
+    const staging = path.posix.dirname(steps);
+    const strays = ['doc/features/demo/tmp/steps.json', 'doc/features/_adhoc/other.json'];
+    for (const scenario of ['removed', 'kept', ...strays]) {
+      const f = fixture();
+      try {
+        Object.assign(f.context, { phase: 'work-unit-author', adapter: 'deepseek-harness' });
+        const report = { ...f.report, phase: 'work-unit-author' };
+        // The production construction-author window: whole project, author domains from the runtime's own function.
+        const boundary: PhaseWriteBoundaryResolution = { ...f.boundary, executionRole: 'author', protectedRoots: fs.readdirSync(f.root),
+          domains: constructionAuthorDomains(f.root, 'work-unit-author', ['src'], ['src'], []) };
+        const snapshotOptions = { wholeProject: true, strictRead: true };
+        f.start();
+        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', purpose: 'author', timeoutMs: 60_000, gateTimeoutMs: 30_000,
+          cleanupReserveMs: 500, preSnapshot: capturePhaseInvocationSnapshot(boundary, snapshotOptions), writeBoundary: boundary, snapshotOptions, emit: f.emit });
+        f.bind(issued);
+        const scratch = scenario === 'removed' ? [steps] : scenario === 'kept' ? [steps, `${staging}/second-path-steps.json`] : [scenario];
+        const written = ['src/value.ts', ...scratch];
+        fs.writeFileSync(path.join(f.root, 'src/value.ts'), 'author result\n');
+        for (const file of scratch) {
+          fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
+          fs.writeFileSync(path.join(f.root, file), '[{"touch":{"by_id":"complete_btn"}}]\n');
+        }
+        // A UI dump the author's own command left beside them: on disk, with no native write record.
+        if (scenario === 'kept') fs.writeFileSync(path.join(f.root, staging, 'dump-current.json'), '{"tree":[]}\n');
+        if (scenario === 'removed') fs.rmSync(path.join(f.root, steps));
+        // deepseek-harness stream shape: write tool with an absolute file_path, then its completed result.
+        fs.writeFileSync(path.join(f.runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), written.flatMap((file, i) => [
+          { type: 'tool_call', callId: `call_${i}`, tool: 'write', input: { content: 'x', file_path: path.join(f.root, file) } },
+          { type: 'tool_result', callId: `call_${i}`, status: 'completed', result: `<path>${path.join(f.root, file)}</path>\nCreated file` },
+        ]).map(row => JSON.stringify(row)).join('\n') + '\n');
+        acceptSessionExecution({ runDir: f.runDir, issued, report, emit: f.emit });
+        const events = sessionEvents(f.runDir);
+        const status = acceptedSessionReport(f.runDir, issued)?.event.status;
+        const violations = (events.find(event => event.type === 'phase_write_violation') as { violations?: Array<{ path: string }> } | undefined)?.violations ?? [];
+        if (strays.includes(scenario)) {
+          assert.equal(status, 'failed', `${scenario} is outside the author window`);
+          assert.deepEqual(violations.map(row => row.path), [scenario]);
+          continue;
+        }
+        assert.equal(status, 'passed', `${scenario}: ${JSON.stringify(violations)}`);
+        const owned = (events.find(event => event.type === 'phase_write_observed') as { owned?: Array<{ path: string }> } | undefined)?.owned ?? [];
+        assert.deepEqual(owned.map(row => row.path), ['src/value.ts'], `${scenario}: staging files are not a product change`);
+        // One reading feeds the tool targets, the verifier's read-through list and the candidate's observed files.
+        assert.deepEqual(authorChanges(f.root, events).map(row => row.path), ['src/value.ts'], `${scenario}: staging files are not an author change`);
+        assert.deepEqual(authorToolTargets(f.root, events), ['src/value.ts'], `${scenario}: staging files are not a tool target`);
       } finally { f.cleanup(); }
     }
   },

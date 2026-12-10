@@ -10,6 +10,7 @@ import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-
 import { questioningOriginalRef } from '../../scripts/utils/blueprint-questioning';
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
+import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
 import { deliverDesignPublication, describeDesignPublication, publicationConstructionReleased } from '../../scripts/utils/design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -568,6 +569,12 @@ const cases = [
           emit({ type: 'agent_invoke_start', phase: 'design-repair-author', invoke_id: invokeId, purpose, handoff_request: issued.reference });
           const draft = YAML.parse(fs.readFileSync(draftFile, 'utf8'));
           draft.design_views[0].nodes[0].acceptance.criteria[0].expected_result = '重新打开后可见已保存的最近使用状态';
+          // A device-preparation declaration left in place does not hold a no-CU repair open (plan 0dad87e7 §3.2a).
+          const unitRow = (draft.design_views as Array<{ nodes?: Array<{ acceptance?: { criteria?: Array<Record<string, unknown>> } }> }>)
+            .flatMap(view => view.nodes ?? []).flatMap(node => node.acceptance?.criteria ?? []).find(row => row.ut_layer === 'unit');
+          assert(unitRow, JSON.stringify(draft.design_views[0].nodes[0].acceptance));
+          unitRow.device_focus = '设备上再看一遍';
+          assert(blueprintDeclaredAcceptanceIssues(root, blueprintId, draft).length);
           fs.writeFileSync(draftFile, YAML.stringify(draft));
           fs.writeFileSync(path.join(invocationDir, 'agent-events.jsonl'), JSON.stringify({ type: 'result', subtype: 'success',
             session_id: native, result: '已修正验收真源。' }) + '\n');

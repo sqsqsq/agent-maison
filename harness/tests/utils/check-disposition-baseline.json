@@ -332,7 +332,6 @@
     },
     "harness/scripts/utils/request-phase.ts": {
       "literal_ids": [
-        "request_expectation_source",
         "request_test_execution"
       ],
       "dynamic_count": 1

@@ -536,17 +536,23 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
 }
 
 /** Request designs share typed content with CU projection, without inventing a CU or canonical identity. */
-export function selectBlueprintRequestContent(blueprint: BlueprintRecord): { selected: BlueprintContentLocation[]; acceptance?: BlueprintRecord; contracts?: BlueprintRecord; useCases?: BlueprintRecord } {
-  const methods = blueprintMethodProjection(blueprint);
-  const selected: BlueprintContentLocation[] = asRecords(blueprint.design_views).filter(view => view.view_id === 'development')
-    .flatMap(view => asRecords(view.nodes).filter(node => node.acceptance !== undefined || node.contracts !== undefined || node.use_cases !== undefined)
-      .map(node => {
-        const ref = { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind: 'node' as const, view_id: 'development', id: String(getId(node, 'node_id') ?? '') } };
-        const target = structuredClone(node);
-        methods.expand(target, blueprintRefAddress(ref), methodContentError);
-        return { ref, target };
-      }));
-  return { selected, acceptance: mergeBlueprintTargetContent(selected, 'acceptance'), contracts: mergeBlueprintTargetContent(selected, 'contracts'), useCases: mergeBlueprintTargetContent(selected, 'use_cases') };
+export function selectBlueprintRequestContent(blueprint: BlueprintRecord, onError?: (error: unknown) => void): { selected: BlueprintContentLocation[]; acceptance?: BlueprintRecord; contracts?: BlueprintRecord; useCases?: BlueprintRecord } {
+  const attempt = <T>(read: () => T): T | undefined => {
+    try { return read(); } catch (error) { if (!onError) throw error; onError(error); return undefined; }
+  };
+  const methods = attempt(() => blueprintMethodProjection(blueprint));
+  // Typed content sits on the design target that owns it (acceptance on scenario/logical nodes or runtime flows, contracts on development nodes); a request without CUs reads every such target.
+  const selected: BlueprintContentLocation[] = asRecords(blueprint.design_views).flatMap(view => [
+    ...asRecords(view.nodes).map(row => ({ kind: 'node' as const, id: getId(row, 'node_id'), row })),
+    ...asRecords(view.runtime_data_flows).map(row => ({ kind: 'flow' as const, id: getId(row, 'flow_id'), row })),
+  ].filter(({ row }) => row.acceptance !== undefined || row.contracts !== undefined || row.use_cases !== undefined)
+    .map(({ kind, id, row }) => {
+      const ref = { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind, view_id: String(view.view_id ?? ''), id: String(id ?? '') } };
+      const target = structuredClone(row);
+      methods?.expand(target, blueprintRefAddress(ref), issue => { attempt(() => methodContentError(issue)); });
+      return { ref, target };
+    }));
+  return { selected, acceptance: mergeBlueprintTargetContent(selected, 'acceptance', onError), contracts: mergeBlueprintTargetContent(selected, 'contracts', onError), useCases: mergeBlueprintTargetContent(selected, 'use_cases', onError) };
 }
 
 /** Request subject consumes the same typed design; only the canonical CU branch needs design_refs. */
@@ -558,15 +564,22 @@ export function deriveRequestBlueprintSkillInput(projectRoot: string, request: i
     const { prepareDesignRequest } = require('./automatic-request') as typeof import('./automatic-request');
     const source = prepareDesignRequest({ projectRoot, frameworkRoot, blueprintId: request.blueprint.ref.blueprint_id,
       requestFile: path.relative(projectRoot, request.origin_request), readonly: true });
-    if (!source.intake && !request.managed_tool || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
-    const resolved = resolveComponentBlueprintRef(projectRoot, request.blueprint.ref, undefined,
-      { requestIntake: source.intake, requestSourceItems: source.currentScopeItems });
+    // A managed tool or the author's own check reads only its acceptance, contracts and identity, as its preparation did
+    // (plan 0dad87e7 §3.2b); design problems unrelated to them do not decide whether it runs. Either may come from a Goal
+    // started without a native session, which has no intake.
+    const narrow = !!request.managed_tool || !!request.author_check;
+    if (!source.intake && !narrow || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
+    const resolved = narrow
+      ? resolveComponentBlueprintRefFromLoaded(loadCanonicalBlueprint(projectRoot, request.blueprint.ref.blueprint_id), request.blueprint.ref)
+      : resolveComponentBlueprintRef(projectRoot, request.blueprint.ref, undefined,
+        { requestIntake: source.intake, requestSourceItems: source.currentScopeItems });
     for (const file of [resolved.canonicalPath, ...blueprintSourceRefFiles(projectRoot, resolved.blueprint)]) dependencies.push({ path: file, exists: fs.existsSync(file), sha256: fs.existsSync(file) ? digest(file) : null, role: 'artifact' });
     const feature = request.managed_tool?.changeUnitFeature;
     const unit = feature ? parseChangeUnitFeatureId(feature) : undefined;
+    const onError = narrow ? toolReadError : undefined;
     const selected = unit ? selectBlueprintSkillContent(resolved.blueprint,
-      asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit))
-      : selectBlueprintRequestContent(resolved.blueprint);
+      asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit), onError)
+      : selectBlueprintRequestContent(resolved.blueprint, onError);
     const acceptance = selected.acceptance && structuredClone(selected.acceptance);
     if (acceptance) {
       const criteria = asRecords(acceptance.criteria);
@@ -1419,4 +1432,31 @@ export function diagnoseDesignAuthority(projectRoot: string, frameworkRoot: stri
 function sameLocatedAuthority(left: DesignAuthorityFinding, right: DesignAuthorityFinding): boolean {
   return !!left.locations?.length && !!right.locations?.length && canonical(left.locations) === canonical(right.locations)
     && canonical(left.codes) === canonical(right.codes) && canonical(left.artifacts) === canonical(right.artifacts);
+}
+
+/** A conflict located only in typed content the tools do not read (use cases) does not stop them; any other still throws. */
+function toolReadError(error: unknown): void {
+  if (!(error instanceof BlueprintContentError) || !error.locations.length
+    || error.locations.some(location => !String(location.field ?? '').startsWith('use_cases'))) throw error;
+}
+
+/**
+ * What a managed tool and the request write boundary actually read from the design: acceptance ids, contracts.files,
+ * the containers that hold them and the identity fields. A whole-design validation is not their precondition
+ * (plan 0dad87e7 §3.2b/c); a read failure still throws.
+ */
+export function readBlueprintToolContent(blueprint: BlueprintRecord, cu?: ChangeUnitArtifact): { acceptance?: BlueprintRecord; contractFiles: string[] } {
+  for (const key of ['component_id', 'source_fingerprint'] as const) {
+    if (typeof blueprint[key] !== 'string' || !blueprint[key]) throw new Error(`蓝图身份字段 ${key} 不可读`);
+  }
+  if (!Number.isInteger(Number(blueprint.revision))) throw new Error('蓝图 revision 不可读');
+  const selected = cu ? selectBlueprintSkillContent(blueprint, cu, toolReadError) : selectBlueprintRequestContent(blueprint, toolReadError);
+  const criteria = selected.acceptance?.criteria;
+  const ids = Array.isArray(criteria) ? criteria.map(item => asRecord(item)?.id) : [];
+  if (criteria !== undefined && (!Array.isArray(criteria) || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length)) {
+    throw new Error('验收条目编号不可读或重复');
+  }
+  const files = selected.contracts?.files;
+  if (files !== undefined && (!Array.isArray(files) || files.some(file => typeof file !== 'string'))) throw new Error('contracts.files 不可读');
+  return { acceptance: selected.acceptance, contractFiles: (files as string[] | undefined) ?? [] };
 }
