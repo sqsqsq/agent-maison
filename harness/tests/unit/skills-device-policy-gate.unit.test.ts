@@ -196,21 +196,13 @@ export function runAll(): UnitCaseResult[] {
   // 宿主 agent 面对「解锁手机」既进不去流程也不敢动手，只会反复拒绝。
   // -------------------------------------------------------------------------
 
-  run(results, 'device-testing SKILL 先分流后前置，且设备就绪请求可识别', () => {
+  run(results, 'device-testing SKILL 区分设备就绪、即席和工作单元验证', () => {
     const skill = fs.readFileSync(path.join(SKILLS, PHASE_SKILL.testing), 'utf-8');
-    const routeIdx = skill.indexOf('## 请求分流');
-    const preIdx = skill.indexOf('#正式-featurecu-阶段');
-    assert(routeIdx >= 0, 'SKILL 须有「## 请求分流」顶节（设备级请求先判后进）');
-    assert(preIdx >= 0, 'SKILL 须链接条件加载的正式阶段前置');
-    assert(routeIdx < preIdx, '须先分流，再条件加载正式前置');
-    // 前置只对正式模式成立：即席与设备就绪不该被 feature/receipt/acceptance 挡住
-    const detail = fs.readFileSync(path.join(SKILLS, 'reference/device-testing-workflow-detail.md'), 'utf-8');
-    const detailPreIdx = detail.indexOf('## 前置');
-    assert(detailPreIdx >= 0, '正式前置须保留在对应 reference');
-    const preBlock = detail.slice(detailPreIdx, detail.indexOf('\n## ', detailPreIdx + 1));
-    assert(/只适用于正式模式/.test(preBlock), '「前置」段首须限定「只适用于正式模式」');
-    assert(/解锁手机/.test(skill), '触发条件须含「解锁手机」（自然语言直达设备就绪轨）');
-    assert(/--ready --json/.test(skill), 'SKILL 分流表须给出 `--ready --json` 正道命令');
+    const ref = 'reference/device-testing-workflow-detail.md';
+    const detail = fs.readFileSync(path.join(SKILLS, ref), 'utf-8');
+    assert(/解锁手机.*--ready --json.*无需 Feature\/bundle\/报告/.test(skill), '设备级请求可直接进入就绪检查');
+    assert(skill.includes(ref + '#即席模式') && detail.includes('## 即席模式'), '即席请求须指向实际操作说明');
+    assert(/工作单元真机验证.*当前候选.*独立核验/.test(skill), '正式交付的真机原件进入同一工作单元');
   });
 
   run(results, '设备策略门文档有「正道节」：怎么解锁、结果怎么说、不重复起门', () => {

@@ -7,7 +7,6 @@ import crossSpawn from 'cross-spawn';
 import { parseEnv } from 'node:util';
 import { createHash } from 'crypto';
 import { resolveHeadlessBinary } from './headless-binary-resolve';
-import type { ProviderRef } from './types';
 import { normalizeAdapterModelPin, type AdapterModelPin } from './goal-manifest';
 
 /** Value projection used by dispatch, native sessions, env and capability evidence. */
@@ -322,21 +321,16 @@ export function readFrontendModelRequest(input: { adapter: string; projectRoot: 
 
 /** Reuse the manifest conversion and existing request/report lifecycle for task-authorized changes. */
 export function rebindTaskModel<T extends import('./goal-manifest').GoalRunManifest>(manifest: T, pin: AdapterModelPin | undefined,
-  projectRoot: string, override: boolean, visualPin?: ProviderRef): T {
+  projectRoot: string, override: boolean): T {
   const choose = (current: T) => {
     const model = pin && !(pin.source === 'frontend' && current.adapter_model_pin) ? pin : current.adapter_model_pin;
-    const visual = (require('./goal-manifest-cli') as typeof import('./goal-manifest-cli')).resolveFinalVisualProviderPin({
-      cliRef: visualPin, manifestPin: current.visual_provider_pin, isResume: true, hasManifestFlag: false, isSuccessor: false, overrideManifest: override });
-    if (!visual.ok) throw modelSelectionWait(visual.message);
     const fields: string[] = [];
     if (adapterModelBinding(model) !== adapterModelBinding(current.adapter_model_pin)) {
       if (current.adapter_model_pin && !override) throw modelSelectionWait('任务模型改选需要 --override-manifest 授权');
       if (model?.adapter !== current.adapter) throw modelSelectionWait('模型绑定 adapter 与原任务不同');
       fields.push('adapter_model_pin');
     }
-    if (visual.pin?.adapter !== current.visual_provider_pin?.adapter
-      || adapterModelBinding(visual.pin && { ...visual.pin, value: visual.pin.model }) !== adapterModelBinding(current.visual_provider_pin && { ...current.visual_provider_pin, value: current.visual_provider_pin.model })) fields.push('visual_provider_pin');
-    return { model, visual: visual.pin, fields };
+    return { model, fields };
   };
   if (!choose(manifest).fields.length) return manifest;
   const runDir = path.resolve(projectRoot, manifest.report_dir);
@@ -379,8 +373,7 @@ export function rebindTaskModel<T extends import('./goal-manifest').GoalRunManif
       details: '任务模型已授权变更；此旧绑定请求尚未执行，保留事实后按新绑定重新签发。' }, emit });
     owners.releaseRunOwner(runDir, issued.request.context.owner);
   }
-  const result = { ...manifest, ...(selected.fields.includes('adapter_model_pin') ? { adapter_model_pin: model } : {}),
-    ...(selected.fields.includes('visual_provider_pin') ? { visual_provider_pin: selected.visual } : {}) };
+  const result = { ...manifest, adapter_model_pin: model };
   contract.writeGoalManifest(result, projectRoot);
   emit({ type: 'manifest_identity_rebase', to_fields: contract.computeManifestIdentityFields(result), changed_fields: selected.fields, authorized_by: override ? '--override-manifest' : 'task_model_selection' });
   return result;

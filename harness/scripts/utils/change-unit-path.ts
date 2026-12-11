@@ -285,28 +285,14 @@ export function inspectDerivedFeatureBinding(
   if (!fs.statSync(featurePath).isDirectory()) {
     return { status: 'conflict', featureId, featurePath, reason: '派生 Feature 物理路径存在但不是目录' };
   }
-  const contractsPath = path.join(featurePath, 'contracts.yaml');
-  if (!fs.existsSync(contractsPath)) {
-    // §5.4：有施工产物但尚无 contracts.yaml → in_progress（正常链路：spec/plan 先行）
-    if (hasPartialConstructionArtifacts(featurePath)) {
-      return { status: 'in_progress', featureId, featurePath };
-    }
-    return { status: 'available', featureId, featurePath };
+  if (!fs.existsSync(changeUnitPath(projectRoot, blueprintId, changeUnitId))) {
+    return { status: hasPartialConstructionArtifacts(featurePath) ? 'in_progress' : 'available', featureId, featurePath };
   }
   try {
-    const contracts = YAML.parse(fs.readFileSync(contractsPath, 'utf8')) as unknown;
-    const root = isChangeUnitRecord(contracts) ? contracts : undefined;
-    const section = isChangeUnitRecord(root?.change_unit) ? root!.change_unit as ChangeUnitRecord : undefined;
-    if (root && !section) return { status: 'in_progress', featureId, featurePath };
-    const ref = validateChangeUnitRefShape(section?.change_unit_ref);
-    if (ref.blueprint_id !== blueprintId || ref.change_unit_id !== changeUnitId
-      || (componentId !== undefined && ref.component_id !== componentId)) {
-      return {
-        status: 'conflict',
-        featureId,
-        featurePath,
-        reason: `派生 Feature 已绑定 ${ref.blueprint_id}/${ref.change_unit_id}（component=${ref.component_id}）`,
-      };
+    const loaded = loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId);
+    const ref = createChangeUnitRef(loaded);
+    if (componentId && ref.component_id !== componentId) {
+      return { status: 'conflict', featureId, featurePath, reason: `CU 已属于部件 ${ref.component_id}` };
     }
     return { status: 'matched', featureId, featurePath, ref };
   } catch (error) {

@@ -37,7 +37,7 @@ todos:
       (b) 远端 append-only store；(c) OS 可信单调计数器（Windows TPM/NV counter 可用性
       待探针）。**先出选型报告再实施**，不得直接下手写第三套账本——威胁模型冻结为"防
       正常流程误伤 + 防同用户非特权进程回滚"，不承诺防 root/管理员。
-    status: pending
+    status: cancelled
   - id: t2-change-kind-classifier
     content: >
       4.2b diff 内容级 change-kind 分类器：判真 test_seam / integration_glue 等变更类别，
@@ -45,7 +45,7 @@ todos:
       按 unauthorized 上抛人工裁决，codex 三轮 P1-6 结论不变）——分类器成为自动放行依据
       之前，必须先证明其假阴性率可接受（改产品行为的 diff 被误判成 test_seam = 授权面
       被架空）。验收须含对抗样本：伪装成测试缝的产品行为改动。
-    status: pending
+    status: cancelled
   - id: t3-foreign-file-phase-rescan
     content: >
       【关闭 · 2026-07-30】早先仅检索 goal-runner 内
@@ -87,3 +87,7 @@ isProject: false
 
 - t1：选型报告（三方案可行性 + Windows 实测）→ 用户拍板后再实施；
 - t2：对抗样本集（伪装 test_seam 的产品行为改动）零假阴性才允许接自动放行；
+
+## 待办去向（2026-12-09）
+
+旧视觉可信缓存及旧阶段 receipt 退出，撤去专用反回滚锚与基于变更分类自动放行回退的原任务。真正的写入和回退权限仍从用户授权判定，不启用自动回退。原本已取消的 T3 保持原样。 由[整合清理 plan](./交付入口与过程件清理_按用户来源独立验收_f4b27d90.plan.md)承接适用范围。上述取消只记录目标或责任变更，不能作为实施或验收通过的证明。

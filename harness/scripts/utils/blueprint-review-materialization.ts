@@ -6,7 +6,7 @@ import { asRecord } from './component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint } from './component-blueprint-path';
 import { collectBlueprintReviewInputs, reviewChangeUnitBindings } from './blueprint-review-inputs';
 import { BLUEPRINT_REVIEW_FORMAT, renderBlueprintReviewMarkdown } from './blueprint-review-projection';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { enumerateCanonicalChangeUnitIds } from './change-unit-path';
 
 export interface BlueprintReviewResult {

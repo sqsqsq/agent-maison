@@ -9,8 +9,7 @@ import { prepareDesignRequest, readDesignGoalOrigin } from './automatic-request'
 import { invokeAgentHeadless, resolveHeadlessInvokePlan } from './agent-invoke';
 import { invocationCompleted } from './invocation-completion';
 import { capturePhaseInvocationSnapshot } from './phase-write-boundary';
-import { phaseBindingCapture } from './stage-verifier-execution';
-import { acceptedSessionReport, managedWriteRequestEnv, readSessionExecution, writePhaseExecutionRequestMaterial } from './session-execution-handoff';
+import { acceptedSessionReport, phaseBindingCapture, managedWriteRequestEnv, readSessionExecution, writePhaseExecutionRequestMaterial } from './session-execution-handoff';
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
 import { realProjectPath } from './project-relative-path';
 import { DESIGN_PUBLICATION_AUTHOR, deliverDesignPublication, type DesignPublicationRequest } from './design-publication';

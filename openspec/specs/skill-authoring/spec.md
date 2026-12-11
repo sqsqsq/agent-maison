@@ -42,4 +42,3 @@ C3 改写范围内每条被缩句/合并/原则化/删除的硬约束 MUST 在�
 - **THEN** check-docs 源仓门禁 FAIL
 
 > **Enforced by:** `harness/scripts/check-docs.ts`, `templates/AGENTS.md.template`
-

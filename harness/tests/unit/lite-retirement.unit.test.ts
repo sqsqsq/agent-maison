@@ -20,7 +20,7 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
   { name: 'lite 专属发布文件和注册退出，非 lite spec-driven 与通用能力保留', run() {
     for (const retired of ['harness/scripts/check-change.ts', 'harness/scripts/check-exit.ts', 'specs/phase-rules/change-rules.yaml', 'specs/phase-rules/exit-rules.yaml', 'specs/artifact-schemas/change.schema.yaml', 'skills/legacy/change-lite/SKILL.md', 'skills/legacy/change-lite/contract.yaml']) assert(!fs.existsSync(path.join(FRAMEWORK_ROOT, retired)), retired);
     const legacy = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
-    assert.deepStrictEqual(legacy.auto_chain, ['spec', 'plan', 'coding', 'review', 'ut', 'testing']);
+    assert.deepStrictEqual(legacy.auto_chain, ['coding', 'review', 'ut', 'testing']);
     assert(!legacy.auto_chain_by_track && !legacy.artifacts.some(a => ['change', 'exit'].includes(a.id)));
     assert.deepStrictEqual(resolvePhaseChain(legacy).featureOrdered, legacy.auto_chain);
     for (const kept of ['harness/scripts/utils/lite-json-schema.ts', 'harness/scripts/check-change-unit.ts', 'harness/scripts/utils/change-unit-completion.ts', 'harness/scripts/utils/feature-execution-scope.ts']) assert(fs.existsSync(path.join(FRAMEWORK_ROOT, kept)), kept);

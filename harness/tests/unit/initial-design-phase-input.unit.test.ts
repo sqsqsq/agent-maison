@@ -43,7 +43,8 @@ async function withEmpty(run:(root:string)=>void|Promise<void>):Promise<void>{
   process.env.MAISON_GOAL_CHECKPOINT_DIR=path.join(root,'.trust');
   try{
     fs.mkdirSync(path.join(root,'doc/features'),{recursive:true});
-    fs.writeFileSync(path.join(root,'framework.config.json'),JSON.stringify({schema_version:'1.0',project_name:'PhaseInputs',project_profile:{name:'hmos-app'},active_workflow:'obligation-driven',features_dir:'doc/features'})+'\n');
+    fs.writeFileSync(path.join(root,'framework.config.json'),JSON.stringify({schema_version:'1.0',project_name:'PhaseInputs',project_profile:{name:'hmos-app'},active_workflow:'obligation-driven',features_dir:'doc/features',materialized_adapters:['codex']})+'\n');
+    fs.copyFileSync(path.join(FRAMEWORK, 'templates/AGENTS.md.template'), path.join(root, 'AGENTS.md'));
     fs.writeFileSync(path.join(root,'doc/requirement.md'),requirement+'\n');
     writeLocalConfig(root,{schema_version:'1.0',agent_adapter:'codex'});clearFrameworkConfigCache();
     await run(root);
@@ -264,9 +265,6 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
       fs.writeFileSync(path.join(f.root, reference), picture);
       // Outside the registered source's directory: an image beside requirements/ledger.md is itself a reference image (plan 4688c97d review).
-      const unrelatedImage = 'doc/candidates/author-candidate.png';
-      fs.mkdirSync(path.dirname(path.join(f.root, unrelatedImage)), { recursive: true });
-      fs.writeFileSync(path.join(f.root, unrelatedImage), picture);
       const initial = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: framework, feature: rootId, adapter: 'codex',
         requirement: '原始请求要求提交账目并验证持久化。页面需像素级还原 requirements/expected-screen.png。', requirementSourceFiles: ['requirements/ledger.md'] });
       const request = prepareDesignRequest(initialDesignRequestOptions(f.root, framework, initial.manifest));
@@ -293,7 +291,7 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       const events = path.join(child.runDir, 'events.jsonl');
       const tool = await runWorkUnitTool({ projectRoot: f.root, frameworkRoot: framework, runId: child.manifest.run_id,
         feature: f.feature, runDir: child.runDir, originRequest, targets: [target], allowed: ['compile'], candidate, invokeId: 'checked-original-compile',
-        tool: { operation: 'compile' }, visualEnv: {}, history: () => eventRows(events),
+        tool: { operation: 'compile' }, history: () => eventRows(events),
         emit: event => fs.appendFileSync(events, JSON.stringify({ ...event, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch }) + '\n') });
       const reportDir = workUnitToolDir(f.root, f.feature, child.manifest.run_id, 'compile', tool.invoke_id);
       const report = json(path.join(reportDir, 'compile-report.json'));
@@ -311,31 +309,23 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
         MAISON_WORK_UNIT_TOOL: JSON.stringify({ feature: f.feature, runId: child.manifest.run_id, invokeId: tool.invoke_id }) } });
       assert.notEqual(repeated.status, 0);
       assert.match(repeated.stdout + repeated.stderr, /启动原件、原请求或候选已失配/);
-      const prepareTesting = (planInvoke: string, chosen = reference) => {
+      const prepareTesting = (planInvoke: string) => {
         const planDir = path.relative(f.root, workUnitToolDir(f.root, f.feature, child.manifest.run_id, 'testing', planInvoke));
         fs.appendFileSync(events, JSON.stringify({ type: 'harness_start', phase: 'testing', invoke_id: planInvoke, candidate_sha256: candidate,
           work_unit_evidence_tool: 'testing', owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch,
-          work_unit_subject: { origin_request: originRequest, targets: [target], tests: [], visual_checks: [{ case_id: 'TC-001', reference: chosen }] } }) + '\n');
+          work_unit_subject: { origin_request: originRequest, targets: [target], tests: [] } }) + '\n');
         const testing = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), path.join(FRAMEWORK, 'harness/harness-runner.ts'),
           '--project-root', f.root, '--framework-root', framework, '--request-file', originRequest,
           '--report-dir', planDir, '--phase', 'testing', '--target', target, '--prepare-request'],
         { cwd: path.join(FRAMEWORK, 'harness'), encoding: 'utf8', timeout: 30_000, env: { ...process.env,
           MAISON_WORK_UNIT_TOOL: JSON.stringify({ feature: f.feature, runId: child.manifest.run_id, invokeId: planInvoke }) } });
-        if (chosen !== reference) {
-          assert.notEqual(testing.status, 0);
-          assert.match(testing.stdout + testing.stderr, /指向原请求已核对的图片/);
-          return;
-        }
         assert.equal(testing.status, 0, testing.stdout + testing.stderr);
         return JSON.parse(testing.stdout.slice(testing.stdout.indexOf('{')));
       };
       const planned = prepareTesting('checked-testing-input');
       assert.deepEqual(planned.targets.files, [target]);
       assert.deepEqual(planned.blueprint.acceptance_ids.sort(), ['AC-1', 'AC-2']);
-      assert.deepEqual(planned.managed_tool.visualChecks,
-        [{ caseId: 'TC-001', reference, sha256: createHash('sha256').update(picture).digest('hex') }]);
       assert.equal(planned.managed_tool.compileReport, path.join(reportDir, 'compile-report.json'));
-      prepareTesting('reject-unrelated-visual-reference', unrelatedImage);
       fs.appendFileSync(path.join(f.root, app), 'incorrect installed output');
       assert.equal(prepareTesting('changed-package-testing-input').managed_tool.compileReport, undefined);
       // No package without a successful, unblocked compile over unchanged inputs, nor when the profile judges the package stale.
@@ -388,10 +378,10 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       }
       assert.equal(phase, 'initial-design-author');
       assert(!options?.readonlyInvocation);
+      startWriter();
       const draft = YAML.parse(fs.readFileSync(blueprint, 'utf8'));
       draft.review_summary.summary = '本次可核的独立设计成果';
       fs.writeFileSync(blueprint, YAML.stringify(draft));
-      startWriter();
       return { ...base, exitCode: 1, interrupted: true, provider_session_id: 'author-native' };
     });
     try {
@@ -410,43 +400,103 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
     } finally { __testing_setInvokeAgent(null); }
   }); },
 }, {
-  name: '4688c97d an independent expectation return that cannot be read back goes once to the same session item by item, then stops naming the item',
-  async run() { for (const repaired of [true, false]) await withEmpty(async root => {
-    const feature = repaired ? 'handback-repaired' : 'handback-unrepaired';
+  name: 'a repeated interrupted design author stops on unchanged work and can continue after a substantive design edit',
+  async run() { for (const progresses of [false, true]) await withEmpty(async root => {
+    const feature = progresses ? 'interrupted-author-progress' : 'interrupted-author-unchanged';
     const manifest = prepare(root, feature, { requirementSourceFiles: ['doc/requirement.md'] }).manifest;
+    const runDir = path.join(root, manifest.report_dir);
+    const blueprint = path.join(root, 'doc/features', feature, 'blueprint/component-blueprint.yaml');
+    const stop = new AbortController();
+    const note = '核验批处理后原筛选仍可继续使用';
+    const error = '独立运行器收到中断信号';
+    let authors = 0;
+    __testing_setInvokeAgent(async (_plan, _cwd, options) => {
+      const phase = options?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE ?? '';
+      options?.beforeSpawn?.();
+      if (phase === REQUEST_EXPECTATIONS_PHASE) return independentInput({ phase, executionRole: 'verifier', instruction: requirement });
+      assert.equal(phase, 'initial-design-author');
+      authors++;
+      assert(authors <= (progresses ? 3 : 2), 'automatic dispatch must not keep spawning an unchanged interrupted author');
+      const base = { stdout: '', stderr: '', command: 'controlled original design author', provider_session_id: 'author-interruption-fixture' };
+      if (progresses && authors === 2) {
+        const draft = YAML.parse(fs.readFileSync(blueprint, 'utf8'));
+        draft.review_summary.summary = note;
+        fs.writeFileSync(blueprint, YAML.stringify(draft));
+      }
+      if (progresses && authors === 3) {
+        assert(fs.readFileSync(blueprint, 'utf8').includes(note));
+        stop.abort();
+        return { ...base, exitCode: 0, completion_observed: true };
+      }
+      return { ...base, exitCode: 1, stderr: error, interrupted: true };
+    });
+    try {
+      const runtime = new GoalPhaseRuntime({ args: ['--feature', feature, '--resume', manifest.run_id, '--project-root', root,
+        '--framework-root', FRAMEWORK, '--foreground-ok'], authorization, executionControls: { signal: stop.signal } });
+      const execute = runtime.executeExecutor.bind(runtime);
+      runtime.executeExecutor = async (context, executor, controls) => {
+        const result = await execute(context, executor, controls);
+        return context.phase === 'initial-design-author' && result.interrupted ? { ...result, status: 'failed' } : result;
+      };
+      assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 1);
+      const events = eventRows(path.join(runDir, 'events.jsonl'));
+      const authorEnds = events.filter(event => event.type === 'agent_invoke_end' && event.phase === 'initial-design-author');
+      assert.equal(authors, progresses ? 3 : 2);
+      assert.deepEqual(authorEnds.map(event => event.status), progresses ? ['failed', 'failed', 'passed'] : ['failed', 'failed']);
+      assert.equal(events.at(-1)?.halt_reason, 'executor_waiting');
+      assert(String(events.at(-1)?.error).includes(progresses ? '取消' : error));
+      if (!progresses) assert(fs.readFileSync(path.join(runDir, 'goal-report.md'), 'utf8').includes(error));
+    } finally { __testing_setInvokeAgent(null); }
+  }); },
+}, {
+  name: 'the same independent session finishes shrinking readback gaps and stops at repeated gaps, deadline or cancellation',
+  async run() { for (const mode of ['repair', 'repeat', 'shrink', 'cancel', 'deadline'] as const) await withEmpty(async root => {
+    const feature = `handback-${mode}`;
+    const realNow = Date.now;
+    const limit = realNow() + 60_000;
+    const manifest = prepare(root, feature, { requirementSourceFiles: ['doc/requirement.md'],
+      ...(mode === 'deadline' ? { userDeadlineAt: new Date(limit).toISOString() } : {}) }).manifest;
     const runDir = path.join(root, manifest.report_dir);
     const stray = { ...expected, source_ref: 'doc/not-given.png' };
     const calls: Array<{ phase: string; session?: string; stdin: string }> = [];
+    const cancel = new AbortController();
     __testing_setInvokeAgent(async (plan, _cwd, options) => {
       const phase = options?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE ?? '';
       calls.push({ phase, session: options?.providerSessionId, stdin: plan.stdin ?? '' });
       options?.beforeSpawn?.();
       const base = { stdout: '', stderr: '', command: 'native process fixture' };
       if (phase !== REQUEST_EXPECTATIONS_PHASE) return { ...base, exitCode: 1, interrupted: true, provider_session_id: 'author-native' };
-      const first = calls.filter(call => call.phase === phase).length === 1;
-      const text = JSON.stringify({ items: first || !repaired ? [expected, stray] : [expected], interpretations: [] });
+      const attempt = calls.filter(call => call.phase === phase).length;
+      const shrinking = mode === 'shrink' || mode === 'cancel' || mode === 'deadline';
+      const item = !shrinking || attempt > 2 ? expected : { ...expected, close_condition: '', ...(attempt === 1 ? { action: '' } : {}) };
+      const text = JSON.stringify({ items: !shrinking && (attempt === 1 || mode === 'repeat') ? [expected, stray] : [item], interpretations: [] });
+      if (mode === 'cancel' && attempt === 2) cancel.abort();
+      if (mode === 'deadline' && attempt === 2) Date.now = () => limit + 1;
       return { ...base, exitCode: 0, readonly_enforced: true, provider_session_id: 'independent-native',
         stdout: [JSON.stringify({ type: 'thread.started', thread_id: 'independent-native' }),
           JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }), JSON.stringify({ type: 'turn.completed' })].join('\n') };
     });
     const run = () => withRuntimeTest({ root }, () => new GoalPhaseRuntime({ args: ['--feature', feature, '--resume', manifest.run_id,
-      '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok'], authorization }).run());
+      '--project-root', root, '--framework-root', FRAMEWORK, '--foreground-ok'], authorization, executionControls: { signal: cancel.signal } }).run());
     try {
       await run();
-      await run();
+      if (calls.filter(call => call.phase === REQUEST_EXPECTATIONS_PHASE).length < 2) await run();
       const asks = calls.filter(call => call.phase === REQUEST_EXPECTATIONS_PHASE);
-      assert.equal(asks.length, 2, JSON.stringify(calls.map(call => call.phase)));
-      assert(asks[1].stdin.includes('items[1] 的 source_ref "doc/not-given.png" 不在给定的可读来源内'), asks[1].stdin.slice(-800));
-      assert.equal(asks[1].session, 'independent-native', 'the handback goes to the same independent session');
-      if (repaired) assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [expected]);
+      assert.equal(asks.length, mode === 'shrink' ? 3 : 2, JSON.stringify(calls.map(call => call.phase)));
+      if (mode === 'shrink' || mode === 'cancel' || mode === 'deadline') {
+        assert(asks[1].stdin.includes('items[0] 缺 action、close_condition'), asks[1].stdin.slice(-800));
+        if (mode === 'shrink') assert(asks[2].stdin.includes('items[0] 缺 close_condition') && !asks[2].stdin.includes('items[0] 缺 action'), asks[2].stdin.slice(-800));
+      } else assert(asks[1].stdin.includes('items[1] 的 source_ref "doc/not-given.png" 不在给定的可读来源内'), asks[1].stdin.slice(-800));
+      for (const call of asks.slice(1)) assert.equal(call.session, 'independent-native', 'every handback resumes the same independent session');
+      if (mode === 'repair' || mode === 'shrink') assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [expected]);
       else {
         const end = eventRows(path.join(runDir, 'events.jsonl')).filter(event => event.type === 'run_end').at(-1);
-        assert(end?.halt_reason === 'executor_waiting' && String(end.error).includes('doc/not-given.png'), JSON.stringify(end));
+        assert(end?.halt_reason === 'executor_waiting' && String(end.error).includes(mode === 'cancel' ? '取消' : mode === 'deadline' ? '时限' : 'doc/not-given.png'), JSON.stringify(end));
         assert.equal(calls.at(-1)?.phase, REQUEST_EXPECTATIONS_PHASE, 'no design writer after the second unreadable return');
         await run();
         assert.equal(calls.filter(call => call.phase === REQUEST_EXPECTATIONS_PHASE).length, 2, 'a plain resume does not ask a third time');
       }
-    } finally { __testing_setInvokeAgent(null); }
+    } finally { Date.now = realNow; __testing_setInvokeAgent(null); }
   }); },
 }, {
   name:'a920 true i13 original shows passed call with three blockers and six open decisions through public status after same-run recovery',
@@ -513,14 +563,14 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
     const cli=withRuntimeTest({ root: root }, () => spawnSync(process.execPath,['-r','ts-node/register/transpile-only','scripts/goal-mode-entry.ts','--project-root',root,'--framework-root',FRAMEWORK,'--prepare-run','--run-mode','attended','--manifest',sessionInput],{cwd:path.join(FRAMEWORK,'harness'),encoding:'utf8',timeout:30_000,windowsHide:true}));
     assert.equal(cli.status,0,`${cli.stdout}\n${cli.stderr}`);const prepared=JSON.parse(cli.stdout.trim());assert.equal(prepared.type,'goal_run_prepared');
     const session=json(prepared.manifest);assert(isInitialDesignManifest(session));assert.deepEqual(session.initial_design.requested_phases,[]);
-    assert.equal(session.start_phase,'spec');assert.equal(session.end_phase,'testing');assert.deepEqual(fs.readFileSync(sessionInput),inputBefore);
+    assert.equal(session.start_phase,'coding');assert.equal(session.end_phase,'testing');assert.deepEqual(fs.readFileSync(sessionInput),inputBefore);
     const backendInput=definition(root,'backend-entry'),backendBefore=fs.readFileSync(backendInput);let calls=0;
     const exit=await withRuntimeTest({ root: root }, () => new GoalPhaseRuntime({args:['--manifest',backendInput,'--project-root',root,'--framework-root',FRAMEWORK,'--foreground-ok','--authorize-autonomy'],authorization,
       executor:{async execute(context){if(context.phase===REQUEST_EXPECTATIONS_PHASE)return independentInput(context);calls++;assert.equal(context.phase,'initial-design-author');assert(context.instruction?.includes(requirement));assert(!context.instruction?.includes('## Knowledge inputs'));return {status:'waiting',phase:context.phase,details:'受控运输仅证明原始输入出生，不产生设计或通过结果。',exitCode:0,stdout:'',stderr:'',command:'bounded-phase-input-observer'};}}}).run());
     assert.equal(calls,1);assert.notEqual(exit,0);
     const runs=featureFilePath(root,'backend-entry','goal-runs');const ids=fs.readdirSync(runs).filter(id=>!id.startsWith('.'));assert.equal(ids.length,1);
     const backend=json(path.join(runs,ids[0],'manifest.json'));assert(isInitialDesignManifest(backend));
-    assert.deepEqual(backend.initial_design.requested_phases,[]);assert.equal(backend.start_phase,'spec');assert.equal(backend.end_phase,'testing');
+    assert.deepEqual(backend.initial_design.requested_phases,[]);assert.equal(backend.start_phase,session.start_phase);assert.equal(backend.end_phase,session.end_phase);
     assert.deepEqual(fs.readFileSync(backendInput),backendBefore);
     for(const manifest of [session,backend])for(const field of ['execution_scope','phase_chain','chain_override','run_base_sha'] as const)assert.equal(manifest[field],undefined,field);
   });},

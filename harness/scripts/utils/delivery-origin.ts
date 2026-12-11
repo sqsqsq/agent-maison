@@ -5,7 +5,7 @@ import { loadGoalRunManifestFromRun, isInitialDesignManifest, computeManifestIde
 import { enumerateCanonicalChangeUnits, deriveChangeUnitFeatureId, parseChangeUnitFeatureId, loadCanonicalChangeUnit } from './change-unit-path';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { asRecord, asRecords } from './component-blueprint-model';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { filterAuthoritativeEvents, loadEventsJsonlStrict, partitionExecutionSessions, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { readRunControl } from './goal-run-control';
 import { isPidAlive } from './goal-run-lock';

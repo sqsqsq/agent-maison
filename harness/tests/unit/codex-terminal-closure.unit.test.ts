@@ -26,11 +26,7 @@ import {
 const invokeAgentHeadless = bindControlledProcess(nativeInvokeAgentHeadless);
 import { deriveInvokeUsage } from '../../scripts/utils/usage-capture';
 import { extractCodexAgentMessageText } from '../../scripts/utils/codex-terminal-events';
-import {
-  parseCanaryAnswer,
-  resolveInvokeHardCliFailure,
-  type CanaryAnswerKey,
-} from '../../scripts/utils/vision-canary';
+import { resolveInvokeHardCliFailure } from '../../scripts/utils/agent-invoke';
 import { codexTerminalFailureStatus, parseHeadlessApiError } from '../../scripts/utils/goal-headless-sentinel';
 import { classifyFailureKind } from '../../scripts/utils/goal-failure-classifier';
 import { loadGoalCapability } from '../../scripts/utils/goal-adapter-capability';
@@ -361,14 +357,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       `tool_event_provenance 必须保持 none（现为 ${String(cap.capability!.tool_event_provenance)}）——` +
       'stdout 有 terminal JSONL ≠ 工具调用可审计',
     );
-    // 声明面回归：codex 未进 critic 解析器注册表 ⇒ 不可能签发 verified 回执
-    const producer = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'scripts', 'utils', 'critic-receipt-producer.ts'),
-      'utf-8',
-    );
-    const registry = /const IMAGE_READ_PARSERS[\s\S]*?\n};/.exec(producer);
-    assert(registry !== null, '应能定位 critic 解析器注册表');
-    assert(!/\bcodex\b/.test(registry![0]), 'codex 不得进 critic 图片读取解析器注册表');
   });
 
   run(results, 'resolveHeadlessInvokePlan(codex) 由实际运输选择 --json，工具审计声明不影响 argv', () => {
@@ -446,36 +434,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assert(multi !== null && multi.split(String.fromCharCode(10)).length >= 5, '多条 agent_message 须按序拼接');
     assertEq(extractCodexAgentMessageText(fixture('codex-terminal-failed.real.jsonl')), null, 'turn.failed 不判卷');
     assertEq(extractCodexAgentMessageText(''), null, '空 stdout 不判卷');
-  });
-
-  run(results, '金丝雀答卷经 codex 信封投影后可解析（回归：--json 不得把作答判成没作答）', () => {
-    const key: CanaryAnswerKey = {
-      geometry_questions: [{ id: 'Q1', prompt: 'q1', expected: 'red' }],
-      text_token: 'TOKEN42',
-    } as unknown as CanaryAnswerKey;
-    const NLJS = String.fromCharCode(10);
-    const answer = 'Q1=red' + NLJS + 'TEXT_TOKEN=TOKEN42';
-    const stdout = [
-      JSON.stringify({ type: 'thread.started', thread_id: 't' }),
-      JSON.stringify({ type: 'turn.started' }),
-      JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: answer } }),
-      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }),
-    ].join(NLJS) + NLJS;
-    // 不投影 → 行锚恒空（这正是 --json 引入的回归形态）
-    assertEq(parseCanaryAnswer(stdout, key).canonicalAnswer, null, '未投影时 JSONL 上行锚恒空');
-    // 投影后 → 正常解析出答卷
-    const plan = defaultHeadlessInvokePlan('codex', { write_mode: 'full-access', approval_mode: 'never' }, 'p');
-    const parsed = parseCanaryAnswer(stdout, key, plan.decodeStdout);
-    assert(parsed.canonicalAnswer !== null, '投影后须解析出答卷：' + String(parsed.canonicalAnswer));
-    assert(parsed.canonicalAnswer!.includes('Q1=red'), '答卷内容');
-
-    // CANNOT_SEE_IMAGE（codex image_input=none 的预期答卷）同样须能被识别
-    const blindStdout = [
-      JSON.stringify({ type: 'item.completed', item: { id: 'i', type: 'agent_message', text: 'CANNOT_SEE_IMAGE' } }),
-      JSON.stringify({ type: 'turn.completed', usage: {} }),
-    ].join(NLJS) + NLJS;
-    const blind = parseCanaryAnswer(blindStdout, key, plan.decodeStdout);
-    assertEq(blind.canonicalAnswer, 'CANNOT_SEE_IMAGE', '盲档答卷须照旧可判');
   });
 
   // --------------------------------------------------------------------
@@ -596,7 +554,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     const hard = resolveInvokeHardCliFailure({
       exitCode: r.exitCode, stdout: r.stdout ?? '', stderr: r.stderr ?? '',
       ...(r.terminal_error_excerpt ? { terminal_error_excerpt: r.terminal_error_excerpt } : {}),
-    }, { formalInvoke: true });
+    });
     const transient = parseHeadlessApiError(path.join(os.tmpdir(), 'no-such-agent-output.log'), 'codex', r.terminal_error_excerpt) !== null;
     const kind = classifyFailureKind({ verdict: 'FAIL', blockers: [{ id: 'spec_file_exists' }] }, undefined, { agentApiError: transient });
     return { hard, transient, kind };

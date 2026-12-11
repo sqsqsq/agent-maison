@@ -5,22 +5,20 @@ import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import * as YAML from 'yaml';
-import { adapterModelBinding, parseAdapterModelBinding, decodeDshSession, readFrontendModelRequest, launchModelPin, launchStageVerifierModelPin, launchDesignPublicationModelPin, assertModelReplay, rebindTaskModel, modelMismatchInEvents, nativeOpenCodeModelMismatch, nativeDshModelMismatch, freezeModelPin } from '../../scripts/utils/adapter-model';
+import { adapterModelBinding, decodeDshSession, readFrontendModelRequest, launchModelPin, launchStageVerifierModelPin, launchDesignPublicationModelPin, assertModelReplay, rebindTaskModel, modelMismatchInEvents, nativeOpenCodeModelMismatch, nativeDshModelMismatch, freezeModelPin } from '../../scripts/utils/adapter-model';
 import { defaultHeadlessInvokePlan, invokeAgentHeadless, buildAgentSpawnEnv, agentEventsLogPath, withFrozenModelArguments } from '../../scripts/utils/agent-invoke';
 import { buildGoalManifestFromInput, writeGoalManifest, computeManifestIdentityFields, type AdapterModelPin } from '../../scripts/utils/goal-manifest';
-import { GoalPhaseRuntime, parseGoalRuntimeArgs, buildDetachedChildArgv } from '../../scripts/goal-phase-runtime';
+import { parseGoalRuntimeArgs, buildDetachedChildArgv } from '../../scripts/goal-phase-runtime';
 import { verifyDshModelConfig } from '../../scripts/utils/adapter-model';
 import { observeWorkUnitProviderSession, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { ensureRunControl, casAcquireRunOwner, releaseRunOwner, markExpiredSessionOrphaned } from '../../scripts/utils/goal-run-control';
 import { issueSessionExecution, readSessionExecution, acceptedSessionReport, acceptSessionExecution } from '../../scripts/utils/session-execution-handoff';
-import { applyGoalVisualProviderEnv, readGoalVisualProviderEnv } from '../../scripts/utils/phase-state';
-import { resolveVisualProviderInvokePlan } from '../../scripts/utils/visual-provider-invoke';
-import { loadVisualProviderDeclaration } from '../../scripts/utils/adapter-catalog';
+
 import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
 import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
-import { resolveInvokeHardCliFailure } from '../../scripts/utils/vision-canary';
+import { resolveInvokeHardCliFailure } from '../../scripts/utils/agent-invoke';
 import { warnRetiredModelAlternatives } from '../../scripts/utils/framework-local-config';
-import { canaryAdmissibleForExecution } from '../../scripts/utils/multimodal-probe';
+
 import type { UnitCaseResult } from '../run-unit';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -404,23 +402,6 @@ throw Error('model invocation forbidden');`);
     }
   },
 }, {
-  name: 'A9 independent visual route survives manifest and env and reaches final readonly CLI flags',
-  run() {
-    const f = fixture();
-    try {
-      const provider = { adapter: 'codex', model: 'gpt-6.1-sol', provider: 'visual-route', reasoning_effort: 'high', config_source: path.join(f.root, 'visual-home/config.toml') };
-      const env: NodeJS.ProcessEnv = {}; applyGoalVisualProviderEnv(env, provider);
-      assert.deepEqual(readGoalVisualProviderEnv(env), provider);
-      const declaration = loadVisualProviderDeclaration(frameworkRoot, 'codex'); assert(declaration.ok);
-      if (!declaration.ok) throw new Error('fixture declaration');
-      const plan = resolveVisualProviderInvokePlan({ provider, projectRoot: f.root, declaration: declaration.declaration, imagePaths: [], prompt: 'read only' });
-      const final = withFrozenModelArguments(plan.plan);
-      assert(final.argv.includes('model_provider="visual-route"')); assert(final.argv.includes('model_reasoning_effort="high"'));
-      assert(final.argv.includes('read-only')); assert(!final.argv.includes('danger-full-access'));
-      assert.equal(parseAdapterModelBinding('codex', final.modelBinding)?.provider, 'visual-route');
-    } finally { f.cleanup(); }
-  },
-}, {
   name: 'A6 OpenCode reads only exact-session native request metadata and rejects route drift',
   run() {
     const f = fixture();
@@ -467,7 +448,7 @@ for(const row of [{type:'session',sessionId:'session-controlled'},{type:'request
       const plan = () => defaultHeadlessInvokePlan('deepseek-harness', authority, 'controlled author or questioning', adapterModelBinding(bound));
       delete process.env.VOLC_API_KEY;
       const missing = await invokeAgentHeadless(plan(), f.root);
-      assert.match(resolveInvokeHardCliFailure(missing, { formalInvoke: true })!, /所选模型来源要求的密钥/);
+      assert.match(resolveInvokeHardCliFailure(missing)!, /所选模型来源要求的密钥/);
       assert(!fs.existsSync(requests));
       const issued = f.issue();
       const attended = await runGoalModeSessionStep({ projectRoot: f.root, frameworkRoot, feature: f.context.feature, runId: f.context.runId,
@@ -512,36 +493,6 @@ for(const row of [{type:'session',sessionId:'session-controlled'},{type:'request
       assert.throws(() => assertModelReplay(undefined), /未启动模型请求/);
       assert.throws(() => assertModelReplay({ adapter: 'cursor', value: 'Auto' }), /未启动模型请求/);
       for (const adapter of ['chrys', 'generic']) assert.throws(() => assertModelReplay({ adapter, value: 'formal-model' }), /回放契约/);
-    } finally { f.cleanup(); }
-  },
-}, {
-  name: 'A5 A8 an active owner prevents a second dispatch, and changed model bindings exclude its SID after return',
-  run() {
-    const f = fixture();
-    try {
-      const issued = f.issue();
-      fs.writeFileSync(path.join(f.runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: 'provider-one-sid' }) + '\n');
-      const same = { ...f.context, attemptId: 'new', adapterModel: adapterModelBinding(JSON.parse(JSON.stringify(f.manifest.adapter_model_pin))) };
-      const runtime = new GoalPhaseRuntime();
-      const blocked = runtime.prepareExecutionContext(same);
-      assert('status' in blocked && blocked.status === 'waiting' && blocked.details?.includes('old-invoke'),
-        'the active native owner must settle before another author starts');
-      f.emit({ type: 'agent_invoke_end', phase: f.context.phase, invoke_id: 'old-invoke', exit_code: 0 });
-      assert.equal(observeWorkUnitProviderSession(same).provider_session_id, 'provider-one-sid');
-      const resumed = runtime.prepareExecutionContext(same);
-      assert(!('status' in resumed) && resumed.provider_session_id === 'provider-one-sid', 'authorized continuation keeps the original native author');
-      for (const changed of [{ ...f.manifest.adapter_model_pin!, provider: 'route-two' }, { ...f.manifest.adapter_model_pin!, reasoning_effort: 'xhigh' }]) {
-        const next = { ...same, adapterModel: adapterModelBinding(changed) };
-        const observed = observeWorkUnitProviderSession(next); assert(!('status' in observed)); assert.equal(observed.provider_session_id, undefined);
-        const prepared = new GoalPhaseRuntime().prepareExecutionContext(next);
-        assert(!('status' in prepared), 'only route/effort changed: new dispatch is authorized');
-        assert.equal(prepared.provider_session_id, undefined);
-        assert.equal(canaryAdmissibleForExecution({ run_id: f.context.runId, model: f.context.adapterModel, probed_via: 'goal' } as any,
-          { runId: f.context.runId, modelPin: next.adapterModel }), false);
-      }
-      const env = buildAgentSpawnEnv({ maison_goal_model_pin: 'stale' }, { MAISON_GOAL_MODEL_PIN: adapterModelBinding(pin)! });
-      assert.deepEqual(Object.keys(env).filter(key => key.toUpperCase() === 'MAISON_GOAL_MODEL_PIN'), ['MAISON_GOAL_MODEL_PIN']);
-      assert.equal(parseAdapterModelBinding('codex', env.MAISON_GOAL_MODEL_PIN)?.provider, pin.provider);
     } finally { f.cleanup(); }
   },
 }, {

@@ -264,115 +264,20 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(typeof json.harness_root === 'string');
     },
   },
-  // ==========================================================================
-  // E5（多模态降级阶梯 plan d4a8f3c6）：Tier_1 探针补 OCR 就绪度
-  // ==========================================================================
   {
-    name: 'E5 checkInitReadiness: profile 有 ocr-toolkit + tesseract.js/tessdata 齐全 → ok（不误报）',
+    name: 'a leftover OCR profile marker does not add an initialization dependency',
     run: () => {
       const { projectRoot, harnessRoot } = mkStandaloneProjectFixture({
-        withProfileOcrToolkit: true,
-        withTesseractJs: true,
-        withTessdata: true,
+        withProfileOcrToolkit: true, withTesseractJs: false, withTessdata: false,
       });
       try {
-        const r = checkInitReadiness(harnessRoot, harnessRoot);
-        assert.strictEqual(r.ok, true, JSON.stringify(r.missing));
-        assert.deepStrictEqual(r.missing, []);
-      } finally {
-        fs.rmSync(projectRoot, { recursive: true, force: true });
-      }
+        const result = checkInitReadiness(harnessRoot, harnessRoot);
+        assert.strictEqual(result.ok, true, JSON.stringify(result.missing));
+        assert.deepStrictEqual(result.missing, []);
+      } finally { fs.rmSync(projectRoot, { recursive: true, force: true }); }
     },
   },
-  {
-    name: 'E5 checkInitReadiness: profile 有 ocr-toolkit 但缺 tesseract.js → 命中，指向 npm install',
-    run: () => {
-      const { projectRoot, harnessRoot } = mkStandaloneProjectFixture({
-        withProfileOcrToolkit: true,
-        withTesseractJs: false,
-        withTessdata: true,
-      });
-      try {
-        const r = checkInitReadiness(harnessRoot, harnessRoot);
-        assert.strictEqual(r.ok, false);
-        const hit = r.missing.find((m) => m.includes('tesseract.js'));
-        assert(hit, `expected tesseract.js in missing: ${r.missing.join(' | ')}`);
-        assert(hit!.includes('npm install'), hit);
-      } finally {
-        fs.rmSync(projectRoot, { recursive: true, force: true });
-      }
-    },
-  },
-  {
-    name: 'E5 checkInitReadiness: profile 有 ocr-toolkit 但缺 chi_sim.traineddata → 命中，指向 framework 完整性修复（非 npm install）',
-    run: () => {
-      const { projectRoot, harnessRoot } = mkStandaloneProjectFixture({
-        withProfileOcrToolkit: true,
-        withTesseractJs: true,
-        withTessdata: false,
-      });
-      try {
-        const r = checkInitReadiness(harnessRoot, harnessRoot);
-        assert.strictEqual(r.ok, false);
-        const hit = r.missing.find((m) => m.includes('chi_sim.traineddata'));
-        assert(hit, `expected chi_sim.traineddata in missing: ${r.missing.join(' | ')}`);
-        assert(hit!.includes('分发不完整'), hit);
-        assert(hit!.includes('非 npm 包'), 'tessdata 缺失应明说非 npm 包（区别于 npm install 修复）：' + hit);
-      } finally {
-        fs.rmSync(projectRoot, { recursive: true, force: true });
-      }
-    },
-  },
-  {
-    name: 'E5 checkInitReadiness: profile 无 ocr-toolkit（如 generic）→ 完全跳过 OCR 检查，即便 tesseract.js/tessdata 都缺',
-    run: () => {
-      const { projectRoot, harnessRoot } = mkStandaloneProjectFixture({
-        profileName: 'generic',
-        withProfileOcrToolkit: false,
-        withTesseractJs: false,
-        withTessdata: false,
-      });
-      try {
-        const r = checkInitReadiness(harnessRoot, harnessRoot);
-        assert.strictEqual(r.ok, true, `非 OCR profile 不应因缺 OCR 资产被判 not-ok：${JSON.stringify(r.missing)}`);
-        assert.deepStrictEqual(r.missing, []);
-      } finally {
-        fs.rmSync(projectRoot, { recursive: true, force: true });
-      }
-    },
-  },
-  {
-    name: 'codex review：detectProjectRootFromHarnessRoot 不因 grandparent 恰好存在无关 ' +
-      'sibling framework/skills 误判 consumer——仍须正确读到 projectRoot 自己的 ' +
-      'framework.config.json（profile=generic，不应误落回默认 hmos-app 从而误报 OCR 检查）',
-    run: () => {
-      const { wrapper, harnessRoot } = mkStandaloneProjectFixtureWithDecoySibling();
-      try {
-        const r = checkInitReadiness(harnessRoot, harnessRoot);
-        assert.strictEqual(
-          r.ok, true,
-          `诱饵 sibling 不应导致误判 projectRoot、误落回默认 hmos-app profile 从而误报缺 OCR 依赖：${JSON.stringify(r.missing)}`,
-        );
-        assert.deepStrictEqual(r.missing, []);
-      } finally {
-        fs.rmSync(wrapper, { recursive: true, force: true });
-      }
-    },
-  },
-  {
-    name: 'E5 checkInitReadiness: 无 framework.config.json（未初始化）不阻断 Tier_1 探针本身（按默认 profile 回落，文件不存在则天然跳过 OCR 检查）',
-    run: () => {
-      const root = mkHarnessFixture({ withTsNode: true, withTypesNode: true });
-      try {
-        // mkHarnessFixture 不写 framework.config.json、不建 profiles/ —— 模拟"harness 依赖已装
-        // 但项目尚未跑过 framework-init"的边缘态；不应因 OCR 探测逻辑本身报错或误判。
-        const r = checkInitReadiness(root, root);
-        assert.strictEqual(r.ok, true, JSON.stringify(r.missing));
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    },
-  },
+
 ];
 
 export function runAll(): UnitCaseResult[] {

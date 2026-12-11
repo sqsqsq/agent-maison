@@ -156,7 +156,7 @@ const cases: Array<{ name: string; run: () => void }> = [
   },
   {
     // (e) 无损：写 productSelection 后 local 其他字段逐字不丢
-    name: 't3(e) 写 productSelection 后 local 其他字段（devEcoStudio/probe/vision/device）逐字不丢',
+    name: 't3(e) 写 productSelection 后保留 DevEco、探测与设备配置',
     run: () => withTmp(root => {
       writeBuildProfile(root, ['product']);
       writeConfig(root, baseConfig());
@@ -165,7 +165,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       recordProductSelection(root, 'product');
       const afterText = fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8');
       const after = JSON.parse(afterText);
-      for (const k of ['schema_version', 'agent_adapter', 'vision', 'device']) {
+      for (const k of ['schema_version', 'agent_adapter', 'device']) {
         assert.deepStrictEqual(after[k], before[k], `${k} 不得丢失`);
       }
       assert.deepStrictEqual(after.toolchain.devEcoStudio, before.toolchain.devEcoStudio);
@@ -259,14 +259,8 @@ const cases: Array<{ name: string; run: () => void }> = [
         JSON.stringify(baseConfig(), null, 2),
         'config 未被触碰',
       );
-      // local 恢复经 writeLocalConfig（validate+序列化），值级逐字等价即可
       const localAfterText = fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8');
-      assert.deepStrictEqual(
-        JSON.parse(localAfterText),
-        JSON.parse(localBefore),
-        'local 必须恢复原内容（值级逐字）',
-      );
-      assert.strictEqual(localAfterText.endsWith('\n'), true, 'writeLocalConfig 规范化换行');
+      assert.strictEqual(localAfterText, localBefore, 'local 必须恢复原始字节');
     }),
   },
   {
@@ -313,11 +307,12 @@ const cases: Array<{ name: string; run: () => void }> = [
         cfgBefore,
         'config 必须恢复原快照',
       );
-      assert.deepStrictEqual(
-        JSON.parse(fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8')),
-        JSON.parse(localBefore),
-        'local 必须恢复原快照（值级逐字）',
-      );
+      assert.strictEqual(fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8'), localBefore, 'local 必须恢复原始字节');
+      assert.throws(() => recordProductSelection(root, 'product', {
+        readAfterWrite() { throw new Error('fixture readback failure'); },
+      }), /双写一致性复核失败.*fixture readback failure/u);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf-8'), cfgBefore);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8'), localBefore);
     }),
   },
 ];

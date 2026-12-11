@@ -16,6 +16,7 @@ import {
   shouldUseCrossSpawn,
   type ResolvedHeadlessBinary,
 } from './headless-binary-resolve';
+import { codexTerminalFailureStatus } from './goal-headless-sentinel';
 import { MAISON_GOAL_HEADLESS_ENV, MAISON_GOAL_MODEL_PIN_ENV, applyGoalModelPinEnv } from './phase-state';
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } from './process-integrity';
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
@@ -402,14 +403,26 @@ export function providerSessionRebuildReason(adapterName: string, options: {
   return undefined;
 }
 
-/** Exact provider failures sampled by P1; authentication and service failures never match. */
+export const DSH_CONTEXT_WINDOW_REBUILD_REASON = 'provider_session_context_window_exceeded';
+
+export function isRecoverableProviderSessionReason(reason: unknown): boolean {
+  return reason === 'provider_session_not_found' || reason === 'provider_session_id_conflict'
+    || reason === 'provider_session_resume_not_accepted' || reason === DSH_CONTEXT_WINDOW_REBUILD_REASON;
+}
+
+/** Exact native provider failures; authentication and service failures never match. */
 export function providerSessionUnavailableReason(
-  adapterName: string | undefined, id: string, stdout: string, stderr: string,
+  adapterName: string | undefined, id: string, stdout: string, stderr: string, observedSessionId?: string,
 ): string | undefined {
   if (adapterName === 'codex' && stderr.split(/\r?\n/).some(line => line.trim()
     === `Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)`)) {
     return 'provider_session_not_found';
   }
+  if (adapterName === 'deepseek-harness' && observedSessionId && observedSessionId !== id) return undefined;
+  // The stream scanner saw the initial envelope even when bounded stdout retains only the end.
+  let dshSession = observedSessionId === id;
+  let dshFinal = false;
+  let dshOverflow = false;
   for (const line of stdout.split(/\r?\n/)) {
     const record = parseEnvelopeLine(line);
     if (adapterName === 'claude' && record?.type === 'result' && record.is_error === true
@@ -420,7 +433,21 @@ export function providerSessionUnavailableReason(
       && record.message === `session "${id}" does not exist; omit --session-id to start a new Session`) {
       return 'provider_session_not_found';
     }
+    if (adapterName !== 'deepseek-harness') continue;
+    if (record?.type === 'session') {
+      if (record.sessionId !== id) return undefined;
+      dshSession = true;
+    }
+    const terminal = record?.reason as { kind?: unknown; error?: { code?: unknown } } | undefined;
+    if (record?.type === 'status' && record.phase === 'turn_end' && terminal?.kind === 'completed') return undefined;
+    if (record?.type === 'final') {
+      if (dshFinal) return undefined;
+      dshFinal = true;
+      dshOverflow = record.sessionId === id && terminal?.kind === 'error' && terminal.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
+        && typeof record.text === 'string' && !record.text.trim();
+    }
   }
+  if (dshSession && dshOverflow) return DSH_CONTEXT_WINDOW_REBUILD_REASON;
   return undefined;
 }
 
@@ -431,6 +458,10 @@ export function supportsNativeReadonlyInvocation(adapter?: string): boolean {
 export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: AgentInvokeOptions): HeadlessInvokePlan {
   const readonly = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
     : options.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
+  if (plan.adapterName && !readonly) {
+    const support = assertAdapterHeadlessFullPermission(plan.adapterName);
+    if (!support.ok) throw new Error(support.reason);
+  }
   if (options.readonlyInvocation && !readonly) throw new Error(`provider_authorization_unsupported: ${plan.adapterName ?? 'custom'} readonly invocation`);
   if (!options.authorization && !readonly) return plan;
   const argv = [...plan.argv];
@@ -1919,8 +1950,137 @@ export async function invokeAgentHeadless(
       '当前 adapter 未强制原生只读；调用方须以既有调用前后快照核对实际写入，不能据此签发通过。';
   }
   if (opts?.providerSessionId && result.exitCode !== 0 && !result.completion_observed && !result.model_binding_mismatch) {
-    const reason = providerSessionUnavailableReason(plan.adapterName, opts.providerSessionId, result.stdout, result.stderr);
-    if (reason) result.nativeSessionRebuildReason = reason;
+    const reason = providerSessionUnavailableReason(plan.adapterName, opts.providerSessionId, result.stdout, result.stderr, result.provider_session_id);
+    if (reason && (reason !== DSH_CONTEXT_WINDOW_REBUILD_REASON || !result.timed_out && !result.interrupted)) result.nativeSessionRebuildReason = reason;
   }
   return result;
+}
+
+/** 硬失败分类所需的最小 invoke 事实（AgentInvokeResult 子集 + spawn_error）。 */
+export interface InvokeHardCliFailureFacts {
+  exitCode: number;
+  timed_out?: boolean;
+  silent_killed?: boolean;
+  skipped?: boolean;
+  stdout: string;
+  stderr: string;
+  spawn_error?: { code?: string; message: string };
+  /**
+   * codex `turn.failed` / 顶层 `error` 事件的**解析后**正文（agent-invoke 边界产出）。
+   * stdout 里同一信封是 JSON 字符串转义形态（`\"status\":400`），签名只能在这里命中。
+   */
+  terminal_error_excerpt?: string;
+}
+
+/**
+ * CLI/config 参数不兼容的 stderr 显式枚举签名（plan ④ 正则纪律）：
+ *  - 行首锚定（`^`）——`^error:` / `^Usage:` 单独出现会误判认证/额度/模型服务错误；
+ *  - 只认签名关键字本身，`Usage:` 仅作辅助特征、**不能单独触发**；
+ *  - 逐行限长（防 10KB 长行回溯灾难），禁 `[^\n]*` 前缀，禁全文 stringify。
+ */
+const HARD_CLI_STDERR_SIGNATURES: ReadonlyArray<RegExp> = [
+  // error: unknown argument '--foo' / error: unexpected argument '--foo' found / error: unrecognized option '--foo'
+  // `^[ \t]*` 只放行行首空白缩进（仍锚定行首，不是任意前缀——禁 `[^\n]*`）。
+  /^[ \t]*(?:error:\s*)?(?:unknown argument|unexpected argument|unrecognized option)/i,
+  // error: Error loading config ... / Error loading config: ...
+  /^[ \t]*(?:error:\s*)?Error loading config/i,
+];
+
+/** stderr 单行参与签名匹配的最大长度（超过即截断——只保留行首签名区）。 */
+const HARD_CLI_LINE_CAP = 1024;
+
+/**
+ * plan c4e8a1f7 T1a：已恢复的 Codex 结构化模型兼容 400 信封精确签名（脱敏 fixture）：
+ *   {"type":"error","status":400,"error":{"type":"invalid_request_error",
+ *    "message":"The 'gpt-5.6-luna' model requires a newer version of Codex. ..."}}
+ * 判据=签名键值同时在场（stdout/stderr 皆扫）。生产判据**不维护 model→CLI 版本静态表**；
+ * 只对实际调用返回的精确结构化永久错误 fail-fast，普通非零退出仍走原行为。
+ */
+const CODEX_400_ENVELOPE_SIGNATURES: ReadonlyArray<RegExp> = [
+  /"type"\s*:\s*"error"/,
+  /"status"\s*:\s*400/,
+  /"type"\s*:\s*"invalid_request_error"/,
+];
+
+/**
+ * 400 信封内的永久错误措辞 → 定性文案。每条对应一份宿主实采样本，不做泛化：
+ *  - requires a newer version of Codex：c4e8a1f7 事故（CLI 过旧）；
+ *  - model is not supported：2026-09-26 宿主 run 0457a6（`~/.codex/config.toml` 默认
+ *    模型在 ChatGPT 账号下不可用，run 未钉 --adapter-model）。
+ */
+const CODEX_400_PERMANENT_KINDS: ReadonlyArray<{ re: RegExp; label: string }> = [
+  {
+    re: /requires a newer version of Codex/i,
+    label: 'Codex 模型兼容硬错误：当前 Codex CLI 版本过低，模型要求更新版本（status=400 + invalid_request_error + requires a newer version of Codex）——升级 Codex CLI 后重跑，非内容失败。',
+  },
+  {
+    re: /model is not supported/i,
+    label: 'Codex 模型不可用硬错误：本次生效的模型（--adapter-model 钉值，未钉时为 adapter 用户配置的默认模型）不被当前 Codex 账号/CLI 支持（status=400 + invalid_request_error + model is not supported）——用 --adapter-model <可用模型> 钉一个可用模型后重跑，非内容失败。',
+  },
+];
+
+function matchCodex400Permanent(allOutput: string): { label: string; line: string } | null {
+  // 防御：只扫前 64KB（真实 400 信封体很小，签名在头部）。
+  const bounded = allOutput.length > HARD_CLI_LINE_CAP * 64
+    ? allOutput.slice(0, HARD_CLI_LINE_CAP * 64)
+    : allOutput;
+  if (!CODEX_400_ENVELOPE_SIGNATURES.every((re) => re.test(bounded))) return null;
+  for (const kind of CODEX_400_PERMANENT_KINDS) {
+    if (!kind.re.test(bounded)) continue;
+    const line = bounded.split(/\r?\n/).find((l) => kind.re.test(l.slice(0, HARD_CLI_LINE_CAP))) ?? '';
+    return { label: kind.label, line: line.trim().slice(0, 500) };
+  }
+  return null;
+}
+
+/** 400 信封 + 实采措辞表的命中（resolveInvokeHardCliFailure ③ 与 isModelUnsupportedFailure 共用同一判定）。 */
+function codexModel400Hit(facts: InvokeHardCliFailureFacts): { label: string; line: string } | null {
+  return matchCodex400Permanent(`${facts.terminal_error_excerpt ?? ''}\n${facts.stderr}\n${facts.stdout}`);
+}
+
+export function resolveInvokeHardCliFailure(
+  facts: InvokeHardCliFailureFacts,
+): string | null {
+  if (facts.skipped) return null;
+  if (facts.timed_out || facts.silent_killed) return null;
+  // ① child spawn race / guardian 建立失败：结构化事实在场即硬失败（不靠 stderr 猜）。
+  if (facts.spawn_error) {
+    const isGuardian =
+      facts.spawn_error.code === 'maison_guardian_containment_failed' ||
+      (facts.stderr || '').includes('[maison-guardian]');
+    return isGuardian
+      ? `guardian containment 建立失败（${facts.spawn_error.message}）`
+      : `child spawn error（${facts.spawn_error.code ?? 'spawn'}）：${facts.spawn_error.message}`;
+  }
+  // ③ Codex 结构化模型兼容 400（先于②判——它是 CLI 兼容类硬错误，run 必停机）。
+  // 解析后的 terminal 正文排最前：stdout 里的同一信封是转义形态，签名命不中。
+  if (facts.exitCode !== 0) {
+    if (facts.stderr.split(/\r?\n/).some(line => /^dsh: MISSING_CREDENTIAL:/.test(line))) {
+      return 'DSH 缺少凭据（MISSING_CREDENTIAL）：请在同一 DSH_HOME 的 DSH 模型设置中保存所选模型来源要求的密钥后重跑；'
+        + '也可配置到启动 Goal 的环境或 DSH_HOME/.env 后重跑。保存凭据优先于环境；'
+        + 'DSH 工具 shell 会过滤 KEY 类变量，不能假设主会话环境凭据会继承。不要输出密钥；这是外部配置错误，不是内容失败。';
+    }
+    const hit = codexModel400Hit(facts);
+    if (hit) return hit.line ? `${hit.label}原文：${hit.line}` : hit.label;
+    // plan 4e6fb3b6 §4：同一信封的 401/403（认证失败/无权限）同属外部硬失败——重试同一调用不会变；
+    // 只认 turn.failed 终态段（terminal 契约），429/5xx 归瞬时（goal-headless-sentinel），400 仍走上面。
+    // 没有真实 401/403 样本：按 400 真实信封形状加状态码识别，形态不同则落回既有路径。
+    const status = codexTerminalFailureStatus(facts.terminal_error_excerpt);
+    if (status === 401 || status === 403) {
+      return `Codex 认证/权限硬错误（status=${status}）：当前 Codex 登录状态或账号权限不允许本次调用——`
+        + `重新登录或换有权限的账号后重跑，非内容失败。原文：${facts.terminal_error_excerpt!.slice(0, 500)}`;
+    }
+  }
+  // ② CLI/config 参数不兼容——必要条件缺一不可。
+  if (facts.exitCode === 0) return null;
+  const lines = facts.stderr.split(/\r?\n/);
+  for (const line of lines) {
+    const capped = line.slice(0, HARD_CLI_LINE_CAP);
+    for (const sig of HARD_CLI_STDERR_SIGNATURES) {
+      if (sig.test(capped)) {
+        return `CLI/config 参数不兼容：${capped.trim().slice(0, 300)}`;
+      }
+    }
+  }
+  return null;
 }

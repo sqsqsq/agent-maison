@@ -21,7 +21,7 @@ import { resolveTerminalEventParser } from '../../scripts/utils/codex-terminal-e
 import { executeInitTask, type InitExecutionContext } from '../../scripts/utils/init-task-executor';
 import { emitInstanceSkillBridge } from '../../scripts/utils/instance-skill-bridge';
 import { ensurePersonalSetup } from '../../scripts/utils/personal-setup-gate';
-import { resolveInvokeHardCliFailure } from '../../scripts/utils/vision-canary';
+import { resolveInvokeHardCliFailure } from '../../scripts/utils/agent-invoke';
 import { formatHeadlessBinaryIssue, type ResolvedHeadlessBinary } from '../../scripts/utils/headless-binary-resolve';
 import type { UnitCaseResult } from '../run-unit';
 import { validateAdapterModelPinValue } from '../../scripts/utils/goal-manifest';

@@ -467,7 +467,10 @@ function withPublicSmallBlueprint(run: (fixture: {
         impact: '局限于列表模块内部', alternatives: [{ option: '使用本地配置', rejected_reason: '重复已有存储适配器' }] }], gaps: [] };
       refreshBlueprintFingerprints(blueprint);
     }
-    fs.writeFileSync(path.join(root, '.gitignore'), '.claude-fixture/\ndoc/reports/\n');
+    const framework = path.resolve(__dirname, '../../..');
+    fs.mkdirSync(path.join(root, 'framework'), { recursive: true });
+    fs.symlinkSync(path.join(framework, 'workflows'), path.join(root, 'framework/workflows'), process.platform === 'win32' ? 'junction' : 'dir');
+    fs.writeFileSync(path.join(root, '.gitignore'), '.claude-fixture/\ndoc/reports/\nframework/\n');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
     git('init'); git('config', '--local', 'core.autocrlf', 'false'); git('add', '-A');
     git('-c', 'user.name=BlueprintTest', '-c', 'user.email=blueprint@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'source baseline');
@@ -492,7 +495,6 @@ function withPublicSmallBlueprint(run: (fixture: {
     startRequest('user-small');
     // The design is authored after the native request's actual initial HEAD/status observation.
     const canonical = componentBlueprintPath(root, id); fs.mkdirSync(path.dirname(canonical), { recursive: true }); fs.writeFileSync(canonical, YAML.stringify(blueprint));
-    const framework = path.resolve(__dirname, '../../..');
     const runCli = (script: string, args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(framework, 'harness', script)),
       '--project-root', root, '--framework-root', framework, ...args], { cwd: path.join(framework, 'harness'), encoding: 'utf8', timeout: 60000,
       env: { ...process.env, CLAUDE_CONFIG_DIR: home, TS_NODE_PROJECT: path.join(framework, 'harness/tsconfig.json') } });
@@ -927,7 +929,7 @@ export function runAll(): UnitCaseResult[] {
     assert(derived.requested_result !== nativeText, '反例须实际替换请求内容');
     fs.writeFileSync(review.requestFile, JSON.stringify(derived));
     const rejected = requestCli(command);
-    assert(rejected.status === 1 && /verification request must retain the original requested result/.test(rejected.stderr), rejected.stderr + rejected.stdout);
+    assert(rejected.status === 2 && /verification request must retain the original requested result/.test(rejected.stderr), rejected.stderr + rejected.stdout);
     assert(fs.readFileSync(originalPath).equals(originalBytes), '正式准备与反例均不得改写原请求');
   }, { automaticStorage: true, requestSuffix: '\n\n' })));
   results.push(test('plan 4688 acceptance on a scenario node with contracts on the development node reaches the UT request of a design without CUs', () => withPublicSmallBlueprint(({ root, canonical, prepareBoundRequest }) => {
@@ -1908,14 +1910,17 @@ export function runAll(): UnitCaseResult[] {
     assert(!reconciled.some(result => ['p2_ready_set', 'p3_closure'].includes(String(result.kind))), 'P1 不得生成下游状态');
   }));
 
-  results.push(test('P1 checker returns unsupported for a profile without design lens (a3c7e9d1 t1)', () => {
+  results.push(test('P1 checker accepts the common blueprint views without inventing a design lens', () => {
     assert(profileHasDesignLens('hmos-app') && !profileHasDesignLens('generic'), 'design lens 谓词');
-    withTempProject(projectRoot => {
+    withTempProject((projectRoot, filePath) => {
       fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ project_profile: { name: 'generic' } }), 'utf8');
-      let code = '';
-      try { checkCanonicalComponentBlueprint(projectRoot, 'ledger-app-blueprint'); }
-      catch (error) { code = (error as ComponentBlueprintResolutionError).code; }
-      assert(code === 'blueprint_design_lens_unsupported', `generic 应 unsupported，实际 ${code}`);
+      const blueprint = validBlueprint();
+      delete blueprint.app_lens;
+      blueprint.providers = asRecords(blueprint.providers).filter(provider => provider.provider_id !== 'app-design-lens');
+      fs.writeFileSync(filePath, YAML.stringify(blueprint), 'utf8');
+      const result = checkCanonicalComponentBlueprint(projectRoot, 'ledger-app-blueprint');
+      assert(!result.issues.some(issue => issue.path.includes('app_lens') || issue.message.includes('app-design-lens')), JSON.stringify(result.issues));
+      assert(result.blueprint.app_lens === undefined, '通用蓝图保留真实适用的视角');
     });
   }));
 

@@ -3,6 +3,7 @@
 ## Purpose
 Goal manages the original request, its authorized work units, and independent evidence for the current candidate. The current work-unit requirements govern requests created in this release. Historical phase requirements describe their recorded protocol and the corresponding explicit harness tools.
 ## Requirements
+
 ### Requirement: Goal runner orchestrates feature phases deterministically
 
 The system SHALL coordinate the original request through work units and one current-disposition loop in `GoalPhaseRuntime`. Each unit SHALL retain its dedicated author context and exact native session identity. Spec, plan, coding, review, UT and testing select applicable methods or check families; they SHALL NOT create a cold author queue or establish dispatch eligibility by phase closure. The same current disposition SHALL select authorized repair, executable checks, independent verification, concrete waiting or the satisfied endpoint.
@@ -40,7 +41,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 
 - **WHEN** the independent verification has actual current evidence for the requested outcome
 - **THEN** the verification endpoint SHALL report the observation, including any confirmed counterexample, and product completion SHALL retain the current disposition
-- **AND** unavailable required observations SHALL remain open
+- **AND** unavailable required observations SHALL remain open, and neither verification target SHALL dispatch an author or automatically initiate repair
 
 #### Scenario: One local design decision obstructs an admitted CU
 
@@ -234,15 +235,15 @@ The runner SHALL derive `ReconcileObservation@1` from authoritative events and p
 - **WHEN** boundary extraction runs against locked runner fixtures
 - **THEN** emitted event, verdict, and action sequences SHALL remain unchanged
 
-### Requirement: Headless cross-phase progression consumes assess
+### Requirement: Attended and detached delivery share current execution facts
 
-Attended and detached entry SHALL consume the same current-disposition reader and evaluation. Assess SHALL project that result without a second dispatcher, phase retry/backtrack selector or author queue. Actual dispatch SHALL retain the original request, owner/epoch, write boundary and current provider authorization.
+Attended and detached delivery SHALL consume the same current work-unit evidence, retain the original authorization and handback, and continue within the existing owner, budget and deadline.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/assess.ts`, `harness/scripts/utils/verify-feature-completion.ts`
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-#### Scenario: Current repair appears during waiting
-- **WHEN** a real producer or object condition changes and the public view now contains an authorized repair
-- **THEN** public continuation rejoins the original run and unit author through the shared decision without resetting completion history or inventing a phase author
+#### Scenario: The attended author returns a signed result
+- **WHEN** the same work unit is subsequently resumed detached
+- **THEN** applicable conclusions and pending author feedback come from the same accepted originals
 
 ### Requirement: Process-level safety guards remain enforced by the driver
 
@@ -335,46 +336,6 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-manif
 - **WHEN** a stopped run's `adapter_model_pin.value` is altered without touching the birth event baseline
 - **THEN** the resume SHALL report `manifest_identity_drift` for the `adapter_model_pin` field
 
-### Requirement: Canary probe hard CLI failure is a pre-phase blocker
-
-When the vision canary probe actually executes (`decideVisionCanaryProbe` returns `action === 'probe'`), a structured hard CLI failure SHALL be classified separately from ordinary invoke failures and SHALL escalate to a run-level BLOCKER before the first formal phase. The two newly covered classes are a child spawn race and a CLI/config argument incompatibility (unknown/unexpected/unrecognized argument or config load error). The probe SHALL return a `hard_cli_failure` outcome distinct from the existing invoke/invalid outcomes; only `hard_cli_failure` SHALL block. The existing resolved-binary preflight gate SHALL be preserved unchanged and SHALL NOT be double-counted as new protection. Skip paths (cache hit, dry-run, chain without a UI phase, local override) SHALL NOT gain this protection. Ordinary quota/API/auth errors and invalid vision answers SHALL remain non-blocking, and the existing binary gate behavior SHALL be unchanged.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-preflight.ts`, `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/utils/vision-canary.ts`
-
-#### Scenario: Unknown argument during an actual probe blocks the run
-
-- **WHEN** the canary probe executes and the child exits with a nonzero code after a CLI `unknown argument` error on stderr
-- **THEN** the probe SHALL return `hard_cli_failure` and the run SHALL BLOCKER-fail before the first formal phase
-
-#### Scenario: Cache-hit skip path has no hard-failure protection
-
-- **WHEN** the canary probe is skipped due to a fresh admissible cache
-- **THEN** no probe is spawned and no hard-failure classification occurs
-
-> 注记：本 Requirement（金丝雀硬失败前置 BLOCKER）对应 plan d7f3a9c4 的 t4，已实现——`hard_cli_failure` 分类（child spawn race / CLI·config 参数不兼容）与只在该分类上的 run 级 BLOCKER 接线均已落地；skip 路径不获得该保护，既有 binary 门禁与普通 auth/quota/API/无效答卷语义保持不变。
-
-### Requirement: Fidelity routing is a three-stage formula with auto-tiering and a single genuine-conflict halt
-
-The runner SHALL derive fidelity routing as `inferred` requirement intent → `selected = resolveRequestedFidelity(inferred, manifest.fidelity)` → `effective = clampFidelityByCapability(selected, capability_snapshot)`. Explicit fidelity may hold or raise but MUST NOT lower frozen inferred intent, and no downgrade receipt or signer state SHALL be consulted. The capability snapshot SHALL contain only current execution capability and MUST NOT include artifact/history policy state. Acceptance strictness remains separate. A required selected fidelity that current native/delegated capability cannot satisfy SHALL project `DEFERRED_CAPABILITY_MISSING` before a content invocation. Prompts SHALL keep selected target and effective execution ceiling distinct.
-
-Enforcement: `harness/scripts/utils/goal-preflight.ts`, `harness/scripts/utils/fidelity-shared.ts`, `harness/scripts/goal-runner.ts`
-
-#### Scenario: a receipt cannot downgrade selected fidelity
-
-- **WHEN** inferred intent is hard pixel, manifest requests semantic layout, and a legacy downgrade receipt exists
-- **THEN** selected SHALL remain pixel and the run SHALL use capable execution or defer; the receipt SHALL be ignored
-
-### Requirement: Fidelity input reaches routing through all three entry paths
-
-`buildGoalManifestFromInput` SHALL preserve and validate the explicit `fidelity` upgrade input across fresh CLI, hand-written manifest, and resume paths. Legacy `fidelity_receipt` fields MAY parse for compatibility but MUST NOT enter identity decisions beyond byte/hash compatibility and MUST NOT authorize lowering. A successor SHALL derive its target from the new frozen requirement/input, not inherit a prior downgrade authorization.
-
-Enforcement: `harness/scripts/utils/goal-manifest.ts`, `harness/scripts/utils/goal-manifest-cli.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-preflight.ts`
-
-#### Scenario: fresh and resume paths agree without a receipt
-
-- **WHEN** a fresh run explicitly raises fidelity and is later resumed
-- **THEN** both paths SHALL use the same frozen selected target without consulting a receipt
-
 ### Requirement: Build-generated source files are classified, not treated as violations
 
 goal-runner 在 testing 阶段 invoke 前后快照 diff 的消费处（violation 裁决时刻，早于receipt/journal/gate）MUST 将变更逐项交由 profile 生成物分类器判定。三判据全中的条目MUST 降级为 `testing_generated_file_change` 事件（透明记录文件清单），MUST NOT halt、MUST NOT 进入 run 终止态（`--resume` 不受影响）：
@@ -407,57 +368,31 @@ goal-runner MUST 在 testing attempt 开始时解析并冻结 {product, buildMod
 - **WHEN** agent 子进程内以不同 buildMode 触发构建，生成物常量与冻结配置不符
 - **THEN** 分类器按冻结配置判定为 violation，不采用 agent 侧环境值
 
-### Requirement: Device-test defects join the existing backtrack loop
+### Requirement: Device results are bound to the authorized object
 
-`ActionableDefect.source` MUST 支持 `'device_test'`。goal-runner 的缺陷收集 MUST 只消费正式 gate 写出的 `device-test-evidence.json`，且 MUST 在 spawn gate harness 之前删除该文件（窗口内单写者防伪）。消费前 MUST 校验：goal_run_id/attempt_id 与当前精确相等；device_target 与当前 attempt 冻结设备元组精确相等（由 runner 内存直传，MUST NOT 从事件反推）；trace_path 与权威 trace resolver 结果一致；`written_at`（collector 唯一时间裁决字段，文件 mtime 仅诊断）落本 attempt 的 harness_start~harness_end 窗口。
+A work unit SHALL use the actual device tool results for the candidate or explicitly authorized installed object. An accepted installed identity, actual executable plan, native assertion results and available case observations SHALL be retained in the same execution. Independent verification SHALL use those originals. Missing identity, a wrong package, and unavailable evidence SHALL leave the applicable result unverified.
 
-装机与设备执行两项事实按 doc 的复用字段分两种口径（字段全部可选，schema_version 仍 1.1；无字段的 doc 即非复用 doc，其校验逐字不变）：
+On a new verification-only Goal request, `--verify-built-candidate-with-install` SHALL select building and testing the current source candidate with an authorized replacement install. The runtime MUST verify that the original user request explicitly authorizes both the build and replacement, and that the intended application package and authorized device can be bound. Selecting compile, UT, or testing, naming a package or device, and supplying the option are each insufficient to grant replacement. A request to keep the installed object SHALL preserve its installation. Ambiguous, conflicting, or missing authorization SHALL leave the affected observation without evidence. Applicable authorized checks SHALL continue.
 
-- 非复用 doc：install_executed 与 install_ok 为真；run meta 的 run_started_at/run_ended_at 同落本 attempt 的 harness 窗口。
-- `install_reused=true`：MUST NOT 要求本轮真装，改核 `hap_sha256_full` 等于**当前盘上 HAP 的完整摘要**。该摘要由 goal 运行时在组装 collector 上下文时从既有装机产物算出：读 `device-test-install.meta.json` 的 `hapPath` / `hapMtimeMs` / `hapSizeBytes` / 12 位 `hapSha256`，对盘上文件核 mtime 与 size 一致后算 sha256 全量并要求短指纹为其前缀；任一不符或 meta 缺失 → 摘要不可核验 → 该 doc 不采信。MUST NOT 与 doc 自身字段比较，MUST NOT 新增身份系统。
-- `reused_by_execution_key=true`：doc MUST 带 `execution_key` 与 `reused_run_dir`（相对 projectRoot）；采信 MUST 读该目录的 `execution-key.json`，要求 `record.execution_key === doc.execution_key` 且记录通过与 `decideReuse` **同一**身份判据（`isExecutionRecordReusable`：同键、outcome=success、trace 在盘、execution 组冻结件齐；derived 组缺失或 `timing_complete=false` MUST NOT 是拒绝理由——它们在 decideReuse 里走重建通道），并 MUST 跳过 run meta 时间窗（复用回填的是被复用 run 的冻结 meta）。采信规则 MUST NOT 比 `decideReuse` 更严。
+Device cases SHALL use the authorized object for the entire execution. Device UT may load a test module from the same candidate only when the original request explicitly asks for device UT and grants replacement of that same application bundle. Keeping the installed object, granting replacement of the main application alone, or forbidding test-module installation SHALL forbid that UT installation. The affected UI or UT observation SHALL remain without evidence if its execution requires a prohibited replacement. The grant SHALL NOT authorize uninstallation or clearing data.
 
-正式 gate 的写出门槛与之对应：装机事实已知（本轮真装成功，或装机复用同 HAP 且 install provider 同源回传了完整摘要）∧ 设备执行事实存在（真跑或同键复用且 trace 在盘）才写；两者任一未知照旧不写（上游门禁裁决）。
+Enforcement: `profiles/hmos-app/harness/providers/device-test-request.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-仅 `device_target.target_kind === 'physical'` 且 `classification === 'product_actionable'`
-的 case MUST 进入 ActionableDefect 走既有 `backtrack_to_coding` 与 roundFingerprint
-无进展熔断；根/级联三分 MUST 复用 test_case_flow triage，级联 case MUST NOT 产生缺陷；
-其余（emulator/unknown、environment/test_contract/unknown 分类、evidence 在场但任一
-校验不满足）MUST 进入 unverified 通路；evidence 文件缺失 MUST 视为本轮无 device_test
-信号（不产生缺陷也不产生 unverified——正式 gate 未达写入门槛时 run 门禁本身已 FAIL，
-由既有重试路径接管；旧 trace/旧产物因此天然不驱动回修）。unverified entries MUST 携带
-source（visual|device_test），retry/halt 指引 MUST 按 source 分支；事件类型名
-`unverifiable_must_fix` MUST 保持不变。
+#### Scenario: Requested tools do not imply a replacement install
 
-unverified entries 本身（证据身份不齐、待重采——evidence 绑定失败、截图/build 身份不匹配等）MUST NOT 单独构成本 attempt 的运行期失败事实：仅此类 unverified（脚本 PASS、零 blocker、无可信缺陷、无可信真机根失败、无超时/崩溃/非零退出/closure 定稿错误）的轮次 MUST NOT 写 `failure_kind_classified` 与 blocker_signature，`unverifiableOnly` 的 retry 处置不变。绑定**通过**且根 case 失败的可信真机证据（`trustedDeviceRootClassifications` 非空，含走 unverified 通路的 test_contract/environment/unknown 分类）仍是失败事实——否则「Test-contract attribution survives retry and resume」的 `test_contract` 归因无法持久化；unverified 与任一其他失败事实并存时归因照旧保留。
+- **WHEN** a verification-only request specifies testing or a package and device without authorizing a build and replacement installation of the source candidate
+- **THEN** the runtime SHALL perform no replacement on the strength of those selections and SHALL report the affected source-candidate observations as missing evidence if they require that install
 
-#### Scenario: 真机 spec 锚点缺失自动回修
-- **WHEN** 正式 gate evidence 中某根故障 case 分类为 product_actionable 且
-  target_kind=physical，全部身份校验通过
-- **THEN** 生成 source='device_test' 的 ActionableDefect，runner 回退 coding 并注入缺陷
+#### Scenario: Source candidate verification includes a separately authorized device UT
 
-#### Scenario: 身份或设备不匹配不驱动回修
-- **WHEN** evidence 的 run/attempt/device_target/trace/时间窗任一与当前 attempt 不符，
-  或 target_kind 非 physical
-- **THEN** 相关 case 进入 unverified 通路（retry 引导重采，耗尽 halt），不回退 coding
+- **WHEN** the original user requests device UT and explicitly authorizes replacement of the same bundle on the bound device without limiting the grant to the main application
+- **THEN** the runtime MAY load that test module and SHALL credit the result only when the originals identify that candidate, object and device
+- **AND** a request selecting only `ut` SHALL be able to reach the authorized build and device UT, with no UI testing obligation. A host-only UT profile SHALL keep its execution local
 
-#### Scenario: 装机复用 + 设备真跑的证据照常写出并采信
-- **WHEN** 本轮 install provider 走复用分支（同 HAP、设备已装）并回传完整摘要，device_test.run 真跑，正式 gate 写出 `install_reused=true` / `reused_by_execution_key=false` 的 doc，install meta 与盘上 HAP 三核一致
-- **THEN** collector 采信该 doc（不要求本轮真装），run meta 时间窗照常核验
+#### Scenario: An assertion and an end-of-case observation describe different states
 
-#### Scenario: 同键复用轮的证据按记录身份采信
-- **WHEN** decideReuse 命中最新同键成功 run（执行冻结件齐、`timing_complete=false` 触发派生重建），doc 带 `reused_by_execution_key=true` / `execution_key` / `reused_run_dir`，被复用 run 的冻结 meta 时间在本 attempt 窗口之外
-- **THEN** collector 采信该 doc：记录身份通过同一判据，run meta 时间窗被跳过，`written_at` 仍须在窗内
-- **AND** 记录键不同、outcome 非 success 或 execution 组冻结件缺失时，返回 `复用记录身份不匹配（<reason>）` 并进入 unverified 通路
-
-#### Scenario: 盘上 HAP 与装机产物不一致时复用装机不采信
-- **WHEN** doc 为 `install_reused=true`，而 `device-test-install.meta.json` 缺失、或其 mtime/size/短指纹与盘上 HAP 任一不符
-- **THEN** collector 返回 `当前 HAP 完整摘要不可核验` 并进入 unverified 通路
-
-#### Scenario: 仅 unverified 的轮次不带归因
-- **WHEN** testing 脚本 PASS、零 blocker，唯一的信号是截图身份不匹配的 must_fix（unverified）
-- **THEN** 该轮 `phase_verdict` 为 PASS + retry 且不带 `failure_kind_classified` / blocker_signature
-- **AND** 同轮存在 harness FAIL 或可信缺陷时，归因与 blocker_signature 与改动前相同
+- **WHEN** a valid native assertion records an intermediate state and the test later moves to another state
+- **THEN** the assertion can establish the intermediate fact while the final image identifies the ending observation
 
 ### Requirement: Timeout attribution follows the freshness decision table
 
@@ -475,8 +410,6 @@ Enforcement: `harness/scripts/utils/goal-failure-classifier.ts`
 The runner SHALL derive continuation from the current phase's most recent attempt window independently of the retries counter. Whenever continuation is non-null, the prompt SHALL include prior-failure evidence matched to the cause. If the harness did not produce a readable summary, the runner SHALL include a bounded excerpt of the current attempt's harness error output and SHALL classify a parser/schema/artifact load failure as an artifact/gate failure rather than defaulting to `code_regression`. `harness_start`/`harness_end`/`phase_verdict` events SHALL carry `invoke_id`; legacy logs without it SHALL be windowed by event order.
 
 An attempt that produced no failure fact SHALL NOT be given a failure attribution. The presence of a summary SHALL NOT by itself count as a failure fact: the summary SHALL additionally state a failure, meaning `verdict` is not `PASS` or `blockers` is non-empty; a summary without a `verdict` SHALL be treated as stating a failure (fail-closed). Independent runtime failure facts — timeout, API error, empty agent output, operator interrupt, agent failure, a non-zero harness exit, a closure finalization error, or actionable defects or unverified items — SHALL each remain sufficient on their own. When neither holds, the runner SHALL NOT emit `failure_kind_classified` on the `phase_verdict` event, SHALL NOT emit `phase_outcome.failure_kind`, and SHALL NOT synthesize a blocker signature. This SHALL apply to a round blocked from advancing, including a `PASS` round whose advance is blocked by an open closure and whose action is therefore `retry`; the round's `verdict`, `advance_blocked` and `action` SHALL be unchanged, and `advance_block_reason`, `assess_recommendation.reason` and the blocker list SHALL continue to be recorded.
-
-A missing-evidence failure of the ui-spec fidelity gate SHALL be attributed to the existing `spec_capture_gap` and MUST NOT be attributed to `code_regression`. Every FAIL exit of that gate reports that read-back evidence was not established rather than a product-source defect, so the retry guidance for a source regression MUST NOT be given for it. This attribution MUST NOT introduce a new failure kind, MUST NOT add the kind to the signature-halt, cumulative-halt or external-retry-responsibility sets, and MUST NOT change the blocker's actionability, so fuse behaviour, cumulative halt and retry responsibility are unchanged and the blocker remains agent-fixable. The gate's own four state words SHALL remain human-readable wording in the blocker's `details` and `suggestion` and SHALL NOT be promoted into the failure-kind vocabulary.
 
 Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
 
@@ -500,12 +433,6 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-runne
 
 - **WHEN** a phase attempt reports `verdict=PASS` with no blockers but the agent timed out, failed, produced no output, or the harness exited non-zero
 - **THEN** the attempt SHALL still be attributed and `failure_kind_classified` SHALL still be emitted
-
-#### Scenario: A ui-spec fidelity gate failure is a capture gap, not a regression
-
-- **WHEN** the ui-spec fidelity gate fails because the read-back evidence was never established, leaving `ui_spec_fidelity_gate` as the round's blocker
-- **THEN** the attempt SHALL be classified `spec_capture_gap` and SHALL NOT be classified `code_regression`
-- **AND** the retry prompt SHALL NOT instruct the agent to revert source changes made since the goal-run start commit
 
 ### Requirement: Dead runs never project as RUNNING
 
@@ -705,109 +632,25 @@ Enforcement: `harness/scripts/utils/goal-report-generator.ts`, `harness/scripts/
 - **WHEN** a run with chain [ut, testing] finishes green while spec/plan/coding/review closures predate it
 - **THEN** its status SHALL be CHAIN_SLICE_COMPLETED with an explicit slice annotation, and feature status SHALL come only from verify-feature-completion
 
-### Requirement: Truncated-chain runs machine-verify upstream closures before starting
+### Requirement: Completion reads the independently established current candidate result
 
-A run whose start_phase is not the first phase of the resolved workflow chain SHALL verify, for every upstream phase, the existence and freshness of its closure (receipt closure state, gate fingerprint, phase_closure_fingerprint staleness recomputation, and — for review — the closure attestation). Textual assertions in `manifest.requirement` SHALL NOT substitute for verification. Verification failure SHALL refuse the run and name the missing/stale phase. HALTED/PARTIAL prior runs SHALL be resumed or explicitly superseded via `--supersede <run_id>` (audited event); they SHALL NOT be silently displaced. A `CREATION_INCOMPLETE` residue is not a HALTED/PARTIAL occupant and SHALL NOT block a replacement creation. When supersede also changes the accountability baseline, it MUST use the paired runtime-external `--rebaseline-to <exact-40hex-sha>` management command; a supervisor MUST never infer or initiate rebaseline.
+Work-unit completion SHALL recompute from original user commitments, the current candidate, native tool evidence and the independently accepted return. A missing or invalid required observation SHALL leave that outcome open.
 
-Enforcement: `harness/scripts/goal-runner.ts`（preflight）, `harness/scripts/utils/phase-evidence-manifest.ts`, `harness/scripts/utils/goal-run-creation.ts`
+Enforcement: `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/feature-assessment.ts`
 
-#### Scenario: requirement text asserting upstream PASS is ignored
+#### Scenario: A prior PASS references a changed candidate
+- **WHEN** actual product or test inputs change
+- **THEN** assessment reports the current evidence gap
 
-- **WHEN** a new run declares start_phase=ut and its manifest text claims "上游已 PASS" but spec closure inputs have since changed
-- **THEN** preflight SHALL recompute staleness, judge the spec closure STALE, and refuse to start
+### Requirement: Headless transport does not confer business authority
 
-#### Scenario: incomplete residue does not require supersede
+The task SHALL respect the original user authorization, even when its transport runs unattended. Assumptions recorded for audit SHALL NOT change a product result.
 
-- **WHEN** the only previous directory for the feature is a manifest-only `CREATION_INCOMPLETE` residue
-- **THEN** a valid fresh run SHALL be allowed without silently classifying or superseding that residue as HALTED/PARTIAL
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goal-run-control.ts`, `harness/scripts/utils/headless-assumptions.ts`
 
-### Requirement: Feature completion is generated only from clean lineage and verified only through one entry point
-
-`feature-completion.json` SHALL be generated only when every phase in the resolved chain is closed and fresh, each phase-advance matrix permits progression, every applicable `required_for_release` quality axis is PASS through `projectReleaseReadiness`, no trusted open BLOCKER/MAJOR or unexecuted P0 remains, and all recovery/backtrack transactions are committed. For P0 device flows, current runtime step evidence bound to feature, acceptance flows, derived plan, HAP/source, trace, run, attempt, device, and provider identity is mandatory. Flow truth SHALL come from spec-owned hash-bound acceptance evidence. Human receipt files, P0/fidelity/behavior/review waivers, `confirmed_by`, accepted debt, assumptions-ledger `must_review`, manual resume, and legacy runtime attestation MUST NOT satisfy any condition.
-
-The completion original remains runner-owned and atomic with a feature projection. `verify-feature-completion` remains the sole consumer and SHALL recompute artifact/requirement/source/review/runtime/evidence-manifest hashes, run-event lineage, current workflow track/chain, quality projections, and absence of newer incomplete/terminal runs. Missing or malformed run/attempt identity fails closed. Legacy completion lineage that relied on a human quality key SHALL be recomputed from current machine evidence and MUST NOT remain valid by receipt presence.
-
-Enforcement: `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/quality-axes.ts`, `harness/scripts/utils/device-test-evidence-shared.ts`
-
-#### Scenario: P0 completion uses runtime observations
-
-- **WHEN** every phase is fresh and all required axes pass but a P0 device flow lacks current step observations
-- **THEN** completion SHALL not be generated, regardless of a legacy runtime-fidelity receipt
-
-#### Scenario: all machine obligations close completion
-
-- **WHEN** the resolved chain, required axes, open-defect checks, and P0 runtime/visual evidence all verify under current identities
-- **THEN** completion SHALL be generated without any user signature
-
-### Requirement: Fidelity intent is detected from the dereferenced requirement SSOT with a capability pre-gate
-
-Before phase prompting, the runner SHALL detect intent from the inline manifest requirement plus bounded, frozen source documents that existed at initialization. Generated feature outputs SHALL not enter requirement identity. Strong required visual intent without capable current execution SHALL yield `DEFERRED_CAPABILITY_MISSING`. Manifest fidelity remains upgrade-only; no downgrade receipt is valid. Ambiguous wording SHALL follow deterministic policy/frozen input and MUST NOT create an `await_human_fidelity_tier` gate.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/fidelity-shared.ts`, `harness/scripts/utils/goal-preflight.ts`
-
-#### Scenario: generated README cannot stale intent
-
-- **WHEN** spec creates an output named in the requirement
-- **THEN** the frozen requirement identity SHALL remain stable and no human fidelity decision SHALL be requested
-
-### Requirement: Headless auto-decisions are recorded in a schema-validated JSONL ledger
-
-Prompt automation SHALL consume the shared in-memory task automation policy. The physical headless/approval-mode declaration SHALL reflect the actual detached transport; original-goal automatic decisions and design repair SHALL follow the trusted original grant, including attended control calls with current --authorize-autonomy. Default never/goal_mode SHALL NOT grant business authority. Unauthorized attended prompts SHALL retain applicable confirmations; authorized attended prompts SHALL NOT lose granted recovery merely because a session owner is present. Gate-integrity red lines and deterministic-detector guidance SHALL remain in both transports. No persistent authorization flag or parallel ledger SHALL be introduced.
-
-The unattended prompt MAY record deterministic/default decisions in `<phase>/headless-assumptions.jsonl` for audit, with markdown as a human projection. The prompt SHALL describe that ledger as an audit trail that is not authorization, and SHALL NOT claim that a gate without a ledger line fails phase closure — that veto is retired and its only remaining consumer is an advisory, non-gating check. Ledger `must_review` and user-like source strings SHALL be legacy/report-only and MUST NOT cap run status, advance a phase, authorize a gate change, or block completion. A decision requiring genuine external authority SHALL be represented by the existing external prerequisite state, while a quality uncertainty SHALL remain repair, UNVERIFIED/FAIL, optional advisory, or capability defer.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goal-report-generator.ts`, `harness/scripts/check-receipt.ts`
-
-#### Scenario: historical must-review does not pause a run
-
-- **WHEN** a legacy assumptions ledger has unresolved `must_review=true` rows
-- **THEN** they SHALL appear in diagnostics only and current machine gates SHALL determine the run outcome
-
-#### Scenario: an attended phase prompt does not forbid asking
-
-- **WHEN** a phase prompt is built for an attended run without current autonomy authorization
-- **THEN** it SHALL retain applicable confirmation rules without a false headless declaration
-- **AND** it SHALL still contain the gate-integrity red lines and the deterministic-detector segment
-
-#### Scenario: a detached phase prompt is unchanged apart from the ledger wording
-
-- **WHEN** a phase prompt is built for a detached run
-- **THEN** it SHALL contain the unattended mode segment as before
-- **AND** its ledger line SHALL describe an audit trail rather than a phase-closure veto
-
-### Requirement: Trusted device evidence refines testing failure attribution
-
-goal-runner SHALL 在 testing collector 完成既有 run/session/target 绑定校验与 `test_case_flow` 根因裁决后，使用非空可信根失败分类精修本 attempt 的 failure kind。仅当基础分类为 `code_regression` 且全部可信根失败均为 `test_contract` 时，最终分类 MUST 为 `test_contract`；缺失、绑定失败、空集或混合分类 MUST NOT 触发精修。该值 SHALL 用于 blocker signature、`phase_verdict.failure_kind_classified`、goal report 与后续 prompt。
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
-
-#### Scenario: 全部可信根失败属于测试契约
-
-- **WHEN** testing 基础分类为 `code_regression`，且 collector 验证后的非空根失败全部分类为 `test_contract`
-- **THEN** phase verdict 与 goal report 的 `failure_kind_classified` 为 `test_contract`
-- **AND** runner 不注入修改或回滚产品源码的话术
-
-#### Scenario: 证据不可信或分类混合时保持保守归因
-
-- **WHEN** device evidence 绑定失败、根失败集合为空，或可信根失败同时包含 `test_contract` 与其他分类
-- **THEN** runner 保持基础 failure kind，不以该 evidence 精修为 `test_contract`
-
-### Requirement: Test-contract attribution survives retry and resume
-
-goal-runner SHALL 把精修后的 `test_contract` 持久化到事件，并在同进程 retry 和 `--resume` 时从最新适用的 `phase_verdict.failure_kind_classified` 恢复。恢复后的 testing prompt MUST 指向 selector、ui-spec、测试锚点或 runner 契约，MUST NOT 指示修改产品源码。该分类 MUST NOT 新增 signature halt、累计 halt 或 backtrack-to-coding 策略。
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
-
-#### Scenario: 同进程 retry 保持测试契约归因
-
-- **WHEN** testing attempt 以 `test_contract` 失败并进入同进程下一 attempt
-- **THEN** continuation 恢复 `test_contract` 且 prompt 不含产品源码回滚/修改指令
-
-#### Scenario: Resume 保持测试契约归因
-
-- **WHEN** runner 以 `--resume` 恢复一个最新 testing verdict 为 `test_contract` 的 run
-- **THEN** 首个恢复 attempt 继续使用 `test_contract` prompt
-- **AND** 不因该分类产生 `backtrack_to_coding` 或 `phase_backtrack_started`
+#### Scenario: A detached tool asks to expand scope
+- **WHEN** the necessary write falls outside the original or accepted scope
+- **THEN** the original authorization still controls permission
 
 ### Requirement: Locked HarmonyOS devices use one bounded keypad reveal
 
@@ -902,50 +745,15 @@ Enforcement: `harness/scripts/utils/device-unlock-helper.ts`, `harness/scripts/u
 - **THEN** `device_unlock_attempt.failure_kind` 与 `phase_halt.unlock_failure_kind` 均为 `reveal_failed`
 - **AND** 运行期恢复与 profile 侧恢复桥原样透传该归因，不将其压平为处置枚举
 
-### Requirement: Repair candidates carry signal-level identity and converge by cumulative one-shot accounting
+### Requirement: Feedback converges through completed comparable observations
 
-Repair candidates SHALL retain actual signal-level `item_fingerprint`, source, object and input identity. Those identities SHALL NOT be a per-item attempted quota or a one-shot author entitlement. The shared current disposition and existing completed-comparable evaluation SHALL determine repair, verification, waiting and semantic no-progress. New invoke IDs, timestamps, subjects or unchanged refusal text SHALL NOT manufacture progress or reset the comparison. A real corrective change still requires affected verification before completion.
+The current work unit SHALL keep the observed difference and its closure condition in the author handback. A change in timestamp or invocation identity alone SHALL NOT count as a new completed opportunity or improvement.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/repair-candidates.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
+Enforcement: `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
 
-#### Scenario: An unchanged unknown identity cannot buy another invocation
-- **WHEN** the same required object remains unknown and its producer/input condition is unchanged
-- **THEN** the run remains waiting without another author/tool call and without an invented no-progress conclusion
-
-### Requirement: Visual signals are adjudicated before candidate materialization
-
-Visual signals SHALL be classified and validated before candidate materialization. A deterministic producer signal whose applicability/evidence contract passes SHALL materialize directly as a trusted machine repair candidate even when the primary agent disputes or omits it. A current delegated-provider payload that passes identity/hash/schema validation SHALL materialize through its existing provider path, except that outside the hard pixel contract a provider-reported `major` that places its screen in the gate's `downgraded_screens` SHALL NOT materialize (a provider `blocker` still does). Producer uncertainty or invalid/unreliable provider evidence SHALL not create a candidate: required quality stays FAIL/UNVERIFIED or capability-deferred and optional quality may remain advisory. The runner MUST NOT write `repair_adjudication_pending`, await `visual-confirm`, consume `confirmed_by`, or use human judgment as a third authority. Visual-round integrity and convergence events SHALL still be recorded before disposition.
-
-Structured visual defects SHALL additionally be routed by their machine `severity` before materialization. A structured defect with `severity: minor` — whether attributed to a T8 producer, to a delegated visual provider, or to no producer — SHALL NOT produce a coding repair candidate; it SHALL remain in the report WARN; WARN-only disclosure SHALL NOT open blocking debt under the later completion-native-runtime-and-visual-debt policy, and the runner SHALL log one per-screen count of minor signals withheld. Defects with `severity: major` or `blocker` SHALL materialize exactly as before, with unchanged signal identity, fingerprint and instruction assembly, under the hard pixel contract or when the major is T8-sourced or the defect is a blocker. Outside the hard pixel contract, a screen listed in the gate's `structured.downgraded_screens` (read by the runtime only from the `script-report.json` beside the fresh phase summary, and only when that report was produced by the current gate: its mtime is not earlier than this attempt's gate start and the payload's existing `goal_run_id` / `attempt_id` equal the current run and attempt — a summary rewritten by `--sync-closure` or by a failure exit before the report is regenerated SHALL NOT revive an older list; any mismatch, a stale summary, a missing report or a missing field means an empty set) SHALL produce zero repair candidates and the collector SHALL log one line for it; the runtime MUST NOT derive the tier itself. The collector MUST NOT parse defect notes or must_fix prose (including an `[owner=…]` prefix) to derive ownership, and MUST NOT add a defect field for it. Plain-text must_fix items with no structured defect SHALL keep the legacy whole-screen fallback, and screens whose screenshot or build identity cannot be verified SHALL keep the unverified route.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/repair-candidates.ts`, `profiles/hmos-app/harness/visual-diff-check.ts`, `profiles/hmos-app/harness/visual-provider-review.ts`, `harness/scripts/utils/adjudication.ts`
-
-#### Scenario: deterministic signal survives agent dispute
-
-- **WHEN** a current deterministic layout invariant produces an applicable FAIL and the agent disputes it without independent machine counterevidence
-- **THEN** the signal SHALL materialize a repair candidate and no human adjudication halt SHALL occur
-
-#### Scenario: uncertain required evidence remains unclosed
-
-- **WHEN** a producer cannot reliably compare a required signal
-- **THEN** the required axis SHALL remain unclosed or capability-deferred without finalizing PASS or entering WAITING(human)
-
-#### Scenario: minor visual signals do not spend the backtrack budget
-
-- **WHEN** every structured defect on the warn screens of a fresh, identity-bound `visual-diff.json` is `severity: minor` (host testing-i13: 12 such defects, must_fix prefixed `[owner=spec]`)
-- **THEN** `collectActionableDefects` SHALL produce zero visual actionable items and zero unverified items, the phase summary SHALL carry no visual repair candidate, and assess SHALL NOT recommend `rerun_phase` / `backtrack_to_phase` for them
-- **AND** the `visual_diff` WARN disclosure SHALL remain; its settled WARN SHALL NOT retain blocking debt under the later completion-native-runtime-and-visual-debt policy
-
-#### Scenario: a major defect still materializes unchanged
-
-- **WHEN** one of those T8-sourced defects is recorded with `severity: major`
-- **THEN** exactly that defect SHALL become an actionable item with `signal_identity=true`, a fingerprint byte-identical to `computeDefectFingerprint(screen, defect)`, and a `coding` candidate
-
-#### Scenario: a self-reported major outside the hard pixel contract does not backtrack
-
-- **WHEN** under `pixel_1to1 ∧ best_effort` the fresh testing `script-report.json` lists both i11 warn screens (anchored must_fix + self-reported `major`) in `downgraded_screens`
-- **THEN** `collectActionableDefects` SHALL produce zero visual candidates for them, no `phase_backtrack_requested` with `reason=repair_candidates` SHALL be emitted, and the testing summary SHALL keep the visual axis `UNVERIFIED`, `release_readiness=BLOCKED` and `completion_status=FUNCTIONALLY_COMPLETE_VISUAL_PENDING`
-- **AND** the same run with hard wording in the requirement SHALL freeze `acceptance_strictness=hard`, downgrade nothing and backtrack through `repair_candidates`
+#### Scenario: A replay has no new product evidence
+- **WHEN** an earlier valid assessment is read again without a new author action or verified observation
+- **THEN** the replay does not consume another attempt
 
 ### Requirement: WAITING-projected halts revalidate before re-invoking the agent
 
@@ -1165,149 +973,15 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-runne
   invocation window
 - **THEN** the existing pure-timeout wording SHALL be used verbatim
 
-### Requirement: The visual provider identity is a paired CLI input, frozen in the manifest, adjudicated at one point
+### Requirement: No progress requires completed comparable actions
 
-The goal runner SHALL accept `--visual-adapter` and `--visual-model` as a **pair**: supplying one
-without the other SHALL fail fast. Both values SHALL be normalized and validated the same way the
-existing explicit model pin CLI value is (trim, non-empty, bounded length, no control characters, no
-model-name whitelist). CLI input SHALL take precedence over the personal local configuration.
+The work unit SHALL derive progress from actual feedback, completed author action and independent verification of the relevant result. Replayed reports and missing observations SHALL NOT count as a new comparable result.
 
-An accepted provider identity SHALL be frozen into the manifest as
-`visual_provider_pin: {adapter, model}`. That key SHALL enter the manifest identity hash
-**conditionally on key presence**, exactly like the existing conditional identity fields, so older
-manifests without the key are unaffected on resume. Manifest loading SHALL validate the shape. A
-resume SHALL read the frozen value and SHALL NOT re-read the local configuration; a successor SHALL
-inherit it with the other inherited fields.
+Enforcement: `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-The frozen identity SHALL reach the gate process on **every** execution path that has a manifest —
-the detached runner and the attended session entry alike — through one shared injection helper. The
-gate falls back to the personal configuration only when no frozen identity was injected; an attended
-path that skips the injection would let a mid-run edit of the personal configuration swap the run's
-visual endpoint, which is exactly what freezing exists to prevent.
-
-A single pure function SHALL adjudicate the final provider pin, using a rule subset aligned with the
-existing model-pin adjudicator: a fresh run accepts the CLI value; a resume with a differing value
-requires `--override-manifest`; a successor's birth input may override the inherited value without
-that flag.
-
-The primary and the provider MAY be the same adapter with different models, and MAY be different
-adapters. A provider identical to the primary endpoint SHALL NOT be an error — it is merely redundant
-advisory information, since `native` mode does not call a provider at all.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-manifest.ts`,
-`harness/scripts/utils/goal-manifest-cli.ts`
-
-#### Scenario: a lone flag fails fast
-
-- **WHEN** the runner is started with `--visual-adapter` but no `--visual-model`
-- **THEN** the run SHALL fail fast before any phase invocation with a message naming the missing flag
-
-#### Scenario: an attended run keeps the frozen endpoint after a local edit
-
-- **WHEN** an attended run's manifest froze a provider and the personal configuration is edited to a
-  different provider before a gate round
-- **THEN** the gate SHALL use the frozen manifest identity, not the edited personal configuration
-
-#### Scenario: resume does not re-read personal configuration
-
-- **WHEN** a run with a frozen `visual_provider_pin` is resumed after the local configuration changed
-- **THEN** the run SHALL use the frozen pin, and changing it SHALL require the explicit override flag
-
-### Requirement: An unsupported visual provider selection responds by input shape and never substitutes silently
-
-The response to a provider adapter that is absent from the catalog-derived support list SHALL depend
-only on how the selection arrived:
-
-- **Ordinary interactive use** — on the first UI-related phase, when the local configuration is
-  missing a provider **or** its adapter is unsupported, the framework MAY ask once for
-  `adapter` + `model`, presenting the catalog-derived support list and allowing a reselection. If the
-  user skips, that explicit choice authorizes this operation to proceed `blind` and SHALL NOT be
-  persisted or asked again in that round.
-- **Attended goal creation** — the same condition and the same selection/reselection flow apply
-  before the manifest is created. A valid selection is written to the local configuration and then
-  frozen into the manifest; skipping SHALL be translated into `--allow-blind-visual` so the run-scoped
-  authorization is frozen before launch.
-- **Unattended** — the framework SHALL NOT ask. A stale local configuration naming an unsupported
-  adapter SHALL produce a warning and SHALL be ignored. A non-UI run, or a run carrying frozen blind
-  authorization, MAY continue `blind`; a UI-related blind run without authorization SHALL stop at the
-  pre-phase launch BLOCKER. A missing configuration follows the same matrix.
-- **Explicit CLI** — `--visual-adapter` naming an unsupported adapter SHALL fail fast, and the error
-  SHALL list the catalog-derived support list. Silently ignoring an explicit user input is forbidden.
-
-In no case SHALL the framework substitute a different provider automatically, fall back between
-providers, or recommend one implicitly by selecting it.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/check-personal-setup.ts`,
-`harness/scripts/init-orchestrate.ts`, `harness/scripts/utils/adapter-catalog.ts`
-
-#### Scenario: an existing unsupported selection is re-offered once, then dropped
-
-- **WHEN** an interactive session finds a local configuration naming an unsupported provider adapter
-- **THEN** the user SHALL be prompted once with the support list and the option to skip, and a skip
-  SHALL continue `blind` without a second prompt in that round
-
-#### Scenario: unattended stale selection obeys the shared launch matrix
-
-- **WHEN** an unattended run reads a local configuration naming an unsupported provider adapter
-- **THEN** the run SHALL warn and ignore the configuration; it SHALL continue blind only for a non-UI
-  requirement or with frozen authorization, and SHALL block a UI-related unauthorized blind launch
-
-#### Scenario: no automatic substitution
-
-- **WHEN** any of the above paths rejects a provider selection
-- **THEN** the framework SHALL NOT select another adapter on the user's behalf and SHALL NOT retry the
-  round against a different provider
-
-### Requirement: Trusted repair candidates are a single shared fact in the phase summary
-
-The harness SHALL project trusted actionable defects into `summary.repair_candidates[]` as the single machine-derived fact consumed by goal, batch, and manual drivers. Review candidates require structurally valid current reports and item-level verifier evidence; a conditional-review receipt or accepted-risk statement MUST NOT suppress them. Check-derived ownership SHALL prefer registered machine check/failure-kind mapping over affected-path fallback; underivable/mixed ownership produces no trusted candidate. Testing device/visual evidence SHALL be merged into the same field only after its existing identity/freshness verification. Failure to persist candidates remains fail-closed. Agent prose MUST NOT self-declare ownership or create a candidate.
-
-Enforcement: `harness/scripts/utils/repair-candidates.ts`, `harness/harness-runner.ts`, `harness/prompts/verify-review.md`, `harness/scripts/utils/quality-axes.ts`
-
-#### Scenario: signed conditional review still produces candidates
-
-- **WHEN** current item-level evidence verifies open MAJOR findings and a legacy conditional authorization exists
-- **THEN** the findings SHALL remain repair candidates and route to their responsible phase
-
-#### Scenario: Review reference normalization preserves historical declines
-
-- **WHEN** an original review backtrack candidate and its valid owner ledger use a fingerprint containing a file line suffix, and the current report normalizes that suffix
-- **THEN** event replay SHALL derive the equivalent fingerprint only from complete original id/files/summary, match the original ledger key, and expose one shared decline state under both references
-- **AND** aliases in one backtrack round SHALL count once, the goal brief SHALL display the basis once, and the rebuttal/attempt exemption SHALL preserve the original round and budget without rewriting historical records
-
-#### Scenario: Native repair evidence remains separate from identity and targets
-
-- **WHEN** an executed native failed step produces a repair candidate
-- **THEN** optional evidence_refs SHALL carry its project-relative trace path, exact case id and step index, with available derived-plan and verified artifact paths, through summary, backtrack event replay and executor prompt
-- **AND** the original id/files/summary/item_fingerprint SHALL remain unchanged; evidence references SHALL grant no write authority and SHALL NOT enter affected_files or source-progress snapshots
-- **AND** legacy candidates without the optional references SHALL remain readable and blocked/skipped successor steps SHALL produce no extra coding candidates
-
-### Requirement: Assess routes repair candidates to the responsible phase via strict workflow mapping
-
-Assess SHALL map repair-candidate ownership through the current resolved workflow/track, returning no phantom phase and no chain-head fallback. Multiple owners target the most-upstream real phase while retaining the grouped facts. Goal and unattended batch execution SHALL route any already-authorized earlier owner through the single `backtrack_to_phase` branch, existing invalidation transaction, budget, and fingerprint fuse. Manual UI MAY display the routing but MUST NOT require confirmation to preserve quality. An owner absent from the remaining queue SHALL be reopened through the existing scope-revision or backtrack event and the shared effective-proof projection; a repair candidate or new revision proposal is not a prerequisite. Only a target outside the original authorization retains `backtrack_target_absent`. Chain-external coding revision SHALL require a run carrier and SHALL resolve its implementation basis from that run's existing implementation source dependencies or bound contract write set, excluding directories and missing placeholder paths; diagnostic candidate files SHALL only trigger and summarize the repair. Old phase-specific execution branches and dead recommendation actions MUST NOT coexist.
-
-Enforcement: `harness/scripts/utils/assess.ts`, `harness/scripts/utils/correction-routing.ts`, `harness/scripts/utils/goal-assess-driver.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-in-session-driver.ts`
-
-#### Scenario: plan-owned defect from testing backtracks automatically
-
-- **WHEN** testing emits a trusted plan-owned candidate and plan is earlier in the actual chain
-- **THEN** assess/driver/runner SHALL execute one `backtrack_to_phase:plan` transaction without human authorization
-
-### Requirement: Candidate round repetition requires unchanged comparable repair inputs
-
-Comparable repair inputs SHALL come from the existing actual request, accepted reports, effective evidence, authorization, acceptance and related-input snapshots. A changed source or newly verified material is not completion by itself. Only completed relevant verification after real feedback and a real author opportunity may establish progress or semantic no-progress through the existing evaluation. Cached replay, missing input sets, unknown results and unended native/tool calls SHALL NOT create a new comparable evaluation. No round-set exit, attempted-item quota or separate comparison ledger is introduced.
-
-Original input sets and hashes SHALL remain original; current bytes, mtime, HEAD, report prose or repeated IDs/timestamps SHALL NOT replace missing baselines. Independently established repairs SHALL remain visible beside read faults or environmental gaps. Actual refusal originals remain fully bound for independent reading; repeated semantically identical refusal rows do not create new opportunity.
-
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/goal-failure-classifier.ts`
-
-#### Scenario: An actual repair receives affected verification
-- **WHEN** the author received current feedback and changed a relevant product input
-- **THEN** the coordinator runs only affected applicable checks or independent verification, retaining current valid results and the original comparison facts
-
-#### Scenario: Unknown evidence cannot prove no-progress
-- **WHEN** required related inputs or completed verification are unavailable
-- **THEN** the specific verification gap remains unknown rather than being converted to success or no-progress by a repeated fingerprint
+#### Scenario: The author has not yet received feedback
+- **WHEN** the current verification reports a counterexample
+- **THEN** the work unit first delivers the difference and closing condition
 
 ### Requirement: Facts admission and within-attempt source changes use one entry
 
@@ -1337,114 +1011,6 @@ New coding source-only owned rows SHALL retain their original classification rol
 - **WHEN** `resumePostAgent` reuses a settled invocation whose start lacks a verifiable facts context and strict admission finds a stale baseline
 - **THEN** its gate SHALL retain the existing facts-stale failure and require actual responsible reconstruction
 - **AND** it SHALL NOT emit another start or recount the settled invocation; a later necessary real executor call SHALL consume the original remaining budget normally
-
-### Requirement: Receipt identity fields are runner-owned
-
-The phase-completion receipt scaffold SHALL be generated with `feature`, `phase` and — under goal orchestration — `claimed_attempt_id` pre-filled from the runner/harness attempt identity (`i<totalTurns>`); agents MUST NOT be required to copy machine-known identity values from the environment or derive them from progress files. Under goal orchestration the runner SHALL be the **single scaffold writer**: before **every** real agent invocation (content and closure attempts alike; lite track and dry-run excluded) it SHALL force-regenerate the unfilled scaffold carrying the upcoming attempt identity, invalidating the previous attempt's receipt so a stale complete receipt cannot satisfy completion observation for the new attempt — and so the agent sees the scaffold from the content attempt onward, allowing closure to complete within the same attempt (testing no longer necessarily burns a second on-device gate pass). A scaffold write failure SHALL halt before starting the agent (`receipt_scaffold_unwritable`, external/probe semantics) with the real path and I/O error — it MUST NOT be swallowed, because a surviving stale-identity receipt deterministically reproduces the `receipt_attempt_identity` closure wall. The harness-side PASS-gated skeleton generation SHALL stand down under goal orchestration (goal attempt env present → no write) and remains only for non-goal manual flows. Closure-only state SHALL be derived from the latest authoritative phase verdict (`PASS` + `advance_blocked` + `action=retry`): phases such as coding/ut with no frozen deliverable surface still get the current invocation identity and closure-only prompt. A later halt/invalidation or non-closure verdict clears that state. The strict goal-mode equality between `claimed_attempt_id` and the runner attempt identity SHALL remain unchanged (no `"3"`/`"i3"` aliasing); non-goal manual flows keep the empty-field and timestamp-freshness behavior.
-
-Enforcement: `harness/scripts/utils/receipt-scaffold.ts`, `harness/harness-runner.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/check-receipt.ts`, `harness/scripts/utils/adjudication.ts`
-
-#### Scenario: a closure attempt no longer dies on a copied identity
-
-- **WHEN** closure-only attempt `i3` starts after attempt `i2` failed receipt validation
-- **THEN** the scaffold on disk already carries `claimed_attempt_id: "i3"` and the agent only fills self-attestation fields; the run reaches normal closure without `closure_wall_repeated`
-
-#### Scenario: a stale complete receipt does not complete a new attempt
-
-- **WHEN** a further closure attempt `i4` begins while a filled receipt claiming `i3` exists
-- **THEN** the runner regenerates the unfilled scaffold with `claimed_attempt_id: "i4"` and completion observation does not treat the `i3` receipt as current
-
-#### Scenario: a phase without a frozen surface still gets a closure identity
-
-- **WHEN** coding attempt `i4` reaches PASS but closure remains open
-- **THEN** attempt `i5` is still classified closure-only from the `i4` verdict, its prompt says to perform closure only, and the runner force-regenerates the scaffold with `claimed_attempt_id: "i5"`
-
-#### Scenario: an unwritable scaffold stops the attempt instead of reviving the identity wall
-
-- **WHEN** the runner cannot write the receipt scaffold before an invocation (read-only directory, missing template, or file lock)
-- **THEN** the run halts `receipt_scaffold_unwritable` reporting the real path and error, the agent is never started, and no attempt budget is burned
-
-### Requirement: Spec closure-only prompts mandate read-only visual re-evidencing
-
-For spec closure-only attempts the runner prompt SHALL state that FROZEN applies to artifacts, not to read-only evidencing, and SHALL list every authoritative reference image derived from the spec visual handoff. It SHALL state that an image already read earlier in **this run** still counts while its content is unchanged, and that a changed image must be re-read. It SHALL NOT order a per-image re-read of every listed image, SHALL NOT describe the `vl_multimodal` sign-off as invocation-bound, and SHALL NOT threaten a partial receipt or a gate failure for not re-reading. Modifying artifacts remains forbidden.
-
-The honest-`unverified` variant — issued when this invocation lacks working vision or per-image Read auditing — is unchanged.
-
-Enforcement: `harness/scripts/goal-runner.ts`（`buildClosureVisualEvidenceBlock`）, `harness/scripts/check-spec.ts`（gate 判定不变）
-
-#### Scenario: a closure-only attempt passes the sign-off without re-reading
-
-- **WHEN** a spec closure-only attempt starts, an earlier invocation of the same run already read all authoritative reference images, and none of them changed
-- **THEN** the prompt lists the images without a mandatory re-read instruction, the receipt carries the earlier reads forward, and `ui_spec_fidelity_gate` does not fail structurally on the closure attempt
-
-#### Scenario: the prompt no longer contradicts FROZEN
-
-- **WHEN** the closure prompt is assembled for a structured-events adapter
-- **THEN** the assembled prompt SHALL contain none of `Mandatory`, `REQUIRED`, `only accepts reference images actually read during THIS invocation`, `read EVERY authoritative`, `Skipping any image`
-
-### Requirement: Run end-state classification uses the executed slice; the assumptions ledger never gates it
-
-Run end-state classification SHALL evaluate the actually executed chain slice, while feature completion evaluates the full chain. Assumptions-ledger rows and human-signature artifacts SHALL never gate either result. Current quality issues SHALL project only as repair/incomplete, capability-missing/deferred, optional advisory, genuine external prerequisite, or precise terminal/fuse outcomes through existing projectors.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/quality-axes.ts`
-
-#### Scenario: spec-only clean run has no signature cap
-
-- **WHEN** a spec-only run closes its executed slice and only legacy human-signature items remain
-- **THEN** the run SHALL classify from current machine gates and SHALL not become `AWAITING_HUMAN_REVIEW`
-
-### Requirement: Downstream-start runs must not rewrite spec-owned frozen decision files
-
-A downstream-start run SHALL read and reuse upstream frozen decision files byte-for-byte. If requirement/fidelity identity differs, files are corrupt/missing where required, or upstream closure is stale, the runner SHALL return to the authorized owner through the existing `backtrack_to_phase` and shared proof invalidation, including gaps without repair candidates or a revision proposal. An unauthorized target retains `backtrack_target_absent` and guidance naming its owner and required user confirmation. Guidance MUST NOT instruct the driver to author requirement increments or construct successors to refresh opportunities; repair hypotheses use the existing repair-notes window. A hard capability conflict still defers using in-memory capability facts. The runner MUST NOT rewrite upstream files, emit a dead `rerun_phase:*` recommendation, or classify a known owner gap as `framework_bug`.
-
-Enforcement: `harness/scripts/utils/goal-preflight.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/assess.ts`, `harness/scripts/utils/goal-assess-driver.ts`
-
-#### Scenario: plan start observes stale spec
-
-- **WHEN** a run starts at plan and the spec closure is stale while the effective workflow permits a spec backtrack
-- **THEN** the runner SHALL invalidate downstream state and execute spec backtracking rather than halt with only `rerun_phase:spec` guidance
-
-### Requirement: Segmented-start eligibility is closure-only; pass snapshots never gate downstream phases
-
-For any `--start X`, start eligibility SHALL be judged solely by the freshness of all in-repo phase closures upstream of X (the truncated-chain preflight's evidence-staleness recomputation) — no cross-run snapshot search, no snapshot derivation for other runs, no per-phase snapshot or authorization layer for review/ut/testing. The coding plan-authority check SHALL judge the plan closure directly via the same evidence-staleness recomputation (manifest integrity + receipt pointer + frozen-surface file hashes + environment): fresh → authorized; stale → the existing live-drift replan path (changed paths named); missing/tampered → closure-untrusted replan. The coding UI-scope whitelist SHALL be read from the on-disk `contracts.yaml` only after its current hash matches the hash frozen in the plan phase-evidence-manifest (receipt-pointer-anchored); a mismatch is live drift handled by the existing stale/replan disposition — the snapshot-anchor env channel is retired. Deleting the goal-checkpoints temporary cache SHALL NOT affect legitimate segmented starts. When a run ends HALTED on a structurally-sensitive incident, the `run_end` event SHALL carry the disposition already computed at the `phase_halt` production site (replayed from events), never a second `decide()` nor a write-layer fabrication. The downstream-start fidelity-reuse note SHALL be printed to the run log.
-
-Enforcement: `harness/scripts/utils/scope-replan.ts`（`checkPlanAuthority`）, `harness/scripts/utils/ui-scope-gate.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/phase-evidence-manifest.ts`
-
-#### Scenario: a fresh coding-start run passes the plan authority gate without executing plan
-
-- **WHEN** run A closed plan cleanly and run B starts fresh with `--start coding --end testing`, with the goal-checkpoints cache absent
-- **THEN** `checkPlanAuthority` judges the plan closure fresh and returns ok, coding starts normally
-
-#### Scenario: genuine contracts drift is still caught
-
-- **WHEN** `contracts.yaml` on disk no longer matches the hash frozen in the plan evidence manifest
-- **THEN** the plan-authority check reports live drift naming the file (existing replan path) and the UI-scope gate refuses to read the drifted whitelist
-
-#### Scenario: a halted run's terminal event carries its disposition
-
-- **WHEN** a run halts on a structurally-sensitive incident (e.g. `receipt_scaffold_unwritable`)
-- **THEN** the `run_end` event carries the `run_disposition` computed at the halt production site, and the write-layer guard has nothing to refuse
-
-### Requirement: The pass-snapshot mechanism is retired; PASS artifacts are protected by full re-verification
-
-The per-run PASS frozen-snapshot mechanism (take/diff/restore/discard, trusted-context loading, epoch/head/journal, memory anchors, the `pass_snapshot_unavailable` / snapshot-flavored `pre_invoke_snapshot_failed` halt family, and the responsibility-rerun pending state) SHALL be removed and MUST NOT be reintroduced as workflow state, authorization, or start eligibility. PASS-artifact tamper protection SHALL rest on the facts that already exist: a closure attempt that breaks an artifact fails the next full harness re-verification; an edit that still passes re-earns every gate on the current bytes; and the phase closure manifest always binds the current bytes — the closure-only prompt keeps its "do not rewrite artifacts" instruction as guidance. Invalidation (backtrack/replan) SHALL be complete with the atomic `phase_backtrack_requested` event alone — no cache demotion side effects. The retained resident of the trust-state namespace is per-run trust-state GC (`deleteRunTrustState`, which also sweeps legacy snapshot and coding-base directories from older runs); new goal runs store their baseline only in `manifest.run_base_sha` and MUST NOT produce `coding-base.json`. Read-side incident mappings and strictly era-isolated legacy coding-base readers MAY remain for historical runs. Independent mechanisms that share similar names SHALL NOT be removed: review closure source attestation, UT product-source immutability, testing invoke-boundary source write-protection (`product-source-snapshot`), and the device readiness gate.
-
-Enforcement: `harness/scripts/utils/pass-snapshot.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/scope-replan.ts`, `harness/scripts/utils/goal-runner-phase.ts`
-
-#### Scenario: a legitimate UT PASS with no optional artifacts no longer trips an invariant
-
-- **WHEN** a `repair_existing_ut` run reaches UT PASS with closure open and none of the optional UT artifacts on disk
-- **THEN** the closure retry proceeds normally — there is no frozen-surface resolution, no "non-empty registry but zero deliverables" invariant halt
-
-#### Scenario: a closure attempt that edits a PASS artifact is caught by re-verification, not by a snapshot
-
-- **WHEN** a closure-only attempt modifies a previously passing artifact in a way that breaks a gate
-- **THEN** the phase's next full harness run fails on the current bytes and the run takes the normal content-retry path — no snapshot diff, no restore, no cache-discard halt
-
-#### Scenario: a new run never produces an off-repository coding base
-
-- **WHEN** a new-schema goal run reaches coding
-- **THEN** no `coding-base.json` or coding-base event SHALL be written because the immutable manifest birth baseline already exists
 
 ### Requirement: Goal startup MUST resolve product selection once and halt on unresolved
 
@@ -1552,17 +1118,6 @@ Enforcement: `harness/scripts/utils/goal-containment-reconcile.ts`, `harness/scr
 - **THEN** the snapshot SHALL report the unclosed invoke and guardian liveness and SHALL perform no
   reclamation side effect
 
-### Requirement: Visual round identity is injected and monotonic across resume
-
-The goal runner SHALL inject `MAISON_GOAL_RUN_ID` and `MAISON_GOAL_ATTEMPT` into both the agent invocation environment and the harness gate environment so the agent's in-session harness run and the outer gate share one round identity. The attempt id SHALL be the run-scoped invocation ordinal restored from events.jsonl (totalTurns mechanism) — never the per-phase retry counter (`retries + 1` resets on --resume, colliding with old round keys and replaying an unfused decision over what should be a no_fix_attempt second round). Hard constraints: same invocation → same id everywhere; any next invocation (retry, detach recovery, --resume) → different id; crash recovery never reuses an id (the ordinal counts already-persisted invoke-start events). The invoke_id SHALL derive from this ordinal, not from the wall clock alone.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/{agent-invoke,goal-runner-phase}.ts`
-
-#### Scenario: resume produces a fresh attempt id
-
-- **WHEN** a run is interrupted after attempt i3 and resumed with unchanged evaluation state
-- **THEN** the next invocation SHALL carry an id greater than i3 and the unchanged state SHALL fuse as no_fix_attempt instead of being deduplicated
-
 ### Requirement: no_progress_fuse halts on first touch without burning retries
 
 `no_progress_fuse` SHALL be a first-class failure kind: classified from the blocker classification channel before the visual_diff id-prefix bucketing (the fuse blocker id starts with visual_diff and would otherwise be absorbed into visual_gap), halting on first touch with halt reason `no_progress_fuse` and never entering content retry accounting. The pre-existing coarse visual-gap signature halt SHALL remain as a backstop with its distinct halt reason; no human-confirmation path SHALL release either fuse in the same run.
@@ -1574,62 +1129,25 @@ Enforcement: `harness/scripts/utils/goal-failure-classifier.ts`, `harness/script
 - **WHEN** the testing summary carries a blocker with classification no_progress_fuse among other visual_diff blockers
 - **THEN** classifyFailureKind SHALL return no_progress_fuse and the runner SHALL halt immediately
 
-### Requirement: Ledger receipts round-trip through summary and events with integrity reconciliation
+### Requirement: Structured adapter events preserve actual invocation records
 
-The harness runner SHALL append the evaluated round to the ledger after checks when it is an interactive run or the runtime-spawned goal gate, and SHALL write a journal proposal instead when it is a goal executor self-check (agent-side, attended or detached — the runtime replays those proposals into the ledger before its gate, emitting `intermediate` visual_round events); either way it SHALL return a receipt through the explicitly declared `summary.visual_round {loop_id, attempt?, row_hash?, disposition, decision?}` schema field (summary.json is additionalProperties:false — no bare injection); duplicate dispositions SHALL still carry the replayed decision. The goal runner SHALL persist the receipt as a `visual_round` event and, at each testing gate and on resume, reconcile events-expected row hashes against the ledger **unconditionally** (an empty expected set is precisely the main-path failure shape and never skips the check). The expected set SHALL include row hashes from **duplicate** dispositions (the dominant path is a runtime replay of the executor's self-check followed by a gate duplicate — the duplicate's row_hash is that replayed ledger row). Missing rows, modified rows (decision edits included — row hash recomputation), stale orphan rows, corrupt lines inside the goal loop, and duplicated row hashes SHALL halt as `visual_ledger_integrity`; adoption of rows outside the expected set is limited to two cases — pending adoption for the **single most recent testing-phase invocation** that has started but not yet committed a visual_round event (non-testing invocations never qualify — they would stay pending forever and lend their attempt ids to orphan rows), and window adoption for the run's **last committed testing attempt**: a row whose hash recomputes, whose `attempt_id` is that attempt, and whose `at` lies within that attempt's invoke window (from its `agent_invoke_start` to the last event carrying the same invoke_id) is adopted; rows of earlier committed attempts, of other runs, or outside the window stay stale orphans. Every adopted row SHALL immediately be committed back as a recovery visual_round event so the attempt stops being pending and the row enters the next expected set. A ledger append failure SHALL surface as `disposition: append_failed` (no row_hash) and halt immediately — the runner SHALL NOT proceed on a receipt that claims persistence that did not happen. Ledger corruption or deletion SHALL NOT be read as empty history. This is runtime consistency protection over agent-writable files, not cryptographic tamper-proofing — stated as such.
+The declared structured-event adapter transport SHALL retain the raw stdout event stream and stderr separately from the human-readable combined log. Independent image observations SHALL use the actual reference and candidate image.
 
-Enforcement: `harness/harness-runner.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/utils/visual-rounds-ledger.ts`, `harness/schemas/summary.schema.json`
+Enforcement: `harness/scripts/utils/goal-adapter-capability.ts`, `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-#### Scenario: deleting a ledger row halts the run
+#### Scenario: An attachment cannot be opened
+- **WHEN** the event log exists but the independent reviewer cannot read the actual required image
+- **THEN** the affected visual observation remains unverified
 
-- **WHEN** events.jsonl expects a row hash that is absent from the ledger at the next gate
-- **THEN** the runner SHALL halt with visual_ledger_integrity instead of re-evaluating from an empty ledger
+### Requirement: Applicable verification gaps return to their responsible unit
 
-#### Scenario: rows written inside the last committed testing attempt's window are adopted
+A current concrete counterexample or required evidence gap SHALL remain visible and reach the owner able to close it. Missing preparation SHALL NOT invalidate an independent observation for a different result.
 
-- **WHEN** testing is re-entered and the ledger holds hash-consistent rows of the last committed testing attempt that are not in the expected set and were written within that attempt's invoke window
-- **THEN** the runner SHALL adopt them, emit a recovery visual_round event for each, and continue without halting
+Enforcement: `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-#### Scenario: a row outside the last committed attempt's window still halts
-
-- **WHEN** a hash-consistent unexpected row names the last committed testing attempt but its `at` lies outside that attempt's invoke window, or names an attempt id the run never started
-- **THEN** the runner SHALL halt with visual_ledger_integrity as a stale orphan
-
-#### Scenario: a row of an earlier committed attempt still halts
-
-- **WHEN** a hash-consistent unexpected row belongs to a committed testing attempt earlier than the last committed one, even if written inside that earlier attempt's window
-- **THEN** the runner SHALL halt with visual_ledger_integrity as a stale orphan
-
-### Requirement: Runner-attested receipts are produced only from declared structured events
-
-Adapters SHALL declare `tool_event_provenance: none | structured_events | session_transcript` (default none =永远 unverified). With structured_events the invocation layer SHALL split three files — `agent-events.jsonl` (stdout only, clean NDJSON), `agent-stderr.log`, and the unchanged mixed human-readable `agent-output.log` (existing sentinel/heartbeat/no-output consumers untouched). After the testing invocation the goal runner SHALL audit image-read tool events from the events file using a registered structured parser only (no text-regex guessing) and produce the critic receipt: verified iff every finalized screen's evaluated screenshot and every paired attest crop has a read record; otherwise unverified with unread lists; the receipt carries the runner attestation bound to agent-events.jsonl. Adapters without a registered parser SHALL degrade honestly (no production, unverified stands). Read-event evidence proves invocation and input injection, not model cognition.
-
-Enforcement: `harness/scripts/utils/{goal-adapter-capability,agent-invoke,critic-receipt-producer}.ts`, `harness/scripts/goal-runner.ts`, `docs/operations/adapter-tool-event-provenance.md`
-
-#### Scenario: stderr cannot corrupt the evidence stream
-
-- **WHEN** the CLI writes NDJSON events to stdout while stderr emits diagnostics mid-line
-- **THEN** agent-events.jsonl SHALL contain only the stdout stream and the attestation SHALL bind to it, not to the mixed log
-
-### Requirement: Earlier-phase gaps have a total executable disposition
-
-Missing, failed, legacy-unverified, unclosed, assurance-insufficient and stale applicable evidence SHALL enter the same current-disposition reader/resolver as repair, verify or concrete wait conditions. Actual available inputs SHALL permit checks without a preceding closed phase. Authorized repairs SHALL return to the original responsible work-unit context; a phase-order queue, summary closed word or historical PASS SHALL NOT establish author eligibility or completion. Proven partial formal publication SHALL use the existing finalizer; arbitrary current bytes SHALL NOT be rebound as executed evidence.
-
-Enforcement: `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/utils/check-disposition.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/phase-closure-finalizer.ts`
-
-#### Scenario: A missing current proof has an actual owner or producer
-- **WHEN** an applicable current result is missing or stale
-- **THEN** the shared view names its real repair/verification duty or concrete missing condition, preserves other actionable findings and never falls through to a fabricated upstream PASS
-
-### Requirement: Closure recovery precedes generic freshness rejection
-
-The real formal producer SHALL recognize a staged summary and published closure components only when they prove the same finalization, expected canonical path/hash, actual run/request and manifest binding. It SHALL finish only missing transaction steps idempotently before normal consumption. A closed-summary mismatch without existing runner-owned equivalence proof SHALL remain untrusted and require current authorized repair or verification; it MUST NOT publish a new executed-input binding for arbitrary current bytes. Summary closed words and mtime SHALL NOT synthesize a native end, phase PASS or lifecycle advancement.
-
-Enforcement: `harness/scripts/utils/phase-closure-finalizer.ts`, `harness/scripts/utils/phase-evidence-manifest.ts`, `harness/harness-runner.ts`
-
-#### Scenario: Pointer published but canonical rename is missing
-- **WHEN** the staged transaction and all existing identity/hash proofs verify but canonical summary rename did not occur
-- **THEN** the formal producer completes that rename once while preserving executed inputs and returns the actual producer result
+#### Scenario: One of several observations is unavailable
+- **WHEN** the current candidate has both a checked result and an unavailable required image
+- **THEN** the two results retain their respective evidence and unverified state
 
 ### Requirement: Recovery diagnostics report the actual disposition
 
@@ -1694,15 +1212,15 @@ Enforcement: `harness/tests/unit/goal-runtime-structural-acceptance.unit.test.ts
 - **WHEN** the completed source tree is checked
 - **THEN** it SHALL find the shared runtime as the sole phase loop, zero private driver loops and zero executor-to-gate call edges
 
-### Requirement: Goal birth freezes the normalized actual phase chain
+### Requirement: Goal birth records its original run identity
 
-Fresh runs SHALL persist the normalized birth chain and immutable scope identity in the original manifest and `run_created` event. These are original scope/check metadata, not an author queue or permanent upper bound on current required work. Current active obligations and valid `scope_revised` facts SHALL determine applicable check families. Reused results remain valid only through their actual bindings; an invalidated or newly active authorized obligation SHALL be reconsidered through the same reader. Workflow edits alone SHALL NOT expand the original authorization or rewrite birth identity.
+A new Goal SHALL record the original request and normalized chain in the manifest and run_created. Recovery SHALL consume the original execution authority and evaluate current inputs independently of that birth metadata.
 
-Enforcement: `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/goal-phase-runtime.ts`
+Enforcement: `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/goal-phase-runtime.ts`
 
-#### Scenario: Definition work exposes an already required construction duty
-- **WHEN** a birth chain omitted a check temporarily while the original authorized obligation remained active
-- **THEN** the current shared view includes that duty when its real inputs become available without rewriting the birth chain or creating a same-named phase author
+#### Scenario: Current evidence changes after birth
+- **WHEN** the run resumes with changed actual candidate inputs
+- **THEN** the current judgment requires the applicable evidence for those inputs
 
 ### Requirement: Shared baseline resolution enforces birth presence and value
 
@@ -1720,22 +1238,6 @@ Enforcement: `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/util
 - **WHEN** a modern run's birth fact contains a baseline and the manifest deletes it or changes its value
 - **THEN** the shared creation/baseline validation rejects the run for birth-contract inconsistency
 
-### Requirement: Truncated-chain preflight derives requirement lineage from the in-memory manifest
-
-When a run starts at a non-head phase (truncated chain), the runner SHALL compute the current requirement lineage hash from the in-memory `manifest.requirement` through the same content-assembly function used by the on-disk recompute path (byte-identical output for identical inputs), instead of reading the run's own `goal-runs/<run_id>/manifest.json` from disk (which is written only after preflight). A missing or blank `manifest.requirement` SHALL remain a fail-closed BLOCKER. If the authoritative enumeration reports any corrupt run (started-but-manifest-less), the preflight SHALL fail closed and name the corrupt directories.
-
-Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/fidelity-shared.ts`
-
-#### Scenario: a fresh truncated chain starts without a pre-seeded manifest
-
-- **WHEN** a new `ut→testing` run starts and no `manifest.json` exists on disk for its run_id (the be1c48 incident shape)
-- **THEN** the preflight SHALL compute the requirement lineage from the in-memory manifest and proceed to upstream-closure verification without the "manifest 缺失/不可读" rejection
-
-#### Scenario: dry-run pre-seeding is no longer required and no longer co-writes
-
-- **WHEN** the host starts the truncated chain directly (no prior dry-run with the same run_id)
-- **THEN** the real run directory SHALL contain no dry-run events and agent turn numbering SHALL start at 1
-
 ### Requirement: Dry-run executes under the reserved .dry subtree with zero external trust mutation
 
 A dry-run SHALL use `goal-runs/.dry/<run_id>/` as its report_dir (same run_id, no derived identity, no ledger), keeping manifest/events/progress/phases/per-run lock fully separate from real runs (run-level files zero co-write; the feature serialization lock remains shared). All dry-run events SHALL carry `dry_run:true`. A dry-run SHALL perform zero external trust mutation: vision checkpoint drift comparison, reseal recovery, feature head/run checkpoint/HWM writes, legacy ledger migration, and the per-invoke/post-harness vision-ledger snapshots with their anchor events are all skipped (the dry invoke window neither reads the vision ledgers nor emits `vision_ledger_anchor` rows); `framework.local.json` adapter write-back and canary cache writes are forbidden (capability/config reads remain allowed). `--resume` SHALL never resolve into the `.dry` subtree, and run_id values starting with `.` or containing path separators SHALL be rejected. The detach parent and the main entry SHALL share one raw-input resolver (feature/run_id/manifest consistency: feature only in the manifest file is accepted; CLI-vs-manifest conflicts fail closed; parent and child derive the same `.dry` path).
@@ -1752,26 +1254,15 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-manif
 - **WHEN** a dry-run with run_id R completes and a real run with run_id R starts
 - **THEN** the real run's `events.jsonl` SHALL contain no dry-run rows and its budget turn count SHALL not include dry invokes
 
-### Requirement: Authoritative state derives from non-dry sessions and classified run directories
+### Requirement: Run projection uses authoritative execution records
 
-Every consumer deriving authoritative state from run events (budget/turn counting, timeout ratchet, transient-retry and advance-blocked counters, continuation cause, backtrack counts, resume rebuild, ledger reconciliation expectation sets, and the progress projection/status panel including its recent-events tail) SHALL read through the authoritative view that drops dry-run sessions (session partition by `run_start`; legacy mixed files filtered). The progress projection for a `.dry` report_dir keeps its own raw dry events (the dry run's panel stays observable); for a normal report_dir its budget axis SHALL report authoritative turns and active-time elapsed (Σ historical session durations + live-session `now − sessionStart`), never the calendar span since the first raw `run_start`. Goal-run directory enumeration for requirement lineage, completion freshness and latest-phase-evidence selection SHALL use one shared enumerator that structurally skips the `.dry` subtree, silently excludes bootstrap-only residue (directories with only detach/lock bootstrap files — handled by the existing orphan flow, never an error), and surfaces started-but-manifest-less directories as `corruptRuns` without throwing; requirement-hash, closure, completion and phase-lineage gates — including the check-spec requirement-intent surface and the check-receipt closure-lineage generation — SHALL fail closed while any corrupt run is present, naming the damaged directories.
+Status, recovery and budget reads SHALL consume authoritative run records and distinguish dry-run sessions from actual execution.
 
-Enforcement: `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/utils/fidelity-shared.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/goal-progress.ts`, `harness/scripts/check-spec.ts`, `harness/scripts/check-receipt.ts`
+Enforcement: `harness/scripts/utils/goal-runner-phase.ts`, `harness/scripts/utils/goal-run-creation.ts`, `harness/scripts/utils/goal-progress.ts`
 
-#### Scenario: a later dry-run cannot become authoritative phase evidence
-
-- **WHEN** a dry-run newer than the last real run exists under `.dry/`
-- **THEN** requirement intent hash, phase lineage, completion freshness and per-phase latest-run selection SHALL be unchanged
-
-#### Scenario: a legacy mixed events file does not surface dry verdicts on the panel
-
-- **WHEN** a real run's `events.jsonl` contains an older dry session with `ut`/`testing` PASS and a terminal `run_end`, followed by a live real session that just started `ut`
-- **THEN** the progress snapshot SHALL report current phase `ut` (not PASSED/COMPLETED), turn count 1, and an active-time `wall_elapsed_ms` measured from the real session start
-
-#### Scenario: a damaged started run blocks instead of silently re-selecting authority
-
-- **WHEN** a run directory contains `events.jsonl` but its `manifest.json` was deleted
-- **THEN** completion verification SHALL be INVALID, the truncated-chain preflight SHALL refuse to start, the check-spec gate SHALL FAIL with `goal_run_identity_intact` and the check-receipt closure generation SHALL exit BLOCKER — all naming the damaged run
+#### Scenario: A dry run follows a live run
+- **WHEN** the status reader folds the run ledger
+- **THEN** simulated calls do not consume an execution grant
 
 ### Requirement: Same-host lock owners that are alive are never preempted on heartbeat timeout
 
@@ -1799,42 +1290,6 @@ A changed review gate fingerprint SHALL invalidate current review coverage while
 - **THEN** assessment SHALL report current review uncovered without modifying the historical original
 - **AND** an authorized successor SHALL revalidate review, reuse fresh obligations, and generate a current valid completion in its own run directory
 - **AND** genuine failures SHALL remain failures and migration invocations SHALL consume the existing budget
-
-### Requirement: Source drift is invalidated and revalidated by its responsible phase
-
-The mutation scope and current drift fingerprint SHALL remain normalized machine facts, and `pre_authorized_mutations` or agent gap-notes MAY be retained as intent provenance only. No receipt, signer, or preauthorization SHALL classify drift as accepted. Post-review product-source drift SHALL be adjudicated exactly once, by the phase checker that owns it — `ut_no_src_mutation` for UT and `review_closure_attestation` for testing — which reclassifies the change as a coding change, grades it by risk, and states the review it requires. No other stage SHALL re-derive a disposition from the same attestation facts. In particular the goal runtime MUST NOT recompute a second, stricter disposition, upgrade a checker WARN into a forced chain backtrack, or halt because the closure attestation baseline is absent; and the clean-pass collector that gates run status and the feature completion certificate MUST NOT record reconciled-baseline drift as a completion-blocking issue, since doing so ends an otherwise passing chain as PARTIAL with a non-zero exit and no certificate — a third block rather than the disclosure this contract requires. An absent attestation remains a completion-blocking issue: that is missing evidence, not graded evidence. When the owning checker itself judges the drift blocking, the existing `backtrack_to_phase` transaction to the responsible owner applies when that owner is present in the resolved chain; a complete-delivery run with the owner outside its narrowed chain SHALL use the existing scope_revised transaction in the same run; request-only or unauthorized absent owners SHALL use `backtrack_target_absent`; it SHALL NOT create an adjudication request or human release route. A testing phase with no successor phase SHALL still disclose an unreviewed drift through the current run's readiness signals, derived from the in-memory script report rather than a previously written report file.
-
-Enforcement: `harness/scripts/utils/mutation-authorization.ts`, `harness/scripts/utils/phase-write-boundary.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/verify-feature-completion.ts`, `harness/scripts/check-testing.ts`, `harness/scripts/check-ut.ts`, `harness/harness-runner.ts`
-
-#### Scenario: preauthorization does not pass drift
-
-- **WHEN** a frozen `pre_authorized_mutations` entry covers a post-review drift
-- **THEN** the entry SHALL remain audit provenance while the drift is graded by its owning checker and disclosed as unreviewed
-
-#### Scenario: the runtime does not re-judge a graded WARN
-
-- **WHEN** `review_closure_attestation` reports post-review source drift as a graded WARN with its required reviews
-- **THEN** the goal runtime SHALL continue on the harness verdict, SHALL NOT move the phase index, and SHALL NOT invalidate the coding closure
-
-#### Scenario: graded drift does not block the completion certificate
-
-- **WHEN** every phase passes and the only outstanding fact is reconciled-baseline drift already graded by its owning checker
-- **THEN** the run SHALL conclude as a completed chain slice with a zero exit and SHALL generate the feature completion certificate, with the unreviewed drift disclosed through the checker result and the run's readiness signals
-
-#### Scenario: a missing baseline does not stop the run
-
-- **WHEN** `review-closure-attestation.json` is absent or unreadable in a goal run
-- **THEN** the owning checker SHALL report the unavailable baseline and its required final merged diff review, and the run SHALL continue instead of halting or demanding a successor run
-
-#### Scenario: the final testing phase discloses unreviewed drift
-
-- **WHEN** testing is the last phase in the chain and its `review_closure_attestation` is a WARN
-- **THEN** the current run summary SHALL carry a readiness signal of status `unknown` naming the required reviews, computed from this run's checks
-
-#### Scenario: a truncated chain cannot reach the owner
-
-- **WHEN** the chain is `ut→testing` and a blocking drift disposition belongs to coding
-- **THEN** the runner SHALL report `backtrack_target_absent` with a coding-rooted successor/full-chain route and SHALL NOT request a human mutation receipt
 
 ### Requirement: phase_halt overrides provisional verdicts in projection and rebuild
 
@@ -1963,7 +1418,7 @@ Enforcement: `harness/tests/unit/goal-runtime-structural-acceptance.unit.test.ts
 
 Coding scope gates SHALL ignore `HARNESS_DIFF_BASE_REF` whenever `hasGoalExecutionSignal` is true. The live variable MAY retain its legacy non-goal diagnostic behavior, but it MUST NOT select the baseline of either an agent-side or formal goal gate.
 
-Enforcement: `harness/scripts/check-coding.ts`, `harness/scripts/utils/phase-state.ts`
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/phase-state.ts`
 
 #### Scenario: Goal agent resets the scrubbed variable
 - **WHEN** a goal agent sets `HARNESS_DIFF_BASE_REF` before self-invoking the harness
@@ -2051,89 +1506,18 @@ Enforcement: `harness/scripts/utils/headless-binary-resolve.ts`, `harness/script
 - **THEN** the resolver SHALL skip it (recording it as shadowed) and continue to the next candidate
   in order; an extensionless hit with native PE header remains selectable as `bare`
 
-### Requirement: Probe, canary and formal invoke reuse one session-resolved binary identity
+### Requirement: New Goal requests share one delivery runtime
 
-The goal run SHALL resolve the headless binary once for the execution session at preflight, and
-SHALL reuse that resolved absolute path for the adapter version probe, the vision canary probe, and
-every formal phase invoke (`resolveHeadlessInvokePlan` built-in adapter plans SHALL use the
-session-resolved binary as `argv[0]`; custom `headless_invoke` templates are not injected).
-`adapter_probe` SHALL include the resolved binary path and shadowed-candidate diagnostics. Resume
-re-resolves in the new process. No cross-process registry or lockfile is introduced.
+The attended and detached entry points SHALL preserve the same original requirement, owner context, deadline, and candidate verdict. Requests that need design SHALL use the common blueprint and human-readable design even when a profile has no dedicated design lens. A verification-only request SHALL retain its selected object, installation authorization and requested verification methods without authoring changes. Named tools SHALL return their own tool result.
 
-Enforcement: `harness/scripts/utils/goal-preflight.ts`, `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/goal-runner.ts`
+#### Scenario: Generic profile starts from a requirement file
+- **WHEN** an attended or detached user starts Goal with an original requirement and a generic profile
+- **THEN** the runtime SHALL open the original source for independent expectations and route design and construction through the same original request
 
-#### Scenario: adapter version probe runs the same absolute binary as the formal invoke
-
-- **WHEN** preflight resolves `C:\...\npm\codex.cmd` for the session
-- **THEN** `probeAdapterVersion` runs that absolute `.cmd` path (via cross-spawn), the canary probe
-  uses the same path, and the formal phase plan's `argv[0]` is the same absolute path
-
-### Requirement: Formal phase invoke hard CLI/guardian failures halt before harness with zero content retry
-
-After a formal phase agent invoke, a structural hard failure SHALL be classified by a shared pure
-function that covers (a) a structured `spawn_error` fact — including child spawn races, resolved
-binary short-circuits, and guardian containment establishment failures projected at the
-agent-invoke boundary as `[maison-guardian]` + stable ASCII operation marker
-(`CreateProcess(` / `AssignProcessToJobObject` / `ResumeThread`) with exit code 2 and never by
-localized text or exit code 2 alone — and (b) CLI/config argument incompatibility, and (c) the
-recovered Codex structured error envelope `status:400 + invalid_request_error + requires a newer
-version of Codex`. On a hit, the runner SHALL emit `phase_halt(adapter_cli_hard_failure)` before
-spawning any gate harness, register the incident as external, and SHALL NOT consume a content
-retry and SHALL NOT attribute `spec_file_exists`. Ordinary agent content failures (including exit 2
-without guardian diagnostics) SHALL keep the existing harness/retry semantics.
-
-Enforcement: `harness/scripts/utils/vision-canary.ts`, `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/adjudication.ts`
-
-#### Scenario: Codex 0.138 model-compatibility 400 stops after one formal invoke
-
-- **WHEN** the formal phase invoke returns the Codex structured 400 envelope for a newer-required
-  model
-- **THEN** exactly one formal invoke is recorded (`agent_invoke_start` count 1), no harness is
-  spawned, no content retry is consumed, and the phase halts with `adapter_cli_hard_failure`
-
-#### Scenario: guardian CreateProcess error 5 stops before harness
-
-- **WHEN** the guardian exits 2 with `[maison-guardian] CreateProcess(CREATE_SUSPENDED) 失败: 5 ...`
-- **THEN** the invoke result carries the projected `spawn_error`
-  (`maison_guardian_containment_failed`), the phase halts with `adapter_cli_hard_failure`,
-  `agent_process_started` remains 0, no harness runs, and no content retry is consumed
-
-### Requirement: Requirement source provenance persists and drives a single shared reference-image denominator
-
-The `--requirement-file` shared resolver SHALL return the frozen text plus an optional
-`requirement_source_files[]` list (project-root-relative for in-project files; out-of-project
-sources are text-only and never scanned). A fresh goal manifest SHALL persist the list and include
-it in the identity hash when present; resume reads only frozen values; successors inherit and
-dedupe-append on explicit file increments. goal-mode entry and fidelity-intent-init SHALL consume
-the same result, and the fidelity-intent SSOT SHALL keep the same list as an optional field (no
-second image manifest). Reference-image discovery SHALL be a single bounded set: explicit project
-image paths in the requirement text UNION a one-level scan of supported images in each in-project
-source's direct parent directory, deduplicated by canonical path and deterministically sorted,
-falling back to `feature/ux-reference/` only when the union is empty. Inline requirements trigger
-no sibling scan; out-of-project sources are never scanned. That same discovery result SHALL be the
-expected denominator for the capability `derive.visual-reference` dependency, the spec OCR
-pre-scan, the phase prompt's authoritative image paths, and the reference mapping gate /
-`vision/spec-refs-receipt.json` production and verification — a spec that omits any discovered
-image SHALL fail; the spec SHALL NOT shrink the denominator itself.
-
-Enforcement: `harness/scripts/utils/goal-manifest.ts`, `harness/scripts/utils/fidelity-shared.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/capability-resolution.ts`, `harness/scripts/utils/critic-receipt-producer.ts`
-
-#### Scenario: three source-directory images flow through capability/OCR/prompt/receipt and a missing spec entry fails
-
-- **WHEN** a fresh run uses `--requirement-file` whose directory holds three supported images and
-  no explicit text path
-- **THEN** the three images form the shared discovery set used by OCR pre-scan, the phase prompt's
-  authoritative paths, `derive.visual-reference` dependencies, receipt production and verification;
-  if the agent's spec omits one of them, verification SHALL fail
-
-### Requirement: Fresh delivery uses the existing design handoff
-
-Fresh launcher and runtime birth SHALL share the design preparation decision specified in `complex-capability-meta-model`. Raw detach without feature.yaml SHALL return executable same-session steps before creating any flat run/manifest/log directory or spawning a child. Valid continuation/frozen scopes and resolvable canonical CU identity SHALL retain their original entry; generic profiles and single-duty request endpoints SHALL NOT be redirected. Preparation SHALL NOT project a HALTED run or add a halt reason.
-
-#### Scenario: Fresh delivery respects the existing handoff boundary
-
-- **WHEN** a fresh manifest-only launch specifies complete spec/plan delivery without a canonical CU or valid prior task
-- **THEN** launcher and runtime SHALL use the effective manifest/CLI request to return design steps before any flat run or child is created
+#### Scenario: Repeated verification requests retain the authorized methods
+- **WHEN** a user repeats the same Goal with `--completion-target verification` and the same effective verification methods, subject and installation authorization
+- **THEN** the existing run SHALL be reused
+- **AND** a change to those authorized inputs SHALL require an explicit correction or new request identity before starting affected work
 
 ### Requirement: Delivery recovery preserves the run and narrows re-review to real materials
 
@@ -2164,21 +1548,6 @@ While plan still owns an unsatisfied construction output, phase write attributio
 - **WHEN** contracts.yaml was absent at freeze time and plan creates it during the same run
 - **THEN** plan retry SHALL retain its artifact write boundary
 - **AND** coding SHALL read the newly validated contract only after the existing scope revision publishes its binding
-
-### Requirement: Derive missing fidelity from the actual requirement in memory
-When fidelity intent is missing, scope-fact derivation SHALL use the existing pure fidelity router to infer only the selected target from an actually supplied requirement, with the same referenced-document expansion and current-feature exclusions as preflight. Preparation, birth and scope revision SHALL consume this common derivation without writing fidelity intent or capability snapshots. Existing valid intent SHALL remain authoritative, and corrupt intent SHALL NOT be treated as missing.
-
-#### Scenario: Pixel requirement exists only in a referenced document
-
-- **WHEN** a real requirement references a document requiring pixel fidelity and visual definitions are missing
-- **THEN** scope derivation SHALL retain that target and schedule spec before plan, without pre-initializing fidelity files
-- **AND** the existing spec initializer and capability checks SHALL remain responsible for persisted intent and hard-target capability decisions
-
-#### Scenario: Scope caller has no real requirement
-
-- **WHEN** a runless checker or CU projection supplies no requirement, or preparation uses only requested-results fallback text
-- **THEN** fidelity SHALL remain missing rather than being inferred from summaries
-- **AND** requested-results fallback SHALL retain its existing UI-relevance and binding semantics
 
 ### Requirement: Preserve unfinished delivery duties through recovery
 A successor SHALL inherit the owners of unfinished required obligations, including stages temporarily omitted from the executable chain by definition gaps. Unknown evidence SHALL be re-derived from current inputs rather than promoted to an explicitly requested phase. Valid completed evidence and cumulative budget SHALL remain governed by the existing recovery rules.
@@ -2256,7 +1625,6 @@ Stage gates, assess, resume and completion SHALL consume the same existing sourc
 - **THEN** comparison SHALL check the authority's declared fields and retain ordered-array semantics, allowing the non-conflicting supplement
 - **AND** changed declared values or an expanded authorized file set SHALL still fail
 
-
 ### Requirement: Session handoff preserves original invocation lifecycle
 
 会话 next/report SHALL 调用同一 GoalPhaseRuntime，交出请求 SHALL 为非终态控制结果，不写 executor_waiting/phase_halt/run_end。签发前 SHALL 保全原作者 instruction、适用写界和身份，并在可读取时记录字节观察，session phase_start SHALL 引用不可变原件；请求/报告只由共同 handoff writer 保存，不另建 pending 状态库。重领/重报/补 gate SHALL 不重计 attempt/预算，不重拍前态；同一 attempt 重签只换合法 fence，不移动原 invoke 时间。签发后的作者窗口 SHALL 计时至报告到达与原截止时间中的较早者；截止后返回 CLI 前的离开时间 SHALL 不计，真实返回 CLI、gate 与收尾仍按原口径计时。
@@ -2283,16 +1651,15 @@ Design author, independent questioning and verifier-format repair SHALL use the 
 
 ### Requirement: Completion and release project from one current disposition
 
-Every completion consumer SHALL read the current disposition resolved from one assembled fact set: that phase's summary verdict/schema/closure, current check results, required execution gaps, evidence freshness, review attestation, visual/resource debt and registered unresolved findings. Ordinary completion SHALL be blocked only by problems whose disposition is repair, wait or verify; a disclosed soft visual/resource residual SHALL NOT be re-turned into a required fix, SHALL keep the debt and release `BLOCKED`, and SHALL NOT fabricate a visual PASS. Release eligibility SHALL remain separate: any non-PASS required release axis, open debt, or disclosed residual keeps release blocked while ordinary completion may still hold. Historical originals, bindings and evidence invalidation remain unchanged; a completion record's chain SHALL be derived from the same effective scope that verification reconciles against.
+Completion consumers SHALL derive the current result from the same applicable user commitments and candidate evidence. A current counterexample or required observation gap SHALL stay visible until verified. Release uses package identity and its external acceptance contract.
 
-#### Scenario: Feature passes all stages with disclosed visual debt
-- **WHEN** all phases closed PASS while the visual axis is UNVERIFIED (soft degradation) and visual debt remains open
-- **THEN** ordinary Feature completion SHALL be generated and accepted by assess/next/CU consumers
-- **AND** release SHALL stay `BLOCKED` with the same debt and without changing the visual axis to PASS
+A satisfied result SHALL have at least one directly read-back observation from each non-compile invocation that the independent verifier declares required for that result.
 
-#### Scenario: A real hard failure survives disclosure
-- **WHEN** a blocker, hard visual requirement, deterministic T8 major, missing required text or real assertion failure is present
-- **THEN** the same disposition SHALL keep completion blocked, route repair to the real owner and require re-verification; a co-existing disclosed item SHALL NOT override it
+An evidence selection that requires a follow-up judgment SHALL keep its satisfaction claims provisional until that judgment. An explicit evidence gap in the final judgment for the same candidate and selection cycle SHALL supersede provisional satisfaction without removing previously established satisfaction or a verified counterexample. A judgment for another candidate SHALL NOT settle the selected candidate's signed expectation numbers or outstanding verification operations.
+
+#### Scenario: Current evidence contains a product counterexample
+- **WHEN** the independent result identifies a violated user commitment with evidence of the current candidate
+- **THEN** the original author SHALL receive the observed difference and closing condition
 
 #### Scenario: A reused phase still carries a registered finding
 - **WHEN** resume/reuse would skip a passed phase whose verified finding remains current (or whose verification format needs completing)
@@ -2329,6 +1696,7 @@ The stage loop SHALL consume the same current disposition at its terminal bounda
 - **WHEN** an actual session executor can answer the vision canary and export native structured tool events
 - **THEN** the runtime SHALL issue the existing request with purpose `vision_canary`, grade the report's original answer with the common grader and cache, and freeze current invocation tool materials with its accepted report
 - **AND** reference signing SHALL consume these actual current materials; missing audit evidence SHALL remain unverified, and old process logs SHALL NOT be signed as session evidence
+
 ### Requirement: Explicit user deadlines and actual grants govern execution controls
 
 Only an explicit `--user-deadline-at` / `user_deadline_at` UTC input SHALL establish a request deadline. Unfinished continuation SHALL inherit that deadline; old default wall/turn/retry fields SHALL NOT become a human deadline. The runtime SHALL refuse new native calls after that deadline or cancellation and preserve existing work, native identity and unsatisfied evidence. Concrete tools retain their actual timeouts and native calls retain output-silence protection; active authors have no default total runtime limit.
@@ -2348,3 +1716,14 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/goa
 #### Scenario: Cleanup remains bounded
 - **WHEN** a process-tree termination helper fails to settle
 - **THEN** the existing bounded kill and force-settlement path records the failure and preserves unknown work without inventing successful native completion
+
+### Requirement: Native launch failures retain their actual cause
+
+The runtime SHALL distinguish a refused native launch, unspawnable CLI or credential error from a product finding. A native launch failure SHALL preserve the real reason and the identity to which it applied.
+
+Enforcement: `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/goal-mode-entry.ts`
+
+#### Scenario: An adapter rejects the model in use
+
+- **WHEN** the native response proves the requested model is unavailable
+- **THEN** the runner reports the model or adapter failure and preserves the original request and authorized recovery

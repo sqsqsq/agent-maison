@@ -150,7 +150,7 @@ CU MUST 只保存 P1 runtime flow/design 的稳定 refs，不得新增或复制 
 - **WHEN** unit/both 目标含跨两个实现步骤的后台恢复分支
 - **THEN** use-case 与 ephemeral DAG 均为 BLOCKER 级必需，并链接该恢复 branch；作者不能用 `required: false` 降级
 
-> **Enforced by (P2 implementation):** `specs/artifact-schemas/contracts.schema.yaml`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/spec-loader.ts`, `harness/scripts/utils/change-unit-feature-projection.ts`, `harness/scripts/check-plan.ts`, `harness/scripts/check-ut.ts`
+> **Enforced by (P2 implementation):** `specs/artifact-schemas/contracts.schema.yaml`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/spec-loader.ts`, `harness/scripts/utils/change-unit-feature-projection.ts`, `harness/scripts/check-ut.ts`
 
 ### Requirement: Requires, provides, and blockers are explicit construction facts
 

@@ -19,9 +19,9 @@
 
 **个人 setup**：无独立 skill 目录；各 feature phase 入口 `--ensure` 内联，SSOT 见 [`reference/personal-setup-gate.md`](reference/personal-setup-gate.md)。
 
-**Harness 运行时前置（Tier_1）**：在 feature phase skill 中执行任何 `harness-runner` / `npx ts-node harness-runner.ts`、或在缺少 harness npm 依赖的前提下执行 `framework/harness/scripts/check-receipt.ts` 等脚本之前，须先满足 **[`reference/host-harness-readiness.md`](reference/host-harness-readiness.md)**（与 framework-init **S3 `harness-install`** 中 Tier_1 等价；init 流程仍须在 S3 **落地执行** `npm install`，而非仅阅读本文）。
+**Harness 运行时前置（Tier_1）**：在执行 `harness-runner.ts`、`goal-mode-entry.ts` 或专项工具前，须先满足 **[`reference/host-harness-readiness.md`](reference/host-harness-readiness.md)**（与 framework-init **S3 `harness-install`** 中 Tier_1 等价；init 流程仍须在 S3 **落地执行** `npm install`，而非仅阅读本文）。
 
-**Shell cwd（类型 A 脚本）**：在 shell 中调用 `framework/harness/scripts/*.mjs` 或 `check-receipt.ts` 等独立脚本时，须遵守 **[`reference/harness-cli-cwd.md`](reference/harness-cli-cwd.md)**（尤其 `cd framework/harness && harness-runner` 之后不得在同一 shell 用 `framework/harness/scripts/...` 前缀）。
+**Shell cwd（类型 A 脚本）**：在 shell 中调用 `framework/harness/scripts/` 中的独立脚本时，须遵守 **[`reference/harness-cli-cwd.md`](reference/harness-cli-cwd.md)**（尤其 `cd framework/harness && harness-runner` 之后不得在同一 shell 用 `framework/harness/scripts/...` 前缀）。
 
 **用户确认 UX（reference）**：
 
@@ -65,7 +65,7 @@ profile-skill-asset:<skill-id>/<asset_key>
 >
 > **解析失败兜底（弱模型 / 工具读超时）**：先明确确认 extension **没有声明这个 key**；若已取得 profile 清单声明的路径，但工具解析或读取超时，可手算 `framework/profiles/<project_profile.name>/skills/<skill-id>/<清单声明的相对路径>` 后直接打开；以 `framework/` 开头的声明仍相对仓库根。未取得声明不能猜路径，extension 已声明但损坏/不可读不能用此兜底静默回退 profile。
 >
-> **反模式（禁止）**：**不要**因为根 skill 树里恰好有同名 `templates/` 目录（如 `framework/skills/feature/spec/templates/` 下只有通用 `feature-card.md`），就去那里找 profile 资产——profile 模板/示例**只在** `framework/profiles/<profile>/skills/<skill-id>/` 下；根 skill 树的 `templates/` 仅放与 profile 无关的通用骨架（部分目录留有 `_PROFILE-ASSETS-NOT-HERE.md` 面包屑提示）。
+从 `framework/profiles/<profile>/skills/<skill-id>/` 读取 profile 模板和示例。根 Skill 的模板存放与 profile 无关的通用内容。
 
 脚本门禁：`framework/harness/scripts/check-docs.ts` 的 `profile_skill_assets_resolvable` 会校验 **清单存在**、**清单条目落盘**、**各 `profile-skill-asset:` 引用可在清单中解析且目标落盘**，以及 **各 `framework/skills/**/SKILL.md` 与 `prompts/*.md` 内不存在指向 `framework/skills` 树内缺失目标的相对 Markdown 链接**（不扫描 `templates/`、`reference/` 等示意文件，规则说明见 [`docs-rules.yaml`](../specs/phase-rules/docs-rules.yaml)）。
 
@@ -87,12 +87,10 @@ profile-skill-asset:<skill-id>/<asset_key>
 | goal-mode | [project/goal-mode/SKILL.md](project/goal-mode/SKILL.md) | 通过会话或后台推进原请求和正式 CU 的共同施工、独立核验与恢复 |
 | extension | [project/extension/SKILL.md](project/extension/SKILL.md) | 实例扩展 init/inspect/add/materialize/verify/adjust 与 M7 输入接缝 |
 
-### feature/ — 可独立请求的设计与验证方法
+### feature/ — 具名专项能力
 
 | order | Skill id | 路径 | 摘要 |
 |-------|----------|------|------|
-| 10 | spec | [feature/spec/SKILL.md](feature/spec/SKILL.md) | spec.md、术语映射与 Scope |
-| 20 | plan | [feature/plan/SKILL.md](feature/plan/SKILL.md) | plan.md、contracts |
 | 30 | coding | [feature/coding/SKILL.md](feature/coding/SKILL.md) | profile 宿主代码落地 |
 | 40 | code-review | [feature/code-review/SKILL.md](feature/code-review/SKILL.md) | 审查报告 |
 | 50 | business-ut | [feature/business-ut/SKILL.md](feature/business-ut/SKILL.md) | DAG + profile UT |

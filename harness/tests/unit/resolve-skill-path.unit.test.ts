@@ -46,12 +46,13 @@ function readBridgeDescription(skillId: string): string {
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
-    name: 'loadSkillsIndex: 16 个 builtin skill 且路径可解析',
+    name: 'builtin skill index resolves retained entry files and excludes retired spec and plan',
     run: () => {
       const index = loadSkillsIndex(FRAMEWORK_DIR, true);
-      assert(index.skills.length === 16, `skills.length=${index.skills.length}`);
       const ids = listBuiltinSkillIds(FRAMEWORK_DIR);
-      assert(ids.length === 16, `ids.length=${ids.length}`);
+      assert(ids.length === index.skills.length, `ids.length=${ids.length}`);
+      assert(['coding', 'code-review', 'business-ut', 'device-testing'].every(id => ids.includes(id)), ids.join(','));
+      assert(!ids.includes('spec') && !ids.includes('plan'), ids.join(','));
       for (const id of ids) {
         const r = resolveSkillPath(FRAMEWORK_DIR, id);
         assert(fs.existsSync(skillMdAbs(FRAMEWORK_DIR, id)), `missing ${r.skillMdFrameworkRel}`);

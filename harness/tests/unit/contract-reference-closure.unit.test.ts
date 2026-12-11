@@ -6,12 +6,6 @@ import * as YAML from 'yaml';
 
 import { clearFrameworkConfigCache } from '../../config';
 import {
-  checkComponentTreePerPage,
-  checkContractFileReferenceClosure,
-  checkDataModelTyped,
-  checkInterfaceSignaturesComplete,
-} from '../../scripts/check-plan';
-import {
   CONTRACT_FILE_REFERENCE_FIELDS,
   CONTRACT_FILE_REFERENCE_KINDS,
   findUnplannedContractFileReferences,
@@ -98,21 +92,6 @@ function withProject<T>(contractsYaml: string | null, fn: (root: string, spec: F
   }
 }
 
-function closureCheck(root: string, spec: FeatureSpec) {
-  return checkContractFileReferenceClosure({
-    phase: 'plan',
-    feature: 'bc-openCard',
-    projectRoot: root,
-    featureSpec: spec,
-    phaseRule: {
-      phase: 'plan',
-      traceability_checks: {
-        contract_file_reference_closure: { description: 'contracts file reference closure' },
-      },
-    },
-  } as unknown as CheckContext)[0];
-}
-
 function incidentYaml(state: 'undeclared' | 'declared'): string {
   return fs.readFileSync(path.join(FIXTURE_ROOT, state, 'contracts.yaml'), 'utf8');
 }
@@ -168,128 +147,6 @@ const NA_PLAN_MD = [
 /** 三章节都在场、但都写了真实内容（用于确认 n/a 分支确实是被声明行触发的）。 */
 const EMPTY_CONTRACTS = ['schema_version: "1.0"', 'feature: bc-openCard', 'files: []'].join('\n');
 
-function planCtx(root: string, spec: FeatureSpec): CheckContext {
-  return {
-    phase: 'plan',
-    feature: 'bc-openCard',
-    projectRoot: root,
-    featureSpec: spec,
-    phaseRule: { phase: 'plan', structure_checks: {} },
-  } as unknown as CheckContext;
-}
-
-interface NaProbe { id: string; status: string; severity: string; details: string; suggestion?: string; structured?: unknown }
-
-function runThreeChecks(root: string, spec: FeatureSpec, design: string): NaProbe[] {
-  const ctx = planCtx(root, spec);
-  return [
-    checkDataModelTyped(ctx, design)[0],
-    checkInterfaceSignaturesComplete(ctx, design)[0],
-    checkComponentTreePerPage(ctx, design)[0],
-  ] as NaProbe[];
-}
-
-const naCases: Case[] = [
-  {
-    name: 'V4 正例：三章节声明「不适用：<依据>」且 contracts 对应集合为空 → SKIP（severity 各自不变）',
-    run: () => withProject(EMPTY_CONTRACTS, (root, spec) => {
-      assert(spec.contracts !== undefined, '构造性前提：contracts 必须挂载（真源在场）');
-      assert(!spec.shape_issues?.length, `构造性前提：不得有 shape_issues，实得 ${JSON.stringify(spec.shape_issues)}`);
-      const [dm, iface, comp] = runThreeChecks(root, spec, NA_PLAN_MD);
-      for (const [r, collection] of [[dm, 'data_models'], [iface, 'interfaces'], [comp, 'components']] as Array<[NaProbe, string]>) {
-        assert(r.status === 'SKIP', `${r.id} 应 SKIP，实得 ${r.status}：${r.details}`);
-        assert(r.details.includes(`contracts.${collection} 长度为 0`), `${r.id} details 须写明判据来源：${r.details}`);
-        // codex 实施 review 一轮 medium：真 n/a 必须带机读标注，否则 SKIP+BLOCKER 会被
-        // writer 当成"门禁没跑完"收进 blocking_skips，提前返回 review_blocking_skips_then_verifier。
-        assert(
-          isCheckNotApplicable(r as unknown as CheckResult),
-          `${r.id} 的 SKIP 必须带 structured.applicability=not_applicable，实得 ${JSON.stringify(r.structured)}`,
-        );
-      }
-      assert(dm.details.includes('纯路由改造'), `须带出作者依据：${dm.details}`);
-      assert(dm.severity === 'BLOCKER' && iface.severity === 'BLOCKER', 'BLOCKER 两项 severity 不变');
-      assert(comp.severity === 'MAJOR', `component_tree_per_page 仍是 MAJOR，实得 ${comp.severity}`);
-    }),
-  },
-  {
-    name: 'V4 反例：contracts 里有条目却声明不适用 → 假 n/a 仍 FAIL（severity 与今天相同、details 点名条目、有 suggestion）',
-    run: () => withProject([
-      'schema_version: "1.0"',
-      'feature: bc-openCard',
-      'files: []',
-      'data_models:',
-      '  - name: CardSummary',
-      '    module: CardFeature',
-      '    file: 02-Feature/CardFeature/src/main/ets/model/CardSummary.ets',
-      '    kind: interface',
-      '    fields: []',
-      'interfaces:',
-      '  - module: CardFeature',
-      '    layer: domain',
-      '    file: 02-Feature/CardFeature/src/main/ets/service/CardService.ets',
-      '    class: CardService',
-      '    methods: []',
-      'components:',
-      '  - name: CardListPage',
-      '    module: CardFeature',
-      '    file: 02-Feature/CardFeature/src/main/ets/pages/CardListPage.ets',
-      '    kind: page',
-    ].join('\n'), (root, spec) => {
-      const [dm, iface, comp] = runThreeChecks(root, spec, NA_PLAN_MD);
-      for (const [r, needle] of [[dm, 'CardSummary'], [iface, 'CardService'], [comp, 'CardListPage']] as Array<[NaProbe, string]>) {
-        assert(r.status === 'FAIL', `${r.id} 假 n/a 必须 FAIL，实得 ${r.status}`);
-        assert(r.details.includes(needle), `${r.id} details 须点名 contracts 条目：${r.details}`);
-        assert(Boolean(r.suggestion), `${r.id} 假 n/a 的 FAIL 必须自带 suggestion（ratchet 只减不增）`);
-      }
-      assert(dm.severity === 'BLOCKER' && iface.severity === 'BLOCKER' && comp.severity === 'MAJOR', '三者 severity 与今天相同');
-    }),
-  },
-  {
-    name: 'V4 护栏：contracts.yaml 缺失 → 三个 check 一律不出现 SKIP（落回今天的判定）',
-    run: () => withProject(null, (root, spec) => {
-      assert(spec.contracts === undefined, '构造性前提：contracts 不得挂载');
-      for (const r of runThreeChecks(root, spec, NA_PLAN_MD)) {
-        assert(r.status !== 'SKIP', `${r.id} 在真源缺失时不得放行，实得 ${r.status}`);
-      }
-    }),
-  },
-  {
-    name: 'V4 护栏：contracts.yaml 根节点非 mapping（解析失败）→ 三个 check 一律不出现 SKIP',
-    run: () => withProject('- just\n- a\n- list\n', (root, spec) => {
-      assert(spec.contracts === undefined, '构造性前提：根节点非 mapping 时 loader 不挂载 contracts');
-      for (const r of runThreeChecks(root, spec, NA_PLAN_MD)) {
-        assert(r.status !== 'SKIP', `${r.id} 在解析失败时不得放行，实得 ${r.status}`);
-      }
-    }),
-  },
-  {
-    name: 'V4 护栏：data_models/interfaces/components 被写成 {} 归空并留 shape_issues → 一律不出现 SKIP',
-    run: () => withProject([
-      'schema_version: "1.0"',
-      'feature: bc-openCard',
-      'files: []',
-      'data_models: {}',
-      'interfaces: {}',
-      'components: {}',
-    ].join('\n'), (root, spec) => {
-      assert(spec.contracts !== undefined, '构造性前提：contracts 仍挂载（只是集合被归空）');
-      for (const collection of ['data_models', 'interfaces', 'components']) {
-        assert(
-          (spec.shape_issues ?? []).some(i => i.includes('contracts.yaml') && i.includes(`$.${collection}`)),
-          `构造性前提：${collection} 必须留下 shape_issues；实得 ${JSON.stringify(spec.shape_issues)}`,
-        );
-        assert(
-          ((spec.contracts as unknown as Record<string, unknown>)[collection] as unknown[]).length === 0,
-          `构造性前提：${collection} 已被归空数组（"集合为空"在这里不等于"确实不涉及"）`,
-        );
-      }
-      for (const r of runThreeChecks(root, spec, NA_PLAN_MD)) {
-        assert(r.status !== 'SKIP', `${r.id} 在该集合有形状留痕时不得放行，实得 ${r.status}`);
-      }
-    }),
-  },
-];
-
 const cases: Case[] = [
   {
     name: 'M3 bc-openCard: production YAML loader reports twenty unplanned logo references without write authorization',
@@ -299,10 +156,6 @@ const cases: Case[] = [
       const missing = findUnplannedContractFileReferences(spec.referenceClosure);
       assert(missing.length === 20, `expected 20 missing logo paths, got ${missing.length}`);
       assert(missing.every(item => item.sources.some(source => source.kind === 'resource_keys.path')), JSON.stringify(missing));
-      const result = closureCheck(root, spec);
-      assert(result.status === 'PASS' && result.severity === 'BLOCKER', JSON.stringify(result));
-      assert(/20 个未列入实施预测/.test(result.details ?? ''), result.details ?? 'missing details');
-      assert(/引用不构成写授权/.test(result.details), result.details);
     }),
   },
   {
@@ -311,8 +164,6 @@ const cases: Case[] = [
       const before = listFiles(root);
       assert(spec.referenceClosure, 'production SpecLoader must return referenceClosure');
       assert(findUnplannedContractFileReferences(spec.referenceClosure).length === 0, 'green fixture must close');
-      const result = closureCheck(root, spec);
-      assert(result.status === 'PASS', JSON.stringify(result));
       const after = listFiles(root);
       assert(JSON.stringify(after) === JSON.stringify(before), `closure must not persist graph/manifest/facts sidecars\nbefore=${before}\nafter=${after}`);
       assert(!after.some(file => /reference.*(graph|manifest|facts)/i.test(file)), JSON.stringify(after));
@@ -361,7 +212,7 @@ const cases: Case[] = [
         const expectedKinds = [...CONTRACT_FILE_REFERENCE_KINDS].sort();
         assert(JSON.stringify(actualKinds) === JSON.stringify(expectedKinds), `expected=${expectedKinds}\nactual=${actualKinds}`);
         assert(!spec.referenceClosure.references.some(ref => ref.path === 'app.media.logo'), 'resource value is not a file field');
-        assert(closureCheck(root, spec).status === 'PASS', 'all explicit fields are authorized');
+        assert((spec.referenceClosure?.invalid_paths.length ?? 0) === 0, 'all explicit fields are authorized');
       });
 
       const schema = YAML.parse(fs.readFileSync(path.join(REPO_ROOT, 'specs', 'artifact-schemas', 'contracts.schema.yaml'), 'utf8')) as Record<string, unknown>;
@@ -382,7 +233,7 @@ const cases: Case[] = [
     ].join('\n'), (root, spec) => {
       assert(spec.contracts?.files[0] === 'src/pages/Page.ets', JSON.stringify(spec.contracts?.files));
       assert(spec.referenceClosure?.references[0]?.path === 'src/pages/Page.ets', JSON.stringify(spec.referenceClosure));
-      assert(closureCheck(root, spec).status === 'PASS', 'canonical equivalent paths must close');
+      assert((spec.referenceClosure?.invalid_paths.length ?? 0) === 0, 'canonical equivalent paths must close');
     }),
   },
   {
@@ -395,8 +246,6 @@ const cases: Case[] = [
       'files: []',
     ].join('\n'), (root, spec) => {
       assert((spec.shape_issues ?? []).some(issue => /components\[0\]\.file/.test(issue)), JSON.stringify(spec.shape_issues));
-      const result = closureCheck(root, spec);
-      assert(result.status === 'FAIL' && /非法文件引用/.test(result.details ?? ''), JSON.stringify(result));
     }),
   },
   {
@@ -424,8 +273,6 @@ const cases: Case[] = [
       assert(issues.some(issue => issue.source === 'modules[0].exports'), JSON.stringify(issues));
       assert(issues.some(issue => issue.source === 'navigation.route_map'), JSON.stringify(issues));
       assert(!issues.some(issue => issue.source === 'navigation.analytics_label'), JSON.stringify(issues));
-      const result = closureCheck(root, spec);
-      assert(result.status === 'FAIL' && /非法文件引用/.test(result.details ?? ''), JSON.stringify(result));
     }),
   },
   ...RETIRED_NAVIGATION_SHAPES.map(shape => ({
@@ -447,11 +294,6 @@ const cases: Case[] = [
       assert(
         (spec.referenceClosure?.references ?? []).length === 0,
         `裁撤形态不得产生 references：${JSON.stringify(spec.referenceClosure?.references)}`,
-      );
-      const result = closureCheck(root, spec);
-      assert(
-        result.status === 'FAIL' && result.severity === 'BLOCKER' && /非法文件引用/.test(result.details ?? ''),
-        JSON.stringify(result),
       );
     }),
   })),
@@ -480,7 +322,7 @@ const cases: Case[] = [
         !issues.some(issue => /analytics_label/.test(issue.source)),
         `非 file-like 叶子被误伤：${JSON.stringify(issues)}`,
       );
-      assert(closureCheck(root, spec).status === 'FAIL', '嵌套逃逸必须让 plan 闭环 FAIL');
+      assert((spec.referenceClosure?.invalid_paths.length ?? 0) > 0, '嵌套逃逸必须让 plan 闭环 FAIL');
     }),
   },
   {
@@ -515,7 +357,7 @@ const cases: Case[] = [
           (spec.referenceClosure?.references ?? []).length === 0,
           '拒绝扫描不得产出 references',
         );
-        assert(closureCheck(root, spec).status === 'FAIL', '深埋逃逸必须让 plan 闭环 FAIL');
+        assert((spec.referenceClosure?.invalid_paths.length ?? 0) > 0, '深埋逃逸必须让 plan 闭环 FAIL');
       });
     },
   },
@@ -539,7 +381,7 @@ const cases: Case[] = [
           && issue.source === 'navigation.groups[0].registration_file'),
         `环形锚点下仍须命中 file-like 子项：${JSON.stringify(issues)}`,
       );
-      assert(closureCheck(root, spec).status === 'FAIL', JSON.stringify(spec.referenceClosure));
+      assert((spec.referenceClosure?.invalid_paths.length ?? 0) > 0, JSON.stringify(spec.referenceClosure));
     }),
   },
   {
@@ -567,8 +409,6 @@ const cases: Case[] = [
         `环形锚点下的 file-like 值未被拒绝：${sources}`,
       );
       assert((spec.referenceClosure?.references ?? []).length === 0, `拒绝扫描不得产出 references：${sources}`);
-      const result = closureCheck(root, spec);
-      assert(result.status === 'FAIL' && result.severity === 'BLOCKER', `${result.status}/${result.severity}`);
     }),
   },
   {
@@ -597,8 +437,6 @@ const cases: Case[] = [
           issue.kind === 'unconsumed_file_field' && issue.source === 'contracts.registration_points'),
         `顶层 registration_points 未被拒绝：${JSON.stringify(issues)}`,
       );
-      const result = closureCheck(root, spec);
-      assert(result.status === 'FAIL' && result.severity === 'BLOCKER', JSON.stringify(result));
     }),
   },
   {
@@ -625,7 +463,7 @@ const cases: Case[] = [
         ]),
         JSON.stringify(selected),
       );
-      assert(closureCheck(root, spec).status === 'PASS', 'authorized config_files must close');
+      assert((spec.referenceClosure?.invalid_paths.length ?? 0) === 0, 'authorized config_files must close');
     }),
   },
   {
@@ -640,11 +478,8 @@ const cases: Case[] = [
       const missing = findUnplannedContractFileReferences(spec.referenceClosure!);
       assert(missing.length === 1 && missing[0].sources[0].kind === 'navigation.config_files',
         JSON.stringify(missing));
-      const result = closureCheck(root, spec);
-      assert(result.status === 'PASS' && result.severity === 'BLOCKER', JSON.stringify(result));
     }),
   },
-  ...naCases,
 ];
 
 export function runAll(): UnitCaseResult[] {

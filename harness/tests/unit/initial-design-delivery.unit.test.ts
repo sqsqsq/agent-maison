@@ -6,7 +6,7 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { execFile, spawn, spawnSync, type ExecFileException } from 'child_process';
+import { execFile, execFileSync, spawn, spawnSync, type ExecFileException } from 'child_process';
 import * as YAML from 'yaml';
 import { provisionFrameworkUnder, git, writeHostFile } from '../utils/real-chain-host';
 import { writeLocalConfig } from '../../scripts/utils/framework-local-config';
@@ -18,13 +18,14 @@ const ORIGINAL_BUDGET={max_total_turns:30,wall_clock_minutes:120,max_retries_per
 const UNATTENDED={write_mode:'full-access' as const,approval_mode:'never' as const,timeout_seconds:900,max_turns:20};
 const MODULE='02-Feature/Inbox',SOURCE_DIR=MODULE+'/src/main/ets';
 type Project={root:string;frameworkRoot:string;harnessDir:string;feature:string;requirement:string;requirementSourceFiles:string[]};
-async function withProject(run:(project:Project)=>void|Promise<void>):Promise<void>{
+async function withProject(run:(project:Project)=>void|Promise<void>, profile = 'hmos-app'):Promise<void>{
   const directory=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'initial-design-delivery-'))),root=path.join(directory,'host');
   const priorTrust=process.env.MAISON_GOAL_CHECKPOINT_DIR;process.env.MAISON_GOAL_CHECKPOINT_DIR=path.join(directory,'.trust');
   try{
     fs.mkdirSync(path.join(root,'doc/features'),{recursive:true});
-    const framework=provisionFrameworkUnder(root, { linkDependencies: true });
-    fs.writeFileSync(path.join(root,'framework.config.json'),JSON.stringify({schema_version:'1.0',project_name:'InitialDesignControl',project_profile:{name:'hmos-app'},active_workflow:'obligation-driven',features_dir:'doc/features'})+'\n');
+    const framework=provisionFrameworkUnder(root, { inProcessOnly: true });
+    fs.writeFileSync(path.join(root,'framework.config.json'),JSON.stringify({schema_version:'1.0',project_name:'InitialDesignControl',project_profile:{name:profile},active_workflow:'obligation-driven',features_dir:'doc/features',materialized_adapters:['claude']})+'\n');
+    fs.copyFileSync(path.join(framework.frameworkRoot, 'templates/AGENTS.md.template'), path.join(root, 'CLAUDE.md'));
     writeLocalConfig(root,{schema_version:'1.0',agent_adapter:'claude'});clearFrameworkConfigCache();
     const requirement='为已有Inbox新增批量已读内部能力，完整完成设计、独立质询、实施与验收，保留已有单条已读行为。';
     const write=(file:string,value:string)=>{const absolute=path.join(root,file);fs.mkdirSync(path.dirname(absolute),{recursive:true});fs.writeFileSync(absolute,value);};
@@ -44,7 +45,7 @@ async function withProject(run:(project:Project)=>void|Promise<void>):Promise<vo
   }
 }
 function publicCli(project:Project,script:string,args:string[]):Record<string,any>{
-  const invoke=()=>spawnSync(process.execPath,[...testCliArgs(path.join(project.harnessDir, 'scripts', script + '.ts')), '--project-root',project.root,'--feature',project.feature,...args],{cwd:project.harnessDir,encoding:'utf8',timeout:30_000});
+  const invoke=()=>spawnSync(process.execPath,[...testCliArgs(path.join(project.harnessDir, 'scripts', script + '.ts')), '--project-root',project.root,'--framework-root',project.frameworkRoot,'--feature',project.feature,...args],{cwd:project.harnessDir,encoding:'utf8',timeout:30_000});
   const result=script==='goal-mode-entry'?runRuntimeTestChild({root:project.root},invoke):invoke();
   assert.equal(result.status,0,`${script}: ${result.stderr}\n${result.stdout}\n${result.error??''}`);return JSON.parse(result.stdout.trim());
 }
@@ -62,22 +63,54 @@ async function nextDesignAuthor(next: SessionStep) {
   return next();
 }
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
-  name: 'source-only independent return precedes the writer and survives as a current original',
+  name: 'public Goal preview of review through UT cannot include a device test',
   async run() {
-    const { createGoalRun } = require('../../scripts/utils/goal-run-creation') as typeof import('../../scripts/utils/goal-run-creation');
-    const { buildInitialDesignGoalManifest } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+    await withProject(project => {
+      const file = path.join(project.root, 'framework.config.json');
+      const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...config, active_workflow: 'spec-driven' }));
+      const preview = publicCli(project, 'goal-runner', ['--dry-run', '--start', 'review', '--end', 'ut']);
+      assert.deepEqual(preview, { type: 'request_verification_preview', phases: ['review', 'ut'] });
+      assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
+    }, 'generic');
+  },
+}, {
+  name: 'retired prepare-scope cannot issue a stage candidate or modify the project',
+  async run() {
+    await withProject(project => {
+      const result = spawnSync(process.execPath, [...testCliArgs(path.join(project.harnessDir, 'scripts/goal-mode-entry.ts')),
+        '--project-root', project.root, '--feature', project.feature, '--prepare-scope', '--requested-phases', 'review',
+        '--requirement-file', 'doc/requirement.md'], { cwd: project.harnessDir, encoding: 'utf8', timeout: 15_000 });
+      assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+      assert.match(result.stderr, /--prepare-scope.*--prepare-run/);
+      assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: project.root, encoding: 'utf8' }), '');
+      assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
+    }, 'generic');
+  },
+}, {
+  name: 'generic public Goal starts independent source verification before the original design author',
+  async run() {
+    const { loadGoalRunManifestFromRun, isInitialDesignManifest } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
     const { GoalPhaseRuntime } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
     const { componentBlueprintPath } = require('../../scripts/utils/component-blueprint-path') as typeof import('../../scripts/utils/component-blueprint-path');
-    const { REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+    const { REQUEST_EXPECTATIONS_PHASE, independentExpectationProblems, readIndependentRequestExpectations,
+      expectationFromCorrection, readExpectationCorrections } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
     await withProject(async project => {
       const { root: projectRoot, frameworkRoot, feature, requirement, requirementSourceFiles } = project;
-      const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'independent-source-first', adapter: 'claude',
-        requirement, requirement_source_files: requirementSourceFiles,
-        initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot });
-      createGoalRun({ projectRoot, manifest, chain: [] });
+      const prepared = publicCli(project, 'goal-mode-entry', ['--prepare-run', '--run-mode', 'attended', '--adapter', 'claude',
+        '--run-id', 'independent-source-first', '--requirement-file', requirementSourceFiles[0]]);
+      const manifest = loadGoalRunManifestFromRun(projectRoot, prepared.run_id, { feature });
+      assert(isInitialDesignManifest(manifest));
+      assert.deepEqual(manifest.requirement_source_files, requirementSourceFiles);
       const observed: string[] = [];
       const item = { source_ref: 'doc/requirement.md', initial_state: '两条未读', action: '执行批量已读',
         expected_result: '两条记录均读', close_condition: '两个状态均为已读，单条已读仍可操作。' };
+      const quoted = '保留已有单条已读行为';
+      const assumption = '在一组两条未读的样例中';
+      const anchored = { ...item, initial_state: assumption, action: '打开单条消息', expected_result: '仍可单条已读',
+        source_requirements: [quoted], model_assumptions: [assumption] };
+      const modelOnlyInvalid = { ...anchored, action: '再打开一条消息', model_assumptions: ['判据没有写过这个条件'] };
+      const unanchored = { ...item, source_requirements: [quoted, '原用户没有写过这条额外摘录'], model_assumptions: ['两个状态均为已读'] };
       const runtime = new GoalPhaseRuntime({
         args: ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
         executor: { async execute(context) {
@@ -90,7 +123,7 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
             assert.equal(context.executionRole, 'verifier');
             return { ...base, status: 'passed', exitCode: 0, provider_session_id: 'independent-native', readonly_enforced: true,
               stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native',
-                result: JSON.stringify({ items: [item], interpretations: [] }) }) };
+                result: JSON.stringify({ items: [unanchored, anchored, modelOnlyInvalid], interpretations: [] }) }) };
           }
           assert.equal(context.phase, 'initial-design-author');
           assert(context.instruction?.includes(item.close_condition), 'the original author sees the observable closure');
@@ -100,7 +133,15 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       await withRuntimeTest({ root: projectRoot }, () => runtime.run());
       assert.deepEqual(observed, [REQUEST_EXPECTATIONS_PHASE, 'initial-design-author']);
       const retained = readIndependentRequestExpectations(projectRoot, manifest);
-      assert.deepEqual(retained?.items, [item]);
+      assert(retained);
+      const { model_assumptions: _ignored, ...anchoredWithoutAssumptions } = modelOnlyInvalid;
+      assert.deepEqual(retained.items, [item, anchored, anchoredWithoutAssumptions], 'only business criteria and trusted metadata reach design');
+      assert.equal(independentExpectationProblems(projectRoot, manifest), undefined);
+      const correction = { ...item, expectation: 0, source_anchor: quoted, source_requirements: [quoted], reason: '先登记可核对的用户原句' };
+      const weakened = { ...correction, close_condition: '一个状态为已读即可。' };
+      assert.equal(expectationFromCorrection(retained.items[0], weakened), undefined, 'a partly unanchored initial row cannot weaken the criterion when first registering sources');
+      assert.deepEqual(expectationFromCorrection(retained.items[0], correction), { ...item, source_requirements: [quoted] });
+      assert.deepEqual([...readExpectationCorrections([{ ...weakened, source_anchor: '当前候选只做到一个状态已读' }], retained.sources, [0]).invalid], [0]);
       const result = path.join(projectRoot, manifest.report_dir, 'phases', REQUEST_EXPECTATIONS_PHASE, retained!.invokeId, 'design-result.json');
       const original = fs.readFileSync(result);
       fs.appendFileSync(result, '\n');
@@ -108,7 +149,74 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       fs.writeFileSync(result, original);
       fs.appendFileSync(path.join(projectRoot, requirementSourceFiles[0]), '后来的来源变更');
       assert.equal(readIndependentRequestExpectations(projectRoot, manifest), undefined);
-    });
+    }, 'generic');
+  },
+}, {
+  name: 'public verify-existing uses only independent roles and preserves the same result on resume',
+  async run() {
+    const runtimeModule = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+    const { isInitialDesignManifest, loadGoalRunManifestFromRun } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+    const { projectInitialDesignDelivery } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+    const { componentBlueprintPath } = require('../../scripts/utils/component-blueprint-path') as typeof import('../../scripts/utils/component-blueprint-path');
+    await withProject(async ({ root: projectRoot, frameworkRoot, feature, ...project }) => {
+      const sourceFile = 'doc/verify.md';
+      const source = '只核验已有 markRead：空 id 调用返回 true。';
+      fs.writeFileSync(path.join(projectRoot, sourceFile), source);
+      const prepared = publicCli({ ...project, root: projectRoot, frameworkRoot, feature }, 'goal-mode-entry', [
+        '--prepare-run', '--run-mode', 'attended', '--adapter', 'claude', '--requirement-file', sourceFile,
+        '--completion-target', 'verification', '--requested-phases', 'review',
+      ]);
+      const manifest = loadGoalRunManifestFromRun(projectRoot, prepared.run_id, { feature });
+      assert(isInitialDesignManifest(manifest));
+      assert.deepEqual(manifest.initial_design.requested_phases, ['review']);
+      const repeat = publicCli({ ...project, root: projectRoot, frameworkRoot, feature }, 'goal-mode-entry', [
+        '--prepare-run', '--run-mode', 'attended', '--adapter', 'claude', '--requirement-file', sourceFile,
+        '--completion-target', 'verification', '--requested-phases', 'review,review',
+      ]);
+      assert.equal(repeat.run_id, manifest.run_id);
+      const runDir = path.resolve(projectRoot, manifest.report_dir);
+      const before = fs.readFileSync(path.join(runDir, 'manifest.json'), 'utf8');
+      for (const [script, transport] of [
+        ['goal-mode-entry', ['--prepare-run', '--run-mode', 'attended']], ['goal-runner', ['--detach']],
+      ] as const) {
+        const result = runRuntimeTestChild({ root: projectRoot }, () => spawnSync(process.execPath, [
+          ...testCliArgs(path.join(project.harnessDir, 'scripts', `${script}.ts`)), '--project-root', projectRoot,
+          '--feature', feature, '--adapter', 'claude', '--requirement-file', sourceFile,
+          '--completion-target', 'verification', '--requested-phases', 'testing', ...transport,
+        ], { cwd: project.harnessDir, encoding: 'utf8', timeout: 20_000 }));
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /不同交付终点或核验范围/);
+      }
+      assert.equal(fs.readFileSync(path.join(runDir, 'manifest.json'), 'utf8'), before);
+      assert(!fs.existsSync(path.join(runDir, 'detach.log')));
+      const calls: string[] = [];
+      const item = { source_ref: sourceFile, initial_state: '现有实现', action: '调用 markRead(空字符串)',
+        expected_result: '返回 true', close_condition: '按空字符串实际返回值判定' };
+      const evidence = `${SOURCE_DIR}/InboxStore.ets#return id.length > 0;`;
+      const runtime = new runtimeModule.GoalPhaseRuntime({
+        args: ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id],
+        executor: { async execute(context) {
+          calls.push(context.phase);
+          assert.equal(context.executionRole, 'verifier');
+          const result = context.phase === 'initial-design-expectations' ? { items: [item], interpretations: [] }
+            : { tools: [], results: [{ expectation: 0, status: 'counterexample', actual: '空字符串的 length 是 0，该表达式返回 false', evidence: [evidence] }] };
+          assert(['initial-design-expectations', 'work-unit-verifier'].includes(context.phase));
+          return { phase: context.phase, status: 'passed', exitCode: 0, stderr: '', command: 'verify-existing fixture',
+            provider_session_id: 'independent-native', readonly_enforced: true,
+            stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native', result: JSON.stringify(result) }) };
+        } },
+      });
+      const verified = await withRuntimeTest({ root: projectRoot }, () => runtime.run());
+      assert.equal(verified, 0, fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').split('\n').filter(line => line.includes('phase_write_violation')).join('\n')
+        || JSON.stringify(projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest })));
+      assert.deepEqual(calls, ['initial-design-expectations', 'work-unit-verifier']);
+      const view = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
+      assert.equal(view.completion_target, 'verification');
+      assert.equal(view.complete, false);
+      assert(!fs.existsSync(componentBlueprintPath(projectRoot, feature)));
+      assert.equal(await withRuntimeTest({ root: projectRoot }, () => runtime.run()), 0);
+      assert.equal(calls.length, 2);
+    }, 'generic');
   },
 }, {
   name: '3ec91fa7 same native followup selects original run transport only when the request is identified',
@@ -183,50 +291,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
     }
   },
 }, {
-  name: '8f2c6b91 followup visual birth rejects an input-manifest route change without authorization',
-  async run() {
-    await withProject(async project => {
-      const source = path.join(project.root, 'native-codex/config.toml'), input = path.join(project.root, 'doc/request-input.yaml');
-      const definition = YAML.parse(fs.readFileSync(input, 'utf8'));
-      definition.visual_provider_pin = { adapter: 'codex', model: 'gpt-6.1-sol', provider: 'route-a', config_source: source };
-      fs.writeFileSync(input, YAML.stringify(definition)); const before = fs.readFileSync(input);
-      const args = ['--prepare-run', '--run-mode', 'attended', '--manifest', 'doc/request-input.yaml', '--visual-adapter', 'codex',
-        '--visual-model', 'gpt-6.1-sol', '--visual-provider', 'route-b', '--visual-model-config', source];
-      const denied = runRuntimeTestChild({ root: project.root }, () => spawnSync(process.execPath,
-        [...testCliArgs(path.join(project.harnessDir, 'scripts/goal-mode-entry.ts')), '--project-root', project.root, '--feature', project.feature, ...args],
-        { cwd: project.harnessDir, encoding: 'utf8', timeout: 30000 }));
-      assert.equal(denied.status, 1); assert.match(denied.stderr, /visual_provider_pin.*override-manifest/s);
-      assert.deepEqual(fs.readFileSync(input), before); assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
-      const launch = () => withRuntimeTest({ root: project.root }, () => new Promise<{
-        pid?: number; status: number | null; signal?: string | null; error?: ExecFileException; stdout: string; stderr: string;
-      }>(resolve => {
-        const child = execFile(process.execPath,
-          [...testCliArgs(path.join(project.harnessDir, 'scripts/goal-mode-entry.ts')), '--project-root', project.root, '--feature', project.feature,
-            ...args, '--override-manifest'], { cwd: project.harnessDir, encoding: 'utf8', timeout: 30_000 },
-          (error, stdout, stderr) => resolve({ pid: child.pid, status: error ? typeof error.code === 'number' ? error.code : null : 0,
-            signal: error?.signal, error: error ?? undefined, stdout, stderr }));
-      }));
-      const results = await Promise.all([launch(), launch()]);
-      const [born, duplicate] = results.map((result, index) => {
-        const detail = `authorized prepare ${index + 1}: status=${result.status} signal=${result.signal ?? ''} error=${result.error?.message ?? ''}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`;
-        assert.equal(result.status, 0, detail);
-        assert(result.stdout.trim(), detail);
-        let reply: { type: string; manifest: string; run_id: string; continuation: string };
-        try { reply = JSON.parse(result.stdout); }
-        catch (error) { throw new Error(`${detail}\n${String(error)}`); }
-        assert.equal(reply.type, 'goal_run_prepared', detail);
-        return reply;
-      });
-      assert.equal(JSON.parse(fs.readFileSync(born.manifest, 'utf8')).visual_provider_pin.provider, 'route-b');
-      assert.equal(duplicate.run_id, born.run_id, 'parallel authorized prepares share one root');
-      assert.deepEqual([born.continuation, duplicate.continuation].sort(), ['fresh', 'rejoin']);
-      const runs = path.dirname(path.dirname(born.manifest));
-      assert.deepEqual(fs.readdirSync(runs), [born.run_id], 'successful creation leaves exactly one root and releases the birth lock');
-      const events = fs.readFileSync(path.join(path.dirname(born.manifest), 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      assert.equal(events.filter(event => event.type === 'run_created').length, 1);
-    });
-  },
-}, {
   name: '8f2c6b91 followup OpenCode public prepare reads variant from frontend with only a source directory',
   async run() {
     await withProject(project => {
@@ -274,12 +338,12 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
   name: '8f2c6b91 backend initial author persists model mismatch and cold recovery excludes its native SID',
   async run() {
     await withProject(async project => {
-      writeLocalConfig(project.root, { schema_version: '1.0', agent_adapter: 'claude', vision: { image_input_override: 'none' } });
+      writeLocalConfig(project.root, { schema_version: '1.0', agent_adapter: 'claude' });
       const runtime = require(path.join(project.harnessDir, 'scripts/goal-phase-runtime')) as typeof import('../../scripts/goal-phase-runtime');
       const phases = require(path.join(project.harnessDir, 'scripts/utils/goal-phase-executor')) as typeof import('../../scripts/utils/goal-phase-executor');
       let calls = 0, observed: import('../../scripts/utils/goal-phase-executor').WorkUnitExecutionContext | undefined;
       const args = ['--project-root', project.root, '--feature', project.feature, '--adapter', 'claude', '--requirement-file', 'doc/requirement.md',
-        '--foreground-ok', '--authorize-autonomy', '--runtime-executor', 'detached', '--runtime-owner', 'process', '--adapter-model', 'claude-opus-5-5',
+        '--foreground-ok', '--authorize-autonomy', '--adapter-model', 'claude-opus-5-5',
         '--adapter-provider', 'anthropic', '--adapter-model-config', path.join(project.root, 'native/settings.json')];
       const result = await withRuntimeTest({ root: project.root }, () => new runtime.GoalPhaseRuntime({ args, ownerKind: 'process', executor: {
         async execute(context) {
@@ -306,6 +370,9 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       definition.user_deadline_at = '2030-01-01T00:00:00.000Z';
       fs.writeFileSync(inputPath, YAML.stringify(definition));
       const inputBytes = fs.readFileSync(inputPath);
+      const preview = publicCli(project, 'goal-runner', ['--manifest', 'doc/request-input.yaml', '--dry-run']);
+      assert.equal(preview.type, 'design_preparation_required');
+      assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
       const result = publicCli(project, 'goal-mode-entry', ['--prepare-run', '--manifest', 'doc/request-input.yaml', '--run-mode', 'attended']);
       assert.equal(result.type, 'goal_run_prepared');
       const manifest = JSON.parse(fs.readFileSync(result.manifest, 'utf8'));
@@ -471,6 +538,12 @@ cases.push({
 // Reduced legacy process history, matching 960fa0: the old three-author policy halted with total budget left.
 // These are historical input events; today's runtime must not be used to recreate that retired local limit.
 function seedLegacyContentLimitHistory(project: Project, maxTurns = 30) {
+  const configFile = path.join(project.root, 'framework.config.json');
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, materialized_adapters: ['codex'] }));
+  writeHostFile(project.root, 'AGENTS.md', fs.readFileSync(path.join(project.frameworkRoot, 'templates/AGENTS.md.template'), 'utf8'));
+  writeLocalConfig(project.root, { schema_version: '1.0', agent_adapter: 'codex' });
+  clearFrameworkConfigCache();
   const entry = require(path.join(project.harnessDir, 'scripts/goal-mode-entry')) as typeof import('../../scripts/goal-mode-entry');
   const manifests = require(path.join(project.harnessDir, 'scripts/utils/goal-manifest')) as typeof import('../../scripts/utils/goal-manifest');
   const prepared = entry.prepareGoalModeRun({ projectRoot: project.root, frameworkRoot: project.frameworkRoot, feature: project.feature,

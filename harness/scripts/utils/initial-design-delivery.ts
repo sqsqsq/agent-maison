@@ -3,31 +3,27 @@ import { rebindTaskModel, freezeModelPin } from './adapter-model';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { createHash, randomUUID } from 'crypto';
-import { stableStringify } from './phase-evidence-manifest';
+import { sha256File, stableStringify } from './evidence-bytes';
 import { asRecord, asRecords, ComponentBlueprintResolutionError, blueprintAuthorContent, renderBlueprintFieldResponsibilities, type BlueprintRecord, type BlueprintIssue } from './component-blueprint-model';
 import { loadFrameworkConfig, relFeaturesDir, featureFilePath, featurePhaseReportsDir } from '../../config';
 import { resolveWorkflowSpec } from '../../workflow-loader';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
-import { prepareDesignRequest, readDesignGoalOrigin, bindDesignRequestBlueprint, requestTestingScope, type PreparedDesignRequest } from './automatic-request';
+import { prepareDesignRequest, readDesignGoalOrigin, type PreparedDesignRequest } from './automatic-request';
 import { compactPublicationBound } from './design-publication';
-import { nativeFixedScale, requestTargetFingerprint } from './request-intake';
-import { readRequestExecutionInputs } from './request-execution-inputs';
-import { computeGateFingerprint } from './gate-fingerprint';
-import { collectUnitScopeIds } from './acceptance-layering';
+import { nativeFixedScale } from './request-intake';
 import { describePhaseWriteConflicts, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, readPhaseRecoveryFile, unresolvedPhaseWrites } from './phase-write-boundary';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
-import { realProjectPath, isInsideProjectRoot } from './project-relative-path';
+import { realProjectPath } from './project-relative-path';
 import { namedStepReportDir } from './standalone-report-dir';
-import type { AcceptanceSpec, CheckResult } from './types';
 import { buildInitialDesignGoalManifest, isInitialDesignManifest, isRepeatedRequirement, deriveSuccessorRequirement,
   loadGoalRunManifestFromRun, type GoalManifest, type InitialDesignGoalManifest, type GoalBudget,
   type UnattendedContract, type AdapterModelPin, type RunAdapterProvenance } from './goal-manifest';
 import { assertGoalRunAttachable, createGoalRun, decideRunContinuation, buildSupersedeAuditEvent, type RunContinuationDecision } from './goal-run-creation';
 import { ensureRunControl } from './goal-run-control';
 import { FEATURE_LOCK_NAME, readLockRecord, isLockStale, tryAcquireLock, releaseLock } from './goal-run-lock';
-import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef } from './component-blueprint-path';
+import { componentBlueprintPath, loadCanonicalBlueprint } from './component-blueprint-path';
 import { requestContentMergeIssues, validateComponentBlueprint } from './component-blueprint-validator';
-import { enumerateCanonicalChangeUnits, asChangeUnitArtifact, deriveChangeUnitFeatureId, changeUnitPath, buildChangeUnitTestingLocationHint } from './change-unit-path';
+import { enumerateCanonicalChangeUnits, asChangeUnitArtifact, deriveChangeUnitFeatureId, changeUnitPath } from './change-unit-path';
 import { blueprintDeclaredAcceptanceIssues, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority } from './blueprint-skill-projection';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { deriveChangeUnitReadySet } from './change-unit-ready-set';
@@ -35,27 +31,25 @@ import { readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { deriveChangeUnitProgressionDecision, inspectActiveChangeUnitRuns } from './change-unit-progress-loop';
 import { profileHasDesignLens } from './blueprint-provider-boundary';
 import { loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
-import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, sessionReportInputPath, sessionExecutionForInvoke, type SessionExecutionReport } from './session-execution-handoff';
+import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, readSessionExecution, sessionReportInputPath, type SessionExecutionReport } from './session-execution-handoff';
+import { findUnclosedGuardianBounds, unclosedAgentInvokeCount } from './goal-containment-reconcile';
 import { currentDesignPublication, deliveryDesignHalt, readChildDesignRepairResults, readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
-import { attachedQuestioningBlockers, independentQuestioningBlockers, describeQuestioningChanges, questioningValidationIssues, questioningOriginalRef, publishedQuestioningRef, readPublishedBlueprintQuestioning, type QuestioningOriginalRef,
-  renderQuestioningResultInstructions, renderQuestioningValidationFeedback, QUESTIONING_REPAIR_SOURCE_ORDER, QUESTIONING_VALIDATION_REPAIR } from './blueprint-questioning';
+import { attachedQuestioningBlockers, independentQuestioningBlockers, questioningValidationIssues, questioningOriginalRef, publishedQuestioningRef, type QuestioningOriginalRef } from './blueprint-questioning';
 import { extractProviderFinalText } from './codex-terminal-events';
 import { invocationCompleted } from './invocation-completion';
-import { dispositionFacts } from './goal-failure-classifier';
-import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, questioningRunInputs, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
-import { currentBlueprintSliceId } from './blueprint-admission';
-import type { ProviderRef } from './types';
+import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
-import { readCurrentDispositionInput } from './verify-feature-completion';
+import { readCurrentDispositionInput } from './current-disposition-input';
 import { readWorkUnitCompletion, readWorkUnitOwnedRuns } from './work-unit-completion';
-import { resolveCurrentDisposition, isBlockingCheck, isRequiredCheckGap, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
+import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
+import { resolveBlockerActionability } from './goal-failure-classifier';
+import type { CheckResult } from './types';
+import type { WorkUnitToolObservation } from './work-unit-tools';
 import { loadCanonicalComponentClosure } from './component-closure-path';
 import { validateComponentClosure } from './component-closure-validator';
-import { independentVerificationContext } from './verifier-material';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './design-extension-preparation';
-import { ChangeUnitCandidateRejected, inspectChangeUnitCandidateBatch } from './change-unit-provider-boundary';
-import { constructionQuestioningEvidence, constructionWriteChain } from './design-questioning-construction';
-import { predecessorQuestioningSources } from './design-questioning-sources';
+import { ChangeUnitCandidateRejected } from './change-unit-provider-boundary';
+import { constructionWriteChain } from './design-questioning-construction';
 import { blueprintIdentityIssues } from './blueprint-addressing';
 
 export function initialDesignRevisionBound(projectRoot: string, blueprintId: string, revision: unknown,
@@ -115,9 +109,8 @@ export interface InitialDesignRunInput {
   userDeadlineAt?: string;
   supersede?: string[];
   requestedResults?: string[]; requestedPhases?: string[]; startPhase?: string; endPhase?: string;
+  verifyBuiltCandidateWithInstall?: true;
   budget?: GoalBudget; unattended?: UnattendedContract; adapterModelPin?: AdapterModelPin; modelOverride?: boolean;
-  visualProviderPin?: ProviderRef; fidelity?: GoalManifest['fidelity'];
-  resolveVisualProviderPin?: (frozen?: ProviderRef, successor?: boolean) => ProviderRef | undefined;
   dependencyPolicy?: GoalManifest['dependency_policy']; minimumAssurance?: GoalManifest['minimum_assurance'];
   preAuthorizedMutations?: GoalManifest['pre_authorized_mutations'];
 }
@@ -129,6 +122,19 @@ export function initialDesignPhasePolicy(projectRoot: string, frameworkRoot: str
   const outside = explicit.filter(phase => !domain.includes(phase as typeof domain[number]));
   if (outside.length) throw new Error(`[initial-design] explicit actions outside request domain: ${outside.join(', ')}`);
   return { domain, explicit };
+}
+
+export function initialDesignVerificationOnly(manifest: InitialDesignGoalManifest): boolean {
+  const phases = manifest.initial_design.requested_phases;
+  return phases.length > 0 && phases.every(phase => ['review', 'ut', 'testing'].includes(phase));
+}
+
+export function assertOriginalDeliveryEndpoint(manifest: InitialDesignGoalManifest, verificationPhases: readonly string[], verifyBuilt?: true): void {
+  const original = initialDesignVerificationOnly(manifest) ? [...new Set(manifest.initial_design.requested_phases)].sort() : [];
+  const requested = [...new Set(verificationPhases)].sort();
+  if (JSON.stringify(requested) !== JSON.stringify(original) || verifyBuilt && !manifest.initial_design.verify_built_candidate_with_install) {
+    throw new Error('当前目标已有不同交付终点或核验范围。请明确更正该请求，或使用新的请求身份。');
+  }
 }
 
 /** A comes from the same candidate that the strict birth parser consumes, never from a derived chain. */
@@ -200,7 +206,6 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     }
   }
   if (!input.requirement.trim()) throw new Error('[initial-design] original requirement is required before managing a new design');
-  if (!profileHasDesignLens(loadFrameworkConfig(input.projectRoot).project_profile.name)) throw new Error('[initial-design] design lens unavailable');
   const prior = findInitialDesignRun({ ...input, ...(input.supersede?.length ? { runId: undefined } : {}) });
   const previous = prior ?? findInitialDesignRun({ projectRoot: input.projectRoot, feature: input.feature });
   let targets = [...new Set((input.supersede ?? []).map(id => id.trim()).filter(Boolean))];
@@ -211,8 +216,7 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
       throw new Error('[initial-design] --supersede is outside the current original request');
     }
   }
-  const rejoin = prior && targets[0] !== prior.run_id ? rebindTaskModel(prior, input.adapterModelPin, input.projectRoot, input.modelOverride === true,
-    input.resolveVisualProviderPin?.(prior.visual_provider_pin, false) ?? input.visualProviderPin) : prior;
+  const rejoin = prior && targets[0] !== prior.run_id ? rebindTaskModel(prior, input.adapterModelPin, input.projectRoot, input.modelOverride === true) : prior;
   if (rejoin && targets[0] !== rejoin.run_id) {
     if (rejoin.adapter !== input.adapter) throw new Error('[initial-design] adapter differs from the bound original request');
     const runDir = path.resolve(input.projectRoot, rejoin.report_dir);
@@ -226,8 +230,7 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     ? loadGoalRunManifestFromRun(input.projectRoot, continuation.source, { feature: input.feature }) : previous;
   if (source && !isInitialDesignManifest(source)) throw new Error('[initial-design] original request continuation source is a construction run');
   input = { ...input, adapterModelPin: freezeModelPin(input.adapterModelPin?.source === 'frontend' && source?.adapter === input.adapter && source.adapter_model_pin
-    ? source.adapter_model_pin : input.adapterModelPin, input.projectRoot),
-    visualProviderPin: input.resolveVisualProviderPin?.(source?.visual_provider_pin, Boolean(source)) ?? input.visualProviderPin };
+    ? source.adapter_model_pin : input.adapterModelPin, input.projectRoot) };
   const sourceEnd = source ? resolveEffectiveRunEnd(loadEventsJsonlStrict(path.resolve(input.projectRoot, source.report_dir, 'events.jsonl')).events) : undefined;
   const newCycle = sourceEnd?.status === 'COMPLETED';
   if (source && !newCycle && source.adapter !== input.adapter) throw new Error('[initial-design] 未完成原请求更正须保留原adapter合同；先通过既有入口处理明确的adapter变更。');
@@ -252,7 +255,6 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     requestedResults: input.requestedResults ?? (isRepeatedRequirement(source.requirement, input.requirement)
       ? source.initial_design.requested_results : [...new Set([...source.initial_design.requested_results, input.requirement])]),
     unattended: input.unattended ?? source.unattended, adapterModelPin: input.adapterModelPin ?? (source.adapter === input.adapter ? source.adapter_model_pin : undefined),
-    visualProviderPin: input.visualProviderPin ?? source.visual_provider_pin, fidelity: input.fidelity ?? source.fidelity,
     dependencyPolicy: input.dependencyPolicy ?? source.dependency_policy, minimumAssurance: input.minimumAssurance ?? source.minimum_assurance,
     preAuthorizedMutations: input.preAuthorizedMutations ?? source.pre_authorized_mutations } : input;
   const workflow = featurePhasesFromWorkflow(resolveWorkflowSpec(input.projectRoot, { frameworkRoot: input.frameworkRoot }));
@@ -264,11 +266,10 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     adapter: input.adapter, ...(input.adapterSource ? { adapter_provenance: input.adapterSource } : {}),
     start_phase: input.startPhase ?? workflow[0], end_phase: input.endPhase ?? workflow.at(-1),
     initial_design: { completion_target: 'feature', requested_results: input.requestedResults ?? [input.requirement], requested_phases: input.requestedPhases ?? [],
-      ...(input.sourceRequestFile ? { request_file: input.sourceRequestFile } : {}) },
+      ...(input.sourceRequestFile ? { request_file: input.sourceRequestFile } : {}),
+      ...(input.verifyBuiltCandidateWithInstall ? { verify_built_candidate_with_install: true } : {}) },
     unattended: input.unattended ?? { write_mode: 'full-access', approval_mode: 'never' },
     ...(input.adapterModelPin ? { adapter_model_pin: input.adapterModelPin } : {}),
-    ...(input.visualProviderPin ? { visual_provider_pin: input.visualProviderPin } : {}),
-    ...(input.fidelity ? { fidelity: input.fidelity } : {}),
     ...(input.dependencyPolicy ? { dependency_policy: input.dependencyPolicy } : {}),
     ...(input.minimumAssurance ? { minimum_assurance: input.minimumAssurance } : {}),
     ...(input.preAuthorizedMutations ? { pre_authorized_mutations: input.preAuthorizedMutations } : {}),
@@ -395,21 +396,26 @@ export function readInitialDesignRequest(projectRoot: string, frameworkRoot: str
   return { frame: selected, prepared: external ?? prepareDesignRequest({ ...options, readonly: true }) };
 }
 
-export function initialRequestWriteTargets(projectRoot: string, frameworkRoot: string, observed: InitialDesignObservation): string[] {
-  if (!observed.request?.implementation) return [];
-  const { requestProtectedPaths } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
-  const protectedPaths = requestProtectedPaths(projectRoot, frameworkRoot);
-  const files = [...observed.request.prepared.intake?.targets ?? []];
+export function initialRequestTestWrites(projectRoot: string, frameworkRoot: string, prepared: PreparedDesignRequest): string[] {
+  const files: string[] = [];
   // The original request's existing preparation path can add a necessary auxiliary target.
   // Re-read those same parser-validated targets at the next owner window; known blueprint files
   // are not a permanent construction lock and no parallel authorization artifact is introduced.
   const { prepareExplicitRequest } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
   for (const phase of ['review', 'ut', 'testing']) try {
-    const dir = namedStepReportDir(projectRoot, observed.request.prepared.requestFile, phase), file = path.join(dir, 'request.json');
+    const dir = namedStepReportDir(projectRoot, prepared.requestFile, phase), file = path.join(dir, 'request.json');
     if (!fs.existsSync(file)) continue;
-    const prepared = prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, dir), allowPlannedTargets: true });
-    if (path.resolve(prepared.origin_request ?? '') === path.resolve(observed.request.prepared.requestFile)) files.push(...prepared.allowed_test_writes);
+    const request = prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, dir), allowPlannedTargets: true });
+    if (path.resolve(request.origin_request ?? '') === path.resolve(prepared.requestFile)) files.push(...request.allowed_test_writes);
   } catch { /* An invalid/stale preparation never expands an author's write boundary. */ }
+  return [...new Set(files)];
+}
+
+export function initialRequestWriteTargets(projectRoot: string, frameworkRoot: string, observed: InitialDesignObservation, testWrites?: string[]): string[] {
+  if (!observed.request?.implementation) return [];
+  const { requestProtectedPaths } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
+  const protectedPaths = requestProtectedPaths(projectRoot, frameworkRoot);
+  const files = [...observed.request.prepared.intake?.targets ?? [], ...testWrites ?? initialRequestTestWrites(projectRoot, frameworkRoot, observed.request.prepared)];
   if (observed.request.frame !== 'trivial') try {
     // Contract files widen the boundary through the same narrow read the managed tool uses, not a zero-BLOCKER design (plan 0dad87e7 §3.2c).
     const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
@@ -632,6 +638,10 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
   const external = runAvailable ? readInitialDesignSource(input.projectRoot, frameworkRoot, input.manifest) : undefined;
   const designOnly = external?.intake?.design_intent?.design_only === true;
   if (external?.originGap) return { ...base, kind: 'author', issues: [external.originGap] };
+  if (runAvailable && initialDesignVerificationOnly(input.manifest)) {
+    const prepared = external ?? prepareDesignRequest({ ...initialDesignRequestOptions(input.projectRoot, frameworkRoot, input.manifest), readonly: true });
+    return { ...base, kind: 'construction', request: { frame: 'single', prepared }, issues: [] };
+  }
   const request = runAvailable ? readInitialDesignRequest(input.projectRoot, frameworkRoot, input.manifest) : undefined;
   if (request) {
     if (request.prepared.originGap || !request.prepared.intake) return { ...base, kind: 'author', request,
@@ -834,15 +844,17 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   ].join('\n\n');
   const compact = request?.frame === 'small';
   const canSplit = !input.designOnly && !compact && !scope;
+  const appLens = profileHasDesignLens(loadFrameworkConfig(projectRoot).project_profile.name);
   const designInstructions = [
     `实际读 ${path.join(frameworkRoot, 'skills/project/component-design/SKILL.md')} 和 ${path.join(frameworkRoot, 'harness/schemas/app-component-blueprint.schema.json')}。`,
     `蓝图写 ${observation.blueprintPath}。保留同版机器设计的来源、目标、实际决策、契约与验收。按真实影响面说明八章的内容，确实未知处写出真实缺口。`,
     '在适用验收写清触发、先后步骤及可观察结果。涉及持久化或顺序时，说明如何触发真实读回并逐步检查结果。',
     compact ? '短蓝图用开发视图内的 typed acceptance、contracts 和适用用例，明确实际文件；机器写来源身份和同版八章稿。'
       : '按适用的逻辑、运行、开发、场景和部署视图保存可观察行为及共享事实，明确文件、责任、失败恢复和取证方式。机器准入和八章稿由运行器维护。',
+    ...(!appLens ? ['使用通用视图和实际工程的事实；当前 profile 无 App 专用 lens，省略 app_lens 及 app-design-lens provider。'] : []),
     ...(prepared && compact ? [`校验与派生：npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --request-file ${JSON.stringify(path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/'))} --prepare-source --json`] : []),
     renderBlueprintFieldResponsibilities(),
-    '交回文字带一段以「预计安排：」开头的说明，用现有 workflow 步骤名（spec、plan、coding、compile、ut、testing、review）写复用哪些蓝图项、哪些需要实做、要验证哪些承诺。它只给人看，不进入候选、授权、必做项或完成判定；随新事实调整时下次交回更新。',
+    '如需说明预计安排，写清施工和实际适用的编译、审查及测试。',
   ];
   const splitInstructions = [
     `只有确实存在多个可独立交付及验收的结果时才写 ${observation.candidatesPath}。每个候选以 purpose、design_refs 和 target_predicates 指向可单独观察的结果，provides、requires 与 verification_refs 记录实际依赖及验证，safe_intermediate_state 说明可独立合入的状态。一个结果直接交回本请求。`,
@@ -923,23 +935,132 @@ export function independentCallFailure(events: readonly GoalRunEvent[], adapter?
       + `${designReturned ? '设计稿已交回' : '设计稿尚未交回'}，${constructionStarted ? '施工作者已启动' : '施工作者尚未启动'}` };
 }
 
+type WaitingCause = { step: string; detail: string; owner: string; original?: string };
+type InitialDesignPresentation = { verification: boolean; wait?: {
+  causes: WaitingCause[];
+  next: string;
+} };
+const toolName = { compile: '编译', ut: 'UT', testing: '真机' } as const;
+
+function waitingToolCause(projectRoot: string, tool: WorkUnitToolObservation): WaitingCause {
+  const ref = tool.evidence.find(item => /\/(?:script-report|compile-report)\.json$/.test(item.path));
+  let checks: CheckResult[] = [];
+  let original: string | undefined;
+  if (ref) try {
+    const file = realProjectPath(projectRoot, ref.path, '本轮工具原件');
+    if (sha256File(file) === ref.sha256) {
+      original = ref.path;
+      const report = JSON.parse(fs.readFileSync(file, 'utf8')) as { checks?: CheckResult[] };
+      checks = report.checks ?? [];
+    }
+  } catch { /* The signed tool return can still explain why it didn't execute. */ }
+  const gaps = checks.filter(check => isBlockingCheck(check) || isRequiredCheckGap(check));
+  const check = gaps.find(item => item.id === 'request_execution_inputs_changed') ?? gaps[0];
+  const detail = check?.id === 'request_execution_inputs_changed' ? '执行期间输入绑定发生变化，需对当前候选补证。'
+    : check?.details.split(/\r?\n/, 1)[0].replace(/; inspect .+$/, '')
+    ?? tool.detail.split('；原件 ', 1)[0];
+  const action = check && resolveBlockerActionability({ id: check.id, classification: check.failure_kind,
+    actionability: check.actionability, blocking_class: check.blocking_class });
+  const owner = action === 'framework_blocked' ? '框架维护方'
+    : action === 'human_only' || !check && /未授权|安装授权/.test(detail) ? '原授权方'
+    : check?.failure_kind === 'device_blocked' || !check && /获准设备/.test(detail) ? '设备维护方'
+    : action === 'toolchain_blocked' ? '执行环境负责人' : '独立核验方';
+  return { step: toolName[tool.operation], detail, owner, original };
+}
+
+/** Human-readable view of the same terminal and tool records. The detailed answer stays in the original report. */
+export function readInitialDesignPresentation(projectRoot: string, feature: string, runId: string,
+  candidate?: string, runEvents?: readonly GoalRunEvent[]): InitialDesignPresentation | undefined {
+  try {
+    const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
+    if (!isInitialDesignManifest(manifest)) return;
+    const verification = initialDesignVerificationOnly(manifest);
+    const runDir = path.resolve(projectRoot, manifest.report_dir);
+    const events = runEvents ?? loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+    const end = resolveEffectiveRunEnd([...events]);
+    if (end?.halt_reason !== 'executor_waiting' || end.status !== 'HALTED') return { verification };
+    const raw = asRecord(end)?.error ?? asRecord(end)?.halt_guidance;
+    const text = typeof raw === 'string' ? raw : '';
+    const detail = text.split(/\r?\n/, 1)[0].trim();
+    const deadline = manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now();
+    // These are terminal controls emitted by the runner, even when it reports executor_waiting.
+    if (/^(?:(?:当前|原)请求已取消|(?:原用户|用户明示)时限已到)/.test(detail) || deadline) {
+      return { verification, wait: { causes: [{ step: '运行', detail: deadline ? '原请求时限已到，已有结果仍可查看。' : detail, owner: '' }],
+        next: '查看原运行报告及保留的结果。' } };
+    }
+    const session = readSessionExecution(runDir);
+    const pendingTool = events.find(event => event.type === 'harness_start' && event.invoke_id
+      && !events.some(other => other.type === 'harness_end' && other.invoke_id === event.invoke_id));
+    if (pendingTool || findUnclosedGuardianBounds(events).length || unclosedAgentInvokeCount(events)
+      || session && !acceptedSessionReport(runDir, session, events)
+      || /^(?:原工具已发起|原工具的退出尚未确认|等待原设计调用)/.test(detail)) {
+      const waiting = /^(?:原工具已发起|原工具的退出尚未确认|等待原设计调用)/.test(detail) ? detail : '尚未确认原调用已交回或退出。';
+      return { verification, wait: { causes: [{ step: '原调用', detail: waiting, owner: '' }],
+        next: '观察原运行，并核对原进程交回或退出的原件。' } };
+    }
+    const published = candidate && [...events].reverse().find(event => event.type === 'work_unit_evidence'
+      && event.candidate_sha256 === candidate && !!event.invoke_id);
+    // A tool refused before spawn still appears in the verifier's signed inputs. Reached tools use their own end facts.
+    const tools = new Map<WorkUnitToolObservation['operation'], { tool: WorkUnitToolObservation; at: number }>();
+    const ends = new Map<string, number>();
+    for (const [at, event] of events.entries()) {
+      if (candidate && event.type === 'harness_end' && event.candidate_sha256 === candidate && event.work_unit_tool_result) {
+        tools.set(event.work_unit_tool_result.operation, { tool: event.work_unit_tool_result, at });
+        ends.set(event.work_unit_tool_result.invoke_id, at);
+      }
+    }
+    if (published) try {
+      const publishedAt = events.indexOf(published);
+      const original = readExecutionRequestOriginal(runDir, published.invoke_id, events);
+      const material = original && asRecord(original.request.context.workInput?.material.segments.at(-1));
+      if (material && material.candidate_sha256 === candidate && Array.isArray(material.tools)) {
+        for (const tool of material.tools as WorkUnitToolObservation[]) {
+          const at = ends.get(tool.invoke_id) ?? publishedAt;
+          if (at > (tools.get(tool.operation)?.at ?? -1)) tools.set(tool.operation, { tool, at });
+        }
+      }
+    } catch { /* Leave the failed original linked through the run report. */ }
+    const causes = [...tools.values()].flatMap(({ tool }) => !tool.successful && !tool.conclusive_failure ? [waitingToolCause(projectRoot, tool)] : []);
+    const external = end.run_wait_kind === 'external' && causes.length > 0 && !causes.some(cause => cause.owner === '原授权方');
+    if (!causes.length) {
+      causes.push({ step: verification ? '独立核验' : '当前交付',
+        detail: detail && !/[\r\n]/.test(text) ? detail : '仍缺当前候选的可复核结论，具体条件见原运行报告。',
+        owner: verification ? '独立核验方' : '', original: undefined });
+    }
+    const next = '确认外部条件已恢复、原调用已结束后，按运行指引对原运行显式续作。';
+    return { verification, wait: { causes, next: external ? next : '核对原运行报告中的停止原因和续接条件。' } };
+  } catch { return undefined; }
+}
+
 /** One rendering for status text and goal-report.md, so both say the same thing as goal-report.json. */
-export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjection): string[] {
+export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjection, projectRoot?: string): string[] {
+  const candidate = 'candidateSha256' in delivery.current_disposition ? delivery.current_disposition.candidateSha256 : undefined;
+  const show = projectRoot && readInitialDesignPresentation(projectRoot, delivery.feature, delivery.run_id, typeof candidate === 'string' ? candidate : undefined);
+  const wait = show ? show.wait : undefined;
+  const role = show && show.verification ? '独立核验' : delivery.stage;
+  const next = wait?.next ?? (show && ['HALTED', 'INTERRUPTED'].includes(delivery.status) ? '在原运行报告核对停止原因及后续条件。'
+    : show && show.verification && delivery.next_action === 'construction' ? '继续独立核验原请求' : delivery.next_action);
+  const results = 'workUnitResults' in delivery.current_disposition ? asRecords(delivery.current_disposition.workUnitResults) : [];
+  const count = (status: string) => results.filter(item => item.status === status).length;
   return [
     `Goal ${delivery.feature} · run ${delivery.run_id}`,
     delivery.interruption ? `状态：运行器异常中断；交付完成：${delivery.complete}`
-      : `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${delivery.stage}；交付完成：${delivery.complete}`,
+      : `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${role}；`
+        + (show && show.verification ? `核验完成：${delivery.completion_target === 'verification'}` : `交付完成：${delivery.complete}`),
+    wait && results.length ? `独立结论：满足 ${count('satisfied')} 项，反例 ${count('counterexample')} 项，缺证 ${count('missing_evidence')} 项` : null,
     delivery.independent_failure ? `独立调用失败：${delivery.independent_failure.summary}${delivery.independent_failure.original ? `；原件 ${delivery.independent_failure.original}/` : ''}` : null,
     delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
     `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
     delivery.last_invocation ? `最近调用：${delivery.last_invocation.invoke_id}；调用交回=${delivery.last_invocation.call_status}；结果可消费=${delivery.last_invocation.result_usable ?? '未核'}` : null,
     delivery.last_invocation?.questioning ? `独立质询：${delivery.last_invocation.questioning.blockers} blocker；${delivery.last_invocation.questioning.open_decisions} open_decision；来源=${delivery.last_invocation.questioning.source}` : null,
-    `下一步：${delivery.next_action}`,
-    delivery.interruption ? null : `下一责任方：${[...new Set(delivery.current_disposition.completionBlocking.map(problem => problem.owner))].join('、') || delivery.stage}`,
+    `下一步：${next}`,
+    delivery.interruption || wait ? null : `下一责任方：${show && show.verification ? '独立核验方'
+      : [...new Set(delivery.current_disposition.completionBlocking.map(problem => problem.owner))].join('、') || delivery.stage}`,
     delivery.halt_reason ? `停止原因：${delivery.halt_reason}` : null,
     delivery.interruption ? `停止原因：${delivery.interruption}` : null,
-    delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null,
-    ...delivery.issues.map(issue => `待处理：${issue}`),
+    ...(wait ? wait.causes.map(cause => `${cause.step}待补：${cause.detail}${cause.owner ? `；负责方 ${cause.owner}` : ''}${cause.original ? `；原件 ${cause.original}` : ''}`)
+      : [delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null]),
+    ...(wait ? ['逐项独立结论及关闭条件见需求首页和原运行报告。'] : delivery.issues.map(issue => `待处理：${issue}`)),
   ].filter((line): line is string => !!line);
 }
 
@@ -947,7 +1068,7 @@ export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjec
 export function writeInitialDesignGoalReport(projectRoot: string, runDir: string, report: unknown): void {
   fs.writeFileSync(path.join(runDir, 'goal-report.json'), JSON.stringify(report, null, 2) + '\n');
   const record = asRecord(report);
-  const lines = record?.kind === 'initial_design_delivery' ? initialDesignDeliveryLines(report as InitialDesignDeliveryProjection)
+  const lines = record?.kind === 'initial_design_delivery' ? initialDesignDeliveryLines(report as InitialDesignDeliveryProjection, projectRoot)
     : Object.entries(record ?? {}).map(([key, value]) => `${key}：${typeof value === 'string' ? value : JSON.stringify(value)}`);
   try {
     const { constructionAuthorityNotes, constructionDesignAdjustments } = require('./work-unit-construction') as typeof import('./work-unit-construction');

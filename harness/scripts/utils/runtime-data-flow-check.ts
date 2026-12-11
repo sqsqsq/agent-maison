@@ -74,7 +74,7 @@ function loadRuntimeSchema(): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'schemas', 'runtime-data-flow.schema.json'), 'utf8')) as Record<string, unknown>;
 }
 
-export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintIssue[] {
+export function validateRuntimeDataFlows(blueprint: BlueprintRecord, requireAppLens = true): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const runtime = asRecords(blueprint.design_views).find(view => view.view_id === 'runtime');
   const flows = asRecords(runtime?.runtime_data_flows);
@@ -86,7 +86,7 @@ export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintI
   // 本次演进不触碰运行时数据闭环——其"不变"由 blueprint-views 的 unchanged_evidence 与
   // 掩盖变化检测负责，不在此重复要求逐条触发裁决或 not_applicable disposition。
   const runtimeChanged = runtime ? isChangedView(runtime) : false;
-  if (runtimeChanged) {
+  if (runtimeChanged && requireAppLens) {
     let triggered = false;
     for (const condition of TRIGGER_CONDITIONS) {
       const entry = asRecord(assessment?.[condition]);

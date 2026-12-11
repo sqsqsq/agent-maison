@@ -1,4 +1,4 @@
-import { featureFilePath, resolveFeatureArtifact } from '../../config';
+import { featureFilePath } from '../../config';
 import { deriveChangeUnitFeatureId } from './change-unit-path';
 import { deriveChangeUnitBlockers } from './change-unit-blockers';
 import { BLUEPRINT_RECONCILE_LOCK_NAME } from './change-unit-design-preparation';
@@ -64,7 +64,6 @@ import { probeDesignAuthorityRecovered } from './condition-wait';
 import {
   PhaseInvocationChange,
   capturePhaseInvocationSnapshot,
-  workUnitProtectedRecordPaths,
   diffPhaseInvocationSnapshots,
   readPhaseRecoveryFile,
   phaseWriteWindows,
@@ -77,16 +76,15 @@ import {
   type PhaseInvocationSnapshot,
   unresolvedPhaseWrites,
 } from './phase-write-boundary';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { readableIssueEvidence, REPAIR_DECLINE_GATE_PREFIX, verifiedDeclineBasis } from './repair-candidates';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './goal-manifest';
 import { readOriginalDeliveryActivity, type DeliveryRunFacts } from './delivery-origin';
 import { readSupersededAncestorRuns, type GoalRunEvent } from './goal-runner-phase';
 import { relFeaturesDir } from '../../config';
 import { retiredChangeUnitIds } from './component-closure-inputs';
-import { readCurrentDispositionInput } from './verify-feature-completion';
+import { readCurrentDispositionInput } from './current-disposition-input';
 import { resolveCurrentDisposition } from './check-disposition';
-import { independentVerificationContext } from './verifier-material';
 import { createCodexTerminalScanner, readProviderSessionId, resolveTerminalEventParser } from './codex-terminal-events';
 import { isInsideProjectRoot } from './project-relative-path';
 import type { CheckContext, CheckResult } from './types';
@@ -1227,6 +1225,7 @@ function publishedQuestioningBaseline(projectRoot: string, canonicalPath: string
 }
 
 export interface DesignRepairInvocationGuard {
+  imageInputs?: readonly HandoffReference[];
   pre: ReturnType<typeof capturePhaseInvocationSnapshot>;
   resolution: Parameters<typeof capturePhaseInvocationSnapshot>[0]
     & Pick<Partial<import('./phase-write-boundary').PhaseWriteBoundaryResolution>, 'domains'>;
@@ -1572,10 +1571,17 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
     actualDiff = [{ label: '(actual unpublished design changes)',
       content: describeQuestioningChanges(previous.beforeDocument, draft, previous.beforeSource, draftFile) }];
   }
-  const publicContext = independentVerificationContext({ designQuestioning: true, previousOriginal: previous?.completed && previous.output
-    ? { label: previous.source, kind: 'path', content: '上轮独立原件；只定向读取本轮范围的结论及来源，未变项由机器保留；不继承作者私有上下文。' } : null,
-    actualDiff, affectedDependencies: changedDependencies,
-    currentEvidence: auxiliaryDrafts.map(file => ({ label: file, kind: 'path', content: '当前真实候选；独立核对受影响的契约与依赖。' })) });
+  const previousOriginal = previous?.completed && previous.output
+    ? { label: previous.source, kind: 'path' as const, content: '上轮独立原件；只定向读取本轮范围的结论及来源，未变项由机器保留。' } : undefined;
+  const publicContext: import('./types').ContextFileEntry[] = [{
+    label: '(independent verification scope)',
+    content: actualDiff && previousOriginal
+      ? '按上次原件和实际蓝图变化复核受影响的验收、契约与依赖。'
+      : '完整核验当前适用材料，注明缺失的原始依据。',
+  }, ...(previousOriginal ? [previousOriginal] : []),
+  ...(changedDependencies?.length ? [{ label: '(affected contract dependencies)', content: JSON.stringify(changedDependencies, null, 2) }] : []),
+  ...(actualDiff ?? []),
+  ...auxiliaryDrafts.map(file => ({ label: file, kind: 'path' as const, content: '当前候选；核对受影响的契约与依赖。' }))];
   const constructionEvidence = constructionQuestioningEvidence(input.projectRoot, input.frameworkRoot, String(draft.blueprint_id), deliveryRuns);
   if (constructionEvidence) runInputs.push(...constructionEvidence.files);
   const predecessor = predecessorQuestioningSources(input.projectRoot, String(draft.blueprint_id), draft, input.requirement,
@@ -1909,7 +1915,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     // 本任务实际引用的输入（蓝图 source_ref 指向的项目内文件）即使在通常排除的目录里也逐个核；只排除调用期间运行时自己会写的路径。
     // 工作区里的事件文件按整文件期望值单独核（restoreEventFiles）。
     const runRel = input.reportDir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const immutableInputPaths = [...workUnitProtectedRecordPaths(projectRoot, input.feature, runDir), `${runRel}/manifest.json`,
+    const immutableInputPaths = [`${runRel}/manifest.json`,
       path.relative(projectRoot, canonicalPath), ...allChangeUnits.map(id => path.relative(projectRoot, changeUnitPath(projectRoot, blueprintId, id)))];
     const workspace = changeUnitDirectory(projectRoot, blueprintId);
     const workspaceOwned = [path.relative(projectRoot, workspace)];
@@ -2517,13 +2523,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     // ⑥ 发布：单写者，先复核 canonical 字节仍等于基线（两层锁约束不了所有手工写入者）；rename 成功即发布边界。
     const alreadyPublished = fs.readFileSync(canonicalPath).equals(Buffer.from(text));
     if (!alreadyPublished && !fs.readFileSync(canonicalPath).equals(baseline)) throw new AttemptFailure('publish', 'canonical 蓝图在尝试期间被别处改动，不发布');
-    const acceptancePath = (id: string): string =>
-      resolveFeatureArtifact(projectRoot, deriveChangeUnitFeatureId(blueprintId, id), 'acceptance.yaml').actualPath;
-    const unitBefore = new Map(allChangeUnits.map(id => {
-      const unit = loadCanonicalChangeUnit(projectRoot, blueprintId, id);
-      return [id, { canonical: sha256Hex(unit.bytes), acceptance: readPhaseRecoveryFile(projectRoot, acceptancePath(id)).bytes,
-        source: `derive.blueprint-acceptance:${unit.artifactSha256}:${String(asRecord(unit.changeUnit.component_blueprint_ref)?.artifact_sha256)}` }];
-    }));
+    const unitBefore = new Map(allChangeUnits.map(id =>
+      [id, sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes)]));
     if (architectureChanged && !alreadyPublished) {
       if (!fs.readFileSync(configFile).equals(configBaseline!)) throw new AttemptFailure('publish', '架构配置在尝试期间被别处修改，不发布');
       publishArchitectureRevision(projectRoot, context.architecture as unknown as Record<string, unknown>);
@@ -2616,7 +2617,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
             || !fs.readFileSync(pendingCandidatesFile).equals(Buffer.from(original.pendingCandidates!, 'base64'))) throw new Error('待接受候选已变化；保留当前候选，由原责任方重核，不用旧事务覆盖。');
           try {
             assertPendingCandidateAcceptanceReferences(baseDoc, publishedBlueprint.blueprint, pendingCandidates, pending);
-            acceptChangeUnitDecomposition(projectRoot, blueprintId, pending);
+            acceptChangeUnitDecomposition(projectRoot, blueprintId, pending, locks);
           }
           catch (error) {
             if (!(error instanceof ChangeUnitCandidateRejected) || error.designAuthority?.length) throw error;
@@ -2653,30 +2654,12 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       const revisedIds = asStrings(evidence.revised_change_units);
       const rebound = new Set([...revisedIds,
         ...result.bumped.map(row => row.change_unit_id)]);
-      const { projectPublishedAcceptance } = require('./feature-track') as typeof import('./feature-track');
       const reboundChangeUnits = [...rebound].flatMap(id => {
         const before = unitBefore.get(id);
         if (!before) return [];
-        const afterCanonical = sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes);
-        const file = acceptancePath(id);
-        let afterAcceptance = readPhaseRecoveryFile(projectRoot, file).bytes;
-        if (revisedIds.includes(id) && before.acceptance && afterAcceptance?.equals(before.acceptance)) {
-          const next = projectPublishedAcceptance({ projectRoot, frameworkRoot, feature: deriveChangeUnitFeatureId(blueprintId, id) },
-            before.acceptance, before.source);
-          if (next) {
-            const tmp = `${file}.design-repair-${crypto.randomUUID()}`;
-            try {
-              fs.writeFileSync(tmp, next, { flag: 'wx' });
-              fs.renameSync(tmp, file);
-            } finally { fs.rmSync(tmp, { force: true }); }
-            afterAcceptance = Buffer.from(next);
-          }
-        }
         return [{
-          change_unit_id: id, before_sha256: before.canonical, after_sha256: afterCanonical,
-          ...(before.acceptance && afterAcceptance && !before.acceptance.equals(afterAcceptance) ? {
-            acceptance_preimage: before.acceptance.toString('base64'), acceptance_sha256: sha256Hex(afterAcceptance),
-          } : {}),
+          change_unit_id: id, before_sha256: before,
+          after_sha256: sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes),
         }];
       });
       Object.assign(evidence, { bumped: result.bumped, skipped: result.skipped,

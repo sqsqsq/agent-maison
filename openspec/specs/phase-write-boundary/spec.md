@@ -28,7 +28,7 @@ Standalone phase tools SHALL still resolve writable artifacts from their tool co
 
 The runner SHALL retain signed input identity and available content observations for the original invocation. A time window establishes when bytes differ. A known write requires a bound native operation and result or another authoritative observation of that specific action. Missing snapshots or unrelated workspace changes SHALL NOT reject an otherwise valid handback. Completion consumers SHALL check freshness against the inputs and execution evidence of the specific obligation. Runtime-generated output retains its existing producer and binding.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/phase-write-boundary.ts`, `harness/scripts/utils/diff-scope.ts`, `harness/scripts/utils/testing-write-boundary.ts`, `harness/scripts/check-coding.ts`
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/phase-write-boundary.ts`, `harness/scripts/utils/diff-scope.ts`, `harness/scripts/utils/testing-write-boundary.ts`
 
 #### Scenario: a dirty acceptance file is unchanged by plan
 

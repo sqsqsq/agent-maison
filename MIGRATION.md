@@ -3,8 +3,14 @@
 新版交付链适用于升级后新建的需求。若要继续旧需求，由用户清理对应的旧 Feature 目录，再用原始需求、附件及有效裁决在新版发起。下文各批版本条目保留当时的迁移背景与操作口径。
 
 - 特别简单的修改走直接检查。进入设计的请求使用同版机器蓝图与八章稿。单结果沿原请求施工，正式 CU 按实际依赖进入同一施工循环。
+- 原 `/spec`、`/plan` 和 `harness-runner --phase … --feature …` 功能阶段执行退出。只做设计用 `component-design`，完整交付用 `goal-mode`，已知局部实现或只编译用 `coding`。代码审查、具名业务单测、具名实机操作分别用 `code-review`、`business-ut`、`device-testing`。UPDATE 备份清理可识别的 Maison 旧入口，同名宿主自有指令仍归宿主维护。
+- 直接调用时，使用 `--feature` 指明目标、`--requirement-file` 指明原始来源、`--run-mode attended` 准备前台，按返回的 run id `--next`。`--completion-target verification` 只核验源码候选或设备已装对象，不派施工作者也不自动返修。已装对象保留原安装。源码候选需要构建并覆盖安装时，仅在原用户明确授权且包和设备能绑定的情况下，首次签发使用 `--verify-built-candidate-with-install`。单选 compile、UT 或 testing 不授予覆盖，必要权限或证据不足按缺证交回。[只核验命令](skills/reference/goal-mode-operations.md#只核验的启动命令)
+- 需求及 CU 由当前蓝图现算验收、契约和适用用例，下游退出 `spec/`、`plan/`、`acceptance.yaml`、`contracts.yaml`、`use-cases.yaml` 的阶段输出接口。专项可继续使用用户明确提供的现有输入。[外部 profile 迁移](docs/operations/component-design-host-adaptation.md)
+- 只做设计用 `component-design`，完整交付用 `goal-mode`。已知实现按 `coding` 执行，单独代码审查、单测及真机检查用 `code-review`、`business-ut` 和 `device-testing`。升级后按平台现有公开入口选择目标与来源。
 - 有人在场使用 `goal-mode-entry --prepare-run --run-mode attended`，经 `--next` 领取并实际运行返回的 `execute_command`，交回后按 `next_command` 继续。已签请求在外部实际执行并取得原始结果时，才用 `--report-result` 提交。无人值守使用 `goal-runner --detach`。两个入口共用同一套候选核验、差距回交和停止规则。
 - 构建、安装、UT、设备和适用视觉证据须对应当前受测对象。当前原生作者获准继续时，核验差距随原件及关闭条件交回该会话。会话失效且原调用已结束时，按当前候选和有效授权重建专用上下文。
+- 原始参考图随来源交独立方，按当前候选同状态截图核对布局、重要控件及相对位置。用户明确要求像素级还原时按原话验收。只跑具名真机用例时交原生步骤、断言、截图和控件树，并说明“工具已执行，版式由发起方核实”。
+- 旧视觉档位、视觉 provider 设置与钉选、能力自测和快照缓存、OCR/比图裁决、工具侧视觉认证和视觉债账本退出交付链。升级保留其他配置与凭据。消费者把实际回归条件留在场外，完成原请求后使用新的包内评估器核对包、独立结论与原件。[候选与消费者回归](docs/operations/release-checklist.md#中间候选与正式晋升)
 - 当前处置依原始承诺和当前证据给出。显式用户截止使用 `--user-deadline-at <UTC ISO-8601>`，恢复按原截止和实际授权继续。项目维护与专项检查各自按请求终点交回。
 - 仓内机械回归覆盖已接线入口。真实宿主的同包验收、真机行为、真实原生反馈和完整跨 CU 组合仍待取得现场证据。[项目入口](docs/operations/project-entry.md)
 

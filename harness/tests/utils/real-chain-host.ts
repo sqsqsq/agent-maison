@@ -27,7 +27,6 @@ import { fixture as seedChangeUnitBlueprint } from '../unit/blueprint-skill-proj
 import { rewriteBlueprint } from '../unit/change-unit-progression.unit.test';
 import { asRecord, type BlueprintRecord } from '../../scripts/utils/component-blueprint-model';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
-import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
 
 export const SOURCE_REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
@@ -271,7 +270,7 @@ export function writeHostBytes(root: string, rel: string, bytes: Buffer): void {
  * 宿主前置（**不是**作者材料）：工程骨架 + git 基线。
  * `module-catalog.yaml` 在此写——`check-spec.ts:1009` → `catalog-parser.ts:69` 把它当工程级前置。
  */
-export function scaffoldRealChainHost(project: RealChainProject, adapter = 'codex'): string[] {
+export function scaffoldRealChainHost(project: RealChainProject, adapter = 'codex'): void {
   const { root } = project;
   writeHostFile(root, 'framework.config.json', JSON.stringify({
     schema_version: '1.1',
@@ -382,51 +381,12 @@ export function scaffoldRealChainHost(project: RealChainProject, adapter = 'code
   // P（plan §10.1）：framework/ 必须 ignore，否则 git add -A 把整份框架纳入基线。
   // `build/` 是 device_test.build 替身落 .hap 的地方（真工程同样不入库）。
   writeHostFile(root, '.gitignore', 'framework/\nbuild/\n');
-  // workflow 1.2 的运行前责任：先有候选，首次阶段调用才冻结得出 `execution-scope.json`。
-  // 放在 git 基线之前，使工程开跑时工作树干净（真实宿主也是先 prepare-scope 再起 run）。
-  const prepared = prepareRealChainScopeCandidate(project, {
-    requirement: REAL_CHAIN_REQUIREMENT,
-    requestedResults: ['银行列表展示与开卡入口'],
-    requestedPhases: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'],
-  });
   git(root, ['init', '-q', '-b', 'main']);
   git(root, ['config', 'user.email', 'real-chain@test']);
   git(root, ['config', 'user.name', 'real-chain']);
   git(root, ['config', 'commit.gpgsign', 'false']);
   git(root, ['add', '-A']);
   git(root, ['commit', '-qm', 'baseline']);
-  // 1.2 下**范围是权威**：`goal-phase-runtime.ts:4988` 要求 `--start/--end` 与解析出的
-  // 出生链首尾逐字相等（不匹配即抛 `start/end must match the resolved scope`）。
-  // 出生链天然是短的（验收/契约都还没产出），随 spec/plan 的范围修订自行延长——
-  // 调用方据此起 run，**不得**再用 --end 去截断链。
-  return prepared.scope.phase_chain.map(String);
-}
-
-/**
- * workflow 1.2 的运行前入口：用**生产函数** `prepareFeatureScopeCandidate` 生成
- * `doc/features/<f>/feature.yaml` 候选（`--prepare-scope` CLI 走的是同一个函数，
- * `goal-mode-entry.ts:498`）。冻结记录 `doc/features/<f>/execution-scope.json`
- * 由**首次阶段调用**的生产链自己落（`ensureFeatureExecutionScopeFrozen`），夹具不碰。
- *
- * `requirement` 必须与 goal run 的 `--requirement` **逐字相同**：
- * `resolveFeatureExecutionScope`（feature-track.ts:119-121）与
- * `assertCandidateRequirementProvenance` 都按它核 provenance，分叉即 `input binding stale`。
- * 候选本身一个字段都不手写（§4.4）——只给四项输入：完成终点、请求结果、请求阶段、需求。
- */
-export function prepareRealChainScopeCandidate(
-  project: RealChainProject,
-  input: { requirement: string; requestedPhases: string[]; requestedResults: string[]; completionTarget?: 'feature' | 'request' },
-): ReturnType<typeof prepareFeatureScopeCandidate> {
-  return prepareFeatureScopeCandidate({
-    projectRoot: project.root,
-    frameworkRoot: project.frameworkRoot,
-    feature: project.feature,
-    completionTarget: input.completionTarget ?? 'feature',
-    requestedResults: input.requestedResults,
-    requestedPhases: input.requestedPhases,
-    requirement: input.requirement,
-    overwrite: true,
-  });
 }
 
 /** 造一个空壳宿主 + 框架 + test-chain profile（作者材料由调用方按阶段写）。 */
@@ -518,13 +478,7 @@ function seedCuBoundHost(project: RealChainProject) {
   clearFrameworkConfigCache();
   writeHostFile(project.root, CU_SOURCE, 'export class LedgerFeature {\n  balance(): number { return 0; }\n}\n');
   writeHostFile(project.root, CU_TEST, EMPTY_LEDGER_TEST);
-  const cu: RealChainProject = { ...project, feature: f.feature, module: 'ledger', modulePath: 'src/ledger', runId: undefined };
-  const prepared = prepareFeatureScopeCandidate({
-    projectRoot: project.root, frameworkRoot: project.frameworkRoot, feature: cu.feature, completionTarget: 'feature',
-    requestedResults: ['账目刷新与恢复'], requestedPhases: ['plan', 'coding', 'review', 'ut'], requirement: CU_REQUIREMENT, overwrite: true,
-    impact: { userVisibleBehaviorChange: false, reason: '只改账本领域服务，不改任何界面', basisPaths: [CU_SOURCE] },
-  });
-  return { cu, birthChain: prepared.scope.phase_chain.map(String), birthScope: prepared.scope };
+
 }
 
 export const BLUEPRINT_ID = 'ledger-app-blueprint';

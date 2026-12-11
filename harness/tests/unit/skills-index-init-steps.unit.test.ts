@@ -86,19 +86,19 @@ const cases: Array<{ name: string; run: () => void }> = [
       const text = fs.readFileSync(indexPath, 'utf-8');
       const parsed = parseSkillsIndexRaw(text);
       parsed.skills.push({
-        id: 'dup-spec',
-        scope: 'feature',
-        source_rel: 'feature/spec-dup',
+        id: 'dup-catalog',
+        scope: 'project',
+        source_rel: 'project/duplicate-catalog',
         order: 99,
         description: 'dup',
         init_next_steps: [
           {
             step_id: 'dup',
-            when: 'feature_ready',
+            when: 'catalog_empty',
             kind: 'optional',
             priority: 99,
-            workflow_artifact: 'spec',
-            invoke: { neutral: 'dup', command_id: 'spec' },
+            workflow_artifact: 'catalog',
+            invoke: { neutral: 'dup', command_id: 'catalog-bootstrap' },
           },
         ],
       });

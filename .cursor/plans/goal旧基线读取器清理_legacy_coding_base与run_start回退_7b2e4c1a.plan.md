@@ -10,16 +10,16 @@ overview: >
 todos:
   - id: remove-legacy-coding-base-reader
     content: 删除 legacy coding-base.json reader、writer、路径与仅为其存在的类型和帮助函数
-    status: pending
+    status: cancelled
   - id: remove-run-start-birth-fallback
     content: 删除 run_start 出生时代回退分支，使 run_created 成为唯一出生事实
-    status: pending
+    status: cancelled
   - id: remove-compatibility-tests
     content: 删除仅验证 legacy coding-base 与 run_start 正向兼容的测试和夹具
-    status: pending
+    status: cancelled
   - id: retain-migration-negative-tests
     content: 保留并收窄迁移负面测试，确认旧残留会得到明确不可恢复诊断且现代 run 不回退
-    status: pending
+    status: cancelled
 isProject: false
 ---
 
@@ -42,3 +42,7 @@ isProject: false
 
 完成后，goal 基线只从 manifest 的 write-once `run_base_sha` 读取，出生只认每 run 唯一
 `run_created`；旧残留得到明确诊断，结构零项与相关 harness 单测通过。
+
+## 待办去向（2026-12-09）
+
+旧基线读写、出生回退和相应用例转交整合计划 §2，原计划不再单独实施。 由[整合清理 plan](./交付入口与过程件清理_按用户来源独立验收_f4b27d90.plan.md)承接适用范围。上述取消只记录目标或责任变更，不能作为实施或验收通过的证明。

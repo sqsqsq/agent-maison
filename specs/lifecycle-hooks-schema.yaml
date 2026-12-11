@@ -54,18 +54,20 @@ contribution_timings:
     resources: [knowledge_file]
   - id: feature.before_phase_work@1
     scope: feature
-    description: Feature 作者动笔前准备输入，已声明 MCP 的产物随后由原 harness 检查。
-    consumer: Feature 作者 / harness checker
+    description: 作者动笔前接收适用的知识、Skill 和已登记动作。
+    consumer: 工作单元作者 / 具名请求准备
     resources: [knowledge_file, skill, mcp]
   - id: feature.before_phase_verify@1
     scope: feature
-    description: 普通 Feature checker 运行前，由原 harness 检查 MCP 的声明产物。
-    consumer: Feature harness checker
+    retired: true
+    description: 旧检查前登记，仅供检视。
+    consumer: extension inspect
     resources: [mcp]
   - id: feature.after_phase_verify_before_close@1
     scope: feature
-    description: Feature 检查后、收口前，由原 receipt gate 检查 MCP 的声明产物。
-    consumer: check-receipt
+    retired: true
+    description: 旧收口登记，仅供检视。当前独立核验使用工作单元的实际原件。
+    consumer: extension inspect
     resources: [mcp]
   - id: component-design.before_source_binding@1
     scope: project

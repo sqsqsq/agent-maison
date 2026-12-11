@@ -4,7 +4,7 @@ import { beginUnitCase } from '../utils/unit-cases';
 // （plan e6b3f8d2 t3 + t7）
 // ----------------------------------------------------------------------------
 // 为什么不是裸 `maison` 全匹配：`MaisonDeviceUnlock:<serial>` 凭据目标、`~/.maison/`
-// 信任注册表、`agentmaison://` schema、`maison:placeholder` 素材能力都是**须保留的
+// 信任注册表和 `agentmaison://` schema 都是**须保留的
 // 合法命名空间**——裸匹配不可执行。本套改用两条精确门槛：
 //   ①「被删文件/目录不存在」断言；
 //   ② **token 级**清单零命中（`blocks.json` 只查原 kit 精确路径，不禁通用文件名）。
@@ -189,7 +189,7 @@ export function runAll(): UnitCaseResult[] {
   run(results, '诊断备份不进入 active tree，发布源码仍被扫描', () => {
     const files = activeTreeFiles();
     assert(!files.some(rel => rel.startsWith('.codex/reports/')), '开发报告/备份不能充当活跃源码');
-    for (const rel of ['harness/scripts/goal-phase-runtime.ts', 'profiles/hmos-app/harness/visual-diff-check.ts', 'MIGRATION.md']) {
+    for (const rel of ['harness/scripts/goal-phase-runtime.ts', 'profiles/hmos-app/harness/device-case-facts.ts', 'MIGRATION.md']) {
       assert(files.includes(rel), `发布源码仍必须扫描：${rel}`);
     }
   });
@@ -223,8 +223,8 @@ export function runAll(): UnitCaseResult[] {
           return false;
         }
       });
-    for (const keep of ['MaisonDeviceUnlock', 'agentmaison://', 'maison:placeholder']) {
-      assert(survives(keep), `合法命名空间 ${keep} 被误删——本轮只删 kit，不删凭据/schema/素材能力`);
+    for (const keep of ['MaisonDeviceUnlock', 'agentmaison://']) {
+      assert(survives(keep), `合法命名空间 ${keep} 被误删——凭据和 schema 仍有实际消费者`);
     }
   });
 
@@ -235,17 +235,14 @@ export function runAll(): UnitCaseResult[] {
     }
   });
 
-  run(results, 't3① npm 入口：ui-kit 两条脚本已删/改名，素材占位能力保留', () => {
+  run(results, 't3① npm 入口：旧 UI kit 与占位程序已退役', () => {
     const pkg = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, 'harness', 'package.json'), 'utf-8'),
     ) as { scripts?: Record<string, string> };
     const scripts = pkg.scripts ?? {};
     assert(!('ui-kit:scaffold' in scripts), 'scaffold 入口须删除');
     assert(!('ui-kit:placeholders' in scripts), '旧占位入口名须删除');
-    assert(
-      (scripts['asset:placeholders'] ?? '').includes('asset-placeholder-cli.ts'),
-      `素材占位能力须保留并改名为 asset:placeholders：${JSON.stringify(scripts['asset:placeholders'])}`,
-    );
+    assert(!('asset:placeholders' in scripts), '已退役的视觉占位程序不得继续注册');
   });
 
   run(results, 't3② framework.config paths 不再有 kit 目标目录字段', () => {

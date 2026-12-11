@@ -1091,9 +1091,9 @@ function strategyText(line: number, status: InspectionStatus): string {
       POPULATED: 'S2 init.task_decision → S3 ensure-config / merge',
     },
     2: {
-      MISSING: 'S3 materialize-entry-file',
+      MISSING: 'S3 materialize-adapter-file:<入口路径>',
       EMPTY: '保留现有文件（不重写）',
-      POPULATED: 'S2 init.task_decision → S3 materialize-entry-file',
+      POPULATED: 'S2 init.task_decision → S3 materialize-adapter-file:<入口路径>',
     },
     3: {
       MISSING: 'S3 materialize-adapter-file / 拷贝',

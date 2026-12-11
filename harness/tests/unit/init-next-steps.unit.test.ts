@@ -41,7 +41,9 @@ function assert(cond: boolean, msg: string): void {
 }
 
 function mkProject(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'init-next-steps-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'init-next-steps-'));
+  for (const id of ['coding', 'code-review', 'business-ut', 'device-testing']) writeCursorSkillStub(root, id);
+  return root;
 }
 
 function writeMinimalConfig(root: string, opts?: { agentBundleRoot?: string; profile?: string }): void {
@@ -375,7 +377,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'feature_ready 默认 workflow 首 feature = spec',
+    name: '默认 workflow 显示设计和四个专项入口',
     run: () => {
       const root = mkProject();
       writeMinimalConfig(root);
@@ -389,16 +391,16 @@ const cases: Array<{ name: string; run: () => void }> = [
         'schema_version: "1.0"\nterms:\n  - term: T\n    canonical_module: M\n    owner_layer: Feature\n    aliases: []\n    easily_confused_with: []\n',
         'utf-8',
       );
-      writeCursorSkillStub(root, 'spec');
+      writeCursorSkillStub(root, 'component-design');
       const steps = deriveInitNextSteps(baseLog([]), phase1Ctx(root));
-      const feat = steps.find(s => s.when === 'feature_ready');
-      assert(Boolean(feat), JSON.stringify(steps));
-      assert(feat!.skill_id === 'spec', feat!.skill_id ?? '');
-      assert(feat!.invoke?.command_id === 'spec', feat!.invoke?.command_id ?? '');
+      for (const id of ['component-design', 'coding', 'code-review', 'business-ut', 'device-testing']) {
+        assert(steps.some(step => step.invoke?.command_id === id), JSON.stringify(steps));
+      }
+      assert(!steps.some(step => ['spec', 'plan'].includes(step.skill_id ?? '')), JSON.stringify(steps));
     },
   },
   {
-    name: '自定义 workflow 首 feature=plan 且 catalog/glossary ready → 推荐 plan skill',
+    name: '自定义工作流中的历史 artifact 不恢复旧指令',
     run: () => {
       const customSpec: WorkflowSpec = {
         schema_version: '1.0',
@@ -427,11 +429,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         ...phase1Ctx(root),
         workflowSpec: customSpec,
       });
-      const feat = steps.find(s => s.when === 'feature_ready');
-      assert(Boolean(feat), JSON.stringify(steps));
-      assert(feat!.skill_id === 'plan', feat!.skill_id ?? '');
-      assert(feat!.workflow_artifact === 'plan', feat!.workflow_artifact ?? '');
-      assert(feat!.invoke?.command_id === 'plan', feat!.invoke?.command_id ?? '');
+      assert(!steps.some(step => ['spec', 'plan'].includes(step.skill_id ?? '')), JSON.stringify(steps));
     },
   },
   {
@@ -515,7 +513,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       writeMinimalConfig(root, { agentBundleRoot: '.custom-agents' });
       writeFrameworkLocal(root, 'cursor');
       writeGenericSkillStub(root, 'code-graph');
-      writeGenericSkillStub(root, 'spec');
+      writeGenericSkillStub(root, 'component-design');
       writeGenericSkillStub(root, 'goal-mode');
       fs.writeFileSync(
         path.join(root, 'doc', 'module-catalog.yaml'),
@@ -587,7 +585,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       });
       assert(md.includes('claude:'), md);
       assert(!md.includes('入口未物化'), md);
-      assert(!md.includes('- cursor:'), md);
+      assert(!md.split('\n').some(line => line.includes('- cursor:') && line.includes('code-graph')), md);
     },
   },
   {
@@ -796,10 +794,10 @@ const cases: Array<{ name: string; run: () => void }> = [
       fs.writeFileSync(path.join(root, 'doc', 'module-catalog.yaml'), CATALOG_MODULE_YAML('Wallet'), 'utf-8');
       fs.writeFileSync(path.join(root, 'doc', 'glossary.yaml'), GLOSSARY_YAML('Wallet'), 'utf-8');
       writeValidModuleGraph(root, 'Wallet');
-      writeCursorSkillStub(root, 'spec');
+      writeCursorSkillStub(root, 'component-design');
       writeCursorSkillStub(root, 'goal-mode');
       const steps = deriveInitNextSteps(baseLog([]), phase1Ctx(root));
-      assert(steps.some(s => s.when === 'feature_ready' && s.skill_id === 'spec'), JSON.stringify(steps));
+      assert(steps.some(s => s.when === 'design_entry_ready' && s.skill_id === 'component-design'), JSON.stringify(steps));
       assert(steps.some(s => s.when === 'always_optional' && s.skill_id === 'goal-mode'), JSON.stringify(steps));
     },
   },
@@ -905,7 +903,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'design_entry_ready: hmos-app + catalog ready → component-design(34) 位于 graph(30) 与 plan(35) 之间并披露知识资产',
+    name: 'design_entry_ready: hmos-app 显示部件设计并披露实际知识资产',
     run: () => {
       assert(profileHasDesignLens('hmos-app') && !profileHasDesignLens('generic'), 'design lens 谓词');
       const root = mkProject();
@@ -928,12 +926,8 @@ const cases: Array<{ name: string; run: () => void }> = [
       const design = steps.find(s => s.when === 'design_entry_ready')!;
       assert(design?.skill_id === 'component-design' && design.priority === 34, JSON.stringify(steps));
       assert(design.invoke?.command_id === 'component-design', JSON.stringify(design));
-      assert(
-        ids.indexOf('code-graph') < ids.indexOf('component-design') &&
-          ids.indexOf('component-design') < ids.indexOf('plan'),
-        ids.join(','),
-      );
-      assert(steps.find(s => s.skill_id === 'plan')!.message.includes('存量平铺 Feature'), JSON.stringify(steps));
+      assert(ids.indexOf('code-graph') < ids.indexOf('component-design'), ids.join(','));
+      assert(!steps.some(s => s.skill_id === 'plan'), JSON.stringify(steps));
       assert(
         design.message.includes('可选知识资产：conventions `doc/conventions.md` 不存在；组件索引 `doc/component-index.yaml` 不存在'),
         design.message,
@@ -950,7 +944,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'design_entry_ready: generic profile 或 catalog missing 不出现 component-design',
+    name: 'design_entry_ready: generic profile 有相同设计导航，缺 catalog 继续项目准备',
     run: () => {
       const generic = mkProject();
       writeMinimalConfig(generic, { profile: 'generic' });
@@ -968,10 +962,8 @@ const cases: Array<{ name: string; run: () => void }> = [
         ],
       };
       let steps = deriveInitNextSteps(baseLog([]), { ...phase1Ctx(generic), workflowSpec: planReady });
-      assert(!steps.some(s => s.skill_id === 'component-design'), JSON.stringify(steps));
-      // §7：generic 下 feature_ready 仍给出 plan，但措辞限定为存量平铺 / 非正式维护动作。
-      const planStep = steps.find(s => s.skill_id === 'plan');
-      assert(!!planStep && planStep.message.includes('存量平铺 Feature') && planStep.message.includes('非正式维护动作'), JSON.stringify(steps));
+      assert(steps.some(s => s.skill_id === 'component-design'), JSON.stringify(steps));
+      assert(!steps.some(s => s.skill_id === 'plan'), JSON.stringify(steps));
       const missing = mkProject();
       writeMinimalConfig(missing, { profile: 'hmos-app' });
       writeCursorSkillStub(missing, 'catalog-bootstrap');

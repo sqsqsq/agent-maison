@@ -6,11 +6,12 @@ import * as YAML from 'yaml';
 import { createBlueprintReviewDesignFixture } from '../fixtures/blueprint-review-design';
 import { asRecord, asRecords, asStrings, BlueprintRecord } from '../../scripts/utils/component-blueprint-model';
 import { loadCanonicalBlueprint, sha256Bytes } from '../../scripts/utils/component-blueprint-path';
-import { loadCanonicalChangeUnit, asChangeUnitArtifact, createChangeUnitRef } from '../../scripts/utils/change-unit-path';
+import { loadCanonicalChangeUnit, asChangeUnitArtifact } from '../../scripts/utils/change-unit-path';
 import { collectBlueprintReviewInputs } from '../../scripts/utils/blueprint-review-inputs';
 import { renderBlueprintReviewMarkdown } from '../../scripts/utils/blueprint-review-projection';
 import { loadBlueprintReviewSource, blueprintReviewDifferences, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
-import { deriveBlueprintSkillInput, materializeBlueprintSkillInputs, selectBlueprintSkillContent, checkAuthoritativeContentAligned } from '../../scripts/utils/blueprint-skill-projection';
+import { deriveBlueprintSkillInput, selectBlueprintSkillContent, retainChangeUnitConstructionMapping } from '../../scripts/utils/blueprint-skill-projection';
+import { seedHistoricalProjection } from '../utils/blueprint-projection-fixture';
 import { deriveDesignPreparationReadiness } from '../../scripts/utils/change-unit-design-preparation';
 import { diagnoseBlueprintPresentationShape, validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
@@ -21,7 +22,6 @@ import { evaluateAcceptanceFlowStructure } from '../../scripts/utils/p0-semantic
 import { featureFilePath } from '../../config';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { evaluateComponentClosure } from '../../scripts/utils/component-closure-validator';
-import type { CheckContext, AcceptanceSpec } from '../../scripts/utils/types';
 import { resolveIndependentDesignOwnership } from '../../scripts/utils/independent-request-observations';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -283,9 +283,10 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
   { name: 'one rich fixture yields 4+1 detail, true shared/exclusive inheritance and read-only handoff', run(f) {
     const bp = blueprint(f); assert.deepStrictEqual(validateComponentBlueprint(bp, { projectRoot: f.root, questioning: { kind: 'draft', result: f.questioning } }).filter(i => i.severity === 'BLOCKER'), []);
     const publications = [f.feature, f.reportFeature].flatMap(feature => ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml'].map(name => featureFilePath(f.root, feature, name)));
-    const publishedBytes = publications.map(file => fs.readFileSync(file));
+    const canonicalBytes = f.cuFiles.map(file => fs.readFileSync(file));
     const ready = deriveDesignPreparationReadiness(f.root, 'ledger-app-blueprint'); assert(ready.ready, JSON.stringify(ready.perUnit));
-    publications.forEach((file, index) => assert(fs.readFileSync(file).equals(publishedBytes[index]), 'readiness rewrote the original consumer publication: ' + file));
+    publications.forEach(file => assert(!fs.existsSync(file), 'readiness wrote a retired projection: ' + file));
+    f.cuFiles.forEach((file, index) => assert(fs.readFileSync(file).equals(canonicalBytes[index]), file));
     for (const feature of [f.feature, f.reportFeature]) for (const name of ['spec.md', 'plan.md', 'spec/reports/summary.json', 'plan/reports/summary.json']) assert(!fs.existsSync(featureFilePath(f.root, feature, name)), name);
     for (const file of ['src/ledger/LedgerFeature.ets', 'src/ledger/LedgerReport.ets', 'src/ledger/LedgerShared.ets', 'test/ledger/LedgerFeature.test.ets', 'test/ledger/LedgerReport.test.ets']) assert(!fs.existsSync(path.join(f.root, file)), 'handoff generated a predicted product/test file: ' + file);
     const text = render(f);
@@ -304,33 +305,38 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     assert.equal(fs.readFileSync(path.join(frameworkRoot, 'docs/operations/samples/blueprint-review-projection.valid.md'), 'utf8'), text);
     for (const feature of [f.feature, f.reportFeature]) {
       const expected = deriveBlueprintSkillInput(f.root, feature, frameworkRoot, 'contracts');
-      materializeBlueprintSkillInputs(f.root, feature, frameworkRoot);
-      for (const [artifact, name] of [['contracts@1', 'contracts.yaml'], ['use-cases@1', 'use-cases.yaml']] as const) assert.deepStrictEqual(YAML.parse(fs.readFileSync(featureFilePath(f.root, feature, name), 'utf8')), expected.artifacts![artifact]);
       const parsed = new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(feature);
+      assert.deepStrictEqual(parsed.contracts, expected.artifacts!['contracts@1']);
+      assert.deepStrictEqual(parsed.useCases, expected.artifacts!['use-cases@1']);
       const field = parsed.contracts!.data_models.find(m => m.name === 'Amount')!.fields[0];
       assert.equal(field.description, '整数分的十进制字符串，禁止浮点金额；最大长度由获准接口定义。'); assert.equal(field.source_ref, 'contracts/ledger-api.yaml#/dtos/CreateEntryRequestV1/fields/0');
     }
   } },
-  { name: 'P0 spec supplements actual UI keys from real projection, preserves authority and passes original flow gate', run(f) {
-    const projected = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance'); assert.equal(projected.state, 'resolved', projected.detail);
-    materializeBlueprintSkillInputs(f.root, f.feature, frameworkRoot);
-    const acceptance = YAML.parse(fs.readFileSync(featureFilePath(f.root, f.feature, 'acceptance.yaml'), 'utf8')) as AcceptanceSpec & BlueprintRecord;
-    assert.equal(acceptance.source, (projected.value as AcceptanceSpec).source);
-    const ac = acceptance.criteria.find(c => c.id === 'AC-2')! as unknown as BlueprintRecord; assert.equal(ac.linked_flow, undefined);
-    const uiPath = featureFilePath(f.root, f.feature, 'ui-spec.yaml'); fs.writeFileSync(uiPath, YAML.stringify({ schema_version: '1.0', screens: [{ id: 'ledger-entry', elements: [{ id: 'submit-entry', type: 'button' }] }, { id: 'ledger-current', elements: [{ id: 'current-balance', type: 'text' }] }] }));
-    const ui = YAML.parse(fs.readFileSync(uiPath, 'utf8'));
+  { name: 'typed design preserves declared UI checkpoints and rejects an incomplete canonical checkpoint', run(f) {
+    const before = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance');
+    assert.equal(before.state, 'resolved', before.detail);
+    const uiPath = featureFilePath(f.root, f.feature, 'ui-spec.yaml');
+    fs.mkdirSync(path.dirname(uiPath), { recursive: true });
+    const screens = [{ id: 'ledger-entry', elements: [{ id: 'submit-entry', type: 'button' }] },
+      { id: 'ledger-current', elements: [{ id: 'current-balance', type: 'text' }] }];
+    fs.writeFileSync(uiPath, YAML.stringify({ schema_version: '1.0', screens }));
     fs.writeFileSync(path.join(f.root, 'ui-request.md'), '提交成功后账页显示新余额，重启后保持一致');
-    Object.assign(ac, { linked_flow: 'ledger-submit', requirement_ref: { source_path: 'ui-request.md', snippet: '提交成功后账页显示新余额' }, checkpoint: { pre_screen: ui.screens[0].id, action: { type: 'touch', target_element_id: ui.screens[0].elements[0].id }, post_screen: ui.screens[1].id, required_element_ids: [ui.screens[1].elements[0].id] } });
-    acceptance.flows = { 'ledger-submit': { screens: ui.screens.map((s: BlueprintRecord) => s.id) } };
-    fs.writeFileSync(featureFilePath(f.root, f.feature, 'acceptance.yaml'), YAML.stringify(acceptance));
+    update(f, bp => {
+      const acceptance = asRecord(target(bp, 'ledger-module').acceptance)!;
+      const criterion = asRecords(acceptance.criteria).find(row => row.id === 'AC-2')!;
+      criterion.linked_flow = 'ledger-submit';
+      criterion.requirement_ref = { source_path: 'ui-request.md', snippet: '提交成功后账页显示新余额' };
+      criterion.checkpoint = { pre_screen: screens[0].id, action: { type: 'touch', target_element_id: screens[0].elements[0].id },
+        post_screen: screens[1].id, required_element_ids: [screens[1].elements[0].id] };
+      acceptance.flows = { 'ledger-submit': { screens: screens.map(screen => screen.id) } };
+    });
     const spec = new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(f.feature);
-    const ctx = { projectRoot: f.root, frameworkRoot, feature: f.feature, phase: 'spec', phaseRule: {}, featureSpec: spec } as CheckContext;
-    const alignment = checkAuthoritativeContentAligned(ctx, 'acceptance'); assert(alignment.length > 0 && alignment.every(c => c.status === 'PASS'));
-    assert(evaluateAcceptanceFlowStructure(f.root, f.feature, spec.acceptance).every(c => c.status === 'PASS'));
-    spec.acceptance!.criteria.find(c => c.id === 'AC-2')!.expected_result = '允许显示未提交金额';
-    assert(checkAuthoritativeContentAligned(ctx, 'acceptance').some(c => c.status === 'FAIL'));
-    update(f, bp => { asRecords(asRecord(target(bp, 'ledger-module').acceptance)!.criteria).find(c => c.id === 'AC-2')!.checkpoint = { pre_screen: 'premature-ui' }; });
-    const invalid = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance'); assert.equal(invalid.state, 'invalid'); assert(invalid.codes?.includes('authority_acceptance_content_invalid'));
+    assert.equal(asRecord(asRecords(spec.acceptance?.criteria).find(item => item.id === 'AC-2')?.checkpoint)?.post_screen, 'ledger-current');
+    assert(evaluateAcceptanceFlowStructure(f.root, spec.acceptance, 'blueprint').every(check => check.status === 'PASS'));
+    update(f, bp => { asRecords(asRecord(target(bp, 'ledger-module').acceptance)!.criteria).find(row => row.id === 'AC-2')!.checkpoint = { pre_screen: 'premature-ui' }; });
+    const invalid = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance');
+    assert.equal(invalid.state, 'invalid');
+    assert(invalid.codes?.includes('authority_acceptance_content_invalid'), invalid.detail);
   } },
   { name: 'readiness checks declared malformed use_cases even when acceptance and contracts are absent', run(f) {
     update(f, bp => { for (const v of asRecords(bp.design_views)) for (const n of [...asRecords(v.nodes), ...asRecords(v.runtime_data_flows)]) { delete n.acceptance; delete n.contracts; }
@@ -353,7 +359,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     assert(unit.projectionIssues.some(issue => issue.kind === 'contracts' && issue.codes?.includes('authority_projection_shape_invalid') && issue.detail?.includes('$.data_models[0].fields')));
     assert(fs.readFileSync(f.blueprintFile).equals(before), 'diagnostics must preserve the malformed authority bytes');
   } },
-  { name: 'default readiness checks canonical content while plan owns conflicting author use-cases', run(f) {
+  { name: 'current readiness and reader use canonical content even when old author use-cases differ', run(f) {
     const before = render(f); const source = loadBlueprintReviewSource(f.root, 'ledger-app-blueprint');
     fs.writeFileSync(featureFilePath(f.root, f.feature, 'use-cases.yaml'), YAML.stringify({ schema_version: '2', feature: f.feature, use_cases: [] }));
     assert.equal(render(f), before); assert.deepStrictEqual(blueprintReviewDifferences(before, loadBlueprintReviewSource(f.root, 'ledger-app-blueprint')), []);
@@ -361,8 +367,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const projected = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'contracts');
     assert.equal(projected.state, 'resolved', projected.detail);
     const spec = new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(f.feature);
-    const checks = checkAuthoritativeContentAligned({ projectRoot: f.root, frameworkRoot, feature: f.feature, phase: 'plan', phaseRule: {}, featureSpec: { ...spec, contracts: projected.value } } as CheckContext, 'contracts');
-    assert(checks.some(check => check.status === 'FAIL' && check.repair_owner !== 'external'), JSON.stringify(checks));
+    assert.deepEqual(spec.useCases, projected.artifacts?.['use-cases@1']);
     fs.appendFileSync(path.join(f.root, 'requirements/ledger.md'), '\n外部原文追加但尚未修订蓝图\n');
     assert.equal(render(f), before); assert.deepStrictEqual(blueprintReviewDifferences(before, loadBlueprintReviewSource(f.root, 'ledger-app-blueprint')), []);
     assert.equal(deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'acceptance').state, 'invalid');
@@ -414,7 +419,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const strictBefore = identityNeutralDigest(f.root, 'change-unit@1', inputs.units[0].unit); assert(strictBefore); assert.equal(identityNeutralDigest(f.root, 'change-unit@1', inputs.units[0].unit), strictBefore);
   } },
   { name: 'materialized invalid projection preserves stage bytes while valid canonical identities advance; readiness returns to component-design', run(f) {
-    for (const feature of [f.feature, f.reportFeature]) materializeBlueprintSkillInputs(f.root, feature, frameworkRoot);
+    for (const feature of [f.feature, f.reportFeature]) seedHistoricalProjection(f.root, feature, frameworkRoot);
     const files = [f.feature, f.reportFeature].flatMap(feature => ['acceptance.yaml', 'contracts.yaml', 'use-cases.yaml'].map(name => featureFilePath(f.root, feature, name))); const before = files.map(file => fs.readFileSync(file));
     const revisions = f.cuFiles.map(file => Number(YAML.parse(fs.readFileSync(file, 'utf8')).revision));
     update(f, bp => { bp.revision = Number(bp.revision) + 1; for (const r of asRecords(bp.derived_results)) r.input_revision = bp.revision; target(bp, 'ledger-refresh-flow').use_cases = 'bad use case'; }, false);
@@ -430,27 +435,25 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const unit = ready.perUnit.find(u => u.changeUnitId === 'ledger-refresh')!;
     assert(!ready.ready && unit.verdict === 'blocked' && unit.issueIds.includes('authority_content_not_machine_structure'), JSON.stringify(ready));
     assert.equal(ready.nextEntry, 'component-design'); assert.equal(ready.entersConstruction, false);
-    const ctx = { projectRoot: f.root, frameworkRoot, feature: f.feature, phase: 'plan', phaseRule: {},
-      featureSpec: new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(f.feature) } as CheckContext;
-    const gate = checkAuthoritativeContentAligned(ctx, 'contracts');
-    assert(gate.some(check => check.status === 'FAIL' && check.repair_owner === 'external' && check.details.includes('authority_projection_invalid')), JSON.stringify(gate));
+    const content = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'contracts');
+    assert.equal(content.state, 'invalid');
+    assert(content.codes?.includes('authority_content_not_machine_structure'), content.detail);
   } },
   { name: 'real closure owns external consumed interface and relation on our side; local report has a deployment landing', run(f) {
     const bp = blueprint(f); assert.deepStrictEqual(validateCrossViewRelations(bp), []);
     const external = target(bp, 'ledger-service'); assert.equal(external.current_state, external.target_state); assert.equal(external.delta, undefined);
     assert.deepStrictEqual(target(bp, 'report-scenario').deployment_refs, ['view:deployment/node:local-report']);
     for (const [feature, unitId] of [[f.feature, 'ledger-refresh'], [f.reportFeature, 'ledger-report']]) {
-      materializeBlueprintSkillInputs(f.root, feature, frameworkRoot);
       const loaded = loadCanonicalChangeUnit(f.root, 'ledger-app-blueprint', unitId); const cu = asChangeUnitArtifact(loaded.changeUnit);
-      const file = featureFilePath(f.root, feature, 'contracts.yaml'); const contracts = YAML.parse(fs.readFileSync(file, 'utf8'));
-      const implementation = 'planned:' + contracts.files.find((name: string) => name.startsWith('src/') && !name.endsWith('LedgerShared.ets'));
+      const contracts = new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(feature).contracts!;
+      const implementation = 'planned:' + contracts.files!.find((name: string) => name.startsWith('src/') && !name.endsWith('LedgerShared.ets'));
       const test = 'planned:' + contracts.files.find((name: string) => name.startsWith('test/'));
-      // plan owns this Feature mapping; materialized design alone is not construction delivery.
-      contracts.change_unit = { change_unit_ref: createChangeUnitRef(loaded),
+      const constructionMapping = {
         predicate_mappings: cu.target_predicates.map(p => ({ predicate_id: p.predicate_id, implementation_refs: [implementation], test_refs: [test] })),
         provide_mappings: cu.provides.map(p => ({ provide_id: p.provide_id, implementation_refs: [implementation], test_refs: [test] })),
         design_ref_mappings: cu.design_refs.map(ref => ({ design_ref: ref, implementation_refs: [implementation], verification_refs: [test] })) };
-      fs.writeFileSync(file, YAML.stringify(contracts));
+      retainChangeUnitConstructionMapping(cu, bp, constructionMapping);
+      fs.writeFileSync(loaded.canonicalPath, YAML.stringify(cu));
     }
     const evaluation = evaluateComponentClosure(f.root, 'ledger-app-blueprint');
     const expected = ['contract:create-entry-v1', 'relation:local-ledger-consumes-service', 'view:deployment/node:ledger-service'];

@@ -99,7 +99,7 @@ function main(): void {
         payload = { status: ready ? 'PASS' : 'FAIL', accepted, acceptanceReview, readiness,
           inventory: enumerateCanonicalChangeUnits(projectRoot, args.blueprint).map(row => ({ change_unit_id: String(row.changeUnit.change_unit_id), feature_id: deriveChangeUnitFeatureId(args.blueprint!, String(row.changeUnit.change_unit_id)), canonical_path: row.canonicalPath })),
           ready_ids: ready ? readySet?.ready.map(unit => unit.change_unit_id) ?? [] : [],
-          next: (ready ? '仅 ready_ids 可执行；inventory 只列 canonical 身份（含退役）；同一主 Agent 按 change-unit-progression 的 ready-set/selector 继续范围准备与 Goal；本命令未启动施工。' : '保留已接受 CU；修复所列 readiness 问题或等待竞争解除后运行 --readiness。')
+          next: (ready ? '仅 ready_ids 可执行。沿原请求的 Goal 继续；运行器根据实际依赖选择工作单元。' : '保留已接受 CU；修复所列 readiness 问题或等待竞争解除后运行 --readiness。')
             + (acceptanceReview?.status === 'failed' || readiness.reviewDocument?.status === 'failed'
               ? ' 文档物化失败单独报告；按 acceptanceReview/readiness.reviewDocument 的 rebuildCommand 独立重建，不重复接受、不改变施工 readiness。' : ''),
           retry_command: retry, side_effects: 'readiness 复用既有蓝图指针调和与人读文档物化，并非纯只读。' };

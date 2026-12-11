@@ -43,48 +43,39 @@ const cases: Case[] = [
     assert(workflowForExistingRun(modern, { execution_scope: null }, FRAMEWORK_ROOT) === modern, 'corrupt new field downgraded');
   } },
   {
-    name: 'loadWorkflowSpec(spec-driven): schema / name / artifact 数量',
+    name: 'spec-driven retains the four supported delivery methods',
     run: () => {
       const spec = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
       assert(spec.schema_version === '1.1', 'schema_version');
       assert(spec.name === 'spec-driven', 'name');
-      // 非 lite 内置 phase 保留
-      assert(spec.artifacts.length === 12, `artifacts len=${spec.artifacts.length}`);
+      assert(JSON.stringify(spec.auto_chain) === JSON.stringify(['coding', 'review', 'ut', 'testing']), 'retained capability order');
     },
   },
   {
-    name: 'workflowPhaseIdSet(spec-driven) 含 prd/plan/coding',
+    name: 'spec-driven exposes current capabilities and removes retired stages',
     run: () => {
       const spec = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
       const ids = workflowPhaseIdSet(spec);
-      assert(ids.has('spec') && ids.has('coding') && ids.has('init') && ids.has('extensions'), 'missing ids');
-      assert(ids.size === 12, 'size');
-      assert(ids.has('module-graph'), 'module-graph');
-      assert(!ids.has('change') && !ids.has('exit'), 'retired phases must be absent');
+      assert(['coding', 'review', 'ut', 'testing', 'init', 'extensions', 'module-graph'].every(id => ids.has(id)), 'missing ids');
+      assert(['spec', 'plan', 'change', 'exit'].every(id => !ids.has(id)), 'retired stages must be absent');
     },
   },
   {
-    name: 'isPhaseGlobalInWorkflow: init/docs 为 global；prd 为 feature',
+    name: 'isPhaseGlobalInWorkflow separates project checks and delivery methods',
     run: () => {
       const spec = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
       assert(isPhaseGlobalInWorkflow(spec, 'init'), 'init global');
       assert(isPhaseGlobalInWorkflow(spec, 'docs'), 'docs global');
       assert(isPhaseGlobalInWorkflow(spec, 'extensions'), 'extensions global');
-      assert(!isPhaseGlobalInWorkflow(spec, 'spec'), 'prd not global');
+      assert(!isPhaseGlobalInWorkflow(spec, 'coding'), 'coding not global');
     },
   },
   {
-    name: 'listWorkflowPhases(spec-driven): testing 在最后；prd 在 catalog/glossary 之后',
+    name: 'workflow enumeration retains every current global and request check exactly once',
     run: () => {
       const spec = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
       const order = listWorkflowPhases(spec);
-      assert(order.length === 12, 'topo length');
-      assert(order[order.length - 1] === 'testing', 'testing must be last');
-      const iCat = order.indexOf('catalog');
-      const iGloss = order.indexOf('glossary');
-      const iPrd = order.indexOf('spec');
-      assert(iCat >= 0 && iGloss >= 0 && iPrd >= 0, 'indices');
-      assert(iPrd > iCat && iPrd > iGloss, 'prd after catalog+glossary');
+      assert(JSON.stringify([...order].sort()) === JSON.stringify(spec.artifacts.map(artifact => artifact.id).sort()), JSON.stringify(order));
     },
   },
   {

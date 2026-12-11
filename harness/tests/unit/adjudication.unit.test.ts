@@ -793,7 +793,6 @@ const incidentClosureCases: TestCase[] = [
  * **新增 gate 文件出现「从 env 反推执行环境」即红** —— 分叉只许在 decide()。
  */
 const GOAL_ENV_LEGACY_ALLOWLIST: ReadonlySet<string> = new Set([
-  'check-spec.ts',
   'check-receipt.ts',
   'check-ut.ts',
 ]);
@@ -914,7 +913,7 @@ const manifestCompatCases: TestCase[] = [
       assertEq(successor.start_phase, fresh.start_phase, '后继只接受新 run 明确要求的起点');
       for (const key of [
         'end_phase', 'requirement', 'adapter', 'chain_override', 'minimum_assurance',
-        'fidelity', 'fidelity_receipt', 'dependency_policy', 'pre_authorized_mutations',
+        'dependency_policy', 'pre_authorized_mutations',
       ] as const) {
         assertEq(JSON.stringify(successor[key]), JSON.stringify(source[key]),
           `后继不得丢失 ${key}（requirement 逐字继承源——增量合并是 runner 侧显式 flag 门控，不在本函数）`);
@@ -1021,7 +1020,7 @@ const projectionCases: TestCase[] = [
     name: 't5⓪ 元门禁：两条事件写入路径都必须过投影注入点（新增写入路径漏接即红）',
     run: () => {
       const paths = [
-        ['goal-phase-runtime.ts', 'createGoalReconcileBoundary'],
+        ['goal-phase-runtime.ts', 'concludeStartupBlocker'],
         [path.join('utils', 'goal-in-session-evidence.ts'), 'appendFileSync'],
       ] as const;
       for (const [rel, anchor] of paths) {
@@ -1518,26 +1517,6 @@ const projectionCases: TestCase[] = [
           `${name} 自行读了 requirement 文件——两份实现必然漂移`,
         );
       }
-      // resume 不得重读源文件：runner 侧解析必须被 fresh 条件圈住
-      assert(
-        /if \(!argv\.resume\) \{[\s\S]{0,400}?resolveRequirementInput\(/.test(runner),
-        'runner 必须只在 fresh 分支解析 requirement-file（resume 只认已冻结 manifest）',
-      );
-      // codex 复核 P2：resume 携该参数必须**显式拒绝**，不得静默忽略
-      assert(
-        /argv\.resume && Object\.prototype\.hasOwnProperty\.call\(argv, 'requirement-file'\)[\s\S]{0,300}?return true;/.test(runner)
-          && (runner.match(/if \(rejectsResumeRequirementFile\(argv\)\) return 2;/g) ?? []).length === 2,
-        'resume 携 --requirement-file 须 fail-closed（禁止静默忽略显式输入）',
-      );
-      // codex 复核 P2：manifest override 校验必须在 requirement 解析之后，
-      // 否则 `--manifest + --requirement-file` 未带 override 时内容被静默忽略
-      const resolveAt = runner.indexOf('resolveRequirementInput({');
-      const validateAt = runner.indexOf('validateManifestCliOverrides(manifestArgv)');
-      assert(resolveAt > 0 && validateAt > 0, '两个锚点都应存在');
-      assert(
-        validateAt > resolveAt,
-        'manifest override 校验必须晚于 requirement 解析，否则 --manifest + --requirement-file 静默失效',
-      );
       const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'requirement-resume-'));
       try {
         for (const requirementArgs of [['--requirement-file', 'intentionally-missing.md'], ['--requirement-file']]) {

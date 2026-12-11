@@ -6,22 +6,22 @@ deferred_to: 3.2.0
 todos:
   - id: t1-select-first-real-provider-use-case
     content: T1 选择首个真实 provider 与真实 TC 用例：盘点现有 provider producer、其机器输出、调用入口与宿主需求，选定一个能端到端执行的 capability/provider/use case 作为唯一首批靶点；没有真实 producer 前不得先建多 provider 通用 envelope、registry 扩展或笛卡尔积框架。计划经独立 review 后，为该真实靶点新建独立 OpenSpec change 并先冻结契约，再动生产代码。
-    status: pending
+    status: cancelled
   - id: t2-freeze-provider-result-ssot-and-identity
     content: T2 冻结 provider per-TC 结果唯一真源与当前 run 身份：优先扩展首个 provider 自己的既有机器结果产物，不由 Maison 另造第二套 case ledger；冻结 tc_id、capability_id、provider_id/version、machine outcome、artifact path+sha256、feature/phase、run_id/attempt_id、top-plan/执行输入身份或 hash，以及 non-pass 时可机器复核的既有 provider failure/cause 字段边界。
-    status: pending
+    status: cancelled
   - id: t3-implement-exact-provider-binding
     content: T3 实现 provider 通道精确绑定：`provider:<capability-id>` 必须与证据 capability/provider 精确一致；每个 provider 分组内顶层 provider TC 与结果 case 集全有或全无，重复/额外/缺失、跨 TC、跨 feature/phase/run/attempt、陈旧计划或执行输入、artifact 缺失/逃逸/hash 不符全部 fail-closed，并接入现有 testing_channel_evidence_obligation。
-    status: pending
+    status: cancelled
   - id: t4-unify-normal-report-only-and-routing
     content: T4 统一 normal 与 report-only 消费同一 provider 证据：report-only 只读同一 authoritative 结果与 artifact，不重新调用 provider；capability resolution 只证明 provider 能力可用性，绝不提升 TC 为 PASS；provider failed/blocked 只按首个真实 provider 已有的机器分类投影 responsibility/disposition，缺机器分类时留 testing/provider FAIL 且零自动 coding 猜测。
-    status: pending
+    status: cancelled
   - id: t5-update-templates-docs-and-migration
     content: T5 更新首个 provider 所需模板、profile 文档、testing 指引与一次性迁移说明：解释 provider channel 声明、结果落点、身份/hash 绑定、fail-closed 诊断与 report-only 复用；不引入人工 receipt、confirmed_by、manual resume 或第二套 case 状态账本。
-    status: pending
+    status: cancelled
   - id: t6-provider-binding-regression-and-closeout
     content: T6 完成独立回归与验收：合法当前 run provider TC PASS；resolved 无 TC result、跨 TC、capability/provider 不一致、stale/cross-run/plan hash 不一致、artifact 缺失/hash 错误全部 FAIL；report-only 零 provider 调用且裁决一致；无 provider 通道的 feature 零行为变化。按风险运行定向/typecheck/全量/fixture/OpenSpec/plan/diff/LF，并独立 review 收口。
-    status: pending
+    status: cancelled
 overview: >
   execution_channel=provider:<capability-id> 已是合法编译期分派，但现有 capability resolution
   只有 feature/capability 维度，没有任何 TC 级执行结果；因此所有 provider TC 当前都由
@@ -165,3 +165,7 @@ normal 在 provider 执行完成后消费 authoritative provider result；`--rep
 ```
 
 本 plan 属 `3.0.0` 当前窗口，不使用 `deferred_to`；它与 a6c4e9f2 的 T8 分开推进。
+
+## 待办去向（2026-12-09）
+
+旧阶段 testing_channel_evidence_obligation 及其配套签发/对账路线退出；真实工具仍须用当前候选逐例原件证明结果。 由[整合清理 plan](./交付入口与过程件清理_按用户来源独立验收_f4b27d90.plan.md)承接适用范围。上述取消只记录目标或责任变更，不能作为实施或验收通过的证明。

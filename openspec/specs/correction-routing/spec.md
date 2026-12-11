@@ -107,16 +107,15 @@ Enforcement: `harness/scripts/goal-runner.ts`, `harness/scripts/utils/capability
 - **WHEN** a correction's revalidation includes P0 device testing and preflight proves the selected profile/provider cannot supply it
 - **THEN** the correction SHALL defer with the exact capability blocker and SHALL NOT announce completion or wait for a quality signature
 
-### Requirement: User feedback after completion is successor input, not retrospective confirmation
+### Requirement: User feedback keeps the original result intact
 
-User feedback explicitly requesting formal re-delivery after a valid feature completion SHALL create or amend a new correction/successor input bound to the new run identity. The prior run's evidence and completion result SHALL remain immutable audit history. The feedback SHALL route to spec when it changes the target requirement and to the responsible implementation phase when the requirement is unchanged.
+A user correction SHALL retain its actual source and scope. An independent correction of a criterion SHALL cite the original source. An action under a later request SHALL use its own authority, leaving the earlier execution originals readable.
 
-Enforcement: `harness/scripts/utils/correction-routing.ts`, `harness/scripts/goal-runner.ts`, `harness/scripts/utils/verify-feature-completion.ts`
+Enforcement: `harness/scripts/utils/independent-request-observations.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
-#### Scenario: changed UX intent routes to spec
-
-- **WHEN** the user changes the desired layout after delivery rather than reporting an implementation mismatch
-- **THEN** the new successor input SHALL route to spec and the old run SHALL NOT gain or lose a confirmation mark
+#### Scenario: A correction changes the expected behavior
+- **WHEN** the independent finding identifies a precise mismatch between the criterion and the user source
+- **THEN** the current judgment uses the sourced correction
 
 ### Requirement: Project compilation is independently callable
 

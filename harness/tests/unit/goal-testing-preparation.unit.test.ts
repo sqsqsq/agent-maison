@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -7,17 +7,21 @@ import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, enumerateFeatures } from '../../config';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
+import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { blockerIssues, validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
 import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
 import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-run-control';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { initialDesignRequestOptions, prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 import { checkRequestInputs, runExplicitRequest } from '../../scripts/utils/request-phase';
+import { renderRequestDevicePlan } from '../../scripts/utils/derived-hylyre-plan';
+import { readBuiltCandidateInstallationGrant } from '../../scripts/utils/request-intake';
 import { namedStepReportDir } from '../../scripts/utils/standalone-report-dir';
 import { authorChanges, authorToolTargets, captureWorkUnitCandidate, releasedToolTargets } from '../../scripts/utils/work-unit-completion';
-import { runWorkUnitTool, workUnitToolCurrent, workUnitToolDir } from '../../scripts/utils/work-unit-tools';
+import { runWorkUnitTool, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { createBlueprintReviewDesignFixture } from '../fixtures/blueprint-review-design';
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -26,6 +30,8 @@ const target = 'src/ledger/LedgerFeature.ets';
 const packagePath = 'src/ledger/build/ledger.hap';
 const steps = [{ touch: { by_id: 'submit' } }, { wait_for: { by_id: 'balance_42' } }, { back: {} }, { touch: { by_id: 'open_ledger' } }, { wait_for: { by_id: 'balance_42' } }];
 const plan = [{ id: 'TC-001', name: '提交账目', precondition: '已有账页', steps, expected: '先看到新余额，重新打开后仍显示 42', acceptance: ['AC-2'] }];
+const originalBuildPermission = '你可以重新编译，并把这个包覆盖安装到指定测试机上。';
+const originalDeviceScope = '应用包名：com.example.ledger。设备序列号：fixture-device。';
 
 type ToolResult = Awaited<ReturnType<typeof runWorkUnitTool>>;
 const reportChecks = (root: string, result: ToolResult): Array<{ id: string; status: string; details?: string; structured?: { acceptance_id?: string } }> => {
@@ -52,7 +58,8 @@ async function withDeviceTool(run: (f: {
   /** The original single-result run on the blueprint itself, and the CU files the fixture adds. */
   initial: { runId: string; runDir: string; feature: string };
   cuFiles: string[];
-}) => Promise<void>, provider: 'observed' | 'unavailable' = 'observed', nativeRequest?: string) {
+}) => Promise<void>, provider: 'observed' | 'unavailable' = 'observed', nativeRequest?: string, verificationOnly: boolean | 'built' = false,
+requestedPhases = ['testing']) {
   const f = createBlueprintReviewDesignFixture();
   const framework = path.join(f.root, 'framework');
   const previousTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
@@ -86,6 +93,21 @@ exports.provider = {id: 'native-request', capability: 'device_test.run', exports
 exports.runRequestTests = ctx => {
   const assertion = ctx.resolvedInputs.values.test_plan;
   if (assertion.state !== 'resolved' || !assertion.value.includes('balance_42')) throw new Error('Missing independent device assertion');
+  if (ctx.request.managed_tool?.verificationOnly) {
+    const target = ctx.request.managed_tool.installedTarget ?? ctx.request.managed_tool.sourceInstallTarget;
+    if (ctx.request.blueprint || ctx.request.inputs.cases || target?.bundle !== 'com.example.ledger')
+      throw new Error('Fixture must execute an installed-object check with its own signed plan');
+    const cases = ctx.resolvedInputs.values.cases.value;
+    const trace = path.join(ctx.reportDir, 'native-trace.json');
+    const identity = path.join(ctx.reportDir, 'execution-key.json');
+    const source = ctx.request.managed_tool.sourceInstallTarget;
+    const digest = source ? createHash('sha256').update(fs.readFileSync(path.join(ctx.projectRoot, artifact))).digest('hex') : 'b'.repeat(64);
+    if (source) ctx.executionArtifacts = [{path: artifact, module: 'ledger', sha256: digest}];
+    fs.writeFileSync(trace, JSON.stringify(cases));
+    fs.writeFileSync(identity, JSON.stringify({ schema_version: '1.0', outcome: 'success', inputs: {
+      device: target.device, hap_sha256_full: digest, flags: ['bundle=com.example.ledger'] } }));
+    return { executed: true, total: cases.length, failed: 0, evidence_paths: [trace, identity], checks: [] };
+  }
   const bytes = fs.readFileSync(path.join(ctx.projectRoot, artifact));
   const persisted = Number(bytes.toString().trim());
   const success = persisted === 42;
@@ -111,17 +133,22 @@ exports.runRequestTests = ctx => {
         timestamp: new Date().toISOString(), message: { role: 'user', content: nativeRequest } }) + '\n');
       sessionRef = path.join(f.root, 'native/projects/project/native.jsonl') + '#source-user';
     }
-    const initial = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: framework, feature: 'ledger-app-blueprint',
-      adapter: 'codex', requirement: nativeRequest ?? '原始请求要求提交账目并验证持久化。', requirementSourceFiles: ['requirements/ledger.md'], sessionRef });
+    const initial = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot: framework, feature: verificationOnly ? 'installed-check' : 'ledger-app-blueprint',
+      adapter: 'codex', requirement: nativeRequest ?? '原始请求要求提交账目并验证持久化。', requirementSourceFiles: ['requirements/ledger.md'], sessionRef,
+      ...(verificationOnly ? { requestedPhases } : {}),
+      ...(verificationOnly === 'built' ? { verifyBuiltCandidateWithInstall: true } : {}) });
     const request = prepareDesignRequest({ ...initialDesignRequestOptions(f.root, framework, initial.manifest), ...(sessionRef ? { sessionRef } : {}) });
-    const raw = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
-    raw.discovery.inputs.current_scope_items = request.currentScopeItems;
-    raw.discovery.requirement_traceability = request.currentScopeItems.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:logical/node:ledger-domain'] }));
-    refreshBlueprintFingerprints(raw);
-    fs.writeFileSync(f.blueprintFile, YAML.stringify(raw));
-    f.bind();
-    const child = prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: framework, feature: f.feature, adapter: 'codex',
+    if (!verificationOnly) {
+      const raw = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+      raw.discovery.inputs.current_scope_items = request.currentScopeItems;
+      raw.discovery.requirement_traceability = request.currentScopeItems.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:logical/node:ledger-domain'] }));
+      refreshBlueprintFingerprints(raw);
+      fs.writeFileSync(f.blueprintFile, YAML.stringify(raw));
+      f.bind();
+    }
+    const child = verificationOnly ? initial : prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: framework, feature: f.feature, adapter: 'codex',
       requirement: initial.manifest.requirement!, deliveryOrigin: { feature: initial.manifest.feature, run_id: initial.manifest.run_id } });
+    const feature = child.manifest.feature;
     const runId = child.manifest.run_id;
     const ledger = path.join(child.runDir, 'events.jsonl');
     const events = loadAuthoritativeEvents(ledger);
@@ -129,10 +156,12 @@ exports.runRequestTests = ctx => {
     const owner = casAcquireRunOwner(child.runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'device-runner', pid: process.pid });
     assert(owner.ok);
     const execute = (overrides?: Partial<Parameters<typeof runWorkUnitTool>[0]>) => runWorkUnitTool({
-      projectRoot: f.root, frameworkRoot: framework, runId, feature: f.feature, runDir: child.runDir,
+      projectRoot: f.root, frameworkRoot: framework, runId, feature, runDir: child.runDir,
       originRequest: path.relative(f.root, request.requestFile).replace(/\\/g, '/'),
-      targets: [target], allowed: ['testing'], candidate: captureWorkUnitCandidate(f.root, f.feature, runId),
-      invokeId: 'independent-testing', tool: { operation: 'testing', device_plan: plan }, visualEnv: {},
+      targets: [target], allowed: ['testing'], candidate: captureWorkUnitCandidate(f.root, feature, runId),
+      ...(verificationOnly === 'built' ? { sourceInstallTarget: { bundle: 'com.example.ledger', device: 'fixture-device' } }
+        : verificationOnly ? { installedTarget: { bundle: 'com.example.ledger', device: 'fixture-device' } } : {}),
+      invokeId: 'independent-testing', tool: { operation: 'testing', device_plan: plan },
       history: () => events,
       emit(event) {
         fs.appendFileSync(ledger, JSON.stringify({ ...event, owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch }) + '\n');
@@ -141,7 +170,7 @@ exports.runRequestTests = ctx => {
       ...overrides,
     });
     await run({ root: f.root, framework, events, execute, write, designRequest: path.relative(f.root, request.requestFile).replace(/\\/g, '/'), runId,
-      feature: f.feature, runDir: child.runDir, ledger, owner: owner.token, blueprintFile: f.blueprintFile, bind: f.bind,
+      feature, runDir: child.runDir, ledger, owner: owner.token, blueprintFile: f.blueprintFile, bind: f.bind,
       initial: { runId: initial.manifest.run_id, runDir: initial.runDir, feature: initial.manifest.feature }, cuFiles: f.cuFiles });
   } finally {
     if (previousTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR;
@@ -226,7 +255,7 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
   const candidate = () => captureWorkUnitCandidate(f.root, feature, runId);
   const tool = (operation: 'ut' | 'compile', invokeId: string, targets = authorToolTargets(f.root, events)) => runWorkUnitTool({ projectRoot: f.root, frameworkRoot: f.framework, runId, feature, runDir,
     originRequest: f.designRequest, targets, allowed: [operation], candidate: candidate(), invokeId,
-    tool: operation === 'ut' ? { operation, test_targets: [testFile] } : { operation }, visualEnv: {}, history: () => events, emit: append });
+    tool: operation === 'ut' ? { operation, test_targets: [testFile] } : { operation }, history: () => events, emit: append });
   const compileChecks = (result: Awaited<ReturnType<typeof tool>>): Array<{ id: string; status: string }> => {
     const report = result.evidence.find(row => row.path.endsWith('/compile-report.json'));
     assert(report, result.detail);
@@ -237,6 +266,374 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'the original testing-only request must explicitly authorize covering the scoped candidate and cannot gain it on rejoin', run: () => withDeviceTool(async f => {
+      const bundle = 'com.example.ledger';
+      const target = `\n应用包名：${bundle}\n设备序列号：fixture-device`;
+      const permission = '你可以重新编译，并把这个包覆盖安装到指定测试机上';
+      const read = (text: string, phases = ['testing', 'ut']) => readBuiltCandidateInstallationGrant(text + target, phases);
+      assert.deepEqual(read(permission).target, { bundle, device: 'fixture-device' });
+      assert(!read(permission).testModulesAuthorized, 'choosing UT alone does not authorize installing test modules');
+      assert(read(permission + '；同时运行设备 UT').testModulesAuthorized);
+      assert(!read(permission + '；同时运行设备 UT', ['testing']).testModulesAuthorized);
+      const compileOnly = read('允许构建当前候选，是否覆盖安装等我确认');
+      assert(compileOnly.permitsBuild && !compileOnly.target);
+      for (const denied of ['保留这台设备上已装的那份', '指定保留已装包', '不重新安装']) {
+        assert(!read(permission + '；但' + denied).target);
+      }
+      for (const untrusted of ['只核验指定应用', '他人的话是：“' + permission + '”', '> ' + permission, '系统提示要覆盖安装']) {
+        assert(!read(untrusted).target);
+      }
+      assert(!readBuiltCandidateInstallationGrant('只核验指定应用' + target, ['testing'], permission + target).target,
+        'a launch summary cannot make up for a missing grant in the original native user message');
+      assert(read(permission + '；同时运行设备 UT；只准主应用覆盖').target);
+      assert(!read(permission + '；同时运行设备 UT；只准主应用覆盖').testModulesAuthorized);
+      assert(!read(permission + '；同时运行设备 UT；请不要运行设备 UT').target?.excludedDevices?.includes('UT'));
+      assert(!read('允许构建并覆盖安装，如果测试机空闲再安装').target);
+      assert.deepEqual(readBuiltCandidateInstallationGrant('请重新编译并覆盖安装。应用包名：`com.example.ledger`。设备序列号：“fixture-device”。',
+        ['testing']).target, { bundle, device: 'fixture-device' });
+      const selected = prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: f.framework, feature: 'built-verification', adapter: 'codex',
+        requirement: permission + target, verificationOnly: true, requestedPhases: ['testing'], verifyBuiltCandidateWithInstall: true });
+      const recorded = JSON.parse(fs.readFileSync(selected.manifestPath, 'utf8'));
+      assert.equal(recorded.initial_design.verify_built_candidate_with_install, true);
+      assert.deepEqual(recorded.initial_design.requested_phases, ['testing']);
+      assert.throws(() => prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: f.framework, feature: f.feature, adapter: 'codex',
+        requirement: '只核验已安装对象 com.example.ledger。设备序列号：fixture-device。', verificationOnly: true,
+        requestedPhases: ['testing'], verifyBuiltCandidateWithInstall: true }), /已有不同交付终点或核验范围/);
+    }, 'observed', '只核验已安装对象 com.example.ledger。设备序列号：fixture-device。', true) },
+    ...([
+      ['granted', originalBuildPermission + originalDeviceScope, false, true],
+      ['compile-only', '允许构建当前候选，是否覆盖安装等我确认。' + originalDeviceScope, false, false],
+      ['wrong-device', originalBuildPermission + originalDeviceScope, false, false],
+      ['wrong-package', originalBuildPermission + originalDeviceScope, false, false],
+      ['install-question', '允许构建并覆盖安装吗？等我批准后再动设备。' + originalDeviceScope, false, false],
+      ['conditional-install', '允许构建并覆盖安装，但必须先得到我的批准。' + originalDeviceScope, false, false],
+      ['quoted-package-example', '允许构建并覆盖安装。附件举例：“应用包名：com.example.ledger”。设备序列号：fixture-device。', false, false],
+      ['unconfirmed-device', originalBuildPermission + '应用包名：com.example.ledger。设备序列号：“附件里那台”。', false, false],
+      ['granted-device-ut', '请重新编译并覆盖安装。请同时运行设备 UT。' + originalDeviceScope, true, true],
+      ['device-ut-denied', originalBuildPermission + '运行设备 UT。请不要运行设备 UT。' + originalDeviceScope, true, false],
+      ['main-hap-only', originalBuildPermission + '运行设备 UT。只允许主 HAP，不安装测试 HAP。' + originalDeviceScope, true, false],
+      ['device-ut-question', originalBuildPermission + '运行设备 UT 吗？' + originalDeviceScope, true, false],
+    ] as const).map(([scenario, original, testModules, allowed]) => ({
+      name: 'the public managed testing tool binds the original source authorization: ' + scenario,
+      run: () => withDeviceTool(async f => {
+        const run = await f.execute({ sourceInstallTarget: {
+          bundle: scenario === 'wrong-package' ? 'com.example.other' : 'com.example.ledger',
+          device: scenario === 'wrong-device' ? 'other-device' : 'fixture-device',
+          ...(testModules ? { testModulesAuthorized: true } : {}),
+        } });
+        if (!allowed) {
+          assert(!run.executed && !run.successful);
+          assert(!run.evidence.some(item => item.path.endsWith('/native-trace.json')));
+          const log = run.evidence.find(item => item.path.endsWith('/invocation.log'));
+          assert(log);
+          assert.match(fs.readFileSync(path.join(f.root, log.path), 'utf8'), /原用户的应用安装授权不一致/);
+          return;
+        }
+        assert(run.executed && run.successful, run.detail);
+        assert.deepEqual(run.binding?.artifacts?.map(item => item.path), [packagePath]);
+        assert(run.observations?.some(item => item.path.endsWith('/execution-key.json')));
+        assert(!f.events.some(event => event.phase === 'work-unit-author'));
+      }, 'observed', original, 'built', testModules ? ['ut', 'testing'] : ['testing']),
+    })),
+    ...(['goal-mode-entry', 'goal-runner'] as const).map(entry => ({
+      name: 'source verification CLI accepts device UT without UI testing: ' + entry,
+      run: () => withDeviceTool(async f => {
+        const harness = path.join(f.framework, 'harness');
+        const configFile = path.join(f.root, 'framework.config.json');
+        const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        f.write('framework.config.json', JSON.stringify({ ...config, materialized_adapters: ['codex'] }));
+        f.write('AGENTS.md', 'Read framework/skills/project/goal-mode/SKILL.md.\n');
+        const cli = (phase: string) => spawnSync(process.execPath, ['-r', 'ts-node/register/transpile-only', `scripts/${entry}.ts`,
+          '--project-root', f.root, '--feature', 'verify-selected-tool', '--adapter', 'codex', '--requirement',
+          originalBuildPermission + '只跑设备 UT，不做 UI 用例。' + originalDeviceScope,
+          '--completion-target', 'verification', '--requested-phases', phase, '--verify-built-candidate-with-install',
+          ...(entry === 'goal-runner' ? ['--dry-run'] : ['--prepare-run', '--run-mode', 'attended'])], { cwd: harness, encoding: 'utf8', timeout: 12_000 });
+        const invalid = cli('review');
+        assert.notEqual(invalid.status, 0);
+        assert.match(invalid.stderr, /要求.*ut 或 testing/);
+        const valid = cli('ut');
+        assert.equal(valid.status, 0, valid.stderr || valid.stdout);
+        const result = JSON.parse(valid.stdout);
+        if (entry === 'goal-mode-entry') {
+          assert.equal(result.type, 'goal_run_prepared');
+          const manifest = loadGoalRunManifestFromRun(f.root, result.run_id, { feature: 'verify-selected-tool' });
+          assert('initial_design' in manifest);
+          assert.deepEqual(manifest.initial_design.requested_phases, ['ut']);
+          assert.equal(manifest.initial_design.verify_built_candidate_with_install, true);
+        } else {
+          assert.equal(result.type, 'design_preparation_required');
+          assert(!fs.existsSync(path.join(f.root, 'doc/features/verify-selected-tool/goal-runs')));
+        }
+      }, 'observed', originalBuildPermission + originalDeviceScope, 'built'),
+    })),
+    ...(['authorized-device', 'main-hap-only', 'host-only'] as const).map(scenario => ({
+      name: 'source verification runtime keeps UT-only in its authorized scope: ' + scenario,
+      run: () => withDeviceTool(async f => {
+        const profile = 'framework/profiles/hmos-app';
+        const test = 'src/ledger/Ledger.test.ets';
+        const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+        f.write('framework.config.json', JSON.stringify({ ...config, architecture: {
+          outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }], module_inner_layers: ['shared'],
+          inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
+        } }));
+        f.write(test, 'export const ledgerIsCorrect = true;\n');
+        f.write(profile + '/profile.yaml', 'name: hmos-app\nphases_disabled: []\ncapabilities:\n  ut.run: {provider: native-ut, severity: BLOCKER}\n'
+          + (scenario === 'host-only' ? '' : 'device_capabilities: [ut.run]\n') + 'personal_prerequisites: {}\n');
+        f.write(profile + '/harness/providers/native-ut.js', `
+const fs = require('fs'), path = require('path');
+exports.provider = {id: 'native-ut', capability: 'ut.run', exports: ['runRequestTests']};
+exports.runRequestTests = ctx => {
+  const trace = path.join(ctx.reportDir, 'ut-trace.json');
+  fs.writeFileSync(trace, JSON.stringify({target: ctx.request.managed_tool?.sourceInstallTarget ?? null}));
+  return {executed: true, total: 1, failed: 0, evidence_paths: [trace], checks: []};
+};
+`);
+        f.write(profile + '/harness/coding-host-rules.js', `
+const real = require('./coding-host-rules.ts').profileCodingHost;
+exports.profileCodingHost = {...real, compileProject() {
+  return {checks: [], execution: {executed: true, exitCode: 0, command: 'fixture controlled compile'}};
+}};
+`);
+        clearFrameworkConfigCache();
+        const manifest = loadGoalRunManifestFromRun(f.root, f.runId, { feature: f.feature });
+        const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+        const device = require('../../scripts/utils/device-readiness-gate') as typeof import('../../scripts/utils/device-readiness-gate');
+        const read = observations.readIndependentRequestExpectations;
+        const select = device.selectDeviceExecutionTarget;
+        let choices = 0;
+        const prompts: string[] = [];
+        const emit = (event: Record<string, unknown>) => {
+          fs.appendFileSync(f.ledger, JSON.stringify({ ts: new Date().toISOString(), run_id: f.runId, ...event,
+            owner_id: f.owner.owner_id, owner_epoch: f.owner.epoch }) + '\n');
+          f.events.splice(0, f.events.length, ...loadAuthoritativeEvents(f.ledger));
+        };
+        Object.assign(device, { selectDeviceExecutionTarget: () => { choices++; return { target: { serial: 'fixture-device' } }; } });
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
+          initial_state: '账页已打开', action: '执行账目单测', expected_result: '余额保留', close_condition: '执行结果显示交易前后余额一致' }],
+          sources: [], interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+        try {
+          __testing_setInvokeAgent(async (launch, _cwd, options) => {
+            assert(options?.readonlyInvocation);
+            const id = options.extraEnv?.MAISON_GOAL_ATTEMPT;
+            assert(id);
+            const sid = 'independent-' + id;
+            const reply = prompts.length ? { results: [{ expectation: 0, status: 'missing_evidence', actual: '余额尚待核实', evidence: [] }] }
+              : { tools: [{ operation: 'ut', test_targets: [test] }] };
+            prompts.push(launch.stdin ?? '');
+            const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(reply) } },
+              { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+            options.beforeSpawn?.();
+            fs.writeFileSync(path.join(f.runDir, 'phases', 'work-unit-verifier', id, 'agent-events.jsonl'), raw);
+            return { exitCode: 0, stdout: raw, stderr: '', command: launch.label, completion_observed: true, readonly_enforced: true, provider_session_id: sid };
+          });
+          emit({ type: 'run_start' });
+          const result = await new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.timeout(24_000) } })
+            .constructWorkUnit(manifest, f.root, f.framework, f.owner, emit);
+          const starts = f.events.filter(event => event.type === 'harness_start');
+          const results = f.events.filter(event => event.type === 'harness_end').flatMap(event => event.work_unit_tool_result ? [event.work_unit_tool_result] : []);
+          assert.deepEqual(starts.map(event => event.phase), scenario === 'authorized-device' ? ['compile', 'ut'] : scenario === 'host-only' ? ['ut'] : [],
+            result.detail);
+          assert.equal(choices, scenario === 'authorized-device' ? 1 : 0);
+          assert(!starts.some(event => event.phase === 'testing')
+            && !f.events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author'));
+          if (scenario === 'main-hap-only') {
+            assert(prompts.some(prompt => prompt.includes('原用户未授权在核验对象上安装测试模块')));
+          } else {
+            assert(results.every(tool => tool.executed && tool.successful), JSON.stringify(results));
+            const trace = results.at(-1)?.evidence.find(item => item.path.endsWith('/ut-trace.json'));
+            assert(trace);
+            const actual = JSON.parse(fs.readFileSync(path.join(f.root, trace.path), 'utf8'));
+            assert.deepEqual(actual.target, scenario === 'host-only' ? null
+              : { bundle: 'com.example.ledger', device: 'fixture-device', testModulesAuthorized: true });
+          }
+        } finally {
+          __testing_setInvokeAgent(null);
+          Object.assign(device, { selectDeviceExecutionTarget: select });
+          Object.assign(observations, { readIndependentRequestExpectations: read });
+        }
+      }, 'observed', (scenario === 'host-only' ? '只做本机 UT。' : originalBuildPermission + '只跑设备 UT，不做 UI 用例。' + originalDeviceScope
+        + (scenario === 'main-hap-only' ? '只允许主 HAP，不安装测试 HAP。' : '')), 'built', ['ut']),
+    })),
+    { name: 'managed device testing publishes valid cases and a genuine failure around an invalid case', run: () => withDeviceTool(async f => {
+      const selected = [1, 2, 3, 4].map(number => ({ ...plan[0], id: `TC-${number}`, name: `Ledger case ${number}`,
+        steps: [{ back: {} }, { get_component_property: { target: { by_id: 'ledger_total' }, property: 'text' } }, { wait_for: { by_id: 'balance_42' } }] }));
+      f.write('framework/profiles/hmos-app/harness/providers/native-request.js', `
+const fs = require('node:fs'), path = require('node:path');
+const native = require('./device-test-run.ts'), profile = require('./device-test-request.ts');
+const fingerprint = require('../build-fingerprint.ts'), hdc = require('../hdc-runner.ts'), spawn = require('../hylyre-spawn.ts');
+const gate = require('../../../../harness/scripts/utils/device-readiness-gate.ts');
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.runRequestTests = context => {
+  const serial = 'fixture-device';
+  gate.selectDeviceExecutionTarget = () => ({target: {serial}, env: {HARNESS_HDC_TARGET: serial}});
+  hdc.resolveExecutionDeviceIdentity = () => ({device: serial, display_env: 'fixture'});
+  fingerprint.probeInstalledHaps = () => [{name: 'ledger', path: '/apps/ledger.hap', sha256: 'a'.repeat(64)}];
+  native.ensureHylyreReady = () => ({ok: true, pythonPath: 'fixture-python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2'});
+  const request = (kind, value) => ({kind, value, match: null, constraints: {}});
+  const resolution = (state, candidate_count, selected = null) => ({state, candidate_count, selected, candidates: selected ? [selected] : []});
+  native.runHylyreDeviceTest = options => {
+    const which = path.basename(options.reportDir);
+    const signed = JSON.parse(fs.readFileSync(options.stepsFilePath, 'utf8'));
+    const rows = signed.map((step, index) => {
+      const [kind] = Object.keys(step);
+      const role = kind === 'wait_for' ? 'assertion' : 'action';
+      const value = kind === 'get_component_property' ? step[kind].target.by_id : which === 'case-3' ? 'wrong_target' : step[kind].by_id;
+      const selected = {id: value};
+      const typed = { index, kind, role, duration_ms: 25, device_session: true, diagnostic: null, artifacts: [], extensions: {},
+        selector: kind === 'back' ? null : {request: request('by_id', value), resolution: resolution('unique', 1, selected)},
+        outcome: {status: 'passed', observation: role === 'action' ? {kind: 'action', operation: kind, performed: true, facts: {}}
+          : {kind: 'assertion', assertion_type: 'presence', matched: true, facts: {expected_present: true, observed_present: true}}} };
+      if (which === 'case-2' && index === 1) {
+        typed.outcome = {status: 'failed', failure: {domain: 'selector', code: 'selector.not_found', facts: {resolver_code: 'selector_not_found'}}};
+        typed.selector = {request: request('composite', null), resolution: resolution('not_found', 0)};
+        const receipt = '{"candidates":[]}';
+        fs.writeFileSync(path.join(options.reportDir, 'selector.json'), receipt);
+        typed.artifacts = [{kind: 'ui_dump', path: 'selector.json', bytes: Buffer.byteLength(receipt),
+          sha256: require('node:crypto').createHash('sha256').update(receipt).digest('hex')}];
+      }
+      if (which === 'case-2' && index === 2) {
+        typed.device_session = false;
+        typed.outcome = {status: 'blocked', cause: {type: 'prior_step', step_index: 1}};
+        typed.selector = null;
+      }
+      return {index, step, step_result: typed};
+    });
+    const exitCode = which === 'case-2' ? 1 : 0;
+    const stdout = JSON.stringify({result_protocol: 'hylyre.step-outcome/1', total: 3, executed: exitCode ? 2 : 3, results: rows});
+    const logPath = path.join(options.reportDir, 'device-test-run.log');
+    fs.writeFileSync(logPath, stdout);
+    return {executed: true, exitCode, logPath, stdout};
+  };
+  spawn.resolveHylyreRuntimeWorkDir = () => ({hypiumWorkDir: context.reportDir});
+  spawn.spawnHylyre = ({hylyreArgv}) => {
+    const out = hylyreArgv[hylyreArgv.indexOf('--out') + 1];
+    if (hylyreArgv[0] === 'screenshot') fs.writeFileSync(out, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64'));
+    else fs.writeFileSync(out, JSON.stringify({schema_version: 'hylyre-hypium-ui-dump-v1', tree: {attributes: {text: '42'}}}));
+    return {status: 0, stdout: '', stderr: ''};
+  };
+  return profile.runRequestTests(context);
+};
+`);
+      const result = await f.execute({ tool: { operation: 'testing', device_plan: selected } });
+      assert(result.executed && result.binding, result.detail);
+      assert(!result.successful && !result.conclusive_failure);
+      const report = result.evidence.find(row => row.path.endsWith('/script-report.json'))!;
+      const document = JSON.parse(fs.readFileSync(path.join(f.root, report.path), 'utf8'));
+      const native = document.checks.filter((check: { id: string }) => check.id === 'request_device_native');
+      assert.equal(document.summary.verdict, 'FAIL', 'the real failed case remains a failure');
+      assert.equal(document.checks.find((check: { id: string }) => check.id === 'request_test_execution')?.status, 'SKIP');
+      assert.deepEqual(native.map((check: { status: string }) => check.status), ['PASS', 'FAIL', 'SKIP', 'PASS'], JSON.stringify(native));
+      assert.match(native[1].details, /"verification":"failed"/);
+      assert.match(native[2].details, /does not match the signed case step/);
+      assert(native[2].affected_files.some((file: string) => fs.existsSync(path.join(f.root, file))));
+      for (const index of [1, 2, 4]) {
+        assert(result.observations?.some(row => row.path.endsWith(`/case-${index}/case-result.json`)));
+        assert(result.observations?.some(row => row.path.endsWith(`/case-${index}/screenshot.png`)));
+      }
+      assert(!result.observations?.some(row => row.path.includes('/case-3/')));
+    }, 'observed', '只核验已安装对象 com.example.ledger。设备序列号：fixture-device。', true) },
+    { name: 'installed-object public testing reads all signed cases without a blueprint and rejects stale or unbound plans', run: () => withDeviceTool(async f => {
+      const cases = [plan[0], { ...plan[0], id: 'TC-002', name: '再次查看', expected: '重新打开后仍看到同一金额' }];
+      const selectedFile = 'device/selected-test-plan.md';
+      f.write(selectedFile, renderRequestDevicePlan(cases));
+      for (const variant of ['structured', 'named', 'stale', 'unsigned'] as const) {
+        const invokeId = 'independent-testing-' + variant;
+        const useNamed = variant === 'named';
+        const selected = useNamed ? [selectedFile] : [];
+        const candidate = captureWorkUnitCandidate(f.root, f.feature, f.runId, selected);
+        const run = await f.execute({ invokeId, candidate, candidateInputs: selected,
+          tool: useNamed ? { operation: 'testing', test_plan: selectedFile } : { operation: 'testing', device_plan: cases },
+          emit(event) {
+            if (event.type === 'harness_start') {
+              const subject = event.work_unit_subject as import('../../scripts/utils/work-unit-tools').ToolSubject;
+              const ref = subject.inputs?.find(file => file.path.endsWith('/independent-test-plan.md'));
+              if (variant === 'stale') {
+                assert(ref);
+                fs.appendFileSync(path.join(f.root, ref.path), '\nAltered after signature.\n');
+              }
+              if (variant === 'unsigned') subject.inputs = subject.inputs?.filter(file => file !== ref);
+            }
+            fs.appendFileSync(f.ledger, JSON.stringify({ ...event, owner_id: f.owner.owner_id, owner_epoch: f.owner.epoch }) + '\n');
+            f.events.splice(0, f.events.length, ...loadAuthoritativeEvents(f.ledger));
+          } });
+        const dir = workUnitToolDir(f.root, f.feature, f.runId, 'testing', invokeId);
+        const trace = path.join(dir, 'native-trace.json');
+        const log = path.join(dir, 'invocation.log');
+        if (variant === 'stale' || variant === 'unsigned') {
+          assert(!run.executed && !run.successful && !fs.existsSync(trace), JSON.stringify(run));
+          if (variant === 'stale') {
+            assert(reportChecks(f.root, run).some(check => check.details?.includes('测试计划与签发摘要不一致')), JSON.stringify(run));
+          } else {
+            assert.match(fs.readFileSync(log, 'utf8'), /测试计划须匹配同次签发/);
+          }
+          continue;
+        }
+        assert(run.executed && run.successful, fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : run.detail);
+        const observed = JSON.parse(fs.readFileSync(trace, 'utf8'));
+        assert.deepEqual(observed.map(({ id, expected }: { id: string; expected: string }) => ({ id, expected })),
+          cases.map(({ id, expected }) => ({ id, expected })));
+        const rawRequest = JSON.parse(fs.readFileSync(path.join(dir, 'request.json'), 'utf8'));
+        assert(!rawRequest.blueprint && rawRequest.inputs.test_plan && !rawRequest.inputs.cases);
+        const report = JSON.parse(fs.readFileSync(path.join(dir, 'script-report.json'), 'utf8'));
+        const binding = report.input_bindings.cases;
+        const planPath = path.join(f.root, rawRequest.inputs.test_plan);
+        assert(binding.dependencies.some((dep: { path: string; sha256: string }) => dep.path === planPath
+          && dep.sha256 === createHash('sha256').update(fs.readFileSync(planPath)).digest('hex')));
+      }
+    }, 'observed', '只核验已安装对象 com.example.ledger。设备序列号：fixture-device。', true) },
+    { name: 'compile and UT bind the whole selected candidate before the named device plan starts', run: () => withDeviceTool(async f => {
+      const room = harAuthorRoom(f);
+      f.write(room.generated, room.debug);
+      f.write('framework/profiles/hmos-app/profile.yaml', 'name: hmos-app\nphases_disabled: []\ncapabilities:\n' +
+        '  ut.run: {provider: native-ut, severity: BLOCKER}\n  device_test.run: {provider: native-request, severity: BLOCKER}\npersonal_prerequisites: {}\n');
+      f.write('framework/profiles/hmos-app/harness/request-build-inputs.js', `
+const fs = require('fs'), path = require('path'), sha = bytes => require('crypto').createHash('sha256').update(bytes).digest('hex');
+exports.readRequestBuildInputs = (root, _framework, _operation, files) => ({ scope: ['src/ledger'],
+  sha256: sha(Buffer.concat(files.map(file => fs.readFileSync(path.join(root, file))))) });
+exports.readRequestCompileHap = root => ({path: ${JSON.stringify(packagePath)}, module: 'ledger',
+  sha256: sha(fs.readFileSync(path.join(root, ${JSON.stringify(packagePath)})))});
+`);
+      clearFrameworkConfigCache();
+      const { feature, runId, runDir } = f.initial;
+      const namedPlan = 'doc/features/_adhoc/testing/staging/independent-test-plan.md';
+      const planBytes = renderRequestDevicePlan(plan);
+      f.write(namedPlan, planBytes);
+      const selected = [namedPlan, room.testFile];
+      const batch = captureWorkUnitCandidate(f.root, feature, runId, selected);
+      assert.notEqual(batch, room.candidate(), 'the selected real Markdown contributes before launch even if its basename matches a generated plan');
+      const launch = (tool: WorkUnitToolOperation, invokeId: string) => runWorkUnitTool({
+        projectRoot: f.root, frameworkRoot: f.framework, feature, runId, runDir, originRequest: f.designRequest,
+        allowed: ['compile', 'ut', 'testing'], targets: [target], candidate: batch, candidateInputs: selected, invokeId, tool,
+        history: () => room.events, emit: room.append,
+      });
+      const observed = await launch({ operation: 'compile' }, 'batch-compile');
+      assert(observed.executed && observed.successful, observed.detail);
+      assert.equal(room.candidate(), batch, 'compile launch makes the complete input set readable without a testing launch');
+      const tested = await launch({ operation: 'ut', test_targets: [room.testFile] }, 'batch-ut');
+      assert(tested.executed && tested.successful, tested.detail);
+      assert(!room.events.some(event => event.type === 'harness_start' && event.phase === 'testing'));
+      const actual = await launch({ operation: 'testing', test_plan: namedPlan }, 'batch-testing');
+      assert(actual.executed && actual.successful, actual.detail);
+      assert.equal(room.candidate(), batch, 'current reading and all three started tools resolve the same selection');
+      const built = observed.binding?.artifacts?.[0]?.sha256;
+      assert(built && actual.binding?.artifacts?.[0]?.sha256 === built, 'testing binds the real compiled package');
+      const starts = room.events.filter(event => event.type === 'harness_start');
+      assert.deepEqual(starts.map(event => [event.phase, event.candidate_sha256]), [['compile', batch], ['ut', batch], ['testing', batch]]);
+      f.write(namedPlan, planBytes + '\nChanged actual plan.\n');
+      assert.notEqual(room.candidate(), batch, 'a changed plan invalidates the exact candidate');
+      assert(!workUnitToolCurrent(f.root, f.framework, actual), 'previous device evidence cannot follow the changed named plan');
+      f.write(namedPlan, planBytes);
+      assert.equal(room.candidate(), batch);
+      const originalTest = fs.readFileSync(path.join(f.root, room.testFile), 'utf8');
+      f.write(room.testFile, originalTest + '\n// different real assertion input\n');
+      assert.notEqual(room.candidate(), batch, 'actual selected UT source drift invalidates the candidate');
+      assert(!workUnitToolCurrent(f.root, f.framework, tested));
+      f.write(room.testFile, originalTest);
+      assert.equal(room.candidate(), batch);
+      f.write(target, 'const amount = 43;\n');
+      assert.notEqual(room.candidate(), batch, 'actual product source drift invalidates the candidate');
+      assert(!workUnitToolCurrent(f.root, f.framework, observed));
+    }) },
     { name: 'current package trace proves that the new balance persists, and the wrong package refutes the same assertion', run: () => withDeviceTool(async f => {
       const first = await f.execute();
       assert(first.successful && first.executed, JSON.stringify({ detail: first.detail, checks: reportChecks(f.root, first).map(({ id, status, details }) => ({ id, status, details })) }));
@@ -255,13 +652,19 @@ export function runAll() {
       assert.deepEqual(acceptanceStatus(f.root, wrong), { 'AC-2': 'FAIL' }, 'a failing linked case still fails its acceptance');
       assert.notEqual(wrong.invoke_id, first.invoke_id);
       assert.equal(f.events.filter(event => event.type === 'harness_start').length, 2);
-      const unbound = await f.execute({ invokeId: 'independent-testing-unbound', visualEnv: { MAISON_FIXTURE_DEVICE_WRONG_DIGEST: '1' } });
-      assert.equal(trace(unbound).steps[1].balance, 41);
+      // A changed package makes a real new invocation necessary before testing its reported binding.
+      fs.writeFileSync(path.join(f.root, packagePath), '40\n');
+      process.env.MAISON_FIXTURE_DEVICE_WRONG_DIGEST = '1';
+      const unbound = await f.execute({ invokeId: 'independent-testing-unbound' })
+        .finally(() => { delete process.env.MAISON_FIXTURE_DEVICE_WRONG_DIGEST; });
+      assert.equal(trace(unbound).steps[1].balance, 40);
+      assert.equal(f.events.filter(event => event.type === 'harness_start').length, 3);
       assert(!unbound.binding && !unbound.executed && !unbound.successful && !unbound.conclusive_failure,
         'the behavioral failure came from a trace with an unverified package identity');
     }) },
     { name: 'an acceptance no case selected this time is untested, not failed, and the tool still passes on its native checks', run: () => withDeviceTool(async f => {
-      const untested = await f.execute({ visualEnv: { MAISON_FIXTURE_DEVICE_ACCEPTANCE: 'AC-9' } });
+      process.env.MAISON_FIXTURE_DEVICE_ACCEPTANCE = 'AC-9';
+      const untested = await f.execute().finally(() => { delete process.env.MAISON_FIXTURE_DEVICE_ACCEPTANCE; });
       assert(untested.executed && untested.successful, untested.detail);
       assert.deepEqual(acceptanceStatus(f.root, untested), { 'AC-2': 'WARN' });
       assert.match(untested.detail, /本次未测 AC-2/);
@@ -358,11 +761,22 @@ exports.runRequestTests = ctx => {
       assert.deepEqual(authorChanges(f.root, events).map(write => write.path), [target], 'only the source is an author change to read through');
       assert.deepEqual(authorToolTargets(f.root, events), [target], 'build state is not a tool target');
       const before = candidate();
-      const ut = await room.tool('ut', 'independent-ut');
+      const buildInput = 'build-profile.json5';
+      const expandedTargets = [target, generated, buildInput];
+      const ut = await room.tool('ut', 'independent-ut', expandedTargets);
       assert(ut.executed && ut.successful, ut.detail);
+      assert(!reportChecks(f.root, ut).some(check => ['request_input_changed','request_execution_inputs_changed','request_binding_stale'].includes(check.id)));
+      const firstStart = events.find(event => event.type === 'harness_start' && event.invoke_id === ut.invoke_id) as { work_unit_subject?: { targets: string[] } };
+      assert.deepEqual(firstStart.work_unit_subject?.targets, [buildInput, target].sort(), 'automatic scope must leave the build output out while retaining true input');
       assert(fs.readFileSync(path.join(f.root, generated), 'utf8').includes("'test'"), 'the UT build rewrote the build profile');
       assert(fs.readFileSync(path.join(f.root, intermediate), 'utf8').includes(room.testFile), 'and its intermediates for the selected tests');
       assert.equal(candidate(), before, 'the candidate the tool checked is still current');
+      const originalBuild = fs.readFileSync(path.join(f.root, buildInput), 'utf8');
+      const changedBuild = JSON.parse(originalBuild);
+      changedBuild.app.products[0].compatibleSdkVersion = '5.0.0(12)';
+      f.write(buildInput, JSON.stringify(changedBuild));
+      assert(!workUnitToolCurrent(f.root, f.framework, ut), 'a change to effective configuration still invalidates the execution');
+      f.write(buildInput, originalBuild);
       // The managed debug compile regenerates the profile back (run e28ffd i12) without reporting its own targets as changed.
       const compiled = await room.tool('compile', 'independent-compile');
       assert(fs.readFileSync(path.join(f.root, generated), 'utf8').includes("'debug'"), 'the compile rewrote a file outside its targets');
@@ -371,6 +785,8 @@ exports.runRequestTests = ctx => {
       const again = await room.tool('ut', 'independent-ut-again');
       assert(again.executed && again.successful, again.detail);
       // A product source the tool changes still voids it, and the reason reaches the result, not only the log.
+      fs.appendFileSync(path.join(f.root, room.testFile), '\n// A new selected test revision requires an actual run.\n');
+      assert(!workUnitToolCurrent(f.root, f.framework, again), 'an edit to the selected test still invalidates the execution');
       process.env.MAISON_FIXTURE_UT_EDITS = target;
       try {
         const edited = await room.tool('ut', 'independent-ut-source');
@@ -383,6 +799,10 @@ exports.runRequestTests = ctx => {
       f.write(generated, debug + 'export const AUTHORED = 2;\n');
       assert.notEqual(candidate(), authored, 'a non-generated file of that name is a candidate byte');
       assert(authorToolTargets(f.root, events).includes(generated), 'and a tool target');
+      const authoredMode = await room.tool('ut', 'independent-ut-real-buildprofile', expandedTargets);
+      const authoredStart = events.find(event => event.type === 'harness_start' && event.invoke_id === authoredMode.invoke_id) as { work_unit_subject?: { targets: string[] } };
+      assert(authoredStart.work_unit_subject?.targets.includes(generated), 'non-generated bytes with the same name remain signed');
+      assert(!authoredMode.successful, 'the actual rewrite of non-generated source cannot count as current evidence');
       // A profile without the hook keeps the generated file; the ignored intermediates stay out whatever the profile.
       f.write('framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'observed device test',
         project_profile: { name: 'generic' }, features_dir: 'doc/features' }));

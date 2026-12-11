@@ -5,7 +5,6 @@ import {
   classifySourceDrift,
 } from '../../scripts/utils/mutation-authorization';
 import { resolveFrozenManifestHash } from '../../scripts/goal-runner';
-import { evaluateUpstreamViews } from '../../scripts/utils/upstream-verdict-gate';
 import type { UnitCaseResult } from '../run-unit';
 
 const cases: Array<{ name: string; run: () => void }> = [];
@@ -64,16 +63,6 @@ test('resolveFrozenManifestHash：首个 run_start 锚定；resume 不换锚', (
   ];
   assert(resolveFrozenManifestHash(events, 'H-NOW') === 'H-FIRST', '首锚优先');
   assert(resolveFrozenManifestHash([], 'H-NOW') === 'H-NOW', '无先例用当前');
-});
-
-test('环境层：ut FAIL + device_locked 指引修环境而非改码', () => {
-  const violations = evaluateUpstreamViews([{
-    phase: 'ut', summaryExists: true, verdictReadable: true, verdict: 'FAIL',
-    blockerIds: [], freshness: 'fresh', environmentFailureCode: 'device_locked',
-  }]);
-  assert(violations.length === 1, 'FAIL 仍须拦截');
-  assert(violations[0].reason.includes('请人解锁真机'), violations[0].reason);
-  assert(violations[0].reason.includes('不要尝试自行解锁设备'), violations[0].reason);
 });
 
 export function runAll(): UnitCaseResult[] {

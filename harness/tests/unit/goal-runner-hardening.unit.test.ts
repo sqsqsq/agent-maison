@@ -191,7 +191,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         currentHash: 'h2',
         birthFields: birth,
         overrides: { 'override-manifest': true, 'override-start': false, 'override-end': false },
-        fidelityTransitionFields: new Set<string>(),
       };
       const authorized = resolveManifestDriftDecision(dr);
       assert(authorized.rebaseApplied === true, 'override-manifest 授权须 rebase');
@@ -400,39 +399,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       });
       assert(manifest.start_phase === 'spec', 'start not overridden without flag');
       assert(manifest.end_phase === 'ut', 'end overridden with flag');
-    },
-  },
-  {
-    name: 'goal-runner: runHarnessPhase uses async spawn + activeHarnessKill',
-    run: () => {
-      const src = fs.readFileSync(path.join(__dirname, '../../scripts/goal-phase-runtime.ts'), 'utf-8');
-      assert(src.includes('activeHarnessKill'), 'activeHarnessKill variable');
-      assert(src.includes('async function runHarnessPhase'), 'async runHarnessPhase');
-      assert(src.includes('killProcessTree'), 'killProcessTree import');
-      assert(src.includes('createChildSettleWaiter'), 'createChildSettleWaiter import');
-      assert(src.includes('spawn('), 'spawn for harness child');
-      const fn = /async function runHarnessPhase[\s\S]*?\n}/.exec(src)?.[0] ?? '';
-      assert(fn.includes('const child = spawn('), 'the harness itself must spawn asynchronously');
-      const synchronousProbes = fn.match(/spawnSync\([^\n]*/g) ?? [];
-      assert(synchronousProbes.every(call => call.includes("spawnSync('ps',") && call.includes('timeout: 5000')), 'only the bounded POSIX process identity probe may be synchronous');
-    },
-  },
-  {
-    // P0-4 复审修复回归（codex P0/cursor 阻断1）：harness kill 必须与 agent 路径同构——
-    // arm force-settle 先于 killProcessTree，且 POSIX 下 detached 进程组。行为级契约
-    // （armForceSettleAfterKill 在无 exit/close 时按时 resolve）由 agent-invoke-settle
-    // 套件覆盖；此处钉死 harness 段的接线不回退（源结构断言，集成断言见 tasks 7.3b）。
-    name: 'goal-runner: runHarnessPhase 超时路径 arm force-settle + detached（不挂死接线）',
-    run: () => {
-      const src = fs.readFileSync(path.join(__dirname, '../../scripts/goal-phase-runtime.ts'), 'utf-8');
-      const fn = /async function runHarnessPhase[\s\S]*?\n}/.exec(src)?.[0] ?? '';
-      assert(fn.includes('settleWaiter.armForceSettleAfterKill()'), 'harness 超时须 arm force-settle（否则杀不掉时 promise 永久悬挂）');
-      assert(
-        /armForceSettleAfterKill\(\);[\s\S]{0,400}?void killProcessTree\(child\.pid\)/.test(fn),
-        'timer 回调内 arm 须先于 kill（与 agent-invoke killTree 同构）',
-      );
-      assert(fn.includes("detached: process.platform !== 'win32'"), 'POSIX 须 detached（process.kill(-pid) 进程组前提）');
-      assert(fn.includes('timedOut'), 'timedOut 结构化结果');
     },
   },
 ];

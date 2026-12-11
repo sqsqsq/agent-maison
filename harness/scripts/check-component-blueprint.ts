@@ -11,7 +11,6 @@ import {
   validateComponentBlueprintRefShape,
 } from './utils/component-blueprint-path';
 import { validateComponentBlueprint, isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './utils/component-blueprint-validator';
-import { profileHasDesignLens } from './utils/blueprint-provider-boundary';
 import { prepareDesignRequest, prepareDesignRequestWithSource, bindDesignRequestBlueprint, createDesignPreparationWrite, readDesignGoalOrigin, requestTestingScope, type DesignPreparationWrite } from './utils/automatic-request';
 import { parseUserDeadlineAt } from './utils/goal-manifest';
 import { enumerateCanonicalChangeUnitIds } from './utils/change-unit-path';
@@ -22,7 +21,6 @@ import { resolveProbeFrameworkRoot } from '../repo-layout';
 import { deriveContentImpact } from './utils/content-impact';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
-import { loadFrameworkConfig } from '../config';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './utils/design-extension-preparation';
 import { inspectBlueprintReview, materializeBlueprintReview } from './utils/blueprint-review-materialization';
 import { describeDesignPublication, designPublicationSummary } from './utils/design-publication';
@@ -65,13 +63,6 @@ interface CliArgs {
 
 
 export function checkCanonicalComponentBlueprint(projectRoot: string, blueprintId: string, context: ComponentBlueprintValidationContext = {}) {
-  const profile = loadFrameworkConfig(projectRoot).project_profile.name;
-  if (!profileHasDesignLens(profile)) {
-    throw new ComponentBlueprintResolutionError(
-      'blueprint_design_lens_unsupported',
-      `project_profile=${profile} 缺少 design lens（当前仅 hmos-app 支持 App 部件蓝图）；需由该 profile 的独立变更补齐 lens。`,
-    );
-  }
   // M5A：身份失败（path↔yaml blueprint_id 不一致等）原样抛 ComponentBlueprintResolutionError，
   // 由 CLI catch 出口统一报错码/诊断；不构造伪造的成功形状（review 2026-08-22）。
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
@@ -392,7 +383,6 @@ async function main(): Promise<void> {
     try { const raw = loadCanonicalBlueprint(root, args.blueprint).blueprint; shortShaped = fullFields.some(field => raw[field] === undefined); } catch { /* Explicit first-check preparation can still publish readable source refs before the blueprint exists. */ }
     const wantsContext = Boolean(args['session-ref'] || args['request-file'] || args['prepare-source'] || args['report-dir'] || args.target || shortShaped);
     if (wantsContext) {
-      if (!profileHasDesignLens(loadFrameworkConfig(root).project_profile.name)) throw new ComponentBlueprintResolutionError('blueprint_design_lens_unsupported', '当前profile没有已支持的design lens。');
       const requestOptions = { projectRoot: root, frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname),
         blueprintId: args.blueprint, sessionRef: args['session-ref'], requestFile: args['request-file'], reportDir: args['report-dir'],
         targets: argumentList(args.target), requirementSources: argumentList(args['requirement-source']) };

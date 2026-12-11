@@ -26,6 +26,7 @@ import { writeLivenessBeacon, readLivenessBeacon, assessLivenessBeacon } from '.
 import { defaultProcessProbe } from '../../scripts/utils/device-session';
 import { superviseRun } from '../../scripts/utils/goal-supervisor';
 import { __testing_main as superviseMain, __testing_setRunnerScript } from '../../scripts/goal-supervise';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 
 function assert(condition: unknown, message: string): void {
   if (!condition) throw new Error(message);
@@ -34,6 +35,7 @@ function assert(condition: unknown, message: string): void {
 interface TestCase { name: string; run: () => Promise<void> | void }
 
 const RUN_ID = '20260802T120000Z-killrec';
+const FEATURE = 'tool-recovery';
 
 /** 起一个真子进程并等它就绪；返回 pid。自带自杀兜底，绝不把测试挂死。 */
 async function spawnVictim(): Promise<{ pid: number; kill: () => void }> {
@@ -70,15 +72,12 @@ function writeBeaconFor(root: string, reportDir: string, pid: number): void {
   });
 }
 
-function tmpRun(): { root: string; reportDir: string; cleanup: () => void } {
+function tmpRun(): { root: string; reportDir: string; birth: string; cleanup: () => void } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kill-recovery-'));
-  const reportDir = 'doc/features/bc-openCard/goal-runs/' + RUN_ID;
-  const runDir = path.join(root, reportDir);
-  fs.mkdirSync(runDir, { recursive: true });
-  fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify({
-    run_id: RUN_ID,
-    report_dir: reportDir,
-  }), 'utf-8');
+  const { manifest, runDir } = prepareInitialDesignRun({ projectRoot: root, frameworkRoot: path.resolve(__dirname, '../../..'), feature: FEATURE,
+    runId: RUN_ID, adapter: 'generic', requirement: '完成原请求并核验结果。' });
+  const reportDir = manifest.report_dir;
+  const birth = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8');
   fs.writeFileSync(path.join(runDir, 'run-control.json'), JSON.stringify({
     schema: 'run-control@1',
     run_id: RUN_ID,
@@ -89,7 +88,7 @@ function tmpRun(): { root: string; reportDir: string; cleanup: () => void } {
     },
     updated_at: new Date().toISOString(),
   }, null, 2) + '\n', 'utf-8');
-  return { root, reportDir, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, reportDir, birth, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
 const cases: TestCase[] = [
@@ -131,7 +130,7 @@ const cases: TestCase[] = [
     name: '生产链真跑（CLI --dry-run）：强杀后 supervisor 判定 resume；进程活着时判定不介入',
     run: async () => {
       if (process.platform !== 'win32') return;
-      const { root, reportDir, cleanup } = tmpRun();
+      const { root, reportDir, birth, cleanup } = tmpRun();
       const victim = await spawnVictim();
       const eventsPath = path.join(root, reportDir, 'events.jsonl');
       const cli = path.resolve(__dirname, '..', '..', 'scripts', 'goal-supervise.ts');
@@ -139,7 +138,7 @@ const cases: TestCase[] = [
       const runCli = (): { out: string; code: number | null } => {
         const r = spawnSync(
           process.execPath,
-          [tsNode, cli, '--feature', 'bc-openCard', '--run-id', RUN_ID, '--dry-run',
+          [tsNode, cli, '--feature', FEATURE, '--run-id', RUN_ID, '--dry-run',
            '--project-root', root],
           { cwd: root, encoding: 'utf-8', timeout: 120_000, windowsHide: true,
             env: { ...process.env, TS_NODE_TRANSPILE_ONLY: '1' } },
@@ -150,7 +149,7 @@ const cases: TestCase[] = [
         // run 处于「框架正在保守恢复」的状态
         fs.writeFileSync(
           eventsPath,
-          [
+          birth + [
             JSON.stringify({ ts: new Date().toISOString(), type: 'run_start' }),
             JSON.stringify({
               ts: new Date().toISOString(), type: 'phase_backtrack_requested',
@@ -194,7 +193,7 @@ const cases: TestCase[] = [
     name: '非 dry-run 真拉起：先记账→真 spawn→新进程写出新 beacon→二次判定收敛为不介入',
     run: async () => {
       if (process.platform !== 'win32') return;
-      const { root, reportDir, cleanup } = tmpRun();
+      const { root, reportDir, birth, cleanup } = tmpRun();
       const runDirAbs = path.join(root, reportDir);
       const eventsPath = path.join(runDirAbs, 'events.jsonl');
       const victim = await spawnVictim();
@@ -202,7 +201,7 @@ const cases: TestCase[] = [
       try {
         fs.writeFileSync(
           eventsPath,
-          [
+          birth + [
             JSON.stringify({ ts: new Date().toISOString(), type: 'run_start' }),
             JSON.stringify({
               ts: new Date().toISOString(), type: 'phase_backtrack_requested',
@@ -256,7 +255,7 @@ const cases: TestCase[] = [
           __testing_setRunnerScript(stub);
           process.env.TS_NODE_TRANSPILE_ONLY = '1'; // 替身在临时工程里，无 tsconfig
           process.argv = [
-            'node', 'goal-supervise.ts', '--feature', 'bc-openCard',
+            'node', 'goal-supervise.ts', '--feature', FEATURE,
             '--run-id', RUN_ID, '--project-root', root,
           ];
           code = await superviseMain();
@@ -281,7 +280,7 @@ const cases: TestCase[] = [
           childArgv[childArgv.indexOf('--resume') + 1] === RUN_ID,
           `拉起指令没带对 run：${JSON.stringify(childArgv)}`,
         );
-        assert(childArgv[childArgv.indexOf('--feature') + 1] === 'bc-openCard', `feature 未透传：${childArgv}`);
+        assert(childArgv[childArgv.indexOf('--feature') + 1] === FEATURE, `feature 未透传：${childArgv}`);
         assert(childArgv.includes('--detach'), `未带 --detach，supervisor 退出会带走 run：${childArgv}`);
 
         const lines = fs.readFileSync(eventsPath, 'utf-8').trim().split('\n')
@@ -328,13 +327,13 @@ const cases: TestCase[] = [
     name: '拉起失败保留真实审计；同异常未变时不再盲拉原run',
     run: async () => {
       if (process.platform !== 'win32') return;
-      const { root, reportDir, cleanup } = tmpRun();
+      const { root, reportDir, birth, cleanup } = tmpRun();
       const eventsPath = path.join(root, reportDir, 'events.jsonl');
       const victim = await spawnVictim();
       try {
         fs.writeFileSync(
           eventsPath,
-          JSON.stringify({ ts: new Date().toISOString(), type: 'run_start' }) + '\n',
+          birth + JSON.stringify({ ts: new Date().toISOString(), type: 'run_start' }) + '\n',
           'utf-8',
         );
         writeBeaconFor(root, reportDir, victim.pid);
@@ -347,7 +346,7 @@ const cases: TestCase[] = [
           // 指向一个根本不存在的 runner：spawn 在 OS 层成功、子进程随即失败退出
           __testing_setRunnerScript(path.join(root, 'no-such-runner.ts'));
           process.argv = [
-            'node', 'goal-supervise.ts', '--feature', 'bc-openCard',
+            'node', 'goal-supervise.ts', '--feature', FEATURE,
             '--run-id', RUN_ID, '--project-root', root,
           ];
           code = await superviseMain();

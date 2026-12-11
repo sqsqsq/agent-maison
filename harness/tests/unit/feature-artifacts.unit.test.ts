@@ -14,7 +14,6 @@ import * as path from 'path';
 
 import { clearFrameworkConfigCache } from '../../config';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { checkDesignToCode } from '../../scripts/check-coding';
 import type { CheckContext } from '../../scripts/utils/types';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 
@@ -146,20 +145,19 @@ const cases: Case[] = [
     run: () => withTmpProject(root => {
       const feature = 'alt-feature';
       const altFeatures = path.join(root, 'alt', 'features');
-      writeFile(path.join(altFeatures, feature, 'spec', 'spec.md'), 'prd\n');
-      writeFile(path.join(altFeatures, feature, 'acceptance.yaml'), 'criteria: []\n');
+      writeFile(path.join(altFeatures, feature, 'review', 'review-report.md'), 'review result\n');
 
       const loader = new SpecLoader(root, undefined, altFeatures);
       assertEq(loader.listAvailableFeatures(), [feature], '自定义 featuresDir 下列出 feature');
 
-      const inspection = loader.inspectFeatureArtifacts(feature, 'spec');
-      assertEq(inspection.verdict, 'ok', 'canonical PRD 在 alt/features 下应识别为存在');
-      assertEq(inspection.missingRequiredFiles, [], '不应缺 PRD/acceptance');
+      const inspection = loader.inspectFeatureArtifacts(feature);
+      assertEq(inspection.verdict, 'ok', '自定义目录中的当前请求应可定位');
+      assertEq(inspection.missingRequiredFiles, [], '当前请求目录不依赖旧阶段文稿');
 
-      const prd = loader.loadFeatureDoc(root, feature, 'spec.md');
-      if (prd !== 'prd\n') {
-        throw new Error(`loadFeatureDoc 应从 alt/features 读取 PRD，got: ${JSON.stringify(prd)}`);
-      }
+      const report = loader.loadFeatureDoc(root, feature, 'review/report.md');
+      assertEq(report, null, '不猜测其它同目录文件名');
+      assertEq(loader.loadFeatureDoc(root, feature, 'review-report.md'), 'review result\n', '从自定义位置读取实际结果');
+
     }),
   },
   {
@@ -396,148 +394,6 @@ const cases: Case[] = [
         `越界/绝对/缺失三类全留痕（feature_spec_shape 结构化 BLOCKER 消费）: ${joined}`,
       );
       assertEq(/越出宿主根|越界|不得包含|相对 project-root/.test(joined), true, `留痕可行动: ${joined}`);
-    }),
-  },
-  {
-    name: 'P0-2 第五轮复审: plan_to_code 空集不再真空 PASS（条目存在但 0 key_files → BLOCKER FAIL）',
-    run: () => withTmpProject(root => {
-      const feature = 'bc-open';
-      writeFile(
-        path.join(root, 'doc', 'features', feature, 'contracts.yaml'),
-        ['feature: bc-open', 'prd_to_code_traceability:', '  - prd_id: AC-1'].join('\n'),
-      );
-      const loader = new SpecLoader(root);
-      const spec = loader.loadFeatureSpec(feature);
-      const ctx = {
-        phase: 'coding',
-        feature,
-        projectRoot: root,
-        featureSpec: spec,
-        phaseRule: { phase: 'coding', traceability_checks: { plan_to_code: { description: 'plan_to_code' } } },
-      } as unknown as CheckContext;
-      const r = checkDesignToCode(ctx);
-      const hit = r.find(x => x.id === 'plan_to_code');
-      if (!hit) throw new Error(JSON.stringify(r));
-      assertEq(hit.status, 'WARN', `07-13 形态（15 条全缺 key_files）不得再"全部 0 个关键文件均存在"假 PASS: ${JSON.stringify(hit)}`);
-      assertEq(/未映射 key_files/.test(hit.details ?? ''), true, '报错须可行动');
-    }),
-  },
-  {
-    name: 'plan_to_code 预测定位缺席需披露，不能冒充实现完成',
-    run: () => withTmpProject(root => {
-      const feature = 'bc-open';
-      writeFile(path.join(root, 'src', 'ok.ets'), 'export {}');
-      writeFile(
-        path.join(root, 'doc', 'features', feature, 'contracts.yaml'),
-        [
-          'feature: bc-open',
-          'prd_to_code_traceability:',
-          '  - prd_id: AC-empty',
-          '    key_files: []',
-          '  - prd_id: AC-ok',
-          '    key_files: ["src/ok.ets"]',
-        ].join('\n'),
-      );
-      const loader = new SpecLoader(root);
-      const spec = loader.loadFeatureSpec(feature);
-      const ctx = {
-        phase: 'coding',
-        feature,
-        projectRoot: root,
-        featureSpec: spec,
-        phaseRule: { phase: 'coding', traceability_checks: { plan_to_code: { description: 'plan_to_code' } } },
-      } as unknown as CheckContext;
-      const r = checkDesignToCode(ctx);
-      const hit = r.find(x => x.id === 'plan_to_code');
-      if (!hit) throw new Error(JSON.stringify(r));
-      assertEq(hit.status, 'WARN', `部分条目空 key_files 不得被合法条目掩护 PASS: ${JSON.stringify(hit)}`);
-      assertEq(/AC-empty/.test(hit.details ?? ''), true, `须点名空条目 prd_id: ${hit.details}`);
-      assertEq(/1\/2/.test(hit.details ?? ''), true, `须给出空/总计数: ${hit.details}`);
-    }),
-  },
-  {
-    name: 'P0-2 第七轮复审: plan_to_code 伪造路径四件套（""/"."/目录/越根）→ BLOCKER FAIL 非内部错误',
-    run: () => withTmpProject(root => {
-      const feature = 'bc-open';
-      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-      const mkCtx = (keyFilesYaml: string): CheckContext => {
-        writeFile(
-          path.join(root, 'doc', 'features', feature, 'contracts.yaml'),
-          ['feature: bc-open', 'prd_to_code_traceability:', '  - prd_id: AC-1', `    key_files: ${keyFilesYaml}`].join('\n'),
-        );
-        clearFrameworkConfigCache();
-        return {
-          phase: 'coding',
-          feature,
-          projectRoot: root,
-          featureSpec: new SpecLoader(root).loadFeatureSpec(feature),
-          phaseRule: { phase: 'coding', traceability_checks: { plan_to_code: { description: 'plan_to_code' } } },
-        } as unknown as CheckContext;
-      };
-      for (const [yaml, label] of [
-        ['[""]', '空串'],
-        ['["."]', '"." 指向 projectRoot'],
-        ['["src"]', '目录'],
-        ['["../outside.ets"]', '越根'],
-      ] as const) {
-        const r = checkDesignToCode(mkCtx(yaml));
-        const hit = r.find(x => x.id === 'plan_to_code');
-        assertEq(hit?.status, 'FAIL', `${label} 不得 PASS（伪造追溯）: ${JSON.stringify(hit)}`);
-        assertEq(hit?.severity, 'BLOCKER', `${label} 须 BLOCKER`);
-      }
-    }),
-  },
-  {
-    name: 'P0-2 第七轮复审: 缺失/空白 prd_id 的条目 → BLOCKER FAIL（无法追溯到任何 PRD）',
-    run: () => withTmpProject(root => {
-      const feature = 'bc-open';
-      writeFile(path.join(root, 'src', 'ok.ets'), 'export {}');
-      const cases = [
-        ['  - key_files: ["src/ok.ets"]', '缺失 prd_id'],
-        ['  - prd_id: ""\n    key_files: ["src/ok.ets"]', '空串 prd_id'],
-        ['  - prd_id: "   "\n    key_files: ["src/ok.ets"]', '纯空格 prd_id'],
-      ] as const;
-      for (const [entryYaml, label] of cases) {
-        writeFile(
-          path.join(root, 'doc', 'features', feature, 'contracts.yaml'),
-          ['feature: bc-open', 'prd_to_code_traceability:', entryYaml].join('\n'),
-        );
-        clearFrameworkConfigCache();
-        const ctx = {
-          phase: 'coding',
-          feature,
-          projectRoot: root,
-          featureSpec: new SpecLoader(root).loadFeatureSpec(feature),
-          phaseRule: { phase: 'coding', traceability_checks: { plan_to_code: { description: 'plan_to_code' } } },
-        } as unknown as CheckContext;
-        const r = checkDesignToCode(ctx);
-        const hit = r.find(x => x.id === 'plan_to_code');
-        assertEq(hit?.status, 'FAIL', `${label} 不得 PASS: ${JSON.stringify(hit)}`);
-        assertEq(/prd_id/.test(hit?.details ?? ''), true, `${label} 报错须指向 prd_id`);
-      }
-    }),
-  },
-  {
-    name: 'P0-2 第六轮复审: plan_to_code 全条目有 key_files 且文件存在 → PASS（防过严回归）',
-    run: () => withTmpProject(root => {
-      const feature = 'bc-open';
-      writeFile(path.join(root, 'src', 'ok.ets'), 'export {}');
-      writeFile(
-        path.join(root, 'doc', 'features', feature, 'contracts.yaml'),
-        ['feature: bc-open', 'prd_to_code_traceability:', '  - prd_id: AC-ok', '    key_files: ["src/ok.ets"]'].join('\n'),
-      );
-      const loader = new SpecLoader(root);
-      const spec = loader.loadFeatureSpec(feature);
-      const ctx = {
-        phase: 'coding',
-        feature,
-        projectRoot: root,
-        featureSpec: spec,
-        phaseRule: { phase: 'coding', traceability_checks: { plan_to_code: { description: 'plan_to_code' } } },
-      } as unknown as CheckContext;
-      const r = checkDesignToCode(ctx);
-      const hit = r.find(x => x.id === 'plan_to_code');
-      assertEq(hit?.status, 'PASS', `合法追溯不得误伤: ${JSON.stringify(hit)}`);
     }),
   },
   {

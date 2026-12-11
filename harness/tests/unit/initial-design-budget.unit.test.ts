@@ -16,7 +16,6 @@ import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-r
 import { readSupersededAncestorRuns, loadEventsJsonlStrict, partitionExecutionSessions, type GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit, enumerateCanonicalChangeUnits } from '../../scripts/utils/change-unit-path';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
-import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
 import { fixture } from './blueprint-skill-projection.unit.test';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -30,7 +29,7 @@ const requirement = '按已批准账目设计完成本次交付，并保留原�
 type Family = ReturnType<typeof fixture> & { original: InitialDesignGoalManifest };
 
 function withFamily(run: (family: Family) => void, turns = 20,
-  originalInputs: Partial<Pick<InitialDesignGoalManifest, 'adapter_model_pin' | 'visual_provider_pin' | 'fidelity' | 'requirement_source_files' | 'user_deadline_at'>> = {}): void {
+  originalInputs: Partial<Pick<InitialDesignGoalManifest, 'adapter_model_pin' | 'requirement_source_files' | 'user_deadline_at'>> = {}): void {
   const project = fixture();
   try {
     const original = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'original-request', adapter: 'claude', requirement,
@@ -87,8 +86,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
   ...[20, 60].map(turns => ({
     name: `f3b8e6a1 legacy quota input ${turns}: public child birth preserves real request pins and deadline without writing an allowance`,
     run() { withFamily(family => {
-      prepareFeatureScopeCandidate({ projectRoot: family.root, frameworkRoot: FRAMEWORK, feature: family.feature,
-        completionTarget: 'request', requestedResults: ['review'], requestedPhases: ['review'], requirement });
       const prepared = prepareGoalModeRun({ projectRoot: family.root, frameworkRoot: FRAMEWORK, feature: family.feature,
         runId: 'public-child', adapter: 'claude', requirement,
         deliveryOrigin: { feature: family.original.feature, run_id: family.original.run_id } });
@@ -100,8 +97,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
         assert.deepEqual(manifest.requirement_source_files, family.original.requirement_source_files);
         assert.equal(manifest.adapter, family.original.adapter);
         assert.deepEqual(manifest.adapter_model_pin, family.original.adapter_model_pin);
-        assert.deepEqual(manifest.visual_provider_pin, family.original.visual_provider_pin);
-        assert.equal(manifest.fidelity, family.original.fidelity);
         assert.equal(manifest.user_deadline_at, family.original.user_deadline_at);
         assert.equal(manifest.budget, undefined);
         assert.equal(manifest.unattended?.timeout_seconds, undefined);
@@ -124,7 +119,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       assert.equal(current.budget, undefined, 'a fresh child has no default quota');
       assert.equal(readOriginalDeliveryActivity(family.root, current, EPOCH + MINUTE)!.calls, 0);
     }, turns, { adapter_model_pin: { adapter: 'claude', value: 'claude-opus-5-5' },
-      visual_provider_pin: { adapter: 'claude', model: 'claude-opus-5-5' }, fidelity: 'reference_only',
       requirement_source_files: ['requirements/ledger.md'], user_deadline_at: at(120) }); },
   })),
   {

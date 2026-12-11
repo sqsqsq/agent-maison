@@ -37,10 +37,6 @@ function executableCode(file: string): string {
 }
 
 const RUN_PROVIDER = path.join(__dirname, '..', '..', 'providers', 'device-test-run.ts');
-const CHECK_TESTING = path.join(
-  __dirname, '..', '..', '..', '..', '..', 'harness', 'scripts', 'check-testing.ts',
-);
-
 export function runAll(): UnitCaseResult[] {
   const results: UnitCaseResult[] = [];
 
@@ -69,26 +65,6 @@ export function runAll(): UnitCaseResult[] {
     assert(
       !/tracePath: null,\s*\n\s*trace: null,/.test(branch![0]),
       '不得再返回 trace: null',
-    );
-  });
-
-  run(results, 'P1：check-testing 把 device_locked 归 externalBlocked/device_blocked', () => {
-    const code = executableCode(CHECK_TESTING);
-    assert(
-      /const deviceLocked = !!systemSetup \|\| run\.trace\?\.run_failure_kind === 'device_locked';/.test(code),
-      'check-testing 须读 run_failure_kind',
-    );
-    assert(
-      /blocking_class: deviceLocked \? 'externalBlocked' : 'device_toolchain'/.test(code),
-      '锁屏须归 externalBlocked，其余仍是 device_toolchain',
-    );
-    assert(
-      /\.\.\.\(deviceLocked \? \{ failure_kind: 'device_blocked' \} : \{\}\)/.test(code),
-      '须带 failure_kind=device_blocked（goal 据此归 external_block）',
-    );
-    assert(
-      /人工解锁设备后重跑/.test(code),
-      '指引须指向"人解锁"，而不是查签名/环境',
     );
   });
 

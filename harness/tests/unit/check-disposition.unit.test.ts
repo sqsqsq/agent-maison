@@ -194,40 +194,6 @@ function productionSamples(): Array<{ label: string; checks: CheckResult[] }> {
   assert(compile.some(c => c.id === 'coding_compile' && c.status === 'FAIL'), JSON.stringify(compile.map(c => c.id)));
   out.push({ label: '常量 id', checks: compile });
 
-  // runner 的致命失败 id（`runner_${stage}_failed`）
-  const { failScriptReportWithFatalError } = require('../../scripts/utils/report-generator') as typeof import('../../scripts/utils/report-generator');
-  const runnerRoot = mkTmp('runner');
-  const fatal = failScriptReportWithFatalError(
-    {
-      phase: 'coding', feature: 'f', timestamp: '', project_root: runnerRoot, assurance: 'not_applicable',
-      capability_resolutions: [], capability_resolution_contract_fingerprint: null, checks: [],
-      summary: { total: 0, pass: 0, fail: 0, warn: 0, skip: 0, blockers: 0, verdict: 'PASS' },
-    },
-    'assemble_ai_prompt',
-    new Error('boom'),
-    runnerRoot,
-  );
-  assert(fatal.checks.some(c => c.id === 'runner_assemble_ai_prompt_failed'), JSON.stringify(fatal.checks.map(c => c.id)));
-  out.push({ label: 'runner 致命失败 id', checks: fatal.checks });
-
-  // testing 失败路由的动态 id（`testing_failure_routing_${case}_${step}`）
-  const { __testing_checkHylyreFailureRouting } = require('../../scripts/check-testing') as typeof import('../../scripts/check-testing');
-  const { parseHylyreTrace } = require('../../../profiles/hmos-app/harness/providers/device-test-run') as typeof import('../../../profiles/hmos-app/harness/providers/device-test-run');
-  const traceRoot = mkTmp('trace');
-  const golden = path.join(FRAMEWORK_ROOT, 'profiles/hmos-app/vendor/hylyre/src/hylyre/contracts/golden/trace/valid/bc-opencard-1.json');
-  const tracePath = write(traceRoot, 'trace.json', fs.readFileSync(golden, 'utf-8'));
-  const routed = __testing_checkHylyreFailureRouting(
-    { projectRoot: traceRoot, feature: 'f', phase: 'testing', frameworkRoot: FRAMEWORK_ROOT } as never,
-    parseHylyreTrace(tracePath),
-    null,
-    null,
-  );
-  assert(
-    routed.some(c => c.id.startsWith('testing_failure_routing_') && c.id !== 'testing_failure_routing_protocol'),
-    JSON.stringify(routed.map(c => c.id)),
-  );
-  out.push({ label: 'testing 动态 id', checks: routed });
-
   // 同一检查的非阻断声明：MAJOR 失败、阻断跳过、阻断警告都不阻断
   out.push({
     label: '非阻断声明',
@@ -342,40 +308,6 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'A3 动态族：前缀覆盖已有检查、覆盖多个生产点、与其它条目重叠时变红；单一生产点放行',
-    run: () => {
-      // 真实例：testing 失败路由的前缀会吞掉已有的 testing_failure_routing_protocol
-      const sources = readProductionSources();
-      const baseline = loadBaseline();
-      const tooWide = validateDispositionTable(
-        [{ match: { prefix: 'testing_failure_routing_', producer: 'harness/scripts/check-testing.ts' }, protects: 'ledger_shape', basis: 't', consequence: 'c' }],
-        baseline,
-        sources,
-      );
-      assert(tooWide.some(p => p.includes('前缀过宽') && p.includes('testing_failure_routing_protocol')), tooWide.join('\n'));
-
-      const root = mkTmp('a3');
-      const fam = (file: string) => write(root, file, "export const f = (x: string) => ({ id: `famx_${x}`, category: 'structure', description: 'd', severity: 'BLOCKER', status: 'FAIL', details: 'x' });\n");
-      fam('harness/scripts/one.ts');
-      const tmpSources = () => readProductionSources(root);
-      const entry: DispositionEntry = { match: { prefix: 'famx_', producer: 'harness/scripts/one.ts' }, protects: 'ledger_shape', basis: 't', consequence: 'c' };
-      assert.deepStrictEqual(validateDispositionTable([entry], buildBaseline(tmpSources()), tmpSources()), []);
-      const wrongProducer = validateDispositionTable([{ ...entry, match: { prefix: 'famx_', producer: 'harness/scripts/two.ts' } }], buildBaseline(tmpSources()), tmpSources());
-      assert(wrongProducer.some(p => p.includes('一个族只对应一个生产点')), wrongProducer.join('\n'));
-      fam('harness/scripts/two.ts');
-      const multi = validateDispositionTable([entry], buildBaseline(tmpSources()), tmpSources());
-      assert(multi.some(p => p.includes('一个族只对应一个生产点') && p.includes('2 处')), multi.join('\n'));
-      const overlap = validateDispositionTable(
-        [entry, { match: { id: 'famx_special' }, protects: 'product_truth', basis: 't', consequence: 'c' }],
-        buildBaseline(tmpSources()),
-        tmpSources(),
-      );
-      assert(overlap.some(p => p.includes('重叠')), overlap.join('\n'));
-      const noOwner = validateDispositionTable([{ match: { id: 'x_only' }, protects: 'result_basis', basis: 't', consequence: 'c' }], buildBaseline(tmpSources()), tmpSources());
-      assert(noOwner.some(p => p.includes('责任方')), noOwner.join('\n'));
-    },
-  },
-  {
     name: 'R2 动态族生产点只数产出检查 id 的表达式：去向表声明与普通引用不计',
     run: () => {
       const root = mkTmp('r2');
@@ -440,13 +372,11 @@ const cases: Array<{ name: string; run: () => void }> = [
             functional: { applicable: true, required_for_release: true, verdict: 'PASS' },
             visual: { applicable: true, required_for_release: true, verdict: 'UNVERIFIED', resolution: { class: 'needs_fix', owner: 'agent' } },
           },
-          openDebt: 2,
         }],
       });
       assert.strictEqual(soft.completionEligible, true, '披露项不得阻断普通完成');
       assert.strictEqual(soft.releaseReady, false, '披露项必须阻断发布');
       assert(soft.disclosed.some(p => p.id === 'quality_axis_verified' && p.affects === 'release'), '视觉轴披露缺失');
-      assert(soft.disclosed.some(p => p.id === 'visual_debt_open'), '开放债务必须保留披露');
 
       const hard = resolveCurrentDisposition({
         endpoint: 'feature-completion',

@@ -1,27 +1,26 @@
+import { CASE_FACTS, captureCaseFacts } from '../device-case-facts';
+import { matchesNativeCaseOriginal, matchesNativeRequestStep } from '../native-request-steps';
 import { effectiveForceDevice } from '../../../../harness/scripts/utils/managed-goal-invocation';
 import * as fs from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
 import { ensureHylyreReady, runHylyreDeviceTest, NATIVE_RESULT_PROTOCOL } from './device-test-run';
 import { parseStepsRunOut } from '../../../../harness/scripts/utils/adhoc-ui-reset-meta';
 import type { StepResultV1, CaseResultV1 } from '../../../../harness/scripts/utils/hylyre-result-protocol';
 import type { RequestCheckContext, CheckResult } from '../../../../harness/scripts/utils/types';
 import type { NormalizedDeviceTestCase } from '../../../../harness/scripts/utils/device-test-case-kernel';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, requestDevicePlanProblems } from '../../../../harness/scripts/utils/derived-hylyre-plan';
-import { applyPhaseEntryDeviceGate, selectDeviceExecutionTarget } from '../../../../harness/scripts/utils/device-readiness-gate';
+import { applyFrozenDeviceEnv, applyPhaseEntryDeviceGate, selectDeviceExecutionTarget } from '../../../../harness/scripts/utils/device-readiness-gate';
 import { dispatchDeviceTestInstall } from '../../../../harness/capability-registry';
 import type { DeviceTestInstallResult } from './device-test-install';
 import { loadAppBundleName, resolveExecutionDeviceIdentity } from '../hdc-runner';
-import { computeHapSha256Full, installedHapDigest, probeInstalledHaps } from '../build-fingerprint';
+import { computeHapSha256Full, installedHapDigest, probeInstalledHaps, readHapModuleIdentity } from '../build-fingerprint';
 import { resolveHylyreToolConfig } from '../../../../harness/config';
 import { findSameInvocationFailure, decideReuse, startExecutionKeyRun, writeExecutionKeyRecord, freezeRunArtifacts, restoreFrozenRunArtifacts, sha256Text, computeExecutionKey, type ExecutionKeyInputs } from '../execution-key';
-import { CheckExecutionError } from '../../../../harness/scripts/utils/check-execution';
+import { CheckExecutionError, executeCheck } from '../../../../harness/scripts/utils/check-execution';
 import { resolveAppSnapshotCacheAbs } from '../app-snapshot-warmup';
 import { loadHylyreOutputSchema } from '../../../../harness/scripts/utils/hylyre-contract-schema';
 import { validateLiteSchema } from '../../../../harness/scripts/utils/lite-json-schema';
 import { reduceCase } from '../../../../harness/scripts/utils/hylyre-crossrow-verifier';
-import { resolveHylyreRuntimeWorkDir } from '../hylyre-spawn';
-import { detectDesiredFidelity } from '../../../../harness/scripts/utils/fidelity-shared';
 import { findFilesRecursive } from '../../../../harness/scripts/utils/find-files-recursive';
 import { extractAcceptanceIdRefs } from '../../../../harness/scripts/utils/check-acceptance';
 import { collectRequestDeviceAcceptance } from '../../../../harness/scripts/utils/acceptance-layering';
@@ -32,13 +31,6 @@ import { isBlockingCheck, isRequiredCheckGap } from '../../../../harness/scripts
 import { realProjectPath } from '../../../../harness/scripts/utils/project-relative-path';
 import type { RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
 import { isHvigorBuildSuccessful, listBuildProfileModules } from '../hvigor-runner';
-import { buildHylyreLayoutDumpFn, buildHylyreVisualDiffScreenshotFn } from '../visual-diff-hylyre-screenshot';
-import { flattenLayoutNodes, loadLayoutDumpFile } from '../layout-oracle-check';
-import { readImageDimensions, referenceViewportIncompatible } from '../image-toolkit';
-import { buildVisualProviderReviewPrompt, validateVisualProviderReviewPayload } from '../visual-provider-review';
-import { hashImageFile, invokeVisualProvider, writeVisualProviderInvokeEvent } from '../../../../harness/scripts/utils/visual-provider-invoke';
-import { resolveActiveVisualProvider } from '../../../../harness/scripts/utils/visual-provider-identity';
-import type { ProviderRef } from '../../../../harness/scripts/utils/types';
 
 function reject(details: string, failure_kind?: string, logFile?: string): never {
   throw new CheckExecutionError({ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: failure_kind ? 'SKIP' : 'FAIL', description: '专项设备测试未满足执行条件', details,
@@ -85,91 +77,14 @@ function matchesSource(installed: ReturnType<typeof probeInstalledHaps>, artifac
   return installed?.length === 1 && installed[0].name === artifact.module && installed[0].sha256 === artifact.sha256;
 }
 
-async function reviewCaseImage(ctx: RequestCheckContext, input: {
-  caseId: string; reference: string; sha256: string; expected: string; reportDir: string; device: string; pythonPath: string; provider: ProviderRef;
-  hap: RequestBuildArtifact; installedMatches(): boolean;
-}) {
-  const { caseId, reference, sha256, expected, reportDir, device, pythonPath, provider, hap, installedMatches } = input;
-  const refAbs = realProjectPath(ctx.projectRoot, reference, '本用例原始参考图');
-  const shotAbs = path.join(reportDir, 'visual-screenshot.png');
-  const captureLog = path.join(reportDir, 'visual-screenshot.log');
-  const refHash = hashImageFile(refAbs);
-  if (!refHash || createHash('sha256').update(fs.readFileSync(refAbs)).digest('hex') !== sha256) {
-    return { ok: false, gap: true, detail: '原始参考图已变化或不可读。', paths: [] };
-  }
-  if (!installedMatches()) return { ok: false, gap: true, detail: '设备上无法确认当前候选 HAP。', paths: [] };
-  const { hypiumWorkDir } = resolveHylyreRuntimeWorkDir(ctx.projectRoot, undefined, 'testing', ctx.frameworkRoot, reportDir);
-  const capture = buildHylyreVisualDiffScreenshotFn({ pythonPath, hypiumWorkDir, deviceSn: device, logPath: captureLog })
-    ({ screenId: caseId, destAbs: shotAbs, deviceSn: device });
-  const shotHash = capture.ok ? hashImageFile(shotAbs) : null;
-  const refSize = readImageDimensions(refAbs), shotSize = capture.ok ? readImageDimensions(shotAbs) : null;
-  if (!shotHash || !refSize || !shotSize || referenceViewportIncompatible(refSize, shotSize)) {
-    return { ok: false, gap: true, detail: capture.error ?? '缺少和原始参考图对应的可比设备视口。', paths: [captureLog] };
-  }
-  if (!installedMatches()) return { ok: false, gap: true, detail: '采图窗口的设备包与当前候选失配。', paths: [captureLog, shotAbs] };
-  const targets = [{ screen_id: caseId, refAbs, refHash, shotAbs, shotHash }];
-  const identity = { requireRegionAttest: true, goalBrief: expected };
-  const evidenceDir = path.join(reportDir, 'visual-review');
-  const reviewed = await invokeVisualProvider({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, provider, purpose: 'review',
-    prompt: buildVisualProviderReviewPrompt(targets, identity), imagePaths: [refAbs, shotAbs], invokeId: 'request-pixel-' + caseId, evidenceDir });
-  const invocation = writeVisualProviderInvokeEvent(evidenceDir, reviewed);
-  const originals = [captureLog, shotAbs, ...(invocation ? [invocation] : [])];
-  if (reviewed.outcome !== 'success' || !reviewed.body || hashImageFile(refAbs) !== refHash || hashImageFile(shotAbs) !== shotHash) {
-    return { ok: false, gap: true, detail: reviewed.reason ?? '缺当前同图视觉对照原件。', paths: originals };
-  }
-  if (!installedMatches()) return { ok: false, gap: true, detail: '视觉对照窗口的设备包与当前候选失配。', paths: originals };
-  const response = validateVisualProviderReviewPayload(reviewed.body, { targets, requireRegionAttest: true });
-  if (!response.ok) return { ok: false, gap: true, detail: response.reason, paths: originals };
-  const observed = response.screens[0];
-  const file = path.join(reportDir, 'visual-observation.json');
-  fs.writeFileSync(file, JSON.stringify({ reference, ref_sha256: sha256, screenshot: path.relative(ctx.projectRoot, shotAbs).replace(/\\/g, '/'),
-    screenshot_hash: shotHash, device_serial: device, hap_sha256: hap.sha256, hap_module: hap.module, case_id: caseId, expected, observed }) + '\n');
-  return { ok: !observed.defects.length && !observed.must_fix.length, gap: false, detail: JSON.stringify(observed), paths: [...originals, file] };
-}
-
-const CASE_FACTS = ['ui-dump.json', 'ui-texts.txt', 'screenshot.png', 'facts.log'];
-
-/**
- * Hylyre only hands over device facts: the control tree as captured, its visible texts one per line, and a screenshot.
- * Whether the expected result holds is the caller's judgment; no model is called here. The texts are a plain projection
- * of the same dump so a judgment can cite `ui-texts.txt#<text>`.
- */
-function captureCaseFacts(ctx: RequestCheckContext, reportDir: string, pythonPath: string, device: string | undefined, reused: boolean): string | undefined {
-  const [dump, texts, shot, log] = CASE_FACTS.map(name => path.join(reportDir, name));
-  if (!reused) {
-    const { hypiumWorkDir } = resolveHylyreRuntimeWorkDir(ctx.projectRoot, undefined, 'testing', ctx.frameworkRoot, reportDir);
-    const options = { pythonPath, hypiumWorkDir, deviceSn: device, logPath: log };
-    fs.writeFileSync(log, '');
-    const dumped = buildHylyreLayoutDumpFn(options)({ screenId: 'request-case', destAbs: dump, deviceSn: device });
-    const parsed = dumped.ok ? loadLayoutDumpFile(dump) : null;
-    if (!parsed) return dumped.error ?? '控件树不可读';
-    // The whole screen, not only the app window: a toast or dialog in another window is a fact too.
-    fs.writeFileSync(texts, flattenLayoutNodes(parsed.root).flatMap(({ node }) => node.text.trim()
-      ? [`${node.type}\t${node.bounds ? `[${node.bounds.x1},${node.bounds.y1}][${node.bounds.x2},${node.bounds.y2}]` : ''}\t${node.text.trim()}`] : []).join('\n') + '\n');
-    // The screenshot helps a reader who can see images; the text facts stand without it.
-    buildHylyreVisualDiffScreenshotFn(options)({ screenId: 'request-case', destAbs: shot, deviceSn: device });
-  }
-  return fs.existsSync(dump) && fs.existsSync(texts) ? undefined : '缺本用例结束时的控件树原件';
-}
-
 /** The native steps-file entry has no Feature identity; assertions remain native v1 observations. */
 export async function runRequestTests(ctx: RequestCheckContext) {
-  const spec = ctx.resolvedInputs.values.spec;
-  const intent = ctx.request.requested_result + (spec?.state === 'resolved' && typeof spec.value === 'string' ? '\n' + spec.value : '');
-  const pixel = detectDesiredFidelity(intent).desired === 'pixel_1to1';
-  const visualChecks = ctx.request.managed_tool?.visualChecks ?? [];
-  const visualProvider = pixel && ctx.request.managed_tool ? resolveActiveVisualProvider(ctx.projectRoot, ctx.frameworkRoot).pin : undefined;
-  if (pixel && !visualProvider) reject('pixel fidelity request needs a configured visual provider; native action assertions cannot replace visual evidence', 'capability_missing');
-  if (pixel && !visualChecks.length) reject('pixel fidelity request needs authorized original images mapped to actual device cases', 'verification_evidence_gap');
   const input = ctx.resolvedInputs.values.test_plan;
   const casesInput = ctx.resolvedInputs.values.cases;
   if (input?.state !== 'resolved' || typeof input.value !== 'string' || casesInput?.state !== 'resolved') reject('request testing requires cases and an explicit executable test_plan');
   const problem = requestDevicePlanProblems(input.value)[0];
   if (problem) reject(problem);
   const rows = extractDerivedPlanCases(input.value);
-  if (pixel && visualChecks.some(item => !rows.some(row => row.tc_id === item.caseId))) {
-    reject('pixel fidelity request has a reference without a matching executable case', 'verification_evidence_gap');
-  }
   const blueprint = ctx.request.blueprint;
   const acceptance = new Map(blueprint ? collectRequestDeviceAcceptance(casesInput.value as AcceptanceSpec, blueprint.acceptance_ids).map(item => [item.id.toUpperCase(), item]) : []);
   if (!blueprint) {
@@ -186,7 +101,34 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   });
   const schema = loadHylyreOutputSchema(ctx.frameworkRoot);
   if (!schema.ok) reject(schema.detail, 'framework_bug');
-  const bundleName = loadAppBundleName(ctx.projectRoot, details => reject(details));
+  const observeInstalled = ctx.request.managed_tool?.verifyExisting === true;
+  const authorized = ctx.request.managed_tool?.installedTarget;
+  const sourceScope = ctx.request.managed_tool?.sourceInstallTarget;
+  const scoped = observeInstalled ? authorized : sourceScope;
+  if (observeInstalled && !authorized) reject('原请求缺少可核实的已安装包授权，本次未触发设备操作。', 'verification_evidence_gap');
+  const bundleName = observeInstalled ? authorized!.bundle : loadAppBundleName(ctx.projectRoot, details => reject(details));
+  if (sourceScope && sourceScope.bundle !== bundleName) reject('当前工程应用包不在原用户授权范围内，未安装。', 'verification_evidence_gap');
+  const sourceBound = !observeInstalled && Boolean((blueprint || ctx.request.managed_tool) && ctx.request.origin_request);
+  let source = sourceBound ? requestSourcePackage(ctx) : undefined;
+  const validateSourceScope = (artifact: RequestBuildArtifact | undefined) => {
+    if (!sourceScope) return;
+    const identity = artifact && readHapModuleIdentity(realProjectPath(ctx.projectRoot, artifact.path, 'authorized build HAP'));
+    if (!artifact || !identity || identity.bundle !== sourceScope.bundle || identity.module !== artifact.module) {
+      reject('当前编译原件、签名 HAP 或包标识无法绑定到原覆盖安装授权，未安装。', 'verification_evidence_gap');
+    }
+  };
+  validateSourceScope(source);
+  if (scoped) {
+    const wrongTarget = (value: unknown): boolean => value !== null && typeof value === 'object'
+      && Object.entries(value).some(([key, item]) => /^(?:bundle|bundle_?name|package_?name)$/i.test(key) ? item !== bundleName : wrongTarget(item));
+    if (plans.some(plan => plan.steps.some(wrongTarget))) reject('所选步骤指定了其它应用包，本次未触发设备操作。', 'verification_evidence_gap');
+    const device = selectDeviceExecutionTarget({ projectRoot: ctx.projectRoot, sessionId: 'request-' + ctx.request.request_sha256,
+      ...(scoped.device ? { env: { ...process.env, HARNESS_HDC_TARGET: scoped.device } } : {}) });
+    if (!device || scoped.device && device.target.serial !== scoped.device || scoped.excludedDevices?.includes(device.target.serial)) {
+      reject('原请求允许的设备不可定位，本次未触发设备操作。', 'verification_evidence_gap');
+    }
+    applyFrozenDeviceEnv(process.env, device.env);
+  }
   const inputs: ExecutionKeyInputs = { hap_sha256_full: null, derived_plan_sha256: sha256Text(JSON.stringify(plans.map(plan => ({ id: plan.row.tc_id, steps: plan.steps, expected: plan.row.expected, ...(blueprint ? { acceptance: plan.acceptance } : {}) })))),
     device: process.env.HARNESS_HDC_TARGET?.trim() || null, display_env: '', reset_mode: 'cold_restart', hylyre_version: null,
     manifest_version: null, profile: ctx.resolvedProfile.name, tool_config_sha256: sha256Text(JSON.stringify(resolveHylyreToolConfig(ctx.projectRoot))),
@@ -197,10 +139,11 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const ready = ensureHylyreReady({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot, phase: 'testing', reportDir: runDir });
   if (!ready.ok) reject(ready.errors.map(error => error.message).join('; '), 'capability_missing');
   const identity = resolveExecutionDeviceIdentity();
-  const sourceBound = Boolean((blueprint || ctx.request.managed_tool) && ctx.request.origin_request);
-  let source = sourceBound ? requestSourcePackage(ctx) : undefined;
   const before = probeInstalledHaps(bundleName, identity.device);
   let installedHap = sourceBound ? null : installedHapDigest(before);
+  if (observeInstalled && (!identity.device || identity.device !== process.env.HARNESS_HDC_TARGET || !installedHap)) {
+    reject('无法核实获准设备上已安装对象的包身份，本次未触发设备操作。', 'verification_evidence_gap');
+  }
   if (source && identity.device && matchesSource(before, source)) {
     // A cache hit needs no wake or install. Use the gate's read-only target selection for this lookup.
     const reuseDevice = process.env.HARNESS_HDC_TARGET?.trim() || selectDeviceExecutionTarget({
@@ -218,11 +161,20 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const installArtifacts = sourceBound ? ['hdc-app-install.log', 'device-test-install.meta.json'].map(top =>
     ({ top, frozen: 'frozen.' + top, group: 'execution' as const })) : [];
   const artifacts = [...caseArtifacts.flat(), ...installArtifacts];
+  const hasOriginalCase = (previousRun: string, index: number) => {
+    const caseName = 'case-' + (index + 1);
+    const read = (file: string) => fs.readFileSync(path.join(previousRun, `frozen.${caseName}.${file}`), 'utf8');
+    try {
+      return matchesNativeCaseOriginal(ctx.reportDir, caseName, plans[index].steps,
+        JSON.parse(read('request-steps.json')), JSON.parse(read('device-test-run.meta.json')), read('device-test-run.log'));
+    } catch { return false; }
+  };
   const priorFailure = () => ctx.goalInvocation && record.inputs.device && installedHap
     ? findSameInvocationFailure(ctx.reportDir, record.execution_key, ctx.goalInvocation, { excludeRunDir: runDir,
       artifacts: artifacts.filter(file => !CASE_FACTS.some(name => file.top.endsWith('/' + name))),
       usable: view => {
         for (const [index] of plans.entries()) {
+          if (!hasOriginalCase(view.runDir, index)) return false;
           const file = path.join(view.runDir, 'frozen.case-' + (index + 1) + '.device-test-run.meta.json');
           const meta = JSON.parse(fs.readFileSync(file, 'utf8'));
           if (meta.device_setup || meta.run_failure_kind === 'device_locked') {
@@ -233,16 +185,24 @@ export async function runRequestTests(ctx: RequestCheckContext) {
         return true;
       } }) : null;
   let failedInvocation = priorFailure();
-  const previousCases = (allowSuccess: boolean) => caseArtifacts.map(files => pixel ? null : failedInvocation ??
-    (allowSuccess && installedHap && record.inputs.device && !effectiveForceDevice(ctx.forceDevice, ctx)
-      ? decideReuse(ctx.reportDir, record.execution_key, { artifacts: [...files, ...installArtifacts], excludeRunDir: runDir, invocation: ctx.goalInvocation }).reusable : null));
+  const previousCases = (allowSuccess: boolean) => caseArtifacts.map((files, index) => {
+    if (failedInvocation) return failedInvocation;
+    if (!allowSuccess || !installedHap || !record.inputs.device || effectiveForceDevice(ctx.forceDevice, ctx)) return null;
+    const reuse = decideReuse(ctx.reportDir, record.execution_key, { artifacts: [...files, ...installArtifacts], excludeRunDir: runDir, invocation: ctx.goalInvocation }).reusable;
+    return reuse && hasOriginalCase(reuse.runDir, index) ? reuse : null;
+  });
   let reuseByCase = previousCases(true);
-  if (reuseByCase.some(reuse => !reuse)) {
-    const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'testing', startedBy: 'request-' + ctx.request.request_sha256, log: message => console.error(message) });
+  if (!observeInstalled && reuseByCase.some(reuse => !reuse)) {
+    const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'testing', startedBy: 'request-' + ctx.request.request_sha256,
+      exactTarget: sourceScope?.device, log: message => console.error(message) });
     if (!gate.ok) reject(gate.reason ?? 'device not ready', 'device_blocked');
     const target = process.env.HARNESS_HDC_TARGET?.trim();
     const selected = resolveExecutionDeviceIdentity();
+    if (sourceScope && (target !== sourceScope.device || selected.device !== sourceScope.device)) {
+      reject('设备门结果超出已签发的唯一设备，未安装。', 'verification_evidence_gap');
+    }
     if (sourceBound) source = requestSourcePackage(ctx);
+    validateSourceScope(source);
     const observed = probeInstalledHaps(bundleName, selected.device);
     installedHap = sourceBound ? null : installedHapDigest(observed);
     if (source && target && selected.device === target) {
@@ -250,7 +210,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
       if (!provider || provider === 'none') reject('专项 testing 未配置装机能力', 'capability_missing');
       const install = dispatchDeviceTestInstall(ctx, { projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
         phase: 'testing', reportDir: runDir, hapPath: realProjectPath(ctx.projectRoot, source.path, 'request install HAP'),
-        expectedHapSha256Full: source.sha256 }) as DeviceTestInstallResult;
+        expectedHapSha256Full: source.sha256, ...(sourceScope ? { forbidUninstall: true } : {}) }) as DeviceTestInstallResult;
       if (!install.ok || !install.executed || install.reused || !install.install?.ok || install.install.exitCode !== 0) {
         let failure: string | undefined;
         if (install.ok || install.hapSha256Full && install.hapSha256Full !== source.sha256) failure = 'verification_evidence_gap';
@@ -285,6 +245,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   }
   for (const [index] of plans.entries()) fs.mkdirSync(path.join(runDir, 'case-' + (index + 1)), { recursive: true });
   const checks: CheckResult[] = []; const evidence_paths: string[] = [];
+  const executedCases = new Set<number>();
   const readStep = (value: unknown): StepResultV1 => {
     const issues = validateLiteSchema(value, { $ref: '#/$defs/stepResultV1', $defs: (schema.schema as { $defs?: unknown }).$defs });
     if (issues.length) reject('invalid native request StepResult: ' + JSON.stringify(issues), 'framework_bug');
@@ -292,76 +253,82 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   };
   for (const [caseIndex, plan] of plans.entries()) {
     const reuse = reuseByCase[caseIndex];
-    if (reuse) {
-      restoreFrozenRunArtifacts(reuse.runDir, runDir, caseArtifacts[caseIndex]);
-      for (const receipt of installArtifacts) evidence_paths.push(path.join(reuse.runDir, receipt.frozen));
-    }
-    const reportDir = path.join(runDir, 'case-' + (caseIndex + 1)); fs.mkdirSync(reportDir, { recursive: true });
-    const stepsFilePath = path.join(reportDir, 'request-steps.json'); fs.writeFileSync(stepsFilePath, JSON.stringify(plan.steps));
-    const run = reuse ? { executed: true, exitCode: JSON.parse(fs.readFileSync(path.join(reportDir, 'device-test-run.meta.json'), 'utf8')).exit_code as number, logPath: path.join(reportDir, 'device-test-run.log') } : runHylyreDeviceTest({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot, phase: 'testing', reportDir, pythonPath: ready.pythonPath,
-      derivedPlanPath: ctx.request.inputs.test_plan, stepsFilePath, reportOutPath: path.join(reportDir, 'native-report.md'), traceOutPath: path.join(reportDir, 'native-trace.json'),
-      bundleName, deviceSn: record.inputs.device ?? undefined, coldRestart: true, skipPageSave: true, appSnapshotCacheAbs: resolveAppSnapshotCacheAbs(ctx.projectRoot) });
-    const logFile = path.relative(ctx.projectRoot, run.logPath).replace(/\\/g, '/');
-    if (!run.executed) reject(`${plan.row.tc_id}: native request did not execute; inspect ${logFile}`, 'capability_missing', logFile);
-    const parsed = parseStepsRunOut(fs.readFileSync(run.logPath, 'utf8'), { native: true });
-    if (parsed && 'rejection' in parsed) {
-      reject(`${plan.row.tc_id}: native request rejected before execution (${parsed.rejection.code}): ${parsed.rejection.summary}; inspect ${logFile}`, undefined, logFile);
-    }
-    const batch = parsed?.batch;
-    if (!batch || batch.result_protocol !== NATIVE_RESULT_PROTOCOL || typeof batch.executed !== 'number'
-      || !Number.isInteger(batch.executed) || batch.executed < 1 || batch.executed > plan.steps.length
-      || batch.total !== plan.steps.length || batch.results.length !== plan.steps.length) {
-      if (run.exitCode === 0) reject(`${plan.row.tc_id}: native request exited successfully without a readable, complete v1 batch; inspect ${logFile}`, 'framework_bug', logFile);
-      reject(`${plan.row.tc_id}: native request batch incomplete or failed (exit=${run.exitCode}); inspect ${logFile}`, 'capability_missing', logFile);
-    }
-    const actual = batch.results.map((row, index) => {
-      const step = readStep(row.step_result);
-      if (step.index !== index || row.index !== index) reject('invalid native request step index', 'framework_bug');
-      return step;
-    });
-    const caseEvidence = [run.logPath];
-    // The tool does not check the written expectation; the caller judges it from these facts (plan 0dad87e7).
-    const factsGap = captureCaseFacts(ctx, reportDir, ready.pythonPath, record.inputs.device ?? undefined, !!reuse);
-    caseEvidence.push(...CASE_FACTS.map(name => path.join(reportDir, name)).filter(file => fs.existsSync(file)));
-    const observedCase = { id: plan.row.tc_id, name: plan.row.name, priority: plan.row.priority,
-      ac_ref: plan.row.ac_ref, notes: '', steps: actual, expected_check_mode: 'disabled_by_flag' } as const;
-    const reduced = reduceCase(observedCase as CaseResultV1);
-    const caseOriginal = path.join(reportDir, 'case-result.json');
-    fs.writeFileSync(caseOriginal, JSON.stringify({ ...observedCase, ...reduced }) + '\n');
-    caseEvidence.push(caseOriginal);
-    // Passing means the steps ran and their native assertions held; the expectation itself stays the caller's to judge.
-    const stepsOk = batch.executed === plan.steps.length && run.exitCode === 0 && actual.every(step => step.device_session === true && step.outcome.status === 'passed')
-      && reduced.execution === 'completed' && reduced.evidence === 'complete';
-    const actionOk = stepsOk && !factsGap;
-    const visualBinding = visualChecks.find(item => item.caseId === plan.row.tc_id);
-    const caseDevice = record.inputs.device;
-    const casePackage = source;
-    const visual = actionOk && visualProvider && visualBinding && caseDevice && installedHap && casePackage
-      ? await reviewCaseImage(ctx, { ...visualBinding, expected: plan.row.expected, reportDir, device: caseDevice, provider: visualProvider,
-        pythonPath: ready.pythonPath, hap: casePackage,
-        installedMatches: () => {
-          const installed = probeInstalledHaps(bundleName, caseDevice);
-          return resolveExecutionDeviceIdentity().device === caseDevice && (installed ? matchesSource(installed, casePackage) : directlyInstalled);
-        } })
-      : undefined;
-    if (visual) caseEvidence.push(...visual.paths);
-    const ok = actionOk && (!pixel || !visualBinding || visual?.ok === true);
-    const domains = actual.flatMap(step => step.outcome.status === 'failed' ? [step.outcome.failure.domain] : step.outcome.status === 'blocked' ? [step.outcome.cause.type] : []);
-    const failure_kind = domains.includes('internal') ? 'framework_bug' : domains.includes('capability') ? 'capability_missing' : domains.includes('infrastructure') ? 'device_blocked'
-      : stepsOk && factsGap || pixel && visualBinding && actionOk && (!visual || visual.gap) ? 'verification_evidence_gap' : undefined;
-    evidence_paths.push(...caseEvidence);
-    const reuseNote = reuse ? ' (reused_by_execution_key)' : !installedHap && !sourceBound ? ' (installed HAP unreadable; no reuse)' : '';
-    const judge = ctx.request.managed_tool ? '独立方' : '发起方';
-    const factsNote = factsGap ? `未留下真机事实：${factsGap}` : `预期未由工具核对，由${judge}读本用例真机事实判定（ui-texts.txt、ui-dump.json${fs.existsSync(path.join(reportDir, 'screenshot.png')) ? '、screenshot.png' : ''}）`;
-    checks.push({ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : failure_kind ? 'SKIP' : 'FAIL', ...(failure_kind ? { failure_kind, blocking_class: failure_kind === 'framework_bug' ? 'framework_internal' : 'externalBlocked' } : {}), description: '专项设备用例原生步骤、断言与真机事实', details: plan.row.tc_id + reuseNote + ': ' + factsNote + '；' + JSON.stringify(reduced) + (visual ? '\n视觉对照：' + visual.detail : '') + (plan.unlinked.length ? '\n未关联到该承诺：' + plan.unlinked.join(', ') + '（不在本次请求的设备范围内，本用例不能证明它）' : ''),
-      structured: { request_device_case: { tc_id: plan.row.tc_id, acceptance_ids: plan.acceptance.map(item => item.id), expected: plan.row.expected,
-          ...(plan.unlinked.length ? { unlinked_acceptance_ids: plan.unlinked } : {}) },
-        request_device_case_source: {
-          ...(ctx.request.inputs.test_plan ? { test_plan: path.relative(ctx.projectRoot, path.resolve(ctx.projectRoot, ctx.request.inputs.test_plan)).replace(/\\/g, '/') } : {}),
-          original: path.relative(ctx.projectRoot, caseOriginal).replace(/\\/g, '/'),
-        } },
-      affected_files: caseEvidence.map(file => path.relative(ctx.projectRoot, file).replace(/\\/g, '/')),
-      ...(ok ? {} : { suggestion: factsGap && stepsOk ? '本用例没留下真机事实，预期无从判定；重跑本用例。' : '核对原生步骤与断言的失败原件；manual、skipped 均不能通过。' }) });
+    const reportDir = path.join(runDir, 'case-' + (caseIndex + 1));
+    const caseDescription = { tc_id: plan.row.tc_id, acceptance_ids: plan.acceptance.map(item => item.id), expected: plan.row.expected,
+      ...(plan.unlinked.length ? { unlinked_acceptance_ids: plan.unlinked } : {}) };
+    const caseChecks = executeCheck(ctx, () => {
+      if (reuse) {
+        restoreFrozenRunArtifacts(reuse.runDir, runDir, caseArtifacts[caseIndex]);
+        for (const receipt of installArtifacts) evidence_paths.push(path.join(reuse.runDir, receipt.frozen));
+      }
+      const stepsFilePath = path.join(reportDir, 'request-steps.json');
+      if (!reuse) fs.writeFileSync(stepsFilePath, JSON.stringify(plan.steps));
+      const run = reuse ? { executed: true, exitCode: JSON.parse(fs.readFileSync(path.join(reportDir, 'device-test-run.meta.json'), 'utf8')).exit_code as number, logPath: path.join(reportDir, 'device-test-run.log') } : runHylyreDeviceTest({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot, phase: 'testing', reportDir, pythonPath: ready.pythonPath,
+        derivedPlanPath: ctx.request.inputs.test_plan, stepsFilePath, reportOutPath: path.join(reportDir, 'native-report.md'), traceOutPath: path.join(reportDir, 'native-trace.json'),
+        bundleName, deviceSn: record.inputs.device ?? undefined, coldRestart: true, skipPageSave: true, appSnapshotCacheAbs: resolveAppSnapshotCacheAbs(ctx.projectRoot) });
+      const logFile = path.relative(ctx.projectRoot, run.logPath).replace(/\\/g, '/');
+      const deviceUnavailable = 'trace' in run && (run.trace?.run_failure_kind === 'device_locked' || !!run.trace?.device_setup);
+      const executionGap = deviceUnavailable ? 'device_blocked' : 'capability_missing';
+      if (!run.executed) reject(`${plan.row.tc_id}: native request did not execute; inspect ${logFile}`, executionGap, logFile);
+      const output = 'stdout' in run ? run.stdout : fs.readFileSync(run.logPath, 'utf8');
+      const parsed = parseStepsRunOut(output, { native: true });
+      if (parsed && 'rejection' in parsed) {
+        reject(`${plan.row.tc_id}: native request rejected before execution (${parsed.rejection.code}): ${parsed.rejection.summary}; inspect ${logFile}`, undefined, logFile);
+      }
+      const batch = parsed?.batch;
+      if (!batch || batch.result_protocol !== NATIVE_RESULT_PROTOCOL || typeof batch.executed !== 'number'
+        || !Number.isInteger(batch.executed) || batch.executed < 1 || batch.executed > plan.steps.length
+        || batch.total !== plan.steps.length || batch.results.length !== plan.steps.length) {
+        if (run.exitCode === 0) reject(`${plan.row.tc_id}: native request exited successfully without a readable, complete v1 batch; inspect ${logFile}`, 'framework_bug', logFile);
+        reject(`${plan.row.tc_id}: native request batch incomplete or failed (exit=${run.exitCode}); inspect ${logFile}`, executionGap, logFile);
+      }
+      const actual = batch.results.map((row, index) => {
+        const step = readStep(row.step_result);
+        if (step.index !== index || row.index !== index) reject('invalid native request step index', 'framework_bug');
+        if (!matchesNativeRequestStep(plan.steps[index], row.step, step)) {
+          reject(`${plan.row.tc_id}: native step ${index + 1} does not match the signed case step`, 'framework_bug', logFile);
+        }
+        return step;
+      });
+      const caseEvidence = [run.logPath, ...['request-steps.json', 'device-test-run.meta.json', 'native-trace.json', 'native-report.md']
+        .map(name => path.join(reportDir, name)).filter(file => fs.existsSync(file))];
+      // The tool does not check the written expectation; the caller judges it from these facts (plan 0dad87e7).
+      const factsGap = captureCaseFacts(ctx, reportDir, ready.pythonPath, record.inputs.device ?? undefined, !!reuse);
+      caseEvidence.push(...CASE_FACTS.map(name => path.join(reportDir, name)).filter(file => fs.existsSync(file)));
+      const observedCase = { id: plan.row.tc_id, name: plan.row.name, priority: plan.row.priority,
+        ac_ref: plan.row.ac_ref, notes: '', steps: actual, expected_check_mode: 'disabled_by_flag' } as const;
+      const reduced = reduceCase(observedCase as CaseResultV1);
+      const caseOriginal = path.join(reportDir, 'case-result.json');
+      fs.writeFileSync(caseOriginal, JSON.stringify({ ...observedCase, ...reduced }) + '\n');
+      caseEvidence.push(caseOriginal);
+      // Passing means the steps ran and their native assertions held; the expectation itself stays the caller's to judge.
+      const stepsOk = batch.executed === plan.steps.length && run.exitCode === 0 && actual.every(step => step.device_session === true && step.outcome.status === 'passed')
+        && reduced.execution === 'completed' && reduced.evidence === 'complete';
+      const ok = stepsOk && !factsGap;
+      const domains = actual.flatMap(step => step.outcome.status === 'failed' ? [step.outcome.failure.domain] : step.outcome.status === 'blocked' ? [step.outcome.cause.type] : []);
+      const failure_kind = domains.includes('internal') ? 'framework_bug' : domains.includes('capability') ? 'capability_missing' : domains.includes('infrastructure') ? 'device_blocked'
+        : stepsOk && factsGap ? 'verification_evidence_gap' : undefined;
+      // Only a validated case admits its observations. Raw output for a rejected case remains diagnostic.
+      executedCases.add(caseIndex);
+      evidence_paths.push(...caseEvidence, ...findFilesRecursive(reportDir, /^(?!frozen\.)/));
+      const reuseNote = reuse ? ' (reused_by_execution_key)' : !installedHap && !sourceBound ? ' (installed HAP unreadable; no reuse)' : '';
+      const judge = ctx.request.managed_tool ? '独立方' : '发起方';
+      const appearance = ctx.request.managed_tool ? '版式由独立方核实' : '工具已执行，版式由发起方核实';
+      const screenshot = fs.existsSync(path.join(reportDir, 'screenshot.png')) ? '本用例截图见 screenshot.png' : '本用例未取得可读截图';
+      const factsNote = (factsGap ? `未留下真机事实：${factsGap}` : `预期未由工具核对，由${judge}读本用例真机事实判定（ui-texts.txt、ui-dump.json）`)
+        + `；${appearance}；${screenshot}`;
+      return [{ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : failure_kind ? 'SKIP' : 'FAIL', ...(failure_kind ? { failure_kind, blocking_class: failure_kind === 'framework_bug' ? 'framework_internal' : 'externalBlocked' } : {}), description: '专项设备用例原生步骤、断言与真机事实', details: plan.row.tc_id + reuseNote + ': ' + factsNote + '；' + JSON.stringify(reduced) + (plan.unlinked.length ? '\n未关联到该承诺：' + plan.unlinked.join(', ') + '（不在本次请求的设备范围内，本用例不能证明它）' : ''),
+        structured: { request_device_case: caseDescription,
+          request_device_case_source: {
+            ...(ctx.request.inputs.test_plan ? { test_plan: path.relative(ctx.projectRoot, path.resolve(ctx.projectRoot, ctx.request.inputs.test_plan)).replace(/\\/g, '/') } : {}),
+            original: path.relative(ctx.projectRoot, caseOriginal).replace(/\\/g, '/'),
+          } },
+        affected_files: caseEvidence.map(file => path.relative(ctx.projectRoot, file).replace(/\\/g, '/')),
+        ...(ok ? {} : { suggestion: factsGap && stepsOk ? '本用例没留下真机事实，预期无从判定；重跑本用例。' : '核对原生步骤与断言的失败原件；manual、skipped 均不能通过。' }) }];
+    }, 'request_device_native');
+    checks.push(...caseChecks.map(check => check.structured ? check : { ...check,
+      details: check.details.startsWith(plan.row.tc_id + ':') ? check.details : `${plan.row.tc_id}: ${check.details}`,
+      structured: { request_device_case: caseDescription } }));
     if (source && installedHap && (!reuse || caseIndex === plans.length - 1)) {
       const current = probeInstalledHaps(bundleName, record.inputs.device);
       if (current ? !matchesSource(current, source) : !directlyInstalled) {
@@ -369,6 +336,9 @@ export async function runRequestTests(ctx: RequestCheckContext) {
         installedHap = null;
         if (!failedInvocation) reuseByCase.fill(null, caseIndex + 1);
       }
+    }
+    if (observeInstalled && installedHapDigest(probeInstalledHaps(bundleName, record.inputs.device)) !== installedHap) {
+      reject('实际设备上的安装对象在核验期间变更或不可读取，当前结果缺证。', 'verification_evidence_gap');
     }
   }
   const current = source && installedHap ? requestSourcePackage(ctx) : undefined;
@@ -380,9 +350,11 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     record = { ...record, inputs, execution_key: computeExecutionKey(inputs) };
   }
   if (failedInvocation) fs.unlinkSync(path.join(runDir, 'execution-key.json'));
-  const frozen = freezeRunArtifacts(runDir, runDir, artifacts);
+  const frozen = freezeRunArtifacts(runDir, runDir, [...installArtifacts, ...caseArtifacts.flatMap((files, index) => executedCases.has(index) ? files : [])]);
   if (!failedInvocation) writeExecutionKeyRecord(runDir, { ...record, outcome: checks.every(check => check.status === 'PASS') ? 'success' : 'failed', timing_complete: frozen.length === artifacts.length, frozen_files: frozen });
-  for (const item of artifacts) if (fs.existsSync(path.join(runDir, item.top))) evidence_paths.push(path.join(runDir, item.top));
+  for (const entry of fs.readdirSync(runDir, { withFileTypes: true })) {
+    if (entry.isFile() && !entry.name.startsWith('frozen.')) evidence_paths.push(path.join(runDir, entry.name));
+  }
   const total = checks.length, failed = checks.filter(check => check.status !== 'PASS').length;
   if (sourceBound) {
     if (evidence) ctx.executionArtifacts = [evidence];
@@ -392,5 +364,5 @@ export async function runRequestTests(ctx: RequestCheckContext) {
         status: 'SKIP', failure_kind: 'verification_evidence_gap', blocking_class: 'externalBlocked' });
     }
   }
-  return { executed: true, total, failed, checks, evidence_paths: [...new Set([...evidence_paths, ...findFilesRecursive(runDir, /^(?!frozen\.)/)])] };
+  return { executed: executedCases.size > 0, total, failed, checks, evidence_paths: [...new Set(evidence_paths)] };
 }

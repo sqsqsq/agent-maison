@@ -25,7 +25,7 @@
 | 组件资产（可选·若存在） | [{{COMPONENT_INDEX_PATH}}]({{COMPONENT_INDEX_PATH}}) / [{{COMPONENT_CATALOG_PATH}}]({{COMPONENT_CATALOG_PATH}}) | 源码派生索引与人确认台账；`/component-catalog-bootstrap` |
 | 工程惯例（Conventions，可选·若存在） | [{{CONVENTIONS_PATH}}]({{CONVENTIONS_PATH}}) | 横切工程实践；仅由 `/conventions-bootstrap` 创建并逐条确认 |
 {{PROFILE_AGENT_SSOT_ROWS}}
-| 阶段规则/校验脚本 | [framework/specs/phase-rules/](framework/specs/phase-rules/) / [framework/harness/scripts/](framework/harness/scripts/) | BLOCKER 级门禁 |
+| 专项命令与校验 | [Harness 操作手册](framework/docs/operations/harness-runbook.md) | 项目检查、编译和具名请求 |
 | 全局设计原则 | 所有阶段遵循 [framework/docs/overview.md §1.2.1](framework/docs/overview.md#121-四条总设计原则) 的“效率优先、简单优先、回退重签、协作可恢复”。在满足用户目标、确定性正确性、安全与数据完整性以及用户明确要求后，使用覆盖当前真实风险的最小验证；不得为过程证据完美、绝对防篡改或假设风险追加无新信息的阶段、模型轮次、工具调用与重复验证。速度与准确度的边界缺少实证时，披露已知缺口并依据真实宿主反馈迭代，不为寻找理论最优先造比较实验或额外机制。 | BLOCKER |
 
 ## 三、红线清单（无论在哪个阶段都必须遵守，BLOCKER 除标注外）
@@ -33,11 +33,11 @@
 | # | 红线 | 判据一句话 | enforced_by |
 |---|------|-----------|-------------|
 | 1 | 架构守门 | 层间/模块内依赖方向按 `architecture` DSL；跨模块经出口文件，禁深路径 import | check-coding |
-| 2 | 术语守门 | spec 起始 `## 0. 术语映射表`，逐条人工 `[x]` 确认，权威模块须在 Catalog 存在 | check-spec |
-| 3 | Scope 守门 | spec 声明 in/out_of_scope_modules（须在 Catalog 存在）；扩展须走用户批准的提议流程；diff 不得越界 | check-spec / diff_within_scope |
+| 2 | 核实术语与职责 | 从原请求和当前工程核对术语、模块及实际依赖 | Catalog 与蓝图 |
+| 3 | 原请求授权 | 按真实用户授权、指定范围和排除项施工 | 原请求与当前工作单元 |
 | 4 | 宿主 toolchain 守门 | {{PROFILE_AGENT_GUARDRAILS}} | compile capabilities |
-| 5 | 文档与代码同步 | contracts.yaml/use-cases.yaml 为强契约真源；架构影响声明非 none 才更新架构文档 | plan Step 12 |
-| 6 | Context Facts Gate | 该 track 首个 phase（旧出生协议为 spec）建立 `context/facts.md` 全量事实，后续各 phase 只追加 `## phase_delta: <phase>` 节，不重做全量探索 | context-facts |
+| 5 | 同一设计 | 验收、契约与用例从当前蓝图取得，局部专项可用用户明确提供的输入 | 当前设计或具名请求 |
+| 6 | 实际证据 | 保留原始工具结果和独立核验，以实际可观察结果收口 | Goal 与专项报告 |
 | 7 | Agent 行为规约 | Research First / Minimum Viable / Surgical / Verify Before Proceed 四原则 | agent-behavioral-principles + Layer 2 量化门禁 |
 | 8 | 原请求边界 | 依现有授权持续到原终点；检查PASS不扩大范围，不按phase重复确认 | user-confirmation-ux §8 |
 | 9 | framework 只读 | `framework/` 是 Maison 发布件，不就地修改；升级由用户/CI 明确集成新发布件，需求临时件放所属蓝图 `blueprint/` 或 Feature `tmp/`，无关需求诊断放系统临时目录，用完清理（[材料归属细则](framework/skills/reference/consumer-framework-boundary.md#材料归属与临时文件清理)） | task sandbox / 只读挂载 / 受限 OS token；无强隔离时仅 PreToolUse 合作守卫（shell/脚本/场外进程为明确盲区，无 Git/hash 兜底） |
@@ -50,7 +50,7 @@
 
 **按起步深度交付**：特别简单直接修改。小型的短蓝图记录改动点、可观察验收、已知文件与必要局部选择。小型、中型与复杂需求共用蓝图协议和同版八章稿。独立方先读原始来源确定可观察结果，再对照同版设计一次。设计对照提供具体差距和关闭条件，产品写入按当前有效授权和必要设计依据进行。新事实可使短蓝图在原路径扩充，用户固定外框时按原范围处理。各档根据实际影响运行编译、架构、适用专项和独立核验。
 
-**主 Agent 的前置责任**：把本次请求接入对应执行路径。同一交付单元的下游产出必须以**已具备的上游依据和有效范围**为输入——不得边补前置边提前施工，不得要求设计追认已写好的实现。**委派不豁免你**：子 Agent 的边界是它那个 Skill 的边界，不解除你自己的前置责任。已有有效输入与证据按规则复用，缺口交回责任方。compile/request/设计入口从可用原生环境自动核真实 user、会话与项目，不要求先编辑或手配引用；已有原 request/Goal 或显式交接沿返回的 `session_ref` 原样传给 `--session-ref`（支持 JSONL/DSH 消息引用及 OpenCode 原生 SQLite 引用），追加消息不换原锚，自动准备同 schema request，不手写 JSON/假 Feature/内部脚本，细则见 [request CLI](framework/docs/operations/request-harness.md)。**准备工作（读代码、看截图、查依据）可以并行**，禁的只是依赖未满足就提前施工。**局部 review / UT / testing 请求**先按终点用共享方法；只审查/解释/设计用例不要求 request、facts 或报告，实际写/跑测试或要求 checker 校验报告才走 request，不强迫建蓝图或 Feature；**无 Feature 的独立测试请求，落笔写测试之前完成载体与允许写界准备；自动准备并入首次能力调用**，显式 request-file 仍可先跑 `--prepare-request`；**正式工作单元内的测试沿本单元有效范围和当前候选执行**，不得把正式交付中的测试拆成独立请求。**恢复已有任务**复用既有有效范围与证据，不因本节重跑完整链。任何需要编译或跑测试的校验一律经框架执行器（纯编译用 `npm run compile`，测试用专项 request CLI 或正式 `harness-runner --phase`）；不裸调 hvigor，也不引导用户去运行宿主自带脚本。执行器会从 `framework.local.json` 补齐工具链环境（`DEVECO_SDK_HOME` / JBR）——裸调不会执行这段补齐逻辑，`framework/` 只读保护始终优先。
+**主 Agent 的前置责任**：把本次请求接入对应执行路径。同一交付单元的下游产出必须以**已具备的上游依据和有效范围**为输入——不得边补前置边提前施工，不得要求设计追认已写好的实现。**委派不豁免你**：子 Agent 的边界是它那个 Skill 的边界，不解除你自己的前置责任。已有有效输入与证据按规则复用，缺口交回责任方。compile/request/设计入口从可用原生环境自动核真实 user、会话与项目，不要求先编辑或手配引用；已有原 request/Goal 或显式交接沿返回的 `session_ref` 原样传给 `--session-ref`（支持 JSONL/DSH 消息引用及 OpenCode 原生 SQLite 引用），追加消息不换原锚，自动准备同 schema request，不手写 JSON/假 Feature/内部脚本，细则见 [request CLI](framework/docs/operations/request-harness.md)。**准备工作（读代码、看截图、查依据）可以并行**，禁的只是依赖未满足就提前施工。**局部 review / UT / testing 请求**先按终点用共享方法；只审查/解释/设计用例不要求 request、facts 或报告，实际写/跑测试或要求 checker 校验报告才走 request，不强迫建蓝图或 Feature；**无 Feature 的独立测试请求，落笔写测试之前完成载体与允许写界准备；自动准备并入首次能力调用**，显式 request-file 仍可先跑 `--prepare-request`；**正式工作单元内的测试沿本单元有效范围和当前候选执行**，不得把正式交付中的测试拆成独立请求。**恢复已有任务**复用既有有效范围与证据，不因本节重跑完整链。任何需要编译或跑测试的校验一律经框架执行器（纯编译用 `npm run compile`，测试用专项 request CLI）；不裸调 hvigor，也不引导用户去运行宿主自带脚本。执行器会从 `framework.local.json` 补齐工具链环境（`DEVECO_SDK_HOME` / JBR）——裸调不会执行这段补齐逻辑，`framework/` 只读保护始终优先。
 
 | 请求终点 | 主 Agent 的职责 |
 |---|---|
@@ -79,7 +79,8 @@
 | 0. 实例扩展管理 | [framework/skills/project/extension/SKILL.md](framework/skills/project/extension/SKILL.md) |
 | **创建或继续部件设计（Story Design，唯一设计入口）** | [framework/skills/project/component-design/SKILL.md](framework/skills/project/component-design/SKILL.md) |
 | CU 推进 / 部件闭环 | [change-unit-progression](framework/skills/project/change-unit-progression/SKILL.md) · [component-closure](framework/skills/project/component-closure/SKILL.md) |
-| 1-6. Spec/Plan/编码/审查/业务级UT/真机测试 | [framework/skills/feature/{spec,plan,coding,code-review,business-ut,device-testing}/SKILL.md](framework/skills/README.md) |
+| 原请求设计与完整交付 | [component-design 和 goal-mode](framework/docs/operations/project-entry.md) |
+| 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
 
 {{EXTENSION_SKILL_SECTION}}
 

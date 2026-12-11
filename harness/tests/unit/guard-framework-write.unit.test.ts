@@ -17,9 +17,10 @@ import { createHash } from 'crypto';
 import { pathToFileURL } from 'url';
 
 import { detectRepoLayout, frameworkAbs } from '../../repo-layout';
+import { relFeaturesDir } from '../../config';
 import { loadRuntimeArtifactPolicy } from '../../scripts/utils/runtime-artifact-policy';
 import type { UnitCaseResult } from '../run-unit';
-import { AUTOMATION_SIGNER_IDS } from '../../scripts/utils/fidelity-shared';
+
 
 const LAYOUT = detectRepoLayout(__dirname);
 const HOOK_ABS = frameworkAbs(LAYOUT, 'agents/claude/templates/hooks/guard-framework-write.mjs');
@@ -106,18 +107,50 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const root = mkConsumerProject('guard-managed-');
       try {
         const requestPath = path.join(root, 'request-e1.json');
-        const signed = (executionRole: 'author' | 'verifier') => {
+        fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({
+          project_profile: { name: 'generic' }, paths: { features_dir: 'src/requests' },
+        }));
+        const requirementsRoot = relFeaturesDir(root);
+        const workspace = requirementsRoot + '/inspection-workspace';
+        const scratch = workspace + '/notes.txt';
+        const original = workspace + '/independent.json';
+        const toolEvidence = workspace + '/record.txt';
+        const signed = (executionRole: 'author' | 'verifier', unrestricted = false) => {
           const request = JSON.stringify({ write_boundary: { projectRoot: root, executionRole, verifierResultPath: 'result.md',
-            immutableInputPaths: ['src/spec.md'], domains: [{ match: 'prefix', path: 'src' }] } });
+            immutableInputPaths: ['src/spec.md', original], domains: [
+              { kind: 'source', match: 'prefix', path: 'src' }, { kind: 'phase_workspace', match: 'prefix', path: workspace },
+            ],
+            observeNewPaths: true, observedWritePaths: ['design.md'], excludedWritePaths: ['other/restricted', 'src/requests/current/goal-runs'],
+            ...(unrestricted ? { unrestrictedDelivery: { requirementsRoot, currentRequirement: requirementsRoot + '/current' } } : {}) },
+          snapshot_options: { wholeProject: true, includeFiles: [toolEvidence] }, pre_snapshot: { entries: [
+            'other/existing.ts', 'notes/scratch.txt', 'framework.local.json', 'src/requests/earlier/notes.md', 'src/requests/current/notes.md',
+            scratch, original, toolEvidence,
+          ].map(path => ({ path })) } });
           fs.writeFileSync(requestPath, request);
           return { MAISON_MANAGED_WRITE_REQUEST: JSON.stringify({ path: requestPath, sha256: createHash('sha256').update(request).digest('hex') }) };
         };
         const write = (file: string, env: NodeJS.ProcessEnv) => runHook(root, { file_path: path.join(root, file) }, env).exit;
         const author = signed('author');
         assert(write('src/new.ts', author) === 0, 'authorized author could not edit its own implementation');
-        assert(write('src/spec.md', author) === 2 && write('other/edit.ts', author) === 2, 'managed author write boundary was bypassed');
-        const verifier = signed('verifier');
-        assert(write('result.md', verifier) === 0 && write('src/new.ts', verifier) === 2, 'independent verifier could write other than its result');
+        assert(write('src/spec.md', author) === 2 && write('other/existing.ts', author) === 2
+          && write('other/restricted/new.ts', author) === 2, 'managed author write boundary was bypassed');
+        assert(write('other/draft.md', author) === 0 && write('design.md', author) === 0, 'draft and projection writes may be observed');
+        const unrestricted = signed('author', true);
+        assert(write('notes/scratch.txt', unrestricted) === 0 && write('framework.local.json', unrestricted) === 0
+          && write('src/requests/current/notes.md', unrestricted) === 0,
+          'an unrestricted author could not update its existing incidental files');
+        assert(write(scratch, unrestricted) === 0, 'the issued inspection workspace must allow existing scratch edits under the configured requirements root');
+        assert(write(original, unrestricted) === 2 && write(toolEvidence, unrestricted) === 2,
+          'the issued workspace must not release an independent original or a selected tool evidence file');
+        assert(write('src/requests/earlier/notes.md', unrestricted) === 2 && write('other/restricted/new.ts', unrestricted) === 2
+          && write('src/spec.md', unrestricted) === 2 && write('src/requests/current/goal-runs/past/independent.json', unrestricted) === 2,
+          'an unrestricted author bypassed requirement, input or independent original protection');
+        assert(write('AGENTS.override.md', unrestricted) === 2 && write('src/tools/AGENTS.md', unrestricted) === 2,
+          'native instruction files are protected both at the root and below authorized product directories');
+        const verifier = signed('verifier', true);
+        assert(write('result.md', verifier) === 0 && write('src/new.ts', verifier) === 2 && write('design.md', verifier) === 2
+          && write('framework.local.json', verifier) === 2,
+          'independent verifier could write other than its result');
         assert(write('src/new.ts', author) === 2, 'changed request bytes no longer match the issued hash');
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },

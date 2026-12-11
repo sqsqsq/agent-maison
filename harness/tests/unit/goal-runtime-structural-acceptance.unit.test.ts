@@ -148,8 +148,7 @@ const cases: Case[] = [
       const runtime = readScript('goal-phase-runtime.ts');
       assert(/creation\.state === 'complete'[\s\S]*manifest\.run_base_sha/.test(baseline),
         'modern baseline does not resolve from manifest.run_base_sha');
-      assert(/if \(creation\.state !== 'legacy'\)[\s\S]*const legacy = readCodingBase/.test(baseline),
-        'legacy reader is not guarded by the pre-run_created era boundary');
+      assert(!/readCodingBase|legacy_coding_base_sha/.test(baseline), 'legacy baseline reader still reachable');
       assert(!/process\.env|HARNESS_DIFF_BASE_REF|trace\.start_commit|rev-parse|resolveGoalRunHeadSha/.test(baseline),
         'baseline resolver retained env/trace/bare-HEAD补锚');
       assert(/run_base_sha[^\n]*write-once|write-once[^\n]*run_base_sha/i.test(`${birth}\n${runtime}`),
@@ -163,7 +162,7 @@ const cases: Case[] = [
       const executor = readScript('utils/goal-phase-executor.ts');
       assert(checkGoalReconcileBoundarySource(runtime).length === 0,
         checkGoalReconcileBoundarySource(runtime).join('; '));
-      assert(runtime.includes('createGoalReconcileBoundary') && runtime.includes('loadEventsJsonl'),
+      assert(runtime.includes("assertGoalBoundary('event_append')") && runtime.includes('loadAuthoritativeEvents'),
         'runtime no longer writes and replays the authoritative event ledger');
       const lifecycleEffect = (source: string): boolean =>
         /\b(?:emit|appendEvent|writeEvent|push|appendFileSync|writeFileSync)\s*\([^;]*\btype\s*:\s*['"](?:phase_verdict|phase_backtrack_requested|phase_halt)['"]/.test(source)
@@ -229,7 +228,7 @@ const cases: Case[] = [
       assert(!/process\.env\s*\.\s*HARNESS_DIFF_BASE_REF|process\.env\s*\[\s*['\"]HARNESS_DIFF_BASE_REF/.test(
         `${baseline}\n${executor}\n${runtime}`,
       ), 'goal runtime reads the live diff-base env value');
-      assert(executor.includes('HARNESS_DIFF_BASE_REF') && runtime.includes("deleteEnvKeyCaseInsensitive(childEnv, 'HARNESS_DIFF_BASE_REF')"),
+      assert(executor.includes("key.toUpperCase() === 'HARNESS_DIFF_BASE_REF'") && runtime.includes('createWorkUnitExecutionContext(context, observed)'),
         'goal env scrub boundary disappeared');
       const liveReaders = productionTypeScriptFiles().flatMap(file => {
         const source = fs.readFileSync(file, 'utf8');
@@ -245,10 +244,6 @@ const cases: Case[] = [
         assert(/if \(hasGoalExecutionSignal\(\)\) return undefined;[\s\S]*process\.env\.HARNESS_DIFF_BASE_REF/.test(reader.source),
           `${reader.file} does not ignore HARNESS_DIFF_BASE_REF for every goal execution signal`);
       }
-      for (const gate of ['check-coding.ts']) {
-        assert(readScript(gate).includes('resolveHarnessDiffBaseRef()'),
-          `${gate} bypasses the shared diff-base resolver`);
-      }
     },
   },
   {
@@ -258,7 +253,6 @@ const cases: Case[] = [
         readScript('goal-phase-runtime.ts'),
         readScript('utils/goal-phase-runtime.ts'),
         readScript('utils/contract-reference-closure.ts'),
-        readScript('check-plan.ts'),
       ].join('\n');
       assert(!/(?:test|testing)[_-]?facts|facts[_-]?exemptions?|authorization[_-]?exemptions?|asset[_-]?exemptions?/i.test(surface),
         'test-only facts or authorization exemption registry was introduced');

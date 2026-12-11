@@ -107,16 +107,5 @@ export function runAll(): UnitCaseResult[] {
       `B 屏用 per-nav 基线须判定位问题（整批一拍会把 A 的崩溃归因给 B），实得 ${dB.kind}`);
   });
 
-  run(results, 'F3 接线回归：capture 侧到达失败分支须跑集合差诊断并归档（模块不得零调用方）', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'visual-diff-capture.ts'), 'utf-8');
-    assert((src.match(/diagnoseNavigationFailure\(/g) ?? []).length >= 2,
-      '主屏与 overlay 两处到达失败分支都须诊断');
-    assert((src.match(/archiveTimeoutDiagnosis\(/g) ?? []).length >= 2, '两处诊断都须归档');
-    // per-nav：基线取样必须在**每个** navExecutorFn 调用点之前各拍一次（整批一拍会误归因）
-    assert((src.match(/takeFaultlogBaseline\(\)/g) ?? []).length >= 2,
-      '主屏与 overlay 两处导航前都须单独拍 faultlog 基线（per-nav，不是整批一拍）');
-    assert(!/const preFaultlogSet =/.test(src), '整批一拍的旧基线变量不得回潮');
-  });
-
   return results;
 }

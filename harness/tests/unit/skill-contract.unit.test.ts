@@ -59,7 +59,7 @@ const cases: Case[] = [
     name: 'artifact inventory registers narrative artifacts and schemas',
     run: () => {
       const ids = new Set(loadArtifactInventory(FRAMEWORK_ROOT).artifacts.map((artifact) => artifact.id));
-      for (const required of ['use-cases@1', 'ui-spec@1', 'visual-parity@1', 'asset-manifest@1']) {
+      for (const required of ['use-cases@1', 'contracts@1', 'acceptance@1', 'review-report@1', 'test-plan@1']) {
         assert(ids.has(required), `missing ${required}`);
       }
     },
@@ -69,8 +69,8 @@ const cases: Case[] = [
     run: () => {
       const contracts = loadFeatureContracts(FRAMEWORK_ROOT);
       const phases = contracts.flatMap((contract) => Object.keys(contract.phases));
-      assert(['spec', 'plan', 'coding', 'review', 'ut', 'testing'].every(phase => phases.includes(phase)), 'non-lite phase coverage missing');
-      assert(!phases.includes('change') && !phases.includes('exit'), 'retired phases must not be registered');
+      assert(['coding', 'review', 'ut', 'testing'].every(phase => phases.includes(phase)), 'current capability coverage missing');
+      assert(['spec', 'plan', 'change', 'exit'].every(phase => !phases.includes(phase)), 'retired phases must not be registered');
       const source = fs.readFileSync(path.resolve(FRAMEWORK_ROOT, 'harness/scripts/utils/skill-contract.ts'), 'utf8');
       assert(source.includes('listWorkflowPhases'), 'coverage must derive workflow phases');
       assert(!source.includes('enumerateTierCombinations'), 'tier enumeration must be removed');
@@ -103,17 +103,20 @@ const cases: Case[] = [
     },
   },
   {
-    name: 'missing producer from an artifact source is rejected by static graph gate',
+    name: 'explicit artifact inputs need a registered schema without a stage producer',
     run: () => {
       const workflow = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
       const contracts = loadFeatureContracts(FRAMEWORK_ROOT);
-      const plan = contracts.find((contract) => contract.skill === 'plan')!;
-      const source = plan.phases.plan.inputs.find((input) => input.id === 'acceptance')!.sources[0];
+      const testing = contracts.find((contract) => contract.skill === 'device-testing')!;
+      const source = testing.phases.testing.inputs.find((input) => input.id === 'test_plan')!.sources[0];
       if (source.kind !== 'artifact') throw new Error('fixture assumption');
       source.artifact = 'orphan@1';
-      const registered = new Set([...loadArtifactInventory(FRAMEWORK_ROOT).artifacts.map((artifact) => artifact.id), 'orphan@1']);
+      const registered = new Set(loadArtifactInventory(FRAMEWORK_ROOT).artifacts.map(artifact => artifact.id));
       const issues = validateContractConsistency(FRAMEWORK_ROOT, workflow, contracts, registered);
-      assert(issues.some((issue) => issue.code === 'missing_producer' && issue.message.includes('orphan@1')), JSON.stringify(issues));
+      assert(issues.some(issue => issue.code === 'unregistered_artifact' && issue.message.includes('orphan@1')), JSON.stringify(issues));
+      registered.add('orphan@1');
+      assert(!validateContractConsistency(FRAMEWORK_ROOT, workflow, contracts, registered)
+        .some(issue => issue.message.includes('orphan@1')), 'a declared input may be supplied explicitly');
     },
   },
   {

@@ -6,15 +6,12 @@ import * as path from 'path';
 
 import { spawnSync } from 'child_process';
 
-import { clearFrameworkConfigCache, loadFrameworkConfig } from '../../config';
+import { clearFrameworkConfigCache } from '../../config';
 
-import { loadResolvedProfile } from '../../profile-loader';
 
-import { __testing_setVisualDiffOcrFn, checkVisualDiff, hashScreenshotFile } from '../../../profiles/hmos-app/harness/visual-diff-check';
 
-import { type HarnessFidelityContextFields } from '../../harness-runner';
 
-import type { CheckContext, CheckResult } from '../../scripts/utils/types';
+
 
 import { resolveExecutionScope, executionScopeFingerprint } from '../../scripts/utils/execution-scope';
 import { freezeFeatureExecutionScope } from '../../scripts/utils/feature-execution-scope';
@@ -125,87 +122,6 @@ export function setupGoalRuntimeHost(adapter = 'cursor', existingDelivery = true
   git(root, ['add', '-A']);
   git(root, ['commit', '-qm', 'init']);
   return { root };
-}
-
-export function currentBuildFpOf(root: string): string {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { resolveCurrentBuildFingerprint } = require('../../../profiles/hmos-app/harness/build-fingerprint') as {
-    resolveCurrentBuildFingerprint: (r: string, f: string, ph?: string) => string | null;
-  };
-  const fp = resolveCurrentBuildFingerprint(root, FEATURE, 'testing');
-  assert(!!fp, '夹具须能算出 build fingerprint（install meta + hap 已造）');
-  return fp!;
-}
-
-export function writeVisualDiff(
-  root: string,
-  screens: Array<{
-    id: string; verdict: string; mustFix: string[];
-    freshHash?: boolean; hashOverride?: string;
-    /** false=不写 evaluated_build_fingerprint（缺身份）；字符串=错误值 */
-    buildFp?: boolean | string;
-    /** false=不写 evaluated_screenshot_hash（缺身份） */
-    withEvalHash?: boolean;
-    /** true=evaluation_invalidated（评估被判无效待重评） */
-    invalidated?: boolean;
-    /** visual-confirm 人签通道：真人人签（isHumanVerified 谓词校验） */
-    confirmed_by?: string;
-    /** adjudicated-repair-loop：结构化 defects（进入 signal@1 身份 + defect-review 复核） */
-    defects?: Array<{
-      class?: string; element?: string; bbox?: number[]; severity: string; note: string;
-      must_fix_refs?: number[];
-    }>;
-  }>,
-): void {
-  const rows = screens.map(sc => {
-    const shotRel = `doc/features/${FEATURE}/device-testing/device-screenshots/shot-${sc.id}.png`;
-    writeFile(root, shotRel, `png-bytes-${sc.id}`);
-    const realHash = hashScreenshotFile(path.join(root, shotRel));
-    const fp = sc.buildFp === false ? undefined
-      : typeof sc.buildFp === 'string' ? sc.buildFp : currentBuildFpOf(root);
-    return {
-      screen_id: sc.id,
-      screenshot_path: shotRel,
-      verdict: sc.verdict,
-      must_fix: sc.mustFix,
-      screenshot_hash: realHash,
-      ...(sc.withEvalHash === false ? {} : {
-        evaluated_screenshot_hash: sc.hashOverride ?? (sc.freshHash === false ? 'deadbeefdeadbeef' : realHash),
-      }),
-      ...(fp === undefined ? {} : { evaluated_build_fingerprint: fp }),
-      ...(sc.invalidated ? { evaluation_invalidated: true } : {}),
-      ...(sc.confirmed_by ? { confirmed_by: sc.confirmed_by } : {}),
-      ...(sc.defects ? { defects: sc.defects } : {}),
-    };
-  });
-  writeFile(
-    root,
-    `doc/features/${FEATURE}/device-testing/device-screenshots/visual-diff.json`,
-    JSON.stringify({ schema_version: '1.0', screens: rows }, null, 2),
-  );
-}
-
-export function runRealVisualGate(root: string, feature: string, fields: Partial<HarnessFidelityContextFields>): CheckResult {
-  const ctx = {
-    phase: 'testing', feature, projectRoot: root, frameworkRoot: REPO_ROOT,
-    phaseRule: { phase: 'testing', structure_checks: { visual_diff: { description: 'visual diff' } } },
-    featureSpec: { feature },
-    resolvedProfile: loadResolvedProfile(root, loadFrameworkConfig(root)),
-    ...fields,
-  } as unknown as CheckContext;
-  __testing_setVisualDiffOcrFn((() => ({ ok: false, error: 'ocr worker produced no output' })) as never);
-  let gate: CheckResult | undefined;
-  try {
-    gate = checkVisualDiff(ctx).find(c => (c.structured as { kind?: string } | undefined)?.kind === 'visual_diff');
-  } finally {
-    __testing_setVisualDiffOcrFn(null);
-  }
-  assert(!!gate, '真实 gate 须产出 visual_diff 结论');
-  return gate!;
-}
-
-function assert(cond: boolean, msg: string): void {
-  if (!cond) throw new Error(msg);
 }
 
 export function setupMinimalHost(feature: string): string {

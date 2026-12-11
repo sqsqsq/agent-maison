@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import * as crypto from 'crypto';
-import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake } from './request-intake';
+import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake } from './request-intake';
 import { compareRequestContent, deriveContentImpact, type RequestComparison } from './content-impact';
 import { designRequestOwner, namedStepReportDir, standaloneReportDir } from './standalone-report-dir';
 import { realProjectPath } from './project-relative-path';
@@ -13,6 +13,7 @@ import type { BlueprintRecord } from './component-blueprint-model';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import type { ScopeUserControlSource } from './execution-scope';
 import type { AcceptanceSpec } from './types';
+import type { ToolSubject } from './work-unit-tools';
 import { collectRequestDeviceAcceptance } from './acceptance-layering';
 import { componentBlueprintPath } from './component-blueprint-path';
 import { loadFrameworkConfig } from '../../config';
@@ -511,8 +512,7 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   const started = events.find(event => event.type === 'harness_start' && event.invoke_id === invokeId && event.phase === operation
     && event.work_unit_evidence_tool === operation);
   const candidate = started?.candidate_sha256;
-  const subject = started && 'work_unit_subject' in started ? started.work_unit_subject as { origin_request?: string; targets: string[];
-    tests: string[]; visual_checks?: Array<{ case_id: string; reference: string }> } : undefined;
+  const subject = started && 'work_unit_subject' in started ? started.work_unit_subject as ToolSubject : undefined;
   if (!candidate || !subject?.origin_request || path.resolve(projectRoot, subject.origin_request) !== path.resolve(projectRoot, originFile)
     || events.some(event => event.type === 'harness_end' && event.invoke_id === invokeId)
     || candidate !== captureWorkUnitCandidate(projectRoot, feature, runId)) {
@@ -521,22 +521,19 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   const { assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
   if (typeof started?.owner_id !== 'string' || typeof started.owner_epoch !== 'number') throw new Error('本次专项工具缺少实际签发 owner。');
   assertFencedOwner(runDir, { run_id: runId, owner_id: started.owner_id, epoch: started.owner_epoch }, '当前专项工具来源');
+  const selectedPlan = operation === 'testing' && (subject.selection?.device_plan?.length
+    ? path.resolve(projectRoot, reportDir, 'independent-test-plan.md')
+    : subject.selection?.test_plan && path.resolve(projectRoot, subject.selection.test_plan));
+  const devicePlan = selectedPlan ? subject.inputs?.find(file => /^[a-f0-9]{64}$/.test(file.sha256)
+    && path.relative(selectedPlan, path.resolve(projectRoot, file.path)) === '') : undefined;
   const normalize = (files: string[]) => [...new Set(files.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, '受管专项文件')).split(path.sep).join('/')))].sort();
-  const declaredVisual = subject.visual_checks ?? [];
-  const { independentRequestSources } = require('./independent-request-observations') as typeof import('./independent-request-observations');
-  const sourceImages = declaredVisual.length ? independentRequestSources(projectRoot, origin) : [];
-  const visualChecks = declaredVisual.map(item => {
-    const source = sourceImages.find(entry => entry.source_ref === item.reference && entry.sha256 && /\.(?:png|jpe?g|webp|bmp|gif)$/i.test(entry.source_ref));
-    if (!source?.sha256 || !/^[\w.-]+$/.test(item.case_id)) throw new Error('本轮视觉用例必须指向原请求已核对的图片。');
-    return { caseId: item.case_id, reference: source.source_ref, sha256: source.sha256.replace(/^sha256:/, '') };
-  });
-  if (new Set(visualChecks.map(item => item.caseId)).size !== visualChecks.length) throw new Error('同一设备用例重复绑定视觉参考。');
   const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
     && event.work_unit_tool_result?.operation === 'compile' && event.work_unit_tool_result.successful
     && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
   const compile = currentCompile?.work_unit_tool_result?.evidence.find(file => path.basename(file.path) === 'compile-report.json');
-  return { feature, origin, changeUnitFeature: manifest.delivery_origin ? manifest.feature : undefined, targets: normalize(subject.targets),
-    tests: normalize(subject.tests), visualChecks, ...(compile ? { compileReport: path.resolve(projectRoot, compile.path) } : {}) };
+  return { feature, origin, changeUnitFeature: manifest.delivery_origin ? manifest.feature : undefined, targets: normalize(subject.targets), installedTarget: subject.installed_target,
+    tests: normalize(subject.tests), devicePlan, sourceInstallTarget: subject.source_install_target,
+    ...(compile ? { compileReport: path.resolve(projectRoot, compile.path) } : {}) };
 }
 
 interface DesignVerificationRequest {
@@ -559,13 +556,13 @@ interface DesignVerificationRequest {
 export function currentDesignBinding(projectRoot: string, blueprintId: string, changeUnitFeature?: string): {
   binding: NonNullable<PreparedRequest['blueprint']>; blueprint: BlueprintRecord; acceptance?: AcceptanceSpec;
 } {
-  const { loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
+  const { currentComponentBlueprintRef, loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
   const { loadCanonicalChangeUnit, asChangeUnitArtifact, parseChangeUnitFeatureId } = require('./change-unit-path') as typeof import('./change-unit-path');
   const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
   const loaded = loadCanonicalBlueprint(projectRoot, blueprintId);
   const unit = changeUnitFeature ? parseChangeUnitFeatureId(changeUnitFeature) : undefined;
   const cu = unit && asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit);
-  if (cu) resolveComponentBlueprintRefFromLoaded(loaded, cu.component_blueprint_ref);
+  if (cu) resolveComponentBlueprintRefFromLoaded(loaded, currentComponentBlueprintRef(loaded, cu.component_blueprint_ref));
   const acceptance = readBlueprintToolContent(loaded.blueprint, cu || undefined).acceptance as unknown as AcceptanceSpec | undefined;
   const ref = { artifact: 'component-blueprint@1' as const, component_id: String(loaded.blueprint.component_id), blueprint_id: blueprintId,
     revision: Number(loaded.blueprint.revision), source_fingerprint: String(loaded.blueprint.source_fingerprint), artifact_sha256: loaded.artifactSha256,
@@ -599,7 +596,19 @@ export function readDesignVerificationRequest(projectRoot: string, frameworkRoot
     }
     const contextResult = { file, source, managed, intake: nativeIntake, targets: managed.targets,
       baseline: prepared.baseline, requestedResult: raw.requested_result as string };
-    if (nativeIntake?.policy.blueprint === 'none' && !managed.changeUnitFeature) return contextResult;
+    const { initialDesignVerificationOnly } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    if (managed.sourceInstallTarget) {
+      const original = managed.origin;
+      const scoped = managed.sourceInstallTarget;
+      const grant = readBuiltCandidateInstallationGrant(nativeIntake?.user.text ?? original.requirement ?? '',
+        original.initial_design.requested_phases, original.requirement);
+      if (!initialDesignVerificationOnly(original) || !original.initial_design.verify_built_candidate_with_install || managed.installedTarget
+        || !options?.phase || !original.initial_design.requested_phases.includes(options.phase)
+        || !grant.target || scoped.bundle !== grant.target.bundle || !scoped.device
+        || grant.target.device && scoped.device !== grant.target.device || grant.target.excludedDevices?.includes(scoped.device)
+        || scoped.testModulesAuthorized && !grant.testModulesAuthorized) throw new Error('受管设备工具与原用户的应用安装授权不一致。');
+    }
+    if (initialDesignVerificationOnly(managed.origin) || nativeIntake?.policy.blueprint === 'none' && !managed.changeUnitFeature) return contextResult;
     return { ...contextResult, ...currentDesignBinding(projectRoot, managed.origin.feature, managed.changeUnitFeature) };
   }
   // Only the current construction author of this very request checks its own tests here (plan 0dad87e7 §6.1); a full

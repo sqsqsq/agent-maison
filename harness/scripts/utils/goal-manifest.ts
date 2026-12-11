@@ -15,8 +15,7 @@ import {
   DEFAULT_DEPENDENCY_POLICY,
   type DependencyPolicy,
 } from './phase-transition-policy';
-import { isValidFidelityTarget } from './fidelity-shared';
-import { normalizeModelRouteFields, type AdapterModelRouteFields, type ProviderRef } from './types';
+import { normalizeModelRouteFields, type AdapterModelRouteFields } from './types';
 import { relFeaturesDir } from '../../config';
 
 /** Read-only legacy declaration; current writers and execution do not consume it. */
@@ -119,10 +118,6 @@ export interface GoalManifest {
   chain_override?: FeaturePhase[];
   /** Contract-local minimum assurance by phase; labels are never compared globally. */
   minimum_assurance?: Record<string, 'degraded' | 'full'>;
-  /** t6：显式档位（--fidelity；只升不降，降档属于 requirement correction） */
-  fidelity?: 'pixel_1to1' | 'semantic_layout' | 'reference_only';
-  /** @deprecated legacy compatibility only; readers ignore it and new CLI writers reject it. */
-  fidelity_receipt?: string;
   /**
    * plan d7f3a9c4 t1/t2：显式模型钉——用户 `--adapter-model` 的权威输入，
    * 随 headless argv 回放。adapter 必须等于最终 effective adapter（由
@@ -130,23 +125,6 @@ export interface GoalManifest {
    * 无键不受影响——见 computeManifestIdentityFields）。
    */
   adapter_model_pin?: AdapterModelPin;
-  /**
-   * 视觉委托（plan ab072691 t1⑤）：只读视觉 provider 的**冻结身份**。
-   *
-   * 与 adapter_model_pin 平行但**独立**：那是 primary 执行身份，这是第二个「只看图」
-   * endpoint。条件入身份哈希（键在场即入，旧 manifest 无键不受影响）；resume 只认冻结值、
-   * 不重读 framework.local.json；successor 随 ...inherited 继承。
-   *
-   * **支持资格不在 manifest 层判**——资格唯一真源是 adapter.yaml.visual_provider 完整声明
-   * （adapter-catalog）。这里只做 shape 校验，刻意**不**复用 KNOWN_MODEL_PIN_ADAPTERS：
-   * 那是 primary 模型钉的已知集，拿来当 provider 资格判据就是第二个平行真源。
-   */
-  visual_provider_pin?: ProviderRef;
-  /**
-   * Legacy-only：旧 manifest 可能含该字段。读取/重写时保留字节语义，但运行策略和
-   * identity 均忽略；新 CLI/manifest writer 不再生成它。
-   */
-  allow_blind_visual?: true;
   /** @deprecated Historical read-only statistics/configuration; new manifests never emit quotas. */
   budget?: Required<GoalBudget>;
   dependency_policy: Required<DependencyPolicy>;
@@ -176,7 +154,7 @@ export interface GoalManifest {
 /** A request may be managed before a canonical CU or construction scope exists. */
 export type InitialDesignGoalManifest = Omit<GoalManifest,
   'start_phase' | 'end_phase' | 'phase_chain' | 'chain_override' | 'execution_scope' | 'run_base_sha'> & {
-  initial_design: ExecutionScopeInput['request'] & { request_file?: string };
+  initial_design: ExecutionScopeInput['request'] & { request_file?: string; verify_built_candidate_with_install?: true };
   /** Initial-request domain boundaries, not a running construction phase. Legacy roots omit both. */
   start_phase?: GoalManifest['start_phase'];
   end_phase?: GoalManifest['end_phase'];
@@ -187,6 +165,14 @@ export type InitialDesignGoalManifest = Omit<GoalManifest,
 };
 
 export type GoalRunManifest = GoalManifest | InitialDesignGoalManifest;
+
+export function verificationInstallSwitchPresent(args: readonly string[]): boolean {
+  return args.some(arg => /^--(?:no-)?verify-built-candidate-with-install(?:=|$)/.test(arg));
+}
+
+export function hasBuildInstallVerificationPhase(phases: readonly unknown[]): boolean {
+  return phases.includes('testing') || phases.includes('ut');
+}
 
 export function parseUserDeadlineAt(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -211,8 +197,11 @@ export function validateDeliveryOrigin(value: unknown): { feature: string; run_i
 function validateInitialDesignRequest(value: unknown): InitialDesignGoalManifest['initial_design'] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('[goal-manifest] initial_design request missing');
   const request = value as Record<string, unknown>;
+  const verifyBuilt = request.verify_built_candidate_with_install;
   if (request.completion_target !== 'feature' || !Array.isArray(request.requested_results) || !request.requested_results.length
     || !Array.isArray(request.requested_phases)
+    || verifyBuilt !== undefined && (verifyBuilt !== true || !hasBuildInstallVerificationPhase(request.requested_phases)
+      || request.requested_phases.some(phase => !['review', 'ut', 'testing'].includes(String(phase))))
     || request.request_file !== undefined && (typeof request.request_file !== 'string' || !request.request_file.trim())
     || [...request.requested_results, ...request.requested_phases].some(item => typeof item !== 'string' || !item.trim())) {
     throw new Error('[goal-manifest] invalid initial_design request boundary');
@@ -263,8 +252,6 @@ export function computeManifestIdentityFields(manifest: GoalRunManifest): Record
     feature: manifest.feature,
     requirement: manifest.requirement ?? null,
     chain_override: manifest.chain_override ?? null,
-    fidelity: manifest.fidelity ?? null,
-    fidelity_receipt: manifest.fidelity_receipt ?? null,
     ...(manifest.budget ? { budget: manifest.budget } : {}),
     dependency_policy: manifest.dependency_policy,
     unattended: manifest.unattended,
@@ -279,11 +266,6 @@ export function computeManifestIdentityFields(manifest: GoalRunManifest): Record
   // 哈希，旧 manifest 无键不受影响（凭空补默认会让既有 run resume 多出字段→误判漂移）。
   if (Object.prototype.hasOwnProperty.call(manifest, 'adapter_model_pin')) {
     fields.adapter_model_pin = manifest.adapter_model_pin ?? null;
-  }
-  // plan ab072691 t1⑤：visual_provider_pin 同款条件入集——键在场即在哈希，旧 manifest
-  // 无键不受影响（否则既有 run resume 会凭空多出字段而误判漂移）。
-  if (Object.prototype.hasOwnProperty.call(manifest, 'visual_provider_pin')) {
-    fields.visual_provider_pin = manifest.visual_provider_pin ?? null;
   }
   // plan c4e8a1f7 T2：requirement_source_files 同款条件入集——键在场即在哈希（fresh
   // 由 resolveRequirementInput 来源列表写入）；旧 manifest 无键不受影响（resume 不误判漂移）。
@@ -571,47 +553,6 @@ export function validateAdapterModelPinValue(adapter: unknown, value: unknown, s
   }
 }
 
-/**
- * plan ab072691 t1⑤：visual_provider_pin shape 校验（**运行时**，不信任 TS 类型）。
- * adapter/model 均须非空字符串、trim 后 ≤128、无控制字符。
- * **刻意不校验 adapter ∈ 某个集合**：provider 支持资格的唯一真源是
- * agents/<adapter>/adapter.yaml.visual_provider 完整声明（adapter-catalog 派生），
- * manifest 层再放一份名单就是平行真源。资格不足的处置在 CLI/路由层按输入形态分流
- * （显式 CLI fail-fast / 旧 local 无人值守 WARN+blind），不是「拒绝加载 manifest」。
- */
-export function validateVisualProviderPinValue(adapter: unknown, model: unknown): void {
-  const check = (label: string, raw: unknown): string => {
-    if (typeof raw !== 'string' || !raw.trim()) {
-      throw new Error(`[goal-manifest] visual_provider_pin.${label} 必填且须为非空字符串`);
-    }
-    const v = raw.trim();
-    if (v.length > 128) throw new Error(`[goal-manifest] visual_provider_pin.${label} 长度须 ≤128`);
-    if (/[\u0000-\u001F\u007F]/.test(v)) {
-      throw new Error(`[goal-manifest] visual_provider_pin.${label} 不得含控制字符`);
-    }
-    return v;
-  };
-  check('adapter', adapter);
-  check('model', model);
-}
-
-function normalizeVisualProviderPin(raw: unknown): ProviderRef | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('[goal-manifest] visual_provider_pin 必须为对象');
-  }
-  const r = raw as Record<string, unknown>;
-  validateVisualProviderPinValue(r.adapter, r.model);
-  return { adapter: String(r.adapter).trim(), model: String(r.model).trim(), ...normalizeModelRouteFields(r) };
-}
-
-function validateLegacyBlindVisualField(input: Record<string, unknown>): void {
-  if (!Object.prototype.hasOwnProperty.call(input, 'allow_blind_visual')) return;
-  if (input.allow_blind_visual !== true) {
-    throw new Error('[goal-manifest] allow_blind_visual 键在场时必须为 true');
-  }
-}
-
 function normalizeMinimumAssurance(raw: unknown): Record<string, 'degraded' | 'full'> | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -729,30 +670,9 @@ export function buildGoalManifestFromInput(
     ? (input.chain_override.filter((x) => typeof x === 'string') as FeaturePhase[])
     : undefined;
 
-  // plan f6b2d9a4 T3：fidelity/fidelity_receipt 随 parser 保留（此前静默丢弃——手写
-  // manifest 的档位声明进不了路由决策层）；非法枚举 fail-closed（显式传值必须显式拒）。
-  const rawFidelity = input.fidelity;
-  if (rawFidelity !== undefined && rawFidelity !== null && !isValidFidelityTarget(rawFidelity)) {
-    throw new Error(
-      `[goal-manifest] fidelity 值非法（${String(rawFidelity)}）——须 pixel_1to1|semantic_layout|reference_only`,
-    );
-  }
-  const rawFidelityReceipt =
-    typeof input.fidelity_receipt === 'string' && input.fidelity_receipt.trim()
-      ? input.fidelity_receipt.trim().replace(/\\/g, '/')
-      : undefined;
   // plan d7f3a9c4 t1：---manifest 文件可携带 adapter_model_pin（fresh 由
   // resolveFinalModelPin 落键；此处仅保真解析 + shape 校验）
   const adapterModelPin = normalizeAdapterModelPin(input.adapter_model_pin);
-  // plan ab072691 t1⑤：--manifest 文件可携带 visual_provider_pin（fresh 由
-  // resolveFinalVisualProviderPin 落键；此处仅保真解析 + shape 校验）
-  const visualProviderPin = normalizeVisualProviderPin(
-    (input as Record<string, unknown>).visual_provider_pin,
-  );
-  // legacy input may be parsed for a clear shape error, but normalized/new manifests never re-emit
-  // the retired waiver. Existing run manifests remain readable through loadGoalManifestFromRun.
-  validateLegacyBlindVisualField(input);
-
   // plan c4e8a1f7 T2：requirement_source_files 保真解析（字符串数组；空数组/非数组
   // fail-closed——来源列表是 fresh 解析器产物，手写 manifest 混入形状错误不得静默吞）。
   let requirementSourceFiles: string[] | undefined;
@@ -781,10 +701,7 @@ export function buildGoalManifestFromInput(
   return {
     ...(input.user_deadline_at === undefined ? {} : { user_deadline_at: parseUserDeadlineAt(input.user_deadline_at) }),
     ...(input.delivery_origin === undefined ? {} : { delivery_origin: validateDeliveryOrigin(input.delivery_origin) }),
-    ...(rawFidelity ? { fidelity: rawFidelity as GoalManifest['fidelity'] } : {}),
-    ...(rawFidelityReceipt ? { fidelity_receipt: rawFidelityReceipt } : {}),
     ...(adapterModelPin ? { adapter_model_pin: adapterModelPin } : {}),
-    ...(visualProviderPin ? { visual_provider_pin: visualProviderPin } : {}),
     ...(requirementSourceFiles ? { requirement_source_files: requirementSourceFiles } : {}),
     ...(runBaseSha ? { run_base_sha: runBaseSha } : {}),
     ...(phaseChain ? { phase_chain: phaseChain } : {}),
@@ -919,10 +836,6 @@ export function inheritSuccessorManifest(
   const inherited = JSON.parse(JSON.stringify(source)) as GoalManifest;
   // adapter_model_pin 是出生持续的模型钉，successor 默认继承源 run pin（覆盖继承值须显式 --adapter-model 出生
   // 输入，由 resolveFinalModelPin 裁决）。故此处**不得剥离**，随 ...inherited 原样继承。
-  // plan ab072691 t1⑤：visual_provider_pin 同理随 ...inherited 继承（出生时显式
-  // --visual-adapter/--visual-model 可覆盖，由 resolveFinalVisualProviderPin 裁决）。
-  // legacy allow_blind_visual 没有运行语义；successor 不复制无效历史字段。
-  delete inherited.allow_blind_visual;
   delete inherited.budget;
   delete inherited.inherited_round_fingerprints;
   delete inherited.inherited_drift_fingerprints;
@@ -961,7 +874,9 @@ export function loadGoalManifestFile(
 
 /** Preserve declared initial actions before normal Goal defaults are applied. */
 export function loadGoalManifestDefinition(filePath: string, projectRoot: string,
-  opts?: Pick<GoalManifestParseOptions, 'featuresDir' | 'dryRun' | 'runId'>): { manifest: GoalManifest; requestedPhases?: string[]; requestedResults?: string[] } {
+  opts?: Pick<GoalManifestParseOptions, 'featuresDir' | 'dryRun' | 'runId'>): {
+    manifest: GoalManifest; startPhase?: string; endPhase?: string; requestedPhases?: string[]; requestedResults?: string[];
+  } {
   const abs = path.isAbsolute(filePath) ? filePath : path.join(projectRoot, filePath);
   const raw = YAML.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
   const nested = raw?.initial_design && typeof raw.initial_design === 'object' ? raw.initial_design as Record<string, unknown> : undefined;
@@ -973,12 +888,15 @@ export function loadGoalManifestDefinition(filePath: string, projectRoot: string
     if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.trim())) throw new Error(`[goal-manifest] ${key} must be an array of explicit strings`);
     return [...value];
   };
-  return { manifest: buildGoalManifestFromInput(raw, {
+  const manifest = buildGoalManifestFromInput(raw, {
     projectRoot,
     featuresDir: opts?.featuresDir,
     dryRun: opts?.dryRun,
     runId: opts?.runId,
-  }), requestedPhases: declared('requested_phases'), requestedResults: declared('requested_results') };
+  });
+  return { manifest, startPhase: raw?.start_phase === undefined ? undefined : manifest.start_phase,
+    endPhase: raw?.end_phase === undefined ? undefined : manifest.end_phase,
+    requestedPhases: declared('requested_phases'), requestedResults: declared('requested_results') };
 }
 
 /**
@@ -1186,14 +1104,6 @@ export function validateLoadedGoalManifest(
       manifest.adapter_model_pin.source,
     );
   }
-  // plan ab072691 t1⑤：同款加载期 shape 校验（停机篡改命中既有 manifest_identity_drift）。
-  if (manifest.visual_provider_pin !== undefined) {
-    normalizeVisualProviderPin(manifest.visual_provider_pin);
-    validateVisualProviderPinValue(
-      manifest.visual_provider_pin.adapter,
-      manifest.visual_provider_pin.model,
-    );
-  }
   if (manifest.user_deadline_at !== undefined) parseUserDeadlineAt(manifest.user_deadline_at);
   if (manifest.run_base_sha !== undefined && !/^[0-9a-f]{40}$/.test(manifest.run_base_sha)) {
     throw new Error('[goal-manifest] run_base_sha 必须为 exact 40-hex Git SHA');
@@ -1213,9 +1123,7 @@ export function validateLoadedGoalManifest(
   if (manifest.phase_chain !== undefined) {
     manifest.phase_chain = normalizeGoalPhaseChain(manifest.phase_chain);
   }
-  if (manifest.allow_blind_visual !== undefined && manifest.allow_blind_visual !== true) {
-    throw new Error('[goal-manifest] allow_blind_visual 键在场时必须为 true');
-  }
+
 }
 
 /** Execution boundary only: historical manifest readers remain unchanged. */

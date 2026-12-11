@@ -99,20 +99,21 @@ export function validateComponentBlueprintUpstream(
     return out;
   }
   if (context.requestSourceItems?.length) out.push(...requestSourceIssues(blueprint, context));
+  const appLens = !context.projectRoot || profileHasDesignLens(loadFrameworkConfig(context.projectRoot).project_profile.name);
   const generatedGraphs = inspectGeneratedBlueprintGraphs(blueprint);
   const upstream = [
     ...validateBlueprintProvenance(blueprint),
     ...validateRequirementTraceability(blueprint, context.projectRoot),
-    ...validateBlueprintViews(blueprint),
+    ...validateBlueprintViews(blueprint, appLens),
     ...validateBlueprintContracts(blueprint, { projectRoot: context.projectRoot, sourceCache: context.sourceCache }),
     ...validateBlueprintMethodProjection(blueprint),
-    ...validateRuntimeDataFlows(blueprint),
+    ...validateRuntimeDataFlows(blueprint, appLens),
     ...validateCrossViewRelations(blueprint),
     ...generatedGraphs.issues,
     ...validateBlueprintReconciliation(blueprint),
     ...validateEvolutionDecisions(blueprint, context.projectRoot, context.architecture),
     ...validateTerminologyFacts(blueprint, context.projectRoot, context.architecture),
-    ...validateBlueprintProviders(blueprint, { projectRoot: context.projectRoot }),
+    ...validateBlueprintProviders(blueprint, { projectRoot: context.projectRoot, appLens }),
   ];
   out.push(...upstream);
   out.push(...diagnoseBlueprintPresentationShape(blueprint));
@@ -123,7 +124,7 @@ export function validateComponentBlueprintUpstream(
 function requestSourceIssues(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
   const actual = currentScopeItems(blueprint);
   const sourceIdentity = ({ item_id, source_ref, source_sha256, kind, source_revision, provenance }: CurrentScopeItem) =>
-    (require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest')).stableStringify(
+    (require('./evidence-bytes') as typeof import('./evidence-bytes')).stableStringify(
       { item_id, source_ref, source_sha256, ...(context.requestExternalSource ? { kind, source_revision, provenance } : {}) });
   const ids = new Set(actual.map(sourceIdentity));
   return (context.requestSourceItems ?? []).filter(item => !ids.has(sourceIdentity(item))).map(item =>
@@ -147,9 +148,6 @@ function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: Comp
   const out: BlueprintIssue[] = [];
   const invalid = (at: string, message: string): void => { out.push(issue('component_blueprint_schema_invalid', at, message)); };
   const intake = context.requestIntake!;
-  if (!context.projectRoot || !profileHasDesignLens(loadFrameworkConfig(context.projectRoot).project_profile.name)) {
-    invalid('$', '当前profile没有已支持的蓝图design lens。');
-  }
   if (!intake.user?.id || !intake.user.text) {
     invalid('$.discovery.inputs.current_scope_items', '短蓝图须能核实原用户请求。');
   }

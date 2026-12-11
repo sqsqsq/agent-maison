@@ -15,6 +15,8 @@
 
 提供原需求/来源、Feature 或原请求身份、请求终点与结果、adapter 和可信授权。`--requested-phases` 仅表达明确请求的方法/检查族，不是阶段派工顺序或写权。输入/绑定/技术 ID 由入口派生，不手填机器字段。
 
+只核验使用 `--completion-target verification`，明确采用源码候选还是设备已装对象，两者都不派作者或自动返修。已装对象保留当前安装。需要把源码候选装到设备时，先核实真实用户原请求明确允许构建并覆盖安装，再签发适用参数并绑定应用包和设备。仅选择 compile、UT、testing 或标出包和设备不给予安装权。UI 和设备 UT 遇到需未经授权换包的步骤时，保留实际缺证。[只核验命令](../../reference/goal-mode-operations.md#只核验的启动命令)
+
 可通过 `--user-deadline-at <UTC时间>` 明示截止；只归一一次到 `user_deadline_at`，resume 不重置或自动延长。新运行没有 token、调用次数、每阶段重试或默认总墙钟配额；旧 budget/phase-timeout 数字仅历史读取，不能转成用户截止，也不能靠提额或新 run 刷新机会。调用数和耗时只作事后统计。
 
 用户已授权的原范围内工作持续推进，不反复确认。目标/验收实质变化、扩范围、共享契约/设计、真实秘密、不可逆动作和明确禁止仍沿真实权责边界处理；主 Agent 的日志、never 或模式名不自授权限。设计修订回原设计单元，经独立核验、正式发布与必要重绑后接回施工，不由 CU 原地洗白。
@@ -32,7 +34,6 @@ profile 未声明的 DSH 内置 `deepseek-official`、`deepseek-account` 按实�
 
 自动捕获的前台选择只在新任务出生或旧任务缺 pin 时绑定；已有任务及其业务后继沿用原 pin，UI 换模型或推理档位不构成任务改选。先完成这项接续裁决，再冻结实际需要绑定的前台来源；无需使用的 UI 选择不可阻断原任务接回。
 
-显式视觉 CLI 选择可补充 `--visual-provider <路由> --visual-reasoning <设置> --visual-model-config <原生配置路径>`。省略这些扩展时，只从已授权的同 adapter 视觉 pin 或个人视觉配置补齐；不得继承主模型路由。无法补齐时等待，不冻结不可执行的半份身份。
 
 视觉选择在新建、接回和后继出生时都走既有授权裁决；接回时主模型和视觉改选由同一锁内转换落盘，不能成功返回却遗留旧视觉 pin。OpenCode 前台导出与 `--adapter-model-config` 组合只用于定位来源，可直接继承 `model.variant`，不要求重复提供 `--adapter-model`。
 
@@ -40,7 +41,6 @@ profile 未声明的 DSH 内置 `deepseek-official`、`deepseek-account` 按实�
 
 配置来源随绑定回放：DSH 使用实际 `DSH_HOME/profiles/<profile>/cordis.patch.yml`，Codex 使用实际 `CODEX_HOME/config.toml`，Claude 使用实际 `CLAUDE_CONFIG_DIR/settings.json`，OpenCode 当前使用实际 `<home>/.config/opencode` 目录。框架只传递路径和非秘密模型元数据，凭据由原生工具读取；来源不能准确确定时等待。OpenCode 的额外配置覆盖层、Cursor 的独立 provider/推理覆盖、以及尚不能精确冻结的原生扩展选择不能无绑定启动。
 
-已授权独立视觉继续使用 `visual_provider_pin`，可在原有 `adapter/model` 中补充相同的 `provider/reasoning_effort/config_source` 元数据。它的模型、路由与只读约束独立回放，不改成主模型；旧二字段格式仍可读取，需要补足可回放信息时经原授权入口补齐。原生别名先校对到目录返回的正式 ID；不要移除上下文等附加要求来绕过不支持项。
 
 DSH 以 headless 启动，先加载前台模型来源配置层，再施加框架权限及模型补丁。付费前以最终 --dump-config 核对 provider/model、baseURL/apiKeyEnv/contextWindow/input。凭据由 DSH 原生读取，框架不复制凭据；MISSING_CREDENTIAL 按既有硬失败交回。approved_models 已停用，每次启动提示一次后忽略任何旧值，不自动替代、不重探候选。
 
@@ -61,7 +61,6 @@ DSH 以 headless 启动，先加载前台模型来源配置层，再施加框架
 
 1. 先读 [host-harness-readiness](../../reference/host-harness-readiness.md)、[harness-cli-cwd](../../reference/harness-cli-cwd.md) 与 [personal-setup-gate](../../reference/personal-setup-gate.md)，采用实际 activeAdapter。
 2. 需要设备时走 [device-policy-gate](../../reference/device-policy-gate.md)；绝不要让用户把 PIN 发到对话里。PIN 只能由用户在真实 TTY 登记，不代输或猜解锁。`code=device_policy_unset` 才询问配置；非 JSON/命令失败保留真实错误，不冒充未配置。
-3. UI 任务按 [interactive-vision-canary](../../reference/interactive-vision-canary.md) 读取实际图像能力；缓存 SKIP、盲能力或 provider 缺失都不能伪造视觉通过。
 4. `goal-mode-entry --prepare-run --run-mode attended` 或 `--next` 读原任务的运输选择。确认无人值守时自动交给原 `goal-runner --detach`，原 run、CU、签发和截止继续有效，主会话按回执等待。有人在场时执行返回的完整 `execute_command`，用 `observe_command` 观察已绑定请求，用 `interrupt_command` 中断准确执行；交回后继续原 `next_command`。执行命令只启动已签专用执行器。后台确实无法启动且同 adapter 可以在会话内执行时，回执会给出前台接续并注明依赖会话存活。
 
 重复 execute/report 幂等，报告 `passed` 只是本次真实调用结果，正常退出/hook 放行也不裁决交付。未知外部任务先等待真实交回/退出或受控回收事实，不伪造 end；租约过期不证明已停止。条件恢复或用户明确继续后由公共入口接原请求，只补受影响部分；同条件自动重入不重复执行。已完成请求默认只读状态，不能因升级重新开工。

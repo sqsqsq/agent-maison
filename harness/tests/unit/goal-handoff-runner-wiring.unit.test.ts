@@ -190,7 +190,9 @@ export function runAll() {
             assert.match(plan.stdin ?? '', /Cannot find name 'brokenAnswer'/);
             fs.writeFileSync(path.join(root, source), 'export const answer = 42;\n');
           }
-          const stream = [JSON.stringify({ type: 'thread.started', thread_id: sid }), '{"type":"turn.completed"}'].join('\n') + '\n';
+          const stream = [JSON.stringify({ type: 'thread.started', thread_id: sid }),
+            JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '{}' } }),
+            '{"type":"turn.completed"}'].join('\n') + '\n';
           fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), stream);
           return { exitCode: 0, stdout: stream, stderr: '', command: plan.label, provider_session_id: sid, completion_observed: true };
         };

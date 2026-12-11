@@ -208,19 +208,10 @@ export function buildCandidate({ root = REPO_ROOT, runCommand = run } = {}) {
     console.log(`\n[candidate] BUILT → ${path.relative(root, finalPaths.zip)}`);
     console.log(`[candidate] zip sha256          = ${zipSha}`);
     console.log(`[candidate] in-zip manifest sha = ${manifest.inZipManifest.sha256}`);
-    const contractRel = 'framework/harness/scripts/consumer-golden/bc-opencard.golden-contract.json';
-    console.log('[candidate] 宿主 golden 回归入口（三步，缺一不可）：');
-    console.log('  1) 安装该 zip（非可变 staging 目录）到宿主 framework/；');
-    console.log('  2) 核对随包 golden 契约与原始需求一致，再在同一 shell 设采集 env 并跑 goal run：');
-    console.log(`     PowerShell:  $env:MAISON_GOLDEN_CONTRACT = '${contractRel}'`);
-    console.log(`     bash:        export MAISON_GOLDEN_CONTRACT='${contractRel}'`);
-    console.log('     （相对宿主 projectRoot；当前基线为收起态、展开态、全部银行三屏。');
-    console.log('       只采契约声明的目标，不要求旧需求的短信、完成页或 HomeTab 专项证据）');
-    console.log('  3) 回归完成后用包内 evaluator 裁决（PASS 才回来 candidate:promote）：');
-    console.log('       npx ts-node harness/scripts/consumer-golden/evaluate-bc-opencard.ts \\');
-    console.log(`         --project-root <hostRoot> --run-id <goalRunId> --feature <宿主 feature 目录名> --expected-manifest-sha ${manifest.inZipManifest.sha256}`);
-    console.log('     （`--feature` 缺省 `bc-openCard`——宿主 doc/features/ 下的目录名不是它时必须显式传，');
-    console.log('       否则 featureDir / build 指纹 / coding 素材门三处都读不存在的路径，run_binding 必 FAIL）');
+    console.log('[candidate] 安装同一 zip，用原请求在隔离宿主完成回归。');
+    console.log('[candidate] 独立方交回后，从宿主 framework 目录运行包内 evaluator；场外契约只交给 evaluator。');
+    console.log('  npx ts-node harness/scripts/consumer-golden/evaluate.ts');
+    console.log(`    --project-root <hostRoot> --run-id <goalRunId> --feature <feature> --contract <场外契约> --expected-manifest-sha ${manifest.inZipManifest.sha256} --out <评估报告>`);
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
   }
@@ -236,7 +227,7 @@ export async function promoteCandidate(argv, { root = REPO_ROOT, runCommand = ru
   for (let i = 0; i < argv.length; i += 2) {
     const option = argv[i];
     const value = argv[i + 1];
-    if (option !== '--evaluator-report' && option !== '--source-root') throw new Error(`不支持的晋升参数：${option}`);
+    if (!['--evaluator-report', '--golden-contract', '--source-root'].includes(option)) throw new Error(`不支持的晋升参数：${option}`);
     if (!value || value.startsWith('--') || values.has(option)) throw new Error(`${option} 需要且只接受一个路径`);
     values.set(option, path.resolve(value));
   }
@@ -246,6 +237,7 @@ export async function promoteCandidate(argv, { root = REPO_ROOT, runCommand = ru
   catch { throw new Error('无法读取候选来源的 package.json，请指定候选对应的来源目录'); }
   const cand = candidatePaths(version, root);
   const evalReportPath = values.get('--evaluator-report');
+  const contractPath = values.get('--golden-contract');
 
   if (!fs.existsSync(cand.zip) || !fs.existsSync(cand.manifest)) {
     throw new Error(`无 candidate 产物：${cand.zip}（先跑 candidate build）`);
@@ -277,15 +269,34 @@ export async function promoteCandidate(argv, { root = REPO_ROOT, runCommand = ru
   if (!evalReportPath) {
     throw new Error('promote 需要 --evaluator-report <consumer-golden-report.json>（宿主统一回归后由包内 evaluator 产出）');
   }
+  if (!contractPath) throw new Error('promote 需要 --golden-contract <选定的场外评估契约>');
   const evalReport = JSON.parse(fs.readFileSync(path.resolve(evalReportPath), 'utf8'));
   if (evalReport.verdict !== 'PASS') {
     throw new Error(`consumer golden evaluator verdict=${evalReport.verdict}——FAIL 不 promote`);
   }
-  if (evalReport.installed_manifest_sha256 !== manifest.inZipManifest.sha256) {
+  if (evalReport.installed_manifest_sha256 !== manifest.inZipManifest.sha256
+    || evalReport.expected_manifest_sha256 !== manifest.inZipManifest.sha256) {
     throw new Error(
       `evaluator 报告的安装 manifest sha（${String(evalReport.installed_manifest_sha256).slice(0, 12)}…）` +
       `与本 candidate（${manifest.inZipManifest.sha256.slice(0, 12)}…）不匹配——结果不是本 candidate 产出，不能复用`,
     );
+  }
+
+  const contractBytes = fs.readFileSync(contractPath);
+  const contractSha = crypto.createHash('sha256').update(contractBytes).digest('hex');
+  if (evalReport.contract_sha256 !== contractSha) throw new Error('consumer golden 报告与选定的场外契约摘要不匹配');
+  const observations = JSON.parse(contractBytes.toString('utf8'))?.observations;
+  const evaluated = new Set(['candidate_binding', 'run_binding']);
+  if (!Array.isArray(observations) || !observations.length || observations.some(observation => {
+    const id = observation?.id;
+    if (typeof id !== 'string' || !id.trim() || evaluated.has(id)) return true;
+    evaluated.add(id);
+    return false;
+  })) throw new Error('场外契约缺少唯一的观察编号');
+  if (evalReport.schema_version !== '2.0' || !evalReport.run_id || !evalReport.feature
+    || !isSha256(evalReport.candidate_sha256) || !Array.isArray(evalReport.items) || evalReport.items.length !== evaluated.size
+    || evalReport.items.some(item => item?.verdict !== 'PASS' || !evaluated.delete(item.id))) {
+    throw new Error('consumer golden 报告缺少本版评估器、同一产品候选或独立回归的通过依据');
   }
 
   let sourceRoot;
@@ -342,7 +353,7 @@ if (isMain) {
     }
     else if (sub === 'promote') await promoteCandidate(process.argv.slice(3));
     else {
-      console.error('用法：node scripts/candidate-release.mjs <build|promote> [promote: --evaluator-report <path> --source-root <受测源目录>]');
+      console.error('用法：node scripts/candidate-release.mjs <build|promote> [promote: --evaluator-report <path> --golden-contract <场外契约> --source-root <受测源目录>]');
       process.exitCode = 2;
     }
   } catch (err) {

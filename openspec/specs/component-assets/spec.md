@@ -56,7 +56,7 @@ With an index present, page/component/builder entries (including existing naviga
 - **WHEN** selection is invalid, the dependency is illegal, a shared export is unregistered, or a new shared asset has an applicable fail static check
 - **THEN** the corresponding Feature checks SHALL emit BLOCKER/FAIL and the existing report SHALL derive final verdict FAIL with nonzero blockers; index drift remains a MAJOR diagnostic and uncurated/dangling WARN remain non-blocking without changing global severity rules
 
-> **Enforced by:** `harness/scripts/utils/spec-loader.ts`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/component-selection-check.ts`, `harness/scripts/check-plan.ts`, `harness/scripts/check-coding.ts`, `harness/scripts/check-review.ts`, `specs/artifact-schemas/contracts.schema.yaml`
+> **Enforced by:** `harness/scripts/utils/spec-loader.ts`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/component-selection-check.ts`, `harness/scripts/check-review.ts`, `specs/artifact-schemas/contracts.schema.yaml`
 
 ### Requirement: Feature selection is a projection of blueprint authority
 

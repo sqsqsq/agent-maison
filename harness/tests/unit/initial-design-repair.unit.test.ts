@@ -9,11 +9,12 @@ import * as path from 'path';
 import * as os from 'os';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
-import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, isInitialDesignManifest } from '../../scripts/utils/goal-manifest';
+import { resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { buildInitialDesignGoalManifest, isInitialDesignManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke, issueSessionExecution, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
-import { capturePhaseInvocationSnapshot, completedInvocationWritePaths, resolvePhaseWriteBoundary, unchangedPhaseFileSha256, unresolvedPhaseWrites, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { acceptSessionExecution, capturePhaseBinding, executionRequestForInvoke, issueSessionExecution } from '../../scripts/utils/session-execution-handoff';
+import { capturePhaseInvocationSnapshot, completedInvocationWritePaths, unchangedPhaseFileSha256, unresolvedPhaseWrites, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import { DetachedGoalPhaseExecutor } from '../../scripts/utils/goal-phase-executor';
@@ -24,30 +25,24 @@ import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChan
 import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { acceptChangeUnitDecomposition } from '../../scripts/utils/change-unit-design-preparation';
 import { ChangeUnitCandidateRejected, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
-import { designRepairTarget, designRepairSignature, outOfScopePaths, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
-import { blueprintDeclaredAcceptanceIssues, blueprintSourceRefFiles, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { designRepairTarget, designRepairSignature, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
+import { blueprintDeclaredAcceptanceIssues, blueprintSourceRefFiles, deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
 import { initialDesignCandidateRejection, initialDesignRequestOptions, prepareInitialDesignDraft, readInitialDesignCompletionDisposition, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { readDesignQuestioningOriginal, recordDesignRepairInvocation, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { fixture, planContracts } from './blueprint-skill-projection.unit.test';
-import { recordIndependentReview, reviewFindingBody } from './standalone-coding-review.unit.test';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { currentDesignPublication, readChildDesignRepairResults } from '../../scripts/utils/delivery-origin';
-import { headlessLedgerPath } from '../../scripts/utils/headless-assumptions';
-import { readIndependentReviewFindings, REPAIR_DECLINE_GATE_PREFIX } from '../../scripts/utils/repair-candidates';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { DISPOSITIONS } from '../../scripts/utils/component-blueprint-model';
 import { questioningRepairTargets, renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
-import { currentScopeItems } from '../../scripts/utils/blueprint-requirement-traceability';
 import { checkCanonicalComponentBlueprint } from '../../scripts/check-component-blueprint';
 import { changeUnitQuestioningPlanHandoff } from '../../scripts/utils/design-questioning-construction';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
 import { validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
-import { diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority } from '../../scripts/utils/blueprint-skill-projection';
-import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
-import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
+import { diagnoseBlueprintSkillAuthority } from '../../scripts/utils/blueprint-skill-projection';
 import { designWorkSnapshot, refreshBlueprintFingerprints, writeBackAdmission } from '../../scripts/utils/design-repair-unattended';
 import { inspectGeneratedBlueprintGraphs } from '../../scripts/utils/blueprint-graph-generator';
 import { currentBlueprintSliceId, validateBlueprintAdmission } from '../../scripts/utils/blueprint-admission';
@@ -56,136 +51,6 @@ type Document = Record<string, any>;
 const requirement = '在已准入账目蓝图的原目标内补齐CU设计引用，再继续账目刷新与恢复的完整交付；不得降低验收或修改框架。';
 const read = (file: string): Document => YAML.parse(fs.readFileSync(file, 'utf8'));
 const write = (file: string, value: unknown): void => fs.writeFileSync(file, YAML.stringify(value));
-
-function signedMachineAuthorityReview(): void {
-  const f = fixture();
-  const frameworkRoot = path.resolve(__dirname, '../../..');
-  const profileDir = path.join(frameworkRoot, 'profiles/hmos-app');
-  try {
-    const feature = f.feature, runId = 'machine-authority-review';
-    const input = { projectRoot: f.root, frameworkRoot, feature, runId };
-    const manifest = buildGoalManifestFromInput({ feature, run_id: runId, requirement }, { projectRoot: f.root });
-    const runDir = path.resolve(f.root, manifest.report_dir);
-    createGoalRun({ projectRoot: f.root, frameworkRoot, manifest, chain: ['review'], resolveHead: () => 'f'.repeat(40) });
-    const append = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({
-      ts: new Date().toISOString(), ...event,
-    }) + '\n');
-    append({ type: 'run_start', dry_run: false, chain: ['review'] });
-    materializeBlueprintSkillInputs(f.root, feature, frameworkRoot, undefined, 'spec');
-    const review = resolveFeatureArtifact(f.root, feature, 'review-report.md').actualPath;
-    const source = path.relative(f.root, resolveFeatureArtifact(f.root, feature, 'acceptance.yaml').actualPath).replace(/\\/g, '/');
-    const authority = path.relative(f.root, f.blueprintFile).replace(/\\/g, '/');
-    const body = reviewFindingBody({ id: 'CR-001', files: source, fix: `核查本地定义能否承接当前验收，依据 \`${source}:1\`。` });
-    fs.mkdirSync(path.dirname(review), { recursive: true });
-    fs.writeFileSync(review, body);
-    recordIndependentReview({ ...f, manifest, profileDir }, 'local-finding');
-    const find = () => readIndependentReviewFindings(input).findings[0];
-    const initial = find();
-    assert.equal(initial.owner, 'spec');
-    const problem = { ...initial, id: 'open_finding:CR-001', phase: 'review', action: 'repair' as const, affects: 'completion' as const, severity: 'BLOCKER' as const };
-    const conclusion = (action: 'repair' | 'verify', detail = initial.detail) => resolveCurrentDisposition({
-      endpoint: 'request', phases: [], additionalProblems: [{ ...problem, action, detail }],
-    });
-    const control = ensureRunControl(runDir, runId);
-    const owner = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'machine-review-author', pid: process.pid });
-    assert(owner.ok);
-    const base = executionRequestForInvoke(runDir, 'local-finding')!.request.context;
-    const context = { ...base, phase: 'work-unit-author', attemptId: 'author-refusal', owner: { ...owner.token, kind: 'process' as const },
-      workInput: { material: { purpose: 'work-unit-author', segments: [] },
-        evaluation: { acceptanceKey: 'ledger', inputs: {}, disposition: conclusion('repair'), completed: true } } };
-    const boundary = resolvePhaseWriteBoundary({ ...input, phaseOrder: ['spec', 'review'], track: 'full', profileDir,
-      productLayerDirs: ['src'], executionRole: 'author' });
-    const now = Date.now();
-    const start = new Date(now).toISOString();
-    const issued = writePhaseExecutionRequestMaterial({ context, invokeId: context.attemptId, gateTimeoutMs: 0, cleanupReserveMs: 0,
-      preSnapshot: capturePhaseInvocationSnapshot(boundary), writeBoundary: boundary, issuedAt: start });
-    append({ type: 'agent_invoke_start', ts: start, phase: context.phase, invoke_id: context.attemptId, handoff_request: issued.reference,
-      owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch });
-    const ledger = headlessLedgerPath(f.root, feature, 'spec');
-    fs.mkdirSync(path.dirname(ledger), { recursive: true });
-    fs.writeFileSync(ledger, JSON.stringify({ decision_id: 'refusal', run_id: runId, phase: 'spec', gate_id: REPAIR_DECLINE_GATE_PREFIX + initial.item_fingerprint,
-      class: 'repair_candidate', decision: `declined: 核对 \`${source}:1\` 后发现本地定义不能替代权威输入，建议核对原设计字段。`,
-      must_review: true, source: 'agent', ts: new Date(now + 1).toISOString() }) + '\n');
-    append({ type: 'agent_invoke_end', ts: new Date(now + 2).toISOString(), phase: context.phase, invoke_id: context.attemptId,
-      exit_code: 0, status: 'passed', completion_observed: true });
-    releaseRunOwner(runDir, owner.token);
-    const pending = find();
-    assert.equal(pending.owner, 'review');
-    assert(pending.verificationRequired);
-
-    const design = read(f.blueprintFile);
-    const targetRef = read(f.cuFile).design_refs[0].target;
-    const target = resolveBlueprintTarget(design, targetRef);
-    const { acceptance, contracts } = target;
-    target.acceptance = '验收误写成文字';
-    target.contracts = '施工契约误写成文字';
-    write(f.blueprintFile, design);
-    f.bind();
-    const line = fs.readFileSync(f.blueprintFile, 'utf8').split('\n').findIndex(text => text.includes('验收误写成文字')) + 1;
-    assert(line > 1);
-    const recheck = (invoke: string, citedLine: number | number[], repairOwner?: string) => {
-      const citations = [citedLine].flat().map(at => `\`${authority}:${at}\``).join('、');
-      fs.writeFileSync(review, body + '\n```issue-verification\n' + YAML.stringify([{
-        issue: problem.id, verdict: 'confirmed', ...(repairOwner ? { repair_owner: repairOwner } : {}),
-        evidence: `item_fingerprint: ${initial.item_fingerprint}；核对 ${citations} 与 \`${source}:1\`，原差额仍存在。`,
-      }]) + '```\n');
-      recordIndependentReview({ ...f, manifest, profileDir }, invoke, { material: { purpose: 'review', segments: [] },
-        evaluation: { acceptanceKey: 'ledger', inputs: {}, disposition: conclusion('verify', pending.detail), completed: true } }, [authority]);
-    };
-    recheck('unusable-design-citation', line + 10_000, 'external');
-    assert.equal(find().owner, 'review', 'an owner label cannot replace a readable signed citation');
-    recheck('unrelated-line', 1);
-    assert.equal(find().owner, 'spec', 'same authority file alone does not select the authority field');
-    recheck('same-machine-field', line);
-    const found = find();
-    assert.equal(found.owner, 'external');
-    assert.equal(found.design?.class, 'B1');
-    assert.equal(found.design?.refusal?.fingerprint, initial.item_fingerprint);
-    assert(found.design?.codes.includes('authority_content_not_machine_structure'), JSON.stringify(found));
-    assert.deepEqual(found.design?.locations?.map(location => location.field), ['acceptance']);
-    const diagnostics = diagnoseDesignAuthority(f.root, frameworkRoot, feature, 'review', runId).findings;
-    const signed = diagnostics.find(item => item.refusal?.fingerprint === initial.item_fingerprint);
-    const other = diagnostics.find(item => !item.refusal && item.codes.includes('authority_content_not_machine_structure')
-      && item.locations?.length === 1 && item.locations[0].field === 'contracts');
-    assert(signed && other, JSON.stringify(diagnostics));
-    assert.deepEqual(signed.locations?.map(location => location.field), ['acceptance']);
-    const fixed = structuredClone(design);
-    Object.assign(resolveBlueprintTarget(fixed, targetRef), { acceptance, contracts });
-    assert.deepEqual(outOfScopePaths(design, fixed, design.blueprint_id, [signed]).map(field => field.split('.').at(-1)), ['contracts']);
-    assert.deepEqual(outOfScopePaths(design, fixed, design.blueprint_id, [other]).map(field => field.split('.').at(-1)), ['acceptance']);
-    assert(resolveCurrentDisposition(readCurrentDispositionInput({ ...input, chain: ['review'] })).completionBlocking
-      .some(item => item.item_fingerprint === initial.item_fingerprint && item.owner === 'external' && item.action === 'repair'));
-    recheck('contradicts-machine-field', line, 'spec');
-    assert.equal(find().owner, 'review');
-    assert(find().verificationRequired && find().detail.includes('核对该字段'));
-
-    const refs = read(f.cuFile).design_refs;
-    const flowRef = refs.find((ref: Document) => ref.target.kind === 'flow').target;
-    const repositoryRef = refs.find((ref: Document) => ref.target.id === 'ledger-repository').target;
-    const nodeResult = '节点定义的验收结果';
-    const flowResult = '流程定义的不同验收结果';
-    const nodeAcceptance = resolveBlueprintTarget(fixed, targetRef).acceptance as Document;
-    const flowAcceptance = structuredClone(nodeAcceptance);
-    nodeAcceptance.criteria[0].expected_result = nodeResult;
-    flowAcceptance.criteria[0].expected_result = flowResult;
-    resolveBlueprintTarget(fixed, flowRef).acceptance = flowAcceptance;
-    const repository = resolveBlueprintTarget(fixed, repositoryRef);
-    repository.provenance = { ...repository.provenance as Document, evidence_strength: 'authoritative' };
-    repository.acceptance = { criteria: [{ ...nodeAcceptance.criteria[0], id: 'AC-92', expected_result: '独立仓储结果' }] };
-    write(f.blueprintFile, fixed);
-    f.bind();
-    const conflicts = fs.readFileSync(f.blueprintFile, 'utf8').split('\n');
-    const citationLines = [nodeResult, flowResult].map(expected => conflicts.findIndex(text => text.includes(expected)) + 1);
-    assert(citationLines.every(at => at > 1));
-    recheck('one-side-of-content-conflict', citationLines[0]);
-    assert.equal(find().owner, 'spec');
-    recheck('both-sides-of-content-conflict', citationLines);
-    assert.deepEqual(find().design?.codes, ['authority_content_conflict']);
-    assert.deepEqual(find().design?.locations?.map(location => location.target.id), [targetRef.id, flowRef.id]);
-  } finally {
-    fs.rmSync(f.root, { recursive: true, force: true });
-  }
-}
 
 function independentRepairFixture(phase: string, adapter: string) {
   const provider_session_id = 'repair-independent-native';
@@ -1075,10 +940,12 @@ async function acceptSameRevisionAuthorCandidate(mode: 'proven' | 'unproven'): P
     assert(!fs.existsSync(candidateFile));
     const current = loadCanonicalBlueprint(f.root, feature);
     const unit = loadCanonicalChangeUnit(f.root, feature, 'ledger-refresh');
-    const contracts = read(resolveFeatureArtifact(f.root, f.feature, 'contracts.yaml').actualPath);
+    const projected = resolveChangeUnitConstructionInputs(f.root, f.feature, frameworkRoot);
     assert.notEqual(current.artifactSha256, basisSha);
     assert.equal(asChangeUnitArtifact(unit.changeUnit).component_blueprint_ref.artifact_sha256, current.artifactSha256);
-    assert.equal(contracts.change_unit.change_unit_ref.artifact_sha256, unit.artifactSha256);
+    assert.equal(projected.gap, undefined);
+    assert.equal(projected.contracts?.change_unit?.change_unit_ref.artifact_sha256, unit.artifactSha256);
+    assert(!resolveFeatureArtifact(f.root, f.feature, 'contracts.yaml').exists);
   } finally {
     if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
     clearFrameworkConfigCache();
@@ -1220,7 +1087,6 @@ export function getCases() { return [
   { name: 'scoped child design handoff publishes and resumes the original CU binding', run: () => scopedChildDesignHandoff(true) },
   { name: 'scoped child design handoff awaiting authority preserves both canonical originals', run: () => scopedChildDesignHandoff(false) },
   { name: '523706 duplicate canonical contract blocks admission and the signed author repairs it before independent comparison', run: duplicateContractReturnsToAuthor },
-  { name: 'signed refusal follows the current machine authority field without an owner word and rechecks conflicts', run: signedMachineAuthorityReview },
   ...questioningRecoveryCases(),
   ...questioningRealReplayCases(),
   { name: 'questioning targets resolve named DTO fields and use the parent for ambiguous or unnamed array members', run: ambiguousQuestioningTargets },

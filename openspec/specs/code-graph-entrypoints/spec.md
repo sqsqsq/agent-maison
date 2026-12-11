@@ -52,4 +52,3 @@ The `module-graph` phase SHALL validate Code Graph anchors and drift only. It SH
 #### Scenario: Phase scope boundary
 - **WHEN** `--phase module-graph` runs
 - **THEN** it does not require or parse business-ut flow DAG artifacts
-

@@ -13,7 +13,8 @@ import {
   resolveOrphanedIncompleteRun,
   waitForDetachedStartup,
 } from '../../scripts/goal-runner';
-import { newRunId, resolveRawRunInput } from '../../scripts/utils/goal-manifest';
+import { buildInitialDesignGoalManifest, newRunId, resolveRawRunInput } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { FEATURE_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import type { UnitCaseResult } from '../run-unit';
 import { withRuntimeTest } from '../utils/runtime-test-control';
@@ -32,18 +33,12 @@ function writeFeatureLock(dir: string, rec: Record<string, unknown>): void {
 }
 
 function writeRunEvents(dir: string, runId: string, events: Array<Record<string, unknown>>): void {
-  const runDir = path.join(dir, runId);
-  fs.mkdirSync(runDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(runDir, 'manifest.json'),
-    JSON.stringify({ run_id: runId, report_dir: runDir }),
-    'utf-8',
-  );
-  fs.writeFileSync(
-    path.join(runDir, 'events.jsonl'),
-    events.map((e) => JSON.stringify(e)).join('\n') + '\n',
-    'utf-8',
-  );
+  const manifest = buildInitialDesignGoalManifest({ feature: 'demo', run_id: runId, adapter: 'codex', requirement: 'Keep the original delivery',
+    initial_design: { completion_target: 'feature', requested_results: ['Keep the original delivery'], requested_phases: [] } }, { projectRoot: dir });
+  const { eventsPath } = createGoalRun({ projectRoot: dir, manifest, chain: [] });
+  fs.appendFileSync(eventsPath, events.map(event => JSON.stringify({ ts: new Date().toISOString(), run_id: runId, ...event })).join('\n') + '\n');
+  const lock = JSON.parse(fs.readFileSync(path.join(dir, FEATURE_LOCK_NAME), 'utf8'));
+  writeFeatureLock(dir, { ...lock, report_dir: manifest.report_dir, run_mode: 'authoritative' });
 }
 
 /** Stale-by-heartbeat lock: same host + alive pid + very old updated_at. */
@@ -212,8 +207,10 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           try { resolveRawRunInput(bad, root); } catch { threw = true; }
           assert(threw, `identity conflict accepted: ${JSON.stringify(bad)}`);
         }
-        const wrongOwner = await withRuntimeTest({ root: root }, () => runGoalRuntime({ args: ['--attach-created', 'existing', '--feature', 'demo', '--runtime-executor', 'detached', '--runtime-owner', 'session'] }));
-        assert(wrongOwner === 1, `wrong owner/transport accepted: ${wrongOwner}`);
+        let rejected: unknown;
+        try { await withRuntimeTest({ root }, () => runGoalRuntime({ args: ['--attach-created', 'existing', '--feature', 'demo', '--runtime-executor', 'detached', '--runtime-owner', 'session'] })); }
+        catch (error) { rejected = error; }
+        assert(String(rejected).includes('runtime owner, executor'), `wrong owner/transport accepted: ${String(rejected)}`);
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
@@ -245,9 +242,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         writeFeatureLock(dir, staleLock(runId));
         writeRunEvents(dir, runId, [
           { type: 'run_start' },
-          { type: 'phase_start', phase: 'spec' },
+          { type: 'agent_invoke_start', phase: 'work-unit-author' },
         ]); // no run_end → incomplete
-        const r = resolveOrphanedIncompleteRun(dir);
+        const r = resolveOrphanedIncompleteRun(dir, dir);
         assert(r !== null && r.runId === runId, JSON.stringify(r));
         assert(typeof r!.reason === 'string' && r!.reason.length > 0, 'reason expected');
       } finally {
@@ -266,28 +263,28 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           { type: 'run_start' },
           { type: 'run_end', status: 'COMPLETED' },
         ]);
-        assert(resolveOrphanedIncompleteRun(dir) === null, 'completed run must not block fresh start');
+        assert(resolveOrphanedIncompleteRun(dir, dir) === null, 'completed run must not block fresh start');
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     },
   },
   {
-    name: 'resolveOrphanedIncompleteRun: legacy AWAITING_HUMAN_REVIEW 自动恢复重验',
+    name: 'resolveOrphanedIncompleteRun: a recoverable interruption resumes the same request',
     run: () => {
       const dir = mkFeatureRunsDir();
       try {
         const runId = '20260101T011111Z';
         writeFeatureLock(dir, {
-          ownerId: 'legacy-human', pid: 999999, hostname: os.hostname(),
+          ownerId: 'interrupted-author', pid: 999999, hostname: os.hostname(),
           started_at: '2026-01-01T01:11:11.000Z', updated_at: '2026-01-01T01:11:11.000Z', run_id: runId,
         });
         writeRunEvents(dir, runId, [
           { type: 'run_start' },
-          { type: 'run_end', status: 'AWAITING_HUMAN_REVIEW' },
+          { type: 'run_end', status: 'HALTED', run_disposition: 'RECOVERY_PENDING' },
         ]);
-        const resolved = resolveOrphanedIncompleteRun(dir);
-        assert(resolved?.runId === runId, `legacy 人签态应被视为需恢复重验：${JSON.stringify(resolved)}`);
+        const resolved = resolveOrphanedIncompleteRun(dir, dir);
+        assert(resolved?.runId === runId, `recoverable interruption lost its run: ${JSON.stringify(resolved)}`);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
@@ -335,9 +332,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const mkdir = source.indexOf('fs.mkdirSync(reportDirAbs', start);
       assert(start >= 0 && normalized > start && preflight > normalized && mkdir > preflight, 'detach parent 必须归一化重复 supersede 并先判 continuation，再创建空 run 目录/log');
       assert(source.indexOf('successor_of: supersedeTargets[0]', start) > normalized, 'detach parent 必须把数组 supersede 的规范首项传给共享 guard');
-      const foregroundGuard = source.indexOf('const continuation = evaluateFreshRunContinuation({', mkdir);
-      const acquire = source.indexOf('acquireGoalLocks(', foregroundGuard);
-      assert(foregroundGuard > mkdir && acquire > foregroundGuard, 'foreground fresh 必须在 acquireGoalLocks 前运行共享只读 guard');
     },
   },
 ];

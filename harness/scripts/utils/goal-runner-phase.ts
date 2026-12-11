@@ -15,6 +15,16 @@ import type {
 import { FEATURE_PHASE_ORDER } from './phase-transition-policy';
 import { isLegacyBacktrackLimitOnly } from './adjudication';
 import { invocationCompleted } from './invocation-completion';
+import type { AuthoritativeGoalRuns } from './goal-run-creation';
+
+export function classifyGoalRunsDir(runsDir: string): AuthoritativeGoalRuns {
+  const inventory = require('./goal-run-creation') as typeof import('./goal-run-creation');
+  return inventory.classifyGoalRunsDir(runsDir);
+}
+
+export function listAuthoritativeGoalRuns(projectRoot: string, feature: string, featuresDirRel = 'doc/features'): AuthoritativeGoalRuns {
+  return classifyGoalRunsDir(path.join(projectRoot, featuresDirRel, featureRelativePath(feature), 'goal-runs'));
+}
 
 const FEATURE_PHASE_SET = new Set<string>(FEATURE_PHASE_ORDER);
 
@@ -332,9 +342,7 @@ export function phaseInvocationStart(events: readonly GoalRunEvent[], phase: str
 export function countAgentInvokeStarts(events: GoalRunEvent[]): number {
   let n = 0;
   for (const e of events) {
-    // 金丝雀是一次能力探测，沿原契约只计共享活跃时间，不占业务作者轮次。
-    if (e.type === 'agent_invoke_start' && (e as { purpose?: string }).purpose !== 'vision_canary') n++;
-    else if (e.type === 'agent_invoke') n++;
+    if (e.type === 'agent_invoke_start' || e.type === 'agent_invoke') n++;
   }
   return n;
 }

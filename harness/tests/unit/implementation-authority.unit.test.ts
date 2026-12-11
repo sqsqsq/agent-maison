@@ -6,8 +6,6 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache } from '../../config';
-import coding, { checkDiffWithinScope } from '../../scripts/check-coding';
-import { checkContractFileReferenceClosure } from '../../scripts/check-plan';
 import { compareAuthoritativeContent } from '../../scripts/utils/blueprint-skill-projection';
 import { implementationFiles, implementationChangeContext, implementationReviewReferences, resolveImplementationScope } from '../../scripts/utils/diff-scope';
 import { resolvePhaseWriteBoundary, resolvePhasePathOwnership } from '../../scripts/utils/phase-write-boundary';
@@ -46,8 +44,8 @@ async function withProject(run: (ctx: CheckContext) => void | Promise<void>): Pr
     git(root, '-c', 'user.name=test', '-c', 'user.email=test@test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
     clearFrameworkConfigCache();
     const contracts: ContractsSpec = { feature, source: 'test', version: '1.0', module_dependencies: {}, data_models: [], interfaces: [], components: [], files: [page], modules: [{ name: 'WalletMain', package_path: modulePath, layer: '02-Feature', format: 'HAR', change_type: 'modify' }] };
-    await run({ projectRoot: root, frameworkRoot, feature, phase: 'coding', phaseRule: {},
-      resolvedProfile: { name: 'hmos-app', capabilities: { 'coding.visual_parity': { severity: 'SKIP' }, 'coding.compile': { severity: 'SKIP' } }, profileDir: path.join(frameworkRoot, 'profiles/hmos-app') },
+    await run({ projectRoot: root, frameworkRoot, frameworkRel: path.relative(root, frameworkRoot), harnessRoot: path.join(frameworkRoot, 'harness'), feature, phase: 'coding', phaseRule: {},
+      resolvedProfile: { name: 'hmos-app', capabilities: { 'coding.compile': { severity: 'SKIP' } }, profileDir: path.join(frameworkRoot, 'profiles/hmos-app') },
       featureSpec: { feature, contracts } } as CheckContext);
   } finally {
     if (oldRun === undefined) delete process.env.MAISON_GOAL_RUN_ID; else process.env.MAISON_GOAL_RUN_ID = oldRun;
@@ -74,27 +72,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     const context = implementationChangeContext(ctx.projectRoot, feature);
     assert(context.some(file => file.content.includes(old) && file.label.includes('actual')));
     assert(context.some(file => file.label.includes(old) && file.content.includes('class Account')));
-  }) },
-  { name: '1a0796 original contracts and compiler evidence retain the omitted resource; real check permits the repair', run: () => withProject(ctx => {
-    const original = YAML.parse(fs.readFileSync(path.join(history, 'contracts.yaml'), 'utf8')) as ContractsSpec;
-    assert(!original.files.includes(resource));
-    assert(fs.readFileSync(path.join(history, 'hvigor-build.log'), 'utf8').includes('opening_'));
-    const recorded = fs.readFileSync(path.join(history, 'coding-agent-line47.json'), 'utf8');
-    assert(recorded.includes('coding_compile') && recorded.includes('diff_within_scope'));
-    write(ctx.projectRoot, resource, '{"string":[{"name":"opening_title","value":"银行卡"}]}');
-    ctx.featureSpec.contracts = original;
-    assert.equal(checkDiffWithinScope(ctx)[0].status, 'PASS');
-    assert(implementationFiles(ctx.projectRoot, feature, original).includes(resource));
-    assert.equal(checkContractFileReferenceClosure(ctx)[0].status, 'PASS');
-  }) },
-  { name: 'forecast module exclusions do not deny an actual necessary project change', run: () => withProject(ctx => {
-    const adopted = '02-Feature/AccountManager/src/main/ets/Account.ets';
-    write(ctx.projectRoot, adopted, 'export class Account { opened = true }');
-    write(ctx.projectRoot, `doc/features/${feature}/review/review-report.md`, `## 审查范围\n\n- ${adopted}\n`);
-    const result = checkDiffWithinScope(ctx)[0]; assert.equal(result.status, 'PASS', result.details);
-    assert(!implementationFiles(ctx.projectRoot, feature, ctx.featureSpec.contracts).includes(adopted), 'ordinary file selection must respect its own scope');
-    const references = implementationReviewReferences(ctx.projectRoot, feature, { featureSpec: ctx.featureSpec, frameworkRoot: ctx.frameworkRoot });
-    assert(implementationFiles(ctx.projectRoot, feature, ctx.featureSpec.contracts, undefined, undefined, references).includes(adopted));
   }) },
   { name: 'an explicit original request Scope remains a boundary, irrespective of planning extensions', run: () => withProject(ctx => {
     const requirement = '# Scope\n```yaml\nin_scope_modules: [WalletMain]\nout_of_scope_modules: [AccountManager]\nrationale: 用户明确限定\n```';
@@ -134,20 +111,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     write(ctx.projectRoot, `${modulePath}/src/main/module.json5`, '{"module":{"pages":"$profile:main_pages"}}');
     const result = profileCodingHost.runStructureChecks(ctx, []).find(check => check.id === 'page_registration')!;
     assert.equal(result.status, 'FAIL'); assert(result.details.includes('main_pages'));
-  }) },
-  { name: 'coding checker analyzes new unpredicted source instead of a blank planned file set', run: () => withProject(async ctx => {
-    ctx.featureSpec.contracts!.files = [];
-    const source = `${modulePath}/src/main/ets/shared/NewCode.ets`;
-    write(ctx.projectRoot, source, 'export function load(): any { return 1; }');
-    const prior = process.env.HARNESS_SKIP_HVIGOR; process.env.HARNESS_SKIP_HVIGOR = '1';
-    try {
-      const checks = await coding.check(ctx);
-      assert(!checks.some(check => ['file_completeness', 'plan_file_to_code'].includes(check.id) && check.status === 'SKIP' && check.severity === 'BLOCKER'), 'empty forecasts must not block the coding exit');
-      assert.equal(checks.find(check => check.id === 'layer_compliance')?.status, 'PASS', 'root AST must analyze the actual unpredicted source');
-      const any = checks.find(check => check.id === 'no_any_type');
-      assert(any && any.status !== 'PASS' && any.status !== 'SKIP', JSON.stringify(checks.map(check => [check.id, check.status])));
-      assert(any.affected_files?.includes(source));
-    } finally { if (prior === undefined) delete process.env.HARNESS_SKIP_HVIGOR; else process.env.HARNESS_SKIP_HVIGOR = prior; }
   }) },
   { name: 'source ownership covers a new actual module but keeps UT/artifact/framework domains separate', run: () => withProject(ctx => {
     write(ctx.projectRoot, `doc/features/${feature}/plan/plan.md`, '# Scope\n```yaml\nin_scope_modules: [WalletMain]\nout_of_scope_modules: []\nrationale: forecast\n```');

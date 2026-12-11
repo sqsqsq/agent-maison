@@ -3,25 +3,15 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { execFileSync, spawnSync } from 'child_process';
-import * as YAML from 'yaml';
 import { fixture as requestFixture, facts, tree } from './request-entry.unit.test';
-import { fixture as blueprintFixture } from './blueprint-skill-projection.unit.test';
-import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
-import { prepareExplicitRequest, resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
+import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
 import { runExplicitRequest } from '../../scripts/utils/request-phase';
 import { resolveExecutionScope, hasNoTestingObligation } from '../../scripts/utils/execution-scope';
 import { collectUnitScopeIds, collectDeviceScopeIds, isUnitUtLayer } from '../../scripts/utils/acceptance-layering';
 import { extractAcceptanceIdRefs } from '../../scripts/utils/check-acceptance';
-import { checkAcceptanceToTestCase, checkPlanReferencesUnitLayerAc } from '../../scripts/check-testing';
-import { checkAcceptanceCoverage, checkUtMockPlanRequirements, inspectMockPlan, inspectTestabilityAudit } from '../../scripts/check-ut';
-import { generateScriptReport } from '../../scripts/utils/report-generator';
-import { writeRunSummaryBase } from '../../harness-runner';
-import { listUnitBothScopeItems } from '../../scripts/utils/coverage-evidence';
-import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
-import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+
 import { clearFrameworkConfigCache } from '../../config';
-import type { AcceptanceSpec, CheckContext } from '../../scripts/utils/types';
+import type { AcceptanceSpec } from '../../scripts/utils/types';
 import type { WorkflowSpec } from '../../workflow-loader';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -40,7 +30,7 @@ const scopeFor = (value: AcceptanceSpec) => resolveExecutionScope(
     impact: { user_visible_behavior_change: false, reason: 'fixture: unit verification only', basis: [impactSource] } },
     facts: [], contract_fingerprints: [] },
   workflow, { value, binding },
-  { fidelity: { state: 'missing', visual_requested: false }, impact_basis: [{ input_id: 'impact-source', ok: true, related: true, detail: 'fixture reading-layer verdict' }], basis: [], satisfied_by: [],
+  { impact_basis: [{ input_id: 'impact-source', ok: true, related: true, detail: 'fixture reading-layer verdict' }], basis: [], satisfied_by: [],
     targets: { implementation_files: ['src/value.ts'], contracts_files: [], review_targets: [], ut_targets: [] },
     impact_targets_available: true });
 
@@ -52,6 +42,14 @@ function nativeProfile(f: ReturnType<typeof requestFixture>) {
 async function runRequest(f: ReturnType<typeof requestFixture>) {
   const p = prepareExplicitRequest(f.options); facts(p, f.root);
   return runExplicitRequest({ projectRoot: f.root, frameworkRoot: f.framework, args: { phase: f.options.phase, 'request-file': f.options.requestFile, 'report-dir': f.options.reportDir } });
+}
+
+function observedDeviceRows(steps: any[], flat = false) {
+  const echo = [{ touch: { by_text: '[REDACTED]', match: 'exact' } }, { wait_for: { by_id: 'detail', timeout: 5 } }];
+  const selectors = [{ kind: 'by_text', value: '打开', match: 'exact', constraints: {} }, { kind: 'by_id', value: 'detail', match: null, constraints: {} }];
+  return steps.map((step, index) => ({ index, status: 'ok', step: echo[index], ...(!flat ? { step_result: { ...step,
+    selector: { request: selectors[index], resolution: { state: 'not_attempted', candidate_count: null, selected: null, candidates: [] } },
+  } } : {}) }));
 }
 
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [
@@ -69,109 +67,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
     value.performance = [{ id: 'NFR-INCOMPLETE', metric: 'latency', threshold: '20', unit: 'ms', description: '', ut_layer: 'unit' }];
     assert(scopeFor(value).unresolved.length, 'a layer label cannot replace a defined performance proof');
     assert.deepStrictEqual(extractAcceptanceIdRefs('AC-1, BD-1, NFR-QUERY-LATENCY'), ['AC-1', 'BD-1', 'NFR-QUERY-LATENCY']);
-  } },
-  { name: 'device NFR coverage uses real IDs while R8 retains pure-unit versus NFR distinction', run() {
-    const value = acceptance(); value.performance = [{ id: 'NFR-QUERY-LATENCY', metric: 'latency', threshold: '20', unit: 'ms', description: 'device workload', ut_layer: 'device', device_focus: 'query latency' }];
-    const ctx = { projectRoot: '.', feature: 'live', featureSpec: { acceptance: value }, phaseRule: {} } as CheckContext;
-    const plan = (refs: string) => `# Test\n## 测试用例\n| 用例编号 | 用例名称 | 优先级 | 关联 AC |\n|---|---|---|---|\n| TC-001 | query | P1 | ${refs} |\n`;
-    assert(checkAcceptanceToTestCase(ctx, plan('NFR-QUERY-LATENCY')).every(check => check.status !== 'FAIL'), JSON.stringify(checkAcceptanceToTestCase(ctx, plan('NFR-QUERY-LATENCY'))));
-    assert(checkAcceptanceToTestCase(ctx, plan('AC-1')).some(check => check.status === 'FAIL'));
-    assert(checkPlanReferencesUnitLayerAc(ctx, plan('AC-1')).some(check => check.severity === 'BLOCKER' && check.status === 'FAIL'));
-    assert(!checkPlanReferencesUnitLayerAc(ctx, plan('AC-1, NFR-QUERY-LATENCY')).some(check => check.severity === 'BLOCKER' && check.status === 'FAIL'));
-    value.performance[0].ut_layer = 'unit'; delete value.performance[0].device_focus;
-    assert(listUnitBothScopeItems(value).some(item => item.id === 'NFR-QUERY-LATENCY'));
-    const dags = (ids: string[]) => [{ path: 'value.dag.yaml', dag: { linked_acceptance: ids, nodes: [] } }] as any;
-    assert(checkAcceptanceCoverage(ctx, dags(['AC-1'])).some(check => check.status === 'FAIL'));
-    assert(checkAcceptanceCoverage(ctx, dags(['AC-1', 'NFR-QUERY-LATENCY'])).every(check => check.status !== 'FAIL'));
-  } },
-  { name: 'modern pure dependencies omit mock plan but unknown isolation requirements remain blocked', run() {
-    const f = requestFixture('ut');
-    try {
-      nativeProfile(f);
-      const ctx = { projectRoot: f.root, frameworkRoot: f.framework, feature: 'live', phaseRule: {}, featureSpec: {}, resolvedInputs: {}, resolvedProfile: { name: 'hmos-app', profileDir: path.join(f.framework, 'profiles/hmos-app') } } as CheckContext;
-      const record = { acceptance_id: 'AC-1', testability_level: 'L1', entry_point: { file: 'src/value.js', symbol: 'value' }, dependencies: [{ name: 'Math', kind: 'pure' }] };
-      const dir = path.join(f.root, 'doc/features/live/ut'); fs.mkdirSync(dir, { recursive: true });
-      const auditFile = path.join(dir, 'testability-audit.md');
-      const execution = execFileSync(process.execPath, ['--test', 'tests/value.test.cjs'], { cwd: f.root, encoding: 'utf8' });
-      const summarize = () => {
-        const checks = checkUtMockPlanRequirements(ctx, inspectTestabilityAudit(ctx), inspectMockPlan(ctx));
-        const report = generateScriptReport(path.join(f.framework, 'harness'), 'ut', 'live', f.root, [...checks, { id: 'ut_fixture_execution', category: 'structure', severity: 'BLOCKER', status: 'PASS', description: 'fixture Node assertions executed', details: execution }], f.framework);
-        return writeRunSummaryBase(f.root, report, f.framework);
-      };
-      fs.writeFileSync(auditFile, YAML.stringify({ records: [record] }));
-      const pure = summarize(); assert.equal(pure.verdict, 'PASS', JSON.stringify(pure)); assert.equal(pure.blocking_skips.length, 0);
-      fs.writeFileSync(auditFile, YAML.stringify({ records: [{ ...record, dependencies: [] }] }));
-      assert.notEqual(summarize().verdict, 'PASS');
-      fs.writeFileSync(auditFile, YAML.stringify({ records: [record] })); fs.writeFileSync(path.join(dir, 'mock-plan.yaml'), 'spies: []');
-      assert.equal(summarize().verdict, 'PASS');
-      fs.writeFileSync(path.join(dir, 'mock-plan.yaml'), 'spies: [');
-      assert.equal(summarize().verdict, 'FAIL', 'a damaged existing mock plan must still fail');
-    } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-  } },
-  { name: 'UT and testing derive blueprint acceptance and contracts but require a real use-cases artifact', run() {
-    const f = blueprintFixture();
-    try {
-      const file = path.join(f.root, 'src/ledger/LedgerFeature.ets'); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'export class LedgerFeature {}');
-      for (const phase of ['ut', 'testing']) {
-        const result = resolveCapabilityInputs({ projectRoot: f.root, frameworkRoot, feature: f.feature, phase, track: 'full', testTargets: ['src/ledger/LedgerFeature.ets'], inputContext: { schema_version: '1.1', subject: { feature: f.feature }, obligations: { 'unit-evidence': 'required', 'device-evidence': 'required' }, required_outputs: [] } });
-        assert.equal(result.report.assurance, 'degraded', JSON.stringify(result.report));
-        assert(result.inputs!.artifacts['acceptance@1']); assert(result.inputs!.artifacts['contracts@1']);
-        assert(!result.inputs!.artifacts['use-cases@1'], '设计投影不能替代 plan 交付的实体用例');
-        const useCases = result.report.capabilities.find(capability => capability.inputs.some(input => input.id === 'use_cases'));
-        assert.equal(useCases?.state, 'pruned', JSON.stringify(useCases));
-        assert.equal(useCases?.inputs.find(input => input.id === 'use_cases')?.state, 'absent');
-      }
-    } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-  } },
-  { name: 'zero-testing reconcile CLI validates frozen scope without trace or Feature writes', run() {
-    const f = requestFixture('ut');
-    try {
-      execFileSync('git', ['init', '-q'], { cwd: f.root }); execFileSync('git', ['add', 'src/value.js'], { cwd: f.root }); execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'baseline'], { cwd: f.root });
-      const scope = scopeFor(acceptance());
-      fs.rmSync(path.join(f.root, 'doc/features/live/context/facts.md'));
-      const manifest = buildGoalManifestFromInput({ feature: 'live', run_id: 'p5-no-device', execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root });
-      createGoalRun({ projectRoot: f.root, manifest, chain: scope.phase_chain });
-      const utInputs = () => resolveCapabilityResolutionEntryInput({ projectRoot: f.root, frameworkRoot, feature: 'live', phase: 'ut', featuresDir: 'doc/features', goalRunId: manifest.run_id });
-      assert(!utInputs().inputContext!.required_outputs.some(file => path.basename(file) === 'mock-plan.yaml'));
-      const before = tree(path.join(f.root, 'doc/features'));
-      const run = spawnSync(process.execPath, ['--preserve-symlinks-main', '-r', require.resolve('ts-node/register/transpile-only'), path.join(f.framework, 'harness/harness-runner.ts'), '--phase', 'testing', '--feature', 'live', '--goal-run-id', manifest.run_id, '--report-reconcile-only'], { cwd: path.join(f.framework, 'harness'), encoding: 'utf8', timeout: 60000, env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
-      assert.equal(run.status, 0, run.stderr + run.stdout); assert(run.stdout.includes('not_applicable'));
-      assert.deepStrictEqual(tree(path.join(f.root, 'doc/features')), before);
-      assert(!fs.existsSync(path.join(f.root, 'doc/features/live/testing')));
-      const mockDir = path.join(f.root, 'doc/features/live/ut'); fs.mkdirSync(mockDir, { recursive: true }); fs.writeFileSync(path.join(mockDir, 'mock-plan.yaml'), 'spies: [');
-      assert(utInputs().inputContext!.required_outputs.some(file => path.basename(file) === 'mock-plan.yaml'));
-    } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-  } },
-  { name: 'testing cases retain the frozen acceptance binding across the actual P2 bridge', run() {
-    const f = requestFixture('testing');
-    try {
-      execFileSync('git', ['init', '-q'], { cwd: f.root }); execFileSync('git', ['add', 'src/value.js'], { cwd: f.root }); execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'baseline'], { cwd: f.root });
-      const value = acceptance(); value.criteria[0].ut_layer = 'device'; value.criteria[0].device_focus = 'show value';
-      const file = path.join(f.root, 'doc/features/live/acceptance.yaml'); fs.writeFileSync(file, YAML.stringify(value));
-      const options = { projectRoot: f.root, frameworkRoot, feature: 'live', phase: 'testing', track: 'full' as const, testTargets: ['src/value.js'], inputContext: { schema_version: '1.1' as const, subject: { feature: 'live' }, obligations: {}, required_outputs: [] } };
-      const initial = resolveCapabilityInputs(options); assert.notEqual(initial.report.assurance, 'blocked');
-      const casesInput = initial.inputs!.values.cases; const code = initial.inputs!.values.tested_code; assert(casesInput.state === 'resolved' && code.state === 'resolved');
-      const diagnostics = ['doc/features/live/testing/test-report.md', 'doc/features/live/device-testing/visual-diff-nav.json'];
-      for (const diagnostic of diagnostics) {
-        const abs = path.join(f.root, diagnostic);
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, 'diagnostic only');
-      }
-      fs.writeFileSync(path.join(f.root, 'src/outside-scope.js'), 'exports.unrelated = true;\n');
-      const mixed = resolveCapabilityInputs({ ...options, testTargets: [...options.testTargets, ...diagnostics] }).inputs!.values.tested_code;
-      assert(mixed.state === 'resolved');
-      const scope = resolveExecutionScope({ request: { completion_target: 'feature', requested_results: ['verify'], requested_phases: ['testing'] }, facts: [{ id: 'device-target', kind: 'device-evidence', applicability: 'required', reason: 'explicit target', basis: [code.binding] },
-        { id: 'historic-device-observation', kind: 'device-evidence', applicability: 'required', reason: 'historical observation', basis: [mixed.binding] }], contract_fingerprints: [] }, workflow, { value, binding: { ...casesInput.binding, input_id: 'acceptance' } });
-      fs.rmSync(path.join(f.root, 'doc/features/live/context/facts.md'));
-      const manifest = buildGoalManifestFromInput({ feature: 'live', run_id: 'p5-binding', execution_scope: scope, chain_override: scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root }); createGoalRun({ projectRoot: f.root, manifest, chain: scope.phase_chain });
-      const bridge = resolveCapabilityResolutionEntryInput({ projectRoot: f.root, frameworkRoot, feature: 'live', phase: 'testing', featuresDir: 'doc/features', goalRunId: manifest.run_id });
-      assert.deepStrictEqual(bridge.codeTargets, ['src/value.js']);
-      assert.deepStrictEqual(bridge.factsContext?.source_owners, {});
-      for (const diagnostic of diagnostics) fs.appendFileSync(path.join(f.root, diagnostic), ' refreshed');
-      assert.notEqual(resolveCapabilityInputs({ ...options, ...bridge }).report.assurance, 'blocked');
-      value.criteria[0].expected_result = 'different expectation'; fs.writeFileSync(file, YAML.stringify(value));
-      assert.equal(resolveCapabilityInputs({ ...options, ...bridge }).report.assurance, 'blocked');
-    } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
   { name: 'native UT request reaches HAP executor with selected classes and isolated logs', async run() {
     const f = requestFixture('ut'); const hvigor = require('../../../profiles/hmos-app/harness/hvigor-runner');
@@ -209,7 +104,16 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       native.ensureHylyreReady = (opts: any) => { assert.equal(opts.feature, undefined); assert.equal(path.basename(opts.reportDir), 'hylyre'); assert.equal(path.dirname(path.dirname(opts.reportDir)), path.join(f.root, f.options.reportDir)); return { ok: true, pythonPath: 'fixture-python' }; };
       gate.applyPhaseEntryDeviceGate = async () => ({ ok: true });
       hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
-      native.runHylyreDeviceTest = (opts: any) => { calls++; assert.equal(opts.feature, undefined); assert(fs.existsSync(opts.stepsFilePath)); const value = structuredClone(steps); if (mode === 'fake') value[0].device_session = false; const logPath = path.join(opts.reportDir, 'device-test-run.log'); fs.writeFileSync(logPath, JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2, results: value.map((step: any, index: number) => ({ index, status: 'ok', ...(mode !== 'flat' ? { step_result: step } : {}) })) })); return { executed: true, exitCode: 0, logPath }; };
+      native.runHylyreDeviceTest = (opts: any) => {
+        calls++; assert.equal(opts.feature, undefined); assert(fs.existsSync(opts.stepsFilePath));
+        const value = structuredClone(steps);
+        if (mode === 'fake') value[0].device_session = false;
+        const logPath = path.join(opts.reportDir, 'device-test-run.log');
+        const stdout = JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2,
+          results: observedDeviceRows(value, mode === 'flat') });
+        fs.writeFileSync(logPath, stdout);
+        return { executed: true, exitCode: 0, logPath, stdout };
+      };
       const planFile = path.join(f.root, 'doc/requests/plan.md'); fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('详情可见', '详情显示余额 0 元'));
       // plan 0dad87e7: only device facts, never a Hylyre model command; 'missing_expected' now means the facts could not be kept.
       hylyre.spawnHylyre = (opts: any) => {
@@ -224,10 +128,17 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       mode = 'valid';
       assert.equal(await runRequest(f), 0, fs.readFileSync(path.join(f.root, f.options.reportDir, 'script-report.json'), 'utf8')); assert.equal(calls, 2); assert.equal(expectedCalls, 2); assert.deepStrictEqual(tree(path.join(f.root, 'doc/features')), before);
       mode = 'fake'; assert.equal(await runRequest(f), 1); mode = 'flat'; assert.equal(await runRequest(f), 1);
+      mode = 'valid';
       const beforeVisual = calls;
-      const raw = JSON.parse(fs.readFileSync(path.join(f.root, f.options.requestFile), 'utf8')); raw.requested_result = 'pixel_1to1 visual verification';
-      fs.writeFileSync(path.join(f.root, f.options.requestFile), JSON.stringify(raw)); f.options.reportDir = 'doc/reports/visual-request';
-      assert.equal(await runRequest(f), 1); assert.equal(calls, beforeVisual);
+      const raw = JSON.parse(fs.readFileSync(path.join(f.root, f.options.requestFile), 'utf8'));
+      raw.requested_result = 'Observe the named device case for a layout comparison.';
+      fs.writeFileSync(path.join(f.root, f.options.requestFile), JSON.stringify(raw));
+      f.options.reportDir = 'doc/reports/layout-request';
+      assert.equal(await runRequest(f), 0);
+      assert.equal(calls, beforeVisual + 1, 'a named native test still produces observations');
+      const report = JSON.parse(fs.readFileSync(path.join(f.root, f.options.reportDir, 'script-report.json'), 'utf8'));
+      assert(report.checks.some((item: { id: string; status: string }) => item.id === 'request_device_native' && item.status === 'PASS'));
+      assert(!report.checks.some((item: { id: string }) => /visual.*(?:diff|fidelity|parity)/.test(item.id)));
     } finally { hylyre.spawnHylyre = oldSpawn; native.ensureHylyreReady = oldReady; native.runHylyreDeviceTest = oldRun; hdc.resolveExecutionDeviceIdentity = oldIdentity; gate.applyPhaseEntryDeviceGate = oldGate; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
   { name: '0dad87e7 a case that also names an acceptance outside the request still runs; that acceptance shows unlinked and is not proven by it', async run() {
@@ -243,7 +154,14 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       gate.applyPhaseEntryDeviceGate = async () => ({ ok: true });
       hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
       let calls = 0;
-      native.runHylyreDeviceTest = (opts: any) => { calls++; const logPath = path.join(opts.reportDir, 'device-test-run.log'); fs.writeFileSync(logPath, JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2, results: steps.map((step: any, index: number) => ({ index, status: 'ok', step_result: step })) })); return { executed: true, exitCode: 0, logPath }; };
+      native.runHylyreDeviceTest = (opts: any) => {
+        calls++;
+        const logPath = path.join(opts.reportDir, 'device-test-run.log');
+        const stdout = JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2,
+          results: observedDeviceRows(steps) });
+        fs.writeFileSync(logPath, stdout);
+        return { executed: true, exitCode: 0, logPath, stdout };
+      };
       hylyre.spawnHylyre = (opts: any) => {
         fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
           : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [] }] } }));
@@ -361,50 +279,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       assert(!probeBody.includes('sourceContents'), '探测不得依赖测试文件字节（准备期它可能还不存在）');
       assert(source.slice(source.indexOf('export async function runRequestTests')).includes('extractUtItBlocks'), '源码内容校验应仍留在执行期');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
-  } },
-  { name: 'feature-body UT behavior is unchanged by the request-only expectation check', run() {
-    // R2 的零影响论证（plan §3 问题 2）：新检查只活在 request 分支。
-    // ① **行为面**：既有提取器对同一输入的结果一字不变（含「同一行两条 it(」这种它本来就数 2 的形态），
-    //    新分类器与它并列存在、互不影响；
-    // ② **接线面**：新 check id 在两个 checker 源码里零出现——feature 主体路径不可能产出它。
-    const { extractUtItBlocks, classifyUtExpectations } = require('../../scripts/utils/ut-it-blocks') as {
-      extractUtItBlocks: (content: string) => Array<{ name: string; body: string }>;
-      classifyUtExpectations: (content: string) => { entries: Array<{ name: string; class: string }>; parsed: number; itFormCount: number };
-    };
-    const sample = [
-      "describe('Suite', () => {",
-      "  it('[AC-1] alpha', 0, () => { expect(1).assertEqual(1); });",
-      "  it('[CHAR-b] beta', 0, () => {}); it('gamma', 0, () => {});",
-      '});',
-      '',
-    ].join('\n');
-    const before = extractUtItBlocks(sample);
-    assert.deepStrictEqual(before.map(block => block.name), ['[AC-1] alpha', '[CHAR-b] beta', 'gamma'], '既有提取器行为被改动');
-    classifyUtExpectations(sample);
-    assert.deepStrictEqual(extractUtItBlocks(sample), before, '调用新分类器后既有提取器结果发生变化');
-    for (const rel of ['harness/scripts/check-ut.ts', 'harness/scripts/check-testing.ts']) {
-      const source = fs.readFileSync(path.join(frameworkRoot, rel), 'utf8');
-      assert(!source.includes('request_expectation_source'), `${rel} 引用了 request 专属检查，feature 主体可能被波及`);
-    }
-  } },
-  { name: 'compile check refuses to run without contracts modules', run() {
-    // 保护性用例（plan §3 问题 4）：adhoc 修正链给的 ctx 没有 contracts，编译项在读 modules 时就拒绝执行。
-    // **只锁这条谓词**，不承诺能发现 adhoc 链被修好——手工入参永远缺 modules。
-    const { profileCodingHost } = require('../../../profiles/hmos-app/harness/coding-host-rules') as {
-      profileCodingHost: { checkCodingCompile: (ctx: unknown) => Array<{ id: string; status: string; severity: string; details?: string }> };
-    };
-    const ctx = {
-      phase: 'coding', feature: '_adhoc', projectRoot: frameworkRoot, phaseRule: {}, featureSpec: { feature: '_adhoc' },
-      resolvedProfile: { name: 'hmos-app', profileDir: '', capabilities: { 'coding.compile': { provider: 'hvigor', severity: 'BLOCKER' } }, phasesDisabled: new Set<string>() },
-      frameworkRoot, harnessRoot: frameworkRoot,
-    };
-    const results = profileCodingHost.checkCodingCompile(ctx);
-    assert(results.length >= 1, '编译检查应返回结论');
-    for (const result of results) {
-      assert.equal(result.status, 'FAIL', JSON.stringify(result));
-      assert.equal(result.severity, 'BLOCKER', JSON.stringify(result));
-      assert(result.details?.includes('contracts.yaml > modules 为空'), JSON.stringify(result));
-    }
   } },
 ];
 

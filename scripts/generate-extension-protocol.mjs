@@ -43,8 +43,8 @@ function fieldTable(role) {
 function timingTable() {
   const lifecycle = schema('lifecycle-hooks-schema.yaml');
   const { scope, resources, consumers } = lifecycle.hook_contributions;
-  const show = ({ id, description, scope, resources, consumer, consumers }) => [
-    `\`${id}\``, description, scope === 'project' ? '项目，省略 `phase`' : scope === 'feature' ? 'Feature，填有效 `phase`' : 'harness，填有效 `phase`',
+  const show = ({ id, description, scope, resources, consumer, consumers, retired }) => [
+    `\`${id}\``, description, retired ? '已退役，登记仅供检视' : scope === 'project' ? '项目，省略 `phase`' : scope === 'feature' ? 'Feature，填有效 `phase`' : 'harness，填有效 `phase`',
     consumer ?? Object.entries(consumers).map(([resource, owner]) => `\`${resource}\`：${owner}`).join('；'),
     resources.map(resource => `\`${resource}\``).join('、'),
   ];

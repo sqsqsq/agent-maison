@@ -198,7 +198,7 @@ designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectio
 
 返修先定向核源，再读受影响的最新正文、图和关联消费者，复核原意见、直接影响和跨视图一致性。预览不可用时核图源，单独说明未核验的视觉项。删除、替换或收窄需求明示的数据交接、跳转或清栈行为须对照原句及有效授权，授权不足时列受控未决。真实缺口沿既有独立答卷交回。
 
-交接 readiness 在指针调和非 busy 后，对全部未退役（含已完成）且原设计 constructable 的 CU 调用现有 deriveBlueprintSkillInput 默认只读模式，分别检查 canonical acceptance/contracts/use_cases。Feature 的阶段 use-cases.yaml 不反向参与设计投影；它与当前设计未对齐时，由既有定义缺口和 plan 对齐门交 plan 重建，不要求设计 owner 修正已合法的蓝图。absent 不新增缺字段门禁，明确缺口与 spec/plan 补设计责任；canonical 内容 invalid 复用现有 authority_* 原因令 perUnit blocked/not-ready。另一类 absent 不得漏掉坏 use_cases，未来 plan 映射缺失不使设计未就绪。正常交接不物化 Feature acceptance/contracts/use-cases，不产 phase PASS/receipt；spec/plan 直接消费推导输入并各写本阶段产物，投影带用例时 plan 必须写 use-cases.yaml 供业务 UT，required_outputs 不只看文件已存在。prepare-blueprint-design CLI 保留当前投影导出用途，不承担未发布旧交接数据的迁移兼容。
+指针调和后，readiness 从当前蓝图和 canonical CU 现算验收、契约及适用用例。验收与共享契约缺口回原设计作者，候选独有的谓词、提供项和设计映射保存在该 CU。一个结果沿原请求施工，多个独立结果按真实依赖推进。
 
 当前 spec/plan 的带戳产物可作不冲突补充。canonical CU 通过原校验后指针照常升版；只有冻结的完整绑定能证明设计/CU 契约等价时，才更新该 Feature 来源身份并保留补充原字节。plan 尚未冻结、重写后未再次冻结，或内容变化不能证明等价时，该 Feature 文件保持原字节，由既有绑定/输入缺口交回 spec/plan，不让兄弟 CU 因缺少冻结记录阻断整批升版。真实写入失败和依赖并发变化仍按原事务回滚；readiness 继续只读评估，不选择 CU 或启动 Goal。
 

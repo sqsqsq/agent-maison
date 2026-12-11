@@ -56,21 +56,15 @@ When no gaps remain, assess SHALL return `run_status_candidate=CHAIN_SLICE_COMPL
 - **WHEN** every required phase satisfies verdict, closure, provenance, and depth
 - **THEN** assess SHALL emit a chain-slice completion candidate and require feature validation
 
-### Requirement: Next-step projection is fingerprint-bound and disposable
-Assess SHALL write `<features_dir>/<feature>/next.json` as a non-authoritative projection bound to the execution scope, workflow/contract policy, goal, run-attempt, summary, and evidence fingerprints (track only for legacy protocol). The continue path SHALL recompute the projection on absence, corruption, or mismatch, using the same validated scope rather than re-planning obligations.
+### Requirement: Assessment reads current evidence on demand
 
-Enforcement: `harness/scripts/assess.ts`, `harness/scripts/utils/assess.ts`.
+The assess command SHALL read current completion and run evidence. The original Goal entry SHALL issue the next operation using its actual current run and authorization.
 
-#### Scenario: Feature state changes after next.json is written
-- **WHEN** a user or agent requests continue and the stored fingerprint differs from authoritative state
-- **THEN** the driver MUST rerun assess and MUST NOT execute the stale recommendation
+Enforcement: `harness/scripts/assess.ts`, `harness/scripts/utils/feature-assessment.ts`, `harness/scripts/goal-mode-entry.ts`
 
-### Requirement: Next-step rendering occurs once per outer invocation
-The harness and closure-finalizer exits SHALL render a concise next-step block outside `HARNESS_SUMMARY`. Nested finalizer calls SHALL return structured assessment without rendering a second block. Enforcement SHALL be shared by `harness/harness-runner.ts`, `harness/scripts/check-receipt.ts`, and the closure-finalization utility.
-
-#### Scenario: Sync closure invokes the shared finalizer
-- **WHEN** `--sync-closure` completes closure and returns to its outer CLI
-- **THEN** that command SHALL render at most one next-step block
+#### Scenario: A candidate changes between assessment and next
+- **WHEN** the prior assessment has already been printed
+- **THEN** the next call uses current evidence and the original run
 
 ### Requirement: Assessment reports authorized degradations and blocked capability effects
 Assess SHALL consume persisted capability resolutions rather than re-resolving inputs.

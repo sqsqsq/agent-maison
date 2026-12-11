@@ -9,13 +9,14 @@ import { hylyreDerivedPlanPath } from '../../config';
 import { parse as parseYaml } from 'yaml';
 import { prereqsOf, readDeviceDataReadiness } from './test-case-flow';
 import { getSectionContent, extractTables, type MdTable } from './markdown-parser';
-import type { DeriveHintTestCaseRow } from './test-plan-derive-hint';
 import {
   FORBIDDEN_STEP_ROOT_KEY_SET,
   PLANNED_STEP_ROOT_KEY_SET,
 } from './hylyre-planned-step-keys';
 import { validatePlannedStepObject } from './hylyre-planned-step-lint';
 import { normalizePlannedSteps } from './planned-step-normalizer';
+
+type NavigationCase = { tc_id: string; precondition: string; expected: string };
 
 const PLACEHOLDER_BODY_PATTERNS: RegExp[] = [
   /烟测占位/,
@@ -598,12 +599,7 @@ export function lintHylyrePlanStepRules(
       continue;
     }
 
-    // plan a6c4e9f2 D4/T3（wrong-screen 最低防线）：每个 Hylyre case 的首个 assertion
-    // 之前必须在同 case 至少有一个 setup/navigation action；纯查询不改变准备状态。
-    // 这是结构最小规则，不解析
-    // precondition 散文、不推导跨 case screen state、不建可达性状态机。
-    // 事故形态：入口 case 被跳过后，TC-015 的首断言直接在首页求值——设备从未进入目标页，
-    // 失败却被当成产品缺陷。
+    // A first assertion may establish the launch or current screen. Actual wrong-screen failures are judged from the native run.
     const normalizedForSetup = normalizePlannedSteps(parsed.steps);
     const firstAssertionIndex = normalizedForSetup.findIndex(step => step.role === 'assertion');
     if (firstAssertionIndex >= 0) {
@@ -613,13 +609,10 @@ export function lintHylyrePlanStepRules(
       if (!hasPrecedingAction) {
         violations.push({
           rule_id: 'STEP-SETUP',
-          severity: 'BLOCKER',
+          severity: 'WARN',
           tc_id: row.tc_id,
-          message:
-            `首个 assertion（step #${firstAssertionIndex}）之前没有同 case 的 setup/navigation action：` +
-            '该断言会在未进入目标页时求值，失败会被误归产品缺陷。请在本 case 内补入口动作，' +
-            '不要依赖其它 case 遗留的屏幕状态。',
-          suggested_fix: '在首个断言前补同 case 入口动作，例如 {"touch":{"by_id":"…"}} 或 {"back":{}}',
+          message: `首个断言（step #${firstAssertionIndex}）直接观察当前页。若需要其他页面，在此用例导航并确认到达。`,
+          suggested_fix: '按实际待验状态记录首个观察和必要导航，避免依赖其他用例留下的页面。',
         });
       }
     }
@@ -712,7 +705,7 @@ export function lintHylyrePlanStepRules(
 /** Combined STEP + NAV lint for test-plan.hylyre.md */
 export function lintHylyrePlanMarkdown(
   derivedMd: string,
-  topCases?: DeriveHintTestCaseRow[],
+  topCases?: NavigationCase[],
   opts?: LintHylyrePlanOptions,
 ): LintHylyrePlanResult {
   const step = lintHylyrePlanStepRules(derivedMd, opts);
@@ -829,7 +822,7 @@ export type LintDerivedHylyrePlanResult = {
  */
 export function lintDerivedHylyrePlanSteps(
   derivedMd: string,
-  topCases?: DeriveHintTestCaseRow[],
+  topCases?: NavigationCase[],
 ): LintDerivedHylyrePlanResult {
   const violations: NavLintViolation[] = [];
   const derivedCases = extractDerivedPlanCases(derivedMd);
@@ -1041,7 +1034,9 @@ export function renderRequestDevicePlan(cases: readonly RequestDeviceCase[]): st
 /** The request plan's own parse and step checks, shared by the device entry and the runner's pre-flight. */
 export function requestDevicePlanProblems(plan: string): string[] {
   const lint = lintHylyrePlanMarkdown(plan, undefined, { forbidStartApp: true, canonicalTouch: true });
-  if (!lint.ok) return ['request test_plan invalid: ' + JSON.stringify(lint.violations)];
+  if (!lint.ok) return ['request test_plan invalid: ' + JSON.stringify([
+    ...lint.violations.filter(item => item.severity === 'BLOCKER'), ...lint.nav.violations,
+  ])];
   const rows = extractDerivedPlanCases(plan);
   if (!rows.length || new Set(rows.map(row => row.tc_id)).size !== rows.length || rows.some(row => !row.expected.trim())) {
     return ['request plan needs unique test cases with explicit expected results'];

@@ -18,8 +18,6 @@ import * as phaseRuntime from '../../scripts/goal-phase-runtime';
 import { readInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
 import { enumerateCanonicalChangeUnits } from '../../scripts/utils/change-unit-path';
 import { reviseChangeUnitContent } from '../../scripts/utils/change-unit-design-preparation';
-import { withFreshCuHost } from '../utils/real-chain-host';
-import { CU_REQUIREMENT } from '../utils/real-chain-host';
 import { livenessBeaconPath, writeLivenessBeacon } from '../../scripts/utils/liveness-beacon';
 import { fixture } from './blueprint-skill-projection.unit.test';
 import type { UnitCaseResult } from '../run-unit';
@@ -43,7 +41,7 @@ async function withFamily(run: (family: Family) => Promise<void>): Promise<void>
   const project = fixture();
   try {
     const original = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'supervision-root', adapter: 'claude', requirement: '完成已授权部件交付',
-      initial_design: { completion_target: 'feature', requested_results: ['完整部件交付'], requested_phases: ['plan'] },
+      initial_design: { completion_target: 'feature', requested_results: ['完整部件交付'], requested_phases: [] },
       budget: { max_total_turns: 20, wall_clock_minutes: 120 }, unattended: { write_mode: 'full-access', approval_mode: 'never', timeout_seconds: 900 },
     }, { projectRoot: project.root });
     createGoalRun({ projectRoot: project.root, manifest: original, chain: [] });
@@ -112,7 +110,7 @@ async function superviseOnce(family: Family, target: GoalRunManifest, live: numb
 const cases: Array<{ name: string; run(): Promise<void> }> = [
   {
     name: 'f3b8e6a1 public root readiness: an admitted blueprint with only an execution-blocked CU cannot birth construction',
-    run: () => withFreshCuHost(async host => {
+    run: () => withFamily(async host => {
       for (const unit of enumerateCanonicalChangeUnits(host.root, BLUEPRINT)) {
         if (unit.changeUnit.change_unit_id === 'ledger-refresh') continue;
         const target = path.dirname(unit.canonicalPath), rel = path.relative(host.root, target);
@@ -126,10 +124,7 @@ const cases: Array<{ name: string; run(): Promise<void> }> = [
       const revised = reviseChangeUnitContent(host.root, BLUEPRINT, [{ expectedRef: createChangeUnitRef(current),
         candidate: { providerId: candidate.provenance.extraction_method, artifact: candidate } }]);
       assert.equal(revised.revised.length, 1);
-      const original = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'unready-root', adapter: 'codex', requirement: CU_REQUIREMENT,
-        initial_design: { completion_target: 'feature', requested_results: [CU_REQUIREMENT], requested_phases: ['plan', 'coding', 'review', 'ut'] },
-        budget: { max_total_turns: 20, wall_clock_minutes: 120 }, unattended: { write_mode: 'full-access', approval_mode: 'never', timeout_seconds: 900 } }, { projectRoot: host.root });
-      const created = createGoalRun({ projectRoot: host.root, manifest: original, chain: [] });
+      const original = host.original;
       const observed = readInitialDesignDelivery({ projectRoot: host.root, manifest: original });
       assert.equal(observed.kind, 'construction', observed.issues.join('\n'));
       assert.equal(observed.progression!.readySet.ready.length, 0);
@@ -137,10 +132,9 @@ const cases: Array<{ name: string; run(): Promise<void> }> = [
       assert(observed.progression!.readySet.units[0].blockers.length > 0);
       let externalCalls = 0;
       phaseRuntime.__testing_setInvokeAgent(async () => { externalCalls++; throw new Error('No headless construction actor may run for an unready CU'); });
-      phaseRuntime.__testing_setCanaryProbeInvoke(async () => { externalCalls++; throw new Error('No canary actor is needed for this control-only readiness test'); });
       try {
-        const result = await runGoalModeSessionStep({ projectRoot: host.root, frameworkRoot: host.frameworkRoot, feature: BLUEPRINT, runId: original.run_id,
-          adapter: 'codex', runMode: 'attended', authorization: { mode: 'goal_mode', autonomyAuthorized: true } });
+        const result = await runGoalModeSessionStep({ projectRoot: host.root, frameworkRoot: path.resolve(__dirname, '../../..'), feature: BLUEPRINT, runId: original.run_id,
+          adapter: original.adapter!, runMode: 'attended', authorization: { mode: 'goal_mode', autonomyAuthorized: true } });
         assert.equal(externalCalls, 0);
         if (result.type === 'phase_execute_request') {
           assert.equal(result.feature, BLUEPRINT);
@@ -150,11 +144,10 @@ const cases: Array<{ name: string; run(): Promise<void> }> = [
           const runs = path.join(path.dirname(unit.canonicalPath), 'goal-runs');
           assert(!fs.existsSync(runs) || fs.readdirSync(runs).length === 0, 'an unready canonical CU must not receive a normal construction run');
         }
-        const rootEvents = fs.readFileSync(created.eventsPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+        const rootEvents = events(host, original);
         assert(!rootEvents.some(row => row.type === 'run_end' && row.status === 'COMPLETED'));
       } finally {
         phaseRuntime.__testing_setInvokeAgent(null);
-        phaseRuntime.__testing_setCanaryProbeInvoke(null);
       }
     }),
   },

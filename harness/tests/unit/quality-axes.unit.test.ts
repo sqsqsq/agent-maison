@@ -21,7 +21,6 @@ import {
   validateQualityAxes,
 } from '../../scripts/utils/quality-axes';
 import { resolveVerdictFromChecks } from '../../scripts/utils/report-generator';
-import { collectCleanPassIssues, collectDisclosedCompletionIssues, resolveCompletionDisposition } from '../../scripts/utils/verify-feature-completion';
 import { clearFrameworkConfigCache, receiptDirPath } from '../../config';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import type { CheckResult } from '../../scripts/utils/types';
@@ -55,7 +54,6 @@ function chk(partial: Partial<CheckResult> & { id: string }): CheckResult {
 
 const UI_OPTS = { phase: 'testing', visualApplicable: true, assetApplicable: true } as const;
 const NON_UI_OPTS = { phase: 'testing', visualApplicable: false, assetApplicable: false } as const;
-const VISUAL_EVIDENCE = { kind: 'visual_diff', channel_evidence_usable: true };
 
 async function withTmpProject<T>(fn: (root: string) => T | Promise<T>): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-axes-'));
@@ -70,10 +68,10 @@ async function withTmpProject<T>(fn: (root: string) => T | Promise<T>): Promise<
 
 const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   {
-    name: 'mapCheckToAxis：asset 先于 visual 前缀匹配（visual_parity_unverified_crop→asset），未知→functional',
+    name: 'mapCheckToAxis 按已知轴匹配并保留 functional 默认',
     run: () => {
-      assertEq(mapCheckToAxis('visual_parity_unverified_crop'), 'asset', 'unverified_crop');
-      assertEq(mapCheckToAxis('visual_diff'), 'visual', 'visual_diff');
+      assertEq(mapCheckToAxis('asset_integrity'), 'asset', 'unverified_crop');
+      assertEq(mapCheckToAxis('visual_layout_observation'), 'visual', 'visual_layout_observation');
       assertEq(mapCheckToAxis('device_test_run'), 'evidence', 'device_test_run');
       assertEq(mapCheckToAxis('coding_compile'), 'functional', 'fallback');
     },
@@ -83,7 +81,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     run: () => {
       const checks = [
         chk({ id: 'coding_compile' }),
-        chk({ id: 'visual_diff', structured: VISUAL_EVIDENCE }),
+        chk({ id: 'visual_layout_observation' }),
         chk({ id: 'asset_materialization_sanity' }),
         chk({ id: 'device_test_run' }),
       ];
@@ -98,41 +96,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: 'testing reuse and debt disclosure do not replace a qualified visual comparison',
-    run: async () => withTmpProject(root => {
-      const opts = { ...UI_OPTS, assetApplicable: false };
-      const supporting = [chk({ id: 'device_test_run' }), chk({ id: 'visual_diff_capture' }), chk({ id: 'visual_debt_disclosure' }), chk({ id: 'coding_compile' })];
-      const noComparison = chk({ id: 'visual_diff', status: 'WARN', severity: 'MAJOR', details: '没有视觉对照报告' });
-      for (const gate of [noComparison, chk({ id: 'visual_diff', status: 'SKIP' }), chk({ id: 'visual_diff',
-        structured: { ...VISUAL_EVIDENCE, channel_evidence_usable: false } })]) {
-        const lattice = deriveSummaryVerdictLattice([...supporting, gate], opts);
-        assertEq(lattice.quality_axes.visual.verdict, 'UNVERIFIED', '视觉证据仍待补');
-        assertEq(lattice.projected_verdict, 'PASS', '已有功能证据允许完成');
-        assertEq(lattice.release_readiness, 'BLOCKED', '发布保留真实视觉缺口');
-      }
-      const qualified = { ...noComparison, structured: VISUAL_EVIDENCE };
-      const ready = deriveSummaryVerdictLattice([...supporting, qualified], opts);
-      assertEq(ready.release_readiness, 'READY', '已有合格视觉证据的 advisory WARN 不阻断发布');
-      assertEq(deriveSummaryVerdictLattice([...supporting, noComparison], NON_UI_OPTS).release_readiness, 'READY', '不适用视觉不影响发布');
-
-      const legacySummary = { schema_version: '1.2', verdict: 'PASS', report_validity: ready.report_validity,
-        release_readiness: ready.release_readiness, completion_status: ready.completion_status, quality_axes: ready.quality_axes,
-        assurance: 'full', capability_resolutions: [], capability_resolution_contract_fingerprint: null,
-        closure_status: 'closed', closure_commit: { schema_version: '1.0' } };
-      for (const endpoint of ['request', 'feature-completion'] as const) {
-        const read = (gate: CheckResult) => resolveCompletionDisposition({ projectRoot: root, feature: 'demo', chain: ['testing'], endpoint,
-          currentResults: [{ phase: 'testing', summary: legacySummary, checks: [...supporting, gate] }] });
-        const disposition = read(noComparison);
-        assertTrue(disposition.completionEligible && !disposition.releaseReady && disposition.releaseBlocking.some(problem =>
-          problem.id === 'quality_axis_verified' && problem.action === 'disclose'), '历史 READY 须按合格原检查保留发布债务');
-        assertTrue(read(qualified).releaseReady, '已有合格比较的旧结论仍可发布');
-      }
-    }),
-  },
-  {
     name: '非外部 BLOCKER FAIL → 轴 FAIL(needs_fix, retry=当前 phase) / advance FAIL / INCOMPLETE 标签',
     run: () => {
-      const checks = [chk({ id: 'coding_compile', status: 'FAIL' }), chk({ id: 'visual_diff' })];
+      const checks = [chk({ id: 'coding_compile', status: 'FAIL' }), chk({ id: 'visual_layout_observation' })];
       const l = deriveSummaryVerdictLattice(checks, UI_OPTS);
       assertEq(l.quality_axes.functional.verdict, 'FAIL', 'functional FAIL');
       assertEq(l.quality_axes.functional.resolution?.class, 'needs_fix', 'needs_fix');
@@ -161,7 +127,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     run: () => {
       const checks = [
         chk({ id: 'coding_compile' }),
-        chk({ id: 'visual_diff', status: 'SKIP', severity: 'MINOR' }),
+        chk({ id: 'visual_layout_observation', status: 'SKIP', severity: 'MINOR' }),
         chk({ id: 'visual_parity', status: 'SKIP', severity: 'MINOR' }),
       ];
       const l = deriveSummaryVerdictLattice(checks, { ...UI_OPTS, assetApplicable: false });
@@ -173,9 +139,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: '不适用轴安全网：visualApplicable=false 时 visual_diff FAIL 重映射 functional（阻断不丢失）',
+    name: '不适用轴安全网：visualApplicable=false 时 visual_layout_observation FAIL 重映射 functional（阻断不丢失）',
     run: () => {
-      const checks = [chk({ id: 'visual_diff', status: 'FAIL' })];
+      const checks = [chk({ id: 'visual_layout_observation', status: 'FAIL' })];
       const axes = deriveQualityAxes(checks, NON_UI_OPTS);
       assertEq(axes.visual.verdict, 'NOT_APPLICABLE', 'visual NA');
       assertEq(axes.functional.verdict, 'FAIL', 'functional 承接 FAIL');
@@ -201,7 +167,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assertEq(ut.asset.applicable, false, 'ut asset applicable=false');
       assertEq(validateQualityAxes(ut).length, 0, `schema 不变量：${validateQualityAxes(ut).join('；')}`);
       // testing 期：asset 零映射保持 applicable+UNVERIFIED（applyAssetAxisInheritance 的入口条件）
-      const testing = deriveQualityAxes([chk({ id: 'visual_diff', structured: VISUAL_EVIDENCE })], UI_OPTS);
+      const testing = deriveQualityAxes([chk({ id: 'visual_layout_observation' })], UI_OPTS);
       assertEq(testing.visual.verdict, 'PASS', 'testing visual 有检查照常');
       assertEq(testing.asset.applicable, true, 'testing asset 仍 applicable');
       assertEq(testing.asset.verdict, 'UNVERIFIED', 'testing asset 零映射仍 UNVERIFIED');
@@ -220,7 +186,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     name: '等价性：projected_verdict ≡ resolveVerdictFromChecks（PASS/FAIL/外部 INCOMPLETE 三形态）',
     run: () => {
       const shapes: CheckResult[][] = [
-        [chk({ id: 'a' }), chk({ id: 'visual_diff' })],
+        [chk({ id: 'a' }), chk({ id: 'visual_layout_observation' })],
         [chk({ id: 'a', status: 'FAIL' })],
         [
           chk({ id: 'device_test_build' }),
@@ -267,53 +233,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         'PASS', '产品负面裁决不污染 report_validity（语义分离）',
       );
     },
-  },
-  {
-    name: 'completion 消费面：legacy 1.0 summary → summary_schema_current(needs_fix)（历史假 PASS 不重入）',
-    run: async () => withTmpProject(async root => {
-      const p = path.join(receiptDirPath(root, 'demo', 'review'), 'reports', 'summary.json');
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify({ schema_version: '1.0', verdict: 'PASS' }), 'utf-8');
-      const issues = collectCleanPassIssues({ projectRoot: root, feature: 'demo', chain: ['review'] });
-      const hit = issues.find(i => i.condition === 'summary_schema_current');
-      assertTrue(hit !== undefined, '应有 summary_schema_current 违例');
-      assertEq(hit!.kind, 'needs_fix', 'needs_fix');
-    }),
-  },
-  {
-    name: 'completion 消费面：legacy visual UNVERIFIED 走披露——普通完成不再被发布轴阻断，release 仍 BLOCKED',
-    run: async () => withTmpProject(async root => {
-      const p = path.join(receiptDirPath(root, 'demo', 'testing'), 'reports', 'summary.json');
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify({
-        schema_version: '1.2',
-        verdict: 'PASS',
-        report_validity: 'PASS',
-        release_readiness: 'BLOCKED',
-        completion_status: 'FUNCTIONALLY_COMPLETE_VISUAL_PENDING',
-        assurance: 'full',
-        capability_resolutions: [],
-        capability_resolution_contract_fingerprint: null,
-        closure_status: 'closed',
-        closure_commit: { schema_version: '1.0' },
-        quality_axes: {
-          functional: { applicable: true, required_for_release: true, verdict: 'PASS', blocking_class: null, source_checks: [], resolution: null },
-          visual: {
-            applicable: true, required_for_release: true, verdict: 'UNVERIFIED',
-            blocking_class: 'needs_human', source_checks: ['visual_diff'],
-            resolution: { class: 'needs_human', owner: 'human', retry_phase: null },
-          },
-          asset: { applicable: false, required_for_release: false, verdict: 'NOT_APPLICABLE', blocking_class: null, source_checks: [], resolution: null },
-          evidence: { applicable: false, required_for_release: false, verdict: 'NOT_APPLICABLE', blocking_class: null, source_checks: [], resolution: null },
-        },
-      }), 'utf-8');
-      const issues = collectCleanPassIssues({ projectRoot: root, feature: 'demo', chain: ['testing'] });
-      assertTrue(!issues.some(i => i.condition === 'quality_axis_verified'), '披露项不得再阻断普通完成');
-      const disclosed = collectDisclosedCompletionIssues({ projectRoot: root, feature: 'demo', chain: ['testing'] });
-      const hit = disclosed.find(i => i.condition === 'quality_axis_verified');
-      assertTrue(hit !== undefined, '披露项必须出现在发布/展示投影');
-      assertTrue(/visual/.test(hit!.detail), '披露必须点名轴，且 release 仍 BLOCKED');
-    }),
   },
   {
     name: 'S7 asset 轴 provenance 继承：五指纹一致才继承 PASS；漂移 → STALE；本阶段有检查不接管',

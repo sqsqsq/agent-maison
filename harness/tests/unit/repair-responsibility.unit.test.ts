@@ -2,9 +2,7 @@ import { beginUnitCase } from '../utils/unit-cases';
 import assert from 'assert';
 import * as path from 'path';
 import * as fs from 'fs';
-import * as os from 'os';
-import { codingTestPreservation, compareExistingTestPreservation, resolveRepairResponsibility, repairResponsibilityContext, readRepairDependencyContext, independentArtifactRepairs } from '../../scripts/utils/repair-responsibility';
-import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
+import { codingTestPreservation, compareExistingTestPreservation, resolveRepairResponsibility, repairResponsibilityContext, independentArtifactRepairs } from '../../scripts/utils/repair-responsibility';
 import { clearFrameworkConfigCache } from '../../config';
 import type { ExecutionScope } from '../../scripts/utils/execution-scope';
 import { loadWorkflowSpec } from '../../workflow-loader';
@@ -41,33 +39,6 @@ export function runAll(): UnitCaseResult[] {
   check('verification does not choose the first available verification node', () => {
     const result = resolveRepairResponsibility({ frameworkRoot: root, workflow, target: { category: 'verification' } });
     assert.equal(result.owner, null); assert.equal(result.action, 'unavailable');
-  });
-  check('real manifest source attribution remains research context for spec, and an actual input for review', () => {
-    const host = fs.mkdtempSync(path.join(os.tmpdir(), 'repair-dependency-'));
-    try {
-      fs.mkdirSync(path.join(host, 'app/src'), { recursive: true });
-      fs.writeFileSync(path.join(host, 'app/src/A.ts'), 'export const A = 1;\n');
-      const sha = (require('../../scripts/utils/phase-evidence-manifest') as typeof import('../../scripts/utils/phase-evidence-manifest')).sha256File(path.join(host, 'app/src/A.ts'));
-      const scope: ExecutionScope = { schema_version: '1.0', completion_target: 'feature', requested_results: ['delivery'],
-        phase_chain: ['spec', 'plan', 'coding', 'review'], reused_phases: [], unresolved: [], policy_fingerprint: 'a'.repeat(64), obligations: [{ id: 'review', kind: 'code-review', owner_phase: 'review', applicability: 'required', reason: 'review consumes this source', basis: [{ input_id: 'codebase', source: { kind: 'derive', provider_id: 'derive.codebase' }, source_refs: ['app/src/A.ts'], dependencies: [{ path: path.join(host, 'app/src/A.ts'), exists: true, sha256: sha, role: 'derive' }], content_fingerprint: 'a'.repeat(64) }] }] };
-      for (const phase of ['spec', 'review']) {
-        const binding = scope.obligations[0].basis[0];
-        const manifest = resolvePhaseEvidenceManifest({ projectRoot: host, frameworkRoot: root, feature: 'f', phase,
-          ...(phase === 'review' ? { resolvedInputs: { phase, context: { schema_version: '1.1' as const, subject: { feature: 'f' },
-            obligations: {}, required_outputs: [] }, values: { codebase: { state: 'resolved' as const, binding, value: [] } }, artifacts: {} } } : {}),
-          factsContext: { subject: { feature: 'f' }, first_phase: 'spec', source_paths: ['app/src/A.ts'], source_owners: { 'app/src/A.ts': 'coding' }, required_input_snippets: [] } });
-        writePhaseEvidenceManifest(host, manifest);
-      }
-      const context = readRepairDependencyContext(host, 'f', workflow, scope, root);
-      assert(!context.inputEdges.some(edge => edge.before === 'coding' && edge.after === 'spec'));
-      assert(context.inputEdges.some(edge => edge.before === 'coding' && edge.after === 'review'));
-      assert(!context.inputOwners.has('app/src/A.ts'), 'contextual write owner must not globally become a prerequisite of earlier research');
-      fs.writeFileSync(path.join(host, 'app/src/T.ts'), 'export const existingTest = true;\n');
-      const testBinding = { input_id: 'codebase', source: { kind: 'derive' as const, provider_id: 'derive.codebase' as const }, source_refs: ['app/src/T.ts'], dependencies: [{ path: path.join(host, 'app/src/T.ts'), exists: true, sha256: 'a'.repeat(64), role: 'derive' as const }], content_fingerprint: 'a'.repeat(64) };
-      scope.obligations.push({ id: 'implementation', kind: 'implementation', owner_phase: 'coding', applicability: 'required', reason: 'existing codebase includes planned test research', basis: [testBinding] });
-      writePhaseEvidenceManifest(host, resolvePhaseEvidenceManifest({ projectRoot: host, frameworkRoot: root, feature: 'f', phase: 'coding', factsContext: { subject: { feature: 'f' }, first_phase: 'spec', source_paths: ['app/src/T.ts'], source_owners: { 'app/src/T.ts': 'ut' }, required_input_snippets: [] } }));
-      assert(!readRepairDependencyContext(host, 'f', workflow, scope, root).inputEdges.some(edge => edge.before === 'ut' && edge.after === 'coding'), 'planned downstream test research cannot reverse the actual coding→UT dependency');
-    } finally { fs.rmSync(host, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   });
   check('source ownership survives a queue without its owner', () => {
     const contracts = { projectRoot: root, feature: 'f', phaseOrder: ['review'], domains: [{ owner: 'ut', kind: 'source' as const, match: 'prefix' as const, path: 'app/tests', source: 'profile' }], diagnostics: [], unresolvedSourcePhases: [], protectedRoots: [] };

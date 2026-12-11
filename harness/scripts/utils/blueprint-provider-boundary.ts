@@ -23,8 +23,7 @@ export const STATIC_BLUEPRINT_PROVIDERS = [
 ] as const;
 
 /**
- * profile 是否具备 app-design-lens（当前仅 hmos-app）。唯一判定源：P1 checker 的
- * unsupported 判定与 init next-steps 的 `design_entry_ready` 同源读取。
+ * profile 是否具备 App 专用 design lens。通用蓝图使用同一组工程视图和契约。
  */
 export function profileHasDesignLens(profileName: string): boolean {
   return profileName === 'hmos-app';
@@ -75,7 +74,7 @@ export function blueprintConventionReferences(blueprint: BlueprintRecord, projec
 
 export function validateBlueprintProviders(
   blueprint: BlueprintRecord,
-  context: { projectRoot?: string } = {},
+  context: { projectRoot?: string; appLens?: boolean } = {},
 ): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const providers = asRecords(blueprint.providers);
@@ -91,6 +90,7 @@ export function validateBlueprintProviders(
   }
   const byId = new Map(providers.map(provider => [getId(provider, 'provider_id'), provider]));
   for (const providerId of STATIC_BLUEPRINT_PROVIDERS) {
+    if (providerId === 'app-design-lens' && context.appLens === false) continue;
     const provider = byId.get(providerId);
     if (!provider) {
       out.push(issue(

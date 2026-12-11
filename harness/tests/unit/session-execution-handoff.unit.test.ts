@@ -24,17 +24,16 @@ import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as YAML from 'yaml';
 import { buildGoalManifestFromInput, writeGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 import { GoalPhaseRuntime, __testing_setDetachSpawn, constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
 import { STEPS_FILE_CONTRACT } from '../../scripts/utils/adhoc-derive-helpers';
 import { authorChanges, authorToolTargets } from '../../scripts/utils/work-unit-completion';
+import { relFeaturesDir } from '../../config';
 import { junctionSessionCli } from '../utils/session-recovery-cli';
 import { reconcileGuardianOwnership } from '../../scripts/utils/goal-containment-reconcile';
 import { invokeAgentHeadless as nativeInvokeAgentHeadless } from '../../scripts/utils/agent-invoke';
 const invokeAgentHeadless = bindControlledProcess(nativeInvokeAgentHeadless);
 import { invocationCompleted } from '../../scripts/utils/invocation-completion';
-import { runVisionCanaryProbe } from '../../scripts/utils/goal-preflight';
-import { loadLocalConfig } from '../../scripts/utils/framework-local-config';
-import { FIXTURE_CANARY_KEY } from '../utils/canary-fixture-key';
 import { withRuntimeTest, type RuntimeTestControl } from '../utils/runtime-test-control';
 const runGoalModeSessionStep = (options: Parameters<typeof runGoalModeSessionStepUnchecked>[0], testControl: RuntimeTestControl = {}) =>
   withRuntimeTest({ root: options.projectRoot, ...testControl }, () => runGoalModeSessionStepUnchecked(options));
@@ -128,14 +127,11 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
       fs.writeFileSync(path.join(f.root, 'AGENTS.md'), '# Protocol fixture\n');
       const model = parseAdapterModelBinding('codex', f.context.adapterModel)!;
       fs.mkdirSync(path.dirname(model.config_source!), { recursive: true }); fs.writeFileSync(model.config_source!, '[features]\n');
-      const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'run-1', adapter: 'codex', requirement, adapter_model_pin: model,
-        start_phase: 'coding', end_phase: 'coding', run_base_sha: 'a'.repeat(40), unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root });
-      createGoalRun({ projectRoot: f.root, frameworkRoot, manifest, chain: ['coding'], resolveHead: () => 'a'.repeat(40) });
-      Object.assign(f.context, { frameworkRoot, reportDir: manifest.report_dir });
+      const { manifest } = prepareInitialDesignRun({ projectRoot: f.root, frameworkRoot, feature: 'demo', runId: 'run-1', adapter: 'codex',
+        requirement, adapterModelPin: model, sessionRef: `${session}#user-one` });
+      Object.assign(f.context, { frameworkRoot, reportDir: manifest.report_dir, phase: 'work-unit-author', chain: ['work-unit-author'] });
       f.start(); const issued = f.issue();
       const common = { projectRoot: f.root, frameworkRoot, feature: 'demo', runId: 'run-1', adapter: 'codex', runMode: 'attended' };
-      const result = await runGoalModeSessionStep({ ...common, authorization: { mode: 'goal_mode', autonomyAuthorized: true } });
-      assert.equal(result.type, 'phase_execute_request', JSON.stringify(result));
       const optedIn = { ...common, sessionRef: `${session}#user-one` };
       __testing_setDetachSpawn(((_file: string, args: string[], options: object) => spawn(path.join(f.root, 'absent-runner.exe'), args, options)) as typeof spawn);
       try {
@@ -318,64 +314,6 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     } finally { fs.rmSync(producer, { recursive: true, force: true }); }
   },
 }, {
-  name: '7b681a38 native session canary keeps all Codex answer messages on execution and settled recovery',
-  async run() {
-    const frameworkRoot = path.resolve(__dirname, '../../..');
-    const lines = [...FIXTURE_CANARY_KEY.geometry_questions.map(q => q.id + '=' + q.expected_color),
-      'TEXT_TOKEN=' + FIXTURE_CANARY_KEY.text_token];
-    const message = (text: string) => ({ type: 'item.completed', item: { type: 'agent_message', text } });
-    for (const recover of [false, true]) for (const fail of [false, true]) {
-      const f = fixture();
-      let restoreNative = () => {};
-      try {
-        const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'run-1', adapter: 'codex', start_phase: 'spec', end_phase: 'spec',
-          adapter_model_pin: parseAdapterModelBinding('codex', f.context.adapterModel),
-          run_base_sha: 'a'.repeat(40), unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: f.root });
-        writeGoalManifest(manifest, f.root);
-        Object.assign(f.context, { phase: 'vision-canary', frameworkRoot, reportDir: manifest.report_dir,
-          instruction: 'Return the vision canary answer in two messages.',
-          runtimeFacts: { ...f.context.runtimeFacts, receiptRequired: false } });
-        f.emit({ type: 'agent_invoke_start', phase: 'vision-canary', purpose: 'vision_canary', invoke_id: 'invoke-one', attempt_id: f.context.attemptId });
-        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', chainPhase: 'spec', purpose: 'vision_canary',
-          timeoutMs: 60_000, gateTimeoutMs: 60_000, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null, emit: f.emit });
-        const stream = [message(lines.slice(0, 2).join('\n')),
-          { type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'x'.repeat(70_000), exit_code: 0 } },
-          message(lines.slice(2).join('\n')), { type: 'turn.completed' },
-          ...(fail ? [{ type: 'turn.failed', error: { message: 'controlled failure' } }] : [])]
-          .map(event => JSON.stringify(event)).join('\n') + '\n';
-        const launches = path.join(f.root, 'executions.txt');
-        if (recover) {
-          fs.writeFileSync(path.join(f.runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stream, 'utf8');
-          f.emit({ type: 'agent_process_settled', phase: 'vision-canary', invoke_id: 'invoke-one',
-            status: fail ? 'failed' : 'passed', exit_code: fail ? 1 : 0,
-            completion_observed: !fail, terminal_failure_observed: fail });
-        } else {
-          const native = path.join(f.root, 'canary-cli.cjs');
-          const payload = path.join(f.root, 'native-output.jsonl');
-          fs.writeFileSync(payload, stream, 'utf8');
-          fs.writeFileSync(native, "const fs=require('fs');process.stdin.resume();process.stdin.on('end',()=>{"
-            + "fs.appendFileSync('executions.txt','once');process.stdout.write(fs.readFileSync(" + JSON.stringify(payload) + "));});", 'utf8');
-          restoreNative = installControlledCodex(f.root, native);
-        }
-        const result = await runGoalModeSessionStep({ projectRoot: f.root, frameworkRoot, feature: 'demo', runId: 'run-1',
-          adapter: 'codex', runMode: 'attended', requestPath: path.resolve(f.runDir, issued.reference.path), action: 'execute' });
-        const scenario = JSON.stringify({ recover, fail, status: result.status });
-        const accepted = acceptedSessionReport(f.runDir, issued)!;
-        assert.equal(result.status, fail ? 'failed' : 'passed', scenario);
-        assert.equal(accepted.report.status, fail ? 'failed' : 'passed', scenario);
-        if (fail) assert.equal(accepted.event.terminal_failure_observed, true, scenario);
-        else assert.equal(accepted.report.details, lines.join('\n'), scenario);
-        assert.equal(fs.existsSync(launches), !recover, scenario);
-        if (!recover) assert.equal(fs.readFileSync(launches, 'utf8'), 'once', scenario);
-        const grade = await runVisionCanaryProbe({ projectRoot: f.root, frameworkRoot, manifest, answerKeyFn: () => FIXTURE_CANARY_KEY,
-          executePrompt: async () => ({ status: accepted.report.status, exitCode: accepted.event.exit_code ?? 1,
-            stdout: accepted.report.details ?? '', stderr: '', command: 'phase_execute_request' }) });
-        assert.equal(grade.outcome, fail ? 'invoke_failed_not_cached' : 'valid_cached', scenario);
-        assert.equal(loadLocalConfig(f.root)?.vision?.canary?.verdict, fail ? undefined : 'tool_read', scenario);
-      } finally { restoreNative(); f.cleanup(); }
-    }
-  },
-}, {
   name: 'P1 R2 real request CLI executes once and exposes the same running facts before owner-bound interruption',
   async run() {
     if (process.platform !== 'win32') return;
@@ -550,12 +488,13 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     } finally { f.cleanup(); }
   },
 }, {
-  name: '1804 report archive precedes observed writes and replay freezes the original post after an observation crash',
+  name: 'an unusable archive is rebuilt from the current handback, then replay preserves the archived observation',
   run() {
     const f = fixture();
     try {
       f.start(); const issued = f.issue(); f.bind(issued); fs.writeFileSync(path.join(f.root, 'src/value.ts'), 'original reported output\n');
       const archive = path.join(f.runDir, path.dirname(issued.reference.path), `execution-report-e${issued.request.context.owner.epoch}.json`);
+      fs.writeFileSync(archive, '{"report":');
       assert.throws(() => acceptSessionExecution({ runDir: f.runDir, issued, report: f.report, emit: event => {
         f.emit(event);
         if (event.type === 'phase_write_observed') {
@@ -635,6 +574,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
       const original = executionRequestForInvoke(f.runDir, 'invoke-one');
       assert(original);
       const originalBytes = fs.readFileSync(path.join(f.runDir, original.reference.path));
+      fs.writeFileSync(path.join(f.runDir, original.reference.path), '{"context":');
 
       const issued = f.issue();
       assert.deepEqual(issued.reference, original.reference);
@@ -674,7 +614,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
           const restored = readSessionExecution(f.runDir)!.request.context.childEnv;
           assert.equal(restored.HARNESS_HDC_TARGET, 'synthetic-1804'); assert.equal(restored.MAISON_DEVICE_ATTEMPT_FROZEN, '1');
           assert.equal(restored.MAISON_DEVICE_TARGET_KIND, 'physical'); assert.equal(restored.MAISON_DEVICE_SESSION_ID, 'device-session-one');
-          assert.equal(restored.MAISON_GOAL_VISUAL_PROVIDER_ADAPTER, 'claude'); assert.equal(restored.MAISON_GOAL_VISUAL_PROVIDER_MODEL, 'fixture-model');
+          assert.equal(restored.MAISON_GOAL_VISUAL_PROVIDER_ADAPTER, undefined); assert.equal(restored.MAISON_GOAL_VISUAL_PROVIDER_MODEL, undefined);
           assert.equal(restored.MAISON_GOAL_RUN_ID, 'run-1'); assert.equal(restored.MAISON_GOAL_ATTEMPT, 'attempt-one');
           assert.equal(restored.MAISON_DEVICE_CREDENTIAL_REF, reference.startsWith('maison/device/') ? reference : undefined);
           assert.equal(restored.AMBIENT_UNAPPROVED, undefined); assert.equal(restored.PRIVATE_TEST_CREDENTIAL, undefined);
@@ -853,26 +793,70 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     }
   },
 }, {
-  name: 'P3 native executor preserves the actual canary tool deadline without reviving a default author phase deadline',
-  async run() {
-    for (const canary of [false, true]) {
+  name: 'a released author may refresh existing tool scratch under the configured requirements root while selected evidence stays immutable',
+  run() {
+    for (const selectedEvidence of [false, true]) {
       const f = fixture();
       try {
-        Object.assign(f.context, { phase: canary ? 'vision-canary' : 'coding' });
+        fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({
+          project_profile: { name: 'generic' }, paths: { features_dir: 'doc' },
+        }));
+        const requirementsRoot = relFeaturesDir(f.root);
+        assert.equal(requirementsRoot, 'doc');
+        const scratch = path.posix.join(path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path), 'state-notes.txt');
+        fs.mkdirSync(path.dirname(path.join(f.root, scratch)), { recursive: true });
+        fs.writeFileSync(path.join(f.root, scratch), 'prior author scratch\n');
+        Object.assign(f.context, { phase: 'work-unit-author', adapter: 'deepseek-harness' });
+        const boundary: PhaseWriteBoundaryResolution = { ...f.boundary, executionRole: 'author',
+          protectedRoots: fs.readdirSync(f.root), observeNewPaths: true,
+          unrestrictedDelivery: { requirementsRoot, currentRequirement: requirementsRoot + '/demo' },
+          domains: constructionAuthorDomains(f.root, 'work-unit-author', ['src'], ['src'], [], requirementsRoot) };
+        const snapshotOptions = { wholeProject: true, strictRead: true, includeFiles: selectedEvidence ? [scratch] : [] };
         f.start();
-        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', emit: f.emit,
-          ...(canary ? { purpose: 'vision_canary' } : {}), gateTimeoutMs: canary ? 500 : 1, cleanupReserveMs: 0,
+        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', purpose: 'author', timeoutMs: 60_000,
+          gateTimeoutMs: 30_000, cleanupReserveMs: 500, preSnapshot: capturePhaseInvocationSnapshot(boundary, snapshotOptions),
+          writeBoundary: boundary, snapshotOptions, emit: f.emit });
+        f.bind(issued);
+        fs.writeFileSync(path.join(f.root, scratch), 'refreshed author scratch\n');
+        acceptSessionExecution({ runDir: f.runDir, issued, report: { ...f.report, phase: 'work-unit-author' }, emit: f.emit });
+        const events = sessionEvents(f.runDir);
+        assert.equal(acceptedSessionReport(f.runDir, issued)?.event.status, selectedEvidence ? 'failed' : 'passed');
+        const violation = events.find(event => event.type === 'phase_write_violation') as { violations?: Array<{ path: string }> } | undefined;
+        const writes = events.find(event => event.type === 'phase_write_observed') as {
+          observations?: Array<{ path: string }>; owned?: Array<{ path: string }>;
+        } | undefined;
+        if (selectedEvidence) {
+          assert.deepEqual(violation?.violations?.map((row: { path: string }) => row.path), [scratch]);
+        } else {
+          assert.equal(violation, undefined);
+          assert(writes?.observations?.some(row => row.path === scratch), 'keep the scratch change as an observation');
+          assert.deepEqual(writes?.owned, [], 'scratch cannot become a product write or signed original');
+          assert.deepEqual(authorChanges(f.root, events), []);
+          assert.deepEqual(authorToolTargets(f.root, events), []);
+        }
+      } finally { f.cleanup(); }
+    }
+  },
+}, {
+  name: 'native execution honors the declared user deadline and ignores old default phase deadlines',
+  async run() {
+    for (const limited of [false, true]) {
+      const f = fixture();
+      try {
+        if (limited) Object.assign(f.context, { user_deadline_at: new Date(Date.now() + 1_200).toISOString() });
+        f.start();
+        const issued = issueSessionExecution({ context: f.context, invokeId: 'invoke-one', emit: f.emit, gateTimeoutMs: 1, cleanupReserveMs: 0,
           preSnapshot: capturePhaseInvocationSnapshot(f.boundary), writeBoundary: f.boundary });
         let spawned = false;
         const executor = new DetachedGoalPhaseExecutor(() => ({ cwd: f.root,
-          plan: { argv: [process.execPath, '-e', canary ? 'setInterval(()=>{},1000)' : 'setTimeout(()=>process.exit(0),200)', '--', 'exec'], label: 'controlled deadline transport', adapterName: 'codex' },
+          plan: { argv: [process.execPath, '-e', limited ? 'setInterval(()=>{},1000)' : 'setTimeout(()=>process.exit(0),200)', '--', 'exec'], label: 'controlled deadline transport', adapterName: 'codex' },
           options: { timeoutMs: 1, deadlineMs: Date.now() - 1, onActiveChild: () => { spawned = true; },
             outputLogPath: path.join(f.runDir, path.dirname(issued.reference.path), 'agent-output.log') } }));
         const result = await executor.execute(f.context);
         assert(spawned, 'the deadline check must exercise an actual native child');
-        assert.equal(result.timed_out === true, canary, JSON.stringify(result));
-        assert.equal(invocationCompleted(result), !canary, 'a real timed-out tool cannot manufacture executor completion');
-        if (canary) {
+        assert.equal(result.timed_out === true, limited, JSON.stringify(result));
+        assert.equal(invocationCompleted(result), !limited, 'a real timed-out tool cannot manufacture executor completion');
+        if (limited) {
           assert(result.kill_attempted && !result.kill_error && !result.lingering_pipe, 'the controlled child must actually settle after the tool timeout');
           spawned = false;
           const repeated = await executor.execute(f.context);
@@ -882,7 +866,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     }
   },
 }, {
-  name: 'P3 author deadline ignores old default phase fields and actual canary tool deadline preserves its original issue instant',
+  name: 'the declared user deadline is the only session deadline',
   run() {
     const f = fixture();
     try {
@@ -892,10 +876,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
       const user = new Date(Date.parse(issued.request.issued_at) + 500).toISOString();
       const limited = { ...old, context: { ...old.context, user_deadline_at: user } };
       assert.equal(sessionExecutionDeadlineMs(limited), Date.parse(user));
-      const canary = { ...old, purpose: 'vision_canary', gate_timeout_ms: 300 };
-      assert.equal(sessionExecutionDeadlineMs(canary), Date.parse(issued.request.issued_at) + 300);
-      assert.equal(sessionExecutionDeadlineMs({ ...canary, context: { ...canary.context, user_deadline_at: new Date(Date.parse(issued.request.issued_at) + 200).toISOString() } }), Date.parse(issued.request.issued_at) + 200);
-      assert.equal(sessionExecutionDeadlineMs({ ...old, purpose: 'questioning' }), Infinity, 'a verifier role is not a canary tool purpose');
+      assert.equal(sessionExecutionDeadlineMs({ ...old, purpose: 'questioning' }), Infinity, 'the verifier does not receive a default deadline');
     } finally { f.cleanup(); }
   },
 }, {

@@ -1,3 +1,4 @@
+import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 // ============================================================================
 // evolution-workspace-path.unit.test.ts — M5A t4 机械证明主套件（plan e2a7c4b9 §7）
@@ -23,7 +24,6 @@ import {
   featureDir,
   featureFilePath,
   receiptDirPath,
-  resolveFeatureArtifact,
   featurePhaseReportsDir,
 } from '../../config';
 import {
@@ -42,28 +42,21 @@ import { resolveComponentClosureInputs } from '../../scripts/utils/component-clo
 import { featureRelativePath, encodeCuFeatureId } from '../../scripts/utils/feature-identity';
 import { evaluateChangeUnitDependencies } from '../../scripts/utils/change-unit-dependencies';
 import { evaluateChangeUnitCarryForward } from '../../scripts/utils/change-unit-reconciliation';
-import { resolveGoalReportDir, buildGoalManifestFromInput, loadGoalManifestFile } from '../../scripts/utils/goal-manifest';
+import { buildInitialDesignGoalManifest, loadGoalManifestFile } from '../../scripts/utils/goal-manifest';
 import {
   resolveFeatureLockPath,
   resolveRunnerLockPath,
 } from '../../scripts/utils/goal-progress';
 import { resolveFactsAbsPath } from '../../scripts/utils/context-facts';
-import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { casAcquireRunOwner, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { appendGoalEventFenced } from '../../scripts/utils/goal-in-session-evidence';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { loadEventsJsonl } from '../../scripts/utils/goal-runner-phase';
-import checker from '../../scripts/check-catalog';
-import type { CheckContext } from '../../scripts/utils/types';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { scanReceiptPathReconcileCandidates } from '../../scripts/utils/receipt-path-reconcile';
-import { writeReceiptScaffold } from '../../scripts/utils/receipt-scaffold';
-import { prepareCompleteProject } from './component-closure.unit.test';
-import { writeCanonicalComponentClosure, checkCanonicalComponentClosure } from '../../scripts/check-component-closure';
+import { evaluationOptions, prepareCompleteProject } from './component-closure.unit.test';
+import { writeCanonicalComponentClosure } from '../../scripts/check-component-closure';
 import { componentClosurePath } from '../../scripts/utils/component-closure-path';
-import { resolveChangeUnitExpectedExecution, observeChangeUnitCompletion } from '../../scripts/utils/change-unit-completion';
-import { seedLegacyFeatureCompletion } from '../utils/legacy-phase-completion-fixture';
-import { seedCleanCompletionChain } from '../utils/completion-chain-seed';
 
 interface UnitCaseResult {
   name: string;
@@ -74,7 +67,6 @@ interface UnitCaseResult {
 const FIXTURE_VALID = path.resolve(__dirname, '..', 'fixtures', 'component-blueprint', 'valid');
 const BLUEPRINT_ID = 'ledger-app-blueprint';
 const SECOND_BLUEPRINT_ID = 'ledger-app-blueprint-v2';
-const COMPONENT_ID = 'ledger';
 const UNIT_IDS = ['ledger-consumer', 'ledger-recovery', 'ledger-refresh', 'ledger-summary'];
 
 function executeCase(name: string, body: () => void): UnitCaseResult {
@@ -211,8 +203,7 @@ function withCompleteProject(
   const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-m5a-complete-'));
   try {
     fs.cpSync(FIXTURE_VALID, projectRoot, { recursive: true });
-    const repoRoot = path.resolve(__dirname, '..', '..', '..');
-    fs.cpSync(path.join(repoRoot, 'workflows'), path.join(projectRoot, 'framework', 'workflows'), { recursive: true });
+    provisionFrameworkUnder(projectRoot, { inProcessOnly: true });
     if (options.customFeaturesDir) {
       // fixture 树挪到 custom features_dir，并写 custom config（CLI/生产入口经 config 解析）
       const src = path.join(projectRoot, 'doc', 'features');
@@ -318,93 +309,11 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       //（真实调用 checker.check / scanReceiptPathReconcileCandidates，见下）。
     }));
 
-    // proof 11b（review 三轮）：枚举点同源 = 直接调用三个生产枚举入口，不复制“同款循环”。
-    // (1) SpecLoader.listAvailableFeatures()（spec-loader.ts 生产方法）；
-    // (2) check-catalog 生产入口 checker.check(ctx)（其枚举循环若脱钩自拼路径，CU spec.md
-    //     命中数为 0 → feature_scope_integrity 返回 SKIP → 断言红）；
-    // (3) scanReceiptPathReconcileCandidates()（receipt reconcile 的 listReceiptTargets 内部
-    //     用 enumerateFeatures——先经生产 writeReceiptScaffold 落 CU receipt，再扫描取 featureId）。
-    results.push(await asyncTest('proof 11b：三个生产枚举入口（SpecLoader/check-catalog/receipt reconcile）与共享枚举同源', async () => {
-      const root11b = buildWorkspaceProject();
-      try {
-        // fixture 的 module-catalog.yaml 缺 name/layer（catalog check 会 BLOCKER）；
-        // 覆盖为合法最小形态，使 check 走到 feature_scope_integrity 枚举
-        fs.writeFileSync(path.join(root11b, 'doc', 'module-catalog.yaml'),
-          'schema_version: "1.0"\nmodules: []\n', 'utf8');
-        const shared = new Set(enumerateFeatures(root11b).map(f => f.featureId));
-        // (1) SpecLoader.listAvailableFeatures（frameworkRoot=仓库根提供 phase-rules）
-        const loader = new SpecLoader(
-          root11b,
-          undefined,
-          path.join(root11b, 'doc', 'features'),
-          path.resolve(__dirname, '..', '..', '..'),
-        );
-        const avail = loader.listAvailableFeatures();
-        assert(avail.length === shared.size, `SpecLoader 列举数量与共享枚举不一致：${avail.length} vs ${shared.size}`);
-        for (const fid of avail) assert(shared.has(fid), `SpecLoader 产出的 ${fid} 不在共享枚举集（脱钩）`);
-        // (2) check-catalog 生产入口
-        const phaseRule = loader.loadPhaseRule('catalog');
-        const ctx11b: CheckContext = {
-          phase: 'catalog',
-          feature: '',
-          projectRoot: root11b,
-          frameworkRoot: path.resolve(__dirname, '..', '..', '..'),
-          frameworkRel: 'framework',
-          harnessRoot: path.join(root11b, 'framework', 'harness'),
-          phaseRule,
-          featureSpec: { feature: '' } as CheckContext['featureSpec'],
-          resolvedProfile: {
-            name: 'generic',
-            profileDir: path.join(path.resolve(__dirname, '..', '..', '..'), 'profiles', 'generic'),
-            yaml: {} as CheckContext['resolvedProfile']['yaml'],
-            phasesDisabled: new Set(),
-            capabilities: {},
-            personalPrerequisites: {},
-          },
-        };
-        const diagArt = resolveFeatureArtifact(root11b, deriveChangeUnitFeatureId(BLUEPRINT_ID, UNIT_IDS[0]), 'spec.md');
-        const catalogResults = await checker.check(ctx11b);
-        const scopeCheck = catalogResults.find(r => r.id === 'feature_scope_integrity');
-        assert(scopeCheck !== undefined && scopeCheck.status !== 'SKIP',
-          `check-catalog 枚举未命中 CU feature（脱钩或断言失败）：${scopeCheck?.status ?? '缺 feature_scope_integrity'} details=${scopeCheck?.details ?? '(无 details)'}`);
-        // (3) receipt reconcile：生产 writeReceiptScaffold 落 CU receipt → scan 取 featureId
-        const fid0 = deriveChangeUnitFeatureId(BLUEPRINT_ID, UNIT_IDS[0]);
-        const scaffold = writeReceiptScaffold(root11b, fid0, 'coding');
-        assert(scaffold.wrote === true, `writeReceiptScaffold 未写盘：${scaffold.failure ?? scaffold.receiptPath}`);
-        // receipt reconcile 需要 reports_dir_pattern 配置（启用条件）+
-        // receipt frontmatter 带 legacy reports rel（reconciler 的 patch 目标）
-        fs.writeFileSync(path.join(root11b, 'framework.config.json'), JSON.stringify({
-          schema_version: '1.0', project_name: 'p11b', project_type: 'app', agent_adapter: 'claude',
-          paths: {
-            features_dir: 'doc/features',
-            reports_dir_pattern: 'doc/features/<feature>/<phase>/reports',
-          },
-        }, null, 2), 'utf8');
-                // 模拟 agent 完成自证字段（生产 reconciler 的输入：legacy reports rel）——
-        // 扫描目标即 applyReceiptPathReconcileCandidate 的候选集，featureId 必须仍来自共享枚举
-        // resolveModernReportsRelForLegacyRef 要求 modern 目标存在才产 patch——
-        // 先写 modern summary.json 到 CU 报告目录（reconciler 的“迁移后”参照物）
-        const modernReportDir = featurePhaseReportsDir(root11b, fid0, 'coding');
-        fs.mkdirSync(modernReportDir, { recursive: true });
-        fs.writeFileSync(path.join(modernReportDir, 'summary.json'), JSON.stringify({ verdict: 'PASS' }), 'utf8');
-        if (scaffold.receiptPath) {
-          // frontmatter 结束的 --- 前注入 legacy trace_json.path（reconciler 的 patch 目标）
-          const receiptText = fs.readFileSync(scaffold.receiptPath, 'utf8');
-          const inject = 'trace_json:\n  path: framework/harness/reports/' + fid0 + '/coding/summary.json\n';
-          const marker = '\n---\n';
-          const idx = receiptText.indexOf(marker);
-          assert(idx > 0, 'receipt frontmatter 结束标记缺失');
-          fs.writeFileSync(scaffold.receiptPath,
-            receiptText.slice(0, idx) + '\n' + inject + receiptText.slice(idx), 'utf8');
-        }
-        const candidates = scanReceiptPathReconcileCandidates(root11b);
-        assert(candidates.length > 0, 'receipt reconcile 应产出候选（frontmatter legacy rel）');
-        const candidateFeatures = [...new Set(candidates.map(c => c.feature))];
-        assert(candidateFeatures.includes(fid0),
-          `receipt reconcile 枚举未返回 CU feature（脱钩）：${candidateFeatures.join(',') || '(空)'}`);
-      } finally {
-        fs.rmSync(root11b, { recursive: true, force: true });
-      }
+    results.push(test('proof 11b：SpecLoader 通过共享 CU 枚举读取实际工作区', () => {
+      const actual = new SpecLoader(temp).listAvailableFeatures().sort();
+      const expected = enumerateFeatures(temp).map(item => item.featureId).sort();
+      assert(expected.length > 0 && JSON.stringify(actual) === JSON.stringify(expected),
+        `CU 枚举不一致：${JSON.stringify({ actual, expected })}`);
     }));
 
     results.push(test('生产入口 3：resolveComponentClosureInputs 同工作区枚举零 BLOCKER（proof 12 底座）', () => {
@@ -620,45 +529,13 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.mkdirSync(path.join(bRefreshDir, 'spec'), { recursive: true });
       fs.writeFileSync(path.join(bRefreshDir, 'spec', 'spec.md'),
         '# ledger-refresh' + '\n\n## Scope 声明\n\n```yaml\nrationale: refresh\nin_scope_modules: [ledger]\nout_of_scope_modules: []\n```' + '\n', 'utf8');
-      // B 的 contracts = A fixture 副本 + change_unit_ref 由生产 createChangeUnitRef 重建
-      //（从 B 的 CU 字节算 hash/revision——binding 校验要求 contracts ref 与 CU 文件精确等值）
-      const srcRefreshContracts = path.join(FIXTURE_VALID, 'doc', 'features', BLUEPRINT_ID, 'ledger-refresh', 'contracts.yaml');
-      const contractsB = YAML.parse(fs.readFileSync(srcRefreshContracts, 'utf8'));
-      contractsB.feature = bRefreshFid;
-      const loadedB = loadCanonicalChangeUnit(projectRoot, SECOND_BLUEPRINT_ID, 'ledger-refresh');
-      const refBFull = createChangeUnitRef(loadedB);
-      contractsB.change_unit = { ...(contractsB.change_unit ?? {}), change_unit_ref: refBFull };
-      fs.writeFileSync(path.join(bRefreshDir, 'contracts.yaml'), YAML.stringify(contractsB), 'utf8');
-      const expectedB = resolveChangeUnitExpectedExecution(projectRoot, bRefreshFid);
-      seedCleanCompletionChain({
-        projectRoot,
-        feature: bRefreshFid,
-        chain: [...expectedB.expectedChain],
-        runId: 'run-b-refresh',
-        now: () => new Date('2026-08-22T00:00:00+08:00'),
+      const rerun = writeCanonicalComponentClosure(projectRoot, BLUEPRINT_ID, {
+        ...evaluationOptions('ABSENT', projectRoot),
+        observeCompletion: (_root, unit) => ({
+          state: unit.blueprint_id === SECOND_BLUEPRINT_ID ? 'VALID' : 'ABSENT',
+          featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), reasons: [],
+        }),
       });
-      seedLegacyFeatureCompletion({
-        projectRoot,
-        feature: bRefreshFid,
-        chain: [...expectedB.expectedChain],
-        workflowTrack: expectedB.expectedTrack,
-        runId: 'run-b-refresh',
-        runDirAbs: featureFilePath(projectRoot, bRefreshFid, path.join('goal-runs', 'run-b-refresh')),
-        phaseRunIds: {},
-        now: () => new Date('2026-08-22T00:00:00+08:00'),
-      });
-
-      // 反例前提自证：B 的 completion 必须真实 VALID（observeChangeUnitCompletion 生产入口）——
-      // 否则"B 本可满足"不成立，反例无区分度。
-      const bRefreshLoaded = loadCanonicalChangeUnit(projectRoot, SECOND_BLUEPRINT_ID, 'ledger-refresh');
-      const bRefreshArtifact = asChangeUnitArtifact(bRefreshLoaded.changeUnit);
-      const bObservation = observeChangeUnitCompletion(projectRoot, bRefreshArtifact);
-      assert(bObservation.state === 'VALID',
-        `B 的 completion 应为 VALID（反例前提）：${bObservation.state} ${bObservation.reasons.join('；')}`);
-
-      // 重算 A closure：目标 row 必须仍 uncovered（B 的 provides/evidence 不进 A 计分）；
-      // 若错误实现跨区 credit B 的 completion → observation=covered → 红。
-      const rerun = writeCanonicalComponentClosure(projectRoot, BLUEPRINT_ID, { evaluatedAt: '2026-08-22T00:00:00+08:00' });
       const rerunRow = rerun.closure.coverage_rows.find(r => r.obligation_id === TARGET_OBLIGATION);
       assert(rerunRow !== undefined, `重算缺目标 obligation row：${TARGET_OBLIGATION}`);
       // B 的 completes/evidence 本可满足该 obligation（B 的 ledger-refresh CU provides 同一
@@ -776,35 +653,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       assert(rep.includes(`requirements/features/${BLUEPRINT_ID}/${UNIT_IDS[0]}`), `report 未走 custom：${rep}`);
       const sp = featureFilePath(projectRoot, id0, 'spec/spec.md').replace(/\\/g, '/');
       assert(sp.includes(`requirements/features/${BLUEPRINT_ID}/${UNIT_IDS[0]}`), `feature 文件未走 custom：${sp}`);
-      // closure 深化（review 三轮）：custom dir 下 write → check 全链，**且必须闭环**——
-      // issues 无 BLOCKER、verdict 为 PASS/PASS_WITH_DEGRADATION（装配后 evidence 链完整，
-      // 若 custom 路径断链（如 configured block 读取走 doc/features），closure 必 FAIL 而红）。
-      // 先行生成真实 completion 链（MG 等价：resolveChangeUnitExpectedExecution →
-      // seedCleanCompletionChain → seedLegacyFeatureCompletion；真实写得 goal-runs/receipt/report）
-      const FIXED_NOW_P12 = '2026-08-22T00:00:00+08:00';
-      for (const unitId of UNIT_IDS) {
-        const fid = deriveChangeUnitFeatureId(BLUEPRINT_ID, unitId);
-        const expected = resolveChangeUnitExpectedExecution(projectRoot, fid);
-        const runId = 'run-p12-' + unitId;
-        seedCleanCompletionChain({
-          projectRoot,
-          feature: fid,
-          chain: [...expected.expectedChain],
-          runId,
-          now: () => new Date(FIXED_NOW_P12),
-        });
-        seedLegacyFeatureCompletion({
-          projectRoot,
-          feature: fid,
-          chain: [...expected.expectedChain],
-          workflowTrack: expected.expectedTrack,
-          runId,
-          runDirAbs: featureFilePath(projectRoot, fid, path.join('goal-runs', runId)),
-          phaseRunIds: {},
-          now: () => new Date(FIXED_NOW_P12),
-        });
-      }
-      const closureWrite = writeCanonicalComponentClosure(projectRoot, BLUEPRINT_ID, { evaluatedAt: FIXED_NOW_P12 });
+      const closureWrite = writeCanonicalComponentClosure(projectRoot, BLUEPRINT_ID, evaluationOptions('VALID', projectRoot));
       const blockers = closureWrite.issues.filter(i => i.severity === 'BLOCKER');
       assert(blockers.length === 0, `custom closure 有 BLOCKER（闭环失败）：${blockers.map(i => i.id).join(',')}`);
       assert(closureWrite.closure.verdict === 'PASS' || closureWrite.closure.verdict === 'PASS_WITH_DEGRADATION',
@@ -823,7 +672,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
 
   // proof 13：Goal Mode 真实启动/暂停/恢复（生产入口 prepareGoalModeRun + 事件写入 +
   // 锁获取/释放/重获 + manifest 读回），receipt/report/manifest/lock/context 全部落 CU 物理目录
-  results.push(await asyncTest('proof 13：真实 Goal Mode 启动/暂停/恢复全链落 CU 物理目录（prepare + owner 重获 + 生产 receipt writer + proof 14 无影子目录）', async () => {
+  results.push(await asyncTest('proof 13：真实 Goal Mode 启动/暂停/恢复全链落 CU 物理目录（prepare + owner 重获 + 无影子目录）', async () => {
     const temp2 = buildWorkspaceProject();
     try {
       // 显式配置 receipt/reports pattern（P2 spec：默认形态 = <features_dir>/<feature>/<phase>/…）；
@@ -848,19 +697,17 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.writeFileSync(path.join(temp2, 'AGENTS.md'), '# AGENTS\n', 'utf8');
       const unitId = UNIT_IDS[0];
       const featureId = deriveChangeUnitFeatureId(BLUEPRINT_ID, unitId);
-      const rel = featureRelativePath(featureId);
 
-      // 启动：生产入口 prepareGoalModeRun 落 manifest + run-control 骨架
       const FRAMEWORK_ROOT_REPO = path.resolve(__dirname, '..', '..', '..');
+      const requirement = 'Record a ledger entry.';
+      const origin = buildInitialDesignGoalManifest({ feature: BLUEPRINT_ID, run_id: 'r-prove13-origin', adapter: 'codex',
+        requirement, initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } },
+      { projectRoot: temp2 });
+      createGoalRun({ projectRoot: temp2, frameworkRoot: FRAMEWORK_ROOT_REPO, manifest: origin, chain: [] });
       const prepared = prepareGoalModeRun({
-        projectRoot: temp2,
-        frameworkRoot: FRAMEWORK_ROOT_REPO,
-        feature: featureId,
-        runId: 'r-prove13',
-        adapter: 'codex',
-        requirement: 'prove goal paths',
-        startPhase: 'spec',
-        endPhase: 'spec',
+        projectRoot: temp2, frameworkRoot: FRAMEWORK_ROOT_REPO, feature: featureId,
+        runId: 'r-prove13', adapter: 'codex', requirement,
+        deliveryOrigin: { feature: origin.feature, run_id: origin.run_id },
       });
       const runId = String(prepared.manifest.run_id);
       const runDirAbs = prepared.runDir.replace(/\\/g, '/');
@@ -877,14 +724,14 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       assert(first.ok, '首次 acquire 失败');
       if ('initial_design' in prepared.manifest) throw new Error('Existing scoped fixture must use a construction manifest');
       appendGoalEventFenced(temp2, prepared.manifest, prepared.runDir, first.token, {
-        type: 'phase_started', phase: 'spec', run_id: runId,
+        type: 'work_unit_start', phase: 'work-unit-author', run_id: runId,
       });
       const eventsAbs = path.join(temp2, prepared.manifest.report_dir, 'events.jsonl');
       assert(fs.existsSync(eventsAbs), 'events.jsonl 未落盘');
       // run 出生契约（3.0.0）：prepare 即落 run_created 一行；上面的 fenced 事件是第二行
       const eventRows = loadEventsJsonl(eventsAbs);
       assert(
-        eventRows.length === 2 && eventRows[0]?.type === 'run_created' && eventRows[1]?.type === 'phase_started',
+        eventRows.length === 2 && eventRows[0]?.type === 'run_created' && eventRows[1]?.type === 'work_unit_start',
         `events.jsonl 应为 run_created + 本次 fenced 事件两行：${JSON.stringify(eventRows.map(e => e.type))}`,
       );
       assert(!eventsAbs.replace(/\\/g, '/').includes(encodeCuFeatureId(BLUEPRINT_ID, unitId)), 'events 路径不得含编码 id');
@@ -923,20 +770,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       // waiting → 恢复」两轮编排已退役。CU Feature +
       // 自定义 features_dir 经生产 host bridge 真实 attach（prepare → runGoalModeHostBridge →
       // 执行 phase）由 goal-in-session-driver「goal path matrix」用例覆盖。本证明保留路径真值。
-      // ── 真实产物落盘（review 三轮收尾）────────────────────────────
-      // receipt：用生产 writer writeReceiptScaffold 落盘（不走手工 writeFileSync）；
-      // 工厂入口解析 receipt 路径（resolveReceiptFilePath 内部经 SSOT）——真实 writer 若
-      // 回归写进编码目录，receiptPath 断言立即红。
-      const scaffold = writeReceiptScaffold(temp2, featureId, 'coding');
-      assert(scaffold.wrote === true, `writeReceiptScaffold 未写盘：${scaffold.failure ?? '(未知)'}`);
-      assert(scaffold.receiptPath !== null && fs.existsSync(scaffold.receiptPath), 'receipt 未真实落盘（生产 writer）');
-      const receiptPosix = (scaffold.receiptPath ?? '').replace(/\\/g, '/');
-      assert(!receiptPosix.includes(String(featureId)) && receiptPosix.endsWith(`doc/features/${BLUEPRINT_ID}/${unitId}/coding/phase-completion-receipt.md`),
-        `receipt 未落 CU 物理目录或含编码 id：${receiptPosix}`);
-      // context facts / feature lock / runner lock：真实写盘由各自生产 owner 的既有测试覆盖
-      //（context facts → goals 探索事实写入器；locks → goal-runner 的锁生命周期），本证明只
-      // 做「解析路径」断言（在 CU 物理目录、不含编码 id）并移交三列表引用——host bridge
-      // 不负责写 receipt/facts/locks，此处不伪造。
+      // Report and lock paths must remain in the canonical workspace.
       const factsAbs3 = resolveFactsAbsPath(temp2, featureId);
       assert(factsAbs3.replace(/\\/g, '/').endsWith(`doc/features/${BLUEPRINT_ID}/${unitId}/context/facts.md`),
         `facts 解析未落 CU 物理目录：${factsAbs3}`);
@@ -966,4 +800,3 @@ export async function runAll(): Promise<UnitCaseResult[]> {
 
   return results;
 }
-import { resolveWorkflowSpec } from '../../workflow-loader';

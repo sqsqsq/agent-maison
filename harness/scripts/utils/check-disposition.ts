@@ -186,19 +186,6 @@ export interface DispositionCheck {
   verification?: { verdict: 'confirmed' | 'refuted' | 'unclear'; evidence?: string };
 }
 
-/** PASS and advisory WARN both need the visual producer's explicit evidence qualification. */
-export function visualGateAllowsEvidence(gate: Pick<DispositionCheck, 'id' | 'status' | 'severity' | 'structured'> | null | undefined): boolean {
-  if (gate?.id !== 'visual_diff' || (gate.status !== 'PASS' && gate.status !== 'WARN')) return false;
-  const payload = gate.structured as { kind?: string; channel_evidence_usable?: unknown } | undefined;
-  return payload?.kind === 'visual_diff' && payload.channel_evidence_usable === true;
-}
-
-/** The testing comparison is the evidence source; capture/reuse and debt disclosure are supporting checks. */
-export function testingVisualEvidenceGap<T extends Pick<DispositionCheck, 'id' | 'status' | 'structured'>>(checks: readonly T[]): T | undefined {
-  const gate = [...checks].reverse().find(check => check.id === 'visual_diff');
-  return gate && !visualGateAllowsEvidence(gate) ? gate : undefined;
-}
-
 export type CheckDisposition =
   | { action: 'none' }
   | { action: 'block'; entry: DispositionEntry | null }
@@ -313,8 +300,6 @@ export interface CurrentDispositionPhaseFact {
   axes?: Readonly<Record<string, CurrentDispositionAxisFact>>;
   /** summary 的发布投影（用于防单独篡改：READY 与真实非 PASS 轴矛盾）。 */
   releaseReadiness?: string | null;
-  /** summary 的完成标签（DEBT_PIPELINE_ERROR = 债务治理链自身失败）。 */
-  completionStatus?: string | null;
   /** 证据新鲜度（fresh / missing / stale / tampered；null=不适用）。 */
   lineage?: 'fresh' | 'missing' | 'stale' | 'tampered' | null;
   lineageDetail?: string;
@@ -322,8 +307,6 @@ export interface CurrentDispositionPhaseFact {
   lineagePropagatedFrom?: string;
   /** review 闭环 attestation 是否在场（null=不适用）。 */
   attestationPresent?: boolean | null;
-  /** 视觉/资源债务开放条数（只在 testing 投影 release 影响）。 */
-  openDebt?: number;
   /** 已核实且仍未处置、归属于本阶段的发现（原候选/责任链输出，不是原始问题表行）。 */
   openFindings?: ReadonlyArray<{ id: string; detail: string; owner?: string; source_phase?: string; verificationRequired?: boolean; affects?: CurrentProblemAffects; files?: readonly string[]; evidence?: readonly string[]; item_fingerprint?: string }>;
 }
@@ -473,13 +456,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
     }
     for (const [axisId, axis] of Object.entries(phase.axes ?? {})) {
       if (!axis.applicable || !axis.required_for_release) continue;
-      // A closed report from an earlier writer may have counted capture or disclosure as the comparison.
-      if (phaseName === 'testing' && axisId === 'visual' && axis.verdict === 'PASS') {
-        const gap = testingVisualEvidenceGap(currentChecks);
-        if (gap) push({ phase: phaseName, id: 'quality_axis_verified', action: 'disclose', affects: 'release', severity: 'MAJOR',
-          detail: `visual 轴缺可用于发布的实际对照（${gap.id}=${gap.status}）${gap.details ? `：${gap.details}` : ''}`,
-          ...(gap.affected_files?.length ? { files: gap.affected_files } : {}) });
-      }
       if (axis.verdict === 'PASS' || axis.verdict === 'NOT_APPLICABLE') continue;
       const knownNegative = currentChecks.filter(check => check.status === 'FAIL' && axis.source_checks?.includes(check.id));
       if (axis.verdict === 'FAIL' && knownNegative.length && knownNegative.every(check =>
@@ -516,12 +492,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
         detail: 'release_readiness=READY 与非 PASS 必需轴矛盾（投影被篡改/派生缺陷）',
       });
     }
-    if (phase.completionStatus === 'DEBT_PIPELINE_ERROR') {
-      push({
-        phase: phaseName, id: 'debt_pipeline_healthy', action: 'verify', owner: 'framework', affects: 'completion', severity: 'BLOCKER',
-        detail: '视觉债务管线故障（DEBT_PIPELINE_ERROR）——治理链自身失败不得干净完成，修复环境后重跑',
-      });
-    }
     if (phase.lineage && phase.lineage !== 'fresh') {
       pushPublication({
         phase: phaseName, id: 'lineage_fresh', action: 'verify', affects: 'completion', severity: 'BLOCKER',
@@ -529,12 +499,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
           ? '缺 phase-evidence-manifest（旧版产物/未闭环）'
           : `closure 后证据变更：${phase.lineageDetail ?? phase.lineage}`,
         ...(phase.lineagePropagatedFrom ? { propagated_from: phase.lineagePropagatedFrom } : {}),
-      });
-    }
-    if ((phase.openDebt ?? 0) > 0) {
-      push({
-        phase: phaseName, id: 'visual_debt_open', action: 'disclose', affects: 'release', severity: 'MAJOR',
-        detail: `${phase.openDebt} 条视觉/资源债务未清偿——披露并保留 release BLOCKED，不据此重排作者阶段`,
       });
     }
     for (const finding of phase.openFindings ?? []) {

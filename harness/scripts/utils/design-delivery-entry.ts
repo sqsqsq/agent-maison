@@ -1,13 +1,6 @@
-import { loadFrameworkConfig, relFeaturesDir } from '../../config';
+import { relFeaturesDir } from '../../config';
 import { resolveWorkflowSpec } from '../../workflow-loader';
-import { profileHasDesignLens } from './blueprint-provider-boundary';
 import { loadCanonicalChangeUnit, parseChangeUnitFeatureId } from './change-unit-path';
-import { readFeatureFrozenScope } from './feature-execution-scope';
-import { featureTrackDeclPath } from './feature-track';
-import * as fs from 'fs';
-import * as YAML from 'yaml';
-import { decideRunContinuation, inspectGoalRunCreation } from './goal-run-creation';
-import { loadGoalRunManifestFromRun, isInitialDesignManifest } from './goal-manifest';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
 import { readRequestIntake, type DesignIntentProposal } from './request-intake';
 import { prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesignRequest } from './automatic-request';
@@ -22,7 +15,7 @@ export async function prepareDesignDeliverySource(input: {
 }): Promise<PreparedDesignRequest | undefined> {
   const supplied = input.designIntent !== undefined || input.externalSourceTransport !== undefined;
   if (!designSubjectAvailable(input.projectRoot, input.feature)) {
-    if (supplied) throw new Error('设计意图须从具备设计能力的原请求入口受理。');
+    if (supplied) throw new Error('设计意图须从原请求入口受理。');
     return undefined;
   }
   const request = { ...input, blueprintId: input.feature, requirementSources: input.requirementSourceFiles };
@@ -37,13 +30,12 @@ export async function prepareDesignDeliverySource(input: {
 }
 
 export function designSubjectAvailable(projectRoot: string, feature: string): boolean {
-  if (!profileHasDesignLens(loadFrameworkConfig(projectRoot).project_profile.name)) return false;
   try {
     const identity = parseChangeUnitFeatureId(feature);
     loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
     return false;
   } catch { /* A name alone is not a canonical CU. */ }
-  return !readFeatureFrozenScope(projectRoot, feature);
+  return true;
 }
 
 export function designSourceFrontDoorResult(root: string, prepared?: PreparedDesignRequest) {
@@ -87,38 +79,26 @@ export function designDeliveryNextStep(input: {
   startPhase?: string; endPhase?: string; requirement?: string; requirementSourceFiles?: string[];
   sessionRef?: string;
   externalRequest?: PreparedDesignRequest;
+  verificationOnly?: boolean;
 }) {
   const { projectRoot, frameworkRoot, feature } = input;
-  if (explicitRequestVerificationPhases(input).length) return null;
+  if (!input.verificationOnly && explicitRequestVerificationPhases(input).length) return null;
   if (!designSubjectAvailable(projectRoot, feature)) return null;
   let intake: ReturnType<typeof readRequestIntake> | undefined;
   try { intake = readRequestIntake({ projectRoot, frameworkRoot, sessionRef: input.sessionRef?.trim() || undefined }); } catch { /* Unavailable origin cannot authorize a direct frame; existing design/recovery remains. */ }
   intake = input.externalRequest?.intake ?? intake;
   const { findInitialDesignRun } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const managed = findInitialDesignRun({ projectRoot, feature, requirement: input.requirement });
-  const continuation = managed ? null : decideRunContinuation({ projectRoot, frameworkRoot, feature, call: {
-    requirement: input.requirement, requirementSourceFiles: input.requirementSourceFiles,
-  } });
-  if (continuation?.kind === 'rejoin' || continuation?.kind === 'successor') {
-    const manifest = loadGoalRunManifestFromRun(projectRoot, continuation.kind === 'rejoin' ? continuation.runId : continuation.source, { feature });
-    const creation = inspectGoalRunCreation(projectRoot, manifest);
-    if (!isInitialDesignManifest(manifest) && (creation.state === 'complete' || creation.state === 'legacy')) return null;
-  }
-  if (continuation?.kind === 'hold') return null; // Existing recovery owns this decision.
-  const file = featureTrackDeclPath(projectRoot, feature);
-  const candidate = fs.existsSync(file) ? YAML.parse(fs.readFileSync(file, 'utf8'))?.execution_scope : undefined;
-  const target = input.completionTarget ?? candidate?.request?.completion_target ?? 'feature';
   const workflowPhases: string[] = featurePhasesFromWorkflow(resolveWorkflowSpec(projectRoot, { frameworkRoot }));
   const start = input.startPhase ? workflowPhases.indexOf(input.startPhase) : 0;
   const end = input.endPhase ? workflowPhases.indexOf(input.endPhase) + 1 : workflowPhases.length;
-  const selected: string[] | undefined = input.requestedPhases ?? candidate?.request?.requested_phases
+  const selected: string[] | undefined = input.requestedPhases
     ?? (input.startPhase || input.endPhase ? workflowPhases.slice(start, end) : undefined);
   const phases = selected ?? workflowPhases;
   const designOnly = intake?.design_intent?.design_only === true;
-  if (!managed && !intake?.control.exempt && !designOnly
-    && (target === 'request' && !selected?.length
-      || selected && !selected.some(phase => phase === 'spec' || phase === 'plan' || phase === 'coding'))) return null;
-  if (intake?.control.exempt || !input.externalRequest && !managed && intake?.policy.blueprint === 'none') return {
+  if (!input.verificationOnly && !managed && !intake?.control.exempt && !designOnly
+    && selected && !selected.some(phase => phase === 'coding')) return null;
+  if (intake?.control.exempt || !input.verificationOnly && !input.externalRequest && !managed && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
     materials: { requirement: intake.user.text, session_ref: intake.session_ref },
@@ -137,14 +117,15 @@ export function designDeliveryNextStep(input: {
   const launch = `npx ts-node scripts/goal-mode-entry.ts --project-root ${JSON.stringify(projectRoot)} --prepare-run --run-mode attended --feature ${JSON.stringify(feature)} --adapter <active-adapter> <requirement-arguments>${intake ? ' --session-ref <session-ref>' : ''}`;
   return {
     type: 'design_preparation_required' as const, feature,
-    reason: unknown + '原请求进入同一 Goal runtime。设计链交付同版蓝图和八章，只有分别可交付、验收的多个结果才进入正式 CU 接收。',
+    reason: input.verificationOnly ? '按原请求独立核验当前对象，仅执行授权的观察和检查。'
+      : unknown + '原请求进入同一 Goal runtime。设计链交付同版蓝图和八章，只有分别可交付、验收的多个结果才进入正式 CU 接收。',
     materials: { requirement: input.requirement, requirement_source_files: input.requirementSourceFiles ?? [], features_dir: relFeaturesDir(projectRoot),
       ...(intake ? { session_ref: intake.session_ref } : {}) },
     publication: designPublicationSummary(input.externalRequest),
     next: transport === 'unattended' ? '按原始用户选择接入无人值守；启动后在本对话执行回执的 wait_command，直到正式终点或真实等待条件。'
       : '在当前会话领取并执行准确返回的受管请求，直到正式终点或真实等待条件。',
     launch: { transport, command: launch, parameters: { requirement_arguments: requirementArguments, ...(intake ? { session_ref: intake.session_ref } : {}) } },
-    steps: [
+    steps: input.verificationOnly ? [{ skill: 'goal-mode', action: '从原请求形成可观察判据并返回核验结果。', parameters: { requested_phases: phases } }] : [
       { skill: 'component-design', action: '运行器派发原作者与独立核验。一个交付结果按原请求继续；确有多个独立结果时，按既有 CU 依赖继续。', parameters: { requested_phases: phases } },
     ],
   };

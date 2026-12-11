@@ -14,7 +14,7 @@ import { stableAddressIndex } from './blueprint-addressing';
 import { sha256Bytes } from './component-blueprint-path';
 import { validateProjectRelativePath } from './project-relative-path';
 import { validateProvenanceRecord } from './blueprint-provenance';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 
 export interface CurrentScopeItem {
   item_id: string;

@@ -375,166 +375,23 @@ const cases: Array<{ name: string; run: () => void }> = [
   // E1（多模态降级阶梯 plan d4a8f3c6）：vision.image_input_override / vision.canary
   // ==========================================================================
   {
-    name: 'E1 writeLocalConfig/loadLocalConfig: vision.image_input_override 写回读取 roundtrip',
+    name: 'retired vision settings do not affect current model and device setup',
     run: () => {
-      const root = mkTmp();
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        agent_adapter: 'chrys',
-        vision: { image_input_override: 'none' },
-      });
-      const local = loadLocalConfig(root);
-      assert.strictEqual(local?.vision?.image_input_override, 'none');
-      assert.strictEqual(local?.agent_adapter, 'chrys', '写回不应丢失既有个人配置字段');
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'E1 loadLocalConfig rejects invalid image_input_override value',
-    run: () => {
-      const root = mkTmp();
-      fs.writeFileSync(
-        path.join(root, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { image_input_override: 'bogus' } }),
-      );
-      assert.throws(() => loadLocalConfig(root), /image_input_override/);
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'E1 loadLocalConfig: vision.canary 合法值 roundtrip',
-    run: () => {
-      const root = mkTmp();
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        vision: {
-          canary: { adapter: 'chrys', verdict: 'ocr_capable', probed_at: '2026-07-08T12:00:00.000Z', reason: 'test' },
-        },
-      });
-      const local = loadLocalConfig(root);
-      assert.strictEqual(local?.vision?.canary?.adapter, 'chrys');
-      assert.strictEqual(local?.vision?.canary?.verdict, 'ocr_capable');
-      assert.strictEqual(local?.vision?.canary?.reason, 'test');
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'I1 loadLocalConfig: vision.canary.probed_via roundtrip + 缺省缺该字段仍合法（向后兼容）',
-    run: () => {
-      const root = mkTmp();
-      writeLocalConfig(root, {
-        schema_version: '1.0',
-        vision: {
-          canary: { adapter: 'cursor', verdict: 'tool_read', probed_at: '2026-07-09T00:00:00.000Z', probed_via: 'interactive' },
-        },
-      });
-      assert.strictEqual(loadLocalConfig(root)?.vision?.canary?.probed_via, 'interactive');
-      // 无 probed_via 的旧缓存仍读取成功（E1 已写盘的向后兼容）
-      fs.writeFileSync(
-        path.join(root, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { canary: { adapter: 'cursor', verdict: 'none', probed_at: 'x' } } }),
-      );
-      const legacy = loadLocalConfig(root);
-      assert.strictEqual(legacy?.vision?.canary?.verdict, 'none');
-      assert.strictEqual(legacy?.vision?.canary?.probed_via, undefined);
-      // 非法 probed_via 值被拒
-      fs.writeFileSync(
-        path.join(root, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { canary: { adapter: 'cursor', verdict: 'none', probed_at: 'x', probed_via: 'bogus' } } }),
-      );
-      assert.throws(() => loadLocalConfig(root), /probed_via/);
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'E1 loadLocalConfig rejects invalid canary.verdict / missing required fields',
-    run: () => {
-      const root1 = mkTmp();
-      fs.writeFileSync(
-        path.join(root1, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { canary: { adapter: 'chrys', verdict: 'bogus', probed_at: 'x' } } }),
-      );
-      assert.throws(() => loadLocalConfig(root1), /verdict/);
-      fs.rmSync(root1, { recursive: true, force: true });
-
-      const root2 = mkTmp();
-      fs.writeFileSync(
-        path.join(root2, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { canary: { verdict: 'none', probed_at: 'x' } } }),
-      );
-      assert.throws(() => loadLocalConfig(root2), /adapter/);
-      fs.rmSync(root2, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'E1 loadLocalConfig rejects unknown keys in vision / vision.canary',
-    run: () => {
-      const root1 = mkTmp();
-      fs.writeFileSync(
-        path.join(root1, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', vision: { bogus_key: 1 } }),
-      );
-      assert.throws(() => loadLocalConfig(root1), /vision 含非法键/);
-      fs.rmSync(root1, { recursive: true, force: true });
-
-      const root2 = mkTmp();
-      fs.writeFileSync(
-        path.join(root2, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({
-          schema_version: '1.0',
-          vision: { canary: { adapter: 'chrys', verdict: 'none', probed_at: 'x', bogus: 1 } },
-        }),
-      );
-      assert.throws(() => loadLocalConfig(root2), /vision\.canary 含非法键/);
-      fs.rmSync(root2, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'E1 loadLocalConfig: 旧版 local.json（无 vision 键）仍正常读取（向后兼容）',
-    run: () => {
-      const root = mkTmp();
-      fs.writeFileSync(
-        path.join(root, LOCAL_CONFIG_FILENAME),
-        JSON.stringify({ schema_version: '1.0', agent_adapter: 'claude' }),
-      );
-      const local = loadLocalConfig(root);
-      assert.strictEqual(local?.agent_adapter, 'claude');
-      assert.strictEqual(local?.vision, undefined, '未声明 vision 不应凭空产出');
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  },
-  {
-    // plan c7d2e9a4 t1/rev5：probe_version schema 边界——正整数过；0/负/小数/字符串拒；
-    // 缺省合法（v1 旧缓存由 fresh 判据拒，schema 不拦）。
-    name: 'c7d2e9a4 loadLocalConfig: canary.probe_version 正整数过；0/负/小数/字符串拒；缺省合法',
-    run: () => {
-      const write = (root: string, probeVersion: unknown): void => {
-        fs.writeFileSync(
-          path.join(root, LOCAL_CONFIG_FILENAME),
-          JSON.stringify({
-            schema_version: '1.0',
-            vision: { canary: { adapter: 'chrys', verdict: 'none', probed_at: '2026-07-13T00:00:00.000Z', probe_version: probeVersion } },
-          }),
-        );
-      };
       const root = mkTmp();
       try {
-        write(root, 2);
-        assert.strictEqual(loadLocalConfig(root)?.vision?.canary?.probe_version, 2, '正整数应 roundtrip');
-        for (const bad of [0, -1, 1.5, '2']) {
-          write(root, bad);
-          assert.throws(() => loadLocalConfig(root), /probe_version/, `probe_version=${JSON.stringify(bad)} 应被拒`);
-        }
-        fs.writeFileSync(
-          path.join(root, LOCAL_CONFIG_FILENAME),
-          JSON.stringify({ schema_version: '1.0', vision: { canary: { adapter: 'chrys', verdict: 'none', probed_at: 'x' } } }),
-        );
-        assert.strictEqual(loadLocalConfig(root)?.vision?.canary?.probe_version, undefined, '缺省应合法（旧缓存可读）');
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
+        fs.writeFileSync(path.join(root, LOCAL_CONFIG_FILENAME), JSON.stringify({
+          schema_version: '1.0', agent_adapter: 'claude', vision: { canary: 'historical', visual_provider: null },
+          device: { unlock: { mode: 'credential', credential_ref: 'fixture-credential' } },
+        }));
+        const local = loadLocalConfig(root);
+        assert.strictEqual(local?.agent_adapter, 'claude');
+        assert(!Object.prototype.hasOwnProperty.call(local, 'vision'));
+        updateLocalConfig(root, current => ({ ...current, agent_adapter: 'codex' }));
+        assert.strictEqual(loadLocalConfig(root)?.device?.unlock?.credential_ref, 'fixture-credential');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
+
 ];
 
 export function runAll(): UnitCaseResult[] {

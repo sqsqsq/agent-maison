@@ -46,4 +46,3 @@ A/B 报告 MUST 定位为 Phase 0 gate 的方向性信号（继续/收窄），M
 - **THEN** 结论区只给"继续/收窄"建议与数据，阈值决定权标注归用户
 
 > **Enforced by:** A/B 报告模板, plan d4a7c1e8 Phase 0 gate 流程
-

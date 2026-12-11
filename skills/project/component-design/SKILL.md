@@ -21,7 +21,6 @@ description: Create or continue component design using the unified request envel
 
 - “新需求 / 要改这个功能 / 这个 Story 怎么做 / 建部件设计 / Story Design / 继续设计 / 查看或质询蓝图 / 调和蓝图”
 - `/component-design <blueprint-id>`
-- `/spec` 按统一前门核出具体设计缺口并指回本入口时
 
 ## 先读请求与已有产物
 
@@ -57,7 +56,7 @@ description: Create or continue component design using the unified request envel
 
 ## 支持范围（诚实声明）
 
-当前由 **`hmos-app` / App component profile** 提供 design lens。Service、Library 等类型使用各自 profile 的 lens。缺少 lens 时报告 unsupported / missing design lens 和具体缺口。
+`hmos-app` 提供 App 专用 design lens。没有专用 lens 的项目用通用视图和契约表达实际设计，保留原始来源、机器蓝图和同版八章。工具缺口按实际需求说明。
 
 ## 完整设计路径
 

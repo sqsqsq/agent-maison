@@ -50,6 +50,29 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
+    name: 'the unique complete native batch survives trailing diagnostics but not truncated or conflicting result frames',
+    run: () => {
+      const fixture = { result_protocol: 'hylyre.step-outcome/1', ...JSON.parse(sampleOut) };
+      const batch = JSON.stringify(fixture, null, 2);
+      const warning = 'Runtime warning: invalid token [" is not supported';
+      const parse = (output: string) => parseStepsRunOut(output, { native: true });
+      assert.deepEqual(parse(`${batch}\n${warning}\ncleanup complete\n`), { batch: fixture });
+      assert.deepEqual(parseStepsBatchFromRunOut(`${batch}\n${warning}`), fixture);
+      assert.equal(computeLastFailedStepIndex(parseStepsBatchFromRunOut(`${batch}\n${warning}`)), 1);
+      const truncated = batch.slice(0, -1);
+      assert.equal(parse(truncated), null);
+      assert.equal(parse(`${batch}\n${truncated}`), null);
+      assert.equal(parse(`[0,\n${batch}`), null);
+      const conflict = JSON.stringify({ ...fixture, executed: 0 });
+      assert.equal(parse(`${batch}\n${warning}\n${conflict}`), null);
+      assert.equal(parse(`${batch}\n${JSON.stringify({ ...fixture, results: ['missing row'] })}`), null);
+      const rejection = JSON.stringify({ result_protocol: fixture.result_protocol, command_status: 'rejected', phase: 'pre_run_validation',
+        rejection: { domain: 'contract', code: 'contract.invalid_step', summary: 'invalid step' } });
+      assert.equal(parse(`${batch}\n${rejection}`), null);
+      assert.equal(parse(`${rejection}\n${batch}`), null);
+    },
+  },
+  {
     name: 'computeLastFailedStepIndex',
     run: () => {
       const b = parseStepsBatchFromRunOut(sampleOut);

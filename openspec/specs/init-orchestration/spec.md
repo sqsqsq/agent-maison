@@ -792,4 +792,3 @@ Enforcement: `skills/project/framework-init/SKILL.md`, `agents/{claude,codeagent
 
 - **WHEN** an unfinished real S1 is approved in a later turn
 - **THEN** a new S4 MAY only be reported after that turn actually executes a new S3 run producing a new run-log
-

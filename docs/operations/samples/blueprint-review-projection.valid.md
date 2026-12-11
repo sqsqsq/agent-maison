@@ -9,10 +9,10 @@ derived_from:
   change_units:
     - change_unit_id: ledger-refresh
       binding: bound
-      identity_neutral_digest: 8cfe9c21786a9f6eb174c91c51fe14983e69494f0ddcc7f861c8f984bdd3f1ea
+      identity_neutral_digest: 4e8838233a7eb54ad8923be8f5dc537e0de06606b293470d48187987c81fd9e3
     - change_unit_id: ledger-report
       binding: bound
-      identity_neutral_digest: e5b7b2d3a4facda824432fac8fb073229df8b1c2ae488af545f62e81ba6c43ed
+      identity_neutral_digest: b56fd269c41bebdfd6c20a5385486955df4fe336f1432c78f10f3b08d072eeda
 projection: component-blueprint-review@15
 ---
 

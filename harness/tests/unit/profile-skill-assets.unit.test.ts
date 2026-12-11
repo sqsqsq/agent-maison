@@ -58,7 +58,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const root = repoRoot();
       const r = loadSkillAssetsManifest(root, 'hmos-app');
       assert(r.ok && r.manifest !== undefined, r.errors.join('; '));
-      assert(r.manifest!.assets['spec']?.prd_template === 'templates/spec-template.md', 'prd_template');
+      assert(r.manifest!.assets['business-ut']?.use_cases_schema === 'templates/use-cases-schema.md', 'use_cases_schema');
     },
   },
   {
@@ -66,20 +66,19 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = repoRoot();
       const m = loadSkillAssetsManifest(root, 'hmos-app').manifest!;
-      const res = resolveSkillAssetPath(root, 'hmos-app', m, 'spec', 'prd_template');
+      const res = resolveSkillAssetPath(root, 'hmos-app', m, 'business-ut', 'use_cases_schema');
       assert(res.ok && res.absPath !== undefined, res.error ?? 'fail');
       assert(fs.existsSync(res.absPath!), res.absPath!);
     },
   },
   {
-    name: 'resolveSkillAssetPath: legacy prd-design/prd_template alias',
+    name: 'resolveSkillAssetPath: 旧 spec 资产不再解析',
     run: () => {
       const root = repoRoot();
       const m = loadSkillAssetsManifest(root, 'hmos-app').manifest!;
       const canon = resolveSkillAssetPath(root, 'hmos-app', m, 'spec', 'spec_template');
       const legacy = resolveSkillAssetPath(root, 'hmos-app', m, 'prd-design', 'prd_template');
-      assert(canon.ok && legacy.ok, 'both resolve');
-      assert(canon.absPath === legacy.absPath, 'same file');
+      assert(!canon.ok && !legacy.ok, '旧阶段没有可物化资产');
     },
   },
   {
@@ -87,7 +86,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = repoRoot();
       const m = loadSkillAssetsManifest(root, 'generic').manifest!;
-      const res = resolveSkillAssetPath(root, 'generic', m, 'spec', 'prd_template');
+      const res = resolveSkillAssetPath(root, 'generic', m, 'business-ut', 'use_cases_schema');
       assert(
         Boolean(res.ok && res.relRepo?.includes('profiles/generic/')),
         res.relRepo ?? 'relRepo',
@@ -110,7 +109,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = repoRoot();
       const m = loadSkillAssetsManifest(root, 'hmos-app').manifest!;
-      const res = resolveSkillAssetPath(root, 'hmos-app', m, 'spec', 'not_a_declared_asset_key');
+      const res = resolveSkillAssetPath(root, 'hmos-app', m, 'business-ut', 'not_a_declared_asset_key');
       assert(res.ok === false, 'expected fail');
       assert(Boolean(res.error?.includes('未声明资产')), res.error ?? '');
     },

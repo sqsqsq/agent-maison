@@ -179,22 +179,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(!noPin.argv.includes('--model'), noPin.argv.join(' '));
     },
   },
-  {
-    name: 't1 调用点：runGoalPreflight 的 binary-gate 构造不含 model 旗标（源码接线断言）',
-    run: () => {
-      const src = require('fs').readFileSync(
-        require('path').join(__dirname, '../../scripts/utils/goal-preflight.ts'),
-        'utf-8',
-      );
-      // (c) runGoalPreflight L232 plan 构造：7 参（无 modelPin；第 6 参 undefined 显式、
-      // 第 7 参 session resolved binary——c4e8a1f7 T1a 新增，仍刻意不带 pin）
-      const preflightCall = src.match(/resolveHeadlessInvokePlan\(\s*adapter,\s*cap\.capability!,\s*manifest\.unattended,\s*vars\.PROMPT,\s*vars,\s*undefined,\s*sessionBinary\.binary,\s*\)/);
-      assert(preflightCall, 'runGoalPreflight 的 binary-gate plan 构造应刻意不带 modelPin（无 model 旗标；session binary 注入）');
-      // (b) runVisionCanaryProbe L386 plan 构造：7 参（带 manifest.adapter_model_pin.value + session binary）
-      const probeCall = src.match(/resolveHeadlessInvokePlan\(\s*adapter,\s*cap\.capability,\s*manifest\.unattended,\s*prompt,\s*vars,\s*adapterModelBinding\(manifest\.adapter_model_pin\),\s*input\.resolvedBinary,\s*\)/);
-      assert(probeCall, 'runVisionCanaryProbe 的 headless plan 构造应带 manifest.adapter_model_pin.value + resolvedBinary（无 model 旗标）');
-    },
-  },
 
   // ------------------------- t2：chrys/generic fail-fast -------------------------
   {
@@ -577,7 +561,6 @@ const cases: Array<{ name: string; run: () => void }> = [
         currentHash: computeManifestIdentityHash(tampered),
         birthFields: baseline,
         overrides: { 'override-manifest': false, 'override-start': false, 'override-end': false },
-        fidelityTransitionFields: new Set<string>(),
       });
       assert(drift.halt !== null, JSON.stringify(drift));
       assert(drift.halt!.changedFields.includes('adapter_model_pin'), drift.halt!.changedFields.join(','));
@@ -631,35 +614,27 @@ const cases: Array<{ name: string; run: () => void }> = [
   {
     name: 't1/t2 captures the original adapter before overriding the manifest and shows the selected model in public dry-run',
     run: () => {
-      const src = require('fs').readFileSync(
-        require('path').join(__dirname, '../../scripts/goal-phase-runtime.ts'),
-        'utf-8',
-      );
-      // P1：manifestAdapterBeforeCliOverrides 须在 applyManifestCliOverrides 之前声明
-      const capIdx = src.indexOf('const manifestAdapterBeforeCliOverrides = manifest.adapter;');
-      const applyIdx = src.indexOf('applyManifestCliOverrides(manifest, manifestArgv);');
-      assert(capIdx >= 0, '须在 applyManifestCliOverrides 前捕获原始 adapter');
-      assert(applyIdx >= 0);
-      assert(capIdx < applyIdx, `捕获须早于 applyManifestCliOverrides（cap=${capIdx}, apply=${applyIdx}）`);
-      // resolveFinalModelPin 用 manifestAdapterBeforeCliOverrides 作 originalAdapter
-      assert(
-        /originalAdapter: manifestAdapterBeforeCliOverrides/.test(src),
-        'resolveFinalModelPin 须以 manifestAdapterBeforeCliOverrides 作 originalAdapter',
-      );
       const feature = 'pin-preview';
       const root = setupMinimalHost(feature);
       const frameworkRoot = path.resolve(__dirname, '../../..');
       try {
-        const result = spawnSync(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/goal-runner.ts')),
-          '--project-root', root, '--framework-root', frameworkRoot, '--feature', feature, '--run-id', 'preview-only',
-          '--requirement', '核对账目标题。', '--start', 'spec', '--end', 'spec', '--adapter', 'cursor',
-          '--adapter-model', 'gpt-fixture-preview', '--dry-run',
+        const definition = path.join(root, 'launch.json');
+        fs.writeFileSync(definition, JSON.stringify({ feature, run_id: 'preview-only', requirement: '核对账目标题。', adapter: 'claude',
+          adapter_model_pin: { adapter: 'claude', value: 'claude-opus-5-5' } }));
+        const launch = (...args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/goal-runner.ts')),
+          '--project-root', root, '--framework-root', frameworkRoot, '--manifest', definition, '--adapter', 'cursor',
+          '--override-manifest', '--dry-run', ...args,
         ], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20_000,
           env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
-        assert(!result.error, String(result.error));
-        assert([0, 2].includes(result.status ?? -1), result.stdout + result.stderr);
-        assert.match(result.stdout, /pin-preview/);
-        assert.match(result.stdout, /adapter_model_pin[^\r\n]*cursor[^\r\n]*gpt-fixture-preview/);
+        const missing = launch();
+        assert.notEqual(missing.status, 0, missing.stdout);
+        assert.match(missing.stderr, /adapter 已由 claude 变为 cursor.*--adapter-model/);
+        const result = launch('--adapter-model', 'gpt-fixture-preview');
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const preview = JSON.parse(result.stdout);
+        assert.equal(preview.feature, feature);
+        assert.equal(preview.adapter_model_pin.adapter, 'cursor');
+        assert.equal(preview.adapter_model_pin.value, 'gpt-fixture-preview');
         assert(!fs.existsSync(path.join(root, 'doc/features', feature, 'goal-runs', 'preview-only')), 'preview must not create an authoritative run');
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },

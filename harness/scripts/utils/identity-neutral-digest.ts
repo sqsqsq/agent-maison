@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { asRecord } from './component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, validateComponentBlueprintRefShape } from './component-blueprint-path';
 import { changeUnitPath, loadCanonicalChangeUnit, parseChangeUnitFeatureId, resolveChangeUnitRef } from './change-unit-path';

@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import type { GoalManifest } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import {
   applyFreshnessDegradation,
   atomicRenameWithRetry,
@@ -106,10 +107,14 @@ function assert(condition: boolean, message: string): void {
 }
 
 function mkManifest(overrides: Partial<GoalManifest> = {}): GoalManifest {
+  const phases = ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'];
+  const start = overrides.start_phase ?? phases[0], end = overrides.end_phase ?? phases.at(-1)!;
+  const first = phases.indexOf(start), last = phases.indexOf(end);
   return {
     schema_version: '1.0',
-    start_phase: 'spec',
+    start_phase: 'compile',
     end_phase: 'testing',
+    phase_chain: first >= 0 && last >= first ? phases.slice(first, last + 1) : start === end ? [start] : [start, end],
     feature: 'feat-a',
     adapter: 'generic',
     budget: {
@@ -135,19 +140,25 @@ function mkManifest(overrides: Partial<GoalManifest> = {}): GoalManifest {
   };
 }
 
+function createFixtureRun(projectRoot: string, manifest: GoalManifest, records = ''): void {
+  const created = createGoalRun({ projectRoot, frameworkRoot: FRAMEWORK_ROOT, manifest, chain: manifest.phase_chain!,
+    continuation: { kind: 'fresh', explicit: false, reason: 'mechanical log fixture' }, resolveHead: () => 'a'.repeat(40) });
+  fs.appendFileSync(created.eventsPath, records, 'utf8');
+}
+
 function happyEvents(): GoalRunEvent[] {
-  const chain = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+  const chain = ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'];
   return [
     { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain },
-    { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'spec', attempt: 1 },
-    { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'spec', invoke_id: 'p1' },
-    { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'spec', invoke_id: 'p1', exit_code: 0 },
-    { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'spec' },
-    { ts: '2026-06-10T12:08:00.000Z', type: 'harness_end', phase: 'spec', exit_code: 0 },
+    { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'compile', attempt: 1 },
+    { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'compile', invoke_id: 'p1' },
+    { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'compile', invoke_id: 'p1', exit_code: 0 },
+    { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'compile' },
+    { ts: '2026-06-10T12:08:00.000Z', type: 'harness_end', phase: 'compile', exit_code: 0 },
     {
       ts: '2026-06-10T12:08:01.000Z',
       type: 'phase_verdict',
-      phase: 'spec',
+      phase: 'compile',
       verdict: 'PASS',
       action: 'advance',
     },
@@ -182,10 +193,10 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   {
     name: 'heartbeat projection reuses acceptance while refreshing progress; explicit observation still recomputes',
     run: () => {
-      const completion = require('../../scripts/utils/verify-feature-completion') as typeof import('../../scripts/utils/verify-feature-completion');
-      const original = completion.resolveCompletionDisposition;
+      const completion = require('../../scripts/utils/feature-assessment') as typeof import('../../scripts/utils/feature-assessment');
+      const original = completion.assessFeature;
       let evaluations = 0;
-      completion.resolveCompletionDisposition = input => { evaluations += 1; return original(input); };
+      completion.assessFeature = (...args) => { evaluations += 1; return original(...args); };
       try {
         const manifest = mkManifest({ start_phase: 'coding', end_phase: 'coding' });
         const started = Date.parse(manifest.created_at);
@@ -209,15 +220,15 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           '无最近验收观测的心跳保持未知，不补跑验收或推断通过');
         projectGoalProgress({ ...input, nowMs: started + 11_000 });
         assert(Number(evaluations) === 2, '正式观测仍实时重算，不能复用心跳缓存');
-      } finally { completion.resolveCompletionDisposition = original; }
+      } finally { completion.assessFeature = original; }
     },
   },
   {
     name: 'resolveChainFromEvents: prefers run_start.chain',
     run: () => {
-      const events = [{ type: 'run_start', chain: ['spec', 'coding'] }] as GoalRunEvent[];
-      const chain = resolveChainFromEvents(events, ['spec', 'plan', 'coding']);
-      assert(chain.join(',') === 'spec,coding', `got ${chain.join(',')}`);
+      const events = [{ type: 'run_start', chain: ['coding', 'ut'] }] as GoalRunEvent[];
+      const chain = resolveChainFromEvents(events, ['coding', 'review', 'ut']);
+      assert(chain.join(',') === 'coding,ut', `got ${chain.join(',')}`);
     },
   },
   {
@@ -236,31 +247,33 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: 'projectGoalProgress: phase write violation 显示自动 owner backtrack',
+    name: 'projectGoalProgress: 作者写界交回保留实际等待和原调用',
     run: () => {
-      const manifest = mkManifest();
+      const manifest = mkManifest({ start_phase: 'work-unit-author', end_phase: 'work-unit-author' });
       const events = [
-        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] },
+        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', phase_chain: ['work-unit-author'] },
+        { ts: '2026-06-10T12:00:01.000Z', type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'author-1' },
         {
-          ts: '2026-06-10T12:00:01.000Z', type: 'phase_write_violation', phase: 'plan', fingerprint: 'fp',
-          violations: [{ path: 'doc/features/demo/spec/acceptance.yaml', owner: 'spec', pre_sha256: 'a', post_sha256: 'b', authority_confirmed: true }],
+          ts: '2026-06-10T12:00:02.000Z', type: 'phase_write_violation', phase: 'work-unit-author', invoke_id: 'author-1',
+          violations: [{ path: 'src/excluded.ts', violation: 'outside_authority', window: 'while_bound',
+            pre_sha256: 'a', post_sha256: 'b', authority_confirmed: true }],
         },
+        { ts: '2026-06-10T12:00:03.000Z', type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'author-1',
+          status: 'failed', exit_code: 1, write_evidence_rejected: '原交回的写界不成立：src/excluded.ts' },
         {
-          ts: '2026-06-10T12:00:02.000Z', type: 'phase_backtrack_requested', phase: 'plan',
-          to_phase: 'spec', reason: 'phase_write_violation', files: ['doc/features/demo/spec/acceptance.yaml'],
-          fingerprint: 'fp', backtracks_used: 1, backtracks_limit: 2, run_disposition: 'RECOVERY_PENDING',
+          ts: '2026-06-10T12:00:04.000Z', type: 'run_end', status: 'HALTED', halt_reason: 'executor_waiting',
+          run_disposition: 'WAITING', run_wait_kind: 'external',
         },
       ] as GoalRunEvent[];
       const snap = projectGoalProgress({
         projectRoot: '/tmp', manifest, events, workflow,
-        nowMs: new Date('2026-06-10T12:00:03.000Z').getTime(),
+        nowMs: new Date('2026-06-10T12:00:05.000Z').getTime(),
       });
-      assert(snap.run_disposition === 'RECOVERY_PENDING', snap.run_disposition);
-      assert(snap.status_reason === 'phase_write_violation', String(snap.status_reason));
-      assert(snap.recovery?.target_phase === 'spec', JSON.stringify(snap.recovery));
-      assert(snap.next_action === 'wait_for_framework_recovery', snap.next_action);
+      assert(snap.run_disposition === 'WAITING' && snap.status_reason === 'executor_waiting', JSON.stringify(snap));
+      assert(snap.invocation?.label === 'work-unit-author' && snap.invocation.invoke_id === 'author-1', JSON.stringify(snap.invocation ?? snap.phase));
+      assert(snap.recovery === undefined && snap.next_action === 'await_external_condition', JSON.stringify({ recovery: snap.recovery, next: snap.next_action }));
       const md = generateProgressMarkdown(snap);
-      assert(md.includes('phase_write_violation') && md.includes('owner=spec') && md.includes('pre=a post=b'), md);
+      assert(md.includes('phase_write_violation work-unit-author') && md.includes('executor_waiting'), md);
     },
   },
   {
@@ -275,20 +288,20 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         };
         // 祖先 run：25 次 invoke，10 分钟活跃段（run_end 闭合）
         const anc: string[] = [
-          JSON.stringify({ ts: '2026-08-03T00:00:00.000Z', type: 'run_start', dry_run: false, chain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] }),
+          JSON.stringify({ ts: '2026-08-03T00:00:00.000Z', type: 'run_start', dry_run: false, chain: ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'] }),
         ];
         for (let i = 1; i <= 25; i++) {
-          anc.push(JSON.stringify({ ts: `2026-08-03T00:00:${String(i).padStart(2, '0')}.000Z`, type: 'agent_invoke', phase: 'spec' }));
+          anc.push(JSON.stringify({ ts: `2026-08-03T00:00:${String(i).padStart(2, '0')}.000Z`, type: 'agent_invoke', phase: 'compile' }));
         }
         anc.push(JSON.stringify({ ts: '2026-08-03T00:10:00.000Z', type: 'run_end', status: 'HALTED' }));
         mkEvents('doc/features/feat-a/goal-runs/run-ancestor/events.jsonl', anc);
         // 当前 run：supersede 祖先 + 5 次 invoke + run_end
         const cur: string[] = [
-          JSON.stringify({ ts: '2026-08-03T01:00:00.000Z', type: 'run_start', dry_run: false, chain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] }),
+          JSON.stringify({ ts: '2026-08-03T01:00:00.000Z', type: 'run_start', dry_run: false, chain: ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'] }),
           JSON.stringify({ ts: '2026-08-03T01:00:01.000Z', type: 'supersede', target_run_id: 'run-ancestor' }),
         ];
         for (let i = 1; i <= 5; i++) {
-          cur.push(JSON.stringify({ ts: `2026-08-03T01:00:0${i}.000Z`, type: 'agent_invoke', phase: 'spec' }));
+          cur.push(JSON.stringify({ ts: `2026-08-03T01:00:0${i}.000Z`, type: 'agent_invoke', phase: 'compile' }));
         }
         cur.push(JSON.stringify({ ts: '2026-08-03T01:05:00.000Z', type: 'run_end', status: 'AWAITING_HUMAN_REVIEW' }));
         mkEvents('doc/features/feat-a/goal-runs/run-current/events.jsonl', cur);
@@ -358,7 +371,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         workflow,
         nowMs: new Date('2026-06-10T13:00:00.000Z').getTime(),
       });
-      const specRow = snap.phases_summary.find((p) => p.phase === 'spec');
+      const specRow = snap.phases_summary.find((p) => p.phase === 'compile');
       if (!specRow) throw new Error('spec row');
       assert(specRow.status === 'PASSED', `spec status ${specRow.status}`);
       assert(specRow.duration_ms === 480_000, `duration ${specRow.duration_ms}`);
@@ -531,17 +544,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-latest-'));
       const runs = path.join(root, 'doc/features/f/goal-runs');
       fs.mkdirSync(path.join(runs, '20260101T000000Z'), { recursive: true });
-      fs.mkdirSync(path.join(runs, '20260201T000000Z'), { recursive: true });
-      fs.writeFileSync(
-        path.join(runs, '20260201T000000Z', 'manifest.json'),
-        JSON.stringify({ run_id: '20260201T000000Z' }),
-        'utf-8',
-      );
-      fs.writeFileSync(
-        path.join(runs, '20260201T000000Z', 'events.jsonl'),
-        JSON.stringify({ ts: '2026-02-01T00:00:00.000Z', type: 'run_start' }) + '\n',
-        'utf-8',
-      );
+      fs.mkdirSync(path.join(runs, '.hidden'), { recursive: true });
+      createFixtureRun(root, mkManifest({ feature: 'f', run_id: '20260201T000000Z', report_dir: 'doc/features/f/goal-runs/20260201T000000Z' }),
+        JSON.stringify({ ts: '2026-02-01T00:00:00.000Z', type: 'run_start' }) + '\n');
       const latest = resolveLatestRunId(root, 'doc/features', 'f');
       assert(latest === '20260201T000000Z', `latest ${latest}`);
       fs.rmSync(root, { recursive: true, force: true });
@@ -629,11 +634,11 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     name: 'WAITING_EXTERNAL when upstream phase deferred (ended)',
     run: () => {
       const events: GoalRunEvent[] = [
-        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['spec', 'coding'] },
+        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['compile', 'coding'] },
         {
           ts: '2026-06-10T12:10:00.000Z',
           type: 'phase_verdict',
-          phase: 'spec',
+          phase: 'compile',
           verdict: 'INCOMPLETE',
           action: 'defer_external_and_continue_if_allowed',
         },
@@ -641,7 +646,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       ];
       const snap = projectGoalProgress({
         projectRoot: '/tmp',
-        manifest: mkManifest({ start_phase: 'spec', end_phase: 'coding' }),
+        manifest: mkManifest({ start_phase: 'compile', end_phase: 'coding' }),
         events,
         workflow,
         nowMs: new Date('2026-06-10T12:15:00.000Z').getTime(),
@@ -680,7 +685,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   {
     name: 'D-1（plan c4e7a9b2 §3.5）testing FAIL → phase_backtrack_requested(invalidated coding/review/ut) → coding phase_start：当前阶段 = coding',
     run: () => {
-      const chain = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+      const chain = ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'];
       let t = 0;
       const ts = (): string => new Date(Date.UTC(2026, 5, 10, 12, 0, t++)).toISOString();
       const events: Array<Record<string, unknown>> = [{ ts: ts(), type: 'run_start', chain }];
@@ -707,7 +712,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert(snap.chain.current_phase === 'coding', `current_phase=${snap.chain.current_phase}`);
       assert(snap.phase.name === 'coding' && snap.phase.status === 'AGENT_RUNNING', JSON.stringify(snap.phase));
       const status = Object.fromEntries(snap.phases_summary.map(p => [p.phase, p.status]));
-      assert(status.spec === 'PASSED' && status.plan === 'PASSED', JSON.stringify(status));
+      assert(status['compile'] === 'PASSED' && status['work-unit-author'] === 'PASSED', JSON.stringify(status));
       assert(status.review === 'NOT_STARTED' && status.ut === 'NOT_STARTED' && status.testing === 'NOT_STARTED', JSON.stringify(status));
     },
   },
@@ -902,13 +907,13 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       // released on graceful exit, 11h silence. Must NOT project as RUNNING (the user bug).
       const now = new Date('2026-06-25T13:53:03.091Z').getTime() + 11 * 3600 * 1000;
       const events: GoalRunEvent[] = [
-        { ts: '2026-06-25T13:37:06.329Z', type: 'run_start', chain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] },
-        { ts: '2026-06-25T13:37:06.332Z', type: 'phase_start', phase: 'spec', attempt: 1 },
-        { ts: '2026-06-25T13:43:58.626Z', type: 'phase_verdict', phase: 'spec', verdict: 'PASS', action: 'advance' },
-        { ts: '2026-06-25T13:43:58.632Z', type: 'phase_start', phase: 'plan', attempt: 1 },
-        { ts: '2026-06-25T13:43:58.662Z', type: 'agent_invoke_start', phase: 'plan', invoke_id: 'plan-1' },
-        { ts: '2026-06-25T13:53:03.089Z', type: 'agent_invoke_end', phase: 'plan', invoke_id: 'plan-1', exit_code: 0 },
-        { ts: '2026-06-25T13:53:03.091Z', type: 'harness_start', phase: 'plan' },
+        { ts: '2026-06-25T13:37:06.329Z', type: 'run_start', chain: ['compile', 'work-unit-author', 'coding', 'review', 'ut', 'testing'] },
+        { ts: '2026-06-25T13:37:06.332Z', type: 'phase_start', phase: 'compile', attempt: 1 },
+        { ts: '2026-06-25T13:43:58.626Z', type: 'phase_verdict', phase: 'compile', verdict: 'PASS', action: 'advance' },
+        { ts: '2026-06-25T13:43:58.632Z', type: 'phase_start', phase: 'work-unit-author', attempt: 1 },
+        { ts: '2026-06-25T13:43:58.662Z', type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'plan-1' },
+        { ts: '2026-06-25T13:53:03.089Z', type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'plan-1', exit_code: 0 },
+        { ts: '2026-06-25T13:53:03.091Z', type: 'harness_start', phase: 'work-unit-author' },
       ];
       const snap = projectGoalProgress({
         projectRoot: '/tmp',
@@ -954,17 +959,17 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       // locks cleaned, 2h silence. No unclosed invoke/harness — only the dead-man catches it.
       const now = new Date('2026-06-10T14:08:01.000Z').getTime(); // 2h after the verdict
       const events: GoalRunEvent[] = [
-        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['spec', 'plan'] },
-        { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'spec', attempt: 1 },
-        { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'spec', invoke_id: 'p1' },
-        { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'spec', invoke_id: 'p1', exit_code: 0 },
-        { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'spec' },
-        { ts: '2026-06-10T12:08:00.000Z', type: 'harness_end', phase: 'spec', exit_code: 0 },
-        { ts: '2026-06-10T12:08:01.000Z', type: 'phase_verdict', phase: 'spec', verdict: 'PASS', action: 'advance' },
+        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['compile', 'work-unit-author'] },
+        { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'compile', attempt: 1 },
+        { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'compile', invoke_id: 'p1' },
+        { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'compile', invoke_id: 'p1', exit_code: 0 },
+        { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'compile' },
+        { ts: '2026-06-10T12:08:00.000Z', type: 'harness_end', phase: 'compile', exit_code: 0 },
+        { ts: '2026-06-10T12:08:01.000Z', type: 'phase_verdict', phase: 'compile', verdict: 'PASS', action: 'advance' },
       ];
       const snap = projectGoalProgress({
         projectRoot: '/tmp',
-        manifest: mkManifest({ start_phase: 'spec', end_phase: 'plan' }),
+        manifest: mkManifest({ start_phase: 'compile', end_phase: 'work-unit-author' }),
         events,
         workflow,
         nowMs: now,
@@ -981,16 +986,16 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       // mid-harness. Projection must treat it as terminal, never RUNNING, never degraded.
       const now = new Date('2026-06-10T20:00:00.000Z').getTime();
       const events: GoalRunEvent[] = [
-        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['spec', 'plan'] },
-        { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'spec', attempt: 1 },
-        { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'spec', invoke_id: 'p1' },
-        { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'spec', invoke_id: 'p1', exit_code: 0 },
-        { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'spec' },
+        { ts: '2026-06-10T12:00:00.000Z', type: 'run_start', chain: ['compile', 'work-unit-author'] },
+        { ts: '2026-06-10T12:00:01.000Z', type: 'phase_start', phase: 'compile', attempt: 1 },
+        { ts: '2026-06-10T12:00:02.000Z', type: 'agent_invoke_start', phase: 'compile', invoke_id: 'p1' },
+        { ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end', phase: 'compile', invoke_id: 'p1', exit_code: 0 },
+        { ts: '2026-06-10T12:05:01.000Z', type: 'harness_start', phase: 'compile' },
         { ts: '2026-06-10T12:05:02.000Z', type: 'run_end', status: 'INTERRUPTED' },
       ];
       const snap = projectGoalProgress({
         projectRoot: '/tmp',
-        manifest: mkManifest({ start_phase: 'spec', end_phase: 'plan' }),
+        manifest: mkManifest({ start_phase: 'compile', end_phase: 'work-unit-author' }),
         events,
         workflow,
         nowMs: now,
@@ -1036,7 +1041,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert(md.includes('## Phases'), 'phases section');
       assert(md.includes('| Duration |'), 'duration col');
       assert(md.includes('Activity:'), 'activity');
-      assert(md.includes('spec'), 'phase row');
+      assert(md.includes('compile'), 'phase row');
     },
   },
   {
@@ -1344,13 +1349,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const reportRel = `doc/features/${feature}/goal-runs/${runId}`;
       const reportDir = path.join(cliRoot, reportRel);
       const manifest = mkManifest({ feature, report_dir: reportRel });
-      fs.mkdirSync(reportDir, { recursive: true });
-      fs.writeFileSync(path.join(reportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-      fs.writeFileSync(
-        path.join(reportDir, 'events.jsonl'),
-        happyEvents().map((e) => JSON.stringify(e)).join('\n') + '\n',
-        'utf-8',
-      );
+      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       try {
         const r = runGoalStatusCli(['--feature', feature, '--run-id', runId, '--json'], cliRoot);
         assert(r.status === 0, `exit ${r.status} stderr=${r.stderr}`);
@@ -1418,13 +1417,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const reportRel = `doc/features/${feature}/goal-runs/${runId}`;
       const reportDir = path.join(cliRoot, reportRel);
       const manifest = mkManifest({ feature, report_dir: reportRel });
-      fs.mkdirSync(reportDir, { recursive: true });
-      fs.writeFileSync(path.join(reportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-      fs.writeFileSync(
-        path.join(reportDir, 'events.jsonl'),
-        happyEvents().map((e) => JSON.stringify(e)).join('\n') + '\n',
-        'utf-8',
-      );
+      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       try {
         const r = runGoalMonitorCli([
           '--feature',
@@ -1432,7 +1425,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           '--run-id',
           runId,
           '--since-event',
-          '5',
+          '6',
           '--max-seconds',
           '0',
           '--json',
@@ -1444,7 +1437,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           phase_verdict: string;
         };
         assert(parsed.notification_kind === 'phase_verdict', `kind ${parsed.notification_kind}`);
-        assert(parsed.event_index === 6, `event_index ${parsed.event_index}`);
+        assert(parsed.event_index === 7, `event_index ${parsed.event_index}`);
         assert(parsed.phase_verdict === 'PASS', `verdict ${parsed.phase_verdict}`);
       } finally {
         fs.rmSync(cliRoot, { recursive: true, force: true });
@@ -1460,13 +1453,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const reportRel = `doc/features/${feature}/goal-runs/${runId}`;
       const reportDir = path.join(cliRoot, reportRel);
       const manifest = mkManifest({ feature, report_dir: reportRel });
-      fs.mkdirSync(reportDir, { recursive: true });
-      fs.writeFileSync(path.join(reportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-      fs.writeFileSync(
-        path.join(reportDir, 'events.jsonl'),
-        happyEvents().map((e) => JSON.stringify(e)).join('\n') + '\n',
-        'utf-8',
-      );
+      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       try {
         const r = runGoalMonitorCli([
           '--feature',
@@ -1474,7 +1461,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           '--run-id',
           runId,
           '--since-event',
-          '7',
+          '8',
           '--max-seconds',
           '0',
           '--json',
@@ -1597,16 +1584,8 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         created_at: '2026-06-09T12:00:00.000Z',
       });
       const manifest = mkManifest({ feature, run_id: runId, report_dir: reportRel });
-      fs.mkdirSync(oldDir, { recursive: true });
-      fs.mkdirSync(reportDir, { recursive: true });
-      fs.writeFileSync(path.join(oldDir, 'manifest.json'), JSON.stringify(oldManifest, null, 2), 'utf-8');
-      fs.writeFileSync(path.join(oldDir, 'events.jsonl'), '', 'utf-8');
-      fs.writeFileSync(path.join(reportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-      fs.writeFileSync(
-        path.join(reportDir, 'events.jsonl'),
-        happyEvents().map((e) => JSON.stringify(e)).join('\n') + '\n',
-        'utf-8',
-      );
+      createFixtureRun(cliRoot, oldManifest);
+      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       try {
         const r = runGoalMonitorCli([
           '--feature',
@@ -1614,7 +1593,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
           '--run-id',
           'latest',
           '--since-event',
-          '5',
+          '6',
           '--max-seconds',
           '0',
           '--json',
@@ -1705,13 +1684,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const reportRel = `doc/features/${feature}/goal-runs/${runId}`;
       const reportDir = path.join(cliRoot, reportRel);
       const manifest = mkManifest({ feature, report_dir: reportRel });
-      fs.mkdirSync(reportDir, { recursive: true });
-      fs.writeFileSync(path.join(reportDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-      fs.writeFileSync(
-        path.join(reportDir, 'events.jsonl'),
-        happyEvents().map((e) => JSON.stringify(e)).join('\n') + '\n',
-        'utf-8',
-      );
+      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       try {
         const r = runGoalStatusCli([
           '--feature',
@@ -1779,11 +1752,11 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         { ts: '2026-06-10T12:00:00.000Z', type: 'run_start' },
         {
           ts: '2026-06-10T12:00:01.000Z', type: 'agent_invoke_start',
-          phase: 'spec', invoke_id: 'i1',
+          phase: 'compile', invoke_id: 'i1',
         },
         {
           ts: '2026-06-10T12:00:02.000Z', type: 'agent_process_bound',
-          phase: 'spec', invoke_id: 'i1', run_id: manifest.run_id,
+          phase: 'compile', invoke_id: 'i1', run_id: manifest.run_id,
           pid: 99999999, started_at_ms: 1, executable: 'C:\\x\\powershell.exe',
           token: `${manifest.run_id}/i1`,
         },
@@ -1815,11 +1788,11 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         ...boundEvents,
         {
           ts: '2026-06-10T12:05:00.000Z', type: 'agent_invoke_end',
-          phase: 'spec', invoke_id: 'i1', exit_code: 0,
+          phase: 'compile', invoke_id: 'i1', exit_code: 0,
         },
         {
           ts: '2026-06-10T12:05:01.000Z', type: 'agent_process_settled',
-          phase: 'spec', invoke_id: 'i1', run_id: manifest.run_id, exit_code: 0,
+          phase: 'compile', invoke_id: 'i1', run_id: manifest.run_id, exit_code: 0,
         },
       ];
       fs.writeFileSync(
@@ -2080,16 +2053,16 @@ function a7Project(run: (ctx: {
 }) => void): void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a7-progress-'));
   const now = Date.parse('2026-10-27T07:15:56.571Z');
-  const manifest = mkManifest({ start_phase: 'plan', end_phase: 'plan' });
+  const manifest = mkManifest({ start_phase: 'work-unit-author', end_phase: 'work-unit-author' });
   const events: GoalRunEvent[] = [
-    { type: 'run_start', ts: new Date(now - 60_000).toISOString(), chain: ['plan'] },
+    { type: 'run_start', ts: new Date(now - 60_000).toISOString(), chain: ['work-unit-author'] },
     { type: 'adapter_probe', output_delivery: 'streaming' },
-    { type: 'phase_start', phase: 'plan', attempt: 1, ts: new Date(now - 50_000).toISOString() },
-    { type: 'agent_invoke_start', phase: 'plan', invoke_id: 'plan-i1', ts: new Date(now - 40_000).toISOString(), effective_timeout_ms: 99 * 60_000 },
-    { type: 'agent_invoke_end', phase: 'plan', invoke_id: 'plan-i1', ts: new Date(now - 35_000).toISOString(), exit_code: 0 },
-    { type: 'harness_start', phase: 'plan', ts: new Date(now - 30_000).toISOString() },
-    { type: 'harness_end', phase: 'plan', ts: new Date(now - 25_000).toISOString() },
-    { type: 'heartbeat', phase: 'plan', ts: new Date(now - 1000).toISOString() },
+    { type: 'phase_start', phase: 'work-unit-author', attempt: 1, ts: new Date(now - 50_000).toISOString() },
+    { type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'plan-i1', ts: new Date(now - 40_000).toISOString(), effective_timeout_ms: 99 * 60_000 },
+    { type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'plan-i1', ts: new Date(now - 35_000).toISOString(), exit_code: 0 },
+    { type: 'harness_start', phase: 'work-unit-author', ts: new Date(now - 30_000).toISOString() },
+    { type: 'harness_end', phase: 'work-unit-author', ts: new Date(now - 25_000).toISOString() },
+    { type: 'heartbeat', phase: 'work-unit-author', ts: new Date(now - 1000).toISOString() },
   ];
   const log = (label: string, id?: string, ageMs = 1000): string => {
     const rel = path.posix.join(manifest.report_dir, 'phases', label, ...(id ? [id] : []), 'agent-output.log');
@@ -2123,21 +2096,21 @@ cases.push({
     assert(snapshot.phase.substep === 'agent_invoke' && snapshot.next_action === 'wait_for_agent_invoke_end', snapshot.next_action);
     assert(snapshot.artifacts.agent_output_log === ownRel && snapshot.phases_summary.find(s => s.phase === 'plan')?.evidence === ownRel, '工作面和证据须同一次调用');
     assert(snapshot.liveness.state === 'ACTIVE' && snapshot.liveness.agent_output_stalled_ms === null, JSON.stringify(snapshot.liveness));
-    assert(snapshot.phase.attempt === 1 && snapshot.budget!.turns_used === 1, '局部 fixture 修前修后均为 attempt=1/turns=1，不凑历史30轮');
+    assert(snapshot.phase.attempt === 1 && snapshot.budget!.turns_used === 2, '局部原件只计可见的两次实际调用，不补齐未提供的历史');
     assert(snapshot.phase.started_at === '2026-10-27T07:11:37.125Z' && snapshot.budget!.phase_timeout_ms === 5_400_000, '保原里程碑起点及当前实际调用记录的5400000ms工具授予，不借manifest默认值');
   }),
 });
 
 cases.push({
-  name: 'a7 production projection: ordinary, verifier repair, design repair and canary follow matching start/end/harness/verdict',
+  name: 'a7 production projection: ordinary, verifier repair, design repair and independent expectations follow matching start/end/harness/verdict',
   run: () => {
-    for (const label of ['plan', 'plan-verifier-format-repair', 'design-repair-author', 'vision-canary']) {
+    for (const label of ['work-unit-author', 'plan-verifier-format-repair', 'design-repair-author', 'initial-design-expectations']) {
       a7Project(({ events, now, log, project }) => {
         const before = project();
-        const auxiliary = label !== 'plan';
+        const auxiliary = label !== 'work-unit-author';
         const ownRel = log(label, auxiliary ? 'current-i2' : undefined);
-        if (auxiliary) log('plan', undefined, 23 * 60 * 60_000);
-        events.push({ type: 'agent_invoke_start', phase: label, ...(auxiliary ? { chain_phase: 'plan', purpose: label } : {}),
+        if (auxiliary) log('work-unit-author', undefined, 23 * 60 * 60_000);
+        events.push({ type: 'agent_invoke_start', phase: label, ...(auxiliary ? { chain_phase: 'work-unit-author', purpose: label } : {}),
           invoke_id: 'current-i2', ts: new Date(now - 10_000).toISOString(), effective_timeout_ms: 20 * 60_000 } as GoalRunEvent);
         const active = project();
         assert(active.phase.status === 'AGENT_RUNNING' && active.next_action === 'wait_for_agent_invoke_end', label);
@@ -2149,11 +2122,11 @@ cases.push({
         assert(project().phase.status === 'AGENT_RUNNING', label + ' 不匹配ID不得关闭');
         events.push({ type: 'agent_invoke_end', phase: label, invoke_id: 'current-i2', ts: new Date(now - 7000).toISOString() });
         assert(project().phase.status === 'AGENT_DONE', label + ' 对应结束');
-        events.push({ type: 'harness_start', phase: 'plan', ts: new Date(now - 6000).toISOString() });
+        events.push({ type: 'harness_start', phase: 'work-unit-author', ts: new Date(now - 6000).toISOString() });
         assert(project().phase.status === 'HARNESS_RUNNING' && project().next_action === 'wait_for_harness_end', label + ' harness');
-        events.push({ type: 'phase_verdict', phase: 'plan', verdict: 'PASS', action: 'advance', ts: new Date(now - 5000).toISOString() });
+        events.push({ type: 'phase_verdict', phase: 'work-unit-author', verdict: 'PASS', action: 'advance', ts: new Date(now - 5000).toISOString() });
         assert(project().phase.status === 'PASSED', label + ' verdict');
-        events.push({ type: 'agent_invoke_start', phase: 'vision-canary', chain_phase: 'plan', invoke_id: 'after-pass', ts: new Date(now - 3000).toISOString() } as GoalRunEvent);
+        events.push({ type: 'agent_invoke_start', phase: 'initial-design-expectations', chain_phase: 'work-unit-author', invoke_id: 'after-pass', ts: new Date(now - 3000).toISOString() } as GoalRunEvent);
         assert(project().phase.status === 'PASSED', label + ' 不重开已结束span');
         assert(project().artifacts.agent_output_log === null, label + ' canary不借已结束span日志');
       });
@@ -2165,9 +2138,9 @@ cases.push({
   name: 'a7 production projection: session handoff evidence never borrows a background log or its static mtime',
   run: () => a7Project(({ root, manifest, events, now, log, project }) => {
     const label = 'plan-verifier-format-repair', id = 'session-i2';
-    log('plan', undefined, 23 * 60 * 60_000);
+    log('work-unit-author', undefined, 23 * 60 * 60_000);
     log(label, id, 23 * 60 * 60_000);
-    events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'plan', invoke_id: id, command: 'phase_execute_request',
+    events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'work-unit-author', invoke_id: id, command: 'phase_execute_request',
       effective_timeout_ms: 300_000, ts: new Date(now - 10_000).toISOString() } as GoalRunEvent);
     const request = { path: `phases/${label}/${id}/request-e1.json`, sha256: 'a'.repeat(64) };
     const file = path.join(root, manifest.report_dir, request.path);
@@ -2200,7 +2173,7 @@ cases.push({
 cases.push({
   name: 'a7 production projection: current invocation timeout falls back to manifest and never borrows an earlier grant',
   run: () => a7Project(({ events, now, project, log }) => {
-    events.push({ type: 'agent_invoke_start', phase: 'plan-verifier-format-repair', chain_phase: 'plan', invoke_id: 'legacy-aux',
+    events.push({ type: 'agent_invoke_start', phase: 'plan-verifier-format-repair', chain_phase: 'work-unit-author', invoke_id: 'legacy-aux',
       ts: new Date(now - 1000).toISOString() } as GoalRunEvent);
     assert(project().budget!.phase_timeout_ms === 0, '缺实际调用授予时保持未知，不借manifest默认或上次99分钟');
     assert(project().artifacts.agent_output_log === null && project().phases_summary[0].evidence === null, '无本调用日志，不借旧阶段证据');
@@ -2217,9 +2190,9 @@ cases.push({
       a7Project(({ events, now, log, project }) => {
         events[1].output_delivery = delivery;
         const label = 'plan-verifier-format-repair';
-        log('plan', undefined, 1000);
+        log('work-unit-author', undefined, 1000);
         log(label, 'quiet-i2', SOFT_STALL_MS + 60_000);
-        events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'plan', invoke_id: 'quiet-i2',
+        events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'work-unit-author', invoke_id: 'quiet-i2',
           effective_timeout_ms: 90 * 60_000, ts: new Date(now - 20 * 60_000).toISOString() } as GoalRunEvent);
         events.push({ type: 'heartbeat', ts: new Date(now - 1000).toISOString() });
         const snap = project();
@@ -2236,15 +2209,15 @@ cases.push({
     for (const [startId, endId, expected] of [[undefined, undefined, 'AGENT_DONE'], ['new', undefined, 'AGENT_DONE'],
       [undefined, 'new', 'AGENT_DONE'], ['new', 'other', 'AGENT_RUNNING'], ['new', 'new', 'AGENT_DONE']] as const) {
       a7Project(({ events, now, project }) => {
-        events.push({ type: 'agent_invoke_start', phase: 'plan', ...(startId ? { invoke_id: startId } : {}), ts: new Date(now - 10_000).toISOString() });
-        events.push({ type: 'agent_invoke_end', phase: 'plan', ...(endId ? { invoke_id: endId } : {}), ts: new Date(now - 1000).toISOString() });
+        events.push({ type: 'agent_invoke_start', phase: 'work-unit-author', ...(startId ? { invoke_id: startId } : {}), ts: new Date(now - 10_000).toISOString() });
+        events.push({ type: 'agent_invoke_end', phase: 'work-unit-author', ...(endId ? { invoke_id: endId } : {}), ts: new Date(now - 1000).toISOString() });
         assert(project().phase.status === expected, `${startId}/${endId}: ${project().phase.status}`);
       });
     }
     a7Project(({ events, now, project }) => {
-      events.push({ type: 'agent_invoke_start', phase: 'plan', invoke_id: 'older', ts: new Date(now - 20_000).toISOString() },
-        { type: 'agent_invoke_start', phase: 'plan', ts: new Date(now - 10_000).toISOString() },
-        { type: 'agent_invoke_end', phase: 'plan', ts: new Date(now - 1000).toISOString() });
+      events.push({ type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'older', ts: new Date(now - 20_000).toISOString() },
+        { type: 'agent_invoke_start', phase: 'work-unit-author', ts: new Date(now - 10_000).toISOString() },
+        { type: 'agent_invoke_end', phase: 'work-unit-author', ts: new Date(now - 1000).toISOString() });
       assert(project().phase.status === 'AGENT_DONE', '匿名end仍关闭最近start');
     });
   },
@@ -2253,13 +2226,13 @@ cases.push({
 cases.push({
   name: 'a7 production projection: resume/backtrack clears stale auxiliary windows without resetting budgets',
   run: () => {
-    for (const reset of [{ type: 'resume', start_index: 0 }, { type: 'phase_backtrack_requested', from_phase: 'plan', invalidated_phases: ['plan'] },
-      { type: 'phase_invalidated', phase: 'plan' }]) {
+    for (const reset of [{ type: 'resume', start_index: 0 }, { type: 'phase_backtrack_requested', from_phase: 'work-unit-author', invalidated_phases: ['work-unit-author'] },
+      { type: 'phase_invalidated', phase: 'work-unit-author' }]) {
       a7Project(({ events, now, project }) => {
-        events.push({ type: 'agent_invoke_start', phase: 'design-repair-author', chain_phase: 'plan', invoke_id: 'stale-aux',
+        events.push({ type: 'agent_invoke_start', phase: 'design-repair-author', chain_phase: 'work-unit-author', invoke_id: 'stale-aux',
           effective_timeout_ms: 1000, ts: new Date(now - 30 * 60_000).toISOString() } as GoalRunEvent);
         events.push({ ...reset, ts: new Date(now - 1000).toISOString() } as GoalRunEvent,
-          { type: 'phase_start', phase: 'plan', attempt: 1, ts: new Date(now - 500).toISOString() });
+          { type: 'phase_start', phase: 'work-unit-author', attempt: 1, ts: new Date(now - 500).toISOString() });
         const snap = project();
         assert(snap.phase.status === 'PROMPT_READY' && snap.liveness.state === 'ACTIVE', JSON.stringify(snap.phase));
         assert(snap.budget!.phase_timeout_ms === 0 && snap.activity?.calls === 2, '清调用窗口不清真实调用统计，也不重建默认作者期限');
@@ -2271,9 +2244,9 @@ cases.push({
 cases.push({
   name: 'a7 production projection: real hard timeout and dead runner remain visible without output',
   run: () => a7Project(({ events, now, project, root, manifest }) => {
-    events.push({ type: 'agent_invoke_start', phase: 'vision-canary', chain_phase: 'plan', invoke_id: 'canary-open',
+    events.push({ type: 'agent_invoke_start', phase: 'initial-design-expectations', chain_phase: 'work-unit-author', invoke_id: 'canary-open',
       effective_timeout_ms: 1000, ts: new Date(now - 2000).toISOString() } as GoalRunEvent,
-      { type: 'agent_invoke_end', phase: 'vision-canary', invoke_id: 'unrelated', ts: new Date(now - 1000).toISOString() });
+      { type: 'agent_invoke_end', phase: 'initial-design-expectations', invoke_id: 'unrelated', ts: new Date(now - 1000).toISOString() });
     assert(project().liveness.state === 'STALLED', '无关end不得遮蔽硬超时');
     const dead = projectGoalProgress({ projectRoot: root, manifest, events, workflow, nowMs: now, liveProbe: true,
       featureLock: { pid: 2_147_483_647, hostname: os.hostname(), updated_at: new Date(now - 10 * 60_000).toISOString() } as Parameters<typeof computeLiveness>[0]['featureLock'] });
@@ -2282,14 +2255,14 @@ cases.push({
 });
 
 cases.push({
-  name: 'a7 production projection: pre-phase canary does not invent a span; WAITING/TERMINAL action keeps priority',
+  name: 'a7 production projection: pre-phase independent expectations do not invent a span; WAITING/TERMINAL action keeps priority',
   run: () => a7Project(({ events, now, project, root, manifest, log }) => {
-    const canary: GoalRunEvent = { type: 'agent_invoke_start', phase: 'vision-canary', chain_phase: 'plan', invoke_id: 'canary-pre',
+    const canary: GoalRunEvent = { type: 'agent_invoke_start', phase: 'initial-design-expectations', chain_phase: 'work-unit-author', invoke_id: 'canary-pre',
       effective_timeout_ms: 120_000, ts: new Date(now - 1000).toISOString() } as GoalRunEvent;
     const pre = projectGoalProgress({ projectRoot: root, manifest, workflow, events: [canary], nowMs: now });
     assert(pre.status === 'PENDING' && pre.phase.status === 'NOT_STARTED' && pre.phase.started_at === null && pre.phase.attempt === 0, JSON.stringify(pre.phase));
     assert(pre.artifacts.agent_output_log === null, 'canary无日志保持missing');
-    log('plan', undefined, 24 * 60 * 60_000);
+    log('work-unit-author', undefined, 24 * 60 * 60_000);
     events.push(canary);
     assert(project().artifacts.agent_output_log === null, '运行中canary不得借之前的阶段日志');
     for (const disposition of ['WAITING', 'TERMINAL'] as const) {
@@ -2314,7 +2287,7 @@ cases.push({
     assert(acquired.ok, '沿现有session-handoff fixture建立真实owner');
     if (!acquired.ok) throw new Error('session owner unavailable');
     const context: WorkUnitExecutionContext = {
-      runId: manifest.run_id, feature: manifest.feature, workflowId: 'spec-driven', track: 'full', chain: ['plan'],
+      runId: manifest.run_id, feature: manifest.feature, workflowId: 'spec-driven', track: 'full', chain: ['work-unit-author'],
       phase: label, attemptId: invokeId, owner: { ...acquired.token, kind: 'session' }, projectRoot: root,
       frameworkRoot: FRAMEWORK_ROOT, runDir, reportDir: manifest.report_dir, adapter: 'codex',
       instruction: 'Complete this verifier format repair and report its result.',
@@ -2324,17 +2297,17 @@ cases.push({
     const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'),
       JSON.stringify({ ts: new Date(eventTime).toISOString(), ...event }) + '\n');
     // Only seed the runtime's dispatch prerequisites; issuance and completion rows come from production.
-    emit({ type: 'run_start', chain: ['plan'], ts: new Date(now - 3000).toISOString() });
-    emit({ type: 'phase_start', phase: 'plan', attempt: 1, ts: new Date(now - 2000).toISOString() });
-    emit({ type: 'agent_invoke_start', phase: label, chain_phase: 'plan', purpose: 'verifier_format_repair', invoke_id: invokeId,
+    emit({ type: 'run_start', chain: ['work-unit-author'], ts: new Date(now - 3000).toISOString() });
+    emit({ type: 'phase_start', phase: 'work-unit-author', attempt: 1, ts: new Date(now - 2000).toISOString() });
+    emit({ type: 'agent_invoke_start', phase: label, chain_phase: 'work-unit-author', purpose: 'verifier_format_repair', invoke_id: invokeId,
       command: 'phase_execute_request', effective_timeout_ms: 120_000, ts: new Date(now - 1000).toISOString() });
-    const oldLog = log('plan', undefined, 23 * 60 * 60_000);
-    const issued = issueSessionExecution({ context, invokeId, chainPhase: 'plan', purpose: 'verifier_format_repair', timeoutMs: 120_000,
+    const oldLog = log('work-unit-author', undefined, 23 * 60 * 60_000);
+    const issued = issueSessionExecution({ context, invokeId, chainPhase: 'work-unit-author', purpose: 'verifier_format_repair', timeoutMs: 120_000,
       gateTimeoutMs: 30_000, cleanupReserveMs: 500, preSnapshot: null, writeBoundary: null, emit });
     const project = () => projectGoalProgress({ projectRoot: root, manifest, workflow, events: loadEventsJsonl(path.join(runDir, 'events.jsonl')), nowMs: eventTime });
     assert(readHandoffMaterial<{ invoke_id: string }>(runDir, issued.reference).invoke_id === invokeId, '读取并验证生产签发的真实request材料');
     const running = project();
-    assert(running.phase.name === 'plan' && running.phase.status === 'AGENT_RUNNING' && running.phase.substep === 'agent_invoke', JSON.stringify(running.phase));
+    assert(running.phase.name === 'work-unit-author' && running.phase.status === 'AGENT_RUNNING' && running.phase.substep === 'agent_invoke', JSON.stringify(running.phase));
     assert(running.next_action === 'wait_for_agent_invoke_end', running.next_action);
     assert(running.phases_summary[0].evidence === `${manifest.report_dir}/${issued.reference.path}`, '运行中证据来自生产签发request');
     assert(running.artifacts.agent_output_log === null && running.liveness.signals.agent_output_log === 'missing'
@@ -2366,17 +2339,17 @@ cases.push({
         events[4][failure] = true;
         const label = 'design-repair-author', id = 'repair-i2';
         log(label, id);
-        events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'plan', purpose: 'author', invoke_id: id,
+        events.push({ type: 'agent_invoke_start', phase: label, chain_phase: 'work-unit-author', purpose: 'author', invoke_id: id,
           effective_timeout_ms: 120_000, ts: new Date(now - 10_000).toISOString() } as GoalRunEvent);
         const active = project();
         assert(active.phase.status === 'AGENT_RUNNING' && active.liveness.state === 'ACTIVE', failure + ': 活跃辅助调用不被原正式失败盖成停滞');
-        events.push({ type: 'agent_invoke_end', phase: label, chain_phase: 'plan', purpose: 'author', invoke_id: id,
+        events.push({ type: 'agent_invoke_end', phase: label, chain_phase: 'work-unit-author', purpose: 'author', invoke_id: id,
           exit_code: 0, ts: new Date(now - 1000).toISOString() } as GoalRunEvent);
         const closed = project();
         assert(closed.phase.status === 'AGENT_DONE' && closed.liveness.state === 'STALLED', failure + ': 辅助已闭合而正式调用尚无verdict，保留原硬停滞信号');
         events.push({ type: 'phase_verdict', phase: 'coding', verdict: 'PASS', action: 'advance', ts: new Date(now - 500).toISOString() });
         assert(project().liveness.state === 'STALLED', failure + ': 别的阶段verdict不能收掉plan的超时');
-        events.push({ type: 'phase_verdict', phase: 'plan', verdict: 'FAIL', action: 'retry', ts: new Date(now - 100).toISOString() });
+        events.push({ type: 'phase_verdict', phase: 'work-unit-author', verdict: 'FAIL', action: 'retry', ts: new Date(now - 100).toISOString() });
         assert(project().liveness.state === 'ACTIVE', failure + ': 正式阶段已有verdict，原超时不再保持未收口停滞');
       });
     }
@@ -2463,10 +2436,8 @@ cases.push({
     const oldReadFile = fsRuntime.readFileSync, oldRead = fsRuntime.readSync;
     let fileReads = 0, boundedBytes = 0;
     try {
-      fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(mkManifest({ feature, run_id: runId,
-        report_dir: `doc/features/${feature}/goal-runs/${runId}`, start_phase: 'coding', end_phase: 'coding' })));
-      fs.writeFileSync(eventsFile, line({ ts: new Date().toISOString(), type: 'run_start', chain: ['coding'] }));
+      createFixtureRun(root, mkManifest({ feature, run_id: runId, report_dir: `doc/features/${feature}/goal-runs/${runId}`,
+        start_phase: 'coding', end_phase: 'coding' }), line({ ts: new Date().toISOString(), type: 'run_start', chain: ['coding'] }));
       fs.writeFileSync(path.join(directory, 'run-control.json'), JSON.stringify({ current_epoch: 1, owner: {
         kind: 'process', state: 'active', pid: process.pid, hostname: os.hostname(), owner_id: 'light-test', epoch: 1 } }));
       const read = createGoalWaitReader({ projectRoot: root, frameworkRoot: path.join(root, 'framework'), featuresDir: 'doc/features', feature, runId });
@@ -2493,10 +2464,9 @@ cases.push({
       fs.appendFileSync(path.join(child, 'events.jsonl'), line({ type: 'resume', ts: new Date().toISOString() }));
       read(); assert(fileReads > 0, 'an existing child switch cannot hide behind an unchanged root journal');
       const successor = path.join(root, 'doc/features', feature, 'goal-runs/next');
-      fs.mkdirSync(successor, { recursive: true });
-      fs.writeFileSync(path.join(successor, 'manifest.json'), JSON.stringify(mkManifest({ feature, run_id: 'next', successor_of: runId,
-        report_dir: `doc/features/${feature}/goal-runs/next`, start_phase: 'coding', end_phase: 'coding' })));
-      fs.writeFileSync(path.join(successor, 'events.jsonl'), line({ type: 'supersede', ts: new Date().toISOString(), target_run_id: runId, superseding_run_id: 'next' })
+      createFixtureRun(root, mkManifest({ feature, run_id: 'next', successor_of: runId,
+        report_dir: `doc/features/${feature}/goal-runs/next`, start_phase: 'coding', end_phase: 'coding' }),
+      line({ type: 'supersede', ts: new Date().toISOString(), target_run_id: runId, superseding_run_id: 'next' })
         + line({ type: 'run_start', ts: new Date().toISOString(), chain: ['coding'] }));
       assert(read().run_id === 'next', 'new audited successor is discovered');
       const target = path.join(successor, 'events.jsonl'), stat = fs.statSync(target);
@@ -2580,9 +2550,9 @@ cases.push({
       const missing = read();
       assert(missing.status === 'UNKNOWN' && !missing.attention && !missing.stopped, 'no reliable lock does not manufacture a dead PID');
       const successor = 'next', nextDir = path.join(root, 'doc/features', feature, 'goal-runs', successor);
-      write(path.join(nextDir, 'manifest.json'), mkManifest({ feature, run_id: successor, successor_of: runId,
-        report_dir: path.relative(root, nextDir).replace(/\\/g, '/'), start_phase: 'coding', end_phase: 'coding' }));
-      fs.writeFileSync(path.join(nextDir, 'events.jsonl'), [{ type: 'supersede', target_run_id: runId, superseding_run_id: successor },
+      createFixtureRun(root, mkManifest({ feature, run_id: successor, successor_of: runId,
+        report_dir: path.relative(root, nextDir).replace(/\\/g, '/'), start_phase: 'coding', end_phase: 'coding' }),
+      [{ type: 'supersede', target_run_id: runId, superseding_run_id: successor },
         { type: 'run_start', chain: ['coding'] }].map(event => JSON.stringify({ ...event, ts: new Date(base).toISOString() })).join('\n') + '\n');
       write(primary, { ...lock, pid: 2_147_483_647 }); // stale predecessor ownership
       write(path.join(nextDir, lockModule.RUN_LOCK_NAME), { ...lock, run_id: successor }); // actual live successor
@@ -2603,10 +2573,8 @@ cases.push({
     const feature = 'receipt-shell', runId = 'same-receipt';
     const directory = path.join(root, 'doc/features', feature, 'goal-runs', runId);
     try {
-      fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(mkManifest({ feature, run_id: runId,
-        report_dir: path.relative(root, directory).replace(/\\/g, '/') })));
-      fs.writeFileSync(path.join(directory, 'events.jsonl'), happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
+      createFixtureRun(root, mkManifest({ feature, run_id: runId, report_dir: path.relative(root, directory).replace(/\\/g, '/') }),
+        happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
       const command = goalStatusWaitCommand(root, FRAMEWORK_ROOT, feature, runId);
       assert(command.startsWith('node '), 'a quoted executable expression is not a portable shell command');
       const ps = path.join(root, 'original-command.ps1'), sh = path.join(root, 'original-command.sh');

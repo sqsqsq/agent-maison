@@ -14,6 +14,7 @@ import {
   materializeAgentBundleSkills,
   posixRelativeFromSkillStubTo,
   renderBridgeSkillStubMarkdown,
+  rewriteRelativeLinksForInlineMaterialize,
 } from '../../scripts/utils/materialize-agent-bundle-skills';
 import { loadReservedBridgeIds } from '../../scripts/utils/instance-skill-bridge';
 import { detectRepoLayout } from '../../repo-layout';
@@ -189,8 +190,8 @@ const cases: Array<{ name: string; run: () => void }> = [
         stubTargetRelPosix: stubRel,
       });
       assert(
-        md.includes('framework/skills/reference/') || md.includes('](framework/skills/'),
-        'inline 物化应把 ../../reference 类链接改为 framework/skills/...',
+        md.includes('](framework/docs/operations/request-harness.md)'),
+        '保留的编译专项说明须改写为 framework 内路径',
       );
       assert(!md.includes('](../../reference/'), '不得保留指向 .agents/reference 的相对链');
     },
@@ -198,23 +199,21 @@ const cases: Array<{ name: string; run: () => void }> = [
   {
     name: 'materializeInlineSkillMarkdown：宿主 doc/ 与 framework.config.json 链按 stub 深度改写',
     run: () => {
-      const stubRel = '.agents/skills/spec/SKILL.md';
-      const md = materializeInlineSkillMarkdown(FRAMEWORK_DIR, 'spec', {
+      const stubRel = '.agents/skills/coding/SKILL.md';
+      const md = rewriteRelativeLinksForInlineMaterialize(
+        '[术语](../../../../doc/glossary.yaml) [配置](../../../../framework.config.json)',
+        path.join(FRAMEWORK_DIR, 'skills/feature/coding/SKILL.md'), FRAMEWORK_DIR, {
         projectRoot: FRAMEWORK_DIR,
         stubTargetRelPosix: stubRel,
       });
       assert(
         md.includes('](../../../doc/glossary.yaml)'),
-        'spec 源链 ../../../../doc/ 应改写为相对 stub 的 ../../../doc/',
+        '宿主资料应改写为相对 stub 的 ../../../doc/',
       );
       assert(!md.includes('](../../../../doc/'), '不得保留逃出宿主根的 ../../../../doc/ 链');
-      const reqMd = materializeInlineSkillMarkdown(FRAMEWORK_DIR, 'plan', {
-        projectRoot: FRAMEWORK_DIR,
-        stubTargetRelPosix: '.agents/skills/plan/SKILL.md',
-      });
       assert(
-        reqMd.includes('](../../../framework.config.json)'),
-        'plan framework.config 应改写为 ../../../framework.config.json',
+        md.includes('](../../../framework.config.json)'),
+        '宿主配置应改写为 ../../../framework.config.json',
       );
     },
   },

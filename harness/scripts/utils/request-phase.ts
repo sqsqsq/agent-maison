@@ -13,7 +13,7 @@ import { assembleKnowledge, renderKnowledge } from './knowledge-context';
 import { checkFactsArtifact } from './context-facts';
 import { generateRequestScriptReport } from './report-generator';
 import { resolveCurrentDisposition, isRequiredCheckGap } from './check-disposition';
-import { readCurrentDispositionInput } from './verify-feature-completion';
+import { readCurrentDispositionInput } from './current-disposition-input';
 import type { AcceptanceSpec, CheckResult, HarnessResolvedProfile, PhaseChecker, RequestCheckContext } from './types';
 import { collectUnitScopeIds } from './acceptance-layering';
 import { dispatchRequestTests, dispatchRequestTargetProbe, isCapabilitySkipped } from '../../capability-registry';
@@ -300,6 +300,7 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
   onPrepared?: (result: Omit<PreparedRequest, 'sourceContents'> & Record<string, unknown>) => void }): Promise<number> {
   options = { ...options, projectRoot: fs.realpathSync(options.projectRoot), frameworkRoot: fs.realpathSync(options.frameworkRoot) };
   const args = { ...options.args };
+  for (const key of ['feature', 'f', 'goal-run-id', 'goal-attempt-id', 'goal-owner-id', 'goal-owner-epoch', 'run-id', 'attach-created', 'resume', 'manifest', 'sync-closure', 'revalidate', 'report-reconcile-only']) if (args[key] !== undefined && args[key] !== false) throw new Error(`request cannot be combined with --${key}`);
   // The current construction author may run UT on its own tests through this entry (plan 0dad87e7 §6.1); the managed
   // author check names it, and its result serves only its own iteration.
   const author = args.phase === 'ut' && !process.env.MAISON_WORK_UNIT_TOOL && process.env.MAISON_GOAL_ATTEMPT_PHASE === 'work-unit-author'
@@ -316,7 +317,6 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     args['request-file'] = automatic.requestFile; args['report-dir'] = automatic.reportDir;
   }
   if (typeof args['request-file'] !== 'string' || typeof args['report-dir'] !== 'string') throw new Error('--request-file and --report-dir must be supplied together');
-  for (const key of ['feature', 'f', 'goal-run-id', 'goal-attempt-id', 'goal-owner-id', 'goal-owner-epoch', 'run-id', 'attach-created', 'resume', 'manifest', 'sync-closure', 'revalidate', 'report-reconcile-only']) if (args[key] !== undefined && args[key] !== false) throw new Error(`request cannot be combined with --${key}`);
   const managed = resolveManagedGoalInvocation({ projectRoot: options.projectRoot, phase: String(args.phase ?? '') });
   const forceDevice = Boolean(args['force-device']) && !managed;
   const saved: Record<string, string | undefined> = {};

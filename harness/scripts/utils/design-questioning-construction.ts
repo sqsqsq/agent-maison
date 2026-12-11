@@ -1,6 +1,5 @@
+import * as fs from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
-import { featurePhaseReportsDir } from '../../config';
 import { extractAcceptanceIdRefs } from './check-acceptance';
 import { resolveBlueprintPointer, stableAddressIndex } from './blueprint-addressing';
 import { asRecord, asRecords, asStrings, type BlueprintRecord } from './component-blueprint-model';
@@ -11,14 +10,7 @@ import { retiredChangeUnitIds } from './component-closure-inputs';
 import { type DeliveryRunFacts } from './delivery-origin';
 import { isInitialDesignManifest } from './goal-manifest';
 import { filterAuthoritativeEvents, type GoalRunEvent } from './goal-runner-phase';
-import { readExecutionRequestOriginal } from './session-execution-handoff';
-import { loadPhaseEvidenceManifest, phaseEvidenceManifestPath } from './phase-evidence-manifest';
-import { readPhaseRecoveryFile } from './phase-write-boundary';
-
-const constructionChecks = {
-  coding: ['diff_within_scope', 'coding_compile'],
-  ut: ['ut_tsc_compiles'],
-} as const;
+import { workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation } from './work-unit-tools';
 
 /** Match the observed source bytes from the previous independent request to this comparison. */
 export function constructionWriteChain(runs: readonly DeliveryRunFacts[], questioningStart?: string, observationTime?: string) {
@@ -78,43 +70,30 @@ export function constructionQuestioningEvidence(projectRoot: string, frameworkRo
   const files = new Set<string>();
   const rows: unknown[] = [];
   const relative = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
-  for (const feature of new Set(runs.map(run => run.manifest.feature).filter(feature => feature !== blueprintId))) {
-    const children = runs.filter(run => run.manifest.feature === feature);
-    for (const phase of ['coding', 'ut'] as const) try {
-      const dir = featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot);
-      const summaryFile = path.join(dir, 'summary.json');
-      const reportFile = path.join(dir, 'script-report.json');
-      const manifest = loadPhaseEvidenceManifest(projectRoot, feature, phase);
-      if (!manifest?.integrityOk) continue;
-      const bound = (file: string) => {
-        const bytes = readPhaseRecoveryFile(projectRoot, file).bytes;
-        const digest = bytes && createHash('sha256').update(bytes).digest('hex');
-        return digest && manifest.manifest.outputs.some(entry => entry.path === relative(file) && entry.sha256 === digest) ? bytes : undefined;
-      };
-      const summary = asRecord(JSON.parse(bound(summaryFile)?.toString('utf8') ?? 'null'));
-      const report = asRecord(JSON.parse(bound(reportFile)?.toString('utf8') ?? 'null'));
-      const run = children.find(child => child.manifest.run_id === summary?.run_id);
-      if (!run || report?.feature !== feature || report.phase !== phase || typeof report.timestamp !== 'string') continue;
-      const runDir = path.resolve(projectRoot, run.manifest.report_dir);
-      const start = [...run.events].reverse().find(event => event.type === 'agent_invoke_start'
-        && event.phase === 'work-unit-author' && event.ts && event.ts <= (report.timestamp as string));
-      if (!start?.invoke_id) continue;
-      const original = readExecutionRequestOriginal(runDir, start.invoke_id, run.events);
-      const boundary = original?.request.write_boundary;
-      if (!original?.event.handoff_request || boundary?.feature !== feature || boundary.executionRole !== 'author') continue;
-      const domains = boundary.domains.filter(domain => domain.kind === 'source' && domain.owner === phase);
-      if (!domains.length) continue;
-      const requestFile = path.resolve(runDir, original.reference.path);
-      const manifestFile = phaseEvidenceManifestPath(projectRoot, feature, phase);
-      for (const file of [requestFile, summaryFile, reportFile, manifestFile]) files.add(file);
-      rows.push({ feature, phase, invoke_id: start.invoke_id, signed_author_request: relative(requestFile), source_write_domains: domains,
-        report: relative(reportFile), report_inputs: `${relative(manifestFile)}#/inputs`, timestamp: report.timestamp,
-        checks: asRecords(report.checks).filter(check => (constructionChecks[phase] as readonly unknown[]).includes(check.id))
-          .map(({ id, status, details }) => ({ id, status, details })) });
-    } catch { /* An unavailable original cannot establish the claimed check or write authority. */ }
+  for (const run of runs) {
+    const { feature, run_id: runId, report_dir: reportDir } = run.manifest;
+    if (feature === blueprintId) continue;
+    const runDir = path.resolve(projectRoot, reportDir);
+    const events = filterAuthoritativeEvents(run.events);
+    for (const event of events) {
+      if (event.type !== 'harness_end') continue;
+      const observed = asRecord(event)?.work_unit_tool_result as WorkUnitToolObservation | undefined;
+      if (!observed?.executed || !['compile', 'ut'].includes(observed.operation)
+        || observed.invoke_id !== event.invoke_id || event.phase !== observed.operation) continue;
+      const start = events.find(item => item.type === 'harness_start' && item.invoke_id === event.invoke_id && item.phase === event.phase);
+      const candidate = asRecord(start)?.candidate_sha256;
+      if (!candidate || candidate !== asRecord(event)?.candidate_sha256 || !workUnitToolCurrent(projectRoot, frameworkRoot, observed)) continue;
+      const directory = workUnitToolDir(projectRoot, feature, runId, observed.operation, observed.invoke_id);
+      const file = path.join(directory, observed.operation === 'compile' ? 'compile-report.json' : 'script-report.json');
+      const report = relative(file);
+      if (!observed.evidence.some(ref => ref.path === report) || !fs.existsSync(file)) continue;
+      files.add(file);
+      rows.push({ feature, run_id: runId, operation: observed.operation, candidate_sha256: candidate,
+        report, result: observed.successful ? 'passed' : 'failed', observations: observed.observations?.map(ref => ref.path) ?? [] });
+    }
   }
   if (!rows.length) return;
-  return { files: [...files], instruction: '## 施工签发与机器事实\n按具体文件核原请求与签发写界。机器报告只用于同一材料中其输入所覆盖的文件和行为，按 report_inputs 的路径和摘要核对原件。逐项阅读原报告的检查、失败及未执行状态。\n' + JSON.stringify(rows, null, 2) };
+  return { files: [...files], instruction: '## 工作单元工具事实\n按报告所绑定的用例和候选核对真实检查、失败及未执行状态。写入权限由同一请求的作者签发原件确定。\n' + JSON.stringify(rows, null, 2) };
 }
 
 function acceptanceRowAt(blueprint: BlueprintRecord, pointer: string): BlueprintRecord | undefined {

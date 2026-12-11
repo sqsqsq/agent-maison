@@ -47,7 +47,7 @@ async function scenario(mode: Scenario): Promise<void> {
     const old = buildInitialDesignGoalManifest({ feature: BLUEPRINT_ID, run_id: 'original-request', adapter: 'claude', requirement: originalRequirement,
       ...(mode === 'source' ? { requirement_source_files: ['doc/requirement.md'] } : {}),
       budget: { max_total_turns: 20, wall_clock_minutes: 120 }, unattended: { write_mode: 'full-access', approval_mode: 'never', timeout_seconds: 900 },
-      initial_design: { completion_target: 'feature', requested_results: [originalRequirement], requested_phases: ['plan', 'coding', 'review', 'ut'] } }, { projectRoot: host.root });
+      initial_design: { completion_target: 'feature', requested_results: [originalRequirement], requested_phases: [] } }, { projectRoot: host.root });
     const created = createGoalRun({ projectRoot: host.root, manifest: old, chain: [] });
     // This fixture supplies prior control history, not a claimed product/P3 acceptance.
     // The assertion is that no previous completion can cover this new request.
@@ -156,7 +156,7 @@ async function scenario(mode: Scenario): Promise<void> {
       assert.equal(readOriginalDeliveryActivity(host.root, prepared.manifest)!.calls, expectedTurns);
     }
     assertOriginals();
-  }).finally(() => {
+  }, { inProcessOnly: true }).finally(() => {
     if (nativeHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = nativeHome;
   });

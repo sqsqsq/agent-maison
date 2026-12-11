@@ -22,6 +22,9 @@ import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-r
 import { isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { writeExtensionFileAtomic, type ExtensionFileChange } from '../../scripts/utils/extension-files';
 import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
 
 const frameworkRoot = detectRepoLayout(__dirname).frameworkRoot;
 const at = 'component-design.before_discovery@1';
@@ -209,13 +212,25 @@ const testRunId = '20261125T000000Z-abc123';
 
 function issueDesign(projectRoot: string, requestId: string, source: string | undefined, cu = false,
   boundary: PhaseWriteBoundaryResolution | null = null, ownerKind: 'session' | 'process' = 'session', beforeBinding?: () => void) {
-  const feature = 'opening';
+  const blueprint = 'opening';
+  const feature = cu ? deriveChangeUnitFeatureId(blueprint, 'unit-1') : blueprint;
   const runId = testRunId;
-  const workspace = cu ? `${feature}/unit-1` : feature;
+  const workspace = cu ? `${blueprint}/unit-1` : feature;
   if (cu) write(path.join(projectRoot, 'doc/features', workspace, 'change-unit.yaml'), 'id: unit-1\n');
-  const reportDir = `doc/features/${workspace}/goal-runs/${runId}`;
+  const requirement = 'Prepare the requested extension guidance';
+  const original = buildInitialDesignGoalManifest({ feature: blueprint, run_id: runId, requirement, adapter: 'generic',
+    initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot });
+  const manifest = cu ? buildGoalManifestFromInput({ feature, run_id: runId, requirement, adapter: 'generic',
+    start_phase: 'work-unit-author', end_phase: 'work-unit-author', delivery_origin: { feature: blueprint, run_id: runId } }, { projectRoot })
+    : original;
+  if (!fs.existsSync(path.join(projectRoot, original.report_dir, 'manifest.json'))) {
+    createGoalRun({ projectRoot, manifest: original, chain: [], forceFresh: true });
+  }
+  if (cu && !fs.existsSync(path.join(projectRoot, manifest.report_dir, 'manifest.json'))) {
+    createGoalRun({ projectRoot, manifest, chain: ['work-unit-author'], forceFresh: true });
+  }
+  const reportDir = manifest.report_dir;
   const runDir = path.join(projectRoot, reportDir);
-  fs.mkdirSync(runDir, { recursive: true });
   const phase = cu ? 'work-unit-author' : 'initial-design-author';
   const issuedAt = new Date().toISOString();
   const owner = { run_id: runId, owner_id: 'writer', epoch: 1, kind: ownerKind };
@@ -240,7 +255,6 @@ function issueDesign(projectRoot: string, requestId: string, source: string | un
       workInput: { material: { purpose: phase, segments } },
     },
   };
-  write(path.join(runDir, 'manifest.json'), JSON.stringify({ run_id: runId }));
   const eventsFile = path.join(runDir, 'events.jsonl');
   const append = (event: object): void => fs.appendFileSync(eventsFile, JSON.stringify({ ts: issuedAt, ...event }) + '\n');
   append({ type: 'run_start' });

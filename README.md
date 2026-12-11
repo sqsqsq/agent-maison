@@ -66,7 +66,7 @@
 
 初始化会（在用户确认后）写出 `framework.config.json`、`doc/` 骨架、由各 adapter 声明的实例根入口与路由文件等。**具体文件名与目录**只对齐「当前选中的 `adapter_name`」，一覧见 [agents/README.md](agents/README.md)。完成后应按 Skill 指引跑 harness：**按需** `--phase extensions`、`--phase init --adapter <name>`（接入/升级时）、以及全局 `catalog` / `glossary` / `docs` 校验骨架与文档清单。
 
-**`framework.config.json` 中与 spec 阶段相关的旋钮（opt-in `spec` 段）**：模板默认**不写** `spec` 段；按需手工追加 **`spec.visual_handoff_enforcement`** 等。选型含义见 [skills/project/framework-init/prompts/spec-harness-options.md](skills/project/framework-init/prompts/spec-harness-options.md)；spec 正文写法见 [skills/feature/spec/reference/visual-handoff.md](skills/feature/spec/reference/visual-handoff.md)。
+只做设计用 `component-design`，完整交付用 `goal-mode`。已知局部实现、审查、业务 UT 和真机分别用 `coding`、`code-review`、`business-ut` 和 `device-testing`。框架升级后从原始来源发起新需求。[项目入口](docs/operations/project-entry.md)
 
 **重要**：未跑完 `framework-init` 前，不要执行 catalog-bootstrap … device-testing phase skills；各 Skill 正文开头也写了此前置声明。
 

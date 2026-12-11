@@ -188,6 +188,14 @@ export class SpecLoader {
   // --------------------------------------------------------------------------
 
   loadFeatureSpec(feature: string, resolved?: ResolvedPhaseInputs, projectModules?: CuModuleProjection): FeatureSpec {
+    if (feature.startsWith('cu-') && !resolved && !projectModules) {
+      const { deriveBlueprintSkillInput } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+      const projection = deriveBlueprintSkillInput(this.projectRoot, feature, this.frameworkRoot, 'contracts');
+      if (projection.state === 'invalid') return { feature, shape_issues: [projection.detail ?? '当前 CU 设计输入无效'] };
+      resolved = { context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
+        phase: 'coding', values: {}, artifacts: projection.artifacts ?? {} };
+      return this.loadArtifacts(feature, resolved, undefined, true) as FeatureSpec;
+    }
     return this.loadArtifacts(feature, resolved, projectModules) as FeatureSpec;
   }
 
@@ -196,7 +204,8 @@ export class SpecLoader {
     return this.loadArtifacts(undefined, resolved);
   }
 
-  private loadArtifacts(feature: string | undefined, resolved?: ResolvedPhaseInputs, projectModules?: CuModuleProjection): Omit<FeatureSpec, 'feature'> & { feature?: string } {
+  private loadArtifacts(feature: string | undefined, resolved?: ResolvedPhaseInputs, projectModules?: CuModuleProjection,
+    currentProjection = false): Omit<FeatureSpec, 'feature'> & { feature?: string } {
     if (resolved && ('feature' in resolved.context.subject ? resolved.context.subject.feature !== feature : !!feature)) {
       throw new Error('[spec-loader] resolved input subject mismatch');
     }
@@ -210,7 +219,7 @@ export class SpecLoader {
       if (raw === undefined || raw === null) return null;
       // Resolve raw CU contracts before validation. Already bound inputs carry the
       // producer's result, including the candidate's unpublished module ownership.
-      if (artifact === 'contracts@1' && feature && (projectModules || ownOutput || !resolved?.values.contracts)) {
+      if (!currentProjection && artifact === 'contracts@1' && feature && (projectModules || ownOutput || !resolved?.values.contracts)) {
         const record = asRecord(raw);
         if (record && (projectModules || record.change_unit)) {
           try {

@@ -178,13 +178,11 @@ const cases: Array<{ name: string; run: () => void }> = [
         'tools.hylyre.doctor_first_run',
         'tools.hylyre.cold_restart_before_run',
         'tools.hylyre.hypium_page_name',
-        'spec.visual_handoff_enforcement',
-        'spec.ui_spec_enforcement',
-        'coding.visual_parity_enforcement',
       ];
       for (const p of expected) {
         assert(missing.includes(p), `应识别为缺失：${p}（实际缺失：${missing.join(',')}）`);
       }
+      assert(!missing.some(p => p.startsWith('spec.') || p.startsWith('coding.')), 'retired visual settings are not backfilled');
       // schema_version 已有 "1.0"，绝不视为缺失
       assert(!missing.includes('schema_version'), 'schema_version 已存在，不应判定为缺失');
     },

@@ -127,7 +127,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'legacy config UPDATE：migrate-config 外迁 personal 字段（t1 无损：probe/hvigorBin/vision/device 交叉保真）',
+    name: 'legacy config UPDATE：migrate-config 外迁 personal 字段（t1 无损：probe/hvigorBin/device 交叉保真）',
     run: () => {
       const root = mkTmp();
       const configPath = path.join(root, 'framework.config.json');
@@ -190,7 +190,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       // t1 交叉保真：migrate-config 只合并 agent_adapter + toolchain.devEcoStudio，其余不得丢
       assert.strictEqual(local.toolchain?.devEcoStudio?.hvigorBin, 'C:/hvigor/bin', '既有 hvigorBin 应保留');
       assert.strictEqual(local.toolchain?.probe?.project_compile?.status, 'verified', 'toolchain.probe 应保留');
-      assert.strictEqual(local.vision?.image_input_override, 'native_attach', 'vision 应保留');
       assert.strictEqual(local.device?.unlock?.credential_ref, 'maison/device/PHONE-1/v3', 'device.unlock.credential_ref 应保留');
       assert.strictEqual(local.device?.target_serial, 'PHONE-1', 'target_serial 应保留');
 

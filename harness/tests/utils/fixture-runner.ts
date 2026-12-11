@@ -198,7 +198,6 @@ export async function runFixture(fixtureDir: string): Promise<FixtureRunResult> 
     }
 
     const paths = resolvePaths(tmpdir, FIXTURE_FRAMEWORK_ROOT);
-    const vhMode = fwConfig.spec?.visual_handoff_enforcement as CheckContext['visualHandoffEnforcement'];
 
     const specLoader = new SpecLoader(tmpdir, paths.phaseRulesDir, paths.featuresDir, FIXTURE_FRAMEWORK_ROOT);
     let phaseRule = specLoader.loadPhaseRule(phase);
@@ -215,10 +214,7 @@ export async function runFixture(fixtureDir: string): Promise<FixtureRunResult> 
       phaseRule,
       featureSpec,
       adapter: cmd.adapter,
-      visualHandoffEnforcement: vhMode,
-      specVisualSources: fwConfig.spec?.visual_sources,
       docsCommitted: fwConfig.paths.docs_committed ?? false,
-      skipVisualHandoff: false,
       resolvedProfile,
       frameworkRoot: FIXTURE_FRAMEWORK_ROOT,
       frameworkRel: fwLayout.frameworkRel,

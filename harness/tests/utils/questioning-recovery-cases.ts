@@ -9,7 +9,7 @@ import { requiredQuestioningScopes, validateBlueprintQuestioning, independentQue
   parseIndependentQuestioningOutput, mergeIndependentQuestioningResult, selectQuestioningScopes, questioningEvidencePath,
   readSignedQuestioningScopes, renderQuestioningResultInstructions } from '../../scripts/utils/blueprint-questioning';
 import { questioningDependencyChanges } from '../../scripts/utils/design-repair-unattended';
-import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
+import { readCurrentDispositionInput } from '../../scripts/utils/current-disposition-input';
 import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { ledgerQuestioningFixture } from './initial-questioning-fixture';

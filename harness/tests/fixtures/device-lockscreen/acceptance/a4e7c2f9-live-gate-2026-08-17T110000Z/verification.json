@@ -40,7 +40,7 @@
       {
         "path": "harness/scripts/utils/device-readiness-gate.ts",
         "verified_sha256": "fd0e6deb64ecf16a01c853084fa5426dbaefdc0eccb82cce75a58e8eb24627a1",
-        "current_sha256": "3448d803ce1cfd76380cbb8ae9eef6e0b486ba41329d0e5cd9498c7c09a62634"
+        "current_sha256": "5d3b9385d97bed35ad8455e1bb5d6b93b22f3e7ca58abede8de76ec228d9a33f"
       },
       {
         "path": "harness/scripts/utils/device-readiness-deps.ts",

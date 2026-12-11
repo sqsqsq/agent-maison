@@ -114,7 +114,7 @@ function hasSubstance(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
-export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIssue[] {
+export function validateBlueprintViews(blueprint: BlueprintRecord, requireAppLens = true): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const views = asRecords(blueprint.design_views);
   const seen = new Set<string>();
@@ -224,6 +224,7 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
     ));
   }
 
+  if (!requireAppLens) return out;
   const appLens = asRecord(blueprint.app_lens);
   for (const question of APP_LENS_QUESTIONS) {
     const answer = asRecord(appLens?.[question]);

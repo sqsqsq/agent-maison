@@ -12,18 +12,16 @@ import { resolveArtifactContent, ArtifactSchemaError } from '../../scripts/utils
 import { parseYamlCached } from '../../scripts/utils/yaml-read-cache';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { readBoundInput, resolveCapabilityInputs, type PhaseInputContext } from '../../scripts/utils/capability-resolution';
-import { stableStringify } from '../../scripts/utils/phase-evidence-manifest';
+import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { scanNamedBusinessHandler } from '../../../profiles/hmos-app/harness/named-handler';
 import { buildUiEntryBindings } from '../../scripts/utils/testing-trace-gates';
 import { auditSchemaSupport, validateLiteSchema } from '../../scripts/utils/lite-json-schema';
-import { clearFrameworkConfigCache, featurePhaseReportsDir, resolveFeatureArtifact } from '../../config';
-import { deriveBlueprintSkillInput, selectBlueprintSkillContent } from '../../scripts/utils/blueprint-skill-projection';
+import { clearFrameworkConfigCache, resolveFeatureArtifact } from '../../config';
+import { selectBlueprintSkillContent } from '../../scripts/utils/blueprint-skill-projection';
 import { componentLocation } from '../../scripts/utils/component-assets';
-import { loadRefElementsFile } from '../../scripts/utils/fidelity-shared';
-import { checkUseCaseSpecSchema } from '../../scripts/check-ut';
-import { checkUiEntryCoverage } from '../../scripts/check-testing';
-import { executeCheck } from '../../scripts/utils/check-execution';
-import { fixture as blueprintFixture } from './blueprint-skill-projection.unit.test';
+
+import { checkUseCaseSpecSchema } from '../../scripts/utils/design-content-checks';
+
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import type { CheckContext, ContractsSpec, UseCasesSpec } from '../../scripts/utils/types';
 
@@ -127,51 +125,6 @@ const cases: Array<{ name: string; run(): void }> = [
     assert(resolveArtifactContent('use-cases@1', invalid).issues.some(issue => issue.path === '$.use_cases[0].ui_bindings[0].user_actions[0]'));
     assert(fs.readFileSync(file).equals(before));
   } },
-  { name: 'testing consumes actual blueprint-derived memory without a use-cases file and checks every calls entry', run() {
-    const f = blueprintFixture();
-    try {
-      const bp = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
-      const visit = (value: any): void => {
-        if (!value || typeof value !== 'object') return;
-        if (value.use_cases?.use_cases) value.use_cases.use_cases[0].ui_bindings = ['PageA', 'PageB'].map(ui => ({ ui, role: 'entry', user_actions: [{ trigger: 'tap', calls: ['LedgerFeature.first', 'LedgerFeature.second'] }] }));
-        Object.values(value).forEach(visit);
-      };
-      visit(bp); fs.writeFileSync(f.blueprintFile, YAML.stringify(bp)); f.bind();
-      const derived = deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'contracts');
-      assert.equal(derived.state, 'resolved', derived.detail);
-      const physical = resolveFeatureArtifact(f.root, f.feature, 'use-cases.yaml').actualPath;
-      assert(!fs.existsSync(physical), 'this test requires genuine memory-only derived input');
-      const context: PhaseInputContext = { schema_version: '1.1', subject: { feature: f.feature }, obligations: {}, required_outputs: [] };
-      const featureSpec = new SpecLoader(f.root, undefined, undefined, frameworkRoot).loadFeatureSpec(f.feature,
-        { context, phase: 'testing', values: {}, artifacts: derived.artifacts! });
-      const ctx = { projectRoot: f.root, frameworkRoot, feature: f.feature, phase: 'testing', featureSpec, phaseRule: {} } as CheckContext;
-      const plan = path.join(featurePhaseReportsDir(f.root, f.feature, 'testing', frameworkRoot), '20261023T000000Z-test/hylyre/test-plan.hylyre.md');
-      const writePlan = (second: boolean): void => {
-        const derived_cases = [{ tc_id: 'TC-1', entry_ui: 'PageA', calls: ['LedgerFeature.first', 'LedgerFeature.second'] },
-          { tc_id: 'TC-2', entry_ui: 'PageB', calls: second ? ['LedgerFeature.first', 'LedgerFeature.second'] : ['LedgerFeature.first'] }];
-        fs.mkdirSync(path.dirname(plan), { recursive: true }); fs.writeFileSync(plan, `---\n${YAML.stringify({ derived_cases })}---\n# 派生计划\n\n| 编号 | 操作 |\n|---|---|\n| TC-1 | 点击 |\n| TC-2 | 点击 |\n`);
-      };
-      writePlan(false);
-      const failed = checkUiEntryCoverage(ctx);
-      assert(failed.some(result => result.status === 'FAIL' && result.details?.includes('LedgerFeature.second') && result.details.includes('PageB')), JSON.stringify(failed));
-      writePlan(true); assert(checkUiEntryCoverage(ctx).every(result => result.status === 'PASS'));
-      assert(!fs.existsSync(physical));
-    } finally { clearFrameworkConfigCache(); fs.rmSync(f.root, { recursive: true, force: true }); }
-  } },
-  { name: 'testing malformed file input is repairable plan content before missing-plan checks and recovers on reread', run() { temporary(root => {
-    write(root, 'framework.config.json', JSON.stringify({ paths: { features_dir: 'doc/features' }, project_profile: { name: 'generic' } }));
-    const raw = original(); raw.feature = 'demo'; raw.use_cases[0].ui_bindings[0].user_actions[0].calls = { invalid: true };
-    write(root, 'doc/features/demo/use-cases.yaml', raw);
-    const load = (): CheckContext => ({ projectRoot: root, frameworkRoot, feature: 'demo', phase: 'testing', phaseRule: {},
-      featureSpec: new SpecLoader(root, undefined, undefined, frameworkRoot).loadFeatureSpec('demo') } as CheckContext);
-    const ctx = load(); const failures = executeCheck(ctx, () => checkUiEntryCoverage(ctx), 'ui_entry_coverage');
-    assert.equal(failures.length, 1); assert.equal(failures[0].status, 'FAIL'); assert.equal(failures[0].repair_owner, 'plan');
-    assert(failures[0].details?.includes('$.use_cases[0].ui_bindings[0].user_actions[0].calls'));
-    assert.notEqual(failures[0].failure_kind, 'framework_bug');
-    raw.use_cases[0].ui_bindings[0].user_actions[0].calls = ['openCardTypeSheet']; write(root, 'doc/features/demo/use-cases.yaml', raw);
-    const repaired = load(); const results = executeCheck(repaired, () => checkUiEntryCoverage(repaired), 'ui_entry_coverage');
-    assert(results.every(result => result.status === 'SKIP' && result.details?.includes('无有效派生')), JSON.stringify(results));
-  }); } },
   { name: 'fe4512 historical split and trim errors remain reproducible; unchanged originals pass current production consumers', run() {
     const raw = original();
     const oldNamedFile = path.join(frameworkRoot, 'profiles/hmos-app/harness/named-handler.ts');
@@ -345,14 +298,6 @@ const cases: Array<{ name: string; run(): void }> = [
     fs.cpSync(path.join(frameworkRoot, 'specs/artifact-schemas'), path.join(root, 'specs/artifact-schemas'), { recursive: true });
     fs.appendFileSync(path.join(root, 'specs/artifact-schemas/use-cases.schema.yaml'), '\nunknownConstraint: true\n');
     assert.throws(() => resolveArtifactContent('use-cases@1', original(), { frameworkRoot: root }), ArtifactSchemaError);
-  }); } },
-  { name: 'reference loader keeps invalid input diagnostics and the excluded obligation instead of silently dropping the ledger', run() { temporary(root => {
-    const file = path.join(root, 'ref-elements.yaml');
-    fs.writeFileSync(file, YAML.stringify({ elements: [{ element_id: 'title', disposition: 'excluded', requirement_quote: ['not-a-string'] }] }));
-    const parsed = loadRefElementsFile(file)!;
-    assert(parsed.shape_issues?.some(issue => issue.includes('requirement_quote')));
-    assert.equal(parsed.elements[0].disposition, 'excluded');
-    fs.writeFileSync(file, '42\n'); assert(loadRefElementsFile(file)?.shape_issues?.length);
   }); } },
   { name: 'production mutations bypassing loader contract or checking only the first calls item turn the corresponding assertions red', run() { temporary(root => {
     const raw = original(); raw.feature = 'demo'; raw.use_cases[0].coordinator = ['invalid'];

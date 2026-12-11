@@ -16,7 +16,6 @@ import {
   resolvePhasePathOwnership,
   resolvePhaseWriteBoundary,
   renderPhaseWriteBoundaryGuidance,
-  workUnitProtectedRecordPaths,
   replayUtOwnedWrites,
   isProducedPhaseChange,
   phaseWriteWindows,
@@ -29,14 +28,12 @@ import type { ExecutionScope } from '../../scripts/utils/execution-scope';
 import { fixture as blueprintFixture } from './blueprint-skill-projection.unit.test';
 import { emitHarnessPreflightGap, harnessPreflightPath } from '../../scripts/utils/capability-preflight';
 import { readRepairResponsibilityContracts, workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
-import { resolvePhaseEvidenceManifest, writePhaseEvidenceManifest } from '../../scripts/utils/phase-evidence-manifest';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { resolveInitialDesignWriteRecovery } from '../../scripts/utils/initial-design-delivery';
 import type { InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
-import { loadDagFiles } from '../../scripts/check-ut';
 import type { CheckContext } from '../../scripts/utils/types';
-import { loadVisualDiffNavConfigV2, visualDiffNavConfigPath } from '../../../profiles/hmos-app/harness/visual-diff-nav';
+
 
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..', '..', '..');
 const FEATURE = 'owner-fixture';
@@ -211,10 +208,10 @@ export function runAll(): UnitCaseResult[] {
   run(results, 'time-window-only drift does not block recovery; a proven unauthorized edit still requires current owner proof', () => {
     const root = makeHost();
     try {
-      const file = `doc/features/${FEATURE}/spec/spec.md`;
+      const file = '02-Feature/Card/src/main/ets/Card.ets';
       const hash = (value: string) => createHash('sha256').update(value).digest('hex');
       const events = [{ type: 'phase_write_violation', phase: 'work-unit-author', invoke_id: 'older-call', ts: '2026-11-19T12:00:00Z',
-        violations: [{ path: file, pre_sha256: hash('previous signed bytes'), post_sha256: hash('untrusted'), owner: 'spec',
+        violations: [{ path: file, pre_sha256: hash('previous signed bytes'), post_sha256: hash('untrusted'), owner: 'work-unit-author',
           violation: 'signed_input_drift', window: 'before_binding', authority_confirmed: false }] }];
       const current = { feature: FEATURE, frameworkRoot: FRAMEWORK_ROOT };
       write(root, file, 'new authority bytes');
@@ -222,17 +219,12 @@ export function runAll(): UnitCaseResult[] {
       events[0].violations = [{ ...events[0].violations[0], violation: 'outside_authority', authority_confirmed: true }];
       const blocked = () => unresolvedPhaseWrites(root, events, current).has(file);
       assert(blocked(), 'changing the hash does not resolve the conflict');
-      const report = (name: string) => path.relative(root, path.join(featurePhaseReportsDir(root, FEATURE, 'spec', FRAMEWORK_ROOT), name));
-      write(root, report('summary.json'), JSON.stringify({ verdict: 'PASS', closure_status: 'closed' }));
-      write(root, report('script-report.json'), JSON.stringify({ checks: [{ id: 'owner-check', severity: 'BLOCKER', status: 'PASS' }] }));
-      const seal = (now: Date) => writePhaseEvidenceManifest(root, resolvePhaseEvidenceManifest({ projectRoot: root,
-        feature: FEATURE, phase: 'spec', frameworkRoot: FRAMEWORK_ROOT, now: () => now }));
-      seal(new Date('2026-11-19T11:59:00Z'));
-      assert(blocked(), 'a stale authority report cannot settle a later conflict');
-      seal(new Date('2026-11-19T12:01:00Z'));
-      assert(!blocked(), 'the registered owner’s formal current proof settles the changed output');
-      write(root, file, 'another unreviewed hash');
-      assert(blocked(), 'the owner’s proof belongs to the checked bytes');
+      const recovered = (preimage: string) => unresolvedPhaseWrites(root, [...events,
+        { type: 'agent_invoke_start', phase: 'work-unit-author', invoke_id: 'recovered-author' },
+        { type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'recovered-author',
+          owned: [{ path: file, pre_sha256: hash(preimage), post_sha256: hash('new authority bytes') }] } as never], current).has(file);
+      assert(recovered('untrusted'), 'a writer starting from untrusted bytes does not settle a conflict');
+      assert(!recovered('previous signed bytes'), 'the owning invocation starting from the signed preimage settles the conflict');
     } finally { clearFrameworkConfigCache(); fs.rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -314,10 +306,6 @@ export function runAll(): UnitCaseResult[] {
   run(results, 'contract/artifact/scope/profile resolvers yield the canonical owners', () => {
     const root = makeHost();
     const boundary = resolve(root);
-    assert(resolvePhasePathOwnership(boundary, `doc/features/${FEATURE}/acceptance.yaml`).owner === 'spec',
-      'acceptance must be spec-owned');
-    assert(resolvePhasePathOwnership(boundary, `doc/features/${FEATURE}/plan/plan.md`).owner === 'plan',
-      'plan.md must be plan-owned');
     assert(resolvePhasePathOwnership(boundary, '02-Feature/Card/src/main/ets/NewCard.ets').owner === 'coding',
       'new source under the in-scope module must be coding-owned');
     assert(resolvePhasePathOwnership(boundary, '02-Feature/Card/src/ohosTest/ets/test/New.test.ets').owner === 'ut',
@@ -379,20 +367,20 @@ export function runAll(): UnitCaseResult[] {
   run(results, 'multiple owners are reported explicitly with both candidates retained', () => {
     const root = makeHost();
     const boundary = resolve(root);
-    const acceptance = resolvePhasePathOwnership(boundary, `doc/features/${FEATURE}/acceptance.yaml`);
+    const source = resolvePhasePathOwnership(boundary, '02-Feature/Card/src/main/ets/NewCard.ets');
     const ambiguous: PhaseWriteBoundaryResolution = {
       ...boundary,
       domains: [...boundary.domains, {
-        owner: 'plan',
+        owner: 'review',
         kind: 'artifact',
         match: 'exact',
-        path: acceptance.path,
+        path: source.path,
         source: 'test duplicate producer',
       }],
     };
-    const ownership = resolvePhasePathOwnership(ambiguous, acceptance.path);
+    const ownership = resolvePhasePathOwnership(ambiguous, source.path);
     assert(ownership.status === 'multiple', `expected multiple, got ${JSON.stringify(ownership)}`);
-    assert(ownership.ownerCandidates.includes('spec') && ownership.ownerCandidates.includes('plan'),
+    assert(ownership.ownerCandidates.includes('coding') && ownership.ownerCandidates.includes('review'),
       'both candidate owners must be retained');
   });
 
@@ -408,7 +396,7 @@ export function runAll(): UnitCaseResult[] {
     assert(diff.kind === 'clean', `unchanged dirty input and runner projections must be clean: ${JSON.stringify(diff)}`);
   });
 
-  run(results, 'plan changing acceptance records per-file hashes and routes to spec owner', () => {
+  run(results, 'a legacy unregistered projection is observed with its preimage and postimage', () => {
     const root = makeHost();
     const boundary = resolve(root);
     const pre = capturePhaseInvocationSnapshot(boundary);
@@ -417,11 +405,10 @@ export function runAll(): UnitCaseResult[] {
     const diff = diffPhaseInvocationSnapshots(pre, post);
     assert(diff.kind === 'changed', `expected changed snapshot: ${JSON.stringify(diff)}`);
     if (diff.kind !== 'changed') return;
-    const classified = classifyPhaseInvocationChanges(boundary, 'plan', diff.changes);
-    const violation = classified.violations.find((item) => item.path.endsWith('/acceptance.yaml'));
-    assert(violation?.owner === 'spec' && violation.violation === 'wrong_phase',
-      `expected spec backtrack violation: ${JSON.stringify(classified)}`);
-    assert(/^[0-9a-f]{64}$/.test(violation?.preSha256 ?? '') && /^[0-9a-f]{64}$/.test(violation?.postSha256 ?? ''),
+    const classified = classifyPhaseInvocationChanges(boundary, 'coding', diff.changes);
+    const observed = classified.observed.find((item) => item.path.endsWith('/acceptance.yaml'));
+    assert(observed?.owner === null && !classified.violations.length, JSON.stringify(classified));
+    assert(/^[0-9a-f]{64}$/.test(observed?.preSha256 ?? '') && /^[0-9a-f]{64}$/.test(observed?.postSha256 ?? ''),
       'diagnostic must retain safe pre/post hashes');
   });
 
@@ -484,25 +471,93 @@ export function runAll(): UnitCaseResult[] {
     assert(legacy.get(target)?.voidedBy === 'testing', 'legacy observation replay keeps its existing semantics');
   });
 
+  run(results, 'a managed shell edit observes projection and new outside drafts, and preserves real path grants and exclusions', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-write-outcomes-'));
+    try {
+      write(root, 'src/main.ts', 'export const n = 1;');
+      write(root, 'other/existing.ts', 'export const m = 1;');
+      write(root, 'design.md', 'design');
+      write(root, 'user.md', 'original');
+      const boundary: PhaseWriteBoundaryResolution = { projectRoot: root, feature: 'fixture', phaseOrder: [], executionRole: 'author',
+        domains: [{ owner: 'work-unit-author', kind: 'source', path: 'src', match: 'prefix', source: 'request' }],
+        protectedRoots: [], diagnostics: [], unresolvedSourcePhases: [], observeNewPaths: true, observedWritePaths: ['design.md'],
+        immutableInputPaths: ['user.md'], excludedWritePaths: ['other/excluded'] };
+      const options = { wholeProject: true };
+      const pre = capturePhaseInvocationSnapshot(boundary, options);
+      write(root, 'src/main.ts', 'export const n = 2;');
+      write(root, 'other/existing.ts', 'export const m = 2;');
+      write(root, 'design.md', 'updated projection');
+      write(root, 'other/draft.md', 'new draft');
+      write(root, 'other/excluded/new.md', 'excluded');
+      write(root, 'user.md', 'modified original');
+      const windows = phaseWriteWindows(pre, pre, capturePhaseInvocationSnapshot(boundary, options));
+      assert(windows.kind === 'checked', 'the shell delta is readable');
+      if (windows.kind !== 'checked') return;
+      const classified = classifyPhaseInvocationChanges(boundary, 'work-unit-author', windows.returned);
+      assert(JSON.stringify(classified.allowed.map(row => row.path)) === JSON.stringify(['src/main.ts']), 'only the product file is owned');
+      assert(JSON.stringify(classified.observed.map(row => row.path).sort()) === JSON.stringify(['design.md', 'other/draft.md']), 'projection and draft are observed');
+      const conflicts = invocationWriteConflicts(boundary, windows).map(row => row.path).sort();
+      assert(JSON.stringify(conflicts) === JSON.stringify(['other/excluded/new.md', 'other/existing.ts', 'user.md']), JSON.stringify(conflicts));
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  run(results, 'an unrestricted delivery observes existing incidental changes while protected inputs remain enforceable', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-write-refresh-'));
+    try {
+      const incidental = ['.hylyre/venv/first', '.hylyre/venv/second', 'notes/scratch.txt', 'src/requests/current/notes.md'];
+      const independentOriginal = 'src/requests/current/goal-runs/initial/independent.json';
+      const protectedFiles = ['src/requests/earlier/notes.md', 'framework/source.ts', '.dsh/rules/safety.md', 'doc/request.md',
+        'assets/reference.png', 'doc/decisions.md', independentOriginal, 'excluded/existing.txt', 'AGENTS.override.md', 'src/tools/AGENTS.md'];
+      for (const file of [...incidental, ...protectedFiles, 'src/main.ts']) write(root, file, 'before');
+      write(root, 'framework.local.json', '{"schema_version":"1.0","toolchain":{"probe":{"last_attempt":{"summary":"before"}}}}');
+      const boundary: PhaseWriteBoundaryResolution = { projectRoot: root, feature: 'current', phaseOrder: [], executionRole: 'author',
+        domains: [{ owner: 'work-unit-author', kind: 'source', path: 'src', match: 'prefix', source: 'request', excludedPrefixes: ['src/requests'] }],
+        protectedRoots: fs.readdirSync(root), diagnostics: [], unresolvedSourcePhases: [],
+        observeNewPaths: true, unrestrictedDelivery: { requirementsRoot: 'src/requests', currentRequirement: 'src/requests/current' },
+        immutableInputPaths: ['framework', '.dsh', 'doc/request.md', 'assets/reference.png', 'doc/decisions.md', independentOriginal],
+        excludedWritePaths: ['excluded'] };
+      const options = { wholeProject: true, strictRead: true, includeFiles: boundary.immutableInputPaths };
+      const restricted = { ...boundary, observeNewPaths: false, unrestrictedDelivery: undefined,
+        domains: [{ ...boundary.domains[0], path: 'src/main.ts', match: 'exact' as const }] };
+      const verifier = { ...boundary, executionRole: 'verifier' as const, observeNewPaths: undefined, domains: [] };
+      const pre = capturePhaseInvocationSnapshot(boundary, options);
+      const verifierPre = capturePhaseInvocationSnapshot(verifier, options);
+      for (const file of [...incidental, ...protectedFiles, 'src/main.ts']) write(root, file, 'after');
+      write(root, 'framework.local.json', '{"schema_version":"1.0","toolchain":{"probe":{"last_attempt":{"summary":"after"}}}}');
+      const windows = phaseWriteWindows(pre, pre, capturePhaseInvocationSnapshot(boundary, options));
+      assert(windows.kind === 'checked', 'the author return must be readable');
+      if (windows.kind !== 'checked') return;
+      const author = classifyPhaseInvocationChanges(boundary, 'work-unit-author', windows.returned);
+      assert(author.allowed.length === 1 && author.allowed[0].path === 'src/main.ts', 'product bytes must stay owned');
+      const expectedObserved = [...incidental, 'framework.local.json'].sort();
+      assert(JSON.stringify(author.observed.map(row => row.path).sort()) === JSON.stringify(expectedObserved), JSON.stringify(author.observed));
+      assert(author.observed.every(row => row.owner === null && row.roles.length === 0), 'incidental changes must stay unattributed');
+      assert(JSON.stringify(invocationWriteConflicts(boundary, windows, options).map(row => row.path).sort())
+        === JSON.stringify(protectedFiles.sort()), 'the existing requirements, user inputs, release, permissions, evidence and exclusions must still block');
+      const restrictedConflicts = invocationWriteConflicts(restricted, windows, options).map(row => row.path);
+      assert(expectedObserved.every(file => restrictedConflicts.includes(file)), 'a file-limited author cannot use the unbounded observation');
+      const verifierDiff = diffPhaseInvocationSnapshots(verifierPre, capturePhaseInvocationSnapshot(verifier, options));
+      assert(verifierDiff.kind === 'changed' && classifyPhaseInvocationChanges(verifier, 'work-unit-verifier', verifierDiff.changes)
+        .violations.some(row => row.path === 'framework.local.json'), 'an independent verifier cannot modify host configuration');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   run(results, 'harness-written feature-root records are observed as unattributed, never violations', () => {
     const root = makeHost();
     const boundary = resolve(root);
     const pre = capturePhaseInvocationSnapshot(boundary);
-    // These are exactly the paths that terminated the 2026-09-04 host run: the harness
-    // derives them itself, and the artifact inventory describes skill narratives only.
-    write(root, `doc/features/${FEATURE}/visual-debt.json`, '{"schema_version":"1.0","entries":[]}\n');
-    write(root, `doc/features/${FEATURE}/visual-debt.md`, '# debt\n');
-    write(root, `doc/features/${FEATURE}/revalidation.json`, '{"records":[]}\n');
-    write(root, `doc/features/${FEATURE}/spec/notes.md`, '# notes\n');
+    write(root, `doc/features/${FEATURE}/details.json`, '{"records":[]}\n');
+    write(root, `doc/features/${FEATURE}/notes.md`, '# notes\n');
+    write(root, `doc/features/${FEATURE}/testing/screens/home.png`, 'fixture');
     const post = capturePhaseInvocationSnapshot(boundary);
     const diff = diffPhaseInvocationSnapshots(pre, post);
     assert(diff.kind === 'changed', 'unregistered feature-root writes must stay visible');
     if (diff.kind !== 'changed') return;
-    const classified = classifyPhaseInvocationChanges(boundary, 'spec', diff.changes);
+    const classified = classifyPhaseInvocationChanges(boundary, 'testing', diff.changes);
     assert(classified.violations.length === 0,
       `unregistered paths must not be violations: ${JSON.stringify(classified.violations)}`);
-    assert(classified.allowed.some(entry => entry.path === `doc/features/${FEATURE}/spec/notes.md`), 'the existing phase notes convention is an authored workspace output');
-    for (const rel of ['visual-debt.json', 'visual-debt.md', 'revalidation.json']) {
+    assert(classified.allowed.some(entry => entry.path === `doc/features/${FEATURE}/testing/screens/home.png`), 'testing retains its own workspace');
+    for (const rel of ['details.json', 'notes.md']) {
       const item = classified.observed.find((entry) => entry.path.endsWith(rel));
       assert(item?.disposition === 'unattributed', `${rel} must be observed as unattributed`);
       assert(/^[0-9a-f]{64}$/.test(item?.postSha256 ?? ''), `${rel} must keep an auditable post hash`);
@@ -553,13 +608,12 @@ export function runAll(): UnitCaseResult[] {
 
   run(results, 'author Skill outputs remain writable while runner products are excluded and completion stays protected', () => {
     const root = makeHost();
-    const boundary = resolve(root, CHAIN, 'author', constructionScope());
+    const boundary = { ...resolve(root, CHAIN, 'author', constructionScope()),
+      immutableInputPaths: [`doc/features/${FEATURE}/context/original.md`] };
     const pre = capturePhaseInvocationSnapshot(boundary);
-    const inputs = ['coding/notes.md', 'coding/structure-conformance.yaml', 'testing/scripts/smoke.ts', 'testing/inputs/cases.json', 'testing/test-plan.md', 'testing/test-report.md',
-      'device-testing/visual-diff-nav.json',
-      'device-testing/device-screenshots/shot-home.png', 'device-testing/device-screenshots/visual-diff.json', 'ut/reports/coverage-evidence.json'];
-    const runnerProducts = ['testing/reports/run-1/hylyre/trace.json', 'ut/reports/ac-coverage.json', 'testing/phase-state.json'];
-    const protectedWrites = ['feature-completion.json'];
+    const inputs = ['coding/notes.md', 'testing/scripts/smoke.ts', 'testing/inputs/cases.json', 'testing/test-plan.md'];
+    const runnerProducts = ['testing/reports/run-1/hylyre/trace.json', 'ut/reports/coverage-evidence.json', 'testing/phase-state.json'];
+    const protectedWrites = ['context/original.md'];
     for (const rel of [...inputs, ...runnerProducts, ...protectedWrites]) write(root, `doc/features/${FEATURE}/${rel}`, 'PASS\n');
     const post = capturePhaseInvocationSnapshot(boundary);
     const diff = diffPhaseInvocationSnapshots(pre, post);
@@ -567,124 +621,28 @@ export function runAll(): UnitCaseResult[] {
     if (diff.kind !== 'changed') return;
     const result = classifyPhaseInvocationChanges(boundary, 'testing', diff.changes);
     for (const rel of inputs) assert(result.allowed.some(row => row.path === `doc/features/${FEATURE}/${rel}`), `${rel} is an input`);
-    assert(result.allowed.some(row => row.path.endsWith('/coding/structure-conformance.yaml') && row.owner === 'coding')
-      && result.allowed.some(row => row.path.endsWith('/device-testing/visual-diff-nav.json') && row.owner === 'testing'),
-      'the actual ledger and navigation consumers agree with the signed writer');
     for (const rel of runnerProducts) assert(!diff.changes.some(row => row.path === `doc/features/${FEATURE}/${rel}`), `${rel} is handled by its existing writer/checker`);
     for (const rel of protectedWrites) assert(result.violations.some(row => row.path === `doc/features/${FEATURE}/${rel}`
       && row.violation === 'outside_authority'), `${rel} stays protected`);
-    const coverage = `doc/features/${FEATURE}/ut/reports/coverage-evidence.json`;
-    assert(result.allowed.some(row => row.path === coverage && row.owner === 'ut'), 'the signed UT mapping is an observed author artifact');
-    assert(!workUnitMayWritePath(resolve(root, CHAIN, 'author'), coverage), 'a work unit without UT duties receives no coverage mapping grant');
-    const unauthorized = [`doc/features/${FEATURE}/ut/reports/ac-coverage.json`, 'doc/features/sibling/ut/reports/coverage-evidence.json',
-      `doc/features/${FEATURE}/feature-completion.json`];
-    const conflicts = invocationWriteConflicts(boundary, phaseWriteWindows(pre, pre, post), undefined, new Set([coverage, ...unauthorized]));
+    const unauthorized = [`doc/features/${FEATURE}/ut/reports/coverage-evidence.json`,
+      `doc/features/${FEATURE}/testing/reports/run-1/hylyre/trace.json`];
+    const conflicts = invocationWriteConflicts(boundary, phaseWriteWindows(pre, pre, post), undefined, new Set(unauthorized));
     for (const file of unauthorized) assert(conflicts.some(row => row.path === file && row.violation === 'outside_authority'), `${file} remains protected`);
-    assert(!conflicts.some(row => row.path === coverage), 'tool-observed coverage writes remain within authority');
+
   });
 
-  run(results, 'UT author can return its default CU DAG through completed native write events', () => {
-    const root = makeHost();
-    try {
-      const feature = deriveChangeUnitFeatureId('wallet', 'card');
-      const scope = constructionScope();
-      const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature, phaseOrder: CHAIN,
-        track: 'full' as const, profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'), productLayerDirs: ['02-Feature'],
-        constructionModules: [{ name: 'Card', package_path: '02-Feature/Card' }], executionScope: scope };
-      const author = resolvePhaseWriteBoundary({ ...options, executionRole: 'author' });
-      const verifier = resolvePhaseWriteBoundary({ ...options, executionRole: 'verifier' });
-      const pre = capturePhaseInvocationSnapshot(author);
-      const ownDag = 'doc/features/wallet/card/ut/reports/flow-dag/open.dag.yaml';
-      const archive = '02-Feature/Card/test/dag/archived.dag.yaml';
-      const machine = 'doc/features/wallet/card/ut/reports/trace.json';
-      const sibling = 'doc/features/wallet/card-other/ut/reports/flow-dag/open.dag.yaml';
-      const tmp = 'tmp-verify-parser.ts';
-      const dag = (id: string) => YAML.stringify({ flow_id: id, flow_name: '开卡', module: 'Card', version: '1.0',
-        entry_point: { module: 'Card', file: '02-Feature/Card/src/main/ets/Card.ets', function: 'open' },
-        nodes: [{ id: 'trigger', type: 'user_trigger', description: '发起开卡' }],
-      });
-      const writes = (stream: string, tool: string, files: readonly string[]) => {
-        write(root, stream, files.map((file, i) => JSON.stringify({ type: 'tool_use', sessionID: 'ses_fixture',
-          part: { type: 'tool', tool, callID: `call-${i}`, state: { status: 'completed', input: { filePath: path.join(root, file) } } },
-        })).join('\n'));
-        return readInvocationWritePaths(root, 'opencode', path.join(root, stream));
-      };
-      write(root, ownDag, dag('open'));
-      write(root, archive, dag('archived'));
-      write(root, machine, '{}\n');
-      write(root, sibling, dag('another'));
-      const post = capturePhaseInvocationSnapshot(author);
-      assert(!post.entries.some(entry => entry.path === ownDag || entry.path === machine), 'the reports snapshot omits DAG and trace hashes');
-      const windows = phaseWriteWindows(pre, pre, post);
-      const authored = writes('ut-agent-events.jsonl', 'write', [ownDag, archive, machine, sibling]);
-      assert(authored.size === 4, `must observe all successful adapter writes: ${JSON.stringify([...authored])}`);
-      const conflicts = invocationWriteConflicts(author, windows, undefined, authored);
-      assert(conflicts.length === 2 && [machine, sibling].every(file => conflicts.some(row => row.path === file
-        && row.violation === 'outside_authority' && row.authority_confirmed && row.postSha256 === null)), JSON.stringify(conflicts));
-      assert(resolvePhasePathOwnership(author, ownDag).owner === 'ut', 'the canonical CU DAG belongs to UT');
-      const withoutUt = resolvePhaseWriteBoundary({ ...options, executionRole: 'author',
-        executionScope: { ...scope, obligations: scope.obligations.filter(item => item.owner_phase !== 'ut') } });
-      assert(!workUnitMayWritePath(withoutUt, ownDag), 'a CU without the UT obligation gets no DAG write grant');
-
-      write(root, ownDag, dag('open-revised'));
-      assert(invocationWriteConflicts(author, phaseWriteWindows(post, post, capturePhaseInvocationSnapshot(author)), undefined,
-        writes('ut-edit-events.jsonl', 'edit', [ownDag])).length === 0, 'the UT author can also revise the current DAG');
-      const observed = loadDagFiles({ projectRoot: root, feature,
-        featureSpec: { contracts: { modules: options.constructionModules } } as CheckContext['featureSpec'] });
-      assert(observed.files.length === 2 && observed.files.some(file => file.source === 'ephemeral' && file.path === ownDag
-        && file.dag.flow_id === 'open-revised') && observed.files.some(file => file.source === 'archived' && file.path === archive), JSON.stringify(observed));
-
-      const preReview = capturePhaseInvocationSnapshot(verifier);
-      write(root, tmp, 'export const parsed = true;\n');
-      write(root, ownDag, dag('review-write'));
-      const review = invocationWriteConflicts(verifier, phaseWriteWindows(preReview, preReview, capturePhaseInvocationSnapshot(verifier)), undefined,
-        writes('review-agent-events.jsonl', 'write', [tmp, ownDag]));
-      assert(review.length === 2 && [tmp, ownDag].every(file => review.some(row => row.path === file
-        && row.violation === 'outside_authority' && row.authority_confirmed)), JSON.stringify(review));
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
-  });
-
-  run(results, 'Testing inputs follow the configured Feature root and current visual navigation reader', () => {
-    const root = makeHost();
-    try {
-      const config = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));
-      config.paths.features_dir = 'requirements/features';
-      write(root, 'framework.config.json', JSON.stringify(config));
-      clearFrameworkConfigCache();
-      const boundary = resolve(root, CHAIN, 'author');
-      const base = `requirements/features/${FEATURE}`;
-      const { topPlan, reportsDir } = featureDeviceTestPaths(root, FEATURE, FRAMEWORK_ROOT);
-      const derived = hylyreDerivedPlanPath(reportsDir, '20261129T000000Z-001');
-      const nav = visualDiffNavConfigPath(root, FEATURE);
-      for (const [actual, relative] of [
-        [topPlan.actualPath, 'testing/test-plan.md'], [derived, 'testing/reports/20261129T000000Z-001/hylyre/test-plan.hylyre.md'],
-        [nav, 'device-testing/visual-diff-nav.json'], [path.join(root, base, 'testing/notes.md'), 'testing/notes.md'],
-      ]) {
-        const ownership = resolvePhasePathOwnership(boundary, actual);
-        assert(ownership.path === `${base}/${relative}` && ownership.owner === 'testing' && workUnitMayWritePath(boundary, actual),
-          `${actual} must be under the configured Feature Testing workspace`);
-      }
-      assert(!workUnitMayWritePath(boundary, 'doc/features/_adhoc/testing/staging/test-steps.json'), 'Feature author cannot enter ad-hoc workspace');
-      write(root, `${base}/testing/visual-diff-nav.json`, JSON.stringify({ legacy: [] }));
-      assert(loadVisualDiffNavConfigV2(root, FEATURE) === null, 'legacy location is only a historical reference');
-      write(root, path.relative(root, nav), JSON.stringify({ current: [] }));
-      assert(!!loadVisualDiffNavConfigV2(root, FEATURE)?.screens.current, 'formal navigation reader uses the current location');
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
-  });
-
-  run(results, 'local design candidates are editable but original inputs, shared design and framework stay protected', () => {
+  run(results, 'the author can leave a local design draft while original inputs, shared design and framework stay protected', () => {
     const root = makeHost();
     write(root, 'doc/architecture.md', '# Shared architecture\n');
     write(root, 'framework/runtime.ts', 'export const runtime = 1;\n');
-    const boundary = { ...resolve(root, CHAIN, 'author'),
-      immutableInputPaths: [`doc/features/${FEATURE}/acceptance.yaml`] };
-    const paths = [`doc/features/${FEATURE}/contracts.yaml`, `doc/features/${FEATURE}/plan/plan.md`,
-      `doc/features/${FEATURE}/acceptance.yaml`, 'doc/architecture.md', 'framework/runtime.ts', '02-Feature/Other/src/X.ets'];
-    const result = classifyPhaseInvocationChanges(boundary, 'ut', paths.map(file => ({ path: file,
+    const draft = `doc/features/${FEATURE}/blueprint/component-blueprint.review.md`;
+    const boundary = { ...resolve(root, CHAIN, 'author'), observedWritePaths: [draft],
+      immutableInputPaths: [`doc/features/${FEATURE}/context/original.md`, 'doc/architecture.md'] };
+    const paths = [draft, `doc/features/${FEATURE}/context/original.md`, 'doc/architecture.md', 'framework/runtime.ts', '02-Feature/Other/src/X.ets'];
+    const result = classifyPhaseInvocationChanges(boundary, 'work-unit-author', paths.map(file => ({ path: file,
       how: 'modified' as const, preSha256: 'a'.repeat(64), postSha256: 'b'.repeat(64) })));
-    assert(result.allowed.length === 2 && result.allowed.some(row => row.path.endsWith('contracts.yaml')),
-      'candidate designs are not protected merely because of their filename');
-    for (const file of paths.slice(2)) assert(result.violations.some(row => row.path === file), `${file} must remain protected`);
+    assert(result.observed.length === 1 && result.observed[0].path === draft, 'the local draft is an observation');
+    for (const file of paths.slice(1)) assert(result.violations.some(row => row.path === file), `${file} must remain protected`);
   });
 
   run(results, 'author runner exclusions do not relax independent verifier snapshots', () => {
@@ -744,7 +702,7 @@ export function runAll(): UnitCaseResult[] {
   run(results, 'selected original requirements stay immutable without freezing unsuccessful candidates or read-only research dependencies', () => {
     const root = makeHost();
     const original = `doc/features/${FEATURE}/context/original.md`;
-    const candidate = `doc/features/${FEATURE}/contracts.yaml`;
+    const candidate = `doc/features/${FEATURE}/draft-notes.md`;
     const researched = '02-Feature/Card/src/main/ets/Card.ets';
     write(root, original, '# Original user request\n');
     const scope: ExecutionScope = { schema_version: '1.0', completion_target: 'feature', requested_results: ['delivery'],
@@ -756,7 +714,7 @@ export function runAll(): UnitCaseResult[] {
           content_fingerprint: 'a'.repeat(64) })),
       }] };
     freezeFeatureExecutionScope({ projectRoot: root, feature: FEATURE, scope, candidateFingerprint: 'a'.repeat(64) });
-    const boundary = resolve(root, CHAIN, 'author');
+    const boundary = { ...resolve(root, CHAIN, 'author'), observeNewPaths: true };
     assert(boundary.immutableInputPaths?.includes(original) === true && !boundary.immutableInputPaths?.includes(candidate)
       && !boundary.immutableInputPaths?.includes(researched), 'dependency attempts and research are not write authorization');
     const pre = capturePhaseInvocationSnapshot(boundary);
@@ -768,11 +726,12 @@ export function runAll(): UnitCaseResult[] {
       'bound input protection must not vanish because its directory is named context');
     if (diff.kind !== 'changed') return;
     const writes = classifyPhaseInvocationChanges(boundary, 'coding', diff.changes);
-    assert(writes.violations.length === 1 && writes.violations[0].path === original && writes.allowed.length === 2,
-      'only the actual original request is immutable; local candidate and implementation remain editable');
+    assert(writes.violations.length === 1 && writes.violations[0].path === original
+      && writes.allowed.some(item => item.path === researched) && writes.observed.some(item => item.path === candidate),
+      'the original stays protected, existing source is owned and the newly added draft is observed');
   });
 
-  run(results, 'typed canonical CU and blueprint sources stay protected while their local projections remain editable', () => {
+  run(results, 'a construction window observes its own canonical design text and still protects the shared source', () => {
     const f = blueprintFixture();
     try {
       const source = 'src/ledger/UnitSource.ts';
@@ -783,18 +742,14 @@ export function runAll(): UnitCaseResult[] {
       blueprint.design_views.find((view: { view_id: string }) => view.view_id === 'development').nodes[0].source_ref = shared;
       blueprint.design_views.find((view: { view_id: string }) => view.view_id === 'logical').nodes[0].current_state_ref = source;
       fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint)); f.bind();
-      const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: FRAMEWORK_ROOT, feature: f.feature,
+      const resolution = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: FRAMEWORK_ROOT, feature: f.feature,
         phaseOrder: CHAIN, track: 'full', profileDir: path.join(FRAMEWORK_ROOT, 'profiles/generic'), productLayerDirs: ['src'],
         executionRole: 'author', executionScope: constructionScope(), constructionModules: [{ name: 'ledger', package_path: 'src/ledger' }] });
-      const contracts = path.relative(f.root, path.join(path.dirname(f.cuFile), 'contracts.yaml')).replace(/\\/g, '/');
-      assert(boundary.immutableInputPaths?.includes(path.relative(f.root, f.blueprintFile).replace(/\\/g, '/')) === true
-        && boundary.immutableInputPaths?.includes(path.relative(f.root, f.cuFile).replace(/\\/g, '/')) === true,
-        'canonical paths come from existing CU identity and typed blueprint refs');
-      assert(!boundary.immutableInputPaths?.includes(contracts), 'a local derived contract is not the shared canonical source');
+      const files = [f.blueprintFile, f.cuFile].map(file => path.relative(f.root, file).replace(/\\/g, '/'));
+      const boundary = { ...resolution, observedWritePaths: files, immutableInputPaths: resolution.immutableInputPaths?.filter(file => !files.includes(file)) };
       assert(boundary.immutableInputPaths?.includes(shared) === true && !boundary.immutableInputPaths?.includes(source),
         'shared declared source fragments stay protected while ordinary implementation research remains editable');
       const pre = capturePhaseInvocationSnapshot(boundary);
-      write(f.root, contracts, '# local projection refinement\n');
       write(f.root, source, 'export const value = 2;\n');
       fs.appendFileSync(f.blueprintFile, '\n# unauthorized shared write\n');
       fs.appendFileSync(f.cuFile, '\n# unauthorized canonical write\n');
@@ -802,24 +757,24 @@ export function runAll(): UnitCaseResult[] {
       const diff = diffPhaseInvocationSnapshots(pre, capturePhaseInvocationSnapshot(boundary));
       assert(diff.kind === 'changed', JSON.stringify(diff));
       if (diff.kind !== 'changed') return;
-      const classified = classifyPhaseInvocationChanges(boundary, 'plan', diff.changes);
-      assert(classified.allowed.length === 2 && classified.violations.length === 3, JSON.stringify(classified));
+      const classified = classifyPhaseInvocationChanges(boundary, 'work-unit-author', diff.changes);
+      assert(classified.allowed.length === 1 && classified.observed.length === 2 && classified.violations.length === 1, JSON.stringify(classified));
     } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   });
 
-  run(results, 'current run completion original is captured even when its parent run directory is runtime-excluded', () => {
+  run(results, 'an explicitly cited independent original stays protected inside runtime output directories', () => {
     const root = makeHost();
     const runDir = `doc/features/${FEATURE}/goal-runs/current`;
-    const completion = `${runDir}/feature-completion.json`;
+    const completion = `${runDir}/phases/work-unit-verifier/i1/construction-output.txt`;
     const boundary = { ...resolve(root, CHAIN, 'author'),
-      immutableInputPaths: workUnitProtectedRecordPaths(root, FEATURE, runDir) };
+      immutableInputPaths: [completion] };
     const options = { runtimeExcluded: [runDir] };
     const pre = capturePhaseInvocationSnapshot(boundary, options);
     write(root, `${runDir}/events.jsonl`, '{"type":"real_runtime_event"}\n');
     write(root, completion, '{"verdict":"PASS"}\n');
     const diff = diffPhaseInvocationSnapshots(pre, capturePhaseInvocationSnapshot(boundary, options));
     assert(diff.kind === 'changed' && diff.changes.length === 1 && diff.changes[0].path === completion,
-      `formal completion cannot be hidden by its parent runtime exclusion: ${JSON.stringify(diff)}`);
+      `explicit independent original cannot be hidden by its parent runtime exclusion: ${JSON.stringify(diff)}`);
     if (diff.kind !== 'changed') return;
     const result = classifyPhaseInvocationChanges(boundary, 'coding', diff.changes);
     assert(result.violations.length === 1 && result.violations[0].violation === 'outside_authority',

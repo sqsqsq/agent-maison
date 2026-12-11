@@ -523,15 +523,12 @@ MUST 返回明确的 unsupported / missing design lens 失败，MUST NOT 把 Ser
 
 ### Requirement: Fresh delivery uses the existing design handoff
 
-For a profile with `profileHasDesignLens`, a new complete Feature containing spec/plan duties without a resolvable canonical CU or valid task/frozen scope SHALL return executable same-session design steps before prepare-scope writes a flat candidate or fresh Goal creates a run, manifest or detached launcher directory. The current main Agent SHALL complete component-design and independent questioning, call `check:change-unit --accept-candidates <file> --json` with existing `ChangeUnitCandidate[]`, and consume readiness plus derived canonical Feature ids through the existing P2 ready-set/selector before the chosen attended/detached Goal entry. Existing/already accepted CUs SHALL use `--readiness`, including its existing pointer reconciliation and review document materialization side effects. The two new operations SHALL be mutually exclusive and reject `--unit`; default canonical CU checking SHALL retain its output and exit behavior. Accepted ids/paths SHALL remain visible if subsequent readiness is not ready, busy or fails (including design failures); the command SHALL provide the readiness retry and SHALL NOT claim construction is ready in that case. Document failures SHALL be disclosed separately with an independent rebuild command and SHALL NOT change accepted/readiness/bumped. This preparation SHALL NOT invoke a model, create a HALTED run, add a host bridge callback or alter authorization/budget contracts. Generic profiles, single-duty request endpoints, valid prior tasks and plan-specific mapping supplements SHALL retain existing paths.
+New requests requiring design SHALL enter the common blueprint and construction loop from the original source. Profiles without a dedicated design lens SHALL use common design views and real project facts. Multiple independently deliverable results SHALL use canonical Change Units and their actual dependencies. One result SHALL continue within the original request.
 
-#### Scenario: Raw detach continues from a requirement in the same session
+#### Scenario: Raw detach with no existing design
+- **WHEN** an authorized new complete delivery starts with an original requirement and no blueprint or Change Unit
+- **THEN** the common runtime SHALL acquire independent expectations and route design, construction, and evidence without creating phase documents
 
-- **WHEN** a design-lens complete delivery asks for unattended execution with no blueprint, CU or feature.yaml
-- **THEN** raw detach and prepare-scope SHALL return the same actionable design steps without creating a flat run or candidate
-- **AND** the authorized main Agent SHALL complete design, admission, candidate acceptance/readiness, prepare the selected canonical CU Feature scope and start the original Goal entry without asking the user to restate the request
-
-#### Scenario: A single-duty request or generic profile stays on its original path
-
-- **WHEN** the endpoint is a single-duty request or the resolved profile has no design lens
-- **THEN** the preparation branch SHALL NOT expand its endpoint or require unsupported component-design
+#### Scenario: A single named request reaches its own endpoint
+- **WHEN** a user requests only a named review, business UT, or device operation
+- **THEN** the corresponding professional request SHALL stop after returning that result

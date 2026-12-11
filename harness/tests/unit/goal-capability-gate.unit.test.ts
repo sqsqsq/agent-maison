@@ -16,23 +16,15 @@ import { runUnitCases } from '../utils/unit-cases';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import {
-  runInvokeCapabilityGate,
-  runRuntimeTelemetryPreflightGate,
-  resolveLastHaltReason,
-} from '../../scripts/goal-runner';
+import { runInvokeCapabilityGate, resolveLastHaltReason } from '../../scripts/goal-runner';
 import { harnessPreflightPath } from '../../scripts/utils/capability-preflight';
 import { loadFrameworkConfig, clearFrameworkConfigCache } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import type { GoalPhaseOutcome } from '../../scripts/utils/goal-report-generator';
-import { rebuildOutcomesFromEvents } from '../../scripts/utils/goal-runner-phase';
-import { resolveGoalRunStatus } from '../../scripts/utils/phase-transition-policy';
-import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
 import {
   recordHvigorBuildOutcome,
   resetCapabilityFailedByHumanReprobe,
 } from '../../../profiles/hmos-app/harness/toolchain-probe';
-import { preflightHylyreEvidenceCapability } from '../../../profiles/hmos-app/harness/providers/device-test-run';
 
 interface UnitCaseResult {
   name: string;
@@ -102,26 +94,6 @@ function runGate(root: string, events: Array<Record<string, unknown>>): ReturnTy
   });
 }
 
-function writeP0Acceptance(root: string, feature: string): void {
-  const dir = path.join(root, 'doc', 'features', feature);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'acceptance.yaml'), `flows:
-  checkout:
-    screens: [home, success]
-criteria:
-  - id: AC-1
-    priority: P0
-    ut_layer: device
-    linked_flow: checkout
-    checkpoint:
-      pre_screen: home
-      action: { type: touch, target_element_id: pay_button }
-      post_screen: success
-      required_element_ids: [success_title]
-      forbidden_element_ids: [error_banner]
-`, 'utf-8');
-}
-
 const cases: Array<{ name: string; run: () => void }> = [
   {
     name: '全链场景：齐备放行→capability_failed halt（仅 phase_halt 无 invoke 事件）→resume 仍 halt→人工 reprobe 放行→verified 放行',
@@ -176,120 +148,6 @@ const cases: Array<{ name: string; run: () => void }> = [
         recordHvigorBuildOutcome(root, { kind: 'verified', fingerprint: FP });
         assert(runGate(root, events) === null, 'verified 后须放行');
       } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-        clearFrameworkConfigCache();
-      }
-    },
-  },
-  {
-    name: 'P0 runtime telemetry：unsupported 在 agent invoke 前精确 defer；supported 放行；events-only 回放保留 capability_missing',
-    run: () => {
-      const root = mkHmosProject();
-      const feature = 'runtime-preflight';
-      writeP0Acceptance(root, feature);
-      const events: Array<Record<string, unknown>> = [];
-      try {
-        clearFrameworkConfigCache();
-        const cfg = loadFrameworkConfig(root);
-        const resolved = loadResolvedProfile(root, cfg);
-        const unsupported = runRuntimeTelemetryPreflightGate({
-          projectRoot: root,
-          feature,
-          phase: 'testing',
-          retries: 0,
-          resolvedProfile: resolved,
-          emitPhaseVerdict: event => events.push({ type: 'phase_verdict', ...event }),
-          probe: () => ({ supported: false, reason: 'hylyre@0.4.0 unsupported' }),
-        });
-        assert(unsupported !== null, 'unsupported provider 须 defer');
-        assert(unsupported!.outcome.deferred === true, 'outcome 须 deferred');
-        assert(unsupported!.outcome.halted !== true, 'capability defer 不得伪装 HALT');
-        assert(unsupported!.outcome.deferred_reason === 'capability_missing', '须保留精确 defer 原因');
-        const current = resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [{ phase: 'testing',
-          verdict: unsupported!.outcome.verdict, schemaCurrent: true, closureCommitted: false, requiredGaps: [{ id: unsupported!.outcome.deferred_reason,
-            failure_kind: 'capability_missing' }] }] });
-        assert(!current.completionEligible && current.completionBlocking.some(problem => problem.action === 'wait'
-          && problem.detail.includes('capability_missing')), '当前能力真实缺口保持具体等待，不能历史outcomes聚合签完成');
-        assert(events.length === 1 && events[0].type === 'phase_verdict', '只应落标准 phase_verdict');
-        assert(events.every(event => event.type !== 'agent_invoke_start'), '不得启动 agent');
-
-        const rebuilt = rebuildOutcomesFromEvents(events as any, ['testing']);
-        assert(rebuilt[0]?.deferred_reason === 'capability_missing', 'events-only 回放不得降级为 external_blocked');
-        assert(
-          resolveGoalRunStatus(rebuilt, false) === 'DEFERRED_CAPABILITY_MISSING',
-          'crash/resume 状态须仍为 DEFERRED_CAPABILITY_MISSING',
-        );
-
-        const supportedEvents: Array<Record<string, unknown>> = [];
-        const supported = runRuntimeTelemetryPreflightGate({
-          projectRoot: root,
-          feature,
-          phase: 'testing',
-          retries: 0,
-          resolvedProfile: resolved,
-          emitPhaseVerdict: event => supportedEvents.push({ type: 'phase_verdict', ...event }),
-          probe: () => ({ supported: true, reason: 'supported' }),
-        });
-        assert(supported === null, 'supported provider 须放行到真实 testing');
-        assert(supportedEvents.length === 0, '放行不得写 defer 事件');
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-        clearFrameworkConfigCache();
-      }
-    },
-  },
-  {
-    name: 'P0 native preflight：manifest=0.5.0 且默认 venv 缺失时放行到 ensure；显式 Python/auto_install=false 才提前 defer',
-    run: () => {
-      const root = mkHmosProject();
-      const feature = 'runtime-preflight-native-source';
-      writeP0Acceptance(root, feature);
-      const manifestDir = path.join(root, 'framework', 'profiles', 'hmos-app', 'vendor', 'hylyre');
-      fs.mkdirSync(manifestDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(manifestDir, 'release.manifest.json'),
-        JSON.stringify({ schema: 1, hylyre_version: '0.5.0' }),
-      );
-      const saved = {
-        HYLYRE_PYTHON: process.env.HYLYRE_PYTHON,
-        HYLYRE_HOME: process.env.HYLYRE_HOME,
-      };
-      try {
-        delete process.env.HYLYRE_PYTHON;
-        delete process.env.HYLYRE_HOME;
-        clearFrameworkConfigCache();
-        const cfg = loadFrameworkConfig(root);
-        const resolved = loadResolvedProfile(root, cfg);
-        const sourceReady = preflightHylyreEvidenceCapability({ projectRoot: root });
-        assert(sourceReady.native && sourceReady.mode === 'native', `vendor source 可自动安装时应声明 native：${JSON.stringify(sourceReady)}`);
-        const events: Array<Record<string, unknown>> = [];
-        const gate = runRuntimeTelemetryPreflightGate({
-          projectRoot: root,
-          feature,
-          phase: 'testing',
-          retries: 0,
-          resolvedProfile: resolved,
-          emitPhaseVerdict: event => events.push(event),
-        });
-        assert(gate === null && events.length === 0, `生产 preflight 不得在 ensure 前 defer：${JSON.stringify({ gate, events })}`);
-
-        process.env.HYLYRE_PYTHON = process.execPath;
-        const explicit = preflightHylyreEvidenceCapability({ projectRoot: root });
-        assert(!explicit.native && explicit.mode === 'unsupported', `显式 HYLYRE_PYTHON 不得被 vendor 自动升级：${JSON.stringify(explicit)}`);
-        delete process.env.HYLYRE_PYTHON;
-
-        const configPath = path.join(root, 'framework.config.json');
-        const config = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as Record<string, unknown>;
-        config.tools = { hylyre: { auto_install: false } };
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-        clearFrameworkConfigCache();
-        const disabled = preflightHylyreEvidenceCapability({ projectRoot: root });
-        assert(!disabled.native && disabled.mode === 'unsupported', `auto_install=false 应保守 defer：${JSON.stringify(disabled)}`);
-      } finally {
-        if (saved.HYLYRE_PYTHON === undefined) delete process.env.HYLYRE_PYTHON;
-        else process.env.HYLYRE_PYTHON = saved.HYLYRE_PYTHON;
-        if (saved.HYLYRE_HOME === undefined) delete process.env.HYLYRE_HOME;
-        else process.env.HYLYRE_HOME = saved.HYLYRE_HOME;
         fs.rmSync(root, { recursive: true, force: true });
         clearFrameworkConfigCache();
       }

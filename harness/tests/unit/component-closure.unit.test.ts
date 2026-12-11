@@ -1,6 +1,5 @@
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import * as fs from 'fs';
-import { writeReceiptManifestPointer } from '../utils/completion-chain-seed';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
@@ -27,13 +26,6 @@ import { parseClosureEvidenceIdentity } from '../../scripts/utils/component-clos
 import { renderComponentClosureMarkdown } from '../../scripts/utils/component-closure-review-projection';
 import { ComponentClosureArtifact, ClosureProviderObservation, closureIssue } from '../../scripts/utils/component-closure-model';
 import { deriveComponentClosureVerdict } from '../../scripts/utils/component-closure-verdict';
-import {
-  recomputePhaseEvidenceStaleness,
-  resolvePhaseEvidenceManifest,
-  writePhaseEvidenceManifest,
-} from '../../scripts/utils/phase-evidence-manifest';
-import { generateScriptReport } from '../../scripts/utils/report-generator';
-import { CheckResult, Phase } from '../../scripts/utils/types';
 import { clearSkillsIndexCache, resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
 import { checkCanonicalComponentClosure, writeCanonicalComponentClosure } from '../../scripts/check-component-closure';
 import { resolveComponentClosureInputs } from '../../scripts/utils/component-closure-inputs';
@@ -42,9 +34,13 @@ import { reconcileChangeUnitBlueprintRefs, acceptChangeUnitDecomposition, derive
 import { readChangeUnitDesignOwnership, validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
 import { deriveBlueprintDesignObligations } from '../../scripts/utils/component-blueprint-obligations';
 import { assembleKnowledge, renderKnowledge } from '../../scripts/utils/knowledge-context';
-import { prepareFeatureScopeCandidate, featureScopeCandidateFingerprint } from '../../scripts/utils/feature-track';
-import { freezeFeatureExecutionScope } from '../../scripts/utils/feature-execution-scope';
-import { blueprintRefAddress } from '../../scripts/utils/change-unit-model';
+import { blueprintRefAddress, type ChangeUnitArtifact } from '../../scripts/utils/change-unit-model';
+import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
+import { retainChangeUnitConstructionMapping } from '../../scripts/utils/blueprint-skill-projection';
+import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
+import { readWorkUnitConstructionEvidence, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
+import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
+import type { CaseResultV1 } from '../../scripts/utils/hylyre-result-protocol';
 
 interface UnitCaseResult { name: string; ok: boolean; error?: string }
 
@@ -76,16 +72,37 @@ function withProject(run: (projectRoot: string) => void, mutateBlueprint?: (blue
     prepareCompleteProject(projectRoot, mutateBlueprint);
     run(projectRoot);
   } finally {
+    assemblyObservations.delete(projectRoot);
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 
 /** MG 跨层链（mechanical-loop-closure）复用同一现场——唯一实现，不另造第二套夹具装配。 */
 export function prepareCompleteProject(projectRoot: string, mutateBlueprint?: (blueprint: BlueprintRecord) => void): void {
-  fs.mkdirSync(path.join(projectRoot, 'skills'), { recursive: true });
+  const buildProfile = path.join(projectRoot, 'build-profile.json5');
+  if (!fs.existsSync(buildProfile)) fs.writeFileSync(buildProfile, JSON.stringify({ app: { products: [{ name: 'phone' }] },
+    modules: [{ name: 'ledger', srcPath: './src/ledger' }, { name: 'checks', srcPath: './test/ledger' }] }));
   const blueprintFile = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
   const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
   mutateBlueprint?.(blueprint);
+  for (const view of asRecords(blueprint.design_views)) for (const flow of asRecords(view.runtime_data_flows)) {
+    if (!flow.contracts) {
+      const { design_ref: _derived, ...state } = runtimeConstruction(blueprint, { target: { id: flow.flow_id } });
+      flow.provenance = { source_ref: 'requirements/ledger.md#REQ-LEDGER-REFRESH', evidence_strength: 'authoritative' };
+      flow.contracts = { state_management: [state] };
+      flow.acceptance = { criteria: [{ id: 'AC-1', description: 'The reader observes the persisted ledger snapshot', priority: 'P1',
+        testable: true, expected_result: 'the committed snapshot is visible', ut_layer: 'unit', ut_focus: 'persisted snapshot',
+        linked_flow: 'ledger-refresh', linked_branch: 'success', verification_steps: ['test/ledger/closure.test.ts#verifyLedgerFlow'] }], boundaries: [] };
+      flow.use_cases = { schema_version: '2', use_cases: [{ id: 'ledger-refresh', coordinator: 'LedgerFeature.run',
+        ui_bindings: [], state_model: { phases: ['start', 'done'] },
+        branches: [{ id: 'success', scenario: 'persisted ledger snapshot is available', expected_phase_seq: ['start', 'done'], linked_acceptance: ['AC-1'] }] }] };
+    }
+  }
+  const current = YAML.parse(YAML.stringify(blueprint).replace(/test\/ledger\/closure\.test\.ts#(\w+)/g, (reference, symbol) => {
+    const caseId = assemblyCases.get(symbol);
+    return caseId ? `${ASSEMBLY_PLAN}#${caseId}` : reference;
+  })) as BlueprintRecord;
+  Object.assign(blueprint, current);
   const sourceFingerprint = fingerprintBlueprintSources(blueprint);
   for (const result of asRecords(blueprint.derived_results)) if (result.source_fingerprint === blueprint.source_fingerprint) result.source_fingerprint = sourceFingerprint;
   blueprint.source_fingerprint = sourceFingerprint;
@@ -104,7 +121,7 @@ export function prepareCompleteProject(projectRoot: string, mutateBlueprint?: (b
       invariant.evidence_refs = ['test/ledger/closure.test.ts#verifyPreservedInvariant'];
     }
     for (const predicate of asRecords(unit.target_predicates)) {
-      predicate.verification_refs = ['test/ledger/closure.test.ts#verifyChangeUnit'];
+      predicate.verification_refs = ['test/ledger/closure.test.ts#verifyChangeUnit', 'acceptance:AC-1'];
     }
     unit.verification_refs = ['test/ledger/closure.test.ts#verifyChangeUnit'];
     const safeState = asRecord(unit.safe_intermediate_state);
@@ -127,59 +144,34 @@ export function prepareCompleteProject(projectRoot: string, mutateBlueprint?: (b
     fs.writeFileSync(file, YAML.stringify(unit), 'utf8');
   }
   const loadedUnits = enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint');
-  for (const loaded of loadedUnits) configureFeature(projectRoot, loaded);
   for (const loaded of loadedUnits) {
     const unit = asChangeUnitArtifact(loaded.changeUnit);
-    writeTrustedEvidenceChain(projectRoot, deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id));
+    const feature = deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id);
+    retainChangeUnitConstructionMapping(unit, blueprint, fixtureConstructionMapping(unit));
+    fs.writeFileSync(loaded.canonicalPath, YAML.stringify(unit), 'utf8');
+    for (const name of ['contracts.yaml', 'use-cases.yaml']) fs.rmSync(featureFilePath(projectRoot, feature, name), { force: true });
   }
+  if (!assemblyObservations.has(projectRoot)) recordAssemblyObservations(projectRoot);
 }
 
-export function configureFeature(
-  projectRoot: string,
-  loaded: ReturnType<typeof enumerateCanonicalChangeUnits>[number],
-): void {
-    const unit = asChangeUnitArtifact(loaded.changeUnit);
-    const featureId = deriveChangeUnitFeatureId('ledger-app-blueprint', unit.change_unit_id);
-    const contractsFile = featureFilePath(projectRoot, featureId, 'contracts.yaml');
-    const template = fs.existsSync(contractsFile) ? contractsFile : path.join(BASE_PROJECT, 'doc/features/ledger-app-blueprint', unit.change_unit_id, 'contracts.yaml');
-    const contracts = YAML.parse(fs.readFileSync(template, 'utf8')) as BlueprintRecord;
-    contracts.change_unit = {
-      change_unit_ref: createChangeUnitRef(loaded),
-      predicate_mappings: unit.target_predicates.map(predicate => ({
-        predicate_id: predicate.predicate_id,
-        implementation_refs: ['src/ledger/ClosureFixture.ts#componentClosureCombination'],
-        test_refs: ['test/ledger/closure.test.ts#componentClosureCombination'],
-      })),
-      provide_mappings: unit.provides.map(provide => ({
-        provide_id: provide.provide_id,
-        implementation_refs: ['src/ledger/ClosureFixture.ts#componentClosureCombination'],
-        test_refs: ['test/ledger/closure.test.ts#componentClosureCombination'],
-      })),
-      design_ref_mappings: unit.design_refs.map(ref => ({
-        design_ref: ref,
-        implementation_refs: ['src/ledger/ClosureFixture.ts#componentClosureCombination'],
-        verification_refs: ['test/ledger/closure.test.ts#componentClosureCombination'],
-      })),
-    };
-    const flowRef = unit.design_refs.find(ref => ref.target.kind === 'flow');
-    contracts.state_management = flowRef ? [runtimeConstruction(projectRoot, flowRef)] : [];
-    fs.writeFileSync(contractsFile, YAML.stringify(contracts), 'utf8');
-    fs.writeFileSync(path.join(path.dirname(contractsFile), 'use-cases.yaml'), YAML.stringify({
-      schema_version: '2',
-      feature: featureId,
-      use_cases: [{
-        id: `${unit.change_unit_id}-runtime`,
-        coordinator: 'LedgerFeature.run',
-        ui_bindings: [],
-        state_model: { phases: ['initial-load', 'current', 'recovered'] },
-        branches: [{ id: 'success', when: 'authoritative state is current', expected_phase_seq: ['initial-load', 'current'], linked_acceptance: [] }],
-      }],
-    }), 'utf8');
+export function fixtureConstructionMapping(unit: ChangeUnitArtifact) {
+  const implementation = 'src/ledger/ClosureFixture.ts#componentClosureCombination';
+  const verification = 'test/ledger/closure.test.ts#componentClosureCombination';
+  return {
+    predicate_mappings: unit.target_predicates.map(predicate => ({
+      predicate_id: predicate.predicate_id, implementation_refs: [implementation], test_refs: [verification],
+    })),
+    provide_mappings: unit.provides.map(provide => ({
+      provide_id: provide.provide_id, implementation_refs: [implementation], test_refs: [verification],
+    })),
+    design_ref_mappings: unit.design_refs.map(design_ref => ({
+      design_ref, implementation_refs: [implementation], verification_refs: [verification],
+    })),
+  };
 }
 
-function runtimeConstruction(projectRoot: string, flowRef: unknown): BlueprintRecord {
+export function runtimeConstruction(blueprint: BlueprintRecord, flowRef: unknown): BlueprintRecord {
   const ref = flowRef as { target: { id: string } };
-  const blueprint = YAML.parse(fs.readFileSync(componentBlueprintPath(projectRoot, 'ledger-app-blueprint'), 'utf8')) as BlueprintRecord;
   const runtime = asRecords(blueprint.design_views).find(view => view.view_id === 'runtime')!;
   const flow = asRecords(runtime.runtime_data_flows).find(item => item.flow_id === ref.target.id);
   if (!flow) {
@@ -215,49 +207,47 @@ function runtimeConstruction(projectRoot: string, flowRef: unknown): BlueprintRe
 }
 
 const EVIDENCE_SOURCE_REF = 'test/ledger/closure.test.ts';
+const ASSEMBLY_PLAN = 'test/ledger/assembly.md';
 const EXECUTABLE_EVIDENCE_CHECKS = Object.entries(closureEvidenceChecks)
   .filter((entry): entry is [string, () => boolean] => typeof entry[1] === 'function')
   .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+const assemblyCases = new Map(EXECUTABLE_EVIDENCE_CHECKS.map(([name], index) => [name, `TC-${String(index + 1).padStart(3, '0')}`]));
 
-function writeTrustedEvidenceChain(
-  projectRoot: string,
-  featureId: string,
-  failedSymbol?: string,
-): void {
-  for (const phase of ['ut', 'testing'] as const) {
-    const checks: CheckResult[] = EXECUTABLE_EVIDENCE_CHECKS.map(([symbol, execute]) => {
-      let passed = false;
-      try { passed = execute() === true; } catch { passed = false; }
-      if (symbol === failedSymbol) passed = false;
-      return {
-        id: symbol,
-        category: 'traceability',
-        description: `Execute ${EVIDENCE_SOURCE_REF}#${symbol}`,
-        severity: 'BLOCKER',
-        status: passed ? 'PASS' : 'FAIL',
-        details: passed ? 'Executed by the fixture harness and passed.' : 'Executed by the fixture harness and failed.',
-        affected_files: [EVIDENCE_SOURCE_REF],
-      };
-    });
-    generateScriptReport('', phase as Phase, featureId, projectRoot, checks);
-    const receiptPath = featureFilePath(projectRoot, featureId, path.join(phase, 'phase-completion-receipt.md'));
-    fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
-    fs.writeFileSync(receiptPath, `feature: ${featureId}\nphase: ${phase}\n`, 'utf8');
-    const manifest = resolvePhaseEvidenceManifest({
-      projectRoot,
-      feature: featureId,
-      phase: phase as Phase,
-      extraInputs: [EVIDENCE_SOURCE_REF],
-    });
-    const written = writePhaseEvidenceManifest(projectRoot, manifest);
-    writeReceiptManifestPointer(
-      projectRoot,
-      featureId,
-      phase,
-      path.relative(projectRoot, written.absPath).split(path.sep).join('/'),
-      written.sha256,
-    );
-  }
+const assemblyObservations = new Map<string, NonNullable<ComponentClosureEvaluationOptions['constructionEvidence']>>();
+
+function recordAssemblyObservations(projectRoot: string, failedSymbol?: string): void {
+  const unit = runWorkUnitFixture(projectRoot, 'ledger-app-blueprint', failedSymbol ? 'assembly-failed' : 'assembly-current');
+  const passedCases = EXECUTABLE_EVIDENCE_CHECKS.flatMap(([symbol, execute]) => {
+    try { return symbol !== failedSymbol && execute() === true ? [symbol] : []; }
+    catch { return []; }
+  });
+  const golden = JSON.parse(fs.readFileSync(path.resolve(__dirname,
+    '../fixtures/hylyre-contracts-0.4-p0/contracts/golden/case/valid/all-passed.json'), 'utf8')) as CaseResultV1;
+  const cases = passedCases.map(symbol => ({ ...structuredClone(golden), id: assemblyCases.get(symbol)! }));
+  const plan = '## 测试用例\n\n| 用例编号 | 用例名称 | 测试步骤 | 预期结果 |\n| --- | --- | --- | --- |\n'
+    + [...assemblyCases].map(([symbol, id]) => `| ${id} | ${symbol} | {"wait_for":{"by_id":"tab_wallet","timeout":3}} | 当前组合可观察 |`).join('\n');
+  fs.writeFileSync(path.join(projectRoot, ASSEMBLY_PLAN), plan, 'utf8');
+  const archive = 'build/assembled.hap';
+  fs.mkdirSync(path.dirname(path.join(projectRoot, archive)), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, archive), 'component assembly fixture');
+  const output = recordFixtureTool(unit, 'assembly-unit-tests', 'ut', { passedCases }, true, [EVIDENCE_SOURCE_REF], undefined, {
+    tests: [EVIDENCE_SOURCE_REF],
+    checks: original => [{ id: 'request_ut_native', status: 'PASS', affected_files: [original],
+      structured: { request_ut_sources: [{ file: EVIDENCE_SOURCE_REF, cases: passedCases }] } }],
+  });
+  const device = recordFixtureTool(unit, 'assembly-device-cases', 'testing', { cases }, true, [EVIDENCE_SOURCE_REF, ASSEMBLY_PLAN], archive, {
+    plan: ASSEMBLY_PLAN, checks: original => cases.map(item => ({ id: 'request_device_native', status: 'PASS', affected_files: [original],
+      structured: { request_device_case: { tc_id: item.id }, request_device_case_source: { test_plan: ASSEMBLY_PLAN, original } } })),
+  });
+  const evidence = readWorkUnitConstructionEvidence(projectRoot, unit.feature, unit.runId)!;
+  const result: WorkUnitEvidenceResult = {
+    expectation: { source_ref: 'requirements/ledger.md', initial_state: 'ledger is ready', action: 'execute ledger integration tests',
+      expected_result: 'passed case observations', close_condition: 'read named passing results' },
+    status: 'satisfied', actual: 'ledger tests executed', evidence: [output + '#/passedCases',
+      ...cases.map((_, index) => device + `#/cases/${index}/steps/1/outcome/observation/facts/observed_present`)],
+  };
+  // This fixture isolates closure projection. The independent run and handback are exercised end to end in work-unit-completion.
+  assemblyObservations.set(projectRoot, { ...evidence, ...resolveCurrentDisposition({ endpoint: 'request', phases: [] }), combinationResults: [result] });
 }
 
 function provider(
@@ -271,14 +261,13 @@ function provider(
   });
 }
 
-function evaluationOptions(state: 'VALID' | 'INCOMPLETE' | 'INVALID' | 'ABSENT' = 'VALID'): ComponentClosureEvaluationOptions {
+export function evaluationOptions(state: 'VALID' | 'INCOMPLETE' | 'INVALID' | 'ABSENT' = 'VALID', projectRoot?: string): ComponentClosureEvaluationOptions {
   return {
     evaluatedAt: FIXED_TIME,
+    ...(projectRoot && assemblyObservations.has(projectRoot) ? { constructionEvidence: assemblyObservations.get(projectRoot) } : {}),
     observeCompletion: (_root, unit) => ({
       state,
       featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id),
-      expectedTrack: 'default',
-      expectedChain: ['ut', 'testing'],
       reasons: state === 'VALID' ? [] : [`fixture-${state.toLowerCase()}`],
     }),
   };
@@ -290,12 +279,6 @@ function expectIssue(issues: Array<{ id: string }>, id: string): void {
 
 /** 蓝图升一个 admitted revision（同 component-design-handoff 的做法）。 */
 function bumpClosureBlueprint(projectRoot: string, mutate?: (blueprint: BlueprintRecord) => void): void {
-  for (const loaded of enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint')) {
-    const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', String(loaded.changeUnit.change_unit_id));
-    const prepared = prepareFeatureScopeCandidate({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'), feature,
-      completionTarget: 'request', requestedResults: ['contracts'], requestedPhases: ['plan'], requirement: '核验已有施工契约' });
-    freezeFeatureExecutionScope({ projectRoot, feature, scope: prepared.scope, candidateFingerprint: featureScopeCandidateFingerprint(projectRoot, feature) });
-  }
   const file = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
   const blueprint = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
   blueprint.revision = Number(blueprint.revision) + 1;
@@ -311,16 +294,19 @@ function writeClosure(projectRoot: string, closure: ComponentClosureArtifact): v
   fs.writeFileSync(path.join(path.dirname(yamlPath), 'component-closure.md'), renderComponentClosureMarkdown(closure, hash), 'utf8');
 }
 
-function mutateFeatureContracts(
-  projectRoot: string,
-  changeUnitId: string,
-  mutate: (contracts: BlueprintRecord) => void,
-): void {
-  const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', changeUnitId);
-  const file = featureFilePath(projectRoot, feature, 'contracts.yaml');
-  const contracts = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
-  mutate(contracts);
-  fs.writeFileSync(file, YAML.stringify(contracts), 'utf8');
+function mutateCanonicalUnit(projectRoot: string, changeUnitId: string, mutate: (unit: BlueprintRecord) => void): void {
+  const loaded = enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').find(unit => unit.changeUnit.change_unit_id === changeUnitId)!;
+  const unit = YAML.parse(fs.readFileSync(loaded.canonicalPath, 'utf8')) as BlueprintRecord;
+  mutate(unit);
+  fs.writeFileSync(loaded.canonicalPath, YAML.stringify(unit), 'utf8');
+}
+
+function mutateRuntimeFlow(projectRoot: string, mutate: (flow: BlueprintRecord) => void): void {
+  const file = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
+  const blueprint = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
+  const runtime = asRecords(blueprint.design_views).find(view => view.view_id === 'runtime')!;
+  mutate(asRecords(runtime.runtime_data_flows)[0]);
+  fs.writeFileSync(file, YAML.stringify(blueprint), 'utf8');
 }
 
 /** 复用生产 closure 现场；可独立运行知识归位返修，不重跑无关 closure 用例。 */
@@ -329,7 +315,7 @@ export function knowledgePlacementRoundtrip(): void {
       const asset = path.join(projectRoot, 'doc', 'architecture.yaml');
       const original = fs.readFileSync(asset, 'utf8');
       fs.rmSync(asset);
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_knowledge_unresolved');
       assert(evaluated.closure.verdict === 'FAIL', '缺失知识真源意外放行');
       // writer 恢复真实结论，再由 P1 owner 补精确引用；不让 closure 写上游。
@@ -339,22 +325,20 @@ export function knowledgePlacementRoundtrip(): void {
         decision.knowledge_refs = [...asStrings(decision.knowledge_refs), 'doc/architecture.yaml#decision:knowledge-placed'];
       });
       const units = enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint');
-      const contracts = units.map(unit => featureFilePath(projectRoot, deriveChangeUnitFeatureId('ledger-app-blueprint', String(unit.changeUnit.change_unit_id)), 'contracts.yaml'));
-      const bytes = contracts.map(file => fs.readFileSync(file));
+      const mappings = units.map(unit => clone(unit.changeUnit.construction_mapping));
       const preparation = reconcileChangeUnitBlueprintRefs(projectRoot, 'ledger-app-blueprint');
       assert(preparation.bumped.length === units.length && preparation.skipped.length === 0, JSON.stringify(preparation));
       units.forEach(unit => assert(!fs.readFileSync(unit.canonicalPath).equals(unit.bytes), '合法 CU 指针未升版'));
-      contracts.forEach((file, i) => assert(fs.readFileSync(file).equals(bytes[i]), '无法安全刷新时施工契约字节改变'));
-      // 责任阶段丢弃当前施工输入并重建；历史完成记录、报告和证据不动。
-      contracts.forEach(file => fs.rmSync(file));
-      for (const unit of enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint')) configureFeature(projectRoot, unit);
+      enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').forEach((unit, index) => {
+        assert(JSON.stringify(unit.changeUnit.construction_mapping) === JSON.stringify(mappings[index]), '知识修订改写了施工映射');
+      });
       const placed = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', { evaluatedAt: FIXED_TIME });
       assert(!placed.issues.some(item => item.id.startsWith('component_closure_knowledge_')), placed.issues.map(item => item.id).join(','));
       const configFile = path.join(projectRoot, 'framework.config.json');
       const config = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};
       config.paths = { ...config.paths, architecture_md: 'doc/architecture.yaml' }; fs.writeFileSync(configFile, JSON.stringify(config));
       const { clearFrameworkConfigCache } = require('../../config') as typeof import('../../config'); clearFrameworkConfigCache();
-      assert(renderKnowledge(assembleKnowledge({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'), phase: 'plan' })).includes('decision:knowledge-placed'), '新任务未读取归位后的原文');
+      assert(renderKnowledge(assembleKnowledge({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'), skill: 'component-design' })).includes('decision:knowledge-placed'), '新任务未读取归位后的原文');
     });
 }
 
@@ -363,7 +347,11 @@ export function runAll(): UnitCaseResult[] {
   results.push(test('design ownership: root-only multi-CU proposals return all missing claims before acceptance and close after author selection', () => {
     withProject(projectRoot => {
       const loaded = enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint');
-      const candidates = loaded.map(unit => ({ providerId: 'consumer-validated-decomposition', artifact: clone(asChangeUnitArtifact(unit.changeUnit)) }));
+      const candidates = loaded.map(unit => {
+        const artifact = clone(asChangeUnitArtifact(unit.changeUnit));
+        delete artifact.construction_mapping;
+        return { providerId: 'consumer-validated-decomposition', artifact };
+      });
       const originalRefs = new Map(candidates.map(candidate => [candidate.artifact.change_unit_id, clone(candidate.artifact.design_refs)]));
       for (const candidate of candidates) candidate.artifact.design_refs = candidate.artifact.design_refs.filter(ref => !['relation', 'decision', 'contract'].includes(ref.target.kind));
       for (const unit of loaded) fs.unlinkSync(unit.canonicalPath);
@@ -384,7 +372,7 @@ export function runAll(): UnitCaseResult[] {
       const ready = deriveDesignPreparationReadiness(projectRoot, 'ledger-app-blueprint');
       assert(ready.ready && !ready.ownershipIssues.length, JSON.stringify(ready));
       prepareCompleteProject(projectRoot);
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(!evaluated.issues.some(issue => issue.id === 'component_closure_design_unconsumed'), JSON.stringify(evaluated.issues));
       const anchorRows = evaluated.closure.coverage_rows.filter(row => row.evidence_level !== 'fact' && ['cross_view_relation', 'design_decision', 'authority_contract'].includes(row.kind));
       assert(anchorRows.length === 4 && anchorRows.every(row => row.observation === 'covered'
@@ -396,11 +384,11 @@ export function runAll(): UnitCaseResult[] {
       successor.design_refs = successor.design_refs.filter(ref => ref.target.kind !== 'relation');
       assert(readChangeUnitDesignOwnership(projectRoot, 'ledger-app-blueprint', [successor]).some(issue => issue.message.includes('relation:domain-owned-by-module')),
         'a prospective exact superseder cannot borrow ownership from the unit it retires');
-      mutateFeatureContracts(projectRoot, 'ledger-refresh', contracts => {
-        const sidecar = asRecord(contracts.change_unit)!;
-        sidecar.design_ref_mappings = asRecords(sidecar.design_ref_mappings).filter(mapping => asRecord(asRecord(mapping.design_ref)?.target)?.kind !== 'relation');
+      mutateCanonicalUnit(projectRoot, 'ledger-refresh', unit => {
+        const mapping = asRecord(unit.construction_mapping)!;
+        mapping.design_ref_mappings = asRecords(mapping.design_ref_mappings).filter(row => asRecord(row.design_ref)?.kind !== 'relation');
       });
-      const missingMap = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const missingMap = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(missingMap.closure.coverage_rows.filter(row => row.kind === 'cross_view_relation').every(row => row.observation !== 'covered'),
         'an owner without its required Feature design mappings cannot borrow another owner or pass coverage');
     });
@@ -435,7 +423,7 @@ export function runAll(): UnitCaseResult[] {
   }));
   results.push(test('P4 production obligation IDs encode original non-ASCII trigger labels without renaming blueprint data', () => {
     withProject(projectRoot => {
-      const inputs = resolveComponentClosureInputs(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const inputs = resolveComponentClosureInputs(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       const rows = deriveComponentClosureObligations(inputs);
       assert(rows.every(row => /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(row.obligation_id)), JSON.stringify(rows.map(row => row.obligation_id)));
       const original = rows.filter(row => row.kind === 'runtime_trigger' && row.blueprint_refs.some(ref => ref.includes('用户')));
@@ -456,42 +444,47 @@ export function runAll(): UnitCaseResult[] {
     ], blueprint);
     assert(result.gaps.length === 2 && result.gaps.every(gap => gap.owner === 'ledger-team' && gap.route === 'resolve_authority_or_risk'), JSON.stringify(result.gaps));
   }));
-  results.push(test('P4 a21473 natural-language acceptance steps retain intent and use executed construction evidence; explicit bad refs still reject', () => {
+  results.push(test('natural-language acceptance keeps its wording and a missing explicit case cannot borrow another result', () => {
+    const words = '填写金额并保存，重新打开列表核实持久化结果';
+    const criterion = { id: 'AC-2', description: '填写金额并保存', priority: 'P1', testable: true,
+      expected_result: '列表呈现保存值', ut_layer: 'unit', ut_focus: '列表呈现保存值', verification_steps: [words] };
     withProject(projectRoot => {
       const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-      const file = featureFilePath(projectRoot, feature, 'acceptance.yaml');
-      const acceptance = { feature, source: 'unit fixture acceptance', version: '1', criteria: [{ id: 'AC-HUMAN',
-        description: '填写金额并保存', priority: 'P1', testable: true, expected_result: '列表呈现保存值', ut_layer: 'device', device_focus: '列表呈现保存值',
-        verification_steps: ['填写金额并保存，重新打开列表核实持久化结果'] }], boundaries: [] };
-      const id = acceptance.criteria[0].id;
-      fs.writeFileSync(file, YAML.stringify(acceptance)); writeTrustedEvidenceChain(projectRoot, feature);
-      const first = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
-      const row = first.closure.coverage_rows.find(item => item.obligation_id === `obligation:feature-acceptance:${feature}:${id}`);
+      const first = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
+      const row = first.closure.coverage_rows.find(item => item.obligation_id === `obligation:feature-acceptance:${feature}:AC-2`);
       assert(row?.observation === 'covered' && row.evidence_identities.length > 0, JSON.stringify(row));
-      assert(YAML.parse(fs.readFileSync(file, 'utf8')).criteria[0].verification_steps[0] === acceptance.criteria[0].verification_steps[0], '原验收步骤不改写为机器证据');
-      acceptance.criteria[0].verification_steps = ['test/ledger/closure.test.ts#missingSpecificExecution'];
-      fs.writeFileSync(file, YAML.stringify(acceptance)); writeTrustedEvidenceChain(projectRoot, feature);
-      const second = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
-      const rejected = second.closure.coverage_rows.find(item => item.obligation_id === `obligation:feature-acceptance:${feature}:${id}`);
-      assert(rejected?.observation !== 'covered', 'explicit missing execution cannot borrow generic mapping evidence');
+      const file = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
+      const blueprint = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
+      const owner = asChangeUnitArtifact(enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').find(item => item.changeUnit.change_unit_id === 'ledger-refresh')!.changeUnit);
+      const target = asRecord(resolveBlueprintTarget(blueprint, owner.design_refs[0].target))!;
+      const rowInput = asRecords(asRecord(target.acceptance)?.criteria).find(item => item.id === 'AC-2')!;
+      assert(asStrings(rowInput.verification_steps)[0] === words, '当前读取改写了用户原文');
+      rowInput.verification_steps = ['test/ledger/closure.test.ts#missingSpecificExecution'];
+      fs.writeFileSync(file, YAML.stringify(blueprint), 'utf8');
+      const second = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
+      const missing = second.closure.coverage_rows.find(item => item.obligation_id === row.obligation_id);
+      assert(missing?.observation !== 'covered', '无实证的指定用例借用了其它检查');
+    }, blueprint => {
+      const logical = asRecords(blueprint.design_views).find(view => view.view_id === 'logical')!;
+      const target = asRecords(logical.nodes).find(node => node.node_id === 'ledger-domain')!;
+      target.provenance = { source_ref: 'requirements/ledger.md#REQ-LEDGER-REFRESH', evidence_strength: 'authoritative' };
+      target.acceptance = { feature: deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh'), source: '真实场景', version: '1', criteria: [criterion], boundaries: [] };
     });
   }));
 
   results.push(test('complete multi-CU fixture reconstructs deterministic Component closure', () => {
     withProject(projectRoot => {
-      const first = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
-      const second = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const first = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
+      const second = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(first.issues.length === 0, first.issues.map(issue => `${issue.id}:${issue.message}`).join('\n'));
       assert(first.closure.verdict === 'PASS_WITH_DEGRADATION', `unexpected verdict=${first.closure.verdict}`);
       assert(JSON.stringify(first.closure) === JSON.stringify(second.closure), '相同规范化输入未得到确定性 closure');
       assert(first.closure.inputs.change_units.length === 4, '未枚举完整 canonical CU 集');
       assert(first.closure.coverage_rows.some(row => row.kind === 'runtime_flow' && row.observation === 'covered'), 'runtime flow 未闭合');
-      const featureId = first.closure.inputs.features[0].feature_id;
-      assert(recomputePhaseEvidenceStaleness(projectRoot, featureId, ['ut', 'testing']).every(item => item.verdict === 'fresh'), '正向 fixture 未经过既有 receipt/manifest freshness verifier');
       assert(first.closure.provider_observations.some(providerObservation => providerObservation.observations.some(observation => observation.status === 'current')), '真实执行报告未形成 current Provider observation');
       writeClosure(projectRoot, first.closure);
       const loaded = loadCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint');
-      const validated = validateComponentClosure(loaded.closure, projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const validated = validateComponentClosure(loaded.closure, projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(validated.issues.length === 0, validated.issues.map(issue => `${issue.id}@${issue.path}:${issue.message}`).join('\n'));
     });
   }));
@@ -501,7 +494,7 @@ export function runAll(): UnitCaseResult[] {
   // ---------------------------------------------------------------------------
   results.push(test('M7: a single-CU workspace closes with an empty cross-CU assembly edge set', () => {
     withProject(projectRoot => {
-      const multi = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const multi = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(multi.closure.inputs.change_units.length === 4, '前提：基线是多 CU');
 
       // 只保留 current slice 的那个 CU：模拟"一项正式需求只分解出一个 Change Unit"
@@ -512,7 +505,7 @@ export function runAll(): UnitCaseResult[] {
         }
       }
 
-      const single = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const single = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(single.closure.inputs.change_units.length === 1, `单 CU 枚举失败：${single.closure.inputs.change_units.length}`);
       // 跨单元组装边为空集是合法结论，不得因此失败
       assert(
@@ -535,7 +528,7 @@ export function runAll(): UnitCaseResult[] {
       // 同一投影、同一 schema：写出后仍由同一 validator 复验
       writeClosure(projectRoot, single.closure);
       const loaded = loadCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint');
-      const validated = validateComponentClosure(loaded.closure, projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const validated = validateComponentClosure(loaded.closure, projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(
         !validated.issues.some(issue => issue.id === 'component_closure_schema_invalid'),
         '单 CU closure 未通过同一 canonical schema',
@@ -547,13 +540,13 @@ export function runAll(): UnitCaseResult[] {
   results.push(test('M7: verified_unchanged view nodes create no construction obligations', () => {
     const seen: { changedOwners: number; unchangedOwners: number } = { changedOwners: -1, unchangedOwners: -1 };
     withProject(projectRoot => {
-      const changed = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const changed = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       seen.changedOwners = changed.closure.coverage_rows
         .filter(row => row.kind === 'blueprint_target_node' && row.blueprint_refs.some(ref => ref.startsWith('view:development/')))
         .length;
     });
     withProject(projectRoot => {
-      const unchanged = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const unchanged = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       seen.unchangedOwners = unchanged.closure.coverage_rows
         .filter(row => row.kind === 'blueprint_target_node' && row.blueprint_refs.some(ref => ref.startsWith('view:development/')))
         .length;
@@ -584,7 +577,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('production --write entry atomically materializes YAML, hashes it, derives full review Markdown, then revalidates', () => {
     withProject(projectRoot => {
-      const result = writeCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const result = writeCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(result.issues.length === 0, result.issues.map(issue => `${issue.id}:${issue.message}`).join('\n'));
       assert(fs.existsSync(componentClosurePath(projectRoot, 'ledger-app-blueprint')), 'canonical closure YAML 未生成');
       const markdownPath = path.join(path.dirname(componentClosurePath(projectRoot, 'ledger-app-blueprint')), 'component-closure.md');
@@ -597,14 +590,14 @@ export function runAll(): UnitCaseResult[] {
         'Needed by',
         'closure_artifact_sha256',
       ]) assert(markdown.includes(expected), `评审投影缺 ${expected}`);
-      const checked = checkCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const checked = checkCanonicalComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(checked.issues.length === 0, checked.issues.map(issue => issue.id).join(', '));
     });
   }));
 
   results.push(test('closure loader binds path, YAML and blueprint ref component identity', () => {
     withProject(projectRoot => {
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       const tampered = clone(evaluated.closure);
       tampered.component_blueprint_ref.component_id = 'foreign';
       writeClosure(projectRoot, tampered);
@@ -630,13 +623,13 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('local requirement byte change is caught by P1 and changes existing P3 input fingerprint without a new fingerprint kind', () => {
     withProject(projectRoot => {
-      const before = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure.input_fingerprint;
+      const before = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure.input_fingerprint;
       const requirementFile = path.join(projectRoot, 'requirements', 'ledger.md');
       fs.appendFileSync(requirementFile, '\nAdditional current-scope constraint.\n', 'utf8');
       const blueprintFile = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
       const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
       expectIssue(validateComponentBlueprint(blueprint, { projectRoot, canonicalPath: blueprintFile }), 'blueprint_current_scope_source_hash_mismatch');
-      const after = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const after = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       assert(after.input_fingerprint !== before, '来源原始字节变化未进入既有 P3 input_fingerprint');
       assert(Object.keys(after).every(key => key !== 'traceability_fingerprint'), '错误新增 traceability fingerprint');
     });
@@ -644,7 +637,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('mapping-only change preserves source_fingerprint but stales closure input fingerprint', () => {
     withProject(projectRoot => {
-      const before = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const before = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       const blueprintFile = componentBlueprintPath(projectRoot, 'ledger-app-blueprint');
       const blueprint = YAML.parse(fs.readFileSync(blueprintFile, 'utf8')) as BlueprintRecord;
       const sourceFingerprint = blueprint.source_fingerprint;
@@ -652,7 +645,7 @@ export function runAll(): UnitCaseResult[] {
       trace.blueprint_refs = ['view:runtime/flow:ledger-refresh-flow'];
       blueprint.revision = Number(blueprint.revision) + 1;
       prepareCompleteProject(projectRoot, current => Object.assign(current, blueprint));
-      const after = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const after = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       assert(after.component_blueprint_ref.source_fingerprint === sourceFingerprint, 'mapping 错误混入 source_fingerprint');
       assert(after.input_fingerprint !== before.input_fingerprint, 'mapping 变化未使 P3 input_fingerprint 变化');
     });
@@ -660,20 +653,20 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('coverage full-row recomputation rejects swapped owner and unrelated evidence', () => {
     withProject(projectRoot => {
-      const expected = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const expected = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       const swapped = clone(expected);
       const row = swapped.coverage_rows.find(item => item.owner_change_unit_ids.length > 1)!;
       row.owner_change_unit_ids = [row.owner_change_unit_ids[0]];
-      expectIssue(validateComponentClosure(swapped, projectRoot, 'ledger-app-blueprint', evaluationOptions()).issues, 'component_closure_coverage_mismatch');
+      expectIssue(validateComponentClosure(swapped, projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).issues, 'component_closure_coverage_mismatch');
       const unrelated = clone(expected);
       unrelated.coverage_rows[0].evidence_identities = ['feature:valid-but-unrelated/evidence'];
-      expectIssue(validateComponentClosure(unrelated, projectRoot, 'ledger-app-blueprint', evaluationOptions()).issues, 'component_closure_coverage_mismatch');
+      expectIssue(validateComponentClosure(unrelated, projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).issues, 'component_closure_coverage_mismatch');
     });
   }));
 
   results.push(test('every authored closure field diverging from recomputation is caught, and stale input fingerprint cannot pass', () => {
     withProject(projectRoot => {
-      const expected = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const expected = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       const fieldBreaks: Array<{ field: keyof ComponentClosureArtifact; issue: string; tamper: (closure: ComponentClosureArtifact) => void }> = [
         {
           field: 'component_blueprint_ref', issue: 'component_closure_blueprint_binding_mismatch',
@@ -704,7 +697,7 @@ export function runAll(): UnitCaseResult[] {
       const tampered = clone(expected);
       for (const { tamper } of fieldBreaks) tamper(tampered);
       tampered.input_fingerprint = 'sha256:' + '0'.repeat(64);
-      const { issues } = validateComponentClosure(tampered, projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const { issues } = validateComponentClosure(tampered, projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       for (const { issue, field } of fieldBreaks) {
         assert(issues.some(row => row.id === issue && row.path === '$.' + field), issue + ' missing for ' + field);
       }
@@ -715,7 +708,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('current blueprint design decision without any CU or combination owner fails cross-view closure', () => {
     withProject(projectRoot => {
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_design_unconsumed');
       assert(evaluated.closure.verdict === 'FAIL', '无 owner 的蓝图设计决策未使 closure 失败');
     }, blueprint => {
@@ -740,8 +733,7 @@ export function runAll(): UnitCaseResult[] {
       bypassRef.target = { kind: 'blueprint', id: String(blueprint.blueprint_id) };
       cu.design_refs = [...asRecords(cu.design_refs), bypassRef];
       fs.writeFileSync(cuFile, YAML.stringify(cu), 'utf8');
-      prepareCompleteProject(projectRoot);
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_design_bypass');
       assert(evaluated.closure.verdict === 'FAIL', '绕过 obligation 粒度的设计地址未使 closure 失败');
     });
@@ -749,7 +741,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('Provider cannot cover rows with an unrequested same-feature or completion-like observation', () => {
     withProject(projectRoot => {
-      const options = evaluationOptions();
+      const options = evaluationOptions('VALID', projectRoot);
       options.evidenceProviders = [
         (_root, _inputs, _requested) => ({
           provider_id: 'automated-construction-evidence',
@@ -768,29 +760,24 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('valid file symbol and hash without a matching successful report cannot cover closure', () => {
     withProject(projectRoot => {
-      for (const loaded of enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint')) {
-        const unit = asChangeUnitArtifact(loaded.changeUnit);
-        writeTrustedEvidenceChain(
-          projectRoot,
-          deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id),
-          'componentClosureCombination',
-        );
-      }
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const missingSymbol = 'verifyConsumerRefresh';
+      const authorityRef = `${ASSEMBLY_PLAN}#${assemblyCases.get(missingSymbol)}`;
+      const current = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
+      assert(current.closure.provider_observations.some(provider => provider.observations.some(item => item.authority_ref === authorityRef && item.status === 'current')),
+        '对照未成功读取指定用例');
+      recordAssemblyObservations(projectRoot, missingSymbol);
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(evaluated.closure.verdict === 'FAIL', '只有当前文件/symbol/hash、但匹配执行报告失败时仍被覆盖');
-      const affected = evaluated.closure.coverage_rows.filter(row => row.evidence_identities.some(identity => {
-        const payload = parseClosureEvidenceIdentity(identity);
-        return payload?.authority_ref.endsWith('#componentClosureCombination');
-      }));
-      assert(affected.length > 0, '反例未命中 componentClosureCombination identity');
-      assert(affected.every(row => row.observation !== 'covered'), '失败报告仍被默认 Provider 自证为 covered');
+      assert(!evaluated.closure.provider_observations.some(provider => provider.observations.some(item => item.authority_ref === authorityRef && item.status === 'current')),
+        '失败用例被错误签为已验证');
+      expectIssue(evaluated.issues, 'component_closure_runtime_edge_evidence_missing');
     });
   }));
 
   for (const state of ['INCOMPLETE', 'INVALID', 'ABSENT'] as const) {
     results.push(test(`${state} completion remains distinct and cannot close Component`, () => {
       withProject(projectRoot => {
-        const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions(state));
+        const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions(state, projectRoot));
         assert(evaluated.closure.verdict === 'FAIL', `${state} completion 意外放行`);
         expectIssue(evaluated.issues, `component_closure_completion_${state.toLowerCase()}`);
       });
@@ -860,7 +847,6 @@ export function runAll(): UnitCaseResult[] {
     unit.supersedes = createChangeUnitRef(target);
     edit?.(unit);
     fs.writeFileSync(file, YAML.stringify(unit), 'utf8');
-    configureFeature(projectRoot, enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').find(item => item.changeUnit.change_unit_id === id)!);
   };
   const unitsById = (projectRoot: string) => new Map(enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').map(item => [String(item.changeUnit.change_unit_id), item]));
 
@@ -923,11 +909,9 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('missing cross-CU combination evidence fails despite VALID individual completion', () => {
     withProject(projectRoot => {
-      const consumerFeature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-consumer');
-      const file = featureFilePath(projectRoot, consumerFeature, 'contracts.yaml');
-      const contracts = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
-      const section = asRecord(contracts.change_unit)!;
-      for (const mapping of [
+      mutateCanonicalUnit(projectRoot, 'ledger-consumer', unit => {
+        const section = asRecord(unit.construction_mapping)!;
+        for (const mapping of [
         ...asRecords(section.predicate_mappings),
         ...asRecords(section.provide_mappings),
         ...asRecords(section.design_ref_mappings),
@@ -940,8 +924,8 @@ export function runAll(): UnitCaseResult[] {
           mapping.verification_refs = ['test/ledger/closure.test.ts#alternateComponentClosure'];
         }
       }
-      fs.writeFileSync(file, YAML.stringify(contracts), 'utf8');
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      });
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(evaluated.closure.verdict === 'FAIL', '独立 completion 误替代组合证据');
       expectIssue(evaluated.issues, 'component_closure_dependency_assembly_unverified');
     });
@@ -949,12 +933,8 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('runtime flow must be constructed in every owning Feature state_management', () => {
     withProject(projectRoot => {
-      const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-recovery');
-      const file = featureFilePath(projectRoot, feature, 'contracts.yaml');
-      const contracts = YAML.parse(fs.readFileSync(file, 'utf8')) as BlueprintRecord;
-      contracts.state_management = [];
-      fs.writeFileSync(file, YAML.stringify(contracts), 'utf8');
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      mutateRuntimeFlow(projectRoot, flow => { asRecord(flow.contracts)!.state_management = []; });
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_runtime_flow_unconstructed');
       assert(evaluated.closure.verdict === 'FAIL', 'runtime 施工断链意外放行');
     });
@@ -962,7 +942,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('runtime local objects derive distinct mapping and evidence identities instead of one flow placeholder', () => {
     withProject(projectRoot => {
-      const closure = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const closure = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       const rows = closure.coverage_rows.filter(row => ['runtime_mutation', 'runtime_publication', 'runtime_subscription', 'runtime_consumer'].includes(row.kind));
       assert(rows.length === 4, `runtime local rows=${rows.length}`);
       assert(new Set(rows.flatMap(row => row.feature_mapping_refs)).size >= 4, 'runtime local objects 仍复用同一 flow mapping');
@@ -973,7 +953,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('read-only initial-load flow derives no fake mutation/publication/subscription obligations', () => {
     withProject(projectRoot => {
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(evaluated.issues.length === 0, evaluated.issues.map(issue => issue.id).join(', '));
       assert(!evaluated.closure.coverage_rows.some(row => ['runtime_mutation', 'runtime_publication', 'runtime_subscription'].includes(row.kind)), 'read-only flow 被强造写入/发布/订阅义务');
     }, blueprint => {
@@ -990,20 +970,21 @@ export function runAll(): UnitCaseResult[] {
   }));
 
   for (const runtimeBreak of [
-    { id: 'missing-initial-load', mutate: (state: BlueprintRecord) => { delete asRecords(state.consumers)[0].initial_load_ref; } },
+    { id: 'missing-initial-load', mutate: (state: BlueprintRecord) => { asRecords(state.consumers)[0].initial_load_ref = 'initial-load:absent'; } },
     { id: 'propagation', mutate: (state: BlueprintRecord) => { asRecords(state.mutations)[0].publication_ref = 'publication:not-real'; } },
-    { id: 'late-snapshot', mutate: (state: BlueprintRecord) => { delete asRecords(state.subscriptions)[0].replay_or_snapshot; } },
-    { id: 'persistence-recovery', mutate: (state: BlueprintRecord) => { delete asRecords(state.mutations)[0].recovery_ref; } },
-    { id: 'subscription-cleanup', mutate: (state: BlueprintRecord) => { delete asRecords(state.subscriptions)[0].cleanup; } },
+    { id: 'late-snapshot', mutate: (state: BlueprintRecord) => { asRecords(state.subscriptions)[0].replay_or_snapshot = 'missing snapshot'; } },
+    { id: 'persistence-recovery', mutate: (state: BlueprintRecord) => { asRecords(state.mutations)[0].recovery_ref = 'recovery:absent'; } },
+    { id: 'subscription-cleanup', mutate: (state: BlueprintRecord) => { asRecords(state.subscriptions)[0].cleanup = 'keeps the listener forever'; } },
     { id: 'state-owner', mutate: (state: BlueprintRecord) => { state.owner_ref = 'view:runtime/node:ledger-store'; } },
     { id: 'consumer-refresh', mutate: (state: BlueprintRecord) => { asRecords(state.consumers)[0].update_ref = 'publication:not-real'; } },
   ]) {
     results.push(test(`runtime production entry rejects ${runtimeBreak.id} break`, () => {
       withProject(projectRoot => {
-        mutateFeatureContracts(projectRoot, 'ledger-refresh', contracts => runtimeBreak.mutate(asRecords(contracts.state_management)[0]));
-        const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+        mutateRuntimeFlow(projectRoot, flow => runtimeBreak.mutate(asRecords(asRecord(flow.contracts)?.state_management)[0]));
+        const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
         assert(evaluated.closure.verdict === 'FAIL', `${runtimeBreak.id} runtime break 意外放行`);
-        assert(evaluated.issues.some(issue => issue.id.startsWith('component_closure_feature_projection_invalid:')), `${runtimeBreak.id} 未经过 P2 生产施工门`);
+        assert(evaluated.issues.some(issue => issue.id.startsWith('component_closure_feature_projection_invalid:')
+          || issue.id === 'component_closure_runtime_local_edge_unconstructed'), `${runtimeBreak.id} 未报告实际运行边缺口`);
       });
     }));
   }
@@ -1029,7 +1010,7 @@ export function runAll(): UnitCaseResult[] {
       }];
       fs.writeFileSync(blueprintFile, YAML.stringify(blueprint), 'utf8');
       prepareCompleteProject(projectRoot);
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'change_unit_dependency_provider_missing');
       expectIssue(evaluated.issues, 'component_closure_temporary_asset_exit_missing');
     });
@@ -1041,7 +1022,7 @@ export function runAll(): UnitCaseResult[] {
     withProject(projectRoot => {
       const architecture = path.join(projectRoot, 'doc', 'architecture.yaml');
       fs.writeFileSync(architecture, 'component: ledger\nauthority: LedgerRepository\n# decision:seam-shape is only a comment\n', 'utf8');
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_knowledge_unresolved');
       assert(evaluated.closure.verdict === 'FAIL', '仅文件存在被误当作稳定结论已归位');
     });
@@ -1049,7 +1030,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('authoritative establish_seam closes only with four distinct resolvable decision-test proofs', () => {
     withProject(projectRoot => {
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(!evaluated.issues.some(issue => issue.id.startsWith('component_closure_seam_')), evaluated.issues.map(issue => issue.id).join(', '));
       const proofRows = evaluated.closure.coverage_rows.filter(row => row.kind.startsWith('evolution_seam_') && row.kind !== 'evolution_seam_decision');
       assert(proofRows.length === 4, `seam proof rows=${proofRows.length}`);
@@ -1071,7 +1052,7 @@ export function runAll(): UnitCaseResult[] {
   results.push(test('establish_seam requires four exact test proofs and ignores source-string lookalikes', () => {
     withProject(projectRoot => {
       fs.appendFileSync(path.join(projectRoot, 'src', 'ledger', 'ClosureFixture.ts'), '\n// ConcreteLedgerProvider and LedgerDataSource are unrelated text, not a no-bypass proof.\n', 'utf8');
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       expectIssue(evaluated.issues, 'component_closure_seam_proof_unresolvable');
     }, blueprint => {
       const decision = asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions).find(item => item.decision_id === 'seam-shape')!;
@@ -1100,7 +1081,7 @@ export function runAll(): UnitCaseResult[] {
         fs.writeFileSync(file, YAML.stringify(unit), 'utf8');
       }
       prepareCompleteProject(projectRoot);
-      expectIssue(evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).issues, 'component_closure_supersedes_conflict');
+      expectIssue(evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).issues, 'component_closure_supersedes_conflict');
 
       const after = enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint');
       const consumerRef = createChangeUnitRef(after.find(item => item.changeUnit.change_unit_id === 'ledger-consumer')!);
@@ -1114,13 +1095,13 @@ export function runAll(): UnitCaseResult[] {
       fs.writeFileSync(consumerFile, YAML.stringify(consumer), 'utf8');
       fs.writeFileSync(recoveryFile, YAML.stringify(recovery), 'utf8');
       prepareCompleteProject(projectRoot);
-      expectIssue(evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).issues, 'component_closure_supersedes_cycle');
+      expectIssue(evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).issues, 'component_closure_supersedes_cycle');
     });
   }));
 
   results.push(test('keep_direct is not treated as an approved host seam', () => {
     withProject(projectRoot => {
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       assert(!evaluated.closure.coverage_rows.some(row => row.kind.startsWith('evolution_seam_')), 'keep_direct 生成了四项接缝证明');
       assert(!evaluated.issues.some(issue => issue.id.startsWith('component_closure_seam_')), 'keep_direct 被 seam checker 误挡');
     });
@@ -1128,7 +1109,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('required UI provider absence fails while optional human provider absence degrades', () => {
     withProject(projectRoot => {
-      const requiredMissing = evaluationOptions();
+      const requiredMissing = evaluationOptions('VALID', projectRoot);
       requiredMissing.evidenceProviders = [
         provider('automated-construction-evidence', true),
         provider('ui-device-visual-evidence', false),
@@ -1136,7 +1117,7 @@ export function runAll(): UnitCaseResult[] {
       ];
       const failed = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', requiredMissing).closure;
       assert(failed.verdict === 'FAIL', 'required UI/device provider 缺失被降级放行');
-      const complete = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions()).closure;
+      const complete = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot)).closure;
       assert(failed.input_fingerprint !== complete.input_fingerprint, 'Provider exit/absence 未使 closure input fingerprint stale');
       assert(complete.verdict === 'PASS_WITH_DEGRADATION', 'optional human provider 缺失未形成诚实 degradation');
       assert(complete.degradations.some(item => item.degradation_id.includes('human-acceptance-risk')), '缺 optional provider degradation');
@@ -1145,7 +1126,7 @@ export function runAll(): UnitCaseResult[] {
 
   results.push(test('duplicate contradictory evidence provider fails closed without selecting inputs or verdict', () => {
     withProject(projectRoot => {
-      const options = evaluationOptions();
+      const options = evaluationOptions('VALID', projectRoot);
       options.evidenceProviders = [
         provider('automated-construction-evidence', true),
         provider('automated-construction-evidence', false),
@@ -1163,10 +1144,9 @@ export function runAll(): UnitCaseResult[] {
       const protectedFiles = [
         componentBlueprintPath(projectRoot, 'ledger-app-blueprint'),
         ...enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').map(item => item.canonicalPath),
-        ...enumerateCanonicalChangeUnits(projectRoot, 'ledger-app-blueprint').map(item => featureFilePath(projectRoot, deriveChangeUnitFeatureId('ledger-app-blueprint', String(item.changeUnit.change_unit_id)), 'contracts.yaml')),
       ];
       const before = protectedFiles.map(file => fs.readFileSync(file));
-      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions());
+      const evaluated = evaluateComponentClosure(projectRoot, 'ledger-app-blueprint', evaluationOptions('VALID', projectRoot));
       protectedFiles.forEach((file, index) => assert(fs.readFileSync(file).equals(before[index]), `P3 反写上游：${file}`));
       assert(!Object.prototype.hasOwnProperty.call(evaluated.closure, 'capability_e2e'), 'Component closure 越权声明 Capability E2E');
       assert(!Object.prototype.hasOwnProperty.call(evaluated.closure, 'p2_ready_set'), 'Component closure 写入 P2 ready state');

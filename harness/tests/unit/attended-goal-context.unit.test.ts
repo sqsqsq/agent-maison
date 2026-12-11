@@ -7,9 +7,7 @@ import { validateAttendedGoalContext } from '../../scripts/utils/attended-goal-c
 import { buildGoalManifestFromInput, writeGoalManifest } from '../../scripts/utils/goal-manifest';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { appendGoalEventFenced } from '../../scripts/utils/goal-in-session-evidence';
-import { bindAttendedGoalContext } from '../../harness-runner';
-import { isAgentSideGoalHarness, isGoalOrchestrationEnv } from '../../scripts/utils/phase-state';
-import { writeDeviceTestEvidenceIfEligible } from '../../scripts/check-testing';
+
 import type { UnitCaseResult } from '../run-unit';
 import { writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import type { WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
@@ -161,105 +159,6 @@ const cases: Array<{ name: string; run: () => void }> = [
     }),
   },
   {
-    name: 'harness explicit binding injects existing goal env only after validation',
-    run: () => withRun(({ root, runId, token, issuePhase }) => {
-      const env: NodeJS.ProcessEnv = {
-        maison_goal_run_id: 'stale', MAISON_GOAL_RUNNER: '0', maison_goal_gate_harness: '0',
-      };
-      const result = bindAttendedGoalContext({
-        projectRoot: root,
-        feature: 'demo',
-        phase: 'spec',
-        goalRunId: runId,
-        goalAttemptId: 'session-e1-round-1',
-        goalOwnerId: token.owner_id,
-        goalOwnerEpoch: token.epoch,
-        env,
-      });
-      assert(result.bound, 'explicit run should bind');
-      assert(env.MAISON_GOAL_RUN_ID === runId, 'run id env not injected');
-      assert(env.MAISON_GOAL_RUNNER === '1', 'runner env not injected');
-      assert(env.MAISON_GOAL_ATTEMPT === 'session-e1-round-1', 'attempt env not injected');
-      assert(env.MAISON_GOAL_ATTEMPT_PHASE === 'spec', 'attempt phase env not injected');
-      // plan 6279fcd7 修法一：attended 执行者自检不是正式 gate——绑定只清残留、不置标。
-      assert(!Object.keys(env).some((key) => key.toUpperCase() === 'MAISON_GOAL_GATE_HARNESS'),
-        'attended binding must not grant formal gate authority');
-      assert(!Object.prototype.hasOwnProperty.call(env, 'maison_goal_run_id'), 'mixed-case stale key retained');
-      assert(!Object.prototype.hasOwnProperty.call(env, 'maison_goal_gate_harness'), 'mixed-case gate key retained');
-    }),
-  },
-  {
-    name: 'attended binding is orchestration and agent-side (executor self-check, like detached)',
-    run: () => withRun(({ root, runId, token }) => {
-      const keys = [
-        'MAISON_GOAL_RUN_ID', 'MAISON_GOAL_RUNNER', 'MAISON_GOAL_ATTEMPT',
-        'MAISON_GOAL_ATTEMPT_PHASE', 'MAISON_GOAL_GATE_HARNESS',
-      ] as const;
-      const before = new Map(keys.map((key) => [key, process.env[key]]));
-      try {
-        bindAttendedGoalContext({
-          projectRoot: root, feature: 'demo', phase: 'spec', goalRunId: runId,
-          goalAttemptId: 'session-e1-round-1', goalOwnerId: token.owner_id,
-          goalOwnerEpoch: token.epoch, env: process.env,
-        });
-        assert(isGoalOrchestrationEnv(), 'attended harness must be goal orchestration');
-        assert(isAgentSideGoalHarness(), 'attended executor self-check must be agent-side (journal writer)');
-      } finally {
-        for (const key of keys) {
-          const value = before.get(key);
-          if (value === undefined) delete process.env[key]; else process.env[key] = value;
-        }
-      }
-    }),
-  },
-  {
-    name: 'attended self-check and old gate flag both produce proposals without formal writes',
-    run: () => withRun(({ root, runId, token, issuePhase }) => {
-      const keys = [
-        'MAISON_GOAL_RUN_ID', 'MAISON_GOAL_RUNNER', 'MAISON_GOAL_ATTEMPT',
-        'MAISON_GOAL_ATTEMPT_PHASE', 'MAISON_GOAL_GATE_HARNESS',
-      ] as const;
-      const before = new Map(keys.map((key) => [key, process.env[key]]));
-      try {
-        issuePhase('testing');
-        bindAttendedGoalContext({
-          projectRoot: root, feature: 'demo', phase: 'testing', goalRunId: runId,
-          goalAttemptId: 'session-e1-round-1', goalOwnerId: token.owner_id,
-          goalOwnerEpoch: token.epoch, env: process.env,
-        });
-        const reportsDir = path.join(root, 'doc', 'features', 'demo', 'testing', 'reports');
-        const write = () => writeDeviceTestEvidenceIfEligible(
-          {
-            projectRoot: root, frameworkRoot: path.resolve(__dirname, '..', '..', '..'),
-            feature: 'demo', phase: 'testing',
-          } as any,
-          {
-            hapPath: path.join(root, 'demo.hap'), installPassed: true,
-            installExecuted: true, installOk: true, hapSha256Full: 'a'.repeat(64),
-            installExternallyBlocked: false, buildReused: false,
-            hylyreTracePath: path.join(root, 'trace.json'), deviceTestRunExecuted: true,
-          },
-          () => ({ ok: true, doc: { cases: [], goal_run_id: runId } }),
-        );
-        const selfCheck = write();
-        assert(selfCheck.length === 1 && selfCheck[0].status === 'PASS', `attended self-check must produce proposal: ${JSON.stringify(selfCheck)}`);
-        assert(!fs.existsSync(path.join(reportsDir, 'device-test-evidence.json')),
-          'attended self-check wrote device evidence');
-        process.env.MAISON_GOAL_GATE_HARNESS = '1';
-        const results = write();
-        assert(results.length === 1 && results[0].status === 'PASS',
-          `old flag must not change proposal production: ${JSON.stringify(results)}`);
-        assert(!fs.existsSync(path.join(reportsDir, 'device-test-evidence.json')),
-          'old flag granted formal device write');
-      } finally {
-        for (const key of keys) {
-          const value = before.get(key);
-          if (value === undefined) delete process.env[key]; else process.env[key] = value;
-        }
-      }
-    }),
-  },
-  {
     name: 'old epoch context cannot borrow a reattached owner',
     run: () => withRun(({ root, runId, runDir, token }) => {
       releaseRunOwner(runDir, token);
@@ -275,16 +174,6 @@ const cases: Array<{ name: string; run: () => void }> = [
         });
       } catch { threw = true; }
       assert(threw, 'old epoch must fail after reattach');
-    }),
-  },
-  {
-    name: 'manual harness remains unbound even when an active run exists',
-    run: () => withRun(({ root }) => {
-      const env: NodeJS.ProcessEnv = {};
-      const result = bindAttendedGoalContext({ projectRoot: root, feature: 'demo', env });
-      assert(!result.bound, 'manual call must not scan and bind an active run');
-      assert(env.MAISON_GOAL_RUN_ID === undefined, 'manual call injected run id');
-      assert(env.MAISON_GOAL_RUNNER === undefined, 'manual call injected goal runner marker');
     }),
   },
   {

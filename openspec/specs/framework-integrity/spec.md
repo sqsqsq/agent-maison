@@ -121,7 +121,7 @@ Ordinary init, global phases, feature phases, report-only runs, and goal gate in
 
 The same installed release bytes SHALL yield the same Maison phase adjudication and Framework package identity whether framework is tracked dirty, staged, committed, entirely untracked, or outside a Git repository. Host product dirtiness SHALL likewise have no effect. Production code SHALL NOT start a Git subprocess with `frameworkRoot` as cwd to identify the framework.
 
-Enforcement: `harness/harness-runner.ts`, `harness/scripts/utils/framework-integrity.ts`, `profiles/hmos-app/harness/visual-feedback.ts`
+Enforcement: `harness/harness-runner.ts`, `harness/scripts/utils/framework-integrity.ts`
 
 #### Scenario: A complete update overlays an old host HEAD
 
@@ -155,14 +155,14 @@ Enforcement: `agents/shared/guard-framework-write-core.mjs`, adapter hooks/setti
 
 One package identity loader SHALL read version, `source_commit`, and `built_at` from `RELEASE-MANIFEST.json`, and SHALL directly parse the existing `RELEASE-MANIFEST.sha256` 64-hex text as `manifest_sha256`. It SHALL NOT hash the sidecar text, traverse manifest `files[]`, recompute installed files, or read host Git.
 
-check-init and visual-feedback SHALL reuse this loader. For visual-feedback schema compatibility, `framework_commit_sha` SHALL contain manifest `source_commit`, and `framework_package_digest` SHALL contain `manifest_sha256`. Missing/corrupt identity SHALL be rendered as null/unknown or a non-blocking warning and SHALL NOT affect an ordinary phase verdict.
+The initialization check SHALL reuse this loader. Missing/corrupt identity SHALL be rendered as null/unknown or a non-blocking warning and SHALL NOT affect an ordinary phase verdict.
 
-Enforcement: `harness/scripts/utils/framework-integrity.ts`, `harness/scripts/check-init.ts`, `profiles/hmos-app/harness/visual-feedback.ts`
+Enforcement: `harness/scripts/utils/framework-integrity.ts`, `harness/scripts/check-init.ts`
 
 #### Scenario: Sidecar value is not double-hashed
 
 - **WHEN** `RELEASE-MANIFEST.sha256` contains a valid manifest SHA
-- **THEN** package identity and visual-feedback SHALL expose that exact value rather than sha256(sidecar file bytes)
+- **THEN** package identity SHALL expose that exact value rather than sha256(sidecar file bytes)
 
 #### Scenario: Host commit cannot change package identity
 

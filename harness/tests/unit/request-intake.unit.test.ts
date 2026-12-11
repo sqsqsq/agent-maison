@@ -74,7 +74,9 @@ function publicGoalFixture(f: ReturnType<typeof fixture>, profile: 'generic' | '
   const configFile = path.join(f.root, 'framework.config.json');
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   config.project_profile = { name: profile };
+  config.materialized_adapters = ['claude', 'codex'];
   fs.writeFileSync(configFile, JSON.stringify(config));
+  for (const entry of ['AGENTS.md', 'CLAUDE.md']) fs.copyFileSync(path.join(repo, 'templates/AGENTS.md.template'), path.join(f.root, entry));
   clearFrameworkConfigCache();
   return (entry: 'goal-mode-entry' | 'goal-runner', feature: string, ...args: string[]) => spawnSync(process.execPath,
     [...testCliArgs(path.join(repo, `harness/scripts/${entry}.ts`)), '--project-root', f.root, '--framework-root', repo,
@@ -833,22 +835,15 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     setup(f);
     const launch = publicGoalFixture(f, 'generic');
     const changeFeature = 'mixed-change';
-    const changeRoot = path.dirname(featureTrackDeclPath(f.root, changeFeature));
-    fs.mkdirSync(changeRoot, { recursive: true });
-    fs.writeFileSync(path.join(changeRoot, 'contracts.yaml'), YAML.stringify({ feature: changeFeature, source: 'approved design', version: '1',
-      modules: [{ name: 'value', layer: 'src', package_path: 'src' }], files: ['src/value.js'], module_dependencies: {},
-      data_models: [], interfaces: [], components: [], prd_to_code_traceability: [{ prd_id: 'AC-1', key_files: ['src/value.js'] }] }));
-    fs.writeFileSync(path.join(changeRoot, 'acceptance.yaml'), YAML.stringify({ feature: changeFeature, source: 'approved behavior', version: '1',
-      criteria: [{ id: 'AC-1', description: 'value is 42', priority: 'P1', testable: true, verification_steps: ['read value'], expected_result: '42', ut_layer: 'unit' }], boundaries: [] }));
-    const changeRequirement = '修改并检查银行搜索。';
+    const changeRequirement = '修改并检查现有条目的搜索。';
     const actions = ['--requirement', changeRequirement, '--requested-phases', 'coding,review'];
-    const candidate = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--prepare-scope', '--completion-target', 'request', '--requested-results', changeRequirement, ...actions);
-    assert.equal(candidate.status, 0, candidate.stdout + candidate.stderr);
     const change = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--prepare-run', '--run-mode', 'attended', '--run-id', 'mixed', ...actions);
     assert.equal(change.status, 0, change.stdout + change.stderr);
     const delivery = JSON.parse(change.stdout);
     assert.equal(delivery.type, 'goal_run_prepared');
-    assert(JSON.parse(fs.readFileSync(delivery.manifest, 'utf8')).phase_chain.includes('coding'));
+    const manifest = JSON.parse(fs.readFileSync(delivery.manifest, 'utf8'));
+    assert.deepEqual(manifest.initial_design.requested_phases, ['coding', 'review']);
+    assert(!fs.existsSync(featureTrackDeclPath(f.root, changeFeature)));
     const events = path.join(delivery.run_dir, 'events.jsonl');
     const originalEvents = fs.readFileSync(events);
     const resumed = launch('goal-runner', changeFeature, '--adapter', 'claude', '--foreground-ok', '--resume', 'mixed', '--requested-phases', 'review');
@@ -856,7 +851,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.match(resumed.stderr, /--requested-phases 仅用于新请求/);
     const next = launch('goal-mode-entry', changeFeature, '--adapter', 'claude', '--run-mode', 'attended', '--next', '--run-id', 'mixed', '--requested-phases', 'review');
     assert.equal(next.status, 1, next.stdout + next.stderr);
-    assert.match(next.stderr, /--requested-phases 只用于 --prepare-run 和 --prepare-scope/);
+    assert.match(next.stderr, /--requested-phases 只用于 --prepare-run/);
     assert.deepEqual(fs.readFileSync(events), originalEvents);
   } },
   { name: 'public prepare keeps a new coding result in original design with a formal source and no native intake', run(f) {
@@ -882,8 +877,7 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const s = setup(f);
     s.rows.splice(0, s.rows.length, ...s.rows.filter((row: any) => !String(row.message?.content).includes('Q1=')));
     s.add({ type: 'assistant', message: { role: 'assistant', content: '本请求先完成正常源码调研，依据 src/value.js。' } }); s.flush();
-    const configFile = path.join(f.root, 'framework.config.json'), config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-    config.project_profile = { name: 'hmos-app' }; fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+    const launch = publicGoalFixture(f, 'hmos-app');
     const options = { projectRoot: f.root, frameworkRoot: repo, feature: 'unknown-fresh', requirement: '完整交付本次value修复。', sessionRef: s.ref };
     assert.equal(readRequestIntake(options).policy.selected, 'unknown');
     const expected = designDeliveryNextStep(options); assert.equal(expected?.type, 'design_preparation_required');
@@ -907,10 +901,8 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const snapshot = () => ({ root: fs.readdirSync(f.root).sort(), features: fs.readdirSync(path.join(f.root, 'doc/features')).sort(),
       product: fs.readFileSync(path.join(f.root, 'src/value.js'), 'utf8') });
     const before = snapshot();
-    const result = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-runner.ts')),
-      '--project-root', f.root, '--framework-root', repo, '--feature', options.feature, '--adapter', 'codex',
-      '--requirement', options.requirement, '--session-ref', s.ref, '--dry-run', '--detach'],
-    { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000, windowsHide: true });
+    const result = launch('goal-runner', options.feature, '--adapter', 'codex',
+      '--requirement', options.requirement, '--session-ref', s.ref, '--dry-run', '--detach');
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const output = JSON.parse(result.stdout);
     assert.equal(output.type, expected!.type);
@@ -1031,10 +1023,8 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     const draft = fs.readFileSync(source);
     user.content = '缺失标题时使用默认值。既有记录的标题也必须不可逆地全部改成默认值，并提供存量验证。';
     record('是，实际方案要不可逆地覆盖存量标题');
-    const formal = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
-      '--project-root', f.root, '--framework-root', repo, '--prepare-scope', '--feature', options.feature,
-      '--completion-target', 'feature', '--requested-results', user.content, '--requested-phases', 'spec,plan,coding,review,ut,testing',
-      '--requirement', user.content, '--session-ref', s.ref], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
+    const launch = publicGoalFixture(f, 'hmos-app');
+    const formal = launch('goal-runner', options.feature, '--dry-run', '--adapter', 'codex', '--requirement', user.content, '--session-ref', s.ref);
     assert.equal(formal.status, 0, formal.stdout + formal.stderr);
     assert.equal(JSON.parse(formal.stdout).type, 'design_preparation_required');
     assert.match(JSON.parse(formal.stdout).reason, /只有分别可交付、验收的多个结果才进入正式 CU 接收/);
@@ -1284,13 +1274,14 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.equal(readRequestIntake({ projectRoot: f.root, frameworkRoot: f.framework, sessionRef: s.ref }).policy.selected, 'trivial');
     const declaration = featureTrackDeclPath(f.root, options.feature);
     const before = fs.existsSync(declaration) ? fs.readFileSync(declaration) : undefined;
-    const prepared = spawnSync(process.execPath, [...testCliArgs(path.join(repo, 'harness/scripts/goal-mode-entry.ts')),
-      '--project-root', f.root, '--framework-root', repo, '--prepare-scope', '--feature', options.feature,
-      '--completion-target', 'feature', '--requested-results', options.requirement, '--requested-phases', 'spec,plan,coding,review,ut,testing',
-      '--requirement', options.requirement, '--session-ref', s.ref], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
+    const launch = publicGoalFixture(f, 'hmos-app');
+    const prepared = launch('goal-mode-entry', options.feature, '--prepare-run', '--run-mode', 'attended', '--adapter', 'codex',
+      '--requirement', options.requirement, '--session-ref', s.ref);
     assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
-    assert.equal(JSON.parse(prepared.stdout).type, 'design_preparation_required', '已有受管初始run不能被自动trivial抢占');
-    assert.deepEqual(fs.existsSync(declaration) ? fs.readFileSync(declaration) : undefined, before, '真实prepare-scope不能生产或覆盖平面候选');
+    const resumed = JSON.parse(prepared.stdout);
+    assert.equal(resumed.type, 'goal_run_prepared');
+    assert.equal(resumed.run_id, 'history-managed', '已有受管初始run不能被自动trivial抢占');
+    assert.deepEqual(fs.existsSync(declaration) ? fs.readFileSync(declaration) : undefined, before, '重新接入保留原工作区内容');
   } },
   { name: 'R4 testing exclusions and compile next use the same verification family', run(f) {
     const s = setup(f);

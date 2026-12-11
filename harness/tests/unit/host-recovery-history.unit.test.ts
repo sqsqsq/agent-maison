@@ -8,16 +8,13 @@ import { execFileSync } from 'child_process';
 import { gunzipSync } from 'zlib';
 import * as YAML from 'yaml';
 import { loadScopeRevisions } from '../../scripts/utils/goal-run-creation';
-import { effectiveScopeView, authorizedScopePhases } from '../../scripts/utils/execution-scope';
-import { loadWorkflowSpec } from '../../workflow-loader';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { constructionWriteChain } from '../../scripts/utils/design-questioning-construction';
 import { assessDesignQuestioning, questioningDependencyChanges, reusableDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { createIndependentQuestioningResult, mandatoryQuestioningScopes, questioningValidationIssues, readSignedQuestioningScopes, selectQuestioningScopes } from '../../scripts/utils/blueprint-questioning';
 import { blueprintIdentityIssues } from '../../scripts/utils/blueprint-addressing';
 import { resolveCurrentDisposition } from '../../scripts/utils/check-disposition';
-import { readCurrentDispositionInput } from '../../scripts/utils/verify-feature-completion';
-import { parseIssueVerificationBlock } from '../../scripts/utils/repair-candidates';
+import { readCurrentDispositionInput } from '../../scripts/utils/current-disposition-input';
 import { auditHostHistory, type HistoryEvent } from '../utils/host-history-audit';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -95,34 +92,6 @@ const cases: Array<{ name: string; run(): void }> = [
     assert(candidate.path.endsWith('/change-unit-candidates.json') && candidate.post_sha256 === source.source_sha256);
     assert(blueprint.path.endsWith('/component-blueprint.yaml') && `sha256:${blueprint.post_sha256}` === pending.component_blueprint_ref.artifact_sha256);
     assert.equal(pending.component_blueprint_ref.revision, 2);
-  } },
-  { name: '12-02 field refusals and point verdicts preserve the actual scope and failed terminal', run() {
-    const phases = ['spec', 'plan', 'testing'];
-    const refusals = phases.map(phase => december2Events(phase + '-refusal.jsonl')[0]);
-    assert.deepEqual(refusals.map(row => row.phase), phases);
-    assert(refusals.every(row => row.decision.startsWith('declined:') && row.must_review));
-    const verdicts = parseIssueVerificationBlock(december2Bytes('i9-verdicts.md').toString('utf8'));
-    assert(verdicts.ok, verdicts.reason);
-    assert.equal(verdicts.entries.filter(row => row.issue === 'open_finding:CR-001').length, 5);
-    assert.equal(verdicts.entries.filter(row => row.issue === 'open_finding:CR-003').length, 1);
-    assert(verdicts.entries.every(row => row.verdict === 'confirmed' && row.repair_owner === undefined));
-    for (const refusal of refusals) {
-      assert.equal(verdicts.entries.filter(row => row.evidence?.includes(refusal.gate_id.split(':')[1])).length, 1);
-    }
-    const field = december2Events('field-scope-revisions.jsonl');
-    const [controlled] = december2Events('controlled-scope-revision-6.jsonl');
-    assert.deepEqual(field.map(row => [row.revision_index, row.trigger.phase]), [[5, 'review'], [6, 'spec'], [7, 'review']]);
-    assert.deepEqual(controlled.trigger, { phase: 'plan', check_id: 'design_scope_facts' });
-    assert.equal(controlled.revision_index, 6);
-    assert.equal(controlled.previous_scope_fingerprint, field[1].previous_scope_fingerprint);
-    assert.deepEqual(controlled.reused_phases[0].obligation_ids, ['design-context:candidate', 'design-decision:CR-003']);
-    assert.notEqual(controlled.relevant_obligations[0].contracts[0], field[1].relevant_obligations[0].contracts[0]);
-    const [halt, childEnd] = december2Events('field-cu-terminal.jsonl');
-    const [rootEnd] = december2Events('field-root-terminal.jsonl');
-    assert.equal(halt.phase, 'spec');
-    assert.equal(halt.design_authority, undefined);
-    assert([halt, childEnd, rootEnd].every(row => row.halt_reason === 'declared_product_layer_missing'));
-    assert([childEnd, rootEnd].every(row => row.status === 'HALTED'));
   } },
   { name: '12-02 original construction writes leave only real design and dependency changes in repair questioning', run() {
     const signing = december2Json('i10-signing.json');
@@ -380,63 +349,6 @@ const cases: Array<{ name: string; run(): void }> = [
     assert.equal(result.current_verdict, 'FAIL');
     assert.equal(result.turns, '29/30');
     assert.equal(result.ut, '26/26');
-  } },
-  { name: 'production obligation projection replays CR introduction without allowing an older plan PASS', run() {
-    const { manifest, events } = readHostHistory('b9ac66');
-    const workflow = loadWorkflowSpec(path.resolve(__dirname, '../../..'), 'obligation-driven');
-    for (const revision of [3, 4]) {
-      const end = events.findIndex(event => event.type === 'scope_revised' && event.revision_index === revision);
-      const prefix = events.slice(0, end + 1);
-      const view = effectiveScopeView({ birth: manifest.execution_scope, events: prefix, workflow });
-      assert.equal(view.phase_chain[0], 'plan');
-      assert(!view.obligations.find(o => o.id === 'design-decision:CR-001')!.satisfied_by);
-      assert(!view.phase_chain.includes('spec'), 'unaffected spec remains reused');
-      assert(view.phase_chain.includes('coding'), 'downstream old coding cannot cover changed plan');
-    }
-  } },
-  { name: 'production obligation projection reopens repeated owner and stale upstream on FAIL', run() {
-    const workflow = loadWorkflowSpec(path.resolve(__dirname, '../../..'), 'obligation-driven');
-    for (const [run, owner] of [['b5ada8', 'plan'], ['b23184', 'coding']] as const) {
-      const { manifest, events } = readHostHistory(run);
-      const end = events.findIndex(event => event.type === 'phase_halt' && event.halt_reason === 'backtrack_target_absent');
-      const view = effectiveScopeView({ birth: manifest.execution_scope, events: events.slice(0, end), workflow, reopen: owner });
-      assert(view.phase_chain.includes(owner));
-      assert(!view.phase_chain.includes('spec'));
-      assert(!view.reused_phases.some(item => item.phase === owner));
-    }
-  } },
-  { name: 'new repair PASS is accepted while downstream proofs remain invalid and non-applicable work stays absent', run() {
-    const { manifest, events } = readHostHistory('b9ac66');
-    const workflow = loadWorkflowSpec(path.resolve(__dirname, '../../..'), 'obligation-driven');
-    const end = events.findIndex(e => e.type === 'scope_revised' && e.revision_index === 3);
-    // A controlled new observation is deliberately NOT stored as historical fixture data.
-    const prefix = [...events.slice(0, end + 1), { type: 'phase_verdict', phase: 'plan', verdict: 'PASS', action: 'advance' }];
-    const proof = { phase: 'plan', run_id: 'current', evidence_manifest_aggregate: 'f'.repeat(64) };
-    const view = effectiveScopeView({ birth: manifest.execution_scope, events: prefix, workflow, proofs: new Map([['plan', proof]]) });
-    assert(!view.phase_chain.includes('plan'));
-    assert(!view.phase_chain.includes('spec'));
-    assert(view.phase_chain.includes('coding'));
-    assert(view.obligations.find(o => o.id === 'design-decision:CR-001')!.satisfied_by?.length);
-    const halted = effectiveScopeView({ birth: manifest.execution_scope, events: [...prefix, { type: 'phase_halt', phase: 'plan' }], workflow });
-    assert(halted.phase_chain.includes('plan'), 'a later halt cannot be hidden by the earlier PASS');
-  } },
-  { name: 'direct backtrack without a candidate uses authorization rather than the remaining queue', run() {
-    const { manifest, events } = readHostHistory('b9ac66');
-    const workflow = loadWorkflowSpec(path.resolve(__dirname, '../../..'), 'obligation-driven');
-    const end = events.findIndex(e => e.type === 'scope_revised' && e.revision_index === 4);
-    assert(!events[end].execution_scope.phase_chain.includes('plan'), 'real recorded remaining queue omitted plan');
-    assert(authorizedScopePhases(manifest.execution_scope, workflow).includes('plan'));
-    const resumed = effectiveScopeView({ birth: manifest.execution_scope, events: events.slice(0, end + 1), workflow, reopen: 'plan' });
-    assert.equal(resumed.phase_chain[0], 'plan');
-    const request = { ...manifest.execution_scope, completion_target: 'request', phase_chain: ['ut'], reused_phases: [], unresolved: [],
-      obligations: manifest.execution_scope.obligations.filter((o: { owner_phase: string }) => o.owner_phase === 'ut') };
-    assert.throws(() => effectiveScopeView({ birth: request, events: [], workflow, reopen: 'plan' }), /outside authorization/);
-    assert.doesNotThrow(() => effectiveScopeView({ birth: request, events: [], workflow, reopen: 'ut' }));
-      const noDuty = { ...request, completion_target: 'feature' as const, phase_chain: [], obligations: [], reused_phases: [] };
-      assert.deepStrictEqual(effectiveScopeView({ birth: noDuty, events: [], workflow, reopen: 'plan' }).phase_chain, ['plan']);
-      const backtrack = { type: 'phase_backtrack_requested', to_phase: 'plan', invalidated_phases: ['plan'] };
-      assert.deepStrictEqual(effectiveScopeView({ birth: noDuty, events: [backtrack], workflow }).phase_chain, ['plan']);
-      assert.deepStrictEqual(effectiveScopeView({ birth: noDuty, events: [backtrack, { type: 'phase_verdict', phase: 'plan', verdict: 'PASS', action: 'advance' }], workflow }).phase_chain, []);
   } },
   { name: '22 run manifests including fe4512 and OOBE partial history preserve source hashes and scope revisions', run() {
     const sources = JSON.parse(fs.readFileSync(path.join(historyRoot, 'sources.json'), 'utf8'));

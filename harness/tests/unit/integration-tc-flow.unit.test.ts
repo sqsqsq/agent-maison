@@ -15,7 +15,6 @@ import {
   type TestCaseFlow,
 } from '../../scripts/utils/test-case-flow';
 import { extractDerivedPlanCases, lintDeviceDataReadiness, parsePlannedStepsFromCell } from '../../scripts/utils/derived-hylyre-plan';
-import { injectP0IdentityAssertions } from '../../scripts/utils/p0-identity-injection';
 import { evaluateExecutionChannelDeclaration } from '../../scripts/utils/execution-channel';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -194,23 +193,6 @@ test('legacy fixture_reset keeps its existing behavior until ready_by_id is decl
   assert(lintDeviceDataReadiness('# 普通文案 fixture_reset 与 ready_by_id\n' + legacy, derivedPlan(), DATA_ORDER).length === 0, legacy);
   const opted = DATA_TOP.replace('ready_by_id: checked_empty', '"ready_by_id": [');
   assert(lintDeviceDataReadiness(opted, derivedPlan(), DATA_ORDER).some(v => v.rule_id === 'STEP-003'), opted);
-});
-
-test('production P0 injection preserves stop/start/readiness and adds identity after the business action', () => {
-  const plan = derivedPlan();
-  const injection = injectP0IdentityAssertions({ derivedMd: plan, topPlanMd: DATA_TOP, canonical: null, acceptance: {
-    flows: { main: ['home', 'panel'] }, criteria: [{ id: 'AC-01', priority: 'P0', ut_layer: 'device', linked_flow: 'main',
-      checkpoint: { pre_screen: 'home', action: { type: 'touch', target_element_id: 'existing_action' },
-        post_screen: 'panel', required_element_ids: ['panel'], forbidden_element_ids: ['stale_panel'] } }],
-  } });
-  assert(injection.changed && injection.gaps.length === 0, JSON.stringify(injection));
-  const pre = parsePlannedStepsFromCell(extractDerivedPlanCases(plan)[0].steps_raw);
-  const post = parsePlannedStepsFromCell(extractDerivedPlanCases(injection.content)[0].steps_raw);
-  if (!pre.ok || !post.ok) throw new Error('fixture steps did not parse');
-  assert(JSON.stringify(pre.steps.slice(0, 4)) === JSON.stringify(post.steps.slice(0, 4)), injection.content);
-  assert(injection.injected.filter(row => row.tc_id === 'TC-001').map(row => row.index).join(',') === '4,5',
-    JSON.stringify(injection.injected));
-  assert(lintDeviceDataReadiness(DATA_TOP, injection.content, DATA_ORDER).length === 0, injection.content);
 });
 
 export function runAll(): UnitCaseResult[] {

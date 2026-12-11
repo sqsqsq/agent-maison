@@ -12,11 +12,21 @@
 
 从宿主 `framework/harness` 调用 `npx ts-node scripts/goal-runner.ts --project-root <宿主根> --feature <原请求id> --requirement-file doc/requirements/request.md --adapter <当前adapter> --dry-run` 可先看同一入口的下一步、范围与已知缺口。需求路径相对宿主根；fresh 完整交付不要求先有 feature.yaml。dry-run 不签发设计、不创建真实 run、不启动模型或子进程；确认入口后沿原授权去掉 `--dry-run` 进入同一 runtime。
 
+### 只核验
+
+两种只核验都用 `--completion-target verification`。独立方从原用户来源判断所选对象的实际满足、反例或缺证，交回原件与可观察关闭条件。运行器不派施工作者，也不自动返修。
+
+- **核验源码候选**。可核对源码并运行原授权覆盖的检查。需要构建并覆盖安装应用时，原用户须明确授权这两项动作并点名应用包，受权设备须能够唯一核定。首次签发加 `--verify-built-candidate-with-install`，核准后以同一候选的构建、实际装机和设备原件取证。仅选择 compile、UT 或 testing，或仅有包名和设备，都不足以授权覆盖。
+- **只做设备 UT**。原用户明确要求设备 UT 并授权本候选在同一应用包和设备上的安装时，可用 `--requested-phases ut --verify-built-candidate-with-install`。按工程 profile 运行获准的构建及设备 UT。仅本机 UT 不触发设备操作，用户只授权主应用时设备 UT 保留缺证。
+- **核验设备已装对象**。按原授权绑定实际设备及已装包，保留当前安装。UI 用例和设备 UT 都不得以换包来补证。源码候选缺安装授权、绑定不确定、已有授权相抵，或用例必须替换已装对象才能执行时，保留该项缺证，继续其余适用检查。装载源码候选的设备 UT 需要原请求明确要求该项检查并授权覆盖同一应用包。授权仅限主应用或禁止附装时，该设备 UT 记缺证。覆盖安装不授予卸载或清数据。
+
+操作样例见 [Goal Mode 只核验命令](../../skills/reference/goal-mode-operations.md#只核验的启动命令)。只需运行具名专项时，使用 [request CLI](request-harness.md)。
+
 ## 当前差额与反馈
 
 readCurrentDispositionInput 组装当前适用义务、真实工具结果和独立发现，resolveCurrentDisposition 是唯一处置。assess、NEXT、report、status、progress 与 Feature/CU/component/release 消费同一结果；瞬时 currentResults/disposition 可在本次调用透传，不另存第二完成状态。
 
-作者负责本单元授权内的设计细化、实现与测试输入；spec/plan/coding/review/UT/testing 是方法和检查族，不是六个独立作者排队。检查沿原作者 request/owner/fence 执行，保原工具实际身份。正式报告/截图/独核/完成原件由原 producer 发布，作者不能自签。
+作者负责本单元授权内的设计细化、实现与测试输入，自行安排施工与适用检查。检查沿原作者的请求和写权执行，记录实际工具身份。正式报告、截图与独立核验由实际产生者交回，作者不能自签。
 
 首次适用反馈包含全部当时可判定问题。一个读取故障或环境缺口不遮住已有真实 repair；错误原文保留并成为 verify/wait 缺口。当前 unknown 不变时自然 WAITING、无新调用；具体 producer/对象条件恢复后只补受影响工具或独核，验证出的真实 must_fix 交原作者。
 
@@ -26,7 +36,7 @@ readCurrentDispositionInput 组装当前适用义务、真实工具结果和独�
 
 设备执行使用最低 Hylyre 0.5.0，正式 trace schema 为 `0.4-p0`，`result_protocol` 为 `hylyre.step-outcome/1`。StepResult 从 `outcome.status` 读取状态；失败原因读取嵌套的 `outcome.failure`、`outcome.cause`、`outcome.reason`，选择器请求与实际解析分别读取 `selector.request`、`selector.resolution`。保留原 trace 与截图，不能把平面字段或工具退出码替代步骤验收。
 
-已有 testing trace/plan/timing/meta 只需重算报告时，使用 `harness-runner --phase testing --feature <feature> --report-reconcile-only`。原 producer 读取真实执行原件并重建报告门禁，不调用设备/provider/视觉/lifecycle hook，不要求作者先写顶层 `test-report.md`；缺执行原件仍保留缺口。
+已有同候选真机原件时，独立方读回实际执行及截图，优先补取缺失观察。具名真机报告沿其原 `--request-file` 定位。
 
 普通重发先接原 active run。真实 no_progress_guard 表示可比验证已完成且验收无改善；旧重复报告、元数据变化、同条件重入不能购买新窗口。明确继续沿原 force-resume/force-takeover 与授权/owner/写保护处理；原未完用户截止不重置。
 
@@ -58,7 +68,7 @@ Codex、Claude、DSH 只准确续接本单元原生ID；会话不存在或权限
 
 ## DeepSeek Harness（dsh）
 
-独立视觉使用已冻结的 `visual_provider_pin`，包含准确 provider、完整 model ID、来源和适用推理设置，沿公共模型回放与原生请求核对。先加载该模型来源，最后加载发布件内 `visual-readonly-patch.yaml`；开发继续使用 `headless-patch.yaml`，两种用途不共享权限档位。视觉固定 `read-only/never`，关闭写入、shell、PTC、子 agent/workflow、插件管理及工程入口/技能加载，最终工具面只保留必要读取；同时关闭图片卸载和自动摘要，超限如实失败。
+独立方沿本次获准的原生模型与只读上下文读取原始参考图和用例截图。需要截图而当前能力无法打开时，仅把该项报告为缺证。
 
 DSH 视觉只采信退出 0 的最后一条完整 `final.text`，不要求额外的 turn_end；每张本次图片均须有 `read_image` 调用及其成功结果，能力错误、漏图和残缺终稿沿现有 unavailable/invalid 返回。身份回显、图片哈希、逐屏载荷与工作区变化继续走现有校验。
 

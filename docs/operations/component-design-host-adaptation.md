@@ -1,5 +1,13 @@
 # 部件内设计阶段：宿主适配指南
 
+## 新版 profile 接入
+
+通用 profile 由原请求进入共同蓝图、八章与施工循环。已有领域 lens 的 profile 在同一通用设计上提供自己的视角和约束。两者都可从 `framework/harness` 运行 `npx ts-node scripts/goal-mode-entry.ts --prepare-run --run-mode attended --feature <请求 ID> --adapter <adapter> --requirement-file <原文>`，也可使用 `scripts/goal-runner.ts` 带相同目标、来源和 `--detach` 后台推进。手动只做设计时走 `component-design`。
+
+外部或内网 profile 仍应提供实际产品根、源码种类、参与构建的工程配置和依赖输入，以及所需的原生编译、测试和装机能力。真机结果携带受测包身份、用例与步骤结论、当前图片或控件树及其明确归属。无设备或原生图片能力时对应观察保留缺口。
+
+Maison 的 `spec/plan` 阶段执行、视觉分档与 provider 金丝雀、三份施工投影文件退出接口。扩展取材、评审发布、工件发布与第三方标识沿其各自声明；已有源码契约或具名测试计划可按授权明确传入。通用与专用视角共享仓内链路，真实外部 profile、设备及跨 CU 组合分别验证。
+
 > **受众**：把自己的需求管理 / 评审 / 归档系统接到 AgentMaison 的**宿主工程开发者**。
 >
 > **定位**：这是宿主适配的**唯一人读入口**。它只串联解释三条接缝的方向、时点、责任和最小
@@ -40,13 +48,13 @@ checker 不自动升 revision；只有被接受的新事实、权威裁决或冲
 
 设计 owner 在 canonical 蓝图完成 4+1：场景（+1）与旅程、逻辑边界和模型、运行顺序与分支/恢复、开发目录/文件与组件、适用部署落点和外部配套；同时写清选择与被否方案、质量属性、数据生命周期和验收。实读应能回答需求/范围、当前问题、工作方案、模块责任、选择依据、CU 交付与安全中间态、风险验收七问。详细程度取决于真实关切，不按行数压缩必要细节。
 
-会被 CU 引用的设计目标在设计期写入已有 `acceptance`、`contracts`、`use_cases` 结构。验收含 AC/BD/NFR、优先级、步骤/预期、分层与 focus；契约保留类型/接口、模型、组件、目录/文件和状态，**contracts.change_unit 仍只落 Feature contracts.yaml；原设计作者同次明确映射候选，CU 接受后由原 writer 填真实身份、复用或确定生成，只有真正未决项才交 plan**；用例含阶段、主路径/分支及预期，新写 expected_port_calls，旧 expected_boundary_calls 经共同归一化兼容、冲突诊断。来源权威仍按既有 provenance 校验。`contracts.files` 是唯一施工写集，目录表、`touches`、图和 `source_ref` 都不能扩大它。
+会被 CU 引用的设计目标在 canonical 蓝图记录适用的验收、契约与用例。已有设计承诺从各引用重新读取。无法从稳定引用推导的施工映射由 canonical CU 保存，修改范围沿原请求的授权和实际产品范围核对。
 
-引用一个目标即整体继承其设计内容。共享目标 S 只放所有引用者都承担的验收、合法写集和用例；CU-A 引 S+A、CU-B 引 S+B，专属 AC/BD/NFR、files 和用例放 A/B。数组沿已有行身份去重并合并，同身份不同内容拒绝；对象只接受完全相同内容，不逐键拼接。`module_dependencies`、`navigation`、`resource_keys`、acceptance 的 `flows` 等对象分别集中在一个承载目标。存量蓝图 change_unit 不参与共同设计合并；当前 Feature 映射仍由 plan 原门校验。设计节点保持语义稳定，不因 CU 替代或修订复制版本节点。不能按 predicate 隐藏误继承的验收或文件，合法先后写同一文件不自动判错。
+引用一个目标即整体继承其设计内容。共享目标放引用方共同承担的设计内容，各单元专属验收、文件和用例留在对应目标。输入读口只合并同一适用范围中的内容，同身份冲突须交回设计责任方。
 
 六类可选表达为背景/目标/范围、被否方案、术语含义、场景旅程、部署参与方/上线协同、质量属性/数据生命周期，位置与形状见 [P1 写作约定](../../skills/reference/app-component-blueprint-workflow.md#2-写入同一蓝图)。真正缺失每节一行集中提示，明确未知/不适用分别保留；形状错误由原 validator 给 WARN，不增加缺字段门禁、不改 schema。模型字段的可选 `description/source_ref` 沿现有加载/投影透传，展示保留有值事实、真实非法形状如实说明；来源只引用设计期已有材料，不把未来施工文件当输入。
 
-没有 ui-spec 依据时，P0 真机验收保留步骤、预期、分层与 focus，不编 `linked_flow`、checkpoint、屏幕流程或元素 ID。spec 得到真实 UI 依据后，只补未声明的键，保留原权威预期并通过现有对齐与 P0 检查。**正常交接不提前物化 Feature 文件**，spec/plan 直接消费已有 typed 推导输入，各写本阶段产物；投影带用例时 plan 必须写 use-cases.yaml 供真实业务 UT，required_outputs 不只看文件存在。带戳旧文件的合法补充只是兼容兜底，不删戳绕过；设计/CU 内容未变才仅更新来源身份，保留业务和补充字节，真内容变化退责任，不合并。叙述文件只按 required_outputs 产出，合法手写文件不强制迁移。精确边界见[蓝图设计输入](../concepts/blueprint-design-inputs.md)。
+设计里的真机验收写明动作、目标状态和所见。工具用当前设备取得原生执行、截图和控件树，独立方核对用户原图与该状态。缺真实元素或界面依据时，保留实际观察缺口。编译、UT、真机专项按需从当前蓝图与正式 CU 读取各自输入。
 
 标题与本次改变分别写 review_summary.title/summary，概述末在既有叙述中连起总体方案；通用决策选择写 conclusion、rationale 解释原因。术语含义取自 glossary 原词条，实际消歧写入 `terminology_mapping` 决定，`sample_usage` 用于对照用法；需求所指已有页面/入口在发现时按相关标题资源真实使用位置、路由/入口链及必要前序需求消歧，不要求三类齐全、不全仓盘点或启动编译/设备。把结论写在实际采用的设计位置并链接原件，canonical_module 仍指模块、不能填页面类名，不新增页面表或字段。代码识别当前对象，不取代当前目标要求；证据足够自主据证定，不足/冲突才如实假定或 unknown 并沿原待确认机制处理，不靠循环理由或冒称已调和/已确认。新页面及授权内自主选择如实称方案，不冒充已有事实、不一律要求用户确认，原术语确认规则不变；模型字段 description 表达约束/单位。运行章简述发布和恢复，完整载荷、处理与重试规则，以及根 `contracts[].table_schema` 的列、约束、默认值和编码沿同版 YAML 链接查看。
 
@@ -58,7 +66,7 @@ checker 不自动升 revision；只有被接受的新事实、权威裁决或冲
 
 八章正文说明方案、角色、调用和验收，文件组可展开。精确条目用相对链接打开同版蓝图和 CU。
 
-同一未完成交付的活动 CU 仅在无运行或已停住时，经 consumer 内容修订接点提交旧精确 ref 与候选，保留 ID/Feature/目录、框架 revision +1；running/锁竞争 busy，普通重复接受仍拒绝。历史完成、成功终局缺投影及损坏记录不冒充未完成，退役前身不改；修订后停住 run 沿既有 binding 缺口回 plan，保留历史与累计预算，不自动改旧产物或启动施工。完成后新增工作及拆分/合并/迁移才用新身份。
+同一未完成交付的活动 CU 在无运行或已停住时通过既有正式修订接点提交精确旧引用与候选。读口按当前 canonical 内容派生局部契约和适用验证。运行中的单元处理完现有调用和写权后再接对应修订，原请求和有用原件继续保存。
 
 纯文字修订同样遵守上述资格，保持原职责、提供项、依赖与写集。当前没有 CU 内容修订 CLI，使用既有 `reviseChangeUnitContent` API；临时候选与调用示例见[未完成 CU 内容修订](../concepts/blueprint-design-inputs.md#未完成-cu-内容修订)。不得用 `--accept-candidates` 重复接受或直接覆盖 canonical。
 
@@ -250,7 +258,7 @@ owner 指针待升版时保留 CU 自身契约，模块/设计链接待绑定，
 
 指针调和非 busy 后，readiness 对全部未退役（含已完成旧 CU）且原设计判定 constructable 的单元，复用 `deriveBlueprintSkillInput` 默认只读模式完整检查 canonical acceptance/contracts/use_cases。另一类 absent 不漏掉已声明的坏 use_cases；Feature 的阶段用例不反向参与设计投影，未对齐当前设计时由既有定义缺口和 plan 对齐门交 plan 重建。absent 提示“设计期未写入，将由 spec/plan 补”并明确责任，不新增缺字段机器门禁；canonical 已声明的坏形状、来源、写集或冲突为 invalid，复用原原因使 perUnit blocked/not-ready，不等运行中再首次发现。
 
-校验不物化 Feature 产物、不产 phase PASS/receipt、不重启旧 CU、不选择施工。未来 plan 映射缺失不阻断设计交接，设计投影也不证明 plan 已完成。prepare-blueprint-design 保留显式投影导出用途。不能证明 Feature 可安全刷新时保留原文件，合法 canonical CU 指针照常升版，由既有绑定或定义缺口安排 spec/plan；真实写入失败或依赖并发变化仍沿原事务回滚。不回滚用户已修订的 canonical 蓝图，文档结果与 readiness 结论分别报告。
+校验按当前设计和 canonical CU 身份推导施工输入，结果只表示本次设计交接和已验证条件。真实缺口回原负责方，真实写入失败或并发变化沿接收事务处理。
 
 designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectionErrors；合法组件索引/typed UI 设计无需提前写 change_unit。plan 及后续组件映射检查完整保留，组件选型设计仍经原门，不新增替代检查。
 

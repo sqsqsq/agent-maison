@@ -147,9 +147,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | 时点 ID | 实际触发时刻 | 范围与阶段 | 消费者 | 资源 |
 | --- | --- | --- | --- | --- |
 | `project.entry@1` | 物化项目入口时生成供项目维护者和作者阅读的随仓知识索引。 | 项目，省略 `phase` | AGENTS.md / CLAUDE.md | `knowledge_file` |
-| `feature.before_phase_work@1` | Feature 作者动笔前准备输入，已声明 MCP 的产物随后由原 harness 检查。 | Feature，填有效 `phase` | Feature 作者 / harness checker | `knowledge_file`、`skill`、`mcp` |
-| `feature.before_phase_verify@1` | 普通 Feature checker 运行前，由原 harness 检查 MCP 的声明产物。 | Feature，填有效 `phase` | Feature harness checker | `mcp` |
-| `feature.after_phase_verify_before_close@1` | Feature 检查后、收口前，由原 receipt gate 检查 MCP 的声明产物。 | Feature，填有效 `phase` | check-receipt | `mcp` |
+| `feature.before_phase_work@1` | 作者动笔前接收适用的知识、Skill 和已登记动作。 | Feature，填有效 `phase` | 工作单元作者 / 具名请求准备 | `knowledge_file`、`skill`、`mcp` |
+| `feature.before_phase_verify@1` | 旧检查前登记，仅供检视。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
+| `feature.after_phase_verify_before_close@1` | 旧收口登记，仅供检视。当前独立核验使用工作单元的实际原件。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
 | `component-design.before_source_binding@1` | 原生设计前门核实本请求单据与来源选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
 | `component-design.before_discovery@1` | 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。 | 项目，省略 `phase` | component-design 作者（直接或受管入口） | `knowledge_file`、`skill` |
 | `component-design.after_design_completion@1` | 本单要求故事稿或归档时，在短设计正式绑定或完整设计准入后交付。 | 项目，省略 `phase` | `knowledge_file`：受限的 Story 写作作者；`hook_script`：设计交付协调器核权后调用 | `knowledge_file`、`hook_script` |

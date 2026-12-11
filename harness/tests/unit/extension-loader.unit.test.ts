@@ -15,7 +15,7 @@ const frameworkRoot = path.resolve(__dirname, '../../..');
 const ext = 'doc/extensions';
 const author = 'feature.before_phase_work@1';
 const projectEntry = 'project.entry@1';
-const guide = { at: author, phase: 'spec', kind: 'knowledge', ref: 'knowledge/guide.md', enabled_by_default: true };
+const guide = { at: author, phase: 'coding', kind: 'knowledge', ref: 'knowledge/guide.md', enabled_by_default: true };
 const file = (root: string, relative: string, value: string) => {
   const absolute = path.join(root, relative);
   fs.mkdirSync(path.dirname(absolute), { recursive: true });
@@ -64,7 +64,7 @@ const cases: { name: string; run(root: string): void }[] = [
   { name: '两个包的同名知识、动作与绑定按包解析，关闭其一保留另一包', run(root) {
     const declaration = (tool: string) => ({
       provides: { mcp_actions: { fetch: { tool, required: true, produces: ['doc/report.json'], usage: 'fetch data' } } },
-      bindings: { guide, fetch: { at: 'feature.before_phase_verify@1', phase: 'spec', kind: 'action', ref: 'fetch' } },
+      bindings: { guide, fetch: { at: author, phase: 'coding', kind: 'action', ref: 'fetch' } },
     });
     putPlugin(root, 'one', { declaration: declaration('host.one'), files: { [guide.ref]: 'one' } });
     putPlugin(root, 'two', { declaration: declaration('host.two'), files: { [guide.ref]: 'two' } });
@@ -80,7 +80,7 @@ const cases: { name: string; run(root: string): void }[] = [
       skills: { first: 'base/first/SKILL.md', second: 'reporting/stats/SKILL.md' },
       skill_assets: { 'business-ut': { sample_flow_dir: 'templates' } },
       capabilities: { 'coding.compile': { provider: 'provider.mjs', severity: 'MAJOR' } },
-      phase_rules_overlays: { plan: 'overlay.yaml' },
+      phase_rules_overlays: { review: 'overlay.yaml' },
     } };
     const files = { 'base/first/SKILL.md': '# first', 'reporting/stats/SKILL.md': '# second',
       'provider.mjs': 'export default {}', 'overlay.yaml': '{}', 'templates/sample.md': '# sample' };
@@ -91,7 +91,7 @@ const cases: { name: string; run(root: string): void }[] = [
     const profile = applyInstanceExtensions(base, root);
     const bundle = profile.extensionBundle!;
     assert.equal(profile.capabilities['coding.compile']?.provider, path.join(two, 'provider.mjs'));
-    assert.equal(bundle.phaseRuleOverlayPaths.plan, path.join(two, 'overlay.yaml'));
+    assert.equal(bundle.phaseRuleOverlayPaths.review, path.join(two, 'overlay.yaml'));
     assert.equal(bundle.skillAssetAbsPaths['business-ut'].sample_flow_dir, path.join(two, 'templates'));
     assert.deepEqual(bundle.manualSkills.map(row => [row.pluginId, row.skillId]), [['one', 'first'], ['one', 'second'], ['two', 'first'], ['two', 'second']]);
     assert.deepEqual(bundle.plugins.two.skills.map(row => row.absPath), [path.join(two, 'base/first/SKILL.md'), path.join(two, 'reporting/stats/SKILL.md')]);
@@ -138,16 +138,16 @@ const cases: { name: string; run(root: string): void }[] = [
   } },
   { name: '时点覆盖进入实际 Feature、设计和 Hook，未知绑定及不兼容类型被识别', run(root) {
     putPlugin(root, 'rules', {
-      declaration: { bindings: { guide, design: guide, hook: { at: 'harness.pre_check@1', phase: 'spec', kind: 'action', ref: 'hooks/check.mjs' }, bad: guide } },
+      declaration: { bindings: { guide, design: guide, hook: { at: 'harness.pre_check@1', phase: 'coding', kind: 'action', ref: 'hooks/check.mjs' }, bad: guide } },
       selection: { binding_overrides: { guide: { at: author, phase: 'review' }, design: { at: 'component-design.before_discovery@1' },
-        hook: { at: 'harness.pre_phase@1', phase: 'plan' }, bad: { at: 'feature.before_phase_verify@1', phase: 'spec' },
+        hook: { at: 'harness.pre_phase@1', phase: 'review' }, bad: { at: 'feature.before_phase_verify@1', phase: 'coding' },
         'unused-id': { at: author, phase: 'review' } } },
       files: { [guide.ref]: '# guide', 'hooks/check.mjs': 'export default () => ({})' },
     });
     const bundle = loadInstanceExtensions(root);
     const active = bundle.bindings.filter(row => row.enabled).map(row => [row.id, row.at, row.phase, row.hookEvent]);
     assert.deepEqual(active, [['guide', author, 'review', undefined], ['design', 'component-design.before_discovery@1', undefined, undefined],
-      ['hook', 'harness.pre_phase@1', 'plan', 'pre_phase']]);
+      ['hook', 'harness.pre_phase@1', 'review', 'pre_phase']]);
     assert(bundle.errors.some(error => error.code === 'installation_binding_override' && error.bindingId === 'bad'));
     assert(bundle.errors.some(error => error.code === 'installation_binding_selection' && error.message.includes('unused-id')));
   } },

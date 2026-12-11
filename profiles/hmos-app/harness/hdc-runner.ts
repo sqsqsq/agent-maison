@@ -642,9 +642,9 @@ export function loadOhosTestModuleName(projectRoot: string, srcPath: string): st
  * 综合解析跑测试需要的全部元数据。
  * testRunner / timeoutMs 允许从 framework.config.json > toolchain.hmosDevice 覆盖；都不配置则走 hypium 默认。
  */
-export function loadOhosTestMetadata(projectRoot: string, srcPath: string): OhosTestMetadata {
-  const bundleName = loadAppBundleName(projectRoot);
-  const ohosTestModuleName = loadOhosTestModuleName(projectRoot, srcPath);
+export function loadOhosTestMetadata(projectRoot: string, srcPath: string, built?: { bundle: string; module: string }): OhosTestMetadata {
+  const bundleName = built?.bundle ?? loadAppBundleName(projectRoot);
+  const ohosTestModuleName = built?.module ?? loadOhosTestModuleName(projectRoot, srcPath);
   const cfg = loadHmosDeviceConfig(projectRoot) ?? {};
   const testRunner = cfg.testRunner || '/ets/testrunner/OpenHarmonyTestRunner';
   const testTimeoutMs = Number(cfg.aaTestTimeoutMs) || 60_000;
@@ -847,9 +847,9 @@ export function hdcTargetPrefix(): string[] {
   return t ? ['-t', t] : [];
 }
 
-function runHdc(args: string[], timeoutMs = 60_000): SpawnSyncReturns<string> {
+function runHdc(args: string[], timeoutMs = 60_000, serial?: string): SpawnSyncReturns<string> {
   const exe = resolveHdcExecutableSync();
-  return runHdcRaw(exe, [...hdcTargetPrefix(), ...args], {
+  return runHdcRaw(exe, [...(serial ? ['-t', serial] : hdcTargetPrefix()), ...args], {
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -861,8 +861,8 @@ export interface HdcBmDumpResult {
 }
 
 /** `hdc shell bm dump -n <bundleName>`，输出形态随 API 版本可能为 JSON 或混排文本。 */
-export function runHdcShellBmDump(bundleName: string, timeoutMs = 45_000): HdcBmDumpResult {
-  const ret = runHdc(['shell', 'bm', 'dump', '-n', bundleName], timeoutMs);
+export function runHdcShellBmDump(bundleName: string, timeoutMs = 45_000, serial?: string): HdcBmDumpResult {
+  const ret = runHdc(['shell', 'bm', 'dump', '-n', bundleName], timeoutMs, serial);
   const merged = `${ret.stdout ?? ''}\n${ret.stderr ?? ''}`;
   return { exitCode: ret.status ?? -1, output: merged.trim() };
 }
@@ -1093,9 +1093,9 @@ export function diagnoseHdcInstallFailure(output: string, exitCode: number): Hdc
  * 注意 hdc 即使 install 失败 stderr 也常为空，需要扫 stdout 找 "msg:install bundle successfully"
  * 之类标志位才稳。这里用 exit code 0 + 不含 "fail/error" 关键词作为成功判据。
  */
-export function installHap(hapPath: string): HdcInstallResult {
+export function installHap(hapPath: string, serial?: string): HdcInstallResult {
   const t0 = Date.now();
-  const ret = runHdc(['install', '-r', hapPath], 60_000);
+  const ret = runHdc(['install', '-r', hapPath], 60_000, serial);
   const out = truncate(`$ hdc install -r ${hapPath}\n${ret.stdout ?? ''}\n${ret.stderr ?? ''}`);
   const lower = out.toLowerCase();
   const hasFailureWord = /\bfailed\b|install failed|error\b/.test(lower) && !/successfully/.test(lower);
@@ -1276,6 +1276,7 @@ export interface OnDeviceUtOptions {
   feature?: string;
   reportDir?: string;
   testClasses?: string[];
+  sourceInstall?: { bundle: string; module: string; device: string; hapSha256: string };
   phase: string;
   /** 模块名（contracts.modules[].name，对应 build-profile.json5 modules[].name） */
   srcModuleName: string;
@@ -1317,7 +1318,7 @@ function recoverFromRuntimeLock(opts: OnDeviceUtOptions): ReturnType<typeof impo
   if (!projectRoot) return { recovered: false, note: '无 projectRoot，跳过运行期恢复' };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const bridge = require('./device-recovery-bridge') as typeof import('./device-recovery-bridge');
-  return bridge.recoverAfterLockFailure(projectRoot);
+  return bridge.recoverAfterLockFailure(projectRoot, opts.sourceInstall?.device);
 }
 
 export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
@@ -1339,7 +1340,7 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
   // 1) 元数据
   let metadata: OhosTestMetadata;
   try {
-    metadata = loadOhosTestMetadata(opts.projectRoot, opts.srcPath);
+    metadata = loadOhosTestMetadata(opts.projectRoot, opts.srcPath, opts.sourceInstall);
     append(`[meta] bundle=${metadata.bundleName} module=${metadata.ohosTestModuleName} runner=${metadata.testRunner} timeoutMs=${metadata.testTimeoutMs}`);
   } catch (err) {
     const msg = (err as Error).message;
@@ -1373,6 +1374,13 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
       durationMs: Date.now() - t0,
     }, opts);
   }
+  const source = opts.sourceInstall;
+  const currentHap = () => !source ||
+    (require('./build-fingerprint') as typeof import('./build-fingerprint')).computeHapSha256Full(hap) === source.hapSha256;
+  if (source && (process.env.HARNESS_HDC_TARGET !== source.device || !currentHap())) {
+    const msg = '当前设备、bundle 或测试 HAP 与源码核验的装机授权不符。';
+    return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
+  }
   append(`[hap] ${hap}`);
 
   // 3) 设备
@@ -1390,7 +1398,7 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
       durationMs: Date.now() - t0,
     }, opts);
   }
-  if (!dev.available) {
+  if (!dev.available || source && !dev.targets.includes(source.device)) {
     const msg = 'hdc 检测到 [Empty] —— 没有真机/模拟器在线。本规则不接受 SKIP，请先连接设备或启动模拟器。';
     return finalize({
       executed: false,
@@ -1441,11 +1449,15 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
 
   // R13：install 同样是设备操作边界——手机可能在装机前刚锁屏。与 aa test 同款语义：
   // 只在锁屏诊断命中时恢复一次，恢复失败就如实失败（不重试、不切目标）。
-  let install = installHap(hap);
+  if (!currentHap()) {
+    const msg = '经授权的测试 HAP 在装机前已变更。';
+    return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
+  }
+  let install = source ? installHap(hap, source.device) : installHap(hap);
   if (!install.ok && install.diagnosis?.kind === 'device_locked') {
     const rec = recoverFromRuntimeLock(opts);
     append(`[device-recovery/install] ${rec.note}`);
-    if (rec.recovered) install = installHap(hap);
+    if (rec.recovered && currentHap()) install = source ? installHap(hap, source.device) : installHap(hap);
     else if (rec.systemSetup) install.diagnosis = { kind: 'ability_start_failed', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
   }
   append(install.output);
@@ -1475,12 +1487,13 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
   // 用户场景是"鸿蒙无法常亮 + 长时间无人值守"——invoke 前就绪门放行，跑到这里手机
   // 已自动锁屏。锁屏信号恰恰只在这一步才暴露（aa test 启动 Ability 失败）。
   // 授权边界与门完全一致：只用登记凭据、同 serial、失败即机器级锁死；未登记则零输入。
-  let aa = runAaTest(metadata, opts.testClasses);
+  const execute = source ? (args: string[], timeout?: number) => runHdc(args, timeout, source.device) : undefined;
+  let aa = runAaTest(metadata, opts.testClasses, execute);
   if (!aa.ok && aa.diagnosis?.kind === 'device_locked') {
     const rec = recoverFromRuntimeLock(opts);
     append(`[device-recovery] ${rec.note}`);
     if (rec.systemSetup) aa.diagnosis = { kind: 'aa_test_no_result', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
-    if (rec.recovered) aa = runAaTest(metadata, opts.testClasses); // 同 serial 重试原操作**一次**
+    if (rec.recovered) aa = runAaTest(metadata, opts.testClasses, execute); // 同 serial 重试原操作**一次**
   }
   append(aa.output);
   if (!aa.ok) {

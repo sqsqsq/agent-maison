@@ -129,11 +129,17 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'lintConfirmationUx: Claude templates widget BLOCKER',
+    name: 'lintConfirmationUx: Claude 的四个专项仍有交互入口，已退出的命令无需物化',
     run: () => {
       const out = lintConfirmationUx({ projectRoot: REPO_ROOT });
       const fails = out.filter(r => r.status === 'FAIL' && r.id.startsWith('claude_'));
       assert(fails.length === 0, `claude template blockers: ${fails.map(f => f.details).join('; ')}`);
+      const commands = path.join(REPO_ROOT, 'agents', 'claude', 'templates', 'commands');
+      for (const id of ['coding', 'code-review', 'business-ut', 'device-testing']) {
+        const command = fs.readFileSync(path.join(commands, `${id}.md`), 'utf8');
+        assert(command.includes('AskUserQuestion') && command.includes('interaction-renderer'), `专项交互入口缺失：${id}`);
+      }
+      for (const id of ['spec', 'plan']) assert(!fs.existsSync(path.join(commands, `${id}.md`)), `旧命令仍在物化目录：${id}`);
     },
   },
   {

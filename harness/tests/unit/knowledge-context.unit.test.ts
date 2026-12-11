@@ -6,25 +6,15 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { spawnSync, execFileSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import { assembleKnowledge, knowledgeContextFiles, renderKnowledge } from '../../scripts/utils/knowledge-context';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from '../../scripts/utils/design-extension-preparation';
-import { clearFrameworkConfigCache, featureFilePath, featurePhaseReportsDir } from '../../config';
-import { collectContextFiles } from '../../harness-runner';
-import { resolveCapabilityInputs } from '../../scripts/utils/capability-resolution';
-import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
-import { assembleAIPrompt } from '../../scripts/utils/report-generator';
+import { clearFrameworkConfigCache } from '../../config';
 import { materializeExtensions } from '../../scripts/extension';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { validateProfileSkillAssetsForProject } from '../../scripts/utils/profile-skill-assets';
-import { setupRunlessProject } from './execution-scope.unit.test';
 import { fixture as requestFixture } from './request-entry.unit.test';
 import { type UnitCaseResult } from '../run-unit';
-import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
-import { checkDiffWithinScope } from '../../scripts/check-coding';
-import { type CheckContext } from '../../scripts/utils/types';
-import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -58,63 +48,32 @@ function seed(root: string) {
 }
 
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [
-  { name: 'typed scope accepts deterministic graph bootstrap independently of file forecasts and preserves curated nodes', run() {
-    const { root, frameworkRoot: fw, feature } = setupRunlessProject();
-    const priorBase = process.env.HARNESS_DIFF_BASE_REF, priorRun = process.env.MAISON_GOAL_RUN_ID;
+  { name: 'graph bootstrap updates the actual derived graph and leaves curated nodes unchanged', run() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-graph-bootstrap-'));
     try {
-      const config = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));
-      config.project_profile = { name: 'hmos-app' }; put(root, 'framework.config.json', JSON.stringify(config)); clearFrameworkConfigCache();
-      const graphFile = 'src/demo/code-graph.yaml';
-      const nodes = [{ id: 'curated-value', core: true, intent: '已确认的余额入口', invariant: '不可重复映射', anchor: { file: 'src/demo/value.ts', symbol: 'value', content_hash: 'keep-curated-anchor' } }];
-      const derived = { signatures: [{ file: 'old.ts', symbol: 'old', signature: 'stale derived signature' }] };
-      put(root, graphFile, YAML.stringify({ schema_version: '1.0', module: 'demo', derived, nodes }));
-      // Two design scopes observe the same physical graph update. Only one forecasts that file.
-      const listed = feature + '-listed';
-      fs.mkdirSync(path.dirname(featureFilePath(root, listed, 'contracts.yaml')), { recursive: true });
-      for (const artifact of ['spec.md', 'plan.md'] as const) {
-        fs.copyFileSync(featureFilePath(root, feature, artifact), featureFilePath(root, listed, artifact));
-      }
-      for (const artifact of ['acceptance.yaml', 'contracts.yaml'] as const) {
-        const content = YAML.parse(fs.readFileSync(featureFilePath(root, feature, artifact), 'utf8'));
-        content.feature = listed;
-        if (artifact === 'contracts.yaml') content.files.push(graphFile);
-        fs.writeFileSync(featureFilePath(root, listed, artifact), YAML.stringify(content));
-      }
-      prepareFeatureScopeCandidate({ projectRoot: root, frameworkRoot: fw, feature: listed, completionTarget: 'feature',
-        requestedResults: ['value is 42'], requestedPhases: ['coding', 'review', 'ut'], requirement: '把 value 改成 42',
-        impact: { userVisibleBehaviorChange: false, reason: '仅内部取值变化', basisPaths: ['src/demo/value.ts'] } });
-      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-      git('init', '-q');
-      // The framework junctions mount the development checkout. Only the fixture owns this Git exclusion.
-      fs.appendFileSync(path.join(root, '.git/info/exclude'), '\n/framework/\n');
-      git('add', 'src', 'doc', 'framework.config.json');
-      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
-      process.env.HARNESS_DIFF_BASE_REF = git('rev-parse', 'HEAD'); delete process.env.MAISON_GOAL_RUN_ID;
-      const scopes = [feature, listed].map(subject => {
-        assert.equal(ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot: fw, feature: subject }).status, 'frozen');
-        const resolvedInputs = resolveCapabilityInputs({ projectRoot: root, frameworkRoot: fw, feature: subject, phase: 'coding', track: 'full',
-          inputContext: { schema_version: '1.1', subject: { feature: subject }, obligations: {}, required_outputs: [] } }).inputs!;
-        return { projectRoot: root, frameworkRoot: fw, feature: subject, phase: 'coding', resolvedInputs } as CheckContext;
-      });
-      const graphBefore = fs.readFileSync(path.join(root, graphFile), 'utf8');
-      assembleKnowledge({ projectRoot: root, frameworkRoot: fw, phase: 'coding', role: 'author', targetFiles: ['src/demo/value.ts'] });
-      assert.equal(fs.readFileSync(path.join(root, graphFile), 'utf8'), graphBefore, '发现不得刷新图谱');
-      const run = cli(root, 'scripts/bootstrap-code-graph.ts', ['--project-root', root, '--module', 'demo', '--package-path', 'src/demo']);
-      assert.equal(run.status, 0, run.stderr + run.stdout);
-      const refreshed = YAML.parse(fs.readFileSync(path.join(root, graphFile), 'utf8'));
-      assert.deepEqual(refreshed.nodes, nodes, 'bootstrap 必须保留策展节点与原 anchor');
-      assert.notDeepEqual(refreshed.derived, derived, '真实 bootstrap 必须刷新派生内容');
-      for (const ctx of scopes) {
-        const result = checkDiffWithinScope(ctx);
-        assert(result.length > 0 && result.every(check => check.status === 'PASS'), JSON.stringify(result));
-      }
-      const guidance = renderKnowledge(assembleKnowledge({ projectRoot: root, frameworkRoot: fw, phase: 'coding' }));
-      assert(guidance.includes('不在 run 内擅自刷新图谱'));
-    } finally {
-      if (priorBase === undefined) delete process.env.HARNESS_DIFF_BASE_REF; else process.env.HARNESS_DIFF_BASE_REF = priorBase;
-      if (priorRun === undefined) delete process.env.MAISON_GOAL_RUN_ID; else process.env.MAISON_GOAL_RUN_ID = priorRun;
-      fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache();
-    }
+      const config = seed(root);
+      config.project_profile = { name: 'hmos-app' };
+      put(root, 'framework.config.json', JSON.stringify(config));
+      clearFrameworkConfigCache();
+      const args = ['--project-root', root, '--module', 'demo', '--package-path', 'src/demo'];
+      const preview = cli(root, 'scripts/bootstrap-code-graph.ts', [...args, '--dry-run']);
+      assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+      const file = path.relative(root, JSON.parse(preview.stdout).outPath);
+      const nodes = [{ id: 'curated-value', core: true, intent: '业务值', invariant: '不可重复映射',
+        anchor: { file: 'src/demo/value.ts', symbol: 'value', content_hash: 'curated-anchor' } }];
+      const derived = { signatures: [{ file: 'old.ts', symbol: 'old', signature: 'stale signature' }] };
+      put(root, file, YAML.stringify({ schema_version: '1.0', module: 'demo', derived, nodes }));
+      const graph = path.join(root, file);
+      const graphBefore = fs.readFileSync(graph, 'utf8');
+      const guidance = assembleKnowledge({ projectRoot: root, frameworkRoot, phase: 'coding', role: 'author', targetFiles: ['src/demo/value.ts'] });
+      assert.equal(fs.readFileSync(graph, 'utf8'), graphBefore, '知识发现只读图谱');
+      const update = cli(root, 'scripts/bootstrap-code-graph.ts', args);
+      assert.equal(update.status, 0, update.stderr + update.stdout);
+      const refreshed = YAML.parse(fs.readFileSync(graph, 'utf8'));
+      assert.deepEqual(refreshed.nodes, nodes);
+      assert.notDeepEqual(refreshed.derived, derived);
+      assert.match(renderKnowledge(guidance), /不在 run 内擅自刷新图谱/);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
   { name: 'custom paths, term/alias disambiguation, noncore navigation and budget preserve original sources', run() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-context-'));
@@ -161,8 +120,6 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       assert.equal(files.find(file => file.label === 'knowledge/architecture.md')?.kind, 'path');
       assert(files.find(file => file.label === 'knowledge/components.yaml')?.content.includes('normal-component-card'));
       assert(files.find(file => file.label === 'knowledge/curated.yaml')?.content.includes('normal-component-card'));
-      const material = buildVerifierMaterialView({ projectRoot: root, frameworkRoot, feature: 'demo', phase: 'review', gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [], contextFiles: files });
-      assert(material.files.some(file => file.path === 'knowledge/architecture.md' && file.sha256), 'architecture 路径仍绑定实际字节');
       assert.equal(assembleKnowledge({ ...args, role: 'author' }).entries.find(entry => entry.kind === 'architecture')?.content, architecture);
       assert.equal(assembleKnowledge({ ...args, phase: 'plan' }).entries.find(entry => entry.kind === 'architecture')?.content, architecture);
       assert.equal(assembleKnowledge({ ...args, phase: undefined, role: 'author', skill: 'component-design' }).entries.find(entry => entry.kind === 'architecture')?.content, architecture);
@@ -315,94 +272,30 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache();
     }
   } },
-  { name: 'typed and legacy verifier collectors share actual knowledge and source fingerprints', run() {
-    const { root, frameworkRoot: fw, feature } = setupRunlessProject();
+  { name: 'review knowledge retains its actual source and excludes unrelated coding bindings', run() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-current-review-'));
     try {
       seed(root);
-      const specOnly = 'custom/extensions/knowledge-isolation/knowledge/spec-only.md';
-      putPlugin(root, 'knowledge-isolation', { extensionDir: 'custom/extensions', declaration: { bindings: {
-        guide: { at: 'feature.before_phase_work@1', phase: 'spec', kind: 'knowledge', ref: 'knowledge/spec-only.md' },
-      } }, files: { 'knowledge/spec-only.md': '# 仅 spec 使用的术语整理要求' } });
-      const contractsFile = featureFilePath(root, feature, 'contracts.yaml');
-      const contracts = YAML.parse(fs.readFileSync(contractsFile, 'utf8'));
-      const targetFiles = ['src/demo/value.ts', ...Array.from({ length: 200 }, (_, index) => `src/demo/target-${index + 1}.ts`)];
-      for (const file of targetFiles.slice(1)) put(root, file, 'export const target = 1;\n');
-      contracts.files = targetFiles; fs.writeFileSync(contractsFile, YAML.stringify(contracts));
-      const loader = new SpecLoader(root, undefined, undefined, fw);
-      const resolved = resolveCapabilityInputs({ projectRoot: root, frameworkRoot: fw, feature, phase: 'review', track: 'full',
-        inputContext: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] } }).inputs!;
-      assert(resolved && Object.keys(resolved.values).length);
-      const collect = (typed: boolean) => collectContextFiles(loader, { kind: 'consumer', projectRoot: root, frameworkRoot: fw, frameworkRel: 'framework' }, 'review', feature,
-        loader.loadFeatureSpec(feature, typed ? resolved : undefined), typed ? { resolvedInputs: resolved } : undefined);
-      for (const typed of [false, true]) {
-        const files = collect(typed);
-        for (const name of ['knowledge/practices.md', 'knowledge/architecture.md', 'knowledge/components.yaml', 'src/demo/value.ts']) assert(files.some(file => file.label === name), `${typed}: ${name}`);
-        assert.equal(files.filter(file => targetFiles.includes(file.label)).length, 201, '合同明确的第 201 个目标不能丢失：' + JSON.stringify({ typed,
-          actual: files.filter(file => targetFiles.includes(file.label)).length,
-          missing: targetFiles.filter(file => !files.some(entry => entry.label === file)) }));
-        const prompt = assembleAIPrompt(path.join(fw, 'harness'), root, 'review', feature, files, '{}', '', undefined, undefined, fw);
-        assert(prompt.includes('shared-value') && prompt.includes('knowledge/architecture.md'));
-        assert.equal(files.find(file => file.label === 'knowledge/architecture.md')?.kind, 'path');
+      const putGuide = (coding: string, review: string) => putPlugin(root, 'knowledge-isolation', {
+        extensionDir: 'custom/extensions', declaration: { bindings: {
+          coding: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref: 'knowledge/coding.md' },
+          review: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'knowledge/review.md' },
+        } }, files: { 'knowledge/coding.md': coding, 'knowledge/review.md': review },
+      });
+      const view = () => assembleKnowledge({ projectRoot: root, frameworkRoot, subject: 'request',
+        phase: 'review', role: 'author', requirement: '核对 balance', targetFiles: ['src/demo/value.ts'] });
+      putGuide('# Coding guide', '# Review original');
+      const before = renderKnowledge(view());
+      assert.match(before, /Review original/);
+      assert.doesNotMatch(before, /Coding guide/);
+      for (const file of ['knowledge/practices.md', 'knowledge/architecture.md', 'knowledge/components.yaml', 'src/demo/value.ts']) {
+        assert(knowledgeContextFiles(view()).some(source => source.label === file), file);
       }
-      const material = () => buildVerifierMaterialView({ projectRoot: root, frameworkRoot: fw, feature, phase: 'review', resolvedInputs: resolved,
-        gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [], contextFiles: collect(true) });
-      const before = material(); put(root, 'src/demo/value.ts', 'export const value = 2;\n');
-      assert.notEqual(material().material_sha256, before.material_sha256, '真实引用源码变化必须改变材料');
-      assert(!collect(true).some(file => file.label === specOnly), 'spec-only 知识不得送入 review');
-      const sourceChanged = material(); put(root, specOnly, '# 仅 spec 使用的新术语整理要求\n');
-      assert.equal(material().material_sha256, sourceChanged.material_sha256, '真实不适用知识变化不能改变 review 材料');
+      putGuide('# Revised coding guide', '# Review original');
+      assert.equal(renderKnowledge(view()), before);
+      putGuide('# Revised coding guide', '# Updated review original');
+      assert.match(renderKnowledge(view()), /Updated review original/);
     } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-  } },
-  { name: 'real prepare-scope CLI supplies author knowledge without freezing a new run', run() {
-    const { root, frameworkRoot: fw, feature } = setupRunlessProject({ chain: ['spec'], completionTarget: 'request' });
-    try {
-      seed(root);
-      const result = cli(root, 'scripts/goal-mode-entry.ts', ['--prepare-scope', '--completion-target', 'request', '--requested-phases', 'spec', '--requested-results', '显示余额',
-        '--feature', feature, '--project-root', root, '--framework-root', fw, '--overwrite', '--requirement', '显示 balance']);
-      assert.equal(result.status, 0, result.stderr + result.stdout);
-      const output = JSON.parse(result.stdout);
-      assert(output.knowledge.some((item: { instructions: string }) => item.instructions.includes('余额不是交易列表')));
-      assert(!fs.existsSync(path.join(root, 'doc/features', feature, 'execution-scope.json')));
-    } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-  } },
-  { name: 'prepare-scope reports knowledge after a real binding drift but keeps failure exit and written-candidate truth', run() {
-    for (const stale of [false, true]) {
-      const { root, frameworkRoot: fw, feature } = setupRunlessProject();
-      try {
-        seed(root);
-        let preload: string | undefined;
-        if (stale) {
-          // 测试侧在真实 candidate 返回后改原文件，原 readBoundInput 仍执行全部校验；不加 production hook。
-          preload = path.join(root, 'after-prepare.cjs');
-          put(root, 'after-prepare.cjs', [
-            `require(${JSON.stringify(require.resolve('ts-node/register/transpile-only'))});`,
-            `const track = require(${JSON.stringify(require.resolve('../../scripts/utils/feature-track'))});`,
-            'const prepare = track.prepareFeatureScopeCandidate;',
-            'track.prepareFeatureScopeCandidate = input => {',
-            '  const prepared = prepare(input);',
-            "  if (!prepared.scope.obligations.some(item => item.basis.some(binding => binding.input_id === 'contracts'))) throw new Error('test requires a real contracts binding');",
-            `  const file = ${JSON.stringify(featureFilePath(root, feature, 'contracts.yaml'))};`,
-            `  const yaml = require(${JSON.stringify(require.resolve('yaml'))});`,
-            "  const contracts = yaml.parse(require('fs').readFileSync(file, 'utf8'));",
-            "  contracts.files.push('src/demo/after-prepare.ts');",
-            "  require('fs').writeFileSync(file, yaml.stringify(contracts));",
-            '  return prepared;',
-            '};',
-          ].join('\n'));
-        }
-        const result = cli(root, 'scripts/goal-mode-entry.ts', ['--prepare-scope', '--completion-target', 'feature', '--requested-phases', 'coding,review,ut', '--requested-results', '显示余额',
-          '--feature', feature, '--project-root', root, '--framework-root', fw, '--overwrite', '--requirement', '显示 balance'], preload);
-        const output = JSON.parse(result.stdout);
-        assert(output.written && fs.existsSync(path.join(root, output.candidate)), '候选已写的事实应保留');
-        assert(output.knowledge.some((item: { instructions: string }) => item.instructions.includes('knowledge/modules.yaml')), '原生索引仍须送达');
-        if (stale) {
-          assert.notEqual(result.status, 0, result.stderr);
-          assert(output.explanation.includes('契约绑定读取失败') && output.explanation.includes('本次准备未通过'));
-          assert(output.knowledge.every((item: { notices: string[] }) => item.notices.some(notice => notice.includes('以下仅提供无契约的知识索引'))));
-          assert(result.stderr.includes('重新运行 --prepare-scope'));
-        } else assert.equal(result.status, 0, result.stderr + result.stdout);
-      } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
-    }
   } },
   { name: 'real request prepare sends knowledge and preserves feature identity isolation', run() {
     const f = requestFixture();
@@ -415,38 +308,19 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       assert.equal(fs.readFileSync(path.join(f.root, 'doc/features/live/context/facts.md'), 'utf8'), 'active Feature evidence\n');
     } finally { fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
-  { name: 'custom workflow global verifier reaches production Step 4 with global-only context', run() {
-    const { root, frameworkRoot: fw } = setupRunlessProject();
+  { name: 'global knowledge collection does not import feature conventions or extension bindings', run() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-global-'));
     try {
-      // 只移除本测试的 junction；仅链接已知只读代码/资产目录，其余 runtime 目录全部隔离。
-      const harnessLink = path.join(fw, 'harness');
-      assert(fs.lstatSync(harnessLink).isSymbolicLink());
-      if (process.platform === 'win32') fs.rmdirSync(harnessLink); else fs.unlinkSync(harnessLink);
-      fs.mkdirSync(harnessLink);
-      const readonlyDirs = new Set(['code-graph', 'graph-extractor', 'node_modules', 'prompts', 'schemas', 'scripts', 'templates']);
-      for (const entry of fs.readdirSync(path.join(frameworkRoot, 'harness'), { withFileTypes: true })) {
-        const src = path.join(frameworkRoot, 'harness', entry.name), dest = path.join(harnessLink, entry.name);
-        if (entry.isDirectory() && readonlyDirs.has(entry.name)) fs.symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
-        else if (entry.isDirectory()) fs.mkdirSync(dest);
-        else fs.copyFileSync(src, dest);
-      }
-      for (const runtimeDir of ['reports', 'state', 'trace']) assert(!fs.lstatSync(path.join(harnessLink, runtimeDir)).isSymbolicLink(), runtimeDir);
-      const config = seed(root); config.materialized_adapters = ['claude']; put(root, 'framework.config.json', JSON.stringify(config));
-      put(root, 'framework.local.json', JSON.stringify({ schema_version: '1.0', agent_adapter: 'claude' })); put(root, 'CLAUDE.md', '# test');
-      put(root, 'knowledge/modules.yaml', 'schema_version: "1.0"\nmodules: []\n');
-      fs.unlinkSync(path.join(root, 'knowledge/components.yaml'));
-      const workflow = YAML.parse(fs.readFileSync(path.join(fw, 'workflows/d1.workflow.yaml'), 'utf8'));
-      workflow.artifacts.find((artifact: { id: string }) => artifact.id === 'catalog').verifier_prompt = 'prompts/verify-review.md';
-      put(fw, 'workflows/d1.workflow.yaml', YAML.stringify(workflow));
-      const result = cli(root, 'harness-runner.ts', ['--project-root', root, '--framework-root', fw, '--phase', 'catalog']);
-      const reportDir = featurePhaseReportsDir(root, '_global', 'catalog', fw);
-      assert(fs.existsSync(path.join(reportDir, 'ai-prompt.md')), result.stderr + result.stdout);
-      const prompt = fs.readFileSync(path.join(reportDir, 'ai-prompt.md'), 'utf8');
-      assert(prompt.includes('knowledge/modules.yaml') && prompt.includes('knowledge/terms.yaml'), result.stdout + '\nPROMPT\n' + prompt.slice(-6000));
-      assert(!prompt.includes('knowledge/practices.md'), 'global 不得混入 Feature 资料');
-      assert(fs.readdirSync(reportDir).some(file => /^verifier.material./.test(file)), 'Step 4 必须实际写材料');
+      seed(root);
+      putPlugin(root, 'review-only', { extensionDir: 'custom/extensions', declaration: {
+        bindings: { guide: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'guide.md' } },
+      }, files: { 'guide.md': '# Review only' } });
+      const view = assembleKnowledge({ projectRoot: root, frameworkRoot, phase: 'catalog', subject: 'global', role: 'verifier' });
+      assert.deepEqual(view.entries, []);
+      assert.equal(view.extensionInstructions, '');
     } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   } },
+
 ];
 
 export async function runAll(): Promise<UnitCaseResult[]> {

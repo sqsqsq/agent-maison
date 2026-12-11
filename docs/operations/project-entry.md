@@ -14,7 +14,7 @@
 
 更正或撤回沿 `--prepare-source --request-file <原请求路径>` 提交较新的同单真实用户消息。外层 `--session-ref` 可省略，也可仍传原请求引用。`--design-intent` JSON 的 `user_id` 指向更正消息，`session_ref` 可显式传更正消息的精确引用，跨会话更正须提供该引用。普通归档沿已绑定的远端基线。远端正文有并发修改时，只有用户明确同意覆盖才能再提交 `archive_override`，其 `revision` 和 `sha256` 须出现在真实原话中，实际回传仍核该单当前冲突值。先受理再续办原请求或原 Goal。
 
-原生引用优先用当前客户端交给前门的准确 `session_ref`，或用已有原请求回显的引用。需要从客户端定位时，同一会话调用 `goal-mode-entry --prepare-scope --feature <蓝图ID> --completion-target feature --requested-phases plan --requirement <本次原请求>` 读取设计入口返回的 `materials.session_ref`。`user_id` 取该引用最后一个 `#` 之后的值。补充或更正独立核当前真实用户引用。PowerShell 7 可在 `framework/harness` 用 `node -r ts-node/register scripts/check-component-blueprint.ts` 调同一入口，`--design-intent` 传由 `ConvertTo-Json -Compress` 生成的单个字符串参数。
+原生引用优先用当前客户端交给前门的准确 `session_ref`，或用已有原请求回显的引用。也可同一会话调用 `goal-runner --dry-run --feature <蓝图ID> --requirement <本次原请求>` 读取返回的 `materials.session_ref`。`user_id` 取该引用最后一个 `#` 之后的值。补充或更正独立核当前真实用户引用。PowerShell 7 可在 `framework/harness` 用 `node -r ts-node/register scripts/check-component-blueprint.ts` 调同一入口，`--design-intent` 传由 `ConvertTo-Json -Compress` 生成的单个字符串参数。
 
 取材完成后读 `source_refs` 和 `material_sources`，在同一原生对话按本批材料、用户补充和工程事实公开七项及出处，再继续同一个 request 或 Goal。缺必需来源时报依赖和续办条件。用户明确说用该单做设计即已确认用途，保留上游 `unspecified`，仅澄清仍会改变范围或交付的缺口。复核已有请求读取已绑定的原件，本地需求沿原来源路径。[宿主取材与归档](component-design-host-adaptation.md#7-story-类扩展的职责映射)
 
@@ -102,7 +102,7 @@ npm --prefix framework/harness run check:component-blueprint -- --project-root "
 
 采用既有预检和原子准入。接收器定位设计引用、目标与提供项关联、验证引用、授权和安全中间态等可判定的契约缺口，退回分解作者补据或合并。业务独立性交给作者根据原件判断。真实用户明确要求的单 CU、分批交付和施工禁区继续生效。记录正式接受的实际 CU 集合，保留预测档位及其依据。
 
-`contracts.change_unit` 仍只保存在该 CU 的 Feature `contracts.yaml`，不搬入蓝图。已有当前合法映射直接复用；原设计作者在同一次设计临时交回中明确 predicate/provide/design ref 的实现与测试引用，CU 接受后由原 resolver 填真实身份，原 writer 复用已有选型投影及唯一已定引用，整份校验后发布。只缺物理文件/身份复制时不多跑一次 plan 模型，不制造 plan PASS、receipt 或假报告。测试归属未定、存在多个合理落点或设计/验收仍需选择时，才交原责任方补具体缺口；不能凭 touches、文件名或 AC 标签猜映射。
+工具由当前蓝图和 CU 取得同单元验收、契约、用例。用户接受候选时，只有无法用蓝图和 `design_refs` 还原的谓词、提供项与设计目标关系写入 canonical CU。独立读取仍按当前目标和已授权义务核验，实际依赖和父层组合用各自原件。
 
 映射生成在原 owner/产物写界内，失败保留原文件，不半写、不覆盖合法补充。只读 status/范围预演只计算，不暗中物化；接受/readiness、范围准备、出生、执行和完成消费同一当前映射。多个已接受的 CU 沿真实 provides/requires 和组合责任施工，各 CU 按实际义务验证。全部适用 CU 完成后仍消费原 Component closure 与真实装配/独核证据。
 
@@ -183,11 +183,11 @@ compile/request 准备上下文时按最终实际内容派生专项，不新增�
 
 前门根据已核实的用户原话返回适用启动动作。有人在场经 `goal-mode-entry --prepare-run --run-mode attended`、`--next` 领取，执行返回的 `execute_command`，已绑定时走 `observe_command`，交回后用 `next_command` 续接。已核实的无人值守即使进入同一会话入口，也由程序交给 `goal-runner --detach` 处理原 run 和已签请求，前台按回执及游标等待。前台在受管运行期间只运行专用命令、等待或汇报，看到 `FAIL` 也保持相同职责。受管文件和证据由有写权的请求处理。[Goal 模式](../../skills/project/goal-mode/SKILL.md)
 
-单独 spec/plan 设计沿原始材料止于对应职责。无 Goal 的 CU 单阶段设计使用 `prepare-blueprint-design --phase spec|plan` 导出适用材料。正式交付读取运行原始请求及真实用户更正，历史阶段报告保留诊断用途。
+只做设计时用 `component-design`，交回机器蓝图及同版八章。完整交付用 `goal-mode`。只做已知实现、审查、业务单测或真机操作，各从对应专项进入。独立只核验使用 Goal 的 `--completion-target verification`，选明源码候选或设备已装对象及所需检查。设备已装核验保留原安装。源码测试只有原用户明确授权构建及覆盖安装，且应用包与受权设备可明确绑定，才签发相应安装权限。检查通道、包名和设备标识各只表达其本身的范围。[只核验的授权与入口](goal-mode-runbook.md#只核验)
 
-只核验的请求运行获准的检查并交回实际结论。取得正证或反证后，可完成指定核验并保留产品未完成。仍缺设备、截图、测试目标或对应实际构建包时，状态保留具体欠验。被动 `--observe` 只读取当前结果，执行请求由活动驱动领取。
+只核验的请求运行获准的检查并交回实际结论，均不派作者或自动返修。取得正证或反证后，可完成指定核验并保留产品未完成。缺设备、截图、测试目标、同一受测包或必要授权时，相关项保留具体缺证。被动 `--observe` 只读取当前结果，执行请求由活动驱动领取。
 
-最终核验以同候选逐项记录满足、可核对反例或缺必需证据。验收原件与实际构建、运行目标和测试输入对应。运行器把反例、原件定位和可观察关闭条件交回原生作者。局部设计差距回原设计责任方，合法修订经既有发布和重绑后接回原施工单元。
+最终核验以同候选逐项记录满足、可核对反例或缺必需证据。验收原件与实际构建、运行目标和测试输入对应。完整交付的运行器把反例、原件定位和可观察关闭条件交回原生作者。局部设计差距回原设计责任方，合法修订经既有发布和重绑后接回原施工单元。
 
 恢复按原 run、当前候选和实际原件继续。同一原生 SID 可用时续接，确认失效或能力不支持时根据已有成果和待处理反馈重建专用上下文。缺观察的项接受明确续办后重新选择取证路线，并复用对应当前候选的有效工具结果。仍在途的准确调用沿原请求观察。首次真实说明某项目前缺权限或无可行办法后保留为未完成，继续其余获准工作。已反馈且两次真实行动机会没有改变下一动作或当前结论的新事实时暂停。
 

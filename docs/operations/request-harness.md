@@ -16,7 +16,7 @@ npm run compile -- --project-root <host> --session-ref '<绝对transcript>#<原�
 
 ## Agent / adapter 执行顺序
 
-支持设计的项目中，公开 `goal-mode-entry --prepare-run` 收到明确仅包含 review、UT 或 testing 的新请求时，会按专项入口准备。它返回 `request_verification_prepared` 和各项 `requests[].execution`。以返回的命令、参数和工作目录执行核验。已有完整交付继续使用该交付自己的 `--next --run-id`。
+各 profile 的 `goal-mode-entry --prepare-run --requested-phases review` 等具名调用可准备专项。它返回 `request_verification_prepared` 和各项 `requests[].execution`。用返回的命令、参数与工作目录执行。独立只核验源码候选或设备已装对象时，使用 Goal 的 `--completion-target verification`，按原用户授权选择对象和操作。具名 compile、UT 或 testing 不转授覆盖安装。[只核验的授权与入口](goal-mode-runbook.md#只核验) 已有完整交付沿原 `--next --run-id` 继续。
 
 1. 首轮按[统一前门](project-entry.md)核对原请求、已确认范围、既有归属、验收与实际代码。在正常助手文本给出 Q1/Q2/Q3、依赖结果、跨部件、预期明确、做法唯一的值、理由与当前可读路径。首次能力命令由真实原生 payload 或环境定位用户，已有引用沿同一 `session_ref`。原 request 保留真实用户原话、引用、已核控制与所需的业务输入。
 2. **无 `--request-file` 时自动准备**：现有 writer 在本次 `reportDir/request.json` 写执行派生件，使用同一 parser/provider/报告。显式 `--report-dir` 须位于项目内、framework/.git/features_dir 外，唯一例外是已解析归属需求自己的 `<phase>/reports/` 下的具体执行目录；省略默认落 `doc/reports/request/<原生请求身份短哈希>/<phase>`，同请求恢复复用。按实际目标可传重复的 `--target`、`--test-target`、`--allow-test-write`。独立 testing 用 `--cases`，可用 `--test-plan` 绑定现有可执行计划路径。这些参数是本次目标/许可，不是可执行命令字符串。
@@ -117,7 +117,7 @@ hmos 原生 UT 已接入请求入口：targets.tests 指向配置模块中的 oh
 
 **落点与载体缺口在准备期就报**：`--prepare-request` 的 `gaps` 除既有缺失路径外，还会给出 `capability:` 前缀的能力缺口——目标不在任何已配置模块的 `src/ohosTest/` 下、目标模块缺 `src/ohosTest/module.json5`（无测试载体）、该 phase 被 profile 关闭、对应 capability 声明为 SKIP。准备期探测只判**模块归属与载体在场**，源码与 describe/it 数量校验仍在执行期（授权写入的测试文件此刻可以还不存在）。新增测试载体或改模块构建配置先核对本次授权：已覆盖就继续，未覆盖才说明改动及原因并取得认可；缺口未解决不执行或宣称通过，不改投其它目录或用其它模块的通过代替。未适配该探测的 provider 不产生此类 gap，现状不变。
 
-**编译与测试经框架执行器**：任何需要编译或跑测试的校验都走纯编译 CLI、专项 request CLI 或正式 `harness-runner --phase`，不裸调 hvigor 或宿主自带脚本——执行器会从 `framework.local.json` 的 DevEco 安装路径派生工具链环境（`DEVECO_SDK_HOME` / JBR），裸调不会执行框架的环境补齐逻辑。确认工具链本身用 `check-personal-setup.ts --json --ensure`。失败诊断按三层证据：① 同次 `hvigor-*.meta.json` 的 `envProbe`（`DEVECO_SDK_HOME` **是否设置**、`DEVECO_SDK_HOME_PATH` 本次实际取值、`JAVA_HOME`；布尔为 true 只说明变量非空——可能来自用户已设的值，不等于框架派生成功）与 `command`/`exitCode`；② 同次构建日志正文（日志头只有命令，不含环境快照）；③ 重新解析出来的值只作辅助且须标为「当前值」，安装目录扫描是第三顺位。**`DEVECO_SDK_HOME_PATH` 是本机绝对路径，仅用于本机诊断，报告对外共享前须脱敏。**
+**编译与测试经框架执行器**：任何需要编译或跑测试的校验都走纯编译 CLI 或具名专项 CLI，不裸调 hvigor 或宿主自带脚本——执行器会从 `framework.local.json` 的 DevEco 安装路径派生工具链环境（`DEVECO_SDK_HOME` / JBR），裸调不会执行框架的环境补齐逻辑。确认工具链本身用 `check-personal-setup.ts --json --ensure`。失败诊断按三层证据：① 同次 `hvigor-*.meta.json` 的 `envProbe`（`DEVECO_SDK_HOME` **是否设置**、`DEVECO_SDK_HOME_PATH` 本次实际取值、`JAVA_HOME`；布尔为 true 只说明变量非空——可能来自用户已设的值，不等于框架派生成功）与 `command`/`exitCode`；② 同次构建日志正文（日志头只有命令，不含环境快照）；③ 重新解析出来的值只作辅助且须标为「当前值」，安装目录扫描是第三顺位。**`DEVECO_SDK_HOME_PATH` 是本机绝对路径，仅用于本机诊断，报告对外共享前须脱敏。**
 
 hmos 设备专项须额外提供 `inputs.test_plan`，内容采用既有 Hylyre 派生计划格式，TC 与 cases 一致，每条有明确预期，能写成原生断言的写进步骤。每个用例执行 steps-file，结束时用 Hylyre `dump-ui`、`screenshot` 把当时的控件树、文字清单（`ui-texts.txt`，每行一个有文字控件的类型、位置、原文）和截图留在该用例目录，作为证据原件。Hylyre 只交真机事实，这条路径不调用任何 `hylyre ai *`，也不需要 `HYLYRE_VLM_*`。用例 PASS 只表示步骤与原生断言跑完、事实已留下，不表示预期已核对；该行预期由调用方读这些事实判定：Goal 内由独立方在终判里逐条写满足/反例/缺证并引用原文，具名入口由发起方判定。控件树留不下时记缺证据（`verification_evidence_gap`），manual、skipped 也都不能签发成功。request 仍不支持 report-reconcile-only；零设备对账属于真实 Feature 冻结范围入口。
 
@@ -135,4 +135,4 @@ UT/testing 按本次实际目标、模块/用例、构建/测试包、设备/显
 
 显式要求重新执行沿现有 `--force-device`。UT 成功复用限本 request 的独立 reportDir 与实际新构建测试包、选定类、设备、工具一致且冻结原生证据完整。
 
-带短蓝图的请求级 testing 先核已有证据。需要实跑时，设备门按环境变量、个人配置、唯一在线设备的顺序选定目标。在门通过后，用它注入的 HARNESS_HDC_TARGET 安装与本请求 compile 或构建结果匹配的 HAP。安装回执和装前完整 SHA-256 随本轮原件保存。用例及预期断言使用同一设备，执行键和终检使用同一包摘要。设备回读为空时可以采信本轮成功的实装；回读明确冲突或观察到中途换包时保留实际用例结果，当前源码对应项欠验。设备门未给出目标时跳过安装，保留当前源码与实际装机包的绑定欠项。缺少当前构建依据时也保留该欠项。普通显式设备检查仍可报告实际观察结果。
+带短蓝图的请求级 testing 先核已有证据。获准安装时，设备门定位受权设备，安装与本请求 compile 或构建结果匹配的 HAP。安装回执和装前完整 SHA-256 随本轮原件保存。用例及预期断言使用同一设备，执行键和终检使用同一包摘要。回读明确冲突或观察到中途换包时保留实际用例结果，当前源码对应项欠验。设备或构建依据缺失时保留具体欠项。Goal 的源码只核验仅对明确授权的包和设备执行覆盖安装。已装对象的只核验使用原安装及其实际回读，UI 或 UT 需要换包才能执行时留下缺证。普通显式设备检查仍可报告实际观察结果。

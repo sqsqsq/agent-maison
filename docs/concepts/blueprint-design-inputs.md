@@ -102,7 +102,7 @@ flow 承载的 `contracts.state_management[].ordered_steps`（现有 string[]）
 
 deriveDesignPreparationReadiness 保留原指针调和/人读文档物化副作用，并复用原 writer 准备当前缺失或等价的确定设计投影/Feature 映射；不覆盖冲突或借物化猜测试归属。随后对全部未退役（含已完成）且原 constructable CU 调用 deriveBlueprintSkillInput 的**默认只读模式**。纯 status 和 authorityGap 只读计算，不物化。acceptance/contracts/use_cases 分别检查 canonical 内容，另一类 absent 不漏坏用例；Feature 的 use-cases.yaml 不反向参与设计投影。阶段用例未对齐当前设计时，由既有定义缺口和 plan 对齐门安排 plan 重建，不判成蓝图冲突。absent 交回原 spec/plan 补设计责任且不加门禁；canonical 内容 invalid 复用现有原因使 perUnit blocked/not-ready。
 
-检查不物化 sidecar、不写 phase 证据、不选 CU 或开始 Goal。**正常交接不运行 prepare-blueprint-design 来提前创建 Feature 文件**；spec/plan 直接消费 provider 推导输入并各写本阶段产物。未来 plan 的 change_unit 映射缺失不阻断设计 readiness，设计投影存在也不证明 plan 完成；没有有效映射仍须安排 plan。Feature 无法安全刷新不阻挡合法 canonical 指针升版；其旧文件保留，由既有绑定/定义缺口安排 spec/plan。canonical 校验与真实写入失败仍沿原异常和整批回滚。
+交接从当前蓝图和 canonical CU 现算验收、契约及用例。候选独有的最小映射随 CU 同次接受与修订；若当前设计能还原该关系，直接读取设计。蓝图指针升版保留同一单元的真实关系。失败时保留原 CU 字节并报告具体缺口。
 
 `validateChangeUnitFeatureProjection` 的 designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectionErrors：有组件索引和合法 typed UI 设计、无 change_unit 是合法设计输入。plan 及后续组件映射检查保持完整，组件选型设计原检查不变，不新增设计期替代门。
 
@@ -166,7 +166,7 @@ flow 目标中的 `contracts.state_management` 缺少 `design_ref` 时绑定该�
 在宿主的 framework/harness 目录执行：
 
 ```powershell
-npx ts-node scripts/prepare-blueprint-design.ts --feature <canonical-CU-feature-id>
+npx ts-node scripts/check-change-unit.ts --project-root <宿主根> --blueprint <蓝图ID> --readiness --json
 ```
 
 也可显式指定 `--project-root` 和 `--framework-root`。入口先解析并校验完整 bundle、来源和所有目标文件，再沿已有 artifact resolver 物化 acceptance/contracts 及必要 use-cases。已有内容冲突时停止，不能覆盖人工决策；已有等价结果不重复写入。不会生成 spec.md、plan.md、summary、receipt 或批准记录。

@@ -316,38 +316,13 @@ flow 的 data_domain_refs MUST 复用同一标识，精确质量阈值/预期 MU
 
 ### Requirement: Blueprint construction preparation preserves authority
 
-validateChangeUnitFeatureProjection 的 designOnly SHALL 不调用依赖未来 plan.design_ref_mappings 的 componentProjectionErrors；合法组件索引与 typed UI 设计无 change_unit SHALL 可进入真实设计 readiness。plan 及后续组件映射检查 SHALL 完整保留，组件选型设计原检查不变，不新增设计期替代门。
+Construction inputs SHALL derive from the original request and current canonical blueprint. A canonical Change Unit SHALL preserve only the mapping it alone declares, and the parent SHALL evaluate real combination evidence.
 
-Blueprint projection SHALL use canonical CU design references and existing revision/hash, provenance, admission and current-slice checks. Design owners SHALL author the existing acceptance/contracts/use_cases structures on referenced targets during design; references, prose and verification_refs alone SHALL NOT become executable content. Acceptance SHALL use the existing semantic checks. Contracts SHALL preserve design facts, models, interfaces, the explicit files authorization set, runtime lifecycle and required use cases. The entire contracts.change_unit SHALL be authored by plan in Feature contracts.yaml, using the current canonical CU identity and real implementation/test mappings; design projection SHALL omit it, including legacy blueprint mappings. Missing future mappings SHALL not block design readiness, while complete mapping checks SHALL remain at plan and later consumers. A design projection alone SHALL not satisfy pending plan work.
+#### Scenario: A working unit restarts without written projection files
+- **WHEN** a single-result or Change Unit run restarts
+- **THEN** it SHALL resolve the current design and rebuild its typed inputs in memory using the same original request and unit identity
 
-Projection and the review document SHALL share one target selection and content merge function. Selecting a target SHALL inherit its whole typed content. Arrays SHALL merge by the existing projection row identity, deduplicating identical content and rejecting conflicting content with authority_content_conflict. Object-valued keys SHALL only accept identical complete declarations and SHALL NOT merge per key. Shared targets SHALL contain only content all referencing units should inherit; exclusive acceptance, files and use cases SHALL belong to targets referenced only by their unit. Stable design nodes SHALL NOT be copied or versioned to carry a revised or replacement CU mapping. Predicates and touches SHALL NOT filter inherited content or expand authorization. Legitimate sequential writes to the same file SHALL NOT introduce a new overlap gate.
-
-Design readiness SHALL reuse canonical-only read-only projection checks for all non-retired constructable units, including completed units, without materializing artifacts. Feature use-cases SHALL NOT reverse-validate canonical authority; existing definition gaps and plan alignment SHALL return unaligned stage content to plan. The removed pure mode SHALL NOT be reintroduced. Each declared content kind SHALL be checked even when another is absent. Absent content SHALL identify the existing spec/plan responsibility without a new missing-field gate; declared invalid canonical structure, authority, design write sets or conflicts SHALL reuse existing reasons and return not-ready. The review document SHALL only show canonical declarations, valid explanatory narrative and merge conflicts, with identity, handoff validation and source mechanisms explained once at the reference entrance and narrative freshness warnings visible at the opening.
-
-Normal handoff SHALL NOT materialize Feature acceptance/contracts/use-cases files; spec and plan SHALL consume derived inputs and write their own outputs. Explicit materialization remains a current projection export, not an unpublished legacy-CU migration path. Source-stamped files SHALL permit non-conflicting stage supplementation under the same authoritative alignment used by handwritten content. Refresh SHALL only update source/reference identity when unchanged design and CU contract content is provable, preserving business and supplementary bytes; real content changes or unavailable equivalence SHALL retain that Feature's old files and return to the responsible stage without merging or overwriting, while legal canonical pointers and sibling units continue. Canonical invalidity and real I/O/CAS failures SHALL retain existing transactional failure behavior. Materialization MUST validate the complete candidate and sources before writing through existing artifact paths and MUST reject conflicts with existing decisions. Equivalent files SHALL not be rewritten; valid handwritten files SHALL not be silently migrated or overwritten. Source stamps, normalized content and canonical CU bindings SHALL remain verifiable through the same existing path.
-
-Enforcement: `harness/scripts/utils/blueprint-skill-projection.ts`, `harness/scripts/utils/change-unit-design-preparation.ts`, `harness/scripts/prepare-blueprint-design.ts`, `harness/scripts/utils/change-unit-feature-projection.ts`, `harness/scripts/utils/check-acceptance.ts`, `harness/scripts/utils/contract-reference-closure.ts`.
-
-#### Scenario: Only reference strings exist
-- **WHEN** the CU has verification_refs but no approved executable acceptance or precise construction content
-- **THEN** preparation SHALL return a concrete design gap rather than generate placeholder contracts; absent content alone SHALL not add a handoff gate
-
-#### Scenario: Revision or authority differs
-- **WHEN** the bound blueprint revision/hash changes or an external contract conflicts with its authority
-- **THEN** old projection SHALL be rejected and the gap SHALL return to its design owner
-
-#### Scenario: Write target is absent
-- **WHEN** a referenced construction file is absent from explicit contracts.files
-- **THEN** projection SHALL fail without expanding authorization from CU touches
-
-#### Scenario: Legacy mappings do not redefine replacement construction
-- **WHEN** shared or exclusive blueprint targets contain legacy change_unit mappings for another CU
-- **THEN** common design extraction SHALL omit those mappings without altering canonical history or hiding inherited acceptance/files
-- **AND** plan SHALL generate current Feature mappings; missing/unknown/stale IDs and unauthorized files SHALL still fail the existing construction checks
-
-#### Scenario: Declared bad use cases coexist with absent acceptance
-- **WHEN** a selected target omits acceptance but declares malformed use_cases
-- **THEN** readiness SHALL report the existing invalid-content reason without materializing files, rather than returning early at absent acceptance
+Enforcement: `harness/scripts/utils/blueprint-skill-projection.ts`, `harness/scripts/utils/work-unit-completion.ts`
 
 ### Requirement: App is the only component type with a design lens today
 

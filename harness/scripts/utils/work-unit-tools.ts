@@ -1,16 +1,24 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { GoalRunEvent } from './goal-runner-phase';
-import { realProjectPath } from './project-relative-path';
-import { featurePhaseReportsDir } from '../../config';
-import { killProcessTree } from './agent-invoke';
-import { readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
+import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
+import { featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
+import { loadResolvedProfile } from '../../profile-loader';
+import { dispatchRequestTargetProbe } from '../../capability-registry';
+import { createChildSettleWaiter, killProcessTree, spawnHeadlessChild } from './agent-invoke';
+import { defaultProcessProbe } from './device-session';
+import { classifyGuardianBinding, identifyWithRetry, pidExists, type GuardianBoundRecord } from './goal-containment-reconcile';
+import { readRequestExecutionInputs, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type RequestDeviceCase } from './derived-hylyre-plan';
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
+import { resolveBlockerActionability } from './goal-failure-classifier';
 import type { CheckResult } from './types';
+import type { InstalledVerificationTarget, SourceInstallTarget } from './request-intake';
 import { extractTrailingJsonObject } from './usage-capture';
+import { stableStringify } from './evidence-bytes';
 
 export interface WorkUnitToolOperation {
   operation: 'compile' | 'ut' | 'testing';
@@ -19,7 +27,6 @@ export interface WorkUnitToolOperation {
   cases?: string;
   /** Cases the independent verifier wrote; the runner renders the provider's plan from them. */
   device_plan?: RequestDeviceCase[];
-  visual_checks?: Array<{ case_id: string; reference: string }>;
 }
 export interface WorkUnitToolObservation {
   invoke_id: string;
@@ -27,6 +34,7 @@ export interface WorkUnitToolObservation {
   executed: boolean;
   successful: boolean;
   conclusive_failure?: boolean;
+  pending?: true;
   detail: string;
   evidence: Array<{path: string; sha256: string}>;
   observations?: Array<{path: string; sha256: string}>;
@@ -40,15 +48,18 @@ interface Input {
   feature: string;
   runDir: string;
   originRequest?: string;
+  installedTarget?: InstalledVerificationTarget;
+  sourceInstallTarget?: SourceInstallTarget;
   targets: string[];
   allowed: readonly WorkUnitToolOperation['operation'][];
   candidate: string;
+  /** The explicitly selected inputs of the whole candidate, already chosen before any tool starts. */
+  candidateInputs?: readonly string[];
   invokeId: string;
   tool: WorkUnitToolOperation;
   deadline?: string;
   signal?: AbortSignal;
   retryAfter?: string;
-  visualEnv: Record<string, string>;
   history(): GoalRunEvent[];
   emit(event: Record<string, unknown>): void;
 }
@@ -107,9 +118,6 @@ export function requestedUnitTestWrites(root: string, frameworkRoot: string, mod
   const files = git.stdout.split('\0').filter(Boolean);
   let registrations: string[] = [];
   try {
-    const { loadFrameworkConfig } = require('../../config') as typeof import('../../config');
-    const { loadResolvedProfile } = require('../../profile-loader') as typeof import('../../profile-loader');
-    const { dispatchRequestTargetProbe } = require('../../capability-registry') as typeof import('../../capability-registry');
     registrations = dispatchRequestTargetProbe(loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot), 'ut', root, files.filter(isTest)).registrationFiles;
   } catch { /* Without a readable profile only named test files are recognized. */ }
   const tests = [...new Set([...files.filter(isTest), ...registrations])];
@@ -128,8 +136,11 @@ function toolPaths(root: string, files: readonly string[]): WorkUnitToolObservat
   });
 }
 
-interface ToolSubject {
+export interface ToolSubject {
+  selection?: WorkUnitToolOperation;
   origin_request?: string;
+  installed_target?: InstalledVerificationTarget;
+  source_install_target?: SourceInstallTarget;
   targets: string[];
   tests: string[];
   inputs?: WorkUnitToolObservation['evidence'];
@@ -204,8 +215,52 @@ function reportMatchesOriginal(projectRoot: string, dir: string, operation: Work
   const origin = path.resolve(projectRoot, subject.origin_request);
   if (operation === 'compile') return supplied === origin;
   if (supplied !== path.join(dir, 'request.json')) return false;
-  const original = JSON.parse(fs.readFileSync(supplied, 'utf8')) as { origin_request?: string; phase?: string };
-  return original.phase === operation && !!original.origin_request && path.resolve(projectRoot, original.origin_request) === origin;
+  try {
+    const original = JSON.parse(fs.readFileSync(supplied, 'utf8')) as { origin_request?: string; phase?: string };
+    return original.phase === operation && !!original.origin_request && path.resolve(projectRoot, original.origin_request) === origin;
+  } catch { return false; }
+}
+
+function isInstalledVerificationRun(input: Input): boolean {
+  if (!input.originRequest) return false;
+  try {
+    const { isInitialDesignManifest, loadGoalRunManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
+    const { initialDesignVerificationOnly } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    const manifest = loadGoalRunManifestFromRun(input.projectRoot, input.runId, { feature: input.feature });
+    return isInitialDesignManifest(manifest) && initialDesignVerificationOnly(manifest);
+  } catch { return false; }
+}
+
+function hasInstalledVerificationEvidence(projectRoot: string, dir: string, target: InstalledVerificationTarget | undefined, originals: WorkUnitToolObservation['evidence'],
+  evidence: WorkUnitToolObservation['evidence'], expectedHap?: string): boolean {
+  if (!target) return false;
+  try {
+    const records = originals.filter(original => path.basename(original.path) === 'execution-key.json'
+      && isInsideProjectRoot(dir, path.resolve(projectRoot, original.path)));
+    if (records.length !== 1 || !evidence.some(file => file.path === records[0].path && file.sha256 === records[0].sha256)) return false;
+    const record = JSON.parse(fs.readFileSync(path.resolve(projectRoot, records[0].path), 'utf8'));
+    return record.schema_version === '1.0' && ['success', 'failed'].includes(record.outcome)
+      && typeof record.inputs?.device === 'string' && !!record.inputs.device.trim()
+      && (!target.device || record.inputs.device === target.device)
+      && !target.excludedDevices?.includes(record.inputs.device)
+      && /^[0-9a-f]{64}$/.test(record.inputs?.hap_sha256_full ?? '')
+      && (!expectedHap || record.inputs.hap_sha256_full === expectedHap)
+      && Array.isArray(record.inputs?.flags) && record.inputs.flags.includes('bundle=' + target.bundle);
+  } catch { return false; }
+}
+
+function toolRecoveryLines(checks: readonly CheckResult[], operation: WorkUnitToolOperation['operation']): string[] {
+  return checks.flatMap(check => {
+    if (!isBlockingCheck(check) && !isRequiredCheckGap(check)) return [];
+    const action = resolveBlockerActionability({ id: check.id, classification: check.failure_kind,
+      actionability: check.actionability, blocking_class: check.blocking_class });
+    const owner = action === 'framework_blocked' ? '框架维护方' : action === 'human_only' ? '原授权方'
+      : check.failure_kind === 'device_blocked' ? '设备维护方' : check.failure_kind === 'verification_evidence_gap' ? '独立取证方'
+        : action === 'toolchain_blocked' || check.blocking_class === 'externalBlocked' ? '执行环境负责人' : undefined;
+    if (!owner) return [];
+    const id = (check.structured as { request_device_case?: { tc_id?: string } } | undefined)?.request_device_case?.tc_id ?? check.id;
+    return [`${id} 报告 ${check.details.split(/\r?\n/u, 1)[0]}。${owner}可补。续点 ${operation} ${id}${check.suggestion ? `（${check.suggestion}）` : ''}`];
+  });
 }
 
 function readToolObservation(input: Input, invokeId: string, dir: string, subject: ToolSubject, code: number | null,
@@ -216,16 +271,9 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const resolve = (file: string) => path.relative(projectRoot, file).split(path.sep).join('/');
   const assertion = report.checks?.find(check => check.id === 'request_test_execution');
   const originals = (assertion?.structured as { request_evidence?: WorkUnitToolObservation['evidence'] } | undefined)?.request_evidence ?? [];
-  const references = operation === 'testing' ? originals.filter(file => path.basename(file.path) === 'visual-observation.json').map(file => {
-    const absolute = realProjectPath(projectRoot, file.path, 'independent visual observation');
-    const bytes = fs.readFileSync(absolute);
-    if (createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error('独立视觉观测原件已变化。');
-    const observation = JSON.parse(bytes.toString('utf8')) as { reference: string; ref_sha256: string };
-    return { path: observation.reference, sha256: observation.ref_sha256 };
-  }) : [];
   const evidence = toolPaths(projectRoot, [resolve(path.join(dir, 'invocation.log')), reference,
     ...(operation !== 'compile' ? [resolve(path.join(dir, 'summary.json'))] : []), ...originals.map(entry => entry.path),
-    ...[...subject.inputs ?? [], ...references].map(entry => entry.path)]);
+    ...(subject.inputs ?? []).map(entry => entry.path)]);
   const bindingTargets = report.targets?.map(target => typeof target === 'string' ? target : target.path) ?? [...subject.targets, ...subject.tests];
   const scoped = [...subject.targets, ...subject.tests].every(target => bindingTargets.includes(target));
   const checked = readRequestExecutionInputs(projectRoot, frameworkRoot, operation, bindingTargets);
@@ -235,16 +283,26 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const matchedPackages = toolPaths(projectRoot, packages.map(artifact => artifact.path));
   const present = (ref: WorkUnitToolObservation['evidence'][number], files = evidence) =>
     files.some(item => item.path === ref.path && item.sha256 === ref.sha256);
-  const stableInputs = [...subject.inputs ?? [], ...references].every(ref => present(ref));
+  const stableInputs = (subject.inputs ?? []).every(ref => present(ref));
   const stable = scoped && stableInputs && checked && checked.sha256 === (report.execution_inputs?.sha256 ?? subject.execution_inputs?.sha256);
-  const sameObjects = (operation !== 'testing' || packages.length > 0) && packages.every(ref => present(ref, matchedPackages));
+  const observedDevice = operation !== 'testing' || (subject.source_install_target
+    ? packages.length === 1 && hasInstalledVerificationEvidence(projectRoot, dir, subject.source_install_target, originals, evidence, packages[0].sha256)
+    : isInstalledVerificationRun(input)
+      ? hasInstalledVerificationEvidence(projectRoot, dir, subject.installed_target, originals, evidence) : packages.length > 0);
+  const sameObjects = observedDevice && packages.every(ref => present(ref, matchedPackages));
   const binding = stable && sameObjects ? { targets: bindingTargets, execution_sha256: checked.sha256, ...(packages.length ? { artifacts: packages } : {}) } : undefined;
   const reachedTests = originals.length > 0 && originals.every(ref => present(ref));
-  const unbound = report.checks?.some(check => isRequiredCheckGap(check) || [
+  const changedInputs = report.checks?.some(check => [
     'request_execution_inputs_changed', 'request_input_changed', 'request_binding_stale',
   ].includes(check.id));
+  const unbound = changedInputs || report.checks?.some(check => isRequiredCheckGap(check));
+  const partialDevice = operation === 'testing' && assertion?.status === 'SKIP' && !changedInputs && report.checks?.some(check => {
+    if (check.id !== 'request_device_native') return false;
+    const original = (check.structured as { request_device_case_source?: { original?: string } } | undefined)?.request_device_case_source?.original;
+    return !!original && check.affected_files?.includes(original) && originals.some(ref => ref.path === original);
+  });
   const executed = code !== null && !!binding && (operation === 'compile' ? report.execution?.executed === true
-    : reachedTests && ['PASS', 'FAIL'].includes(assertion?.status ?? ''));
+    : reachedTests && (['PASS', 'FAIL'].includes(assertion?.status ?? '') || partialDevice === true));
   const successful = executed && code === 0 && (operation === 'compile' ? report.execution?.exitCode === 0 : assertion?.status === 'PASS');
   const blocking = [...new Set(report.checks?.filter(check => isBlockingCheck(check)).map(check => check.details).filter(Boolean))].join('；');
   const compileFailures = operation === 'compile' ? blocking : undefined;
@@ -261,6 +319,7 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const notes = [subject.tests.length ? `目标 ${subject.tests.join('、')}` : '', untested.length ? `本次未测 ${untested.join('、')}` : '',
     unsourced.length ? `缺来源断言（导航）${unsourced.join('、')}` : '', ...unlinked].filter(Boolean);
   const ran = counts ? `本次 ${Number(counts[1]) - Number(counts[2])}/${counts[1]} 通过` : assertion?.details;
+  if (!successful) notes.push(...toolRecoveryLines(report.checks ?? [], operation));
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
     detail: `${operation} ${executed ? ran ?? (compileFailures || '已执行') : `缺完整或当前可比的真实执行${blocking ? `：${blocking}` : ''}`}${notes.map(note => `；${note}`).join('')}；原件 ${reference}`,
     evidence, ...(reachedTests ? { observations: originals } : {}) };
@@ -270,8 +329,25 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
  * Why a selected tool would run empty or be refused before it starts. The runner returns these to the verifier
  * that chose the tool (plan 0dad87e7 §4.2, §5), never to the product author.
  */
-export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToolOperation): string[] {
-  if (tool.operation === 'ut') return tool.test_targets?.length ? [] : ['ut 没有 test_targets：请选择本工作单元实际可执行的单测文件。'];
+export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToolOperation,
+  frameworkRoot?: string, canTest?: (file: string) => boolean): string[] {
+  if (tool.operation === 'ut') {
+    const tests = tool.test_targets ?? [];
+    if (!tests.length) return ['ut 没有 test_targets：请选择本工作单元实际可执行的单测文件。'];
+    const outside = canTest ? tests.filter(file => !canTest(file)) : [];
+    if (outside.length) return [`本单元无法启动范围外或不可读的单测 ${outside.join('、')}。`];
+    if (!frameworkRoot) return [];
+    let selected: string[];
+    try {
+      selected = tests.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, 'UT test target')).replace(/\\/g, '/'));
+    } catch (error) { return [(error as Error).message]; }
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+    const { caseFiles, registrationFiles } = dispatchRequestTargetProbe(profile, 'ut', projectRoot, selected);
+    if (!caseFiles) return [];
+    const notExecutable = selected.filter(file => !caseFiles.includes(file) && !registrationFiles.includes(file));
+    if (caseFiles.length && !notExecutable.length) return [];
+    return [`UT 目标 ${notExecutable.length ? notExecutable.join('、') : selected.join('、')} 未选中可执行用例。注册入口不能单独执行，UT 需要含具体用例的测试文件。`];
+  }
   if (tool.operation !== 'testing') return [];
   if (!tool.device_plan?.length && !tool.test_plan) return ['testing 没有用例：在 testing 项下给 device_plan 用例，或用 test_plan 指定现有用例文件。'];
   let plan: string;
@@ -286,42 +362,83 @@ export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToo
     return steps.ok && steps.steps.some(step => 'clear_app' in step || 'uninstall' in step || 'shell' in step
       || /^(?:clear_app|uninstall|shell)$/.test(String((step.action as { type?: unknown } | undefined)?.type ?? '')));
   }).map(row => `${row.tc_id}：设备操作涉及清除数据、卸载或 shell，需要走具备明确授权的设备操作入口。`);
-  const unmatched = (tool.visual_checks ?? []).filter(item => !rows.some(row => row.tc_id === item.case_id))
-    .map(item => `visual_checks 的 ${item.case_id} 不在本次用例里：参考图 ${item.reference} 要绑定到本计划中到达该界面的用例。`);
-  return [...requestDevicePlanProblems(plan), ...sensitive, ...unmatched];
+  return [...requestDevicePlanProblems(plan), ...sensitive];
 }
 
-export function workUnitToolCurrent(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation): boolean {
+export function workUnitToolCurrent(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation, includeObservations = true): boolean {
   const bound = tool.binding;
+  const observed = new Set(tool.observations?.map(ref => ref.path));
   return !!bound
     && readRequestExecutionInputs(projectRoot, frameworkRoot, tool.operation, bound.targets)?.sha256 === bound.execution_sha256
-    && [...tool.evidence, ...bound.artifacts ?? []].every(entry => toolPaths(projectRoot, [entry.path])[0]?.sha256 === entry.sha256);
+    && [...tool.evidence.filter(ref => includeObservations || !observed.has(ref.path)), ...bound.artifacts ?? []]
+      .every(entry => toolPaths(projectRoot, [entry.path])[0]?.sha256 === entry.sha256);
 }
 
-async function executeTool(input: Input, invokeId: string, args: string[], log: string): Promise<number | null> {
-  if (input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now()) return null;
-  const env = { ...process.env, ...input.visualEnv };
-  for (const key of Object.keys(env)) if (/^MAISON_(GOAL_|FEATURE|CURRENT_PHASE|PHASE_|RUN_ID|ORCHESTRATION)/i.test(key)
-    && !Object.prototype.hasOwnProperty.call(input.visualEnv, key)) delete env[key];
+function toolProcessProbe() {
+  const probe = defaultProcessProbe();
+  if (process.platform === 'win32') return probe;
+  return { ...probe, identify(pid: number) {
+    const row = spawnSync('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'comm=', '-o', 'args='],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }).stdout?.trim();
+    const match = /^(\S.{23})\s+(\S+)\s+(.+)$/.exec(row ?? '');
+    const startedAtMs = Date.parse(match?.[1] ?? '');
+    return match && Number.isFinite(startedAtMs) ? { pid, startedAtMs, executable: match[2], commandLine: match[3] } : null;
+  } };
+}
+
+function toolProcessState(events: readonly GoalRunEvent[], invokeId: string): 'active' | 'gone' | 'unverified' {
+  if (events.some(event => event.invoke_id === invokeId && ['agent_process_settled', 'orphan_reclaimed'].includes(event.type ?? ''))) return 'gone';
+  const bound = events.find(event => event.invoke_id === invokeId && event.type === 'agent_process_bound');
+  if (!bound || !('pid' in bound) || typeof bound.pid !== 'number') return 'unverified';
+  const exists = process.platform === 'win32' ? pidExists : (pid: number) => {
+    try { process.kill(-pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  };
+  const result = classifyGuardianBinding(bound as unknown as GuardianBoundRecord, toolProcessProbe(), exists);
+  if (result.kind === 'guardian_gone') return 'gone';
+  // A surviving POSIX group can still contain the tool's descendants after the leader exits.
+  if (process.platform === 'win32' && result.kind === 'guardian_identity_unverifiable' && result.identity_mismatch) return 'gone';
+  return result.kind === 'guardian_alive_matching' ? 'active' : 'unverified';
+}
+
+async function executeTool(input: Input, invokeId: string, args: string[], log: string): Promise<{ code: number | null; pending?: true }> {
+  if (input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now()) return { code: null };
+  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  for (const key of Object.keys(env)) if (/^MAISON_(GOAL_|FEATURE|CURRENT_PHASE|PHASE_|RUN_ID|ORCHESTRATION)/i.test(key)) delete env[key];
   env.TS_NODE_PROJECT = path.join(input.frameworkRoot, 'harness', 'tsconfig.json');
   // Names the exact execution directory the runner chose; only an origin request makes the process a managed request tool.
   env.MAISON_WORK_UNIT_TOOL = JSON.stringify({ feature: input.feature, runId: input.runId, invokeId });
-  const child = spawn(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), ...args], {
-    cwd: input.projectRoot, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const abort = () => { if (child.pid) void killProcessTree(child.pid); };
+  const windows = process.platform === 'win32';
+  const child = spawnHeadlessChild({ argv: [process.execPath, '-r', require.resolve('ts-node/register/transpile-only'), ...args], label: input.tool.operation },
+    input.projectRoot, { extraEnv: env, ...(windows ? { containment: { runId: input.runId, invokeId } } : {}) });
+  const processFacts = { invoke_id: invokeId, run_id: input.runId, phase: input.tool.operation, work_unit_evidence_tool: input.tool.operation };
+  if (child.pid) {
+    const processToken = windows ? `${input.runId}/${invokeId}` : args[args.indexOf('--report-dir') + 1];
+    const identity = identifyWithRetry(child.pid, toolProcessProbe());
+    input.emit({ type: 'agent_process_bound', ...processFacts, pid: child.pid, token: processToken,
+      ...(identity?.commandLine?.includes(processToken) ? { started_at_ms: identity.startedAtMs, executable: identity.executable } : {}) });
+  }
+  const sink = fs.createWriteStream(log, { flags: 'wx' });
+  child.stdout?.pipe(sink, { end: false });
+  child.stderr?.pipe(sink, { end: false });
+  let exited = false;
+  const markExited = () => { exited = true; };
+  child.once('exit', markExited);
+  child.once('close', markExited);
+  child.once('error', error => { markExited(); sink.write(String(error)); });
+  const settle = createChildSettleWaiter(child, { outputStream: sink });
+  const abort = () => {
+    settle.armForceSettleAfterKill();
+    if (child.pid) void killProcessTree(child.pid);
+  };
+  sink.on('error', abort);
   const timeout = input.deadline ? setTimeout(abort, Math.min(2 ** 31 - 1, Math.max(1, Date.parse(input.deadline) - Date.now()))) : undefined;
   input.signal?.addEventListener('abort', abort, { once: true });
+  if (input.signal?.aborted) abort();
   try {
-    return await new Promise(resolve => {
-      const sink = fs.createWriteStream(log, { flags: 'wx' });
-      sink.on('error', abort);
-      child.stdout.pipe(sink, { end: false });
-      child.stderr.pipe(sink, { end: false });
-      let failed = false;
-      child.on('error', error => { failed = true; sink.write(String(error)); });
-      child.once('close', code => sink.end(() => resolve(failed ? null : code)));
-    });
+    const result = await settle.promise;
+    if (!exited) return { code: null, pending: true };
+    input.emit({ type: 'agent_process_settled', ...processFacts, exit_code: result.exitCode });
+    return { code: result.spawn_error ? null : result.exitCode };
   } finally {
     if (timeout) clearTimeout(timeout);
     input.signal?.removeEventListener('abort', abort);
@@ -333,13 +450,14 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
   if (input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now()) return {
     invoke_id: input.invokeId, operation, executed: false, successful: false, evidence: [], detail: '原请求已取消或到达用户时限。',
   };
-  const previous = input.history().filter(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
+  const history = input.history();
+  const previous = history.filter(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
     && (event.invoke_id === input.invokeId || event.invoke_id?.startsWith(input.invokeId + '-')));
   const last = previous.at(-1);
   const prior = last?.work_unit_tool_result;
   const retry = !!input.retryAfter && !!last?.ts && Date.parse(last.ts) < Date.parse(input.retryAfter);
-  if (prior && last.candidate_sha256 === input.candidate
-    && (prior.executed && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, prior) || !prior.executed && !retry)) return prior;
+  const pending = history.find(event => event.type === 'harness_start' && event.work_unit_evidence_tool === operation && event.invoke_id
+    && !history.some(later => later.type === 'harness_end' && later.invoke_id === event.invoke_id));
   const invokeId = !previous.length ? input.invokeId : `${input.invokeId}-${previous.length + 1}`;
   const facts = { phase: operation, invoke_id: invokeId, candidate_sha256: input.candidate, work_unit_evidence_tool: operation };
   const outcome: WorkUnitToolObservation = { invoke_id: invokeId, operation, executed: false, successful: false, evidence: [], detail: '' };
@@ -353,32 +471,69 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
   if (bound) args.push('--request-file', input.originRequest!);
   if (operation !== 'compile') args.push('--phase', operation);
   let emitted = false;
-  const declaredInputs: string[] = [];
+  const installedManifest = path.join(frameworkRoot, 'RELEASE-MANIFEST.json');
+  const declaredInputs = [...input.originRequest && bound ? [input.originRequest] : [],
+    ...isInsideProjectRoot(projectRoot, installedManifest) && fs.existsSync(installedManifest) ? [relative(installedManifest)] : []];
   try {
-    const scopedTargets = currentWorkUnitFiles(projectRoot, input.targets);
+    for (const file of input.candidateInputs ?? []) {
+      declaredInputs.push(relative(realProjectPath(projectRoot, file, 'independent candidate input')));
+    }
+    const tests = input.tool.test_targets ?? [];
+    const rebuildable = rebuildableSource(projectRoot, frameworkRoot);
+    const scopedTargets = currentWorkUnitFiles(projectRoot, input.targets).filter(file => tests.includes(file) || !rebuildable(file));
     if (!scopedTargets.length) throw new Error('当前获准作用域缺少可供工具核对的文件。');
+    const matchesSelection = (start: GoalRunEvent) => {
+      const recorded = 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
+      return start.candidate_sha256 === input.candidate && recorded && recorded.origin_request === input.originRequest
+        && stableStringify(recorded.installed_target) === stableStringify(input.installedTarget)
+        && stableStringify(recorded.source_install_target) === stableStringify(input.sourceInstallTarget)
+        && stableStringify(recorded.targets) === stableStringify(scopedTargets)
+        && stableStringify(recorded.tests) === stableStringify(input.tool.test_targets ?? [])
+        && stableStringify(recorded.selection) === stableStringify(input.tool);
+    };
+    if (!pending) {
+      if (prior && !prior.executed && !retry && !last.interrupted && history.some(start => start.type === 'harness_start'
+        && start.invoke_id === last.invoke_id && matchesSelection(start))) return prior;
+      const matching = [...history].reverse().find(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
+        && event.work_unit_tool_result?.executed && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
+        && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
+      const original = matching?.work_unit_tool_result;
+      if (original) return original;
+    }
     // A managed tool reads its targets from the signed start below; listing a whole released layer here could overflow the command line.
     if (!bound) for (const target of scopedTargets) args.push('--target', target);
     if (operation === 'ut') {
       for (const test of input.tool.test_targets ?? []) args.push('--test-target', relative(realProjectPath(projectRoot, test, 'independent unit test')));
       if (input.tool.test_targets?.length === 0 || !input.tool.test_targets) throw new Error('请选择本工作单元实际可执行的单测文件。');
     }
-    const pending = input.history().find(event => event.type === 'harness_start' && event.invoke_id === invokeId);
     if (pending) {
+      const pendingId = pending.invoke_id!;
+      const originalDir = workUnitToolDir(projectRoot, input.feature, input.runId, operation, pendingId);
+      const originalOutcome = { ...outcome, invoke_id: pendingId };
+      const originalFacts = { ...facts, invoke_id: pendingId, candidate_sha256: pending.candidate_sha256 };
       const recorded = 'work_unit_subject' in pending ? pending.work_unit_subject as ToolSubject : undefined;
+      let state = toolProcessState(history, pendingId);
+      while (state === 'active' && !input.signal?.aborted && (!input.deadline || Date.parse(input.deadline) > Date.now())) {
+        await delay(input.deadline ? Math.min(1_000, Math.max(1, Date.parse(input.deadline) - Date.now())) : 1_000,
+          undefined, { signal: input.signal }).catch(error => { if (!input.signal?.aborted) throw error; });
+        state = toolProcessState(input.history(), pendingId);
+      }
+      const gone = state === 'gone';
+      const hasBinding = history.some(event => event.type === 'agent_process_bound' && event.invoke_id === pendingId);
       if (pending.phase === operation && pending.work_unit_evidence_tool === operation && pending.candidate_sha256 && recorded) {
-        const returned = returnedToolReport(projectRoot, dir, operation);
-        if (returned && reportMatchesOriginal(projectRoot, dir, operation, recorded, returned.report)) {
-          const sameInput = pending.candidate_sha256 === input.candidate && recorded.origin_request === input.originRequest
-            && JSON.stringify(recorded.targets) === JSON.stringify(scopedTargets)
-            && JSON.stringify(recorded.tests) === JSON.stringify(input.tool.test_targets ?? []);
-          const recovered = sameInput ? readToolObservation(input, invokeId, dir, recorded, returned.code, returned)
-            : { ...outcome, detail: '已有工具交回对应原候选；在当前获准输入上重新取证。' };
-          input.emit({ type: 'harness_end', ...facts, candidate_sha256: pending.candidate_sha256, work_unit_tool_result: recovered });
-          return sameInput ? recovered : runWorkUnitTool(input);
+        const returned = returnedToolReport(projectRoot, originalDir, operation);
+        if (returned && (!hasBinding || gone) && reportMatchesOriginal(projectRoot, originalDir, operation, recorded, returned.report)) {
+          const recovered = readToolObservation({ ...input, tool: recorded.selection ?? input.tool }, pendingId, originalDir, recorded, returned.code, returned);
+          input.emit({ type: 'harness_end', ...originalFacts, work_unit_tool_result: recovered });
+          return matchesSelection(pending) && workUnitToolCurrent(projectRoot, frameworkRoot, recovered) ? recovered : runWorkUnitTool(input);
         }
       }
-      return { ...outcome, detail: '原工具已发起但缺结束原件；保留真实现场，直到工具对账完成。' };
+      if (gone) {
+        const recovered = { ...originalOutcome, detail: '原工具已退出，本次中断且无可采信结果。', evidence: toolPaths(projectRoot, [relative(path.join(originalDir, 'invocation.log'))]) };
+        input.emit({ type: 'harness_end', ...originalFacts, interrupted: true, work_unit_tool_result: recovered });
+        return runWorkUnitTool(input);
+      }
+      return { ...originalOutcome, pending: true, detail: '原工具已发起。等原进程交回或核实其已退出后继续。' };
     }
     if (operation === 'testing') {
       if (!bound) throw new Error('设备实际执行需要当前原请求和候选包绑定。');
@@ -388,7 +543,7 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
         : realProjectPath(projectRoot, input.tool.test_plan!, 'independent device test plan');
       if (input.tool.device_plan?.length) {
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(testPlan, renderRequestDevicePlan(input.tool.device_plan), { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(testPlan, renderRequestDevicePlan(input.tool.device_plan), 'utf8');
       }
       args.push('--test-plan', relative(testPlan));
       declaredInputs.push(relative(testPlan));
@@ -399,19 +554,21 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
       }
     }
     fs.mkdirSync(dir, { recursive: true });
-    const inputs = toolPaths(projectRoot, declaredInputs);
-    if (inputs.length !== declaredInputs.length) throw new Error('独立工具输入原件不可读。');
-    const tests = input.tool.test_targets ?? [];
-    const subject = { origin_request: input.originRequest, targets: scopedTargets, tests, inputs,
+    const uniqueInputs = [...new Set(declaredInputs)];
+    const inputs = toolPaths(projectRoot, uniqueInputs);
+    if (inputs.length !== uniqueInputs.length) throw new Error('独立工具输入原件不可读。');
+    const subject = { origin_request: input.originRequest, ...(input.installedTarget ? { installed_target: input.installedTarget } : {}),
+      ...(input.sourceInstallTarget ? { source_install_target: input.sourceInstallTarget } : {}), targets: scopedTargets, tests, inputs,
       execution_inputs: readRequestExecutionInputs(projectRoot, frameworkRoot, operation, [...scopedTargets, ...tests]),
-      selection: input.tool, visual_checks: input.tool.visual_checks ?? [] };
+      selection: input.tool };
     input.emit({ type: 'harness_start', ...facts, work_unit_subject: subject });
     emitted = true;
     const script = operation === 'compile' ? path.join(frameworkRoot, 'harness', 'scripts', 'compile.ts')
       : path.join(frameworkRoot, 'harness', 'harness-runner.ts');
-    const code = await executeTool(input, invokeId, [script, ...args, ...(operation === 'compile' ? ['--json'] : [])], path.join(dir, 'invocation.log'));
+    const execution = await executeTool(input, invokeId, [script, ...args, ...(operation === 'compile' ? ['--json'] : [])], path.join(dir, 'invocation.log'));
+    if (execution.pending) return { ...outcome, pending: true, detail: '原工具的退出尚未确认；保留该调用并在续接时核对。' };
     const settledWithinGrant = !input.signal?.aborted && (!input.deadline || Date.parse(input.deadline) > Date.now());
-    Object.assign(outcome, readToolObservation(input, invokeId, dir, subject, settledWithinGrant ? code : null));
+    Object.assign(outcome, readToolObservation(input, invokeId, dir, subject, settledWithinGrant ? execution.code : null));
   } catch (error) {
     // A tool that wrote no report still said why; its last output line reaches the author and verifier, not only the log.
     const log = path.join(dir, 'invocation.log');

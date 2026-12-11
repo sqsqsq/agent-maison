@@ -11,19 +11,16 @@ import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
 import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { reconcileChangeUnitBlueprintRefs, BLUEPRINT_RECONCILE_LOCK_NAME } from '../../scripts/utils/change-unit-design-preparation';
-import { diagnoseBlueprintSkillAuthority, deriveBlueprintSkillInput, materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { diagnoseBlueprintSkillAuthority, deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
 import { assessDesignQuestioning, writeBackAdmission, reusableDesignQuestioning, questioningDependencyChanges, questioningRunInputs, publishedDesignQuestioning, refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { archiveIndependentQuestioningOutput, questioningOriginalRef, readPublishedBlueprintQuestioning, hasQuestioningCounterexampleSourceRule, mergeIndependentQuestioningResult, renderQuestioningResultInstructions, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
-import { capturePhaseInvocationSnapshot, classifyPhaseInvocationChanges, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, resolvePhaseWriteBoundary, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, classifyPhaseInvocationChanges, diffPhaseInvocationSnapshots, resolvePhasePathOwnership, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { tryAcquireLock, releaseLock, FEATURE_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { fixture as projectionFixture, planContracts } from './blueprint-skill-projection.unit.test';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
-import { assertScopeAcceptanceRevision, prepareFeatureScopeCandidate, projectPublishedAcceptance, readScopeAcceptance, refreshOwnedAcceptanceScopeInput, resolveScopeRevisionProposal } from '../../scripts/utils/feature-track';
-import { resolveWorkflowSpec } from '../../workflow-loader';
-import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, sessionEvents, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
-import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
+import { writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { blueprintRefAddress } from '../../scripts/utils/change-unit-model';
@@ -92,67 +89,6 @@ function independentRun(root: string, requirement: string, sourceFiles: string[]
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
   {
-    name: 'session author handback preserves the local acceptance candidate for spec to re-sign',
-    run: () => withProject((root, fixture) => {
-      const { feature } = fixture;
-      const project = { projectRoot: root, frameworkRoot: FRAMEWORK, feature, requirement: 'Refresh ledger under the approved design' };
-      materializeBlueprintSkillInputs(root, feature, FRAMEWORK, undefined, 'spec');
-      const file = resolveFeatureArtifact(root, feature, 'acceptance.yaml').actualPath;
-      const relative = path.relative(root, file).replace(/\\/g, '/');
-      const prior = fs.readFileSync(file);
-      const { scope } = prepareFeatureScopeCandidate({ ...project, completionTarget: 'feature',
-        requestedResults: ['Refresh ledger'], requestedPhases: ['spec', 'review'] });
-      const manifest = buildGoalManifestFromInput({ feature, run_id: 'session-local-acceptance', adapter: 'generic',
-        requirement: project.requirement, execution_scope: scope, chain_override: scope.phase_chain }, project);
-      const { eventsPath } = createGoalRun({ ...project, manifest, chain: scope.phase_chain, resolveHead: () => 'f'.repeat(40) });
-      const runDir = path.dirname(eventsPath), runId = manifest.run_id;
-      const owner = casAcquireRunOwner(runDir, runId, ensureRunControl(runDir, runId).current_epoch,
-        { kind: 'session', owner_id: 'local-acceptance-author', lease_ms: 60_000 });
-      assert(owner.ok);
-      try {
-        const chain = ['spec', 'plan', 'review'] as const;
-        const boundary = resolvePhaseWriteBoundary({ ...project, runId, phaseOrder: chain, executionRole: 'author',
-          track: 'full', profileDir: path.join(FRAMEWORK, 'profiles/generic'), productLayerDirs: ['src'] });
-        assert(workUnitMayWritePath(boundary, relative));
-        assert.equal(resolvePhasePathOwnership(boundary, relative).owner, 'spec');
-        const phase = 'work-unit-author', invokeId = phase + '-i1';
-        const emit = (event: Record<string, unknown>) => fs.appendFileSync(eventsPath, JSON.stringify({
-          ts: new Date().toISOString(), owner_id: owner.token.owner_id, owner_epoch: owner.token.epoch, ...event,
-        }) + '\n');
-        emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId });
-        const issued = issueSessionExecution({ context: { runId, feature, workflowId: 'obligation-driven', track: 'full',
-          chain: [...chain], phase, attemptId: 'i1', owner: { ...owner.token, kind: 'session' }, projectRoot: root, frameworkRoot: FRAMEWORK,
-          runDir, reportDir: manifest.report_dir, adapter: 'generic', runtimeFacts: { receiptRequired: false, resume: false, successor: false }, childEnv: {} },
-          invokeId, gateTimeoutMs: 30_000, cleanupReserveMs: 0, writeBoundary: boundary,
-          preSnapshot: capturePhaseInvocationSnapshot(boundary), emit });
-        assert.equal(issued.request.acceptance_preimage, prior.toString('base64'));
-        emit({ type: 'agent_process_bound', phase, invoke_id: invokeId, binding_snapshot: capturePhaseBinding(runDir, issued) });
-        const acceptance = read(file);
-        const source = 'requirements/ledger.md';
-        const sourceText = fs.readFileSync(path.join(root, source), 'utf8').trim().split(/\r?\n/)[0];
-        acceptance.criteria[0].requirement_ref = { source_path: source, snippet: sourceText };
-        write(file, acceptance);
-        const context = { ...project, runId, runDir };
-        const candidate = refreshOwnedAcceptanceScopeInput(context, scope, sessionEvents(runDir));
-        assert(candidate && !candidate.published);
-        assert(!sessionEvents(runDir).some(event => event.type === 'scope_revised'));
-        acceptSessionExecution({ runDir, issued, report: { phase, status: 'passed' }, emit });
-        const events = sessionEvents(runDir);
-        const returned = refreshOwnedAcceptanceScopeInput(context, scope, events);
-        assert.deepEqual(returned, candidate);
-        assert(returned);
-        const scoped = resolveScopeRevisionProposal({ ...project, currentRunId: runId, currentPhase: 'spec',
-          workflow: resolveWorkflowSpec(root, { frameworkRoot: FRAMEWORK }), previous: scope,
-          proposals: [returned.input], authorizedPhases: chain });
-        assert(scoped);
-        assertScopeAcceptanceRevision(project, scope, scoped.scope, returned.input);
-        const criterion = readScopeAcceptance(root, scoped.input, project)?.value.criteria[0];
-        assert(criterion && 'requirement_ref' in criterion);
-        assert.deepEqual(criterion.requirement_ref, acceptance.criteria[0].requirement_ref);
-      } finally { releaseRunOwner(runDir, owner.token); }
-    }),
-  },
-  {
     name: 'current independent expectations survive compatible design edits and expire with changed original wording',
     run: () => withProject((root, fixture) => {
       const source = 'requirements/current.md';
@@ -181,24 +117,11 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
   },
 
   {
-    name: 'published parent acceptance can re-sign only the child scope with matching old and new canonical bytes',
+    name: 'a revised canonical design supplies current child acceptance without materializing an acceptance document',
     run: () => withProject((root, fixture) => {
       const { feature, blueprintFile, cuFile } = fixture;
-      const project = { projectRoot: root, frameworkRoot: FRAMEWORK, feature, requirement: 'Refresh ledger under the approved design' };
-      materializeBlueprintSkillInputs(root, feature, FRAMEWORK, undefined, 'spec');
-      const acceptanceFile = resolveFeatureArtifact(root, feature, 'acceptance.yaml').actualPath;
-      const prior = fs.readFileSync(acceptanceFile);
-      const priorUnit = fs.readFileSync(cuFile), priorBlueprint = fs.readFileSync(blueprintFile);
-      const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
-      const { scope } = prepareFeatureScopeCandidate({ ...project, completionTarget: 'request',
-        requestedResults: ['Review ledger'], requestedPhases: ['review'] });
-      const rootManifest = buildInitialDesignGoalManifest({ feature: BLUEPRINT, run_id: 'parent-acceptance', adapter: 'generic',
-        requirement: project.requirement, initial_design: { completion_target: 'feature', requested_results: [project.requirement],
-          requested_phases: ['review'] } }, project);
-      const parent = createGoalRun({ ...project, manifest: rootManifest, chain: [] });
-      const childManifest = buildGoalManifestFromInput({ feature, run_id: 'bound-child', adapter: 'generic', requirement: project.requirement,
-        execution_scope: scope, chain_override: scope.phase_chain, delivery_origin: { feature: BLUEPRINT, run_id: rootManifest.run_id } }, project);
-      const child = createGoalRun({ ...project, manifest: childManifest, chain: scope.phase_chain, resolveHead: () => 'f'.repeat(40) });
+      const before = deriveBlueprintSkillInput(root, feature, FRAMEWORK, 'acceptance');
+      assert.equal(before.state, 'resolved');
       const blueprint = read(blueprintFile), unit = read(cuFile);
       const criterion = (resolveBlueprintTarget(blueprint, unit.design_refs[0].target).acceptance as Json).criteria[0];
       criterion.expected_result += ' with the recorded balance';
@@ -208,37 +131,10 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       for (const ref of blueprintIdentityPointers(unit)) Object.assign(ref!, currentBlueprintIdentity(loadCanonicalBlueprint(root, BLUEPRINT)));
       unit.revision++;
       write(cuFile, unit);
-      const next = projectPublishedAcceptance(project, prior, read(acceptanceFile).source);
-      assert(next && YAML.parse(next).criteria[0].expected_result === criterion.expected_result);
-      fs.writeFileSync(acceptanceFile, next);
-      const original = JSON.stringify({ baseline: priorBlueprint.toString('base64') });
-      const originalFile = 'issued-publish.json';
-      fs.writeFileSync(path.join(path.dirname(parent.eventsPath), originalFile), original);
-      const attempted = { type: 'design_authority_repair', stage: 'attempted', signature: 'same', blueprint_id: BLUEPRINT,
-        handoff_context: { path: originalFile, sha256: sha(original) } };
-      const publication = { type: 'design_authority_repair', stage: 'published', signature: 'same', blueprint_id: BLUEPRINT,
-        new_revision: blueprint.revision, published_blueprint_sha256: sha(fs.readFileSync(blueprintFile)), admission_after_questioning: 'pass',
-        outcome: 'recovered', rebound_change_units: [{ change_unit_id: unit.change_unit_id, before_sha256: sha(priorUnit),
-          after_sha256: sha(fs.readFileSync(cuFile)), acceptance_preimage: prior.toString('base64'), acceptance_sha256: sha(next) }] };
-      const originalEvents = fs.readFileSync(parent.eventsPath, 'utf8');
-      const check = (result: object) => {
-        fs.writeFileSync(parent.eventsPath, originalEvents + [attempted, result].map(event => JSON.stringify({ ...event, ts: new Date().toISOString() })).join('\n') + '\n');
-        return refreshOwnedAcceptanceScopeInput({ ...project, runId: childManifest.run_id, runDir: path.dirname(child.eventsPath) }, scope, []);
-      };
-      assert.equal(check({ ...publication, outcome: 'unrecovered', failed_step: 'reconcile' }), undefined);
-      assert.equal(check({ ...publication, rebound_change_units: [{ ...publication.rebound_change_units[0], before_sha256: '0'.repeat(64) }] }), undefined);
-      assert.equal(check({ ...publication, rebound_change_units: [{ ...publication.rebound_change_units[0], acceptance_sha256: '0'.repeat(64) }] }), undefined);
-      const revised = check(publication);
-      assert(revised?.published);
-      const originalFingerprint = scope.obligations.find(fact => fact.kind === 'acceptance-context')!.basis[0].content_fingerprint;
-      const current = revised.input.facts.find(fact => fact.kind === 'acceptance-context')!;
-      assert.notEqual(current.basis[0].content_fingerprint, originalFingerprint);
-      assert.deepEqual(current.satisfied_by, [current.basis[0]]);
-      const applied = resolveScopeRevisionProposal({ ...project, workflow: resolveWorkflowSpec(root, { frameworkRoot: FRAMEWORK }),
-        previous: scope, currentRunId: childManifest.run_id, proposals: [revised.input], authorizedPhases: ['review'] });
-      assert(applied, 'the original scope writer admits the published acceptance');
-      fs.appendFileSync(acceptanceFile, '# unrelated later rewrite\n');
-      assert.equal(check(publication), undefined);
+      const after = deriveBlueprintSkillInput(root, feature, FRAMEWORK, 'acceptance');
+      assert.equal(after.state, 'resolved');
+      assert.equal((after.value as Json).criteria[0].expected_result, criterion.expected_result);
+      assert.equal(resolveFeatureArtifact(root, feature, 'acceptance.yaml').exists, false);
     }),
   },
   {
@@ -347,20 +243,14 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       assert(accepted);
       assert.deepEqual(accepted.ownership, [{ expectation: 0, owner: { change_unit_id: 'ledger-refresh' } }]);
       assert.deepEqual(accepted.findings, [finding]);
-      assert(accepted.matchesCurrentDesign);
       assert.equal(deriveBlueprintSkillInput(root, fixture.feature, FRAMEWORK, 'acceptance').state, 'resolved',
         'an open independent finding cannot cut off a valid design projection');
-      // A machine-written admission after the comparison is not a different design; an author edit is.
+      // The author can reword the display without invalidating the original comparison or the current ownership.
       const blueprintFile = loadCanonicalBlueprint(root, BLUEPRINT).canonicalPath;
       const designed = YAML.parse(fs.readFileSync(blueprintFile, 'utf8'));
-      const designAfter = (blueprint: object) => {
-        fs.writeFileSync(blueprintFile, YAML.stringify(blueprint));
-        fs.writeFileSync(blueprintReviewPath(root, BLUEPRINT), loadBlueprintReviewSource(root, BLUEPRINT).markdown);
-        return independentComparisonMaterial(root, manifest, expectations)!.basis.design;
-      };
-      assert.equal(designAfter({ ...designed, review_summary: { ...designed.review_summary,
-        admission: { status: 'pass', root_questions_complete: true, blocker_refs: [] } } }), material.basis.design);
-      assert.notEqual(designAfter({ ...designed, title: `${String(designed.title ?? '')} 改` }), material.basis.design);
+      fs.writeFileSync(blueprintFile, YAML.stringify({ ...designed, title: `${String(designed.title ?? '')} 改` }));
+      fs.appendFileSync(blueprintReviewPath(root, BLUEPRINT), '\n附记。\n', 'utf8');
+      assert.deepEqual(readIndependentDesignComparison(root, manifest)?.findings, [finding]);
     }),
   },
 

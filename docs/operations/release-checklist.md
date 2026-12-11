@@ -62,12 +62,39 @@ AgentMaison 自身发 zip 发布件（`framework-<semver>.zip`）前的 BLOCKER 
 
 ```bash
 npm run candidate:build
-npm run candidate:promote -- --evaluator-report <consumer-golden-report.json>
+npm run candidate:promote -- --evaluator-report <consumer-golden-report.json> --golden-contract <选定的场外契约>
 # 主干已前进时，指定保留的候选来源；该来源的 package.json 决定候选版本
-npm run candidate:promote -- --source-root <受测隔离副本> --evaluator-report <consumer-golden-report.json>
+npm run candidate:promote -- --source-root <受测隔离副本> --evaluator-report <consumer-golden-report.json> --golden-contract <选定的场外契约>
 ```
 
 构建候选先在稳定来源运行一次根 `npm test`，全绿后打包，再以同一 zip 完成包校验与消费者 lifecycle smoke。冒烟验证临时宿主安装、克隆、覆盖升级和全局检查。恢复与交付由真实宿主任务验证。候选 sidecar 记录构建全量起止输入、通过计数、源码身份和同一 zip 身份。`complete` 表示候选构建及 smoke 已完成。
+
+在隔离宿主安装候选 zip，用原需求及附件发起回归。消费者维护者在场外先按用户来源确定正式评估契约，回归结束后将其交给包内评估器。每条观察写出原始来源及能区分产品行为的事实。评估器按事实和独立方实际引用的本次用例原件匹配。要核对布局的观察标记 `screenshot: true`。
+
+```json
+{
+  "observations": [
+    {
+      "id": "opens_expected_surface",
+      "source_ref": "doc/requirements/example.md",
+      "screenshot": true,
+      "facts": [
+        { "kind": "action", "operation": "touch", "control_id": "open-summary" },
+        { "kind": "presence", "control_id": "extra-control", "present": false },
+        { "kind": "visible_text", "text": "Summary", "present": true }
+      ]
+    }
+  ]
+}
+```
+
+消费者在 `framework/` 目录运行下列命令。候选的 manifest SHA 取自构建时的 `in-zip manifest sha`。
+
+```text
+npx ts-node harness/scripts/consumer-golden/evaluate.ts --project-root <宿主目录> --feature <需求标识> --run-id <运行标识> --contract <场外契约> --expected-manifest-sha <候选manifest摘要> --out <评估报告>
+```
+
+每条观察须有独立满足结论和同一候选同一用例的可核事实。原生动作检查实际选中的控件与已执行的操作，原生出现/消失检查真实断言。可见文字检查用例结束时的控件树文字投影。每项至少用一个正向出现或可见事实识别状态。要求截图时，须由末态可见文字或最后一次操作之后的原生出现断言确认截图对应的状态，独立方也须引用该截图。中间断言可单独作为观察。晋升读取发布负责人选定的场外契约，核对评估报告的契约摘要与观察集合。
 
 晋升核对构建时绑定的全量通过证明、zip SHA、包内 manifest、consumer golden 和发布 plan 门禁。旧候选仅有日常结果、缺少证明或证明与候选不匹配时重新构建。候选来源按既有打包规则生成发布文件清单，与原 zip 的版本和各文件字节核对。主干进入下一版本时，可指定对应版本且发布内容一致的保留来源，用于检查发布 plan 门禁。
 
@@ -111,13 +138,13 @@ npm run candidate:promote -- --source-root <受测隔离副本> --evaluator-repo
 
    确认生成 `framework.local.json`（个人级本地配置）且 **未** 修改 `materialized_adapters` 以外的项目文件。
 
-3. **feature phase 门控**
+3. **原请求入口**
 
    ```bash
-   cd framework/harness && npx ts-node harness-runner.ts --phase spec --feature smoke-feature
+   cd framework/harness && npm run goal -- --project-root <实例根> --feature smoke-request --requirement "验证已初始化工程的原请求入口" --dry-run
    ```
 
-   无 local setup 时 feature phase 应 exit 1；`--ensure` 在单一物化 adapter 时应自动写 local。
+   用已物化的适配器预览原请求，核对返回的来源和入口。预览前后正式需求目录相同。单一物化适配器缺个人配置时，前一步的 `--ensure` 可自动准备 local。
 
 4. **legacy config 迁移**（UPDATE）：`agent_adapter` / DevEco installPath 外迁到 local + `materialized_adapters` 写入项目 config（`migrate-config` 任务）。
 

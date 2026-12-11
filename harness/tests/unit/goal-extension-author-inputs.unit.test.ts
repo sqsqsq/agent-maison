@@ -14,13 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { mock } from 'node:test';
 import type { UnitCaseResult } from '../run-unit';
-import type { GoalManifest } from '../../scripts/utils/goal-manifest';
-import {
-  __testing_resetGoalRunnerSeams,
-  __testing_setInvokeAgent,
-  buildPhasePrompt,
-  extensionInputsForPhase,
-} from '../../scripts/goal-runner';
+import { __testing_resetGoalRunnerSeams, __testing_setInvokeAgent, extensionInputsForPhase } from '../../scripts/goal-runner';
 import { setupMinimalHost } from '../utils/existing-goal-delivery-fixture';
 import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import { prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
@@ -34,38 +28,8 @@ import { releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const READ_INSTRUCTION =
-  "Before writing this phase's artifacts, read the knowledge inputs below that apply to this phase.";
 const UNIT_READ_INSTRUCTION =
   "Before writing this work unit's artifacts, read the knowledge inputs below that apply to this work unit.";
-
-const MINIMAL_MANIFEST: GoalManifest = {
-  schema_version: '1.0',
-  start_phase: 'spec',
-  end_phase: 'spec',
-  feature: 'demo-feature',
-  requirement: 'test req',
-  adapter: 'cursor',
-  budget: {
-    max_retries_per_phase: 2,
-    max_total_turns: 30,
-    wall_clock_minutes: 480,
-    max_transient_api_retries: 3,
-  },
-  dependency_policy: {
-    deferrable_blocking_classes: ['externalBlocked'],
-    deferrable_failure_kinds: ['device_blocked'],
-    propagate_to_downstream: true,
-  },
-  unattended: {
-    write_mode: 'workspace-write',
-    approval_mode: 'never',
-    timeout_seconds: 3600,
-  },
-  run_id: '20260101T000000Z',
-  report_dir: 'doc/features/demo-feature/goal-runs/20260101T000000Z',
-  created_at: '2026-01-01T00:00:00.000Z',
-};
 
 function captureWarn(): { warns: string[]; restore: () => void } {
   const warns: string[] = [];
@@ -101,6 +65,9 @@ async function driveWorkUnit(
   let received = false;
   try {
     const config = path.join(root, 'framework.config.json');
+    const hmos = path.join(root, 'framework/profiles/hmos-app');
+    fs.mkdirSync(hmos, { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, 'profiles/hmos-app/profile.yaml'), path.join(hmos, 'profile.yaml'));
     write(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), active_workflow: 'obligation-driven',
       project_profile: { name: 'hmos-app' },
       architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared'] } }));
@@ -216,36 +183,15 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     },
   },
   {
-    name: 't2 buildPhasePrompt：extensionInputs 注入在 Skill absolute path 之后，读取指令先于索引；缺省不注入',
-    run: async () => {
-      const inputs = '## Instance extension inputs\n\n### Knowledge index\n\n- `doc/extensions/knowledge/spec-author.md`';
-      const prompt = buildPhasePrompt(
-        MINIMAL_MANIFEST, REPO_ROOT, 'spec', REPO_ROOT, [],
-        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-        inputs,
-      );
-      const iSkill = prompt.indexOf('Skill absolute path:');
-      const iInstr = prompt.indexOf(READ_INSTRUCTION);
-      const iIndex = prompt.indexOf('## Instance extension inputs');
-      assert(
-        iSkill >= 0 && iInstr > iSkill && iIndex > iInstr,
-        `顺序应为 skill 路径 < 读取指令 < 索引，实际 ${iSkill}/${iInstr}/${iIndex}`,
-      );
-      assert(prompt.includes('doc/extensions/knowledge/spec-author.md'));
-      const clean = buildPhasePrompt(MINIMAL_MANIFEST, REPO_ROOT, 'spec', REPO_ROOT, []);
-      assert(!clean.includes('Instance extension inputs') && !clean.includes(READ_INSTRUCTION), '缺省不注入');
-    },
-  },
-  {
     name: 'current author receives applicable plugin knowledge and host glossary, including the exact path in the issued request',
     run: async () => {
       const feature = 'ext-author-inputs';
       const r = await driveWorkUnit(feature, {
         ...pluginFixture('author-guide', {
-          guide: knowledge('knowledge/author.md'), unrelated: knowledge('knowledge/other.md', 'spec'),
+          guide: knowledge('knowledge/author.md'), unrelated: knowledge('knowledge/other.md', 'review'),
         }, {
           'knowledge/author.md': '# 实现作者要求\n- 施工前必读\n',
-          'knowledge/other.md': '# 仅供独立 spec 的 unrelated material',
+          'knowledge/other.md': '# 仅供独立 review 的 unrelated material',
         }),
         'doc/glossary.yaml': 'schema_version: "1.0"\nterms:\n  - term: 作者前置输入\n    canonical_module: Demo\n    aliases: [送达测试]\n    easily_confused_with: [{ term: 后置核对, module: Review, disambiguation: 动笔之前发现，不等价于完成审查 }]\n',
       });
@@ -255,7 +201,7 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         assert(p.includes(UNIT_READ_INSTRUCTION), '读取指令句须在单元作者实收 prompt 中');
         assert(p.includes('## Instance extension inputs') && p.includes('feature.before_phase_work@1'), '主干同款标题');
         assert(p.includes('doc/extensions/author-guide/knowledge/author.md'), '相对路径须在作者实收 prompt 中');
-        assert(!p.includes('unrelated material') && !p.includes('knowledge/other.md'), 'a spec-only binding does not apply to the construction author');
+        assert(!p.includes('unrelated material') && !p.includes('knowledge/other.md'), 'a review-only binding does not apply to the construction author');
         assert(p.includes('canonical_module') && p.includes('动笔之前发现，不等价于完成审查'), '原生术语候选与消歧也必须送达实际作者');
         assert(!r.warns.some(w => w.includes('作者前置输入诊断')), '合法 manifest 不得 warn');
         assert(r.issued);
@@ -336,20 +282,20 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
       const warn = captureWarn();
       try {
         clearFrameworkConfigCache();
-        assert(!extensionInputsForPhase(root, 'spec').includes('Instance extension inputs'));
+        assert(!extensionInputsForPhase(root, 'coding').includes('Instance extension inputs'));
         assert.strictEqual(warn.warns.length, 0, '无 manifest 不出声');
 
-        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/missing.md', 'spec') } } });
+        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/missing.md', 'coding') } } });
         clearFrameworkConfigCache();
-        assert(!extensionInputsForPhase(root, 'spec').includes('Instance extension inputs'));
+        assert(!extensionInputsForPhase(root, 'coding').includes('Instance extension inputs'));
         assert(warn.warns.some(w => w.includes('extension_binding_invalid') && w.includes('作者前置输入诊断')), 'errors 须出声');
 
-        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/plan-author.md', 'plan') } },
-          files: { 'knowledge/plan-author.md': '# plan' } });
+        putPlugin(root, 'test', { declaration: { bindings: { guide: knowledge('knowledge/coding-author.md', 'coding') } },
+          files: { 'knowledge/coding-author.md': '# plan' } });
         clearFrameworkConfigCache();
-        const out = extensionInputsForPhase(root, 'plan');
+        const out = extensionInputsForPhase(root, 'coding');
         assert(out.includes('## Instance extension inputs'), `正常渲染，实际=${out.slice(0, 60)}`);
-        assert(out.includes('doc/extensions/test/knowledge/plan-author.md'));
+        assert(out.includes('doc/extensions/test/knowledge/coding-author.md'));
       } finally {
         warn.restore();
         fs.rmSync(root, { recursive: true, force: true });

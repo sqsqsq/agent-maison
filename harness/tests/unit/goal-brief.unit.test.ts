@@ -1,5 +1,4 @@
 import { runUnitCasesAsync } from '../utils/unit-cases';
-import { assembleAIPrompt } from '../../scripts/utils/report-generator';
 // ============================================================================
 // goal-brief.unit.test.ts — 目标简报同源注入（plan 33784ed1 §3，验收 A1/A2/A3/A5）
 // ============================================================================
@@ -9,16 +8,13 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { assembleGoalBrief, renderGoalBrief, resolvedInputsCarryRequirement } from '../../scripts/utils/goal-brief';
-import { collectCurrentRequirementText } from '../../scripts/utils/fidelity-shared';
+import { collectCurrentRequirementText } from '../../scripts/utils/request-intake';
 import { buildGoalManifestFromInput, mergeSuccessorRequirement } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
-import { renderWorkUnitAuthorFeedback } from '../../scripts/goal-phase-runtime';
-import type { CurrentDisposition } from '../../scripts/utils/check-disposition';
 import { clearFrameworkConfigCache } from '../../config';
 import type { ResolvedPhaseInputs } from '../../scripts/utils/capability-resolution';
 import type { UnitCaseResult } from '../run-unit';
 
-const FRAMEWORK_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -90,81 +86,8 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         '    disposition: defer',
         '    note: 本次不新增搜索',
       ].join('\n'));
-      const text = renderGoalBrief(assembleGoalBrief(root, 'demo', { runId: '' }), { sections: ['deferrals'] });
-      assert(text.includes('bank_count（card_type_sheet）「支持100家银行」：本次保留20家'), `宿主字段与原文须展示：${text}`);
-      assert(text.includes('bank_search（bank_list）「搜索银行」：本次不新增搜索') && !text.includes('ignored_alias'), `标准屏名字段优先：${text}`);
-      assert(text.includes('来源 doc/features/demo/spec/ref-elements.yaml'), '保留既有来源');
-    }),
-  },
-  {
-    name: 'e9d49418 coding 实际提示只展开一次完整脚本报告',
-    run: () => withTmp(root => {
-      const marker = 'coding-report-unique-e9d49418';
-      const prompt = assembleAIPrompt(path.join(FRAMEWORK_ROOT, 'harness'), root, 'coding', 'demo', [], JSON.stringify({ evidence: marker }), '', undefined, undefined, FRAMEWORK_ROOT);
-      assert(prompt.split(marker).length === 2, '报告只展开一次');
-      assert(prompt.includes('coding_compile_gate') && prompt.includes('真实编译'), '当前真实编译义务须进入完整材料');
-      const reportPath = 'doc/features/demo/coding/reports/script-report.json';
-      const check = { id: 'coding_compile', category: 'compilation', severity: 'BLOCKER', status: 'FAIL',
-        details: 'exit_code=1, durationMs=5\nraw tool metadata and original log', failure_kind: 'code_regression',
-        affected_files: ['src/a.ts'], structured: { compiler_diagnostics: [{ file: 'src/a.ts', line: 1, code: 'TS2322', message: 'actual type mismatch' }],
-          performance: { p95_ms: 10 } } };
-      const feedback = (): string => {
-        put(root, reportPath, JSON.stringify({ checks: [check] }));
-        put(root, 'doc/features/demo/coding/reports/summary.json', JSON.stringify({ verdict: 'FAIL', script_report: reportPath }));
-        const original = fs.readFileSync(path.join(root, reportPath), 'utf8');
-        const problem: CurrentDisposition['problems'][number] = { phase: 'coding', id: check.id, action: 'repair',
-          owner: 'coding', affects: 'completion', severity: 'BLOCKER', detail: check.details, files: check.affected_files };
-        const disposition: CurrentDisposition = { problems: [problem], completionBlocking: [problem], releaseBlocking: [], disclosed: [],
-          completionEligible: false, releaseReady: false, reasons: [problem.detail] };
-        const rendered = renderWorkUnitAuthorFeedback({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo', disposition });
-        assert(fs.readFileSync(path.join(root, reportPath), 'utf8') === original, '语义工作材料不得改写完整原报告');
-        return rendered;
-      };
-      const before = feedback();
-      check.details = 'exit_code=1, durationMs=2\nupdated tool metadata; complete original log remains readable';
-      assert(feedback() === before, '原生编译展示遥测变化不是新的作者工作');
-      assert(before.includes('TS2322') && before.includes(reportPath), '完整真实诊断与原始报告路径必须交付');
-      check.structured.compiler_diagnostics[0].message = 'a different actual type mismatch';
-      const changedDiagnostic = feedback();
-      assert(changedDiagnostic !== before, '真实编译诊断变化必须改变工作材料');
-      check.structured.performance.p95_ms = 20;
-      assert(feedback() !== changedDiagnostic, '真实结构化业务性能指标不能被展示归一化吞掉');
-      check.id = 'frame_p95_latency';
-      check.details = '真实业务p95=120ms；用户新指令：durationMs=2必须保留';
-      const measured = feedback();
-      assert(measured.includes(check.details), '非编译业务指标与用户原文不能按duration字符串删除');
-      check.details = '真实业务p95=150ms；用户新指令：durationMs=3必须保留';
-      assert(feedback() !== measured, '真实业务数值及用户指令变化必须改变材料');
-      const visualReport = 'doc/features/demo/testing/reports/script-report.json';
-      const visual = { id: 'visual_diff', category: 'structure', severity: 'BLOCKER', status: 'FAIL', details: '当前真实残差原文',
-        suggestion: '完整修复建议原文', failure_kind: undefined as string | undefined,
-        structured: { kind: 'visual_diff', loop_id: 'old-loop', attempt_id: 'i1', goal_run_id: 'old-run',
-          round: { disposition: 'appended', decision: { fused: false } }, defect_fingerprints: ['real-defect'],
-          screens_hash: 'real-screens', build_fingerprint: 'real-build', channel_evidence_usable: false,
-          user_facts: { round: '用户业务原文', suggestion: '真实建议事实', p95_ms: 10 } } };
-      const visualFeedback = (): string => {
-        put(root, visualReport, JSON.stringify({ checks: [visual] }));
-        put(root, 'doc/features/demo/testing/reports/summary.json', JSON.stringify({ verdict: 'FAIL', script_report: visualReport }));
-        const original = fs.readFileSync(path.join(root, visualReport), 'utf8');
-        const problem: CurrentDisposition['problems'][number] = { phase: 'testing', id: 'visual_diff', action: 'repair',
-          owner: 'coding', affects: 'completion', severity: 'BLOCKER', detail: visual.details };
-        const rendered = renderWorkUnitAuthorFeedback({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo',
-          disposition: { problems: [problem], completionBlocking: [problem], releaseBlocking: [], disclosed: [],
-            completionEligible: false, releaseReady: false, reasons: [problem.detail] } });
-        assert(fs.readFileSync(path.join(root, visualReport), 'utf8') === original && original.includes(visual.suggestion), '视觉原报告及完整建议不得被改写或丢弃');
-        return rendered;
-      };
-      const visualBefore = visualFeedback();
-      visual.failure_kind = 'no_progress_fuse'; visual.details += '\n机器停机控制说明：no_fix_attempt';
-      visual.structured.round.disposition = 'duplicate'; visual.structured.round.decision.fused = true;
-      visual.structured.loop_id = 'new-loop'; visual.structured.attempt_id = 'i2'; visual.structured.goal_run_id = 'new-run';
-      assert(visualFeedback() === visualBefore, '相同视觉业务事实不能因已消费执行控制说明成为新的作者工作');
-      assert(visualBefore.includes(visualReport) && visualBefore.includes('suggestion') && visualBefore.includes('用户业务原文'), '完整原文必须可达，未知业务字段不能递归按名删掉');
-      visual.structured.defect_fingerprints = ['genuine-new-defect'];
-      const visualChanged = visualFeedback();
-      assert(visualChanged !== visualBefore, '真实缺陷对象变化必须改变反馈');
-      visual.structured.user_facts.p95_ms = 20;
-      assert(visualFeedback() !== visualChanged, '未知业务指标变化必须保留');
+      const text = renderGoalBrief(assembleGoalBrief(root, 'demo', { runId: '' }), { sections: ['exclusions'] });
+      assert(!text.includes('bank_count') && !text.includes('bank_search'), '旧视觉延期记录不能进入当前原请求');
     }),
   },
   {
@@ -176,12 +99,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert(brief.requirement === null, `无 run、无 SSOT 时需求须不可得，实得 ${JSON.stringify(brief.requirement)}`);
       const text = renderGoalBrief(brief);
       assert(text.includes('需求原文不可得'), `须如实写明需求不可得：${text}`);
-      assert(text.includes('参考图元素 result_nfc_card：「本次不做 NFC 卡」'), `排除项须带引文：${text}`);
-      assert(!text.includes('result_done'), 'implement 元素不是排除项');
-      assert(text.includes('### 本次延后') && text.includes('本次保留20家，不扩至100家') && text.includes('spec/ref-elements.yaml'), '延后必须携带真实理由与来源');
-      assert(!exclusionsSection(root, 'demo').includes('bank_count'), 'defer 不能冒充原文排除');
-      assert(!text.includes('出范围模块：payment'), '模型预测不能在原需求缺席时冒充明确用户禁止');
-      assert(text.includes('即使尚未登记'), '明确不做须提示需求原文里的排除同样有效');
+      assert(!text.includes('result_nfc_card') && !text.includes('bank_count') && !text.includes('### 本次延后'),
+        '历史阶段参考图元素不能冒充当前用户原话');
+      assert(!text.includes('出范围模块：payment'), '缺原始需求时不得猜测排除模块');
       assert(text.includes('### 判定办法') && text.includes('权威判定'), '判定办法恒有');
       assert(!text.includes('### 已授予的权限'), '无 run 时省略权限栏');
       assert(!text.includes('### 已裁决的冲突'), '批一无拒修记录，省略该栏');

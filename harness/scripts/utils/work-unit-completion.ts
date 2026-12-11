@@ -2,42 +2,40 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureFilePath, featurePhaseReportsDir, loadFrameworkConfig, relFeaturesDir, resolveFeatureArtifact } from '../../config';
+import { featureDeviceTestPaths, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
-import { tryLoadProfileCodingHost } from '../../profile-host-loader';
-import { loadResolvedProfile } from '../../profile-loader';
-import { readInvokeFinalText } from './agent-invoke';
+import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
-import { type ChangeUnitArtifact, blueprintRefAddress } from './change-unit-model';
-import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, inspectDerivedFeatureBinding, loadCanonicalChangeUnit } from './change-unit-path';
+import type { ChangeUnitArtifact } from './change-unit-model';
+import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './change-unit-path';
 import { originalDeliveryForManifest, readOriginalDeliveryRuns } from './delivery-origin';
 import { tryParseCuFeatureId } from './feature-identity';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { classifyGoalRunsDir } from './goal-runner-phase';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun, type GoalRunManifest, type InitialDesignGoalManifest } from './goal-manifest';
 import { filterAuthoritativeEvents, loadEventsJsonlStrict, type GoalRunEvent } from './goal-runner-phase';
 import { capturePhaseInvocationSnapshot, phaseWriteConflictProblems } from './phase-write-boundary';
-import { isInsideProjectRoot } from './project-relative-path';
+import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn, type HandoffReference } from './session-execution-handoff';
-import { sha256File, stableStringify } from './phase-evidence-manifest';
-import { WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation } from './work-unit-tools';
+import { stableStringify } from './evidence-bytes';
+import { WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from './work-unit-tools';
 import { requirementHomePath } from './requirement-home';
-import { resolveArtifact, SCREEN_ARTIFACT_KINDS } from './hylyre-artifact-resolution';
+import { resolveArtifact, resolveToolScreenshot, SCREEN_ARTIFACT_KINDS } from './hylyre-artifact-resolution';
 import { reduceCase } from './hylyre-crossrow-verifier';
 import { loadHylyreOutputSchema } from './hylyre-contract-schema';
 import { validateLiteSchema } from './lite-json-schema';
 import type { ArtifactRefV1, CaseResultV1 } from './hylyre-result-protocol';
 import type { CheckResult } from './types';
+import type { ExpectationCorrection, IndependentRequestExpectation, RequestSource } from './independent-request-observations';
+import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
+import { isProductTarget } from './request-intake';
 
-export interface WorkUnitExpectation {
-  source_ref: string;
-  initial_state: string;
-  action: string;
-  expected_result: string;
-  close_condition: string;
-}
+export { rebuildableSource } from './request-execution-inputs';
+
+export type WorkUnitExpectation = IndependentRequestExpectation;
 
 export interface WorkUnitEvidenceResult {
   expectation: WorkUnitExpectation;
+  expectation_number?: number;
   status: 'satisfied' | 'counterexample' | 'missing_evidence';
   actual: string;
   evidence: string[];
@@ -164,7 +162,7 @@ type WorkUnitRunEvent = GoalRunEvent & {
   original?: HandoffReference;
   work_unit_evidence_tool?: string;
   work_unit_tool_result?: WorkUnitToolObservation;
-  work_unit_subject?: { tests?: string[]; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: unknown[] } };
+  work_unit_subject?: { tests?: string[]; origin_request?: string; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: unknown[] } };
   completion_target?: string;
   required_operations?: string[];
 };
@@ -181,7 +179,7 @@ function fileMatches(root: string, ref: HandoffReference): boolean {
 }
 
 function expectationKey(item: WorkUnitExpectation): string {
-  return JSON.stringify([item.source_ref, item.initial_state, item.action, item.expected_result, item.close_condition]);
+  return stableStringify(item);
 }
 
 function eventsForRun(runDir: string): WorkUnitRunEvent[] {
@@ -197,9 +195,13 @@ function candidateInputs(projectRoot: string, feature: string): { paths: string[
   const unit = asChangeUnitArtifact(loaded.changeUnit);
   const paths = new Set<string>();
   const visited = new Set<string>();
+  const dependencies: Array<{ unit: string; requires: string[][]; provides: string[] }> = [];
   function include(current: ChangeUnitArtifact): void {
     if (visited.has(current.change_unit_id)) return;
     visited.add(current.change_unit_id);
+    dependencies.push({ unit: current.change_unit_id,
+      requires: current.requires.map(item => [item.from_change_unit_id, item.provide_id]).sort(),
+      provides: current.provides.map(item => item.provide_id).sort() });
     for (const touch of current.touches) {
       for (const ref of touch.write_refs) {
         const rel = ref.replace(/^planned:/, '').split('#')[0];
@@ -213,15 +215,12 @@ function candidateInputs(projectRoot: string, feature: string): { paths: string[
   }
   include(unit);
   if (!paths.size) throw new Error('正式 CU 未提供可定位的候选文件');
-  const { component_blueprint_ref: _parent, revision: _revision, design_refs, touches, ...contract } = unit;
-  const binding = JSON.stringify({ ...contract, design_refs: design_refs.map(blueprintRefAddress), touches: touches.map(touch => ({
-    owner: touch.owner, design_ref: blueprintRefAddress(touch.design_ref), write_refs: touch.write_refs,
-  })) });
+  const binding = stableStringify(dependencies.sort((left, right) => left.unit.localeCompare(right.unit)));
   return { paths: [...paths], binding };
 }
 
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
-function singleRequestProductRoots(projectRoot: string): string[] | undefined {
+function singleRequestProductRoots(projectRoot: string, roots: string[]): string[] | undefined {
   // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
   const listed = (...roots: string[]) => {
     const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots], {
@@ -229,17 +228,12 @@ function singleRequestProductRoots(projectRoot: string): string[] | undefined {
     });
     return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : undefined;
   };
-  const layers = (loadFrameworkConfig(projectRoot).architecture?.outer_layers ?? []).map(layer => layer.id);
-  if (!layers.some(layer => fs.existsSync(path.resolve(projectRoot, layer)))) return listed();
-  const roots = [
-    ...layers, 'framework.config.json', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
-    'tsconfig.json', 'jsconfig.json', 'AppScope', 'build-profile.json5', 'hvigorfile.ts', 'hvigorfile.js', 'hvigor',
-    'oh-package.json5', 'oh-package-lock.json5',
-  ];
-  return listed(...roots) ?? roots;
+  const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
+  if (productDirs) return listed(...roots) ?? roots;
+  return listed()?.filter(file => roots.includes(file) || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file));
 }
 
-function readCandidate(projectRoot: string, feature: string, runId: string) {
+function readCandidate(projectRoot: string, feature: string, runId: string, plannedInputs: readonly string[] = []) {
   const unit = candidateInputs(projectRoot, feature);
   const featureDirectory = path.relative(projectRoot, featureFilePath(projectRoot, feature, '')).replace(/\\/g, '/');
   const featuresDirectory = relFeaturesDir(projectRoot).replace(/\\/g, '/');
@@ -253,36 +247,41 @@ function readCandidate(projectRoot: string, feature: string, runId: string) {
     '.hylyre', 'tmp_hypium', 'doc/app-snapshot-cache', ...generatedResults,
     ...testInputDirs.map(dir => `${dir}/trace.json`)];
   const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
-  const observedFiles = authorChanges(projectRoot, eventsForRun(runDir)).map(write => write.path);
-  const productRoots = unit?.paths ?? singleRequestProductRoots(projectRoot);
-  const roots = [...productRoots ?? [], ...testInputDirs, ...observedFiles];
+  const framework = resolveProbeFrameworkRoot(projectRoot);
+  const declared = requestBuildInputRoots(projectRoot, framework);
+  const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
+    : singleRequestProductRoots(projectRoot, declared);
+  const product = (file: string) => declared.some(root => file === root || file.startsWith(root + '/')) || isProductTarget(projectRoot, framework, file);
+  const events = eventsForRun(runDir);
+  const observedProduct = unit ? [] : authorChanges(projectRoot, events).map(write => write.path).filter(product);
+  const tests = featureDeviceTestPaths(projectRoot, feature);
+  const rel = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
+  const standardPlans = new Set([rel(tests.topPlan.actualPath), rel(tests.topPlan.canonicalPath), rel(tests.stableDerivedPlan)]);
+  const issuedInputs = events.flatMap(event => {
+    const subject = event.work_unit_subject;
+    if (event.type !== 'harness_start' || !subject) return [];
+    const generatedPlan = event.phase === 'testing' && event.invoke_id && subject.selection?.device_plan?.length
+      ? rel(path.join(workUnitToolDir(projectRoot, feature, runId, 'testing', event.invoke_id), 'independent-test-plan.md')) : undefined;
+    return [...subject.tests ?? [], ...subject.inputs?.filter(ref => ref.path !== subject.origin_request && ref.path !== generatedPlan).map(ref => ref.path) ?? []];
+  });
+  const selected = new Set([...plannedInputs, ...issuedInputs].flatMap(file => {
+    try {
+      const located = rel(realProjectPath(projectRoot, file, 'candidate test input'));
+      return located.startsWith('framework/') ? [] : [located];
+    } catch { return []; }
+  }));
+  const actualInput = (file: string) => standardPlans.has(file) || selected.has(file)
+    || testInputDirs.some(dir => file.startsWith(dir + '/') && /\.(?:test|spec)\.(?:[cm]?[jt]sx?|ets)$/iu.test(file));
+  const roots = [...productRoots ?? [], ...testInputDirs, ...standardPlans, ...observedProduct, ...selected];
   const snapshot = capturePhaseInvocationSnapshot({ projectRoot, protectedRoots: roots, executionRole: 'author' }, {
-    wholeProject: !productRoots, runtimeExcluded, strictRead: true,
+    wholeProject: !productRoots, runtimeExcluded, includeFiles: [...selected], strictRead: true,
   });
   if (snapshot.failureReason) throw new Error(snapshot.failureReason);
-  const rebuildable = rebuildableSource(projectRoot);
-  const entries = snapshot.entries.filter(entry => (!(entry.path === featuresDirectory || entry.path.startsWith(featuresDirectory + '/'))
-    || testInputDirs.some(dir => entry.path.startsWith(dir + '/'))) && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
+  const rebuildable = rebuildableSource(projectRoot, framework);
+  const entries = snapshot.entries.filter(entry => actualInput(entry.path)
+    || !(entry.path === featuresDirectory || entry.path.startsWith(featuresDirectory + '/')) && (!!productRoots || product(entry.path))
+      && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
   return { sha256: sha256(JSON.stringify([unit?.binding, entries])), files: new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path)) };
-}
-
-/**
- * Files the profile regenerates on every build are not candidate bytes: each build mode rewrites them, so a tool's own build
- * would otherwise change the candidate it checks (real run e28ffd). Without the profile hook nothing is skipped.
- */
-export function rebuildableSource(projectRoot: string): (file: string, sha256?: string) => boolean {
-  let check: ((root: string, file: string, post: string) => boolean) | undefined;
-  try {
-    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), resolveProbeFrameworkRoot(projectRoot));
-    check = tryLoadProfileCodingHost(profile.profileDir)?.isRebuildableSourceWrite;
-  } catch { check = undefined; }
-  if (!check) return () => false;
-  return (file, sha256) => {
-    try {
-      const current = sha256 ?? sha256File(path.resolve(projectRoot, file));
-      return !!current && check!(projectRoot, file, current);
-    } catch { return false; }
-  };
 }
 
 function gitIgnored(projectRoot: string, files: readonly string[]): Set<string> {
@@ -334,15 +333,20 @@ export function releasedToolTargets(projectRoot: string, events: readonly GoalRu
   return (tool.test_targets ?? []).map(file => file.replace(/\\/g, '/')).filter(inLayer);
 }
 
-export function captureWorkUnitCandidate(projectRoot: string, feature: string, runId: string): string {
-  return readCandidate(projectRoot, feature, runId).sha256;
+export function captureWorkUnitCandidate(projectRoot: string, feature: string, runId: string, plannedInputs?: readonly string[]): string {
+  return readCandidate(projectRoot, feature, runId, plannedInputs).sha256;
 }
 
 function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
-  const { readIndependentRequestExpectations, readIndependentDesignComparison } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+  const { readIndependentRequestExpectations, readIndependentDesignComparison, applyExpectationCorrections } = require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expected = readIndependentRequestExpectations(projectRoot, manifest);
+  const comparison = expected && readIndependentDesignComparison(projectRoot, manifest);
+  const expectations = [...expected?.items ?? []];
+  const corrections = comparison?.corrections ?? [];
+  const applied = new Set<string>();
+  applyExpectationCorrections(expectations, expectations.map((_, number) => number), corrections, applied);
   const units = enumerateCanonicalChangeUnits(projectRoot, manifest.feature).map(item => asChangeUnitArtifact(item.changeUnit));
-  const ownership = units.length && expected ? readIndependentDesignComparison(projectRoot, manifest)?.ownership : undefined;
+  const ownership = units.length ? comparison?.ownership : undefined;
   const owners = new Map<number, ExpectationOwner>();
   const repeated = new Set<number>();
   for (const item of ownership ?? []) {
@@ -352,26 +356,29 @@ function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
       ? owner : 'unassigned');
   }
   for (const index of repeated) owners.set(index, 'unassigned');
-  return { expectations: expected?.items ?? [], owners, units };
+  return { expectations, owners, units, applied, corrections, sources: expected?.sources ?? [],
+    verifierSession: comparison?.providerSessionId ?? expected?.providerSessionId };
 }
 
-export function readWorkUnitExpectations(projectRoot: string, feature: string, runId: string): {
-  expectations: WorkUnitExpectation[]; missing: string[]; root?: { feature: string; runId: string };
-} {
+export function readWorkUnitExpectations(projectRoot: string, feature: string, runId: string) {
   try {
     const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
     const origin = originalDeliveryForManifest(projectRoot, manifest);
     const current = origin && rootInputs(projectRoot, origin);
-    if (!origin || !current?.expectations.length) return { expectations: [], missing: ['缺原始用户来源的独立可观察预期'] };
+    if (!origin || !current?.expectations.length) return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: ['缺原始用户来源的独立可观察预期'] };
     const identity = tryParseCuFeatureId(feature);
-    const expectations = current.expectations.filter((_item, index) => {
-      const owner = current.owners.get(index);
-      if (identity) return owner && typeof owner !== 'string' && owner.change_unit_id === identity.changeUnitId;
-      return !current.units.length || owner === 'combination';
+    const numbers = current.expectations.flatMap((_item, number) => {
+      const owner = current.owners.get(number);
+      const applicable = identity ? owner && typeof owner !== 'string' && owner.change_unit_id === identity.changeUnitId
+        : !current.units.length || owner === 'combination';
+      return applicable ? [number] : [];
     });
-    return { expectations, missing: identity && !expectations.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
+    const runDir = path.resolve(projectRoot, manifest.report_dir);
+    return { ...resolveWorkUnitCriteria(numbers.map(number => current.expectations[number]), numbers, current.sources,
+      readWorkUnitJudgments(manifest, eventsForRun(runDir), runDir), current.applied, current.corrections, current.verifierSession),
+      missing: identity && !numbers.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
   } catch (error) {
-    return { expectations: [], missing: [String(error)] };
+    return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: [String(error)] };
   }
 }
 
@@ -399,12 +406,18 @@ function readActualTools(projectRoot: string, events: readonly WorkUnitRunEvent[
     const tool = event.work_unit_tool_result;
     if (tool?.operation !== operation || tool.invoke_id !== id || !tool.executed || !Array.isArray(tool.evidence) || !tool.evidence.length) continue;
     if (tool.observations?.some(observation => !tool.evidence.some(ref => ref.path === observation.path && ref.sha256 === observation.sha256))) continue;
-    if (workUnitToolCurrent(projectRoot, frameworkRoot, tool)) tools.set(id, { tool, candidate, index });
+    if (workUnitToolCurrent(projectRoot, frameworkRoot, tool, false)) tools.set(id, { tool, candidate, index });
   }
   return tools;
 }
 
 interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1 }
+type DeviceScreenshot = HandoffReference & { caseId: string };
+type DeviceCaseFile = { caseId?: string; status: CheckResult['status'] };
+
+function readableToolObservations(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
+  return new Set(tool.observations?.filter(ref => fileMatches(projectRoot, ref)).map(ref => ref.path));
+}
 
 function artifactDescriptor(value: unknown): value is ArtifactRefV1 {
   if (!value || typeof value !== 'object') return false;
@@ -413,12 +426,18 @@ function artifactDescriptor(value: unknown): value is ArtifactRefV1 {
     || 'path' in record && 'sha256' in record);
 }
 
-function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false): EvidenceObservation | undefined {
+function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
+  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map()): EvidenceObservation | undefined {
   const separator = ref.indexOf('#');
-  if (separator < 1 || separator === ref.length - 1) return;
-  const file = ref.slice(0, separator).replace(/\\/g, '/');
-  const locator = ref.slice(separator + 1);
+  const file = ref.slice(0, separator < 0 ? ref.length : separator).replace(/\\/g, '/');
   if (!files.has(file)) return;
+  if (/\.png$/iu.test(file)) {
+    const screenshot = screenshots.get(file);
+    if (separator >= 0 && ref.slice(separator + 1) !== screenshot?.caseId) return;
+    return screenshot && resolveToolScreenshot(projectRoot, screenshot) ? { ref, value: screenshot.sha256 } : undefined;
+  }
+  if (separator < 1 || separator === ref.length - 1) return;
+  const locator = ref.slice(separator + 1);
   try {
     const original = path.resolve(projectRoot, file);
     const content = fs.readFileSync(original, 'utf8');
@@ -475,16 +494,70 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
   } catch { /* An unresolved locator supplies no observation. */ }
 }
 
-/** Within a device run that failed on another case, the originals of the cases whose steps and native assertions passed (plan 0dad87e7). */
-function passedCaseOriginals(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
-  const observed = new Set(tool.observations?.map(ref => ref.path) ?? []);
-  const report = tool.evidence.find(ref => ref.path.endsWith('/script-report.json'))?.path;
-  if (tool.operation !== 'testing' || !report) return new Set();
+function nativeStepCaptureFiles(projectRoot: string, check: CheckResult, caseId: string, observations: ReadonlyMap<string, HandoffReference>): string[] {
+  const caseFile = (check.structured as { request_device_case_source?: { original?: string } } | undefined)?.request_device_case_source?.original;
+  if (!caseFile || !check.affected_files?.includes(caseFile)) return [];
+  const metadata = path.posix.join(path.posix.dirname(caseFile), 'device-test-run.meta.json');
+  if (!check.affected_files.includes(metadata)
+    || [caseFile, metadata].some(file => {
+      const ref = observations.get(file);
+      return !ref || !fileMatches(projectRoot, ref);
+    })) return [];
   try {
-    const { checks } = JSON.parse(fs.readFileSync(path.resolve(projectRoot, report), 'utf8')) as { checks?: CheckResult[] };
-    return new Set((checks ?? []).flatMap(check => check.id === 'request_device_native' && check.status === 'PASS' ? check.affected_files ?? [] : [])
-      .filter(file => observed.has(file)));
-  } catch { return new Set(); }
+    const original = path.resolve(projectRoot, caseFile);
+    const actual = JSON.parse(fs.readFileSync(original, 'utf8')) as CaseResultV1;
+    const { failure_dir: folder } = JSON.parse(fs.readFileSync(path.resolve(projectRoot, metadata), 'utf8')) as { failure_dir?: string };
+    if (actual.id !== caseId || !Array.isArray(actual.steps) || !folder) return [];
+    const captureDir = fs.realpathSync(path.resolve(projectRoot, folder));
+    if (!isInsideProjectRoot(fs.realpathSync(path.dirname(original)), captureDir)) return [];
+    // The native failure capture reports paths relative to its recorded capture directory.
+    const anchor = path.join(captureDir, path.basename(original));
+    return actual.steps.flatMap(step => step.device_session === true && step.outcome.status === 'failed'
+      ? step.artifacts.flatMap(artifact => {
+        if (!SCREEN_ARTIFACT_KINDS.has(artifact.kind)) return [];
+        const resolved = resolveArtifact(anchor, artifact);
+        if (!resolved.ok || artifact.bytes !== undefined && fs.statSync(resolved.absolutePath).size !== artifact.bytes) return [];
+        const relative = path.relative(fs.realpathSync(projectRoot), resolved.absolutePath).replace(/\\/g, '/');
+        return observations.get(relative)?.sha256 === resolved.sha256 ? [relative] : [];
+      }) : []);
+  } catch { return []; }
+}
+
+/** Only registered case originals and their actual native step captures belong to a case. */
+function deviceCaseFiles(projectRoot: string, tool: WorkUnitToolObservation): Map<string, DeviceCaseFile> {
+  const report = tool.evidence.find(ref => ref.path.endsWith('/script-report.json'));
+  if (tool.operation !== 'testing' || !report || !fileMatches(projectRoot, report)) return new Map();
+  const observations = new Map((tool.observations ?? []).map(ref => [ref.path, ref]));
+  try {
+    const { checks } = JSON.parse(fs.readFileSync(path.resolve(projectRoot, report.path), 'utf8')) as { checks?: CheckResult[] };
+    return new Map((checks ?? []).flatMap(check => {
+      const caseId = (check.structured as { request_device_case?: { tc_id?: string } } | undefined)?.request_device_case?.tc_id;
+      if (check.id !== 'request_device_native') return [];
+      const captures = caseId ? nativeStepCaptureFiles(projectRoot, check, caseId, observations) : [];
+      const files = [...check.affected_files ?? [], ...captures];
+      return files.map(file => [file, { caseId, status: check.status }] as const);
+    }));
+  } catch { return new Map(); }
+}
+
+function deviceScreenshots(tool: WorkUnitToolObservation, files: ReadonlyMap<string, DeviceCaseFile>): Map<string, DeviceScreenshot> {
+  return new Map((tool.observations ?? []).flatMap(ref => {
+    const caseId = files.get(ref.path)?.caseId;
+    return caseId && /\.png$/iu.test(ref.path) ? [[ref.path, { ...ref, caseId }] as const] : [];
+  }));
+}
+
+/** A screenshot belongs to the case that actually emitted it in this device tool return. */
+export function workUnitDeviceScreenshots(projectRoot: string, tool: WorkUnitToolObservation): Map<string, DeviceScreenshot> {
+  return deviceScreenshots(tool, deviceCaseFiles(projectRoot, tool));
+}
+
+/** Read only the originals of the case conclusions the provider could actually establish. */
+function deviceCaseOriginals(observed: ReadonlySet<string>, files: ReadonlyMap<string, DeviceCaseFile>, includeFailure: boolean): Set<string> {
+  return new Set([...observed].filter(file => {
+    const status = files.get(file)?.status;
+    return status === 'PASS' || includeFailure && status === 'FAIL';
+  }));
 }
 
 export interface WorkUnitAuthorityObservation {
@@ -516,8 +589,9 @@ export function readWorkUnitAuthorityObservations(projectRoot: string, feature: 
     const reportPath = path.relative(projectRoot, reportFile).replace(/\\/g, '/');
     if (!subject || !tool.evidence.some(item => item.path === reportPath)) return [];
     const { checks } = JSON.parse(fs.readFileSync(reportFile, 'utf8')) as { checks?: CheckResult[] };
-    const originals = new Set(tool.observations?.map(item => item.path));
-    const cited = references.flatMap(ref => observationAt(projectRoot, ref, originals, true) ?? []);
+    const originals = readableToolObservations(projectRoot, tool);
+    const screenshots = workUnitDeviceScreenshots(projectRoot, tool);
+    const cited = references.flatMap(ref => observationAt(projectRoot, ref, originals, true, screenshots) ?? []);
     const citingFiles = new Set(cited.map(item => item.ref.split('#')[0]));
     const nativeByFile = new Map<string, Set<string>>();
     if (tool.operation === 'testing') {
@@ -561,12 +635,17 @@ interface IndependentResult {
   evidence?: string[];
   required_tools?: string[];
   author_action?: boolean;
+  failed_assumptions?: string[];
+  source_requirements?: string[];
 }
 
 interface IndependentMaterial {
   candidate_sha256?: string;
   required_operations?: WorkUnitToolObservation['operation'][];
   expectations?: WorkUnitExpectation[];
+  expectation_numbers?: number[];
+  selection?: true;
+  author_unavailable?: Array<{ expectation: number; attempted: string; reason: string }>;
   tools?: WorkUnitToolObservation[];
   open_defects?: QualityDefect[];
   /** Indices of open_defects the author disputed with facts before this check. */
@@ -578,23 +657,28 @@ function parseIndependentResults(text: string): IndependentResult[] {
   return Array.isArray(rows) ? rows.filter(item => item && typeof item === 'object') : [];
 }
 
-function readActualResults(projectRoot: string, manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], expectations: WorkUnitExpectation[],
-  currentCandidate: ReturnType<typeof readCandidate>): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
-    qualityDefects: QualityDefect[]; qualitySuggestions: string[] } {
-  const openDefects = new Map<string, QualityDefect>();
-  const closedOn = new Map<string, string | undefined>();
-  const suggestions = new Set<string>();
-  const runDir = path.resolve(projectRoot, manifest.report_dir);
-  const { sha256: candidate, files } = currentCandidate;
-  const results = new Map<string, { result: WorkUnitEvidenceResult; observations: EvidenceObservation[]; observedAt: number }>();
-  const expected = new Set(expectations.map(expectationKey));
+export function selectedWorkUnitToolRows(value: unknown): Array<Record<string, unknown> & Pick<WorkUnitToolOperation, 'operation'>> {
+  const rows = Array.isArray(value) ? value : [value];
+  return rows.filter((row): row is Record<string, unknown> & Pick<WorkUnitToolOperation, 'operation'> =>
+    row && typeof row === 'object' && !Array.isArray(row) && (row.operation === 'compile' || row.operation === 'ut' || row.operation === 'testing'));
+}
+
+interface WorkUnitJudgment {
+  id: string;
+  index: number;
+  original: HandoffReference;
+  output: string;
+  material: IndependentMaterial;
+  session: string;
+  adapter: string;
+  rebuiltFrom?: string;
+}
+
+function readWorkUnitJudgments(manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], runDir: string): WorkUnitJudgment[] {
   const authorSessions = new Set(events.filter(event => event.phase === 'work-unit-author').map(event => event.provider_session_id).filter(Boolean));
   const completedVerifiers = new Map<string, WorkUnitRunEvent>();
   const handled = new Set<string>();
-  const actualTools = readActualTools(projectRoot, events);
-  const successfulOperations = new Set<WorkUnitToolObservation['operation']>();
-  const observedOperations = new Set<WorkUnitToolObservation['operation']>();
-  let requiredOperations: WorkUnitToolObservation['operation'][] = [];
+  const judgments: WorkUnitJudgment[] = [];
   for (const [index, event] of events.entries()) {
     const id = event.invoke_id;
     if (!id) continue;
@@ -605,9 +689,6 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
     const settled = events.find(item => item.type === 'agent_process_settled' && item.invoke_id === id);
     const verifierSession = end?.provider_session_id ?? settled?.provider_session_id;
     if (!end || !verifierSession || authorSessions.has(verifierSession)) continue;
-    let material: IndependentMaterial;
-    let response: IndependentResult[];
-    let quality: QualityReview | undefined;
     try {
       const issued = readExecutionRequestOriginal(runDir, id, [...events]);
       const saved = issued?.request.context.workInput?.material.segments.at(-1) as IndependentMaterial | undefined;
@@ -629,12 +710,91 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
       const terminal = received ?? (archived?.ok && archived.invokeId === id ? archived.output : undefined)
         ?? readInvokeFinalText('', path.join(issuedDirectory, 'agent-output.log'), issued.request.context.adapter);
       if (output !== terminal) continue;
-      response = parseIndependentResults(output);
-      quality = parseQualityReview(output);
-      material = saved;
+      const context = issued.request.context;
+      const startIndex = events.findIndex(item => item.type === 'agent_invoke_start' && item.invoke_id === id);
+      const previous = startIndex > 0 ? events.slice(0, startIndex).reverse().find(item => item.type === 'agent_invoke_end'
+        && item.phase === 'work-unit-verifier') : undefined;
+      const failedResume = !context.provider_session_id && previous?.invoke_id && previous.status !== 'passed'
+        && 'nativeSessionRebuildReason' in previous && previous.nativeSessionRebuildReason
+        ? readExecutionRequestOriginal(runDir, previous.invoke_id, events)?.request.context : undefined;
+      const rebuiltFrom = failedResume?.provider_session_id && failedResume.adapter === context.adapter && failedResume.adapterModel === context.adapterModel
+        && failedResume.runId === context.runId && failedResume.feature === context.feature
+        && stableStringify(failedResume.workInput?.material.segments.at(-1)) === stableStringify(saved) ? failedResume.provider_session_id : undefined;
+      judgments.push({ id, index, original: event.original, output, material: saved, session: verifierSession, adapter: context.adapter,
+        rebuiltFrom });
+      handled.add(id);
     } catch { continue; }
-    handled.add(id);
-    requiredOperations = material.required_operations!;
+  }
+  return judgments;
+}
+
+function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: number[], sources: RequestSource[], judgments: WorkUnitJudgment[],
+  applied: Set<string>, designCorrections: readonly ExpectationCorrection[], verifierSession?: string) {
+  const { readExpectationCorrections, applyExpectationCorrections, expectationFromCorrection } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+  const correctedAt = new Map<number, number>();
+  const changes = new Map(designCorrections.filter(item => numbers.includes(item.expectation)).map(item => [item.expectation, item]));
+  const returns = judgments.map(judgment => {
+    const { material, output, index, session, adapter, rebuiltFrom } = judgment;
+    const supplied = material.expectation_numbers ?? numbers;
+    const sameNumbers = stableStringify(numbers) === stableStringify(supplied);
+    const prior = [...expectations];
+    const reply = readReplyObject(output).value;
+    const { changes: proposed, invalid } = readExpectationCorrections(reply?.corrections, sources, numbers);
+    const sameBasis = sameNumbers && stableStringify(material.expectations) === stableStringify(prior);
+    const canCorrect = sameBasis
+      && (!verifierSession || !supportsProviderSessionResume(adapter) || session === verifierSession
+        || rebuiltFrom === verifierSession);
+    const revised = canCorrect ? applyExpectationCorrections(expectations, numbers, proposed, applied) : [];
+    if (canCorrect && verifierSession && rebuiltFrom === verifierSession) verifierSession = session;
+    for (const number of revised) {
+      correctedAt.set(number, index);
+      changes.set(number, proposed.find(item => item.expectation === number)!);
+    }
+    for (const item of proposed) {
+      const at = numbers.indexOf(item.expectation);
+      if (stableStringify(expectations[at]) !== stableStringify(expectationFromCorrection(prior[at], item))) invalid.add(item.expectation);
+    }
+    const selectedOperations = selectedWorkUnitToolRows(reply?.tools).map(tool => tool.operation);
+    const awaitingFinal = material.selection === true && (revised.length > 0 || !!material.required_operations?.length || selectedOperations.length > 0);
+    // Rows retain the exact criteria that were issued, except for a grounded correction on this same return.
+    return { ...judgment, revised, invalid, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: material.expectations!.map((item, at) =>
+      sameNumbers && revised.includes(numbers[at]) ? expectations[at] : item) };
+  });
+  return { expectations, numbers, sources, verifierSession, correctedAt, corrections: [...changes.values()], judgments: returns };
+}
+
+function readActualResults(projectRoot: string, events: readonly WorkUnitRunEvent[], criteria: ReturnType<typeof resolveWorkUnitCriteria>,
+  currentCandidate: ReturnType<typeof readCandidate>): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
+    qualityDefects: QualityDefect[]; qualitySuggestions: string[] } {
+  const openDefects = new Map<string, QualityDefect>();
+  const closedOn = new Map<string, string | undefined>();
+  const suggestions = new Set<string>();
+  const { sha256: candidate, files } = currentCandidate;
+  const results = new Map<number, { result: WorkUnitEvidenceResult; observations: EvidenceObservation[]; observedAt: number;
+    superseded?: boolean; failedSource?: boolean; candidate?: string; provisionalSelection?: number }>();
+  const { numbers, expectations, correctedAt } = criteria;
+  const corrections = new Map(criteria.corrections.map(item => [item.expectation, item]));
+  const actualTools = readActualTools(projectRoot, events);
+  const caseFiles = new Map<number, Map<string, DeviceCaseFile>>();
+  const successfulOperations = new Set<WorkUnitToolObservation['operation']>();
+  const observedOperations = new Set<WorkUnitToolObservation['operation']>();
+  const currentJudgments = criteria.judgments.filter(judgment => judgment.material.candidate_sha256 === candidate);
+  const selectedNumbers = new Set(currentJudgments.filter(judgment => judgment.awaitingFinal).flatMap(judgment => judgment.numbers));
+  const requiredOperations = (currentJudgments.at(-1) ?? criteria.judgments.at(-1))?.material.required_operations ?? [];
+  const selections = new Map<number, { index: number; finalized: boolean; operations: WorkUnitToolOperation['operation'][] }>();
+  for (const { index, original, material, output, invalid, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued } of criteria.judgments) {
+    const judgingCurrentCandidate = material.candidate_sha256 === candidate;
+    if (judgingCurrentCandidate && material.selection) {
+      for (const number of supplied) {
+        const prior = selections.get(number);
+        if (awaitingFinal) selections.set(number, {
+          index: prior && !prior.finalized ? prior.index : index, finalized: false, operations: selectedOperations,
+        });
+        else if (prior) prior.operations = [];
+      }
+    }
+    const response = parseIndependentResults(output);
+    const quality = parseQualityReview(output);
     if (quality) {
       // Only the verifier closes a defect, re-checked against its original close condition on a later candidate.
       // Each offered claim stays open until the verifier closes its index; new claims always join (plan 0dad87e7 实施记录).
@@ -662,8 +822,10 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
       const fact = actualTools.get(item.invoke_id);
       if (!fact || fact.index >= index || fact.candidate !== material.candidate_sha256) return [];
       if (stableStringify(item) !== stableStringify(fact.tool)) return [];
-      if (fact.tool.successful) successfulOperations.add(fact.tool.operation);
-      if (fact.tool.successful || fact.tool.conclusive_failure) observedOperations.add(fact.tool.operation);
+      if (judgingCurrentCandidate || !selectedNumbers.size) {
+        if (fact.tool.successful) successfulOperations.add(fact.tool.operation);
+        if (fact.tool.successful || fact.tool.conclusive_failure) observedOperations.add(fact.tool.operation);
+      }
       return [[item.invoke_id, fact] as const];
     }));
     const occurrences = new Map<number, number>();
@@ -671,22 +833,44 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
     for (const row of response) {
       if (typeof row.expectation !== 'number' || occurrences.get(row.expectation) !== 1
         || typeof row.actual !== 'string' || !row.actual.trim() || !Array.isArray(row.evidence)) continue;
-      const expectation = material.expectations![row.expectation];
-      if (!expectation) continue;
-      const key = expectationKey(expectation);
-      if (!expected.has(key)) continue;
-      const prior = results.get(key);
+      // Older results use their original local positions. New requests carry the request-wide number explicitly.
+      const number = material.expectation_numbers ? row.expectation : supplied[row.expectation];
+      const at = supplied.indexOf(number);
+      const expectation = issued[at];
+      const current = expectations[numbers.indexOf(number)];
+      if (invalid.has(number) || !expectation || !current) continue;
+      const superseded = index < (correctedAt.get(number) ?? -1);
+      if (superseded) {
+        if (!sameBasis || row.status !== 'counterexample' || material.candidate_sha256 !== candidate) continue;
+        // A correction can retire a counterexample when the original failure was confined to discarded model assumptions.
+        const failed = row.failed_assumptions;
+        if (Array.isArray(failed) && failed.length && failed.every(item => expectation.model_assumptions?.includes(item)
+          && !current.model_assumptions?.includes(item))) continue;
+      } else if (expectationKey(expectation) !== expectationKey(current)) continue;
+      const prior = results.get(number);
+      const selection = selections.get(number);
+      if (judgingCurrentCandidate && !awaitingFinal && selection
+        && (row.status === 'satisfied' || row.status === 'counterexample' || row.status === 'missing_evidence')) selection.finalized = true;
+      if (awaitingFinal && row.status === 'satisfied' && prior?.result.status === 'satisfied'
+        && prior.candidate === material.candidate_sha256 && prior.provisionalSelection === undefined) continue;
       const named = Array.isArray(row.required_tools) ? row.required_tools : [];
       const canUseSource = material.candidate_sha256 === candidate && named.every(id => tools.get(id)?.tool.operation === 'compile');
       const eligibleTools = [...tools].filter(([id, { tool }]) => (!named.length || named.includes(id)) && tool.operation !== 'compile'
-        && (tool.successful || tool.conclusive_failure && (row.status === 'counterexample' || row.status === 'satisfied' && tool.operation === 'testing')));
+        && (tool.successful || tool.operation === 'testing' && tool.executed || tool.conclusive_failure && row.status === 'counterexample'));
+      const toolOriginals = eligibleTools.map(([, fact]) => {
+        const cases = caseFiles.get(fact.index) ?? deviceCaseFiles(projectRoot, fact.tool);
+        caseFiles.set(fact.index, cases);
+        const originals = readableToolObservations(projectRoot, fact.tool);
+        return { fact,
+          files: fact.tool.operation === 'testing' && !fact.tool.successful && !(fact.tool.conclusive_failure && row.status === 'counterexample')
+            ? deviceCaseOriginals(originals, cases, row.status === 'counterexample') : originals,
+          screenshots: deviceScreenshots(fact.tool, cases) };
+      });
       const observationsByReference = row.evidence.map(reference => {
         if (typeof reference !== 'string') return [];
-        const related = eligibleTools.flatMap(([, fact]) => {
+        const related = toolOriginals.flatMap(({ fact, files: originals, screenshots }) => {
           // A satisfied claim from a failed device run may cite only a case whose own steps and native assertions passed.
-          const originals = fact.tool.successful || row.status !== 'satisfied' ? new Set(fact.tool.observations?.map(ref => ref.path) ?? [])
-            : passedCaseOriginals(projectRoot, fact.tool);
-          const found = observationAt(projectRoot, reference, originals, true);
+          const found = observationAt(projectRoot, reference, originals, true, screenshots);
           return found ? [{ ...found, index: fact.index }] : [];
         });
         if (related.length || !canUseSource) return related;
@@ -697,37 +881,67 @@ function readActualResults(projectRoot: string, manifest: GoalRunManifest, event
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
       const observations = [...new Map(observed.map(({ ref, value }) => [ref, { ref, value }])).values()]
         .sort((left, right) => left.ref.localeCompare(right.ref));
-      // One readable direct original from the current candidate settles the row; unread auxiliary references stay hints.
-      const explicit = observed.length > 0 && named.every(ref => tools.has(ref));
+      const missingToolObservations = row.status === 'satisfied' ? [...new Set(named)].filter(id => {
+        const fact = tools.get(id);
+        return fact && fact.tool.operation !== 'compile' && !observed.some(item => item.index === fact.index);
+      }) : [];
+      const explicit = observed.length > 0 && named.every(ref => tools.has(ref)) && !missingToolObservations.length;
+      // Only this candidate's verdict can settle its selected promise, even when another candidate's tool original still reads back.
+      if (!judgingCurrentCandidate && selectedNumbers.has(number) && !(explicit && row.status === 'counterexample')) continue;
+      const scopedAuthorDecision = typeof row.author_action === 'boolean' && material.author_unavailable?.some(note => note.expectation === number);
+      const confirmed = row.source_requirements;
+      const reinterpreted = prior?.superseded && !prior.failedSource && corrections.get(number)?.misread_condition
+        && current.source_requirements?.length && Array.isArray(confirmed) && current.source_requirements.every(requirement => confirmed.includes(requirement));
+      const facts = (items: EvidenceObservation[]) => stableStringify([...new Set(items.map(item => stableStringify(item.value)))].sort());
+      const freshObservation = prior && observedAt > prior.observedAt && facts(observations) !== facts(prior.observations);
       const unreadHints = row.evidence.filter((reference, at) => !observationsByReference[at].length).map(String);
       const actual = unreadHints.length ? `${row.actual}\n（未读回的辅助引用，仅作提示：${unreadHints.join('；')}）` : row.actual;
       if (explicit && row.status === 'counterexample') {
-        if (prior && stableStringify(prior.observations) === stableStringify(observations)) continue;
+        if (prior && !scopedAuthorDecision && stableStringify(prior.observations) === stableStringify(observations)) continue;
         if (prior?.result.status === 'satisfied' && observedAt < prior.observedAt) continue;
-      } else if (!(explicit && row.status === 'satisfied' && (prior?.result.status !== 'counterexample' || observedAt > prior.observedAt))) {
-        // An unproven counterexample is not a verified one, but its words still reach the author.
+      } else if (!(explicit && row.status === 'satisfied' && (prior?.result.status !== 'counterexample' || freshObservation || reinterpreted))) {
+        // An unproven claim keeps its own readback problem as missing evidence.
         const unread = [...unreadHints, ...named.filter(ref => !tools.has(ref)).map(ref => `调用 ${ref}`)];
         const claimed = row.status === 'counterexample';
-        if (!prior || prior.result.status === 'missing_evidence') results.set(key, { observedAt: -1, observations: [], result: {
-          ...missingEvidence(expectation, row.status === 'missing_evidence' ? row.actual
-            : claimed ? `${row.actual}\n原件定位未能读回：${unread.join('；') || '未给出原件'}` : '缺可定位且可复核的当前候选业务观察'),
-          ...(claimed || row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
+        const missingDetail = missingToolObservations.length
+          ? `必需工具调用缺可定位且可复核的当前原件：${missingToolObservations.join('；')}`
+          : '缺可定位且可复核的当前候选业务观察';
+        const replacesProvisional = !material.selection && row.status === 'missing_evidence' && judgingCurrentCandidate
+          && prior?.candidate === candidate && prior.provisionalSelection !== undefined && prior.provisionalSelection === selection?.index;
+        if (!prior || prior.result.status === 'missing_evidence' || replacesProvisional) results.set(number, { observedAt: -1, observations: [], result: {
+          ...missingEvidence(current, row.status === 'missing_evidence' ? row.actual
+            : claimed ? `${row.actual}\n原件定位未能读回：${unread.join('；') || '未给出原件'}` : missingDetail),
+          ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
         continue;
       }
-      if (row.status === 'satisfied' || row.status === 'counterexample') results.set(key, { observations,
+      if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
+        candidate: material.candidate_sha256,
+        provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
+        superseded, failedSource: row.status === 'counterexample' && Array.isArray(row.source_requirements)
+          && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item)),
         observedAt: Math.max(observedAt, prior?.observedAt ?? -1), result: {
-        expectation, status: row.status, actual,
-        evidence: [event.original.path, ...new Set(observed.flatMap(item => [item.ref, ...item.artifacts ?? []]))],
+        expectation: current, status: row.status, actual,
+        ...(row.status === 'counterexample' && scopedAuthorDecision ? { author_action: row.author_action } : {}),
+        evidence: [original.path, ...new Set(observed.flatMap(item => [item.ref, ...item.artifacts ?? []]))],
       } });
     }
   }
-  const outcomes = expectations.map(expectation => results.get(expectationKey(expectation))?.result
-    ?? missingEvidence(expectation, '缺当前候选的独立验收原件'));
+  const outcomes = expectations.map((expectation, at) => {
+    const number = numbers[at];
+    const entry = results.get(number);
+    const selection = selections.get(number);
+    const pending = selection && !selection.finalized && entry?.provisionalSelection === selection.index;
+    const result = pending ? missingEvidence(expectation, '已选取核验操作，缺同一候选的独立终判')
+      : entry?.result ?? missingEvidence(expectation, '缺当前候选的独立验收原件');
+    return { ...result, expectation_number: number };
+  });
+  const pendingOperations = [...selections.values()].filter(selection => !selection.finalized).flatMap(selection => selection.operations);
+  const operations = [...new Set([...requiredOperations, ...pendingOperations])];
   return { results: outcomes, qualityDefects: [...openDefects.values()], qualitySuggestions: [...suggestions],
-    missingOperations: requiredOperations.filter(operation => !successfulOperations.has(operation)),
+    missingOperations: operations.filter(operation => !successfulOperations.has(operation)),
     verificationComplete: outcomes.length > 0 && outcomes.every(result => result.status !== 'missing_evidence')
-      && requiredOperations.every(operation => observedOperations.has(operation)) };
+      && operations.every(operation => observedOperations.has(operation)) };
 }
 
 export function readWorkUnitOwnedRuns(projectRoot: string, original: InitialDesignGoalManifest): ReadonlyMap<string, string> {
@@ -822,9 +1036,9 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       const rootExpectations = expectations.filter((_item, index) => owners.get(index) === 'combination');
       if (started && rootExpectations.length) {
         try {
-          const current = readCandidate(projectRoot, feature, runId);
-          candidate = current.sha256;
-          const observed = readActualResults(projectRoot, manifest, events, rootExpectations, current);
+        const current = readCandidate(projectRoot, feature, runId);
+        candidate = current.sha256;
+        const observed = readActualResults(projectRoot, events, readWorkUnitExpectations(projectRoot, feature, runId), current);
           results = observed.results;
           combinationResults = observed.results;
           verificationComplete = observed.verificationComplete;
@@ -834,13 +1048,13 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       results = expectations.map((expectation, index) => {
         const owner = owners.get(index);
         if (owner && typeof owner !== 'string' && children.has(owner.change_unit_id)) {
-          const result = children.get(owner.change_unit_id)?.workUnitResults.find(item => expectationKey(item.expectation) === expectationKey(expectation))
+          const result = children.get(owner.change_unit_id)?.workUnitResults.find(item => item.expectation_number === index)
             ?? missingEvidence(expectation, `CU ${owner.change_unit_id} 缺同一承诺的当前验收证据`);
           if (!children.get(owner.change_unit_id)?.completionBlocking.length) problems.push(...problemFor(result, owner.change_unit_id));
           return result;
         }
         const combined = owner === 'combination';
-        const result = results.find(item => expectationKey(item.expectation) === expectationKey(expectation))
+        const result = results.find(item => item.expectation_number === index)
           ?? missingEvidence(expectation, combined ? '跨 CU 组合结果尚无实证' : '承诺尚无负责的正式 CU，交回原设计责任方');
         problems.push(...problemFor(result, combined ? 'component-closure' : 'component-design'));
         return result;
@@ -865,18 +1079,9 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     const inputs = readWorkUnitExpectations(projectRoot, feature, runId);
     for (const detail of inputs.missing) problems.push(missingProblem(detail));
     try {
-      const identity = tryParseCuFeatureId(feature);
-      if (identity) {
-        const loaded = loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
-        const unit = asChangeUnitArtifact(loaded.changeUnit);
-        const binding = inspectDerivedFeatureBinding(projectRoot, identity.blueprintId, identity.changeUnitId, unit.component_id);
-        if (binding.status === 'conflict') throw new Error(binding.reason);
-        if (binding.status === 'matched' && (binding.ref.revision !== unit.revision || binding.ref.artifact_sha256 !== loaded.artifactSha256))
-          throw new Error('CU 施工投影与当前正式 CU 的身份或修订失配');
-      }
       const current = readCandidate(projectRoot, feature, runId);
       candidate = current.sha256;
-      const observed = readActualResults(projectRoot, manifest, events, inputs.expectations, current);
+      const observed = readActualResults(projectRoot, events, inputs, current);
       results = observed.results;
       quality = { qualityDefects: observed.qualityDefects, qualitySuggestions: observed.qualitySuggestions };
       problems.push(...observed.qualityDefects.map(qualityProblem));

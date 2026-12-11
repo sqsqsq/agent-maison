@@ -8,6 +8,7 @@ import { clearFrameworkConfigCache } from '../../config';
 import { __testing as checkInitTesting } from '../../scripts/check-init';
 import { executeInitTask, type InitExecutionContext } from '../../scripts/utils/init-task-executor';
 import { probeInitTaskPlan } from '../../scripts/utils/init-task-planner';
+import { resolveMaterializedBuiltinSkillEntryRel } from '../../scripts/utils/instance-skill-bridge';
 import { detectRepoLayout, harnessRootFromLayout } from '../../repo-layout';
 import type { UnitCaseResult } from '../run-unit';
 
@@ -59,6 +60,24 @@ function backupStamps(root: string): string[] {
 }
 
 const cases = [
+  {
+    name: '各 adapter 物化四个专项入口，并沿原生路径解析到发布件 Skill',
+    run: () => withProject(['claude', 'codeagent', 'cursor', 'codex', 'generic', 'chrys', 'opencode', 'deepseek-harness'], ctx => {
+      for (const adapter of ctx.materializedAdapters!) {
+        executeInitTask(task(`materialize-adapter:${adapter}`), 'run', ctx);
+        for (const id of ['coding', 'code-review', 'business-ut', 'device-testing']) {
+          const entry = resolveMaterializedBuiltinSkillEntryRel(ctx.projectRoot, layout.frameworkRoot, adapter, id, id);
+          assert(entry?.exists, `${adapter}: ${id} 未落盘`);
+          const content = fs.readFileSync(path.join(ctx.projectRoot, entry.rel), 'utf8');
+          assert(content.includes(`skills/feature/${id}/SKILL.md`), `${adapter}: ${id} 未链接发布件专项`);
+        }
+        for (const id of ['spec', 'plan']) {
+          const entry = resolveMaterializedBuiltinSkillEntryRel(ctx.projectRoot, layout.frameworkRoot, adapter, id, id);
+          assert(!entry?.exists, `${adapter}: ${id} 仍随安装物化`);
+        }
+      }
+    }),
+  },
   {
     name: '初次物化保留 Claude/CodeAgent 作者模板，三个 adapter 均不写退役角色',
     run: () => withProject(['claude', 'codeagent', 'codex'], ctx => {

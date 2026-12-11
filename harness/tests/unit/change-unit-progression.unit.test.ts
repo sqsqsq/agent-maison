@@ -8,10 +8,6 @@ import * as YAML from 'yaml';
 import { execFileSync, spawnSync } from 'child_process';
 import { ArchitectureDsl, LEGACY_DEFAULT_DSL, clearFrameworkConfigCache, featureDir } from '../../config';
 import { checkChangeUnitFeatureProjection, deriveModifiableModules } from '../../scripts/utils/change-unit-feature-projection';
-import checkSpecPhase, { checkChangeUnitBoundSpecScope } from '../../scripts/check-spec';
-import checkPlanPhase, { checkChangeUnitBoundPlanScope } from '../../scripts/check-plan';
-import { loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
-import { loadResolvedProfile } from '../../profile-loader';
 import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { loadCanonicalBlueprint, resolveBlueprintCandidateRefFromLoaded } from '../../scripts/utils/component-blueprint-path';
 import { validateComponentClosureKnowledge } from '../../scripts/utils/component-closure-knowledge';
@@ -37,10 +33,7 @@ import {
   validateChangeUnitFeatureProjection,
 } from '../../scripts/utils/change-unit-feature-projection';
 import { ContractsSpec, AcceptanceSpec } from '../../scripts/utils/types';
-import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { observeChangeUnitCompletion, ChangeUnitCompletionState } from '../../scripts/utils/change-unit-completion';
-import { assessFeature, type FeatureAssessment } from '../../scripts/utils/feature-assessment';
-import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
+import { observeChangeUnitCompletion } from '../../scripts/utils/change-unit-completion';
 import { deriveChangeUnitBlockers } from '../../scripts/utils/change-unit-blockers';
 import { detectChangeUnitDependencyCycles, evaluateChangeUnitDependencies } from '../../scripts/utils/change-unit-dependencies';
 import { evaluateChangeUnitCarryForward } from '../../scripts/utils/change-unit-reconciliation';
@@ -50,7 +43,7 @@ import {
   deriveChangeUnitProgressionDecision,
   inspectActiveChangeUnitRuns,
 } from '../../scripts/utils/change-unit-progress-loop';
-import { runLegacyProgressionFixture, type ChangeUnitGoalHandoff } from '../utils/legacy-change-unit-progression-fixture';
+import { runLegacyProgressionFixture } from '../utils/legacy-change-unit-progression-fixture';
 import {
   ChangeUnitCandidateRejected,
   acceptChangeUnitCandidate,
@@ -225,25 +218,6 @@ function progressionUnits(): ReturnType<typeof asChangeUnitArtifact>[] {
   return [a, b, c, d];
 }
 
-function completionAdapter(state: Map<string, ChangeUnitCompletionState>) {
-  return {
-    projectionExists: (_root: string, feature: string) => (state.get(feature) ?? 'ABSENT') !== 'ABSENT',
-    successfulTerminalRunExists: () => false,
-    resolveExpected: () => ({ expectedTrack: 'full', expectedChain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] }),
-    // 单元级注入（§6 #14：只限局部单测；lifecycle 类测试必须过真实 assessFeature）。
-    assess: (input: { feature: string }): FeatureAssessment => {
-      const verdict = state.get(input.feature) ?? 'INVALID';
-      const reasons = [`fixture=${verdict}`];
-      return {
-        record: verdict === 'VALID' || verdict === 'INCOMPLETE' ? { state: 'ok', run_id: null, generated_at: null, reasons: [] } : { state: 'broken', run_id: null, generated_at: null, reasons },
-        obligations: verdict === 'INCOMPLETE' ? [{ id: 'fixture-obligation', kind: 'fixture', owner_phase: 'plan', applicability: 'required', status: 'uncovered', class: 'binding', reason: reasons[0] }] : [],
-        blocking: [],
-        complete: verdict === 'VALID',
-      };
-    },
-  };
-}
-
 export async function runAll(): Promise<UnitCaseResult[]> {
   const results: UnitCaseResult[] = [];
 
@@ -357,7 +331,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
   }));
 
-  results.push(test('derived Feature directory cannot be rebound or silently adopted', () => {
+  results.push(test('canonical CU identity never follows a stale Feature sidecar', () => {
     withTempProject(projectRoot => {
       const featureId = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
       const boundFeatureDir = featureDir(projectRoot, featureId);
@@ -372,8 +346,12 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       }), 'utf8');
       const ref = createChangeUnitRef(loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-refresh'));
       let code = '';
-      try { resolveChangeUnitRef(projectRoot, ref); } catch (error) { code = (error as ChangeUnitResolutionError).code; }
-      assert(code === 'change_unit_feature_binding_conflict', `重复 Feature binding 未阻断：${code}`);
+      const loaded = resolveChangeUnitRef(projectRoot, ref);
+      assert(loaded.changeUnit.change_unit_id === 'ledger-refresh', '旧派生文件影响了 canonical CU 身份');
+      assert(fs.readFileSync(path.join(boundFeatureDir, 'contracts.yaml'), 'utf8').includes('other-unit'), '读取旧文件有副作用');
+      const foreign = { ...ref, blueprint_id: 'other-blueprint' };
+      try { resolveChangeUnitRef(projectRoot, foreign); } catch (error) { code = (error as ChangeUnitResolutionError).code; }
+      assert(code.length > 0, 'canonical blueprint identity was silently substituted');
     });
   }));
 
@@ -453,26 +431,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
     const result = validateChangeUnitDesign(VALID_PROJECT, validChangeUnit(), { blueprintInvalidatingFacts: ['host owner changed'] });
     expectIssue(result.issues.map(item => item.id), 'change_unit_blueprint_reconciliation_required');
-  }));
-
-  results.push(test('Feature loader and projection accept complete ID-only mappings', () => {
-    withTempProject(projectRoot => {
-      const fixture = projectionContracts(projectRoot);
-      fixture.contracts.state_management!.push({
-        data: 'unrelated-local-state', scope: 'page', decorator: 'none', holder: 'LocalPage', module: 'ledger',
-      });
-      bindFeatureContracts(projectRoot, fixture.feature, fixture.contracts);
-      const loaded = new SpecLoader(
-        projectRoot,
-        undefined,
-        path.join(projectRoot, 'doc', 'features'),
-        path.resolve(__dirname, '..', '..', '..'),
-      ).loadFeatureSpec(fixture.feature);
-      assert(loaded.contracts?.change_unit?.predicate_mappings.length === 6, 'loader 未保留/归一 CU mappings');
-      const result = validateChangeUnitFeatureProjection(projectRoot, fixture.feature, loaded.contracts, fixture.acceptance, true, 'ut', fixture.dags);
-      assert(result.issues.length === 0, `完整施工投影失败：${result.issues.map(item => item.id).join(', ')}`);
-      assert(result.useCasesRequired && result.dagRequired, '复杂运行时义务未机械派生');
-    });
   }));
 
   results.push(test('c6a3d918 UT planned refs consume real files and symbols without rewriting contracts', () => {
@@ -707,15 +665,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
   }));
 
-  results.push(test('completion adapter distinguishes ABSENT, VALID, INCOMPLETE and INVALID', () => {
-    const unit = asChangeUnitArtifact(validChangeUnit());
-    const feature = deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id);
-    for (const expected of ['ABSENT', 'VALID', 'INCOMPLETE', 'INVALID'] as ChangeUnitCompletionState[]) {
-      const observation = observeChangeUnitCompletion(VALID_PROJECT, unit, completionAdapter(new Map([[feature, expected]])));
-      assert(observation.state === expected, `completion ${expected} 被折叠为 ${observation.state}`);
-    }
-  }));
-
   results.push(test('successful terminal Goal run without completion evidence is INVALID, never ABSENT', () => {
     withTempProject(projectRoot => {
       const fixture = projectionContracts(projectRoot);
@@ -742,7 +691,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.writeFileSync(path.join(runDir, 'events.jsonl'), `${JSON.stringify({ ts: '2026-08-20T00:00:00Z', type: 'run_start' })}\n`, 'utf8');
       const observation = observeChangeUnitCompletion(projectRoot, asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-refresh').changeUnit));
       assert(observation.state === 'INVALID', `corrupt run 被折叠为 ${observation.state}`);
-      assert(observation.reasons.some(reason => reason.includes('20260820T000000Z-c0ffee') && reason.includes('损坏')), `corrupt 法证文案缺失：${observation.reasons.join(';')}`);
+      assert(observation.reasons.some(reason => reason.includes('20260820T000000Z-c0ffee') && reason.includes('manifest.json')), `corrupt 法证文案缺失：${observation.reasons.join(';')}`);
     });
   }));
 
@@ -761,8 +710,8 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.writeFileSync(path.join(corruptDir, 'events.jsonl'), `${JSON.stringify({ ts: '2026-08-20T00:00:00Z', type: 'run_start' })}\n`, 'utf8');
       inspection = inspectActiveChangeUnitRuns(projectRoot, [unit]);
       assert(inspection.corrupt.length === 1 && inspection.corrupt[0].runId === '20260820T000002Z-dead', `corrupt run 未被巡检点名：${JSON.stringify(inspection)}`);
-      const state = new Map([[feature, 'ABSENT' as ChangeUnitCompletionState]]);
-      const ready = deriveChangeUnitReadySet(projectRoot, 'ledger-app-blueprint', { units: [unit], completion: completionAdapter(state) });
+
+      const ready = deriveChangeUnitReadySet(projectRoot, 'ledger-app-blueprint', { units: [unit] });
       const decision = deriveChangeUnitProgressionDecision(ready, inspection);
       assert(decision.action === 'blocked', `corrupt run 未阻断推进：${decision.action}`);
       assert(decision.reasons.some(reason => reason.includes('20260820T000002Z-dead') && reason.includes('人工核查该目录')), `blocked 未透传法证文案：${decision.reasons.join(';')}`);
@@ -770,8 +719,8 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     // 隔离断言：readySet 干净（本会 select_one），blocked 只能来自决策级 corrupt 分支——
     // 防止 completion 侧 corrupt→INVALID 的纵深防御掩护本分支被删。
     const cleanUnits = progressionUnits().slice(0, 1);
-    const cleanState = new Map(cleanUnits.map(item => [deriveChangeUnitFeatureId(item.blueprint_id, item.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
-    const cleanReady = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units: cleanUnits, completion: completionAdapter(cleanState) });
+
+    const cleanReady = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units: cleanUnits });
     assert(cleanReady.ready.length === 1, '隔离前提不成立：干净 readySet 本应恰有一个 ready 候选');
     const isolated = deriveChangeUnitProgressionDecision(cleanReady, {
       active: [],
@@ -780,36 +729,21 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assert(isolated.action === 'blocked' && isolated.reasons.some(reason => reason.includes('run-isolated') && reason.includes('人工核查该目录')), `决策级 corrupt 分支未独立生效：${isolated.action}:${isolated.reasons.join(';')}`);
   }));
 
-  results.push(test('INCOMPLETE completion never re-enters ready; its uncovered obligations are legal blockers', () => {
-    withTempProject(projectRoot => {
-      const fixture = projectionContracts(projectRoot);
-      bindFeatureContracts(projectRoot, fixture.feature, fixture.contracts);
-      const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-refresh').changeUnit);
-      const state = new Map([[fixture.feature, 'INCOMPLETE' as ChangeUnitCompletionState]]);
-      const ready = deriveChangeUnitReadySet(projectRoot, 'ledger-app-blueprint', { units: [unit], completion: completionAdapter(state) });
-      const blockers = ready.units[0].blockers.filter(item => item.id === 'change_unit_completion_incomplete');
-      assert(ready.ready.length === 0, 'INCOMPLETE CU 被当作可重开的新施工进入 ready');
-      assert(blockers.length > 0 && blockers.every(item => item.legal) && blockers.some(item => item.message.includes('fixture-obligation')),
-        `uncovered 义务未作 legal blocker：${ready.units[0].blockers.map(item => `${item.id}:${item.message}`).join(',')}`);
-      assert(!ready.silentProgressStall, 'INCOMPLETE 被报成静默停滞');
-    });
-  }));
-
   results.push(test('invalid canonical CU never enters ready or completed handoff', () => {
     const unit = clone(progressionUnits()[0]);
     (unit as unknown as ChangeUnitRecord).ready = true;
-    const state = new Map([[deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]]);
-    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units: [unit], completion: completionAdapter(state) });
+
+    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units: [unit] });
     assert(ready.ready.length === 0 && !ready.allCompleted, '非法 CU 进入 ready/completed handoff');
     assert(ready.units[0].blockers.some(item => item.id === 'change_unit_forbidden_authority_field'), 'ready 未复用 CU validator');
   }));
 
   results.push(test('exact dependencies and stable selector preserve independent same-priority candidates', () => {
     const units = progressionUnits();
-    const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), unit.change_unit_id === 'a-foundation' ? 'VALID' as const : 'ABSENT' as const]));
-    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units, completion: completionAdapter(state) });
-    assert(ready.ready.map(item => item.change_unit_id).join(',') === 'b-consumer,d-summary', `same-priority ready set 错误：${ready.ready.map(item => item.change_unit_id).join(',')}`);
-    assert(selectNextChangeUnit(ready.ready)?.change_unit_id === 'b-consumer', 'selector 未按 priority + stable id');
+
+    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units });
+    assert(ready.ready.map(item => item.change_unit_id).join(',') === 'a-foundation', '尚无原始施工结果时不得派依赖项');
+    assert(selectNextChangeUnit([units[3], units[1]])?.change_unit_id === 'b-consumer', 'selector 未按 priority + stable id');
     const bad = clone(units[1]);
     bad.requires[0].provide_id = 'goal_requires:foundation-ready';
     const dependency = evaluateChangeUnitDependencies(bad, units, ready.completionById, ready.carryForwardById);
@@ -835,9 +769,9 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     }];
     const escapedProbe = deriveChangeUnitBlockers(escaped, { projectRoot: VALID_PROJECT })[0];
     assert(escapedProbe.active && !escapedProbe.legal && escapedProbe.reason.includes('不得包含'), '工程外 file_exists probe 解除了 blocker');
-    const escapedState = new Map([[deriveChangeUnitFeatureId(escaped.blueprint_id, escaped.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]]);
+
     const escapedReady = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', {
-      units: [escaped], completion: completionAdapter(escapedState),
+      units: [escaped],
     });
     assert(escapedReady.ready.length === 0, '工程外 file_exists probe 使 CU 进入 ready');
     assert(isSilentProgressStall({ unfinishedPredicateCount: 1, readyCount: 0, legalBlockerCount: 0 }), 'silent_progress_stall 未识别');
@@ -863,24 +797,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       // M5A：in-place 改根 blueprint_id 触发 loader 的 path↔yaml blueprint 身份校验（fail-closed）
       assert(!verdict.allowed && verdict.reasons.some(reason => reason.includes('blueprint identity 不一致')),
         'carry-forward 擅自把历史 ref 改绑到 replacement blueprint');
-    });
-  }));
-
-  results.push(test('CU revision drift stales future mapping without rewriting completed history', () => {
-    withTempProject((projectRoot, cuPath) => {
-      const before = fs.readFileSync(cuPath, 'utf8');
-      const loaded = loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-refresh');
-      const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-      const contracts = projectionContracts(projectRoot).contracts;
-      bindFeatureContracts(projectRoot, feature, contracts);
-      const next = clone(loaded.changeUnit);
-      next.revision = 2;
-      fs.writeFileSync(cuPath, YAML.stringify(next), 'utf8');
-      // plan b2d7f4e9：CU 绑定失配由 assessFeature 的 Feature↔CU 核对判出（contracts.yaml 字节未变）。
-      const assessment = assessFeature(projectRoot, feature, { expectedTrack: 'full', expectedChain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'] });
-      const binding = assessment.obligations.find(item => item.status === 'uncovered' && item.class === 'binding' && (item.reason ?? '').includes('CU 绑定失配'));
-      assert(binding?.owner_phase === 'plan' && !assessment.complete, `CU revision drift 未使 plan 绑定 uncovered：${JSON.stringify(assessment.obligations)}`);
-      assert(before.includes('revision: 1'), 'fixture 历史基线意外被改写');
     });
   }));
 
@@ -961,41 +877,12 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assert(selectNextChangeUnit([second, first])?.change_unit_id === 'Z-unit', 'tie-break 未按 code-point 升序');
   }));
 
-  results.push(await asyncTest('original-request coordinator steps A to B to C from current completion without a nested CU runner', async () => {
-    const units = progressionUnits().slice(0, 3);
-    const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
-    const calls: string[] = [];
-    const step = () => runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
-      ready: { units, completion: completionAdapter(state) },
-      inspectActiveRuns: () => ({ active: [], corrupt: [] }),
-      buildHandoff: (_root, unit): ChangeUnitGoalHandoff => ({
-        featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id),
-        canonicalPath: `fixture:${unit.change_unit_id}`,
-        changeUnitRef: { artifact: 'change-unit@1', component_id: unit.component_id, blueprint_id: unit.blueprint_id, change_unit_id: unit.change_unit_id, revision: unit.revision, artifact_sha256: `sha256:${'a'.repeat(64)}` },
-        componentBlueprintRef: unit.component_blueprint_ref,
-        expectedTrack: 'full', expectedChain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], requirement: unit.purpose,
-      }),
-      caller: async handoff => {
-        calls.push(handoff.featureId);
-        state.set(handoff.featureId, 'VALID');
-        return { status: 'completed' };
-      },
-    });
-    const first = await step();
-    assert(Number(calls.length) === 1 && first.action === 'select_one', 'one step may not take over the original-request continuation loop');
-    const second = await step();
-    assert(calls.length === 2 && second.action === 'select_one', 'the same coordinator rereads current completion before selecting B');
-    const result = await step();
-    assert(calls.map(feature => parseChangeUnitFeatureId(feature).changeUnitId).join(',') === 'a-foundation,b-consumer,c-recovery', `推进顺序错误：${calls.join(',')}`);
-    assert(result.action === 'ready_for_component_closure', `末态不应宣称 closure，仅应 handoff：${result.action}`);
-  }));
-
   results.push(await asyncTest('caller completed without VALID completion stops as no-progress', async () => {
     const units = progressionUnits().slice(0, 1);
-    const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
+
     let calls = 0;
     const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
-      ready: { units, completion: completionAdapter(state) },
+      ready: { units },
       inspectActiveRuns: () => ({ active: [], corrupt: [] }),
       buildHandoff: (_root, unit) => ({
         featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), canonicalPath: 'fixture',
@@ -1010,10 +897,10 @@ export async function runAll(): Promise<UnitCaseResult[]> {
 
   results.push(await asyncTest('pause or active run suppresses every second CU', async () => {
     const units = progressionUnits().slice(0, 3);
-    const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
+
     let calls = 0;
     const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
-      ready: { units, completion: completionAdapter(state) }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
+      ready: { units }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
       buildHandoff: (_root, unit) => ({
         featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), canonicalPath: 'fixture',
         changeUnitRef: { artifact: 'change-unit@1', component_id: unit.component_id, blueprint_id: unit.blueprint_id, change_unit_id: unit.change_unit_id, revision: 1, artifact_sha256: `sha256:${'a'.repeat(64)}` },
@@ -1022,17 +909,17 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       caller: async () => { calls++; return { status: 'paused', runId: 'run-a', reason: 'device waiting' }; },
     });
     assert(calls === 1 && result.action === 'resume_active', 'pause 后启动了第二 CU');
-    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units, completion: completionAdapter(state) });
+    const ready = deriveChangeUnitReadySet(VALID_PROJECT, 'ledger-app-blueprint', { units });
     assert(deriveChangeUnitProgressionDecision(ready, { active: [{ featureId: 'active', runId: 'run-active' }], corrupt: [] }).action === 'resume_active', 'active run 未优先恢复');
   }));
 
   results.push(await asyncTest('failure and awaiting-human both stop before a second CU', async () => {
     for (const status of ['failed', 'awaiting_human'] as const) {
       const units = progressionUnits().slice(0, 3);
-      const state = new Map(units.map(unit => [deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), 'ABSENT' as ChangeUnitCompletionState]));
+
       let calls = 0;
       const result = await runLegacyProgressionFixture(VALID_PROJECT, 'ledger-app-blueprint', {
-        ready: { units, completion: completionAdapter(state) }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
+        ready: { units }, inspectActiveRuns: () => ({ active: [], corrupt: [] }),
         buildHandoff: (_root, unit) => ({
           featureId: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), canonicalPath: 'fixture',
           changeUnitRef: { artifact: 'change-unit@1', component_id: unit.component_id, blueprint_id: unit.blueprint_id, change_unit_id: unit.change_unit_id, revision: 1, artifact_sha256: `sha256:${'a'.repeat(64)}` },
@@ -1199,7 +1086,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
   }));
 
-  results.push(test('M7/B: a valid batch admits 1..N canonical CUs; references alone retain required plan and no completion credit', () => {
+  results.push(test('M7/B: a valid batch admits 1..N canonical CUs; references alone keep construction mapping missing and earn no completion credit', () => {
     withTempProject(projectRoot => {
       emptyWorkspace(projectRoot);
       // 单 CU 正向：1 个候选是合法交付
@@ -1213,14 +1100,8 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       const feature = deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id);
       const construction = validateChangeUnitFeatureProjection(projectRoot, feature, undefined, undefined, false, 'plan');
       assert(construction.issues.some(issue => issue.id === 'change_unit_contracts_sidecar_missing'), JSON.stringify(construction));
-      const { scope } = prepareFeatureScopeCandidate({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'), feature, completionTarget: 'feature',
-        requestedResults: ['deliver approved ledger'], requestedPhases: ['plan', 'coding'], requirement: 'deliver approved ledger design' });
-      assert(scope.phase_chain.includes('plan'), JSON.stringify(scope));
-      assert(scope.obligations.some(obligation => obligation.owner_phase === 'plan' && obligation.applicability === 'required' && !obligation.satisfied_by?.length), JSON.stringify(scope));
-      assert(!scope.reused_phases.some(reused => ['plan', 'coding'].includes(reused.phase)), '只有引用不能复用施工信用');
-      assert(!scope.phase_chain.includes('coding') || scope.phase_chain.indexOf('plan') < scope.phase_chain.indexOf('coding'), 'coding 不得绕过未完成的 plan');
       assert(observeChangeUnitCompletion(projectRoot, unit).state === 'ABSENT', '接纳 CU 不得生成完成信用');
-      // CU 可交施工入口；映射仍由上面的原 plan 义务补齐。
+      // 施工入口仍需从 canonical CU 读取实际映射。
       assert(evaluateConstructionEntry(projectRoot, 'ledger-app-blueprint').canEnter, '≥1 CU 后施工段应可进入');
 
       // 多 CU 正向：追加两个是正常调和追加，不是升级
@@ -1232,7 +1113,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   }));
 
   results.push(test('10ce62a9 formal CLI accepts the same design and retains the same obligations for medium, complex and unknown', () => {
-    const outcomes: Array<{ references: string[]; chain: string[]; required: string[] }> = [];
+    const outcomes: Array<{ references: string[]; mappingMissing: boolean }> = [];
     for (const selection of ['medium', 'complex', 'unknown'] as const) withTempProject(projectRoot => {
       emptyWorkspace(projectRoot);
       withManagedIntake(projectRoot, selection, context => {
@@ -1249,15 +1130,14 @@ export async function runAll(): Promise<UnitCaseResult[]> {
         assert(fs.readFileSync(context.requestFile).equals(request), 'accepting a CU must not rewrite the prediction');
         assert(fs.readFileSync(blueprint.canonicalPath).equals(blueprint.bytes), 'acceptance changed the admitted design');
         const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, 'ledger-app-blueprint', 'ledger-delivery').changeUnit);
-        const { scope } = prepareFeatureScopeCandidate({ projectRoot, frameworkRoot: path.resolve(__dirname, '../../..'),
-          feature: deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id), completionTarget: 'feature',
-          requestedResults: ['deliver approved ledger'], requestedPhases: ['plan', 'coding', 'ut'], requirement: 'deliver approved ledger design' });
+        const feature = deriveChangeUnitFeatureId(unit.blueprint_id, unit.change_unit_id);
+        const projection = validateChangeUnitFeatureProjection(projectRoot, feature, undefined, undefined, false, 'plan');
         assert(observeChangeUnitCompletion(projectRoot, unit).state === 'ABSENT', 'formal admission earns no completion credit');
-        outcomes.push({ references: unit.verification_refs, chain: scope.phase_chain,
-          required: scope.obligations.filter(obligation => obligation.applicability === 'required').map(obligation => obligation.owner_phase) });
+        outcomes.push({ references: unit.verification_refs,
+          mappingMissing: projection.issues.some(issue => issue.id === 'change_unit_contracts_sidecar_missing') });
       });
     });
-    assert(outcomes.length === 3 && outcomes[0].references.length && outcomes[0].required.includes('ut'), JSON.stringify(outcomes));
+    assert(outcomes.length === 3 && outcomes[0].references.length && outcomes.every(outcome => outcome.mappingMissing), JSON.stringify(outcomes));
     assert(new Set(outcomes.map(result => JSON.stringify(result))).size === 1, JSON.stringify(outcomes));
   }));
 
@@ -1337,19 +1217,20 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     });
   }));
 
-  results.push(test('M7: accepting the same candidate twice fails closed without overwriting', () => {
+  results.push(test('M7: same candidate reaccepts without overwriting; competing content is rejected', () => {
     withTempProject(projectRoot => {
       emptyWorkspace(projectRoot);
       const accepted = acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', [candidateOf('prep-once')]);
       const canonicalPath = accepted.accepted[0]!.canonicalPath;
       const bytesBefore = fs.readFileSync(canonicalPath);
-      let code = '';
-      try {
-        acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', [candidateOf('prep-once')]);
-      } catch (error) {
-        code = (error as ChangeUnitDecompositionRejected).code;
-      }
-      assert(code === 'change_unit_candidate_already_exists', `重复接受未 fail-closed：${code}`);
+      const repeated = acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', [candidateOf('prep-once')]);
+      assert(repeated.accepted[0]!.artifactSha256 === accepted.accepted[0]!.artifactSha256, '相同候选应返回原身份');
+      const changed = candidateOf('prep-once');
+      changed.artifact.purpose += ' Changed result';
+      let competing = '';
+      try { acceptChangeUnitDecomposition(projectRoot, 'ledger-app-blueprint', [changed]); }
+      catch (error) { if (error instanceof ChangeUnitCandidateRejected) competing = error.code; }
+      assert(competing === 'change_unit_candidate_already_exists', competing);
       assert(fs.readFileSync(canonicalPath).equals(bytesBefore), '重复接受改写了已接受 canonical CU 的字节');
     });
   }));
@@ -1479,10 +1360,11 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       });
       assert(accepted.changeUnit.change_unit_id === 'single-writer-cu', '单候选接受失败');
 
-      // 单候选入口现在抛与批量同一种错误类型/错误码（证明走的是同一实现）
+      // 竞争内容与批量入口共享同一个拒绝路径。
       const dup = asChangeUnitArtifact(validChangeUnit());
       dup.change_unit_id = 'single-writer-cu';
       dup.provenance.extraction_method = 'builtin-vertical-slice-decomposition + consumer-validation';
+      dup.purpose += ' Changed result';
       let code = '';
       let isSharedError = false;
       try {
@@ -1717,103 +1599,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       result = validateChangeUnitFeatureProjection(projectRoot, fixture.feature, fixture.contracts, fixture.acceptance, true, 'plan');
       assert(result.issues.some(item => item.id === 'cu_architecture_impact_not_effective' && item.message.includes('edge-ledger-ui')), JSON.stringify(result.issues));
     });
-  }));
-
-  results.push(test('a3c7e9d1 CU-bound 叙述 spec/plan 核对蓝图投影；非 CU-bound 返回 null 走原门禁；plan-workflow-detail 不再写 DSL', () => {
-    withTempProject(projectRoot => {
-      rewriteBlueprint(projectRoot, bp => {
-        bp.decisions_and_gaps.decisions.push({ kind: 'terminology_mapping', decision_id: 'term-ledger', status: 'decided_with_authority', owner: 'product-owner',
-          term: '账本', canonical_module: 'ledger', confidence: 'medium', easily_confused_with: [], extraction_method: 'user_confirmed',
-          source_ref: 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'] });
-      });
-      const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-      const scopeBlock = (inScope: string, extra = '') => `## Scope 声明\n\n\`\`\`yaml\nin_scope_modules: [${inScope}]\nout_of_scope_modules: []\nrationale: 蓝图派生\n${extra}\`\`\`\n`;
-      const table = (module: string, tick = '[x]') => `## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n| 账本 | ${module} | 02-Feature | medium | — | ${tick} |\n\n`;
-      let spec = checkChangeUnitBoundSpecScope(planCtx(projectRoot, feature, 'spec'), table('ledger') + scopeBlock('ledger'))!;
-      for (const id of ['terminology_mapping_table', 'scope_declaration', 'scope_matches_catalog', 'terminology_modules_within_scope']) {
-        assert(findResult(spec, id)?.status === 'PASS' && findResult(spec, id)!.details!.includes('来源=蓝图'), `${id}: ${JSON.stringify(spec)}`);
-      }
-      spec = checkChangeUnitBoundSpecScope(planCtx(projectRoot, feature, 'spec'), table('OtherModule', '[ ]') + scopeBlock('ledger'))!;
-      const term = findResult(spec, 'terminology_mapping_table')!;
-      assert(term.status === 'FAIL' && term.severity === 'BLOCKER' && term.details!.includes('来源=蓝图') && term.details!.includes('OtherModule'), JSON.stringify(term));
-      assert(findResult(checkChangeUnitBoundSpecScope(planCtx(projectRoot, feature, 'spec'), scopeBlock('ledger'))!, 'terminology_mapping_table')?.status === 'FAIL', '缺术语映射表必须 FAIL');
-      const planDoc = (inScope: string, extra = '', impact = 'impact: none\ndecisions: []\n') => `${scopeBlock(inScope, extra)}\n### 架构影响声明 (architecture_impact)\n\n\`\`\`yaml\n${impact}\`\`\`\n`;
-      let plan = checkChangeUnitBoundPlanScope(planCtx(projectRoot, feature, 'plan'), planDoc('ledger'))!;
-      assert(plan.every(item => item.status === 'PASS'), JSON.stringify(plan));
-      plan = checkChangeUnitBoundPlanScope(planCtx(projectRoot, feature, 'plan'), planDoc('ledger, SharedState'))!;
-      assert(findResult(plan, 'scope_declaration')?.status === 'PASS', JSON.stringify(plan));
-      plan = checkChangeUnitBoundPlanScope(planCtx(projectRoot, feature, 'plan'), planDoc('ledger', 'expansions_with_user_approval:\n  - modules: [SharedState]\n    reason: x\n    approved_by: user\n'))!;
-      assert(findResult(plan, 'scope_declaration')?.status === 'PASS', 'legacy approval ledger does not grant or limit implementation: ' + JSON.stringify(plan));
-      rewriteBlueprint(projectRoot, bp => {
-        bp.decisions_and_gaps.decisions.push({ decision_id: 'rewrite-ledger', kind: 'architecture_impact', change: 'responsibility_rewrite', module: 'ledger', rationale: 'fixture', status: 'decided_with_authority', owner: 'architecture-owner', provenance: bp.provenance, verification_refs: ['verify:rewrite'] });
-      });
-      plan = checkChangeUnitBoundPlanScope(planCtx(projectRoot, feature, 'plan'), planDoc('ledger'))!;
-      assert(findResult(plan, 'architecture_impact_declared')?.status === 'FAIL', JSON.stringify(plan));
-      plan = checkChangeUnitBoundPlanScope(planCtx(projectRoot, feature, 'plan'), planDoc('ledger', '', 'impact: responsibility_rewrite\ndecisions: [rewrite-ledger]\n'))!;
-      assert(plan.every(item => item.status === 'PASS'), JSON.stringify(plan));
-      assert(checkChangeUnitBoundSpecScope(planCtx(projectRoot, 'flat-feature', 'spec'), '') === null, '非 CU-bound spec 必须走原门禁');
-      assert(checkChangeUnitBoundPlanScope(planCtx(projectRoot, 'flat-feature', 'plan'), '') === null, '非 CU-bound plan 必须走原门禁');
-    });
-    const detail = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'skills', 'reference', 'plan-workflow-detail.md'), 'utf8');
-    assert(!detail.includes('同步改 framework.config.json') && detail.includes('framework-init'), 'plan 不再是 DSL writer');
-  }));
-
-  results.push(test('a3c7e9d1 返修4 CU-bound 术语映射表：重复冲突行、置信度 / 易混项被改写均 FAIL', () => {
-    withTempProject(projectRoot => {
-      rewriteBlueprint(projectRoot, bp => {
-        bp.decisions_and_gaps.decisions.push({ kind: 'terminology_mapping', decision_id: 'term-ledger', status: 'decided_with_authority', owner: 'product-owner',
-          term: '账本', canonical_module: 'ledger', confidence: 'medium', easily_confused_with: ['SharedState'], extraction_method: 'user_confirmed',
-          source_ref: 'doc/module-catalog.yaml', verification_refs: ['verify:terminology'] });
-      });
-      const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-      const header = '## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n';
-      const row = (module: string, confidence: string, confused: string) => `| 账本 | ${module} | 02-Feature | ${confidence} | ${confused} | [x] |\n`;
-      const scope = '\n## Scope 声明\n\n```yaml\nin_scope_modules: [ledger]\nout_of_scope_modules: [SharedState]\nrationale: 蓝图派生\n```\n';
-      const term = (rows: string) => findResult(checkChangeUnitBoundSpecScope(planCtx(projectRoot, feature, 'spec'), header + rows + scope)!, 'terminology_mapping_table')!;
-      const ok = term(row('ledger', 'medium', 'SharedState — 共享状态'));
-      assert(ok.status === 'PASS', JSON.stringify(ok));
-      let hit = term(row('SharedState', 'medium', 'SharedState') + row('ledger', 'medium', 'SharedState'));
-      assert(hit.status === 'FAIL' && hit.details!.includes('重复'), `重复冲突行不得被最后一行吞掉：${JSON.stringify(hit)}`);
-      hit = term(row('ledger', 'high', 'SharedState'));
-      assert(hit.status === 'FAIL' && hit.details!.includes('置信度'), JSON.stringify(hit));
-      hit = term(row('ledger', 'medium', '—'));
-      assert(hit.status === 'FAIL' && hit.details!.includes('易混项缺 SharedState'), JSON.stringify(hit));
-      rewriteBlueprint(projectRoot, bp => {
-        bp.decisions_and_gaps.decisions.find((item: BlueprintRecord) => item.decision_id === 'term-ledger').extraction_method = 'headless_assumed';
-      });
-      assert(term(row('ledger', 'medium', 'SharedState')).status === 'FAIL', 'headless 假定不得显示用户已确认');
-      assert(term(row('ledger', 'medium', 'SharedState').replace('[x]', '[ ]')).status === 'PASS', '保留假定状态即可消费术语');
-    });
-  }));
-
-  results.push(await asyncTest('a3c7e9d1 生产 checker 接线：cu- Feature 的叙述 spec/plan 走蓝图投影分支', async () => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-a3c7-'));
-    try {
-      fs.cpSync(VALID_PROJECT, temp, { recursive: true });
-      const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-      const frameworkRoot = path.resolve(__dirname, '..', '..', '..');
-      const scope = '## Scope 声明\n\n```yaml\nin_scope_modules: [ledger]\nout_of_scope_modules: []\nrationale: 蓝图派生\n```\n';
-      const table = '## 0. 术语映射表\n\n| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n\n';
-      for (const [name, text] of [['spec.md', table + scope], ['plan.md', scope + '\n### 架构影响声明\n\n```yaml\nimpact: none\ndecisions: []\n```\n']]) {
-        const file = resolveFeatureArtifact(temp, feature, name).canonicalPath;
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, text, 'utf8');
-      }
-      const ctx = (phase: 'spec' | 'plan') => ({
-        projectRoot: temp, frameworkRoot, feature, phase, featureSpec: { feature },
-        phaseRule: new SpecLoader(temp, undefined, undefined, frameworkRoot).loadPhaseRule(phase),
-        resolvedProfile: loadResolvedProfile(temp, loadFrameworkConfig(temp)),
-      }) as unknown as CheckContext;
-      const spec = await checkSpecPhase.check(ctx('spec'));
-      const plan = await checkPlanPhase.check(ctx('plan'));
-      for (const [checks, id] of [[spec, 'terminology_mapping_table'], [spec, 'scope_declaration'], [plan, 'scope_declaration'], [plan, 'architecture_impact_declared'], [plan, 'plan_to_architecture']] as const) {
-        const hit = checks.filter(item => item.id === id);
-        assert(hit.length === 1 && hit[0].status === 'PASS' && hit[0].details?.includes('来源=蓝图'), `${id}: ${JSON.stringify(hit)}`);
-      }
-    } finally {
-      clearFrameworkConfigCache();
-      fs.rmSync(temp, { recursive: true, force: true });
-    }
   }));
 
   return results;

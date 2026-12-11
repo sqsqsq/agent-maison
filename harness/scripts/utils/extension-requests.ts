@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
+import { loadFrameworkConfig } from '../../config';
 import { readInvokeFinalText } from './agent-invoke';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { classifyGoalRunsDir } from './goal-runner-phase';
 import { assertFencedOwner, readRunControl } from './goal-run-control';
 import { FEATURE_LOCK_NAME, isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME, tryAcquireLock, type LockRecord } from './goal-run-lock';
 import { ordinaryFile, relativeExtensionPath, type ExtensionFileChange, type ObserveExtensionWrite } from './extension-files';
@@ -14,8 +14,6 @@ import { readPhaseRecoveryFile } from './phase-write-boundary';
 import { workUnitMayWritePath } from './repair-responsibility';
 import { acceptedSessionReport, readExecutionRequestOriginal, readSessionWriteWindows, type IssuedSessionExecution } from './session-execution-handoff';
 
-import { computeMaterialSha256, readVerifierMaterialOrNull, VERIFIER_MATERIAL_SCHEMA } from './verifier-material';
-import { parseVerifierRequestFromInstruction } from './verifier-request';
 
 type Data = Record<string, unknown>;
 
@@ -94,7 +92,7 @@ function* issuedExtensionRequests(projectRoot: string, requested?: string, unset
       const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
       const finished = new Set(events.filter(event => event.type === 'agent_invoke_end').map(event => event.invoke_id));
       const starts = events.filter(event => event.type === 'agent_invoke_start' && event.invoke_id
-        && event.phase && (AUTHOR_PHASES.has(event.phase) || /-verifier(?:-format-repair)?$/.test(event.phase)));
+        && event.phase && AUTHOR_PHASES.has(event.phase));
       for (const start of starts) {
         const requestId = start.invoke_id!;
         if (unsettledOnly && finished.has(requestId)) continue;
@@ -107,17 +105,6 @@ function* issuedExtensionRequests(projectRoot: string, requested?: string, unset
         const segments = issued.request.context.workInput?.material.segments ?? [];
         const bindings = signedExtensionBindings(issued.request.context.phase, segments);
         const resources = bindings.flatMap(bindingPaths);
-        if (!AUTHOR_PHASES.has(start.phase!)) {
-          const context = issued.request.context;
-          const verifier = parseVerifierRequestFromInstruction(context.instruction ?? '');
-          if (!verifier || verifier.feature !== context.feature || verifier.phase !== start.phase!.replace(/-verifier(?:-format-repair)?$/, '')) continue;
-          const reports = featurePhaseReportsDir(projectRoot, verifier.feature, verifier.phase, context.frameworkRoot);
-          const material = readVerifierMaterialOrNull(reports, verifier.subject_id);
-          if (material?.material_sha256 === verifier.material_sha256
-            && material.schema === VERIFIER_MATERIAL_SCHEMA && computeMaterialSha256(material) === verifier.material_sha256) {
-            for (const file of material.files) resources.push({ path: file.path, skill: false });
-          }
-        }
         yield { requestId, requestFile, runId, runDir, events, issued, bindings, resources, settled: finished.has(requestId) };
       }
     }

@@ -11,7 +11,7 @@ import { prepareExplicitRequest, readRequestScriptConclusion, type PreparedReque
 import { createHash } from 'node:crypto';
 import { clearFrameworkConfigCache } from '../../config';
 import { fixture as blueprintFixture } from './blueprint-skill-projection.unit.test';
-import { materializeBlueprintSkillInputs } from '../../scripts/utils/blueprint-skill-projection';
+import { seedHistoricalProjection } from '../utils/blueprint-projection-fixture';
 import { resolveRequestInputs } from '../../scripts/utils/capability-resolution';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -124,7 +124,7 @@ const cases: Array<{ name: string; phase?: string; run(f: ReturnType<typeof fixt
   { name: '3f8a6c21 request review retains concrete finding identities without inventing independent evidence', run(f) {
     const p = prepareExplicitRequest(f.options); facts(p, f.root); review(p, '不通过');
     const original = fs.readFileSync(p.inputs.review_report, 'utf8');
-    const { readCurrentDispositionInput } = require('../../scripts/utils/verify-feature-completion') as typeof import('../../scripts/utils/verify-feature-completion');
+    const { readCurrentDispositionInput } = require('../../scripts/utils/current-disposition-input') as typeof import('../../scripts/utils/current-disposition-input');
     const { resolveCurrentDisposition } = require('../../scripts/utils/check-disposition') as typeof import('../../scripts/utils/check-disposition');
     const { problemIdentity } = require('../../scripts/utils/goal-failure-classifier') as typeof import('../../scripts/utils/goal-failure-classifier');
     const identities: string[] = [];
@@ -156,8 +156,9 @@ const cases: Array<{ name: string; phase?: string; run(f: ReturnType<typeof fixt
     const p = prepareExplicitRequest(f.options); facts(p, f.root); review(p);
     const options = { projectRoot: f.root, frameworkRoot: f.framework, args: { phase: 'review', 'request-file': f.options.requestFile, 'report-dir': f.options.reportDir } };
     const program = 'const checker=require(' + JSON.stringify(path.join(repo, 'harness/scripts/check-review.ts')) + ').default; checker.check=async()=>{throw new TypeError("checker rejected asynchronously")}; require(' + JSON.stringify(path.join(repo,'harness/scripts/utils/request-phase.ts')) + ').runExplicitRequest(' + JSON.stringify(options) + ').then(code=>process.exitCode=code);';
-    const result = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', program], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
+    const result = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', program], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000, env: { ...process.env, TS_NODE_PROJECT: path.join(repo, 'harness/tsconfig.json') } });
     assert.equal(result.status, 1, result.stderr + result.stdout);
+    assert(fs.existsSync(path.join(p.reportDir, 'script-report.json')), result.stderr + result.stdout);
     const report = JSON.parse(fs.readFileSync(path.join(p.reportDir, 'script-report.json'), 'utf8'));
     assert.equal(report.summary.verdict, 'INCOMPLETE');
     assert(report.checks.some((check: CheckResult) => check.id === 'request_checker_error' && check.failure_kind === 'framework_bug' && check.status === 'SKIP'));
@@ -216,7 +217,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
   if (${JSON.stringify(phase)} === 'review' || !${ready}) assert(!fs.existsSync(localPath));
   else assert(!JSON.parse(fs.readFileSync(localPath, 'utf8')).agent_adapter);
 })().catch(error => { console.error(error); process.exitCode = 1; });`;
-      const run = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', program], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000 });
+      const run = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', program], { cwd: path.join(repo, 'harness'), encoding: 'utf8', timeout: 60000, env: { ...process.env, TS_NODE_PROJECT: path.join(repo, 'harness/tsconfig.json') } });
       assert.equal(run.status, 0, run.stderr + run.stdout);
       const evidence = path.join(p.reportDir, 'native-test.log');
       assert.equal(fs.existsSync(evidence), ready && phase !== 'review');
@@ -311,7 +312,7 @@ gate.__testing_setDetectScanForEnsure(() => { scans++; return { candidates: [], 
   { name: 'explicit blueprint-backed input validates its real source without becoming the request subject', run() {
     const b = blueprintFixture();
     try {
-      const written = materializeBlueprintSkillInputs(b.root, b.feature, repo);
+      const written = seedHistoricalProjection(b.root, b.feature, repo);
       fs.mkdirSync(path.join(b.root, 'src'), { recursive: true }); fs.writeFileSync(path.join(b.root, 'src/value.js'), 'exports.value=42;');
       const requestFile = path.join(b.root, 'request.json');
       fs.writeFileSync(requestFile, JSON.stringify({ schema_version: '1.0', phase: 'review', requested_result: 'review with approved acceptance', targets: { files: ['src/value.js'], tests: [] }, inputs: { acceptance: path.relative(b.root, written.find(file => path.basename(file) === 'acceptance.yaml')!) }, allowed_test_writes: [] }));

@@ -9,7 +9,7 @@ import { asRecord, asRecords, asStrings, blueprintAuthorContent, BlueprintRecord
 import { stableAddressIndex } from '../../scripts/utils/blueprint-addressing';
 import { requiredQuestioningScopes, selectQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import { questioningDependencyChanges } from '../../scripts/utils/design-repair-unattended';
-import { stableStringify } from '../../scripts/utils/phase-evidence-manifest';
+import { stableStringify } from '../../scripts/utils/evidence-bytes';
 
 const DIRECTORY = path.resolve(__dirname, '../fixtures/host-recovery-history/20261115-design-recovery/scope-replays');
 const PAIRS = [[3, 5], [6, 8], [13, 15], [15, 17], [8, 10], [10, 13]] as const;

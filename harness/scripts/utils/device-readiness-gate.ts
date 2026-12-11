@@ -734,6 +734,8 @@ function readFrozenContext(env: NodeJS.ProcessEnv): { frozen: boolean; target: s
 export async function runPhaseEntryDeviceGate(opts: {
   projectRoot: string;
   phase: string;
+  /** The original verification authorized this one target; no fallback device may be touched. */
+  exactTarget?: string;
   /** 注入点：默认读真实 process.env */
   env?: NodeJS.ProcessEnv;
   /** 注入点：默认 collectPolicyStatus（可抛 = 策略检查执行失败，由调用方 fail-fast） */
@@ -750,6 +752,9 @@ export async function runPhaseEntryDeviceGate(opts: {
 
   // ① 冻结优先（双字段）
   const { frozen, target: envTarget } = readFrozenContext(env);
+  if (opts.exactTarget && envTarget && envTarget !== opts.exactTarget) {
+    return { ok: false, notes, reason: '当前设备与已签发的唯一核验目标不一致。' };
+  }
   if (frozen) {
     if (!envTarget) {
       return {
@@ -791,7 +796,8 @@ export async function runPhaseEntryDeviceGate(opts: {
       (require('./device-readiness-deps') as typeof import('./device-readiness-deps')).buildDeviceReadinessInput(
         opts.projectRoot,
       );
-  const input: DeviceReadinessInput = envTarget ? { ...base, configuredSerial: envTarget } : base;
+  const input: DeviceReadinessInput = opts.exactTarget ? { ...base, configuredSerial: opts.exactTarget, emulatorFallback: 'disabled' }
+    : envTarget ? { ...base, configuredSerial: envTarget } : base;
   const res = await (opts.ensureReady ?? ensureDeviceReady)(input);
   notes.push(...res.notes);
 
@@ -882,6 +888,7 @@ export function applyFrozenDeviceEnv(
 export async function applyPhaseEntryDeviceGate(opts: {
   projectRoot: string;
   phase: string;
+  exactTarget?: string;
   /** 回收记录里的 `started_by_run`（普通模式 `harness-<phase>-<pid>`，即席 `adhoc-<pid>`） */
   startedBy: string;
   /** 人读输出落点（不给则静默）；JSON 契约的调用方不要传，改读返回的 notes */
@@ -893,6 +900,7 @@ export async function applyPhaseEntryDeviceGate(opts: {
     projectRoot: string;
     phase: string;
     env?: NodeJS.ProcessEnv;
+    exactTarget?: string;
   }) => Promise<PhaseEntryDeviceGateDecision>;
   /** 注入点：默认 `registerManagedDeviceCleanup` */
   registerCleanup?: (cleanup: () => void) => void;
@@ -903,6 +911,7 @@ export async function applyPhaseEntryDeviceGate(opts: {
     projectRoot: opts.projectRoot,
     phase: opts.phase,
     env,
+    exactTarget: opts.exactTarget,
   });
   for (const n of decision.notes) log(n);
 

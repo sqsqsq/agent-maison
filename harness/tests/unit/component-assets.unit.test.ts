@@ -6,22 +6,19 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { execFileSync } from 'child_process';
 import { clearFrameworkConfigCache, componentIndexPath, componentCatalogPath, loadFrameworkConfig, relComponentIndex } from '../../config';
-import { scanComponentIndex, serializeComponentIndex, readComponentIndex, mergeComponentCatalog, selectionShapeIssues, AssetSelection, resolveAdmittedModules, componentDependencyAllowed } from '../../scripts/utils/component-assets';
+import { scanComponentIndex, serializeComponentIndex, readComponentIndex, mergeComponentCatalog, selectionShapeIssues, resolveAdmittedModules, componentDependencyAllowed } from '../../scripts/utils/component-assets';
 import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { validateComponentClosureKnowledge } from '../../scripts/utils/component-closure-knowledge';
 import { extractExportSurface } from '../../scripts/utils/export-surface';
 import { componentStaticChecks } from '../../../profiles/hmos-app/harness/component-extractor';
 import { checkComponentCatalog, componentResult } from '../../scripts/utils/component-catalog-check';
 import { checkComponentSelections, componentProjectionErrors } from '../../scripts/utils/component-selection-check';
-import { checkChangeUnitFeatureProjection } from '../../scripts/utils/change-unit-feature-projection';
-import { checkContractFileReferenceClosure } from '../../scripts/check-plan';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { CheckContext, ContractsSpec } from '../../scripts/utils/types';
 import { DEFAULT_LAYOUT, ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { prepareConfigWriteForTask } from '../../scripts/utils/config-builder';
 import { mergeBackfillFields } from '../../scripts/utils/config-field-merger';
-import { collectContextFiles } from '../../harness-runner';
-import { assembleAIPrompt, generateScriptReport, resolveVerdictFromChecks } from '../../scripts/utils/report-generator';
+import { generateScriptReport, resolveVerdictFromChecks } from '../../scripts/utils/report-generator';
 import { validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
 import { validateEvolutionDecisions } from '../../scripts/utils/blueprint-evolution-decisions';
 import { validateBlueprintProviders } from '../../scripts/utils/blueprint-provider-boundary';
@@ -30,18 +27,14 @@ import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBluepri
 import { loadBlueprintReviewSource } from '../../scripts/utils/blueprint-review-materialization';
 import { reconcileChangeUnitBlueprintRefs, deriveDesignPreparationReadiness, reviseChangeUnitContent } from '../../scripts/utils/change-unit-design-preparation';
 import { validateChangeUnitCandidate } from '../../scripts/utils/change-unit-provider-boundary';
-import { diagnoseDesignAuthority, selectBlueprintSkillContent, compareAuthoritativeContent, checkAuthoritativeContentAligned, designWriteSetExpansion } from '../../scripts/utils/blueprint-skill-projection';
+import { designWriteSetExpansion } from '../../scripts/utils/blueprint-skill-projection';
 import { existingProjectPathSpelling } from '../../scripts/utils/project-relative-path';
-import { probeDesignAuthorityRecovered } from '../../scripts/utils/condition-wait';
-import { prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
-import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
 import { checkCanonicalComponentBlueprint, checkHostSeamMaterials } from '../../scripts/check-component-blueprint';
 import { loadCanonicalChangeUnit, createChangeUnitRef, deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
 import { loadResolvedProfile } from '../../profile-loader';
 import { resolveMaterializedBuiltinSkillEntryRel } from '../../scripts/utils/instance-skill-bridge';
 import { resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
 import { validateChangeUnitDesign, deriveClosure } from '../../scripts/utils/change-unit-design-gate';
-import { resolveModulePathPrefixes } from '../../scripts/utils/diff-scope';
 import { assessDesignQuestioning } from '../../scripts/utils/design-repair-unattended';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 
@@ -269,13 +262,6 @@ test('new shared unknown is disclosed for review, private custom skips registrat
   const privateValue = contracts(); privateValue.components[0].asset_selection = { resolution: 'custom', rationale: '私有用途' };
   assert(!checkComponentSelections(context(root, privateValue, 'review')).some(r => r.status === 'FAIL'));
 }));
-test('review collector and assembleAIPrompt include index/catalog/live usages', () => setup(root => {
-  generate(root); const value = contracts(); write(root, 'doc/features/demo/contracts.yaml', YAML.stringify(value));
-  const loader = new SpecLoader(root, undefined, undefined, FRAMEWORK);
-  const files = collectContextFiles(loader, { ...DEFAULT_LAYOUT, projectRoot: root }, 'review', 'demo', loader.loadFeatureSpec('demo'));
-  const prompt = assembleAIPrompt(path.join(FRAMEWORK, 'harness'), root, 'review', 'demo', files, '{}', '', undefined, undefined, FRAMEWORK);
-  for (const text of [ID, 'knowledge/curated.yaml', '02-Feature/Feature/Page.ets:2:', 'live 调用点']) assert(prompt.includes(text), text);
-}));
 test('six adapters and shared bundle resolve the indexed component curation skill', () => setup(root => {
   assert.equal(resolveSkillPath(FRAMEWORK, 'component-catalog-bootstrap').skillMdFrameworkRel, 'skills/project/component-catalog-bootstrap/SKILL.md');
   const expected: Record<string, string> = { claude: '.claude/commands/component-catalog-bootstrap.md', codeagent: '.cac/commands/component-catalog-bootstrap.md', cursor: '.cursor/skills/component-catalog-bootstrap/SKILL.md', chrys: '.agents/skills/component-catalog-bootstrap/SKILL.md', codex: '.codex/skills/component-catalog-bootstrap/SKILL.md', opencode: '.opencode/skill/component-catalog-bootstrap/SKILL.md' };
@@ -340,31 +326,9 @@ test('66457a08 selection closure reports exact addresses and old CU uses design-
   assert.equal(fs.readFileSync(cuFile, 'utf8'), source, 'validation must not add references');
   const ready = deriveDesignPreparationReadiness(root, 'ledger-app-blueprint');
   assert(ready.perUnit.find(u => u.changeUnitId === 'ledger-refresh')?.issues.some(i => i.message.includes('decision:asset-row')));
-  const value = contracts(); value.feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-  // Reuse the production check's design-only path: no future plan mapping is required to diagnose this CU.
-  const { validateChangeUnitFeatureProjection } = require('../../scripts/utils/change-unit-feature-projection') as typeof import('../../scripts/utils/change-unit-feature-projection');
-  const projection = validateChangeUnitFeatureProjection(root, value.feature, value, undefined, false, 'plan', [], { changeUnitOverride: cu, designOnly: true });
-  assert(projection.issues.some(i => i.id === 'change_unit_design_closure_incomplete' && i.route === 'repair_change_unit'));
-  value.change_unit = { change_unit_ref: createChangeUnitRef(loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh')),
-    predicate_mappings: [], provide_mappings: [], design_ref_mappings: [] };
-  write(root, `doc/features/ledger-app-blueprint/ledger-refresh/contracts.yaml`, YAML.stringify(value));
-  const config = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));
-  config.active_workflow = 'obligation-driven'; write(root, 'framework.config.json', JSON.stringify(config)); clearFrameworkConfigCache();
-  for (const dir of ['harness', 'profiles', 'specs', 'skills', 'docs', 'templates']) fs.symlinkSync(path.join(FRAMEWORK, dir), path.join(root, 'framework', dir), process.platform === 'win32' ? 'junction' : 'dir');
-  fs.cpSync(path.join(FRAMEWORK, 'workflows'), path.join(root, 'framework/workflows'), { recursive: true });
-  prepareFeatureScopeCandidate({ projectRoot: root, frameworkRoot: FRAMEWORK, feature: value.feature, completionTarget: 'feature',
-    requestedResults: ['交付页面设计'], requestedPhases: ['spec','plan'], requirement: '交付页面设计', overwrite: true });
-  const frozen = ensureFeatureExecutionScopeFrozen({ projectRoot: root, frameworkRoot: FRAMEWORK, feature: value.feature });
-  assert(frozen.record, JSON.stringify(frozen.checks));
-  const checks = checkChangeUnitFeatureProjection(context(root, value), 'plan');
-  const own = checks.find(c => c.id === 'change_unit_design_closure_incomplete')!;
-  assert.equal(own.repair_owner, 'external');
-  const diagnosis = diagnoseDesignAuthority(root, FRAMEWORK, value.feature, 'plan');
-  const finding = diagnosis.findings.find(f => f.check === own.id);
-  assert(finding, JSON.stringify(diagnosis));
-  assert(finding.artifacts.some(file => file.endsWith('change-unit.yaml')) && !finding.artifacts.some(file => file.endsWith('component-blueprint.yaml')));
-  const probe = () => probeDesignAuthorityRecovered(root, value.feature, 'plan', [own.id]);
-  assert.equal(probe().ready, false);
+  const probe = () => deriveDesignPreparationReadiness(root, 'ledger-app-blueprint')
+    .perUnit.find(unit => unit.changeUnitId === 'ledger-refresh')?.verdict;
+  assert.notEqual(probe(), 'constructable');
   fs.unlinkSync(componentIndexPath(root));
   assert(!validateChangeUnitDesign(root, cu).issues.some(i => i.message.includes('decision:asset-row')), 'no index must keep the old applicability');
   write(root, relComponentIndex(root), 'schema_version: "1.0"\ncomponents: []\n');
@@ -380,7 +344,7 @@ test('66457a08 selection closure reports exact addresses and old CU uses design-
     candidate: { providerId: 'consumer-validated-decomposition', artifact: cu } }]);
   assert.equal(revision.revised.length, 1);
   assert.equal(validateChangeUnitDesign(root, revision.revised[0].changeUnit).verdict, 'constructable');
-  assert.equal(probe().ready, true, 'original owner probe must see the CU repair');
+  assert.equal(probe(), 'constructable', 'current unit readiness must see the canonical CU repair');
   for (const status of ['open_decision', 'blocker']) {
     decision.status = status;
     writeBlueprint(root, file, bp);
@@ -392,7 +356,7 @@ test('66457a08 selection closure reports exact addresses and old CU uses design-
   write(root, relComponentIndex(root), 'invalid: [');
   assert.notEqual(validateChangeUnitDesign(root, cuForCurrentBlueprint(root)).verdict, 'constructable', 'invalid index must retain its existing rejection');
 }));
-test('mechanical index → blueprint decision → CU refs → loader → plan/review → publication', () => setup(root => {
+test('component index and design selection are retained in the current CU and published review', () => setup(root => {
   generate(root); const { bp, file, decision } = blueprintFixture(root);
   const failures = validateComponentBlueprint(bp, { projectRoot: root, canonicalPath: componentBlueprintPath(root, 'ledger-app-blueprint'), questioning: { kind: 'published' } }).filter(i => i.severity === 'BLOCKER'); assert.deepEqual(failures, []);
   const cuLoaded = loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh');
@@ -401,37 +365,10 @@ test('mechanical index → blueprint decision → CU refs → loader → plan/re
   cu.design_refs.push(ref);
   write(root, path.relative(root, cuLoaded.canonicalPath), YAML.stringify(cu));
   reconcileChangeUnitBlueprintRefs(root, 'ledger-app-blueprint');
-  const value = contracts(); value.feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-  value.state_management = [{
-    data: 'ledger', scope: 'component', decorator: 'none', holder: 'LedgerStore', module: 'ledger',
-    design_ref: cu.design_refs.find((r: any) => r.target.kind === 'flow'), owner_ref: 'view:runtime/node:ledger-repository', contract_refs: ['contract:create-entry-v1'],
-    mutations: [{ mutation_id: 'add-entry', kind: 'user', publication_ref: 'publication:ledger-changed', recovery_ref: 'recovery:reload-ledger' }],
-    publications: [{ publication_id: 'ledger-changed' }],
-    subscriptions: [{ subscription_id: 'ledger-page-subscription', consumer_ref: 'consumer:ledger-page', publication_ref: 'publication:ledger-changed', replay_or_snapshot: 'latest', cleanup: 'detach observer' }],
-    consumers: [{ consumer_id: 'ledger-page', initial_load_ref: 'initial-load:repository-snapshot', update_ref: 'publication:ledger-changed' }],
-  }];
-  value.change_unit = { change_unit_ref: createChangeUnitRef(loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh')),
-    predicate_mappings: cu.target_predicates.map((p: any) => ({ predicate_id: p.predicate_id, implementation_refs: [value.components[0].file], test_refs: [value.components[0].file] })),
-    provide_mappings: cu.provides.map((p: any) => ({ provide_id: p.provide_id, implementation_refs: [value.components[0].file], test_refs: [value.components[0].file] })),
-    design_ref_mappings: cu.design_refs.map((design_ref: any) => ({ design_ref, implementation_refs: [`${value.components[0].file}#Page`], verification_refs: [value.components[0].file] })) };
-  write(root, 'doc/features/ledger-app-blueprint/ledger-refresh/contracts.yaml', YAML.stringify(value));
-  write(root, 'doc/features/ledger-app-blueprint/ledger-refresh/use-cases.yaml', YAML.stringify({ schema_version: '2', feature: value.feature, use_cases: [] }));
-  const normalized = new SpecLoader(root, undefined, undefined, FRAMEWORK).loadFeatureSpec(value.feature);
-  assert(!normalized.shape_issues, JSON.stringify(normalized.shape_issues));
-  for (const phase of ['plan', 'review'] as const) {
-    const ctx = context(root, normalized.contracts!, phase); ctx.featureSpec = normalized;
-    const checks = checkChangeUnitFeatureProjection(ctx, phase);
-    assert(!checks.some(r => r.status === 'FAIL'), JSON.stringify(checks));
-  }
-  normalized.contracts!.components[0].asset_selection = { resolution: 'custom', rationale: '自行重选' };
-  const mismatch = checkChangeUnitFeatureProjection(context(root, normalized.contracts!), 'plan').find(r => r.id === 'component_asset_projection' && r.status === 'FAIL')!;
-  assert(mismatch && mismatch.affected_files?.some(file => file.endsWith('/contracts.yaml')));
-  assert(mismatch.details?.includes('期望 resolution=reuse') && mismatch.suggestion?.includes('resolution/component_ref'));
-  normalized.contracts!.components[0].asset_selection = value.components[0].asset_selection;
-  for (const mapping of normalized.contracts!.change_unit!.design_ref_mappings) (mapping as any).implementation_refs = [42];
-  assert(checkChangeUnitFeatureProjection(context(root, normalized.contracts!), 'plan').some(r => r.id === 'component_asset_projection' && r.status === 'FAIL'));
-  normalized.contracts!.change_unit!.design_ref_mappings = [];
-  assert(!checkChangeUnitFeatureProjection(context(root, normalized.contracts!), 'plan').some(r => r.id === 'component_asset_projection' && r.status === 'FAIL'));
+  const admitted = loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh');
+  const current = validateChangeUnitDesign(root, admitted.changeUnit);
+  assert.equal(current.verdict, 'constructable', JSON.stringify(current.issues));
+  assert(!fs.existsSync(path.join(path.dirname(admitted.canonicalPath), 'contracts.yaml')));
   const review = loadBlueprintReviewSource(root, 'ledger-app-blueprint').markdown;
   for (const field of ['组件选型', '直接复用已有组件', ID, '理由']) assert(review.includes(field), field);
   const output = path.join(path.dirname(file), 'component-blueprint.review.md'); write(root, path.relative(root, output), review);
@@ -466,68 +403,6 @@ test('28e31f53 source spelling preserves exact files and does not require future
     write(root, declared, 'distinct');
     assert.equal(existingProjectPathSpelling(root, declared), path.join(root, declared), 'distinct Linux files must remain distinct');
   }
-}));
-
-test('20261016 真实蓝图/CU/契约：组件理由与总理由不互锁，已有资源键不扩大写集', () => setup(root => {
-  const fixture = path.join(__dirname, '../fixtures/component-selection-handoff');
-  fs.cpSync(path.join(fixture, 'dependencies'), root, { recursive: true });
-  clearFrameworkConfigCache();
-  const feature = deriveChangeUnitFeatureId('bc-openCard-2', 'bank-card-opening-flow');
-  const work = 'doc/features/bc-openCard-2';
-  for (const [from, to] of [
-    ['component-blueprint.yaml', `${work}/blueprint/component-blueprint.yaml`],
-    ['change-unit.yaml', `${work}/bank-card-opening-flow/change-unit.yaml`],
-    ['contracts.yaml', `${work}/bank-card-opening-flow/contracts.yaml`],
-  ]) write(root, to, fs.readFileSync(path.join(fixture, from), 'utf8'));
-  const blueprint = YAML.parse(fs.readFileSync(path.join(fixture, 'component-blueprint.yaml'), 'utf8'));
-  const cu = YAML.parse(fs.readFileSync(path.join(fixture, 'change-unit.yaml'), 'utf8'));
-  const projected = selectBlueprintSkillContent(blueprint, cu).contracts!;
-  const spec = new SpecLoader(root, undefined, undefined, FRAMEWORK).loadFeatureSpec(feature);
-  assert(!spec.shape_issues, JSON.stringify(spec.shape_issues));
-  const value = spec.contracts!;
-  const originalFiles = [...value.files];
-  assert.equal(value.components.filter(c => c.asset_selection?.resolution === 'custom').length, 4);
-  assert.deepEqual(componentProjectionErrors(root, value, cu), []);
-  const originalDrift = compareAuthoritativeContent(projected, value);
-  assert.equal(originalDrift.state, 'aligned', JSON.stringify(originalDrift));
-  assert.equal(value.state_management![0].mutations![0].kind, undefined, '兼容比较不得回写历史手写契约');
-  const conflictingKind = structuredClone(value);
-  conflictingKind.state_management![0].mutations![0].kind = 'background';
-  assert.equal(compareAuthoritativeContent(projected, conflictingKind).state, 'drift', '明确矛盾的 mutation kind 仍须拒绝');
-  const closure = (contracts: ContractsSpec) => checkContractFileReferenceClosure(context(root, contracts))[0];
-  const missingMedia = closure(value);
-  assert.equal(missingMedia.status, 'PASS');
-  assert(missingMedia.details?.includes('20'), missingMedia.details);
-
-  const copiedReason = structuredClone(value);
-  const decision = blueprint.decisions_and_gaps.decisions.find((d: any) => d.decision_id === 'wallet-ui-custom');
-  for (const component of copiedReason.components) if (component.asset_selection?.resolution === 'custom') component.asset_selection.rationale = decision.rationale;
-  assert.equal(compareAuthoritativeContent(projected, copiedReason).state, 'aligned', '实现说明不是公共契约，理由措辞不造成相反裁决');
-
-  const repaired = structuredClone(value);
-  for (const media of repaired.resource_keys!.WalletMain.media) { media.value = `app.media.${media.key}`; delete media.path; }
-  assert.deepEqual(repaired.files, originalFiles);
-  assert.deepEqual(componentProjectionErrors(root, repaired, cu), []);
-  assert.equal(compareAuthoritativeContent(projected, repaired).state, 'aligned');
-  assert.equal(resolveVerdictFromChecks([closure(repaired)]), 'PASS');
-  const repairedContext = context(root, repaired);
-  repairedContext.featureSpec = { ...spec, contracts: repaired };
-  const sourceCase = checkAuthoritativeContentAligned(repairedContext, 'contracts');
-  assert(sourceCase.some(check => check.status === 'FAIL' && check.repair_owner === 'external' && check.details?.includes('index.ets')),
-    'resource correction does not conceal the original host blueprint Index.ets/index.ets mismatch');
-  const projectionChecks = checkChangeUnitFeatureProjection(repairedContext, 'plan');
-  assert.equal(resolveVerdictFromChecks(projectionChecks.filter(check => check.id !== 'authoritative_content_aligned')), 'PASS', JSON.stringify(projectionChecks));
-  assert(projectionChecks.some(check => check.id === 'authoritative_content_aligned' && check.details?.includes('index.ets')));
-  for (const mutate of [
-    (c: ContractsSpec) => { c.components[0].asset_selection!.resolution = 'reuse'; },
-    (c: ContractsSpec) => { c.components[0].asset_selection!.component_ref = 'OtherUi/Index.ets#Small'; },
-    (c: ContractsSpec) => { c.change_unit!.design_ref_mappings.find(row => row.design_ref.target.id === 'phone-route-custom')!.implementation_refs = ['planned:01-Product/Phone/src/main/ets/pages/Index.ets#Other']; },
-  ]) {
-    const invalid = structuredClone(repaired); mutate(invalid);
-    assert(componentProjectionErrors(root, invalid, cu).length > 0, '真实选型变化或缺映射仍拒绝');
-  }
-  const expanded = structuredClone(repaired); expanded.files.push(value.resource_keys!.WalletMain.media[0].path!);
-  assert.equal(compareAuthoritativeContent(projected, expanded).state, 'aligned', '补充预测位置不改变真实授权或选型决定');
 }));
 
 test('R1 必阻断选型进入最终 verdict/summary，诊断 MAJOR 与 WARN 不升级', () => setup(root => {

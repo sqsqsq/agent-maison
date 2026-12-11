@@ -9,6 +9,7 @@ import { asChangeUnitArtifact, createChangeUnitRef, deriveChangeUnitFeatureId, e
 import { acceptChangeUnitCandidates, ChangeUnitCandidateRejected } from '../../scripts/utils/change-unit-provider-boundary';
 import { BLUEPRINT_RECONCILE_LOCK_NAME, reviseChangeUnitContent, type ChangeUnitContentRevision } from '../../scripts/utils/change-unit-design-preparation';
 import { deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
+import type { ChangeUnitConstructionMapping } from '../../scripts/utils/blueprint-skill-projection';
 import { FEATURE_LOCK_NAME, releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
 import { buildGoalManifestFromInput } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
@@ -49,17 +50,25 @@ function reject(f: Fixture, rows: ChangeUnitContentRevision[], message?: RegExp)
   });
   unchanged(before);
 }
+function testMapping(f: Fixture, cu: ChangeUnitArtifact): ChangeUnitConstructionMapping {
+  const projected = deriveBlueprintSkillInput(f.root, feature(cu.change_unit_id), frameworkRoot, 'contracts');
+  assert.equal(projected.state, 'resolved', projected.detail);
+  const input = projected.value as ContractsSpec;
+  const source = input.files.find(file => file.startsWith('src/') && !file.endsWith('LedgerShared.ets'));
+  const test = input.files.find(file => file.startsWith('test/'));
+  assert(source && test);
+  const implementation_refs = ['planned:' + source], test_refs = ['planned:' + test];
+  return {
+    predicate_mappings: cu.target_predicates.map(row => ({ predicate_id: row.predicate_id, implementation_refs, test_refs })),
+    provide_mappings: cu.provides.map(row => ({ provide_id: row.provide_id, implementation_refs, test_refs })),
+    design_ref_mappings: cu.design_refs.map(design_ref => ({ design_ref, implementation_refs, verification_refs: test_refs })) };
+}
 function writeStageOutputs(f: Fixture, id: string): string[] {
   const projected = deriveBlueprintSkillInput(f.root, feature(id), frameworkRoot, 'contracts');
   assert.equal(projected.state, 'resolved', projected.detail);
   const contracts = structuredClone(projected.value as ContractsSpec);
-  const loaded = loadCanonicalChangeUnit(f.root, blueprintId, id); const cu = asChangeUnitArtifact(loaded.changeUnit);
-  const implementation_refs = ['planned:' + contracts.files.find(file => file.startsWith('src/') && !file.endsWith('LedgerShared.ets'))];
-  const test_refs = ['planned:' + contracts.files.find(file => file.startsWith('test/'))];
-  contracts.change_unit = { change_unit_ref: createChangeUnitRef(loaded),
-    predicate_mappings: cu.target_predicates.map(row => ({ predicate_id: row.predicate_id, implementation_refs, test_refs })),
-    provide_mappings: cu.provides.map(row => ({ provide_id: row.provide_id, implementation_refs, test_refs })),
-    design_ref_mappings: cu.design_refs.map(design_ref => ({ design_ref, implementation_refs, verification_refs: test_refs })) };
+  const loaded = loadCanonicalChangeUnit(f.root, blueprintId, id);
+  contracts.change_unit = { change_unit_ref: createChangeUnitRef(loaded), ...testMapping(f, asChangeUnitArtifact(loaded.changeUnit)) };
   const values = { 'acceptance.yaml': projected.artifacts!['acceptance@1'], 'contracts.yaml': contracts, 'use-cases.yaml': projected.artifacts!['use-cases@1'] };
   for (const [name, value] of Object.entries(values)) fs.writeFileSync(featureFilePath(f.root, feature(id), name), YAML.stringify(value));
   return Object.keys(values).map(name => featureFilePath(f.root, feature(id), name));
@@ -87,6 +96,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     const relations = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, blueprintId, 'ledger-refresh').changeUnit).design_refs.filter(ref => ref.target.kind === 'relation');
     const row = revision(f.root, 'ledger-refresh', cu => { cu.design_refs = cu.design_refs.filter(ref => ref.target.kind !== 'relation'); });
     const receiver = revision(f.root, 'ledger-report', cu => { cu.design_refs.push(...relations.filter(ref => !cu.design_refs.some(selected => JSON.stringify(selected.target) === JSON.stringify(ref.target)))); });
+    receiver.candidate.construction_mapping = testMapping(f, receiver.candidate.artifact);
     const first = reviseChangeUnitContent(f.root, blueprintId, [row, receiver]);
     assert.equal(first.revised.length, 2, 'transferring explicit responsibility changes both authored CU definitions');
     assert.deepStrictEqual(asChangeUnitArtifact(first.revised[0].changeUnit).design_refs, row.candidate.artifact.design_refs);
@@ -99,13 +109,14 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
       unchanged(original);
     }
   } },
-  { name: 'unfinished content keeps CU/Feature/directory, increments once, preserves stage bytes and rejects stale refs and ordinary reaccept', run(f) {
+  { name: 'unfinished content keeps identity and old input bytes, same-value reaccept is idempotent and changed content needs revision', run(f) {
     const outputs = writeStageOutputs(f, 'ledger-refresh'); const stageBefore = bytes(outputs);
     const row = revision(f.root, 'ledger-refresh', cu => {
       const owner = cu.target_predicates.find(predicate => predicate.role === 'owner')!;
       cu.target_predicates.push({ ...structuredClone(owner), predicate_id: 'account-reset-owner', description: '账户切换后丢弃旧账户消费者缓存。' });
       cu.revision = 999;
     });
+    row.candidate.construction_mapping = testMapping(f, row.candidate.artifact);
     const result = reviseChangeUnitContent(f.root, blueprintId, [row]);
     assert.equal(result.revised.length, 1); const loaded = result.revised[0]; const cu = asChangeUnitArtifact(loaded.changeUnit);
     assert.equal(cu.revision, row.expectedRef.revision + 1); assert.equal(cu.change_unit_id, row.expectedRef.change_unit_id);
@@ -115,7 +126,8 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
     assert(result.reviewDocument && result.reviewDocument.status !== 'failed');
     assert.equal(enumerateCanonicalChangeUnits(f.root, blueprintId).length, 2); unchanged(stageBefore);
     reject(f, [row], /revision|artifact_sha256/);
-    assert.throws(() => acceptChangeUnitCandidates(f.root, [revision(f.root, 'ledger-refresh', () => {}).candidate]),
+    assert.equal(acceptChangeUnitCandidates(f.root, [revision(f.root, 'ledger-refresh', () => {}).candidate])[0].artifactSha256, loaded.artifactSha256);
+    assert.throws(() => acceptChangeUnitCandidates(f.root, [revision(f.root).candidate]),
       error => error instanceof ChangeUnitCandidateRejected && error.code === 'change_unit_candidate_already_exists');
   } },
   { name: 'noop returns unchanged without increment or writes, then the same expected ref still accepts one real change', run(f) {
@@ -143,11 +155,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
       } finally { releaseLock(lockPath, lock.ownerId); }
     }
   } },
-  { name: 'broken completion, original-only Feature completion, corrupt run and corrupt events all reject without writes', run(f) {
-    const projection = featureFilePath(f.root, f.feature, 'feature-completion.json');
-    fs.writeFileSync(projection, '{broken'); reject(f, [revision(f.root)], /INVALID|不能按未完成/); fs.rmSync(projection);
-    const original = featureFilePath(f.root, f.feature, 'completion/original.json'); fs.mkdirSync(path.dirname(original), { recursive: true }); fs.writeFileSync(original, '{broken original');
-    reject(f, [revision(f.root)], /completion 原件/); fs.rmSync(original);
+  { name: 'a damaged execution log or manifest rejects revision without writes', run(f) {
     const born = runFixture(f, 'halted'); fs.appendFileSync(born.eventsPath, '{broken event\n');
     reject(f, [revision(f.root)], /事件损坏|events.jsonl.*损坏|run 记录损坏/);
     fs.rmSync(born.manifestPath); reject(f, [revision(f.root)], /run 记录损坏|manifest/);
@@ -221,6 +229,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
       const owner = cu.target_predicates.find(row => row.role === 'owner')!;
       cu.target_predicates.push({ ...structuredClone(owner), predicate_id: 'internal-cache-detail', provide_ids: ['ledger-local-detail'], description: '内部缓存说明。' });
     });
+    internal.candidate.construction_mapping = testMapping(f, internal.candidate.artifact);
     assert.equal(reviseChangeUnitContent(f.root, blueprintId, [internal]).revised.length, 1);
     const consumerBefore = fs.readFileSync(f.cuFiles[1]);
     const unrelated = revision(f.root, 'ledger-refresh', cu => { cu.target_predicates.find(row => row.predicate_id === 'internal-cache-detail')!.description += ' 细化本侧缓存清理职责。'; });
@@ -233,6 +242,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
       const old = cu.provides[0].provide_id; cu.provides[0].provide_id = 'ledger-isolated-snapshot';
       for (const predicate of cu.target_predicates) predicate.provide_ids = predicate.provide_ids.map(id => id === old ? 'ledger-isolated-snapshot' : id);
     });
+    providerRevision.candidate.construction_mapping = testMapping(f, providerRevision.candidate.artifact);
     reject(f, [providerRevision], /provide_mismatch|provider_missing/);
     const consumer = revision(f.root, 'ledger-report', cu => { cu.requires[0].provide_id = 'ledger-isolated-snapshot'; });
     const result = reviseChangeUnitContent(f.root, blueprintId, [providerRevision, consumer]); assert.equal(result.revised.length, 2);

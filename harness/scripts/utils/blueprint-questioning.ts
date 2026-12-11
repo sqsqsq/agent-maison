@@ -21,7 +21,7 @@ import { blueprintEvidencePath as questioningEvidencePath, blueprintSourceRefere
 export { blueprintEvidencePath as questioningEvidencePath } from './blueprint-provenance';
 import { validateLiteSchema } from './lite-json-schema';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { BLUEPRINT_COMPARISON_AUTHORITIES, blueprintAcceptanceAddress, blueprintComparisonAuthorities, blueprintComparisonReference, resolveBlueprintPointer, normalizeBlueprintAuthorityReference, stableAddressIndex } from './blueprint-addressing';
 import { authoredBlueprintGraphs, blueprintGraphWithoutLabel } from './blueprint-graph-generator';
 import { componentBlueprintPath } from './component-blueprint-path';

@@ -19,10 +19,7 @@ import {
   diagnoseAdapterForBinaryIssue,
 } from '../../scripts/utils/agent-invoke';
 import { extractClaudeFinalResultText } from '../../scripts/utils/claude-envelope';
-import {
-  hasImageReadParser,
-  parseImageReadEventsFor,
-} from '../../scripts/utils/critic-receipt-producer';
+
 import {
   loadGoalCapability,
   validateGoalCapabilityForRunner,
@@ -162,7 +159,8 @@ const cases: Array<{ name: string; run: () => void }> = [
       const targets = adapter.templateFiles.map(f => f.targetRel);
       // commands 自有副本
       const commandFiles = fs.readdirSync(CODEAGENT_COMMANDS_DIR).filter(f => f.endsWith('.md'));
-      assert.strictEqual(commandFiles.length, 17, `commands 应 17 份，实际 ${commandFiles.length}`);
+      for (const id of ['coding', 'code-review', 'business-ut', 'device-testing']) assert(commandFiles.includes(`${id}.md`), `缺少 ${id}`);
+      assert(!commandFiles.includes('spec.md') && !commandFiles.includes('plan.md'), '旧功能阶段不再物化');
       for (const f of commandFiles) {
         assert(targets.includes(`.cac/commands/${f}`), `.cac/commands/${f} 未进物化清单`);
       }
@@ -330,17 +328,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(!isClaudeKernelAdapter('cursor'));
       assert(!isClaudeKernelAdapter(undefined));
       assert.deepStrictEqual([...CLAUDE_KERNEL_ADAPTERS].sort(), ['claude', 'codeagent']);
-    },
-  },
-  {
-    name: 'IMAGE_READ_PARSERS 入册：codeagent 实采脱敏 fixture 解析出 Read 图片路径；fork 扩展字段无害',
-    run: () => {
-      assert(hasImageReadParser('codeagent'), 'codeagent 解析器未入册');
-      const paths2 = parseImageReadEventsFor('codeagent', CODEAGENT_READ_EVENT_FIXTURE);
-      assert(paths2 !== null, '解析器应存在');
-      assert.deepStrictEqual(paths2, ['D:\\proj\\probe-test.png'], JSON.stringify(paths2));
-      // 未入册 adapter 仍返回 null（不承诺）
-      assert.strictEqual(parseImageReadEventsFor('cursor', CODEAGENT_READ_EVENT_FIXTURE), null);
     },
   },
   {

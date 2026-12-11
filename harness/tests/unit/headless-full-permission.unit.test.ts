@@ -7,12 +7,17 @@ import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 // 权限字段摇摆；allowed_tools 退出一切执行/能力判断面；adapter.yaml 声明与运行时一致。
 // ============================================================================
 
+import { throws as assertThrows } from 'node:assert/strict';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import YAML from 'yaml';
+import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
+import { clearFrameworkConfigCache } from '../../config';
 import {
   assertAdapterHeadlessFullPermission,
   defaultHeadlessInvokePlan,
+  withInvocationAuthorization,
 } from '../../scripts/utils/agent-invoke';
 import {
   effectiveHeadlessUnattended,
@@ -124,34 +129,31 @@ function testChrysRefusedCodeagentReleased(): void {
   }
 }
 
-function testPreflightWiresFullPermissionGate(): void {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'harness', 'scripts', 'utils', 'goal-preflight.ts'), 'utf-8');
-  assert(
-    src.includes('assertAdapterHeadlessFullPermission(adapter)'),
-    'goal-preflight 必须接线全权限支持性判定（不支持的 adapter 明确失败，不静默降级）',
-  );
+function testInvocationRefusesUnsupportedFullPermission(): void {
+  const unattended: UnattendedContract = { write_mode: 'full-access', approval_mode: 'never' };
+  const plan = defaultHeadlessInvokePlan('chrys', unattended, 'draft');
+  assertThrows(() => withInvocationAuthorization(plan, { authorization: unattended }), /adapter_headless_permission_unsupported/);
+  const supported = defaultHeadlessInvokePlan('codeagent', unattended, 'draft');
+  assert(withInvocationAuthorization(supported, { authorization: unattended }).argv.includes('--dangerously-skip-permissions'),
+    'CodeAgent preserves its verified full-permission transport');
 }
 
-function testManifestDefaultsSourcePins(): void {
-  const entry = fs.readFileSync(path.join(REPO_ROOT, 'harness', 'scripts', 'goal-mode-entry.ts'), 'utf-8');
-  assert(
-    (entry.match(/unattended: options\.unattended \?\? \{ write_mode: 'full-access', approval_mode: 'never' \}/g) ?? []).length === 2,
-    'goal-mode-entry 新 manifest 默认须为 full-access + never',
-  );
-  const runner = fs.readFileSync(path.join(REPO_ROOT, 'harness', 'scripts', 'goal-phase-runtime.ts'), 'utf-8');
-  assert(
-    /write_mode: 'full-access',\s*\n\s*approval_mode: 'never',/.test(runner),
-    'goal-runner fresh CLI 入口新 manifest 默认须为 full-access + never',
-  );
-  assert(
-    runner.includes('effective_write_mode: eff.write_mode') &&
-      runner.includes('effective_approval_mode: eff.approval_mode'),
-    'adapter_probe 事件须带 effective 权限审计字段',
-  );
-  assert(
-    !runner.includes('MAISON_GOAL_ALLOWED_TOOLS_ENV]'),
-    'goal-runner 不得再注入 MAISON_GOAL_ALLOWED_TOOLS',
-  );
+function testOriginalManifestPermissions(): void {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-headless-authority-')));
+  try {
+    fs.mkdirSync(path.join(root, 'doc/features'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ project_profile: { name: 'generic' }, active_workflow: 'obligation-driven' }));
+    const common = { projectRoot: root, frameworkRoot: REPO_ROOT, adapter: 'codex', requirement: '完整交付列表同步与恢复。' };
+    const normal = prepareGoalModeRun({ ...common, feature: 'normal-permission' });
+    const declared = prepareGoalModeRun({ ...common, feature: 'explicit-permission', unattended: { write_mode: 'workspace-write', approval_mode: 'on-request' } });
+    const saved = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')).unattended as UnattendedContract;
+    assert(saved(normal.manifestPath).write_mode === 'full-access' && saved(normal.manifestPath).approval_mode === 'never', '完整交付默认 transport 声明');
+    assert(saved(declared.manifestPath).write_mode === 'workspace-write' && saved(declared.manifestPath).approval_mode === 'on-request', '显式声明须保留为原始事实');
+    assert(!Object.prototype.hasOwnProperty.call(saved(normal.manifestPath), 'allowed_tools'), '新 run 不生成旧工具白名单');
+  } finally {
+    clearFrameworkConfigCache();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function testAdapterYamlDeclarationsAligned(): void {
@@ -185,8 +187,8 @@ export function runAll(): UnitCaseResult[] {
     { name: 't4 opencode bypass 旗标回归钉', fn: testOpencodePinnedBypass },
     { name: 't6 effectiveHeadlessUnattended 薄解析点', fn: testEffectiveHeadlessUnattended },
     { name: 't5 chrys 未核实即拒绝；codeagent 已放行（用户裁决）；内建/custom 通过', fn: testChrysRefusedCodeagentReleased },
-    { name: 't5 preflight 接线全权限判定(源级钉)', fn: testPreflightWiresFullPermissionGate },
-    { name: 't6 manifest 默认值与审计字段(源级钉)', fn: testManifestDefaultsSourcePins },
+    { name: 'native invocation rejects unverified Chrys permissions and preserves CodeAgent', fn: testInvocationRefusesUnsupportedFullPermission },
+    { name: 't6 original Goal manifests preserve default and explicit transport declarations', fn: testOriginalManifestPermissions },
     { name: 't7 七份 adapter.yaml 声明与运行时一致', fn: testAdapterYamlDeclarationsAligned },
   ];
   return cases.map(({ name, fn }) => {

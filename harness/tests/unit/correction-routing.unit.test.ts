@@ -132,26 +132,26 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'track 投影：full spec/plan/coding/ut',
+    name: '修正只投到当前声明的真实检查能力',
     run: () => {
       const spec = specDriven();
-      eq(mapCategoryToPhase('spec', spec, 'full'), 'spec', 'full spec');
-      eq(mapCategoryToPhase('plan', spec, 'full'), 'plan', 'full plan');
+      eq(mapCategoryToPhase('spec', spec, 'full'), null, '旧 spec 已退役');
+      eq(mapCategoryToPhase('plan', spec, 'full'), null, '旧 plan 已退役');
       eq(mapCategoryToPhase('verification', spec, 'full'), null, '没有修复对象时不固定投UT');
     },
   },
   {
-    name: 'classifyCorrection full：coding 根因 + 下游仅已闭环 phase 进 revalidate',
+    name: '修正不把没有实际依赖的专项检查追加进重验',
     run: () => {
       const cls = classifyCorrection({
         answers: { requirement_changed: false, contract_changed: false, code_change_needed: true },
         spec: specDriven(),
         track: 'full',
-        closedPhases: ['spec', 'plan', 'coding', 'ut'], // review/testing 未闭环
+        closedPhases: ['coding', 'ut'],
       });
       eq(cls.root_layer, 'coding', 'root');
       eq(cls.touched_layers, ['coding'], 'touched');
-      eq(cls.revalidate.map((r) => r.phase), ['coding', 'ut'], 'revalidate：根因 + 已闭环下游（跳过未闭环 review/testing）');
+      eq(cls.revalidate.map((r) => r.phase), ['coding'], '只有实际受影响的检查进入重验');
       eq(cls.revalidate.every((r) => r.status === 'pending'), true, '初始 pending');
     },
   },{

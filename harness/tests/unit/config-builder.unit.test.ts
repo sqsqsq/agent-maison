@@ -54,14 +54,11 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'getEffectiveBackfillFields hmos-app 含视觉保真 spec/coding 默认',
+    name: 'getEffectiveBackfillFields hmos-app retains provider configuration without restoring retired visual defaults',
     run: () => {
       const fields = getEffectiveBackfillFields('hmos-app');
-      assert(fields.some(f => f.path === 'spec.ui_spec_enforcement'));
-      assert(fields.some(f => f.path === 'spec.visual_handoff_enforcement'));
-      assert(fields.some(f => f.path === 'coding.visual_parity_enforcement'));
-      const uiSpec = fields.find(f => f.path === 'spec.ui_spec_enforcement');
-      assert.strictEqual(uiSpec?.defaultValue, 'reachable');
+      assert(fields.some(f => f.path === 'tools.hylyre.venv_dir'));
+      assert(!fields.some(f => f.path.startsWith('spec.') || f.path.startsWith('coding.')));
     },
   },
   {
@@ -73,7 +70,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'buildProjectConfigForWrite hmos-app CREATE 写入 spec/coding 默认',
+    name: 'hmos-app CREATE initializes native tool paths without a retired visual gate',
     run: () => {
       const out = buildProjectConfigForWrite({
         project_name: 'demo',
@@ -81,15 +78,14 @@ const cases: Array<{ name: string; run: () => void }> = [
         materialized_adapters: ['cursor'],
         architecture: minimalArch(),
       });
-      const spec = out.spec as Record<string, unknown>;
-      const coding = out.coding as Record<string, unknown>;
-      assert.strictEqual(spec.ui_spec_enforcement, 'reachable');
-      assert.strictEqual(spec.visual_handoff_enforcement, 'reachable');
-      assert.strictEqual(coding.visual_parity_enforcement, 'warn');
+      const tools = out.tools as { hylyre?: { vendor_dir?: string } } | undefined;
+      assert.strictEqual(tools?.hylyre?.vendor_dir, 'framework/profiles/hmos-app/vendor/hylyre');
+      assert(!('spec' in out));
+      assert(!('coding' in out));
     },
   },
   {
-    name: 'buildProjectConfigForWrite UPDATE overwrite 保留 spec 并补缺 ui_spec_enforcement',
+    name: 'hmos-app UPDATE preserves user configuration without reintroducing a retired visual gate',
     run: () => {
       const root = mkTmp();
       const existing = {
@@ -101,13 +97,10 @@ const cases: Array<{ name: string; run: () => void }> = [
       fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify(existing));
       const payload = deriveUpdateConfigWritePayload(root, ['cursor']);
       assert(payload);
-      const out = buildProjectConfigForWrite(payload!, {
-        existingConfig: readExistingConfigFromDisk(root),
-        profileName: 'hmos-app',
-      });
+      const out = prepareConfigWriteForTask({ projectRoot: root, configWritePayload: payload }, 'overwrite');
       const spec = out.spec as Record<string, unknown>;
-      assert.strictEqual(spec.visual_handoff_enforcement, 'strict');
-      assert.strictEqual(spec.ui_spec_enforcement, 'reachable');
+      assert.deepEqual(spec, existing.spec);
+      assert(!('coding' in out));
       fs.rmSync(root, { recursive: true, force: true });
     },
   },

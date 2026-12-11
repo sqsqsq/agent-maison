@@ -5,16 +5,22 @@ import * as os from 'os';
 import * as path from 'path';
 import { AttendedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, DetachedGoalPhaseExecutor, validateWorkUnitExecutionContext, PHASE_EXECUTION_CONTEXT_FORBIDDEN_FIELDS, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { GoalPhaseRuntime } from '../../scripts/utils/goal-phase-runtime';
-import { readExecutionRequestOriginal, writePhaseExecutionRequestMaterial, type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
+import { acceptSessionExecution, acceptedSessionReport, capturePhaseBinding, phaseBindingCapture, readExecutionRequestOriginal,
+  readSessionExecution, sessionToolEventsLogPath, writePhaseExecutionRequestMaterial, type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { __testing_setInvokeAgent, closeoutPublication, constructionAuthorDomains, enrichOutcomesWithProjection, releasesProductLayer } from '../../scripts/goal-phase-runtime';
-import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { workUnitMayWritePath, workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import { projectCanonicalLifecycle } from '../../scripts/utils/goal-canonical-lifecycle';
 import type { HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
+import { DSH_CONTEXT_WINDOW_REBUILD_REASON, providerSessionUnavailableReason } from '../../scripts/utils/agent-invoke';
+import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { recordDesignRepairInvocation } from '../../scripts/utils/design-repair-unattended';
-import { invocationCompleted } from '../../scripts/utils/invocation-completion';
+import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { buildGoalManifestFromInput, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
-import { captureWorkUnitCandidate, readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
+import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
+import { authorToolTargets, captureWorkUnitCandidate, readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
+import { updateLocalConfig } from '../../scripts/utils/framework-local-config';
+import { workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { clearFrameworkConfigCache } from '../../config';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
@@ -99,11 +105,12 @@ const cases: Case[] = [                      {
       const normalInvoke = fakeNative.invokeAgentHeadless;
       const scenarios = [
         { ownerKind: 'session', action: 'repair', limit: 1 },
-        { ownerKind: 'process', action: 'repair', limit: 1 },
+        { ownerKind: 'process', action: 'repair', limit: 1, refreshTools: true },
         { ownerKind: 'process', action: 'repair', limit: 1, requirement: '本次不要修复历史遗留的埋点问题，只做银行搜索' },
         { ownerKind: 'session', action: 'repair', limit: 1, requirement: '搜索框只检查输入长度不超过20位' },
         { ownerKind: 'process', action: 'no-progress', limit: 2 },
         { ownerKind: 'process', action: 'cannot', limit: 1 },
+        { ownerKind: 'process', action: 'authorization-with-repair', limit: 3 },
         { ownerKind: 'process', action: 'cancel', limit: 0 },
         { ownerKind: 'process', action: 'observe-only', limit: 0 },
         { ownerKind: 'process', action: 'observe-missing', limit: 0 },
@@ -120,12 +127,10 @@ const cases: Case[] = [                      {
         scoped = action === 'authorization-declined' ? [expected, other] : [expected];
         const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'work-unit-feedback-')));
         let owner: WorkUnitExecutionContext['owner'] | undefined;
-        const manifest = { ...buildGoalManifestFromInput({ feature: 'demo', run_id: 'run-1', adapter: 'codex',
+        const manifest = buildInitialDesignGoalManifest({ feature: 'demo', run_id: 'run-1', adapter: 'codex',
           requirement: 'requirement' in scenario ? scenario.requirement : verifyOnly ? '先帮我验一下现在的包，别动代码' : 'Keep card and fix return page.',
-          adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' } }, { projectRoot: root }),
-          initial_design: { completion_target: 'feature', requested_results: ['Keep card'], requested_phases: verifyOnly ? ['review'] : [] } } as InitialDesignGoalManifest;
-        delete (manifest as Partial<InitialDesignGoalManifest>).start_phase;
-        delete (manifest as Partial<InitialDesignGoalManifest>).end_phase;
+          adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' },
+          initial_design: { completion_target: 'feature', requested_results: ['Keep card'], requested_phases: verifyOnly ? ['review'] : [] } }, { projectRoot: root });
         const runDir = path.resolve(root, manifest.report_dir);
         const save = (file: string, text: string) => {
           fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, 'utf8');
@@ -137,6 +142,10 @@ const cases: Case[] = [                      {
         const events = () => fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row));
         const source = 'app/result.ets';
         const second = 'app/banner.ets';
+        const refreshTools = 'refreshTools' in scenario;
+        const existingIncidental = ['.hylyre/venv/metadata/a', '.hylyre/venv/metadata/b', 'notes/scratch.txt'];
+        const currentDraft = 'doc/features/demo/notes.md';
+        let priorReport: string | undefined;
         let authorPrompt: string | undefined;
         // One design comparison item about the design text itself (plan 0dad87e7 real run 8cb57a).
         Object.assign(observations, { readIndependentDesignComparison: action === 'local-design' ? () => ({ ownership: [], matchesCurrentDesign: true,
@@ -148,13 +157,29 @@ const cases: Case[] = [                      {
               module_inner_layers: ['shared'], inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets' } }));
           write('doc/requirement.md', expected.close_condition);
           write(source, 'export const page = "Bank List";');
+          if (refreshTools) {
+            for (const file of existingIncidental) write(file, 'before');
+            updateLocalConfig(root, current => ({ ...current, toolchain: { probe: { last_attempt: { summary: 'before' } } } }));
+            const earlier = buildInitialDesignGoalManifest({ feature: manifest.feature, run_id: 'earlier', adapter: manifest.adapter,
+              requirement: manifest.requirement, initial_design: manifest.initial_design }, { projectRoot: root });
+            createGoalRun({ projectRoot: root, frameworkRoot, manifest: earlier, chain: [] });
+            const report = path.join(workUnitToolDir(root, earlier.feature, earlier.run_id, 'testing', 'native-probe'), 'script-report.json');
+            priorReport = path.relative(root, report).split(path.sep).join('/');
+            save(report, '{"observed":"earlier actual result"}');
+            const evidence = [{ path: priorReport, sha256: createHash('sha256').update(fs.readFileSync(report)).digest('hex') }];
+            const events = [{ type: 'run_start' }, { type: 'harness_start', phase: 'testing', invoke_id: 'native-probe' },
+              { type: 'harness_end', phase: 'testing', invoke_id: 'native-probe', work_unit_tool_result: {
+                operation: 'testing', invoke_id: 'native-probe', executed: true, successful: true, evidence, detail: 'earlier native probe',
+              } }, { type: 'run_end', status: 'COMPLETED' }];
+            fs.appendFileSync(path.resolve(root, earlier.report_dir, 'events.jsonl'), events.map(event => JSON.stringify({ ts: new Date().toISOString(),
+              run_id: earlier.run_id, ...event })).join('\n') + '\n');
+          }
           if (scoped.length > 1) write(second, 'export const banner = "Hidden";');
           if (action.endsWith('design')) write('doc/features/demo/blueprint/component-blueprint.yaml', JSON.stringify({
             blueprint_id: 'demo', design_views: [{ view_id: 'development', nodes: [{ node_id: 'return', acceptance: { criteria: [] },
               provenance: { evidence_strength: 'authoritative', source_ref: 'doc/requirement.md' } }] }],
           }));
-          save(path.join(runDir, 'manifest.json'), JSON.stringify(manifest));
-          save(path.join(runDir, 'events.jsonl'), '');
+          createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
           const control = ensureRunControl(runDir, manifest.run_id);
           const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: ownerKind, owner_id: 'runner', pid: process.pid });
           assert(acquired.ok, 'owner fence missing');
@@ -205,11 +230,29 @@ const cases: Case[] = [                      {
           let repairs = 0;
           let offered: IssuedSessionExecution | undefined;
           const native: typeof normalInvoke = async (plan, _cwd, opts) => {
-            assert(opts?.providerSessionId === 'original-author', 'feedback did not reach the original native identity: '
+            if (opts?.readonlyInvocation) {
+              assert(opts.providerSessionId === 'source-witness', 'the independent role must retain its own native identity');
+              opts.beforeSpawn?.();
+              const observations = [source, ...(scoped.length > 1 ? [second] : [])].map((file, expectation) => {
+                const observed = fs.readFileSync(path.join(root, file), 'utf8');
+                const authorityReviewed = expectation === 0 && plan.stdin?.includes('作者实际尝试后报告以下部分不能继续');
+                return { expectation, status: observed.includes(expectation === 0 ? 'Add Card' : 'Shown') ? 'satisfied' : 'counterexample',
+                  actual: observed, evidence: [file + '#' + observed],
+                  ...(authorityReviewed && action !== 'authorization-with-repair' && { author_action: false }) };
+              });
+              const text = [
+                { type: 'thread.started', thread_id: 'source-witness' },
+                { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ tools: [], results: observations }) } },
+                { type: 'turn.completed' },
+              ].map(row => JSON.stringify(row)).join('\n') + '\n';
+              return { exitCode: 0, stdout: text, stderr: '', command: plan.label, provider_session_id: 'source-witness',
+                completion_observed: true, readonly_enforced: true };
+            }
+            assert(opts?.providerSessionId === 'original-author', `${ownerKind}/${action}: feedback did not reach the original native identity: `
               + JSON.stringify({ id: opts?.providerSessionId, supplied: offered?.request.context.provider_session_id, prompt: plan.stdin?.split('\n').at(-1) }));
             assert(plan.stdin?.includes(expected.close_condition) && (repairs || plan.stdin.includes('Done opens Bank List')), 'original result and closing observation were omitted');
             authorPrompt ??= plan.stdin;
-            const outcome = action === 'cannot' || action === 'authorization-declined' ? { cannot_continue: [{ expectation: 0,
+            const outcome = action === 'cannot' || action === 'authorization-declined' || action === 'authorization-with-repair' ? { cannot_continue: [{ expectation: 0,
               attempted: 'Tried the authorized route', reason: 'Missing authority for the shared navigation', responsibility: 'authorization' }] }
               : action.endsWith('design') ? { cannot_continue: [{ expectation: 0, attempted: 'Checked the current flow contract',
                 reason: 'The accepted design itself points to Bank List', responsibility: 'local_design',
@@ -222,12 +265,26 @@ const cases: Case[] = [                      {
             if (id.length) save(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), text);
             opts.beforeSpawn?.();
             if (action === 'repair') {
+              if (refreshTools) {
+                const issued = readExecutionRequestOriginal(runDir, id)?.request;
+                const boundary = issued?.write_boundary;
+                assert(priorReport && issued && boundary && issued.pre_snapshot?.entries.some(entry => entry.path === priorReport)
+                  && workUnitWriteDisposition(boundary, priorReport, issued.snapshot_options) === 'denied',
+                  'historical tool original outside the run tree must stay signed and protected');
+                assert(workUnitWriteDisposition(boundary, path.posix.join(path.posix.dirname(priorReport), 'notes.md')) === 'observed',
+                  'adjacent ordinary report notes remain editable');
+                const candidate = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
+                for (const file of existingIncidental) write(file, 'after');
+                updateLocalConfig(root, current => ({ ...current, toolchain: { probe: { last_attempt: { summary: 'after' } } } }));
+                assert(captureWorkUnitCandidate(root, manifest.feature, manifest.run_id) === candidate, 'tool refresh and notes changed the product candidate');
+              }
               write(source, 'export const page = "Add Card";');
               evidence('mechanical-confirmation', 'satisfied', expected.close_condition);
             }
             if (action === 'changed-observations') {
               const pages = ['Crash', 'Bank List', 'Add Card'];
               write(source, `export const page = "${pages[repairs]}";`);
+              write(currentDraft, `Draft from attempt ${repairs + 1}`);
               evidence('mechanical-observation-' + repairs, repairs < 2 ? 'counterexample' : 'satisfied', 'Done produces ' + pages[repairs]);
             }
             if (action === 'authorization-declined') {
@@ -252,24 +309,44 @@ const cases: Case[] = [                      {
           } else {
             assert(first.status === (action === 'repair' ? 'complete' : action === 'observe-only' ? 'verified' : 'wait'),
               `${manifest.requirement}: ${JSON.stringify(first)}`);
-            if (action === 'no-progress' || action === 'changed-observations') assert(first.noProgress, JSON.stringify(first));
-            if (action === 'cannot') assert(first.detail.includes('Missing authority for the shared navigation'), first.detail);
+            if (action === 'no-progress' || action === 'changed-observations' || action === 'authorization-with-repair') assert(first.noProgress, JSON.stringify(first));
+            if (action === 'cannot' || action === 'authorization-declined' || action === 'authorization-with-repair') {
+              for (const detail of ['Tried the authorized route', 'Missing authority for the shared navigation', '原授权方可补', '续点 独立预期 0']) {
+                assert(first.detail.includes(detail), first.detail);
+              }
+            }
             if (action === 'observe-missing') assert(first.detail.includes('Required device observation did not execute'), first.detail);
             // plan 0dad87e7 §4.1: a single-result author revises derived design itself; nothing goes to the design owner,
             // and the unchanged result is bounded by the no-progress guard. CU routing is covered at the construction loop.
             if (action.endsWith('design')) assert(first.noProgress && !first.design, JSON.stringify(first));
           }
           if (action === 'local-design') {
-            // The author is told the design files stay as signed; derived and comparison changes live in the code and local_design.
+            // The author can revise derived design and implement feedback within the original authority.
             const blueprintFile = path.join(root, 'doc/features/demo/blueprint/component-blueprint.yaml');
             const prompt = authorPrompt ?? '';
-            assert(prompt.includes(`同版设计 ${blueprintFile}；八章稿 `) && prompt.includes('这两个文件只读，不要改。'), prompt);
-            assert(prompt.includes('独立设计对照中的本单事项按最终候选上的可观察行为关闭；关闭条件里针对设计文字的部分不改设计稿，在实现里落实，并在 local_design 写明怎么落实。')
+            assert(prompt.includes(`查阅当前蓝图 ${blueprintFile} 和八章稿 ${blueprintFile.replace(/\.yaml$/, '.review.md')}`), prompt);
+            assert(prompt.includes('独立设计对照中的本单事项按最终候选上的可观察行为关闭。涉及派生设计文字的调整可在授权内修订并在实现里落实。')
               && prompt.includes('view:development/node:return The design leaves the return page undefined；可观察关闭条件 Define the return page as Add Card'), prompt);
-            assert(prompt.includes('按调整后的做法实现，不改蓝图和八章稿文件，只在最终 JSON 的 local_design 列出'), prompt);
+            assert(prompt.includes('可在原授权内修改蓝图和 CU 的派生文字') && prompt.includes('CU 文稿不扩大写权')
+              && prompt.includes('八章稿沿现有投影从蓝图再生') && prompt.includes('需要记录调整及原因时，可在最终 JSON 的 local_design 列出'), prompt);
           }
           assert(repairs === limit, `${action} used ${repairs} author requests, expected ${limit}`);
           if (action === 'repair') assert(fs.readFileSync(path.join(root, source), 'utf8').includes('Add Card'), 'native author did not make the repair');
+          if (refreshTools) {
+            const proof = events();
+            const writes = proof.find(row => row.type === 'phase_write_observed' && row.phase === 'work-unit-author');
+            const unexpected = proof.find(row => row.type === 'phase_write_violation');
+            assert(!unexpected && [...existingIncidental, 'framework.local.json'].every(file => writes?.observations?.some(
+              (entry: { path: string; owner: unknown }) => entry.path === file && entry.owner === null)), 'the author return stopped or lost the incidental changes');
+            assert(authorToolTargets(root, proof).join() === source, 'incidental changes entered the tool targets');
+          }
+          if (action === 'changed-observations') {
+            const proof = events();
+            const writes = proof.filter(row => row.type === 'phase_write_observed' && row.phase === 'work-unit-author');
+            assert(!proof.some(row => row.type === 'phase_write_violation') && writes.flatMap(row => (row.observations ?? [])
+              .filter((entry: { path: string; owner: unknown }) => entry.path === currentDraft && entry.owner === null)
+              .map((entry: { how: string }) => entry.how)).join() === 'added,modified', 'current requirement draft must stay observed across both calls');
+          }
           assert(events().filter(row => row.type === 'agent_invoke_start' && row.phase === 'work-unit-author').length === limit + 1, 'duplicate author dispatch');
           if (limit) assert(!!readExecutionRequestOriginal(runDir, 'work-unit-author-i3')?.request.context.provider_session_id, 'original author identity missing from feedback request');
         } finally {
@@ -283,6 +360,163 @@ const cases: Case[] = [                      {
     },
   },
   {
+    name: 'a DSH work unit reissues the same material once without the exhausted native session',
+    run: async () => {
+      for (const phase of ['work-unit-author', 'work-unit-verifier'] as const) {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'work-unit-context-full-')));
+        const frameworkRoot = path.resolve(__dirname, '../../..');
+        const author = phase === 'work-unit-author';
+        const pin = { adapter: 'deepseek-harness', value: 'fixture/model', provider: 'fixture', source: 'user' as const,
+          config_source: path.join(root, 'profiles/headless/cordis.patch.yml'), route_identity: 'a'.repeat(64) };
+        const manifest = buildInitialDesignGoalManifest({ feature: 'demo', run_id: 'overflow', adapter: pin.adapter, adapter_model_pin: pin,
+          requirement: 'Check the current candidate', initial_design: {
+            completion_target: 'feature', requested_results: ['Check the current candidate'], requested_phases: [],
+          } },
+        { projectRoot: root });
+        const runDir = path.resolve(root, manifest.report_dir);
+        const oldSid = 'original-native';
+        const target = 'src/result.ets';
+        const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [],
+          protectedRoots: ['src'], diagnostics: [], unresolvedSourcePhases: [], executionRole: author ? 'author' : 'verifier',
+          domains: author ? [{ owner: phase, kind: 'source', match: 'exact', path: target, source: 'fixture' }] : [] };
+        const material = ['Check the current candidate', { candidate_sha256: 'f'.repeat(64),
+          expectations: [{ result: 'current candidate' }], expectation_numbers: [7], tools: [] }];
+        const native = (sid: string) => [
+          { type: 'session', sessionId: sid },
+          { type: 'tool_result', status: 'completed' },
+          { type: 'final', sessionId: sid, text: '', reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+        ].map(event => JSON.stringify(event)).join('\n') + '\n';
+        let owner: WorkUnitExecutionContext['owner'] | undefined;
+        try {
+          fs.mkdirSync(path.join(root, 'src'));
+          fs.writeFileSync(path.join(root, target), 'before');
+          createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
+          ensureRunControl(runDir, manifest.run_id);
+          const acquired = casAcquireRunOwner(runDir, manifest.run_id, 0, { kind: 'session', owner_id: 'fixture-owner' });
+          assert(acquired.ok, 'owner missing');
+          owner = { ...acquired.token, kind: 'session' };
+          const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'),
+            JSON.stringify({ ...event, run_id: manifest.run_id, ts: new Date().toISOString() }) + '\n');
+          const contexts: WorkUnitExecutionContext[] = [];
+          const runtime = new GoalPhaseRuntime({ executor: { execute: async context => {
+            contexts.push(context);
+            const issued = readExecutionRequestOriginal(runDir, context.attemptId);
+            assert(issued, 'the runtime must publish a real request');
+            const binding = phaseBindingCapture(context, issued);
+            binding.beforeSpawn();
+            emit({ type: 'agent_process_bound', phase, invoke_id: context.attemptId, ...binding.fields() });
+            const first = contexts.length === 1;
+            const sid = first ? oldSid : 'fresh-native';
+            const stdout = native(sid);
+            if (first && author) fs.writeFileSync(path.join(root, target), 'survived the first invocation');
+            if (!first && author) {
+              const sha = createHash('sha256').update('survived the first invocation').digest('hex');
+              assert(issued.request.pre_snapshot?.entries.some(entry => entry.path === target && entry.sha256 === sha),
+                'the new request starts at the actual preserved author write');
+            }
+            fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stdout);
+            return { phase, status: 'failed', exitCode: 1, stdout, stderr: '', command: 'native fixture',
+              provider_session_id: sid, readonly_enforced: !author, terminal_failure_observed: true,
+              nativeSessionRebuildReason: first ? providerSessionUnavailableReason(context.adapter, oldSid, stdout, '') : undefined };
+          } } });
+          const result = await runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner,
+            author ? 'author' : 'questioning', material[0] as string,
+            { pre: capturePhaseInvocationSnapshot(resolution), resolution, options: undefined, material },
+            emit, true, undefined, phase, oldSid);
+          assert(!result.ok && contexts.length === 2, 'a failed new native session does not buy a second rebuild');
+          const [first, second] = contexts;
+          assert(first.provider_session_id === oldSid && second.provider_session_id === undefined, 'the new session cannot inherit the overflowing SID');
+          assert(JSON.stringify(first.workInput) === JSON.stringify(second.workInput), 'signed candidate and numbered material must stay identical');
+          assert(first.adapterModel === second.adapterModel && JSON.stringify(first.authority) === JSON.stringify(second.authority),
+            'a context rebuild preserves the original model and authority');
+          assert(second.instruction?.includes('只继续剩余获准事项'), 'the rebuilt request explains how to preserve completed actions');
+          if (author) assert(fs.readFileSync(path.join(root, target), 'utf8') === 'survived the first invocation', 'author writes remain in the working tree');
+        } finally {
+          if (owner) releaseRunOwner(runDir, owner);
+          clearFrameworkConfigCache();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      }
+    },
+  },
+  {
+    name: 'public attended next rebuilds the accepted DSH overflow ticket once and preserves a fresh failure',
+    run: async () => {
+      const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'attended-overflow-')));
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const observation = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const originalExpectations = observation.readIndependentRequestExpectations;
+      const adapter = 'deepseek-harness', feature = 'demo', runId = 'attended-overflow', sid = 'original-native';
+      const requirement = 'Observe the existing feature only';
+      const pin = { adapter, value: 'fixture/model', provider: 'fixture', config_source: path.join(projectRoot, 'profiles/headless/cordis.patch.yml'),
+        route_identity: 'a'.repeat(64) };
+      const manifest = buildInitialDesignGoalManifest({ feature, run_id: runId, adapter, adapter_model_pin: pin, requirement,
+        initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: ['review'] } }, { projectRoot });
+      const runDir = path.resolve(projectRoot, manifest.report_dir);
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'),
+        JSON.stringify({ ...event, run_id: runId, ts: new Date().toISOString() }) + '\n');
+      const recordFailure = (issued: IssuedSessionExecution, nativeSid: string, reason: { code: string }, detail: string) => {
+        const context = issued.request.context;
+        const bytes = [{ type: 'session', sessionId: nativeSid },
+          { type: 'final', sessionId: nativeSid, reason: { kind: 'error', error: reason }, text: '' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+        const binding = capturePhaseBinding(runDir, issued);
+        emit({ type: 'agent_process_bound', phase: context.phase, invoke_id: issued.request.invoke_id, pid: process.pid,
+          owner_id: context.owner.owner_id, owner_epoch: context.owner.epoch, binding_snapshot: binding });
+        fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), bytes);
+        emit({ type: 'agent_process_settled', phase: context.phase, invoke_id: issued.request.invoke_id, status: 'failed',
+          ...invocationEndFacts({ exitCode: 1, provider_session_id: nativeSid, terminal_failure_observed: true, readonly_enforced: true,
+            nativeSessionRebuildReason: context.provider_session_id
+              ? providerSessionUnavailableReason(adapter, context.provider_session_id, bytes, '') : undefined }) });
+        const report = { status: 'failed' as const, phase: context.phase, details: detail };
+        acceptSessionExecution({ runDir, issued, report, emit });
+        assert(fs.readFileSync(sessionToolEventsLogPath(runDir, issued)!, 'utf8') === bytes, 'readback uses the same archived native event bytes');
+        return report;
+      };
+      try {
+        fs.mkdirSync(path.join(projectRoot, 'doc'));
+        fs.writeFileSync(path.join(projectRoot, 'doc/requirement.md'), requirement);
+        fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({
+          schema_version: '1.1', project_name: 'Fixture', project_profile: { name: 'generic' },
+        }));
+        createGoalRun({ projectRoot, frameworkRoot, manifest, chain: [] });
+        const expectation = { source_ref: 'doc/requirement.md', initial_state: 'fixture is ready', action: 'observe',
+          expected_result: 'view is visible', close_condition: 'record the view' };
+        Object.assign(observation, { readIndependentRequestExpectations: () => ({ items: [expectation], sources: [],
+          interpretations: [], invokeId: 'source-original', providerSessionId: sid }) });
+        __testing_setInvokeAgent(() => { throw new Error('the test may issue tickets but cannot call a model'); });
+        const next = () => runGoalModeSessionStep({ projectRoot, frameworkRoot, feature, runId, adapter, runMode: 'attended', sessionFallback: true });
+        assert((await next()).phase === 'work-unit-verifier', 'the public entry issues the original ticket');
+        const first = readSessionExecution(runDir)!;
+        assert(first.request.context.provider_session_id === sid, 'the first ticket resumes the existing verifier');
+        const firstReport = recordFailure(first, sid, { code: 'CONTEXT_WINDOW_EXCEEDED' }, 'native context overflow');
+        const accepted = acceptedSessionReport(runDir, first);
+        assert((accepted?.event as { nativeSessionRebuildReason?: string } | undefined)?.nativeSessionRebuildReason === 'provider_session_context_window_exceeded',
+          'the accepted event already stores the native reason');
+        assert((await next()).type === 'phase_execute_request', 'next exposes the one fresh ticket');
+        const retry = readSessionExecution(runDir)!;
+        assert(retry.request.context.provider_session_id === undefined, 'the next ticket drops the exhausted SID');
+        assert(!!accepted?.postSnapshot && retry.request.pre_snapshot?.sha256 === accepted.postSnapshot.sha256,
+          'the replacement starts at the accepted post-snapshot');
+        for (const key of ['workInput', 'authority', 'adapterModel', 'user_deadline_at'] as const) {
+          assert(JSON.stringify(retry.request.context[key]) === JSON.stringify(first.request.context[key]), 'original request differs: ' + key);
+        }
+        assert((await next() as { request?: { sha256: string } }).request?.sha256 === retry.reference.sha256, 'repeated next returns the same outstanding ticket');
+        assert(acceptSessionExecution({ runDir, issued: first, report: firstReport, emit }).duplicate, 'old receipt stays idempotent');
+        recordFailure(retry, 'fresh-native', { code: 'UNAVAILABLE' }, 'fresh native execution failed');
+        const end = await next() as { type: string; result?: { halt_reason: string } };
+        assert(end.type === 'goal_session_result' && end.result?.halt_reason === 'executor_waiting', 'a fresh failed request stays failed');
+        assert((await next()).type === 'goal_session_result', 'next does not return to the old exhausted session');
+        const starts = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').split('\n').filter(line => line.includes('"type":"agent_invoke_start"'));
+        assert(starts.length === 2, 'only the original ticket and its one replacement are issued');
+      } finally {
+        __testing_setInvokeAgent(null);
+        Object.assign(observation, { readIndependentRequestExpectations: originalExpectations });
+        clearFrameworkConfigCache();
+        fs.rmSync(projectRoot, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     name: 'an attended independent execution uses its issued adapter and returns next to the delivery adapter',
     run: async () => {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'independent-model-handoff-')));
@@ -292,18 +526,15 @@ const cases: Case[] = [                      {
       const oldExpectations = observations.readIndependentRequestExpectations;
       const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
       const oldInvoke = native.invokeAgentHeadless;
-      const manifest = { ...buildGoalManifestFromInput({ feature: 'independent-pin', run_id: 'native-pin-1', adapter: 'codex',
-        requirement: 'Confirm the visible result.', adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' } }, { projectRoot: root }),
-        initial_design: { completion_target: 'feature', requested_results: ['Confirm the visible result'], requested_phases: ['review'] } } as InitialDesignGoalManifest;
-      delete (manifest as Partial<InitialDesignGoalManifest>).start_phase;
-      delete (manifest as Partial<InitialDesignGoalManifest>).end_phase;
+      const manifest = buildInitialDesignGoalManifest({ feature: 'independent-pin', run_id: 'native-pin-1', adapter: 'codex',
+        requirement: 'Confirm the visible result.', adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' },
+        initial_design: { completion_target: 'feature', requested_results: ['Confirm the visible result'], requested_phases: ['review'] } }, { projectRoot: root });
       const runDir = path.resolve(root, manifest.report_dir);
       const local = path.join(root, 'framework.local.json');
       const save = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value) + '\n', 'utf8');
       let owner: WorkUnitExecutionContext['owner'] | undefined;
       try {
-        fs.mkdirSync(runDir, { recursive: true });
-        save(path.join(runDir, 'manifest.json'), manifest);
+        createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
         const settings = path.join(root, 'settings.json');
         save(settings, {});
         save(local, { schema_version: '1.0', independent_verifier: {
@@ -422,14 +653,15 @@ const cases: Case[] = [                      {
   {
     name: 'M2 attended protocol has one host entry and runtime rejects missing injected executor',
     run: async () => {
-      const code = await new GoalPhaseRuntime({
+      let rejected: unknown;
+      try { await new GoalPhaseRuntime({
         args: [
           '--runtime-executor', 'attended',
           '--runtime-owner', 'session',
         ],
         ownerKind: 'session',
-      }).run();
-      assert(code === 1, `runtime accepted implicit attended stdio executor: ${code}`);
+      }).run(); } catch (error) { rejected = error; }
+      assert(String(rejected).includes('runtime owner, executor'), `runtime accepted implicit attended stdio executor: ${String(rejected)}`);
     },
   },
   {

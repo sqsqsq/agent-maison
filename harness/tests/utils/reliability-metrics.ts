@@ -26,10 +26,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { featureFilePath } from '../../config';
 import { INCIDENT_REGISTRY } from '../../scripts/utils/adjudication';
-import { resolveChangeUnitExpectedExecution } from '../../scripts/utils/change-unit-completion';
+import { resolveChangeUnitExpectedExecution } from './legacy-change-unit-progression-fixture';
 import { assessFeature } from '../../scripts/utils/feature-assessment';
 import { readFeatureFrozenScope } from '../../scripts/utils/feature-execution-scope';
-import { classifyGoalRunsDir } from '../../scripts/utils/fidelity-shared';
+import { classifyGoalRunsDir } from '../../scripts/utils/goal-runner-phase';
 import {
   countAgentInvokeStarts,
   extractSupersedeTargets,
@@ -41,7 +41,6 @@ import {
   type GoalRunEvent,
 } from '../../scripts/utils/goal-runner-phase';
 import { reduceRunState, type RecoveryDiagnostic } from '../../scripts/utils/run-state-reducer';
-import { FEATURE_COMPLETION_FILENAME } from '../../scripts/utils/verify-feature-completion';
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -772,7 +771,7 @@ function buildTask(
   const last = facts[facts.length - 1];
   const ids = new Set(runs.map((r) => r.id));
   const byRunEnd = !!last && isSealedComplete(last.effective_run_end?.status ?? null);
-  const byRecord = runs.some((r) => fs.existsSync(path.join(r.dir, FEATURE_COMPLETION_FILENAME)));
+  const byRecord = runs.some((r) => fs.existsSync(path.join(r.dir, 'feature-completion.json')));
   const claimed = byRunEnd || byRecord;
   const recordFact: RecordFacts = !record
     ? { evaluable: false, reason: '输入只有 events/manifest，缺完整工程目录，无法评估记录与当前义务' }

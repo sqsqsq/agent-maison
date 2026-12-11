@@ -14,6 +14,7 @@ import { assertValidChangeUnit } from './change-unit-validator';
 import { validateChangeUnitDesign, readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { validateProjectRelativePath } from './project-relative-path';
 import type { BlueprintSkillProjection, DesignAuthorityLocation } from './blueprint-skill-projection';
+import type { BlueprintWriteLocks } from './change-unit-design-preparation';
 
 export type ChangeUnitProviderSeam = 'cu_decomposition' | 'relation_ready_analysis' | 'candidate_selection';
 
@@ -116,19 +117,14 @@ function candidateProjection(projectRoot: string, candidate: ChangeUnitCandidate
 /** A late cleanup may consume only a batch already written with the same CU and authored landings. */
 export function matchesAcceptedChangeUnitCandidate(projectRoot: string, input: ChangeUnitCandidateInput): boolean {
   try {
-    const candidate = expandChangeUnitCandidate(input);
+    const candidate = structuredClone(expandChangeUnitCandidate(input));
     const { artifact } = candidate;
-    const existing = loadCanonicalChangeUnit(projectRoot, artifact.blueprint_id, artifact.change_unit_id);
-    if (stableJson(existing.changeUnit) !== stableJson(artifact)) return false;
-    if (!candidate.construction_mapping) return true;
-    const expected = candidateProjection(projectRoot, candidate);
-    if (expected.state !== 'resolved') return false;
-    const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
-    const feature = deriveChangeUnitFeatureId(artifact.blueprint_id, artifact.change_unit_id);
-    const contracts = resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml');
-    if (!contracts.exists) return false;
-    const actual = asRecord(YAML.parse(fs.readFileSync(contracts.actualPath, 'utf8')))?.change_unit;
-    return stableJson(actual) === stableJson(asRecord(expected.value)?.change_unit);
+    if (!candidate.providerId.trim() || !artifact.provenance.extraction_method.includes(candidate.providerId)) return false;
+    const { retainChangeUnitConstructionMapping } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    const current = loadCanonicalBlueprint(projectRoot, artifact.blueprint_id);
+    resolveBlueprintCandidateRefFromLoaded(current, current.blueprint, artifact.component_blueprint_ref);
+    retainChangeUnitConstructionMapping(artifact, current.blueprint, candidate.construction_mapping);
+    return stableJson(loadCanonicalChangeUnit(projectRoot, artifact.blueprint_id, artifact.change_unit_id).changeUnit) === stableJson(artifact);
   } catch { return false; }
 }
 
@@ -306,6 +302,18 @@ export function validateChangeUnitCandidate(projectRoot: string, candidate: Chan
       ...projectionIssues(projectRoot, artifact, projection)],
     );
   }
+  if (candidate.construction_mapping !== undefined || artifact.construction_mapping !== undefined) {
+    const projection = candidateProjection(projectRoot, candidate, authority);
+    if (projection.state !== 'resolved' || !projection.artifacts?.['acceptance@1']) {
+      const { blueprintCandidateAuthorityFindings } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+      const design = blueprintCandidateAuthorityFindings(projectRoot, artifact.blueprint_id, projection);
+      const issues = projection.state === 'resolved' ? [{ owner: 'blueprint' as const, code: 'authority_content_missing',
+        message: '候选选定目标缺少可消费的 typed acceptance', change_unit_id: artifact.change_unit_id }]
+        : projectionIssues(projectRoot, artifact, projection);
+      throw new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', projection.detail ?? issues[0].message,
+        design.length ? design : undefined, issues);
+    }
+  }
   return target;
 }
 
@@ -388,26 +396,17 @@ function prepareCandidateBatch(projectRoot: string, input: readonly ChangeUnitCa
       }
       if (seen.has(id)) throw new ChangeUnitCandidateRejected('change_unit_candidate_duplicate_in_batch', `同一批候选内 change_unit_id=${id} 重复。`);
       seen.add(id);
-      const candidate = expandChangeUnitCandidate(row);
+      const candidate = structuredClone(expandChangeUnitCandidate(row));
       if (!candidate.artifact.provenance.extraction_method.includes(candidate.providerId)) {
         throw new ChangeUnitCandidateRejected('change_unit_candidate_provider_provenance_missing',
           `候选 ${id} 的 provenance.extraction_method 未记录 provider ${candidate.providerId}。`);
       }
       const authority = authorityFor(candidate.artifact.blueprint_id);
       const target = validateChangeUnitCandidate(projectRoot, candidate, undefined, authority);
+      const { retainChangeUnitConstructionMapping } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+      retainChangeUnitConstructionMapping(candidate.artifact, authority.blueprint, candidate.construction_mapping);
       prepared.candidates.push(candidate);
       prepared.targets.push(target);
-      if (candidate.construction_mapping) {
-        const projection = candidateProjection(projectRoot, candidate, authority);
-        if (projection.state !== 'resolved' || !projection.artifacts?.['acceptance@1']) {
-          const { blueprintCandidateAuthorityFindings } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-          const design = blueprintCandidateAuthorityFindings(projectRoot, candidate.artifact.blueprint_id, projection);
-          const issues = projection.state === 'resolved' ? [{ owner: 'blueprint' as const, code: 'authority_content_missing', message: '候选选定目标缺少可消费的 typed acceptance', change_unit_id: id }]
-            : projectionIssues(projectRoot, candidate.artifact, projection);
-          throw new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', projection.detail ?? issues[0].message,
-            design.length ? design : undefined, issues);
-        }
-      }
     } catch (error) {
       const rejected = error instanceof ChangeUnitCandidateRejected ? error
         : new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', (error as Error).message);
@@ -494,15 +493,15 @@ export function inspectChangeUnitCandidateBatch(input: {
 }
 
 /** 唯一写入原语：temp(wx) → rename。批量接受与蓝图指针原位升版（design-preparation）共用。 */
-export function writeCanonicalChangeUnit(target: string, artifact: ChangeUnitArtifact, suffix: string): void {
+export function writeCanonicalChangeUnit(target: string, artifact: ChangeUnitArtifact, suffix: string, createOnly = false): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.candidate-${suffix}`;
   fs.writeFileSync(temporary, YAML.stringify(artifact), { encoding: 'utf8', flag: 'wx' });
   try {
-    fs.renameSync(temporary, target);
-  } catch (error) {
+    if (createOnly) fs.linkSync(temporary, target);
+    else fs.renameSync(temporary, target);
+  } finally {
     if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-    throw error;
   }
 }
 
@@ -517,8 +516,33 @@ export function writeCanonicalChangeUnit(target: string, artifact: ChangeUnitArt
 export function acceptChangeUnitCandidates(
   projectRoot: string,
   input: readonly ChangeUnitCandidateInput[],
+  heldBlueprintLocks?: BlueprintWriteLocks,
 ) {
   if (!input.length) throw new ChangeUnitCandidateRejected('change_unit_decomposition_empty', '设计准备子流程必须写出 1..N 个 canonical CU；零候选不构成一次接受。');
+  const { acquireBlueprintWriteLocks } = require('./change-unit-design-preparation') as typeof import('./change-unit-design-preparation');
+  const blueprintIds = [...new Set(input.flatMap(row => {
+    const artifact = asRecord(asRecord(row)?.artifact);
+    return typeof artifact?.blueprint_id === 'string' && typeof artifact.change_unit_id === 'string' ? [artifact.blueprint_id] : [];
+  }))].sort();
+  const locks: BlueprintWriteLocks[] = [];
+  try {
+    for (const blueprintId of blueprintIds) {
+      if (heldBlueprintLocks?.blueprintId === blueprintId) continue;
+      const lock = acquireBlueprintWriteLocks(projectRoot, blueprintId, []);
+      if ('busy' in lock) throw new ChangeUnitCandidateRejected('change_unit_decomposition_busy', lock.busy);
+      locks.push(lock);
+    }
+    return acceptUnderBlueprintLocks(projectRoot, input);
+  } finally {
+    for (const lock of locks.reverse()) lock.release();
+  }
+}
+
+function acceptUnderBlueprintLocks(projectRoot: string, input: readonly ChangeUnitCandidateInput[]): LoadedChangeUnit[] {
+  if (input.length && new Set(input.map(row => row.artifact?.change_unit_id)).size === input.length
+    && input.every(candidate => matchesAcceptedChangeUnitCandidate(projectRoot, candidate))) {
+    return input.map(({ artifact }) => loadCanonicalChangeUnit(projectRoot, artifact.blueprint_id, artifact.change_unit_id));
+  }
   const prepared = prepareCandidateBatch(projectRoot, input);
   if (prepared.errors.length) throw new ChangeUnitCandidateRejected(prepared.errors[0].code,
     prepared.errors.map(error => error.message).join('\n'),
@@ -530,41 +554,18 @@ export function acceptChangeUnitCandidates(
   }
 
   const written: string[] = [];
-  const projections: Array<{ file: string; previous?: Buffer }> = [];
-  let projectionCandidate: ChangeUnitCandidate | undefined;
   try {
     candidates.forEach((candidate, index) => {
-      writeCanonicalChangeUnit(targets[index]!, candidate.artifact, `${process.pid}-${index}`);
+      writeCanonicalChangeUnit(targets[index]!, candidate.artifact, `${process.pid}-${index}`, true);
       written.push(targets[index]!);
     });
-    const { materializeBlueprintSkillInputs, resolveChangeUnitConstructionInputs, BLUEPRINT_PROJECTION_FILES } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-    const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
-    for (const candidate of candidates) {
-      projectionCandidate = candidate;
-      const feature = deriveChangeUnitFeatureId(candidate.artifact.blueprint_id, candidate.artifact.change_unit_id);
-      const frameworkRoot = resolveProbeFrameworkRoot(projectRoot);
-      if (!candidate.construction_mapping && resolveChangeUnitConstructionInputs(projectRoot, feature, frameworkRoot).gap) continue;
-      for (const name of Object.values(BLUEPRINT_PROJECTION_FILES)) {
-        const location = resolveFeatureArtifact(projectRoot, feature, name);
-        projections.push({ file: location.exists ? location.actualPath : location.canonicalPath,
-          ...(location.exists ? { previous: fs.readFileSync(location.actualPath) } : {}) });
-      }
-      materializeBlueprintSkillInputs(projectRoot, feature, frameworkRoot, undefined, undefined, candidate.construction_mapping);
-    }
   } catch (error) {
-    const { BlueprintProjectionPreparationError, blueprintCandidateAuthorityFindings } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-    const projection = error instanceof BlueprintProjectionPreparationError ? error.projection : undefined;
-    const designAuthority = projection?.state === 'invalid' && projectionCandidate
-      ? blueprintCandidateAuthorityFindings(projectRoot, projectionCandidate.artifact.blueprint_id, projection) : undefined;
-    for (const projection of projections) if (projection.previous) fs.writeFileSync(projection.file, projection.previous);
-    else if (fs.existsSync(projection.file)) fs.unlinkSync(projection.file);
     for (const target of written) {
       if (fs.existsSync(target)) fs.unlinkSync(target);
     }
     throw new ChangeUnitCandidateRejected(
-      projection?.state === 'invalid' ? 'change_unit_candidate_design_rejected' : 'change_unit_decomposition_write_failed',
+      'change_unit_decomposition_write_failed',
       `原子写出失败并已回滚本批：${(error as Error).message}`,
-      designAuthority?.length ? designAuthority : undefined,
     );
   }
   return candidates.map(candidate => loadCanonicalChangeUnit(

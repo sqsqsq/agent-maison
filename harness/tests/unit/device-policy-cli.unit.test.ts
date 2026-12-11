@@ -391,7 +391,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assertEq(collectPolicyStatus(rootC).credential_ref, null, '切回手工解锁须清掉凭据引用');
   });
 
-  run(results, 't1 device:set 经 updateLocalConfig 无损：写 emulator 档位不丢 device.unlock.credential_ref + vision + toolchain', () => {
+  run(results, 't1 device:set 经 updateLocalConfig 无损：写 emulator 档位不丢 device.unlock.credential_ref + toolchain', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device-policy-'));
     tmpRoots.push(root);
     fs.writeFileSync(
@@ -417,14 +417,12 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8'),
     ) as {
       device?: { unlock?: { mode?: string; credential_ref?: string }; emulator_fallback?: string; target_serial?: string };
-      vision?: { image_input_override?: string };
       toolchain?: { devEcoStudio?: { installPath?: string } };
     };
     assertEq(local.device?.unlock?.mode, 'credential', 'device.unlock.mode 应保留');
     assertEq(local.device?.unlock?.credential_ref, 'maison/device/PHONE-1/v3', 'credential_ref 应原样保留（本次事故根因）');
     assertEq(local.device?.target_serial, 'PHONE-1', 'target_serial 应保留');
     assertEq(local.device?.emulator_fallback, 'managed', 'emulator_fallback 落盘');
-    assertEq(local.vision?.image_input_override, 'native_attach', 'vision 应保留');
     assertEq(local.toolchain?.devEcoStudio?.installPath, 'C:/DevEco', 'toolchain 应保留');
   });
 
@@ -456,13 +454,11 @@ export async function runAll(): Promise<UnitCaseResult[]> {
       fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8'),
     ) as {
       device?: { unlock?: { mode?: string; credential_ref?: string }; target_serial?: string };
-      vision?: { image_input_override?: string };
       toolchain?: { devEcoStudio?: { installPath?: string } };
     };
     assertEq(local.device?.unlock?.mode, 'credential', 'mode 须改为 credential');
     assertEq(local.device?.unlock?.credential_ref, 'maison/device/PHONE-1/v3', 'credential_ref 须写回');
     assertEq(local.device?.target_serial, 'PHONE-1', 'target_serial 须写回');
-    assertEq(local.vision?.image_input_override, 'native_attach', 'vision 须保留（updateLocalConfig 无损）');
     assertEq(local.toolchain?.devEcoStudio?.installPath, 'C:/DevEco', 'toolchain 须保留');
   });
 

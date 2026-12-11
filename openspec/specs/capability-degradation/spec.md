@@ -135,4 +135,3 @@ capability-backed check maps to an active resolved capability and its contract a
 #### Scenario: Pruned capability emits a PASS check
 - **WHEN** a pruned capability emits a same-ID PASS or SKIP check
 - **THEN** the runtime consumption assertion SHALL fail the phase
-

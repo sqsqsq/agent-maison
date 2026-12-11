@@ -57,7 +57,7 @@ function lineIsWhitelisted(fileLabel: string, line: string): boolean {
   if (/LEGACY_(CODING_COMPILE|UT_COMPILE|UT_RUN)_ID/.test(line)) return true;
 
   if (line.includes('framework/profiles/hmos-app/harness/')) {
-    if (fileLabel.endsWith('check-coding.ts') || fileLabel.endsWith('check-ut.ts')) return true;
+    if (fileLabel.endsWith('architecture-checks.ts') || fileLabel.endsWith('check-ut.ts')) return true;
   }
 
   if (fileLabel.endsWith('check-ut.ts') && /ut_hypium_mockkit|MockKit|mockkit_policy|HypiumMockkit/i.test(line)) {
@@ -92,10 +92,10 @@ function scanFile(absPath: string, shortLabel: string): string[] {
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
-    name: 'check-coding.ts / check-ut.ts / framework/skills/**/SKILL.md 不含 plan 列出的宿主专名（白名单行除外）',
+    name: 'architecture-checks.ts / check-ut.ts / framework/skills/**/SKILL.md 不含 plan 列出的宿主专名（白名单行除外）',
     run: () => {
       const targets: string[] = [
-        path.join(HARNESS_SCRIPTS, 'check-coding.ts'),
+        path.join(HARNESS_SCRIPTS, 'utils', 'architecture-checks.ts'),
         path.join(HARNESS_SCRIPTS, 'check-ut.ts'),
         ...listFrameworkSkillMdFiles(),
       ];

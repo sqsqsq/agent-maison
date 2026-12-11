@@ -5,6 +5,7 @@
 Define how AgentMaison exposes framework skills to different AI coding assistants
 via adapter plugins without duplicating skill logic or phase rules.
 ## Requirements
+
 ### Requirement: Each adapter is a self-contained plugin directory
 
 The system SHALL require every adapter to live under `agents/<adapter_name>/` with
@@ -124,17 +125,6 @@ Adapters that currently support external-runner goal execution SHALL retain thei
 #### Scenario: Legacy adapter omits new capability fields
 - **WHEN** an existing adapter is loaded after upgrade
 - **THEN** external-runner behavior SHALL remain available under existing preflight while next/report session handoff is available independently of the new flags and native transport handoff remains disabled
-
-### Requirement: Phase-driven fidelity routing initialization has one flow owner and one implementation
-
-The phase-driven initializer SHALL be owned by `skills/feature/spec` Step 1 (invoked before generating spec.md) and implemented solely by the runner-owned `fidelity-intent-init` CLI wrapping the same `initializeFidelityRouting` used by the goal preflight. Adapter thin entries (cursor/claude/codex slash commands, bridge files, rules) SHALL only pass user input through and direct the agent to the Skill — they MUST NOT initialize routing or write the intent/snapshot artifacts, so every adapter gets identical auto-tiering behavior and the SSOT has a single writer.
-
-Enforcement: `skills/feature/spec/SKILL.md`, `harness/scripts/fidelity-intent-init.ts`, `harness/scripts/utils/goal-preflight.ts`
-
-#### Scenario: adapters do not fork the initialization behavior
-
-- **WHEN** a phase-driven spec session starts from any adapter's thin entry
-- **THEN** routing artifacts are produced only via the Skill-invoked runner-owned CLI, and no adapter-specific entry writes fidelity-intent.json
 
 ### Requirement: usage_capture capability field
 
@@ -347,92 +337,6 @@ Enforcement: `harness/scripts/utils/codex-terminal-events.ts`,
 - **WHEN** a turn contains item-level error records and then emits its `completed` terminal event
 - **THEN** the parser SHALL report completion and SHALL NOT report a terminal failure
 
-### Requirement: Structured stdout envelopes are projected before canary grading
-
-Canary grading SHALL project a structured stdout envelope back to the agent's message text before
-applying line-anchored answer parsing, whenever the adapter's headless stdout is an envelope rather
-than plain text.
-Grading raw envelope bytes with line anchors yields a guaranteed miss and would misreport an adapter
-that actually answered as one that did not answer. The projection dialect SHALL be resolved from the
-adapter identity and its argv-injection conditions, and SHALL return no text when the envelope lacks
-a successful terminal state — in which case the run SHALL decline to grade rather than guess.
-
-Enforcement: `harness/scripts/utils/vision-canary.ts`, `harness/scripts/utils/codex-terminal-events.ts`,
-`harness/scripts/utils/goal-preflight.ts`, `harness/scripts/goal-runner.ts`
-
-#### Scenario: adapter answers the canary inside a JSONL envelope
-
-- **WHEN** the adapter's stdout is JSONL and its agent message contains the canonical answer lines
-- **THEN** grading SHALL project the message text first and SHALL resolve the answer normally
-
-### Requirement: A complete `visual_provider` declaration is the single source of provider support and eligibility
-
-The adapter schema SHALL define an optional `visual_provider` object with the frozen shape
-`{readonly_invoke, image_transport, stdout_envelope, model_replay}`. A declaration is **complete**
-only when every field is present and valid, except that the combination
-`profile_read_only_patch` / `prompt_path` / `final_jsonl` MAY omit `model_replay`
-and SHALL replay the existing frozen `modelBinding` instead of inventing a model flag.
-
-Provider support and provider run-time eligibility SHALL be derived **solely** by scanning that field
-across the adapter catalog. The framework SHALL NOT maintain a TypeScript adapter whitelist, SHALL
-NOT intersect with or subtract from the model-pin adapter set, SHALL NOT infer eligibility from
-adapter kernel family (a Claude-kernel fork without its own declaration is **not** eligible), and
-SHALL NOT keep a hand-written support list in documentation. Help text, interactive prompts, CLI
-validation and runtime routing SHALL all consume the same catalog-derived result.
-
-The ordinary `goal_capability` block SHALL NOT participate in provider eligibility: the complete
-`visual_provider` declaration alone carries the invoke, model-replay, image-transport and
-stdout-envelope contract. An adapter MAY therefore be a provider without being materialized as a
-project adapter and without a usable `goal_capability`.
-
-Eligibility SHALL follow each adapter's currently qualified declaration, including DSH's
-independently verified read-only profile composition. A mechanism id kept in the vocabulary without any adapter claiming it (`ask_mode`,
-`result_json`) SHALL NOT by itself confer eligibility on any adapter.
-
-Each declaration SHALL be admitted only after a real invocation smoke run on the locked CLI version
-proves the declared read-only isolation, model replay and image transport. Where a locked CLI does
-not actually provide the declared isolation, the declaration SHALL NOT be admitted, and the provider
-SHALL NOT fall back to the adapter's project-default configuration.
-
-Enforcement: `agents/adapter-schema.yaml`, `agents/{claude,codex,opencode,deepseek-harness}/adapter.yaml`,
-`harness/scripts/utils/adapter-catalog.ts`, `harness/scripts/utils/visual-provider-invoke.ts`
-
-#### Scenario: DSH visual composition separates model replay from development permissions
-
-- **WHEN** DSH is invoked as a visual provider with a frozen provider, full model ID and native source
-- **THEN** the source patch SHALL precede the fixed visual patch, and precheck and spawn SHALL share the read-only intent
-- **AND** the effective session SHALL be read-only/never with only required reading tools, image offload disabled and automatic compaction disabled
-- **AND** ordinary development invocations SHALL retain their existing full-access contract
-
-#### Scenario: DSH final and image evidence belong to the current invocation
-
-- **WHEN** a DSH visual invocation returns, including a tool error followed by exit zero
-- **THEN** acceptance SHALL require exit zero, the last complete final text and paired successful read_image evidence for every current input image
-- **AND** a missing or malformed last final SHALL NOT reuse an earlier final, and no extra turn_end anchor SHALL be required
-- **AND** the existing identity, image hash, payload and workspace checks SHALL continue to apply
-
-Enforcement: `agents/deepseek-harness/visual-readonly-patch.yaml`, `harness/scripts/utils/agent-invoke.ts`,
-`harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/codex-terminal-events.ts`,
-`harness/tests/unit/visual-provider.unit.test.ts`, `harness/tests/unit/deepseek-harness-adapter.unit.test.ts`
-
-#### Scenario: a Claude-kernel fork is not admitted by family
-
-- **WHEN** an adapter shares the Claude kernel and its argv builders but declares no `visual_provider`
-- **THEN** it SHALL NOT appear in the derived support list and SHALL NOT be accepted as a provider
-
-#### Scenario: eligibility survives an unusable goal capability
-
-- **WHEN** an adapter carries a complete `visual_provider` declaration while its `goal_capability` is
-  missing or invalid
-- **THEN** it SHALL remain an eligible provider, because provider eligibility reads only the
-  `visual_provider` declaration
-
-#### Scenario: the support list has exactly one source
-
-- **WHEN** the support list is rendered into a prompt, a CLI error, or validation logic
-- **THEN** every rendering SHALL come from the catalog scan, and no second enumeration of adapter
-  names SHALL exist in code or documentation
-
 ### Requirement: Goal executors encapsulate agent invocation only
 
 A `GoalPhaseExecutor` SHALL accept an immutable `PhaseExecutionContext` and return a normalized agent invocation result. The detached executor MAY implement adapter spawn, containment, timeout, stdout/stderr, structured events and usage capture; the attended executor MAY implement the existing host callback transport. Neither executor MUST own assessment, runtime fact preparation, harness gate calls, verdict, backtrack, close, handoff policy or event-ledger advancement.
@@ -564,9 +468,9 @@ Enforcement: `agents/adapter-schema.yaml`, `harness/scripts/check-init.ts`, `har
 
 Every framework-dispatched responsibility SHALL replay its frozen provider, complete native model ID and applicable reasoning settings, or wait before a paid request. DSH SHALL load its foreground native model-source layer before the framework patch, remain headless, and validate final --dump-config source metadata without reading/copying credentials. Native auxiliary models SHALL retain foreground behavior. An observable main-model mismatch SHALL cancel the invocation immediately through the existing lifecycle.
 
-DSH startup SHALL capture its exact session/home/profile from the foreground shell, use that session's last request header at launch, and freeze the actual profile source plus a non-secret route identity in the existing model pin. Manual request identifiers remain overrides. A same-path endpoint change SHALL require an authorized selection change. Native records that omit reasoning metadata SHALL not be treated as contradicting an explicit header. OpenCode user messages SHALL read the variant from their native nested model structure. Visual reuse SHALL compare the complete role binding and preserve the original invocation identity.
+DSH startup SHALL capture its exact session/home/profile from the foreground shell, use that session's last request header at launch, and freeze the actual profile source plus a non-secret route identity in the existing model pin. Manual request identifiers remain overrides. A same-path endpoint change SHALL require an authorized selection change. Native records that omit reasoning metadata SHALL not be treated as contradicting an explicit header. OpenCode user messages SHALL read the variant from their native nested model structure.
 
-For native deepseek-official and deepseek-account routes absent from profile provider declarations, DSH SHALL bind the native version, provider, model and effective non-secret endpoint rather than require a synthetic pi-ai declaration. A detached child SHALL consume the captured pin unchanged, even when original model arguments remain present. Visual selection SHALL share the existing authorization decision at birth and rejoin. OpenCode foreground source-location parameters SHALL not alone constitute an explicit model change.
+For native deepseek-official and deepseek-account routes absent from profile provider declarations, DSH SHALL bind the native version, provider, model and effective non-secret endpoint rather than require a synthetic pi-ai declaration. A detached child SHALL consume the captured pin unchanged, even when original model arguments remain present. OpenCode foreground source-location parameters SHALL not alone constitute an explicit model change.
 
 Enforcement: `harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/agent-invoke.ts`
 
@@ -574,7 +478,6 @@ Enforcement: `harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/ag
 
 - **WHEN** the selected volcengine route exists only in the foreground source layer
 - **THEN** headless SHALL compose that layer, validate complete source metadata, and let native MISSING_CREDENTIAL reach the existing hard-failure classifier without trying another model
-
 
 ### Requirement: Adapters share source-bound intake and disclose write-time limits
 
@@ -598,7 +501,6 @@ Enforcement: `harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/ag
 
 > **Enforced by:** 已物化入口、原 guard hook 与原生请求 reader；真实客户端能力证据见 `agents/README.md`，开发夹具不能替代原生结果。
 
-
 ### Requirement: Compact design reuses the adapter intake without claiming new client evidence
 
 adapter 入口 SHALL 消费统一前门派生的起步深度及当前原 request；小型 SHALL 指向同协议短蓝图与后续适用能力，不强建 CU/独立设计质询/独立评审文件，不恢复 lite 或另维护档位表。首次授权蓝图准备 SHALL 使用真实 component-design 上下文，不借 review 假身份。此能力接线 SHALL NOT 扩大任何客户端 hook 的实测结论，CLI/隔离开发通过不代表 Desktop、业务宿主、真机或效率验收通过。
@@ -608,3 +510,14 @@ adapter 入口 SHALL 消费统一前门派生的起步深度及当前原 request
 - **THEN** 入口消费原 request 的短设计和当前验收来源，不新建 Feature/CU 或新执行器；该结果不改变客户端 hook 未测边界
 
 > **Enforced by:** 已物化根入口/Skill 指引、原 design/request 消费者；客户端实证沿 `agents/README.md` 分别记录。
+
+### Requirement: Native independent calls support authorized image inputs
+
+The verifier SHALL use native adapter transport for the authorized original and candidate images. Model and permission selection SHALL follow the original independent call. Adapter return handling SHALL preserve the actual native final result.
+
+Enforcement: `harness/scripts/utils/goal-phase-executor.ts`, `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/utils/codex-terminal-events.ts`
+
+#### Scenario: A current independent device observation includes a screenshot
+
+- **WHEN** an independent call receives a screenshot from a current case
+- **THEN** the adapter can receive the screenshot as an ordinary image attachment or native tool input

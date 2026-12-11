@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { featureFilePath } from '../../config';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { classifyGoalRunsDir } from './goal-runner-phase';
 import { filterAuthoritativeEvents, loadEventsJsonl, resolveEffectiveRunEnd } from './goal-runner-phase';
 import { ChangeUnitArtifact } from './change-unit-model';
 import {

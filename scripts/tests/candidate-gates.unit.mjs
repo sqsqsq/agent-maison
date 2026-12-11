@@ -109,13 +109,33 @@ async function fixture(options = {}) {
     throw new Error(`unexpected command: ${cmd} ${args.join(' ')}`);
   };
   const golden = path.join(temp, 'golden.json');
-  json(golden, { verdict: 'PASS', installed_manifest_sha256: sidecar.inZipManifest.sha256 });
-  return { root, temp, calls, runCommand, golden, sidecar, options,
+  const contract = path.join(temp, 'consumer-contract.json');
+  json(contract, { observations: [{ id: 'sample-observation', source_ref: 'doc/request.md',
+    facts: [{ kind: 'visible_text', text: 'Example page', present: true }] }] });
+  json(golden, { schema_version: '2.0', verdict: 'PASS', feature: 'sample', run_id: 'sample-run',
+    candidate_sha256: hash('product'), contract_sha256: hash(fs.readFileSync(contract)),
+    installed_manifest_sha256: sidecar.inZipManifest.sha256, expected_manifest_sha256: sidecar.inZipManifest.sha256,
+    items: [{ id: 'candidate_binding', verdict: 'PASS' }, { id: 'run_binding', verdict: 'PASS' }, { id: 'sample-observation', verdict: 'PASS' }] });
+  return { root, temp, calls, runCommand, golden, contract, sidecar, options,
     build: () => buildCandidate({ root, runCommand }),
-    promote: (extra = []) => promoteCandidate(['--evaluator-report', golden, ...extra], { root, runCommand }) };
+    promote: (extra = []) => promoteCandidate(['--evaluator-report', golden, '--golden-contract', contract, ...extra], { root, runCommand }) };
 }
 const fullCalls = f => f.calls.filter(call => call.args[1] === 'test');
 const planCalls = f => f.calls.filter(call => call.args[0] === 'scripts/check-plan-version.mjs');
+
+test('晋升要求正式外置契约，并拒绝以较弱契约替代必需观察', async () => {
+  const f = await fixture();
+  await f.build();
+  const weaker = path.join(f.temp, 'weaker-contract.json');
+  json(weaker, { observations: [{ id: 'sample-observation', facts: [{ kind: 'visible_text', text: 'Other page', present: true }] }] });
+  const acceptedReport = readJson(f.golden);
+  json(f.golden, { ...acceptedReport, contract_sha256: hash(fs.readFileSync(weaker)) });
+  await assert.rejects(f.promote, /场外契约摘要不匹配/);
+  await assert.rejects(() => promoteCandidate(['--evaluator-report', f.golden], { root: f.root, runCommand: f.runCommand }), /需要 --golden-contract/);
+  json(f.golden, { ...acceptedReport, items: acceptedReport.items.slice(0, 2) });
+  await assert.rejects(f.promote, /缺少本版评估器/);
+  assert.equal(planCalls(f).length, 0);
+});
 
 test('来源快照子进程 stderr 可见且 stdout 仍为可读 JSON', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-candidate-capture-')); roots.push(temp);
@@ -287,6 +307,12 @@ test('sanitize移除所有开发测试与候选脚本，消费者harness npm tes
   const root = sanitizePackageJson({ scripts }); const harness = sanitizeHarnessPackageJson({ scripts });
   assert.ok(!Object.keys(root.scripts).some(key => /^(?:test:|candidate:|release:)/.test(key)));
   assert.ok(!Object.keys(harness.scripts).some(key => key.startsWith('test:'))); assert.equal(harness.scripts.test, 'npm run check:global');
+});
+
+test('发布件保留实际编译、具名检查和 Goal，不发布退役阶段命令', () => {
+  const { scripts } = sanitizeHarnessPackageJson(readJson(path.join(repo, 'harness/package.json')));
+  for (const name of ['compile', 'check:review', 'check:ut', 'check:testing', 'goal']) assert.ok(scripts[name], name);
+  for (const name of ['check:prd', 'check:design', 'check:spec', 'check:plan', 'check:coding']) assert.ok(!Object.hasOwn(scripts, name), name);
 });
 
 test('release:all真实CLI仍选择npm test完整门禁，先verify/smoke再落fixture正式名', () => {

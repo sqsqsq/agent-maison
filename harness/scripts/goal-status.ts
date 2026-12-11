@@ -8,7 +8,7 @@ import { detectRepoLayout, inferRepoLayout } from '../repo-layout';
 import { loadFrameworkConfig } from '../config';
 import { resolveWorkflowSpec, workflowForExistingRun } from '../workflow-loader';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './utils/goal-manifest';
-import { initialDesignDeliveryLines, projectInitialDesignDelivery } from './utils/initial-design-delivery';
+import { initialDesignDeliveryLines, projectInitialDesignDelivery, readInitialDesignPresentation } from './utils/initial-design-delivery';
 import {
   buildLiveGoalStatusSnapshot,
   formatGoalStatusJson,
@@ -95,10 +95,25 @@ Goal status — progress projection reader
       const result = await waitForGoalStatus({ projectRoot, feature, runId, after: argv.after, timeoutMs, signal: cancel.signal,
         read });
       if (wantJson) console.log(JSON.stringify(result, null, 2));
-      else console.log([`Goal ${result.observation?.feature ?? feature} · run ${result.observation?.run_id ?? runId}`,
-        `等待结果：${result.reason}；状态：${result.observation?.status ?? 'UNKNOWN'}；完成：${result.observation?.complete ?? false}`,
-        result.detail, result.observation?.snapshot.next_action ? `下一步：${result.observation.snapshot.next_action}` : null,
-        result.cursor ? `cursor=${result.cursor}` : null].filter(Boolean).join('\n'));
+      else {
+        const observation = result.observation;
+        const snapshot = observation?.snapshot;
+        const disposition = snapshot && 'kind' in snapshot && snapshot.kind === 'initial_design_delivery'
+          ? snapshot.current_disposition : undefined;
+        const candidate = disposition && 'candidateSha256' in disposition ? disposition.candidateSha256 : undefined;
+        const presentation = observation && disposition && readInitialDesignPresentation(projectRoot, observation.feature, observation.run_id,
+          typeof candidate === 'string' ? candidate : undefined);
+        const wait = presentation ? presentation.wait : undefined;
+        const next = wait?.next ?? (presentation && observation?.stopped ? '在原运行报告核对停止原因及后续条件。'
+          : presentation && presentation.verification && snapshot?.next_action === 'construction'
+          ? '继续独立核验原请求' : snapshot?.next_action);
+        console.log([`Goal ${observation?.feature ?? feature} · run ${observation?.run_id ?? runId}`,
+          `等待结果：${result.reason}；状态：${observation?.status ?? 'UNKNOWN'}；完成：${observation?.complete ?? false}`,
+          ...(wait ? wait.causes.map(cause => `${cause.step}待补：${cause.detail}${cause.owner ? `；负责方 ${cause.owner}` : ''}`
+            + (cause.original ? `；原件 ${cause.original}` : '')) : [result.detail]),
+          next ? `下一步：${next}` : null,
+          result.cursor ? `cursor=${result.cursor}` : null].filter(Boolean).join('\n'));
+      }
       return result.reason === 'read_error' ? 1 : result.reason === 'cancelled' ? 130 : 0;
     } finally {
       process.removeListener('SIGINT', onCancel);
@@ -111,7 +126,7 @@ Goal status — progress projection reader
     if (isInitialDesignManifest(manifest)) {
       const delivery = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       if (wantJson) console.log(JSON.stringify(delivery, null, 2));
-      else console.log(initialDesignDeliveryLines(delivery).join('\n'));
+      else console.log(initialDesignDeliveryLines(delivery, projectRoot).join('\n'));
       return;
     }
     const snapshot = buildLiveGoalStatusSnapshot({

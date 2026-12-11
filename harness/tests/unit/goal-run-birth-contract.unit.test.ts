@@ -31,7 +31,7 @@ import {
 } from '../../scripts/goal-runner';
 import { buildAgentSpawnEnv } from '../../scripts/utils/agent-invoke';
 import { resolveGoalRunBaseline } from '../../scripts/utils/goal-run-baseline';
-import { classifyGoalRunsDir } from '../../scripts/utils/fidelity-shared';
+import { classifyGoalRunsDir } from '../../scripts/utils/goal-runner-phase';
 import { resolveLatestRunId } from '../../scripts/utils/goal-progress';
 import {
   hasGoalExecutionSignal,
@@ -162,7 +162,11 @@ const cases: Array<{ name: string; run: () => void }> = [
         fs.writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
         assert.strictEqual(inspectGoalRunCreation(root, manifest).state, 'creation_incomplete');
         assert.throws(() => assertGoalRunAttachable(root, manifest), /CREATION_INCOMPLETE/);
-        assert(!fs.existsSync(path.join(root, manifest.report_dir, 'events.jsonl')));
+        const eventsPath = path.join(root, manifest.report_dir, 'events.jsonl');
+        assert(!fs.existsSync(eventsPath));
+        fs.writeFileSync(eventsPath, JSON.stringify({ type: 'run_start', run_id: manifest.run_id }) + '\n');
+        assert.strictEqual(inspectGoalRunCreation(root, manifest).state, 'creation_incomplete');
+        assert.strictEqual(resolveGoalRunBaseline(root, manifest.feature, manifest.run_id, { manifest, events: [{ type: 'run_start' }] }).available, false);
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
@@ -190,7 +194,6 @@ const cases: Array<{ name: string; run: () => void }> = [
           currentHash: 'hash',
           birthFields: birth,
           overrides: { 'override-manifest': true, 'override-start': false, 'override-end': false },
-          fidelityTransitionFields: new Set(),
         });
         assert(decision.changedFields.includes('run_base_sha'));
         assert.strictEqual(decision.halt?.classification, 'baseline_corruption_or_tampering');
@@ -198,7 +201,6 @@ const cases: Array<{ name: string; run: () => void }> = [
       const legal = resolveManifestDriftDecision({
         currentFields: { ...birth, requirement: 'explicit updated request' }, currentHash: 'hash', birthFields: birth,
         overrides: { 'override-manifest': true, 'override-start': false, 'override-end': false },
-        fidelityTransitionFields: new Set(),
       });
       assert.strictEqual(legal.rebaseApplied, true);
     },

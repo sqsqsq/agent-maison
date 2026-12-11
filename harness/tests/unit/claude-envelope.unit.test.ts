@@ -7,15 +7,8 @@ import { runUnitCases } from '../utils/unit-cases';
 
 import * as fs from 'fs';
 import * as path from 'path';
-import {
-  collectClaudeImageReadPaths,
-  extractClaudeFinalResultText,
-  extractCursorFinalResultText,
-  parseClaudeInitModel,
-  parseEnvelopeLine,
-} from '../../scripts/utils/claude-envelope';
-import { parseCanaryAnswer, resolveCanaryCacheDecision } from '../../scripts/utils/vision-canary';
-import { FIXTURE_CANARY_KEY } from '../utils/canary-fixture-key';
+import { collectClaudeImageReadPaths, extractClaudeFinalResultText, parseClaudeInitModel, parseEnvelopeLine } from '../../scripts/utils/claude-envelope';
+
 
 export interface UnitCaseResult {
   name: string;
@@ -26,97 +19,7 @@ export interface UnitCaseResult {
 const FIX = path.resolve(__dirname, '..', 'fixtures', 'cc-spec-deadlock');
 const read = (f: string) => fs.readFileSync(path.join(FIX, f), 'utf-8');
 
-/** fixture 答卷键为 canary 固定四色+token；构造与样卷一致的 answerKey 供判卷 */
-const FIXTURE_KEY = {
-  ...FIXTURE_CANARY_KEY,
-  geometry_questions: [
-    { id: 'TOP_LEFT_COLOR', expected_color: 'red' },
-    { id: 'TOP_RIGHT_COLOR', expected_color: 'blue' },
-    { id: 'BOTTOM_LEFT_COLOR', expected_color: 'green' },
-    { id: 'BOTTOM_RIGHT_COLOR', expected_color: 'yellow' },
-  ],
-  text_token: 'K7XQ2',
-} as typeof FIXTURE_CANARY_KEY;
-
-function decide(file: string) {
-  const stdout = read(file);
-  return resolveCanaryCacheDecision({ stdout, exitCode: 0 }, FIXTURE_KEY,
-    parseCanaryAnswer(stdout, FIXTURE_KEY, extractClaudeFinalResultText));
-}
-
 const cases: Array<{ name: string; run: () => void }> = [
-  {
-    name: 'Cursor canary 正文投影使用 result 信封；缺 is_error=false 不猜成功',
-    run: () => {
-      const stdout = read('canary-valid.ndjson');
-      const decideCursor = (raw: string) => resolveCanaryCacheDecision({ stdout: raw, exitCode: 0 }, FIXTURE_KEY,
-        parseCanaryAnswer(raw, FIXTURE_KEY, extractCursorFinalResultText));
-      if (decideCursor(stdout).kind !== 'valid') throw new Error('合法 Cursor result 答卷应可判卷');
-      const incomplete = stdout.split(/\r?\n/).map(line => {
-        const doc = parseEnvelopeLine(line);
-        if (!doc || doc.type !== 'result') return line;
-        delete doc.is_error;
-        return JSON.stringify(doc);
-      }).join('\n');
-      if (decideCursor(incomplete).kind !== 'invalid_answer') throw new Error('Cursor 成功须显式 is_error=false');
-    },
-  },
-  {
-    name: 'envelope: valid stream-json 答卷 → 判卷通过（valid）',
-    run: () => {
-      const d = decide('canary-valid.ndjson');
-      if (d.kind !== 'valid') throw new Error(`kind=${d.kind} detail=${(d as { detail?: string }).detail}`);
-      if (!d.canonicalAnswer.includes('TEXT_TOKEN=K7XQ2')) throw new Error('canonical 缺 token');
-    },
-  },
-  {
-    name: 'envelope: CANNOT_SEE_IMAGE 信封内独立行 → valid + 真盲声明',
-    run: () => {
-      const d = decide('canary-cannot-see.ndjson');
-      if (d.kind !== 'valid') throw new Error(`kind=${d.kind}`);
-      if (d.canonicalAnswer !== 'CANNOT_SEE_IMAGE') throw new Error(`canonical=${d.canonicalAnswer}`);
-    },
-  },
-  {
-    name: 'envelope: 残卷（无终态 result）→ invalid_answer fail-closed',
-    run: () => {
-      const d = decide('canary-truncated.ndjson');
-      if (d.kind !== 'invalid_answer') throw new Error(`kind=${d.kind}`);
-      if (!/结构化 stdout 无可用终稿/.test((d as { detail: string }).detail)) throw new Error('detail 未说明信封归一失败');
-    },
-  },
-  {
-    name: 'envelope: 多 result → 末次合法者胜出',
-    run: () => {
-      const d = decide('canary-multi-result.ndjson');
-      if (d.kind !== 'valid') throw new Error(`kind=${d.kind}`);
-      if (!d.canonicalAnswer.includes('TOP_LEFT_COLOR=red')) throw new Error('未取末次 result');
-    },
-  },
-  {
-    name: 'envelope: 错误 result 含答题键 → 不判卷（invalid_answer）',
-    run: () => {
-      const d = decide('canary-error-with-keys.ndjson');
-      if (d.kind !== 'invalid_answer') throw new Error(`kind=${d.kind}——错误 result 被判卷=白名单失守`);
-    },
-  },
-  {
-    name: 'envelope: 非 structured 纯文本旧格式回归不破',
-    run: () => {
-      const plain = 'TOP_LEFT_COLOR=red\nTOP_RIGHT_COLOR=blue\nBOTTOM_LEFT_COLOR=green\nBOTTOM_RIGHT_COLOR=yellow\nTEXT_TOKEN=K7XQ2\n';
-      const d = resolveCanaryCacheDecision({ stdout: plain, exitCode: 0 }, FIXTURE_KEY);
-      if (d.kind !== 'valid') throw new Error(`kind=${d.kind}`);
-    },
-  },
-  {
-    name: 'envelope: structured 标志下纯文本（无信封）→ fail-closed 不误放',
-    run: () => {
-      const plain = 'TOP_LEFT_COLOR=red\nTEXT_TOKEN=K7XQ2\n';
-      const d = resolveCanaryCacheDecision({ stdout: plain, exitCode: 0 }, FIXTURE_KEY,
-        parseCanaryAnswer(plain, FIXTURE_KEY, extractClaudeFinalResultText));
-      if (d.kind !== 'invalid_answer') throw new Error(`kind=${d.kind}`);
-    },
-  },
   {
     name: 'extractClaudeFinalResultText: stderr 插行破坏的信封行被跳过',
     run: () => {

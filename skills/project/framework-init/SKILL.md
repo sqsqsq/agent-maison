@@ -91,7 +91,6 @@ cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
 | 物化 adapter 清单 | `init.materialized_adapters`（多选 checkbox） | `materialized_adapters[]` |
 | paths 覆盖（可选） | 仅当实例目录结构偏离默认 | `paths` 子集 |
 | `project_scale`（可选） | `init.project_scale`——catalog 模块数 ≤3 时建议 `small`（术语消歧降为一次性确认、module-graph 默认禁用），用户确认后写入；红线不受影响 | `project_scale` / `phases_disabled` |
-| `spec`（可选） | opt-in，见 [spec-harness-options](prompts/spec-harness-options.md) | `spec` 段（Visual Handoff 等；legacy `prd` 段 init UPDATE 会自动迁移） |
 
 **由 builder 自动注入（勿写入 payload）**：`schema_version`、`state_machine.*`、`toolchain.hvigor.*`、`active_workflow`、`lifecycle_hooks_enabled`、默认 `paths.*`（未覆盖项）、profile-owned `tools.*`（仅 hmos-app 等 profile 的 config-defaults）。参考 [framework.config.template.json](../../../templates/framework.config.template.json) 作对照，非手写清单。
 
@@ -170,7 +169,7 @@ cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
   --materialized-adapters <S2 多选结果逗号分隔>
 ```
 
-内部自动 probe → 临时上下文 → preflight → `executeInitPlan`；**不创建外部 OS staging 目录**，stdout 即 S4 摘要（无需额外 CLI 调用）。
+内部自动探测、预检并执行，stdout 即 S4 摘要。逐文件探测默认使用本轮清单首项，也可用清单中的 `--adapter <名称>` 指定。执行使用计划记录的模板归属，批量同步只写本轮选中的包。
 
 > 通用方式中的 `<abs-temp-dir>` = S2 写入的 OS 临时目录绝对路径（见 S2.2 第 4 步）。须用绝对路径，因 shell cwd 在 `framework/harness`。
 

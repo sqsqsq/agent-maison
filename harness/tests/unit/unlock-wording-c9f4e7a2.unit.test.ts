@@ -39,16 +39,10 @@ function absoluteOldPhraseMatches(normalized: string): string[] {
   return ABSOLUTE_OLD_PHRASES.filter((o) => normalized.includes(normalize(o)));
 }
 
-/** 8 处生产出口：文件 + 新语义锚点（旧绝对句"框架不会尝试任何口令/框架不会替你解锁设备"须不在） */
+/** 仍在使用的生产出口：文件 + 新语义锚点（旧绝对句"框架不会尝试任何口令/框架不会替你解锁设备"须不在） */
 const EXITS: Array<{ rel: string; anchor: string; count?: number }> = [
   // ① goal-runner 笼统尾句：**删除**——旧句不在即达标（anchor 置空，仅做缺席校验）
   { rel: 'harness/scripts/goal-phase-runtime.ts', anchor: '' },
-  // ② upstream-verdict-gate：保留「请人解锁真机」短语、前提改为不排他
-  { rel: 'harness/scripts/utils/upstream-verdict-gate.ts', anchor: '请人解锁真机并保持前台' },
-  // ③ check-testing L1655
-  { rel: 'harness/scripts/check-testing.ts', anchor: '框架不会猜测或枚举未登记的口令' },
-  // ④ check-testing L2510 条件式：自动恢复未完成 + 稍后重试或重新登记
-  { rel: 'harness/scripts/check-testing.ts', anchor: '自动恢复未完成' },
   // ⑤ device-runtime-recovery L90
   { rel: 'harness/scripts/utils/device-runtime-recovery.ts', anchor: '框架不会猜测或枚举未登记的口令' },
   // ⑥⑦ hdc-runner L1333 / L1347（preReady.blocked：前面 note 已给具体原因，尾句用通用式）
@@ -115,7 +109,7 @@ export function runAll(): UnitCaseResult[] {
     } finally { endUnitCase(); }
   };
 
-  run('t3 8 处出口：新语义锚点在位、旧绝对句不在', () => {
+  run('t3 生产出口：新语义锚点在位、旧绝对句不在', () => {
     for (const e of EXITS) {
       const text = read(e.rel);
       if (e.anchor) {
@@ -131,16 +125,10 @@ export function runAll(): UnitCaseResult[] {
       const old = absoluteOldPhraseMatches(normalize(text));
       if (old.length > 0) throw new Error(`${e.rel} 仍含旧绝对句：${old.join('、')}`);
     }
-    // ④ 条件式出口：既不能断言 burn、也不能断言「框架不会尝试任何口令」
-    const ct = read('harness/scripts/check-testing.ts');
-    if (!/稍后重试或重新登记/.test(ct)) throw new Error('check-testing 条件式出口缺「稍后重试或重新登记」出路');
+
   });
 
-  run('spec MUST 措辞：upstream-verdict-gate 保留「请人解锁真机」与「不要尝试自行解锁设备」红线', () => {
-    const text = read('harness/scripts/utils/upstream-verdict-gate.ts');
-    if (!text.includes('请人解锁真机')) throw new Error('upstream-verdict-gate 须保留「请人解锁真机」（spec MUST 要求）');
-    if (!text.includes('不要尝试自行解锁设备')) throw new Error('upstream-verdict-gate 须保留「不要尝试自行解锁设备」红线');
-  });
+
 
   run('发布/运行时路径 grep 清零：无「框架不会尝试任何口令」「框架不会替你解锁设备」及无条件 burn 断言', () => {
     const offenders: string[] = [];

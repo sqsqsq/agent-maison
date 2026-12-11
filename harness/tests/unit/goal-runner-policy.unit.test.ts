@@ -49,21 +49,19 @@ const workflow = loadWorkflowSpec(FRAMEWORK_ROOT, 'spec-driven');
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
-    name: 'resolveAutoChain: prd→testing default',
+    name: 'resolveAutoChain orders current coding and check capabilities',
     run: () => {
-      const chain = resolveAutoChain(workflow, 'spec', 'testing');
-      assert(chain[0] === 'spec', 'starts prd');
+      const chain = resolveAutoChain(workflow, 'coding', 'testing');
+      assert(chain[0] === 'coding', 'starts coding');
       assert(chain[chain.length - 1] === 'testing', 'ends testing');
       assert(chain.includes('ut'), 'includes ut');
     },
   },
   {
-    name: 'resolveAutoChain: design→ut mid-range',
+    name: 'resolveAutoChain limits an explicit review through UT range',
     run: () => {
-      const chain = resolveAutoChain(workflow, 'plan', 'ut');
-      assert(!chain.includes('spec'), 'excludes prd');
-      assert(chain.includes('coding'), 'includes coding');
-      assert(chain[chain.length - 1] === 'ut', 'ends ut');
+      const chain = resolveAutoChain(workflow, 'review', 'ut');
+      assert(JSON.stringify(chain) === JSON.stringify(['review', 'ut']), JSON.stringify(chain));
     },
   },
   {

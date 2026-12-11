@@ -779,6 +779,18 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assertEq(b.calls.inputs[0]?.configuredSerial, 'env-phone', 'env 指定的目标须覆盖 config，避免目标分裂');
   });
 
+  await run(results, 'a signed verification device disables fallback and cannot be switched by resumed environment', async () => {
+    const b = entryBench({ input: { configuredSerial: 'other-device', emulatorFallback: 'managed' } });
+    const ready = await runPhaseEntryDeviceGate({ ...b.args, exactTarget: 'dev-1', env: {} });
+    assertEq(ready.env?.HARNESS_HDC_TARGET, 'dev-1', 'the verified device becomes the only target');
+    assertEq(b.calls.inputs[0]?.configuredSerial, 'dev-1', 'the signed target wins over mutable local configuration');
+    assertEq(b.calls.inputs[0]?.emulatorFallback, 'disabled', 'readiness cannot even start a fallback');
+    const resumed = await runPhaseEntryDeviceGate({ ...b.args, exactTarget: 'dev-1',
+      env: { HARNESS_HDC_TARGET: 'other-device', MAISON_DEVICE_ATTEMPT_FROZEN: '1' } });
+    assertEq(resumed.ok, false, 'a resumed process cannot substitute another device');
+    assertEq(b.calls.ensure, 1, 'a conflicting resume must not touch the second device');
+  });
+
   await run(results, 't2 未设 env 时用 config/单台在线的解析结果，并产出 deviceEnvFor 完整片段', async () => {
     const b = entryBench({ input: { configuredSerial: 'config-phone' } });
     const d = await runPhaseEntryDeviceGate({ ...b.args, env: {}, sessionId: 'sess-entry' });
@@ -861,88 +873,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     assertEq(withFallback.env?.MAISON_DEVICE_TARGET_KIND, 'emulator', '降级目标分类为 emulator');
   });
 
-  await run(results, 't2 harness-runner 接线：需设备 phase 才起门 / 冻结不二次处理 / env 已设不覆盖', async () => {
-    const fsMod = await import('fs');
-    const pathMod = await import('path');
-    const src = fsMod.readFileSync(pathMod.join(__dirname, '..', '..', 'harness-runner.ts'), 'utf-8');
-    assert(
-      /phaseRequiresDevice\(phase, resolvedProfile\)/.test(src),
-      '入口门须由 phaseRequiresDevice 派生（不得硬编码 phase 名）',
-    );
-    assert(/await applyPhaseEntryDeviceGate\(/.test(src), '须调用入口门（经共享 helper）');
-    // 门必须排在 Step 2（脚本 harness=设备操作发生地）之前
-    const gateIdx = src.indexOf('applyPhaseEntryDeviceGate(');
-    const stepTwoIdx = src.indexOf("console.log('\\n🔧 Step 2");
-    assert(gateIdx > 0 && stepTwoIdx > 0, '两个锚点都须存在');
-    assert(gateIdx < stepTwoIdx, '设备前置必须排在 Step 2 脚本 harness 之前（任何设备操作之前）');
-    // env 注入与托管回收登记随 helper 一起下沉（c7d2a9e4 D1）：接线钉改钉 helper 源码，
-    // 顺序与"无论 ok 与否都先登记"的行为由本文件的 D1 helper 行为用例验证。
-    const helperSrc = fsMod.readFileSync(
-      pathMod.join(__dirname, '..', '..', 'scripts', 'utils', 'device-readiness-gate.ts'),
-      'utf-8',
-    );
-    assert(
-      /applyFrozenDeviceEnv\(env, decision\.env\)/.test(helperSrc),
-      'env 注入须走 applyFrozenDeviceEnv（原子整组，不得逐键"不存在才写"）',
-    );
-    assert(
-      !/if \(!(?:proc)?[Ee]nv\[k\]\) (?:proc)?[Ee]nv\[k\] = v/.test(helperSrc),
-      '不得逐键"不存在才写"——那会把陈旧的冻结上下文留在 env 里',
-    );
-    assert(src.includes('deviceConclusionCap = buildTestingTargetKindCap(phase, target);'),
-      '延迟就绪的实际 onTarget caller 须更新 testing 封顶');
-    assert(src.includes('deviceConclusionCap = buildTestingTargetKindCap(phase, selected.target);'),
-      '只读选择的实际 selected caller 须建立 testing 封顶');
-    const readiness = require('../../scripts/utils/device-readiness-gate') as typeof import('../../scripts/utils/device-readiness-gate');
-    const { prepareHarnessDeviceExecution } = require('../../harness-runner') as typeof import('../../harness-runner');
-    const originalGate = readiness.applyPhaseEntryDeviceGate;
-    try {
-      for (const deferred of [false, true]) for (const phase of ['testing', 'ut']) {
-        for (const targetKind of ['emulator', 'unknown', 'physical'] as const) {
-          const target = { serial: `${targetKind}-fixture`, targetKind };
-          (readiness as { applyPhaseEntryDeviceGate: typeof originalGate }).applyPhaseEntryDeviceGate = async () => ({ ok: true, notes: [], target });
-          let cap: ReturnType<typeof buildTestingTargetKindCap>;
-          let delivered = 0;
-          const failure = await prepareHarnessDeviceExecution({ projectRoot: '/tmp/x', phase, deferred, onTarget: selected => {
-            delivered++;
-            cap = buildTestingTargetKindCap(phase, selected);
-          } });
-          assertEq(failure, undefined, '就绪成功不应制造设备失败');
-          assertEq(delivered, 1, '原门与延迟门均须交回实际目标');
-          assertEq(Boolean(cap!), phase === 'testing' && targetKind !== 'physical', `${phase}/${targetKind}/deferred=${deferred} 封顶一致`);
-          if (cap!) {
-            assertEq(cap.status, 'FAIL', '非真机 testing 不得整体通过');
-            assertEq(cap.id, 'device_target_kind_caps_testing', '沿用既有封顶检查');
-            assert(cap.details.includes(target.serial), '封顶须绑定实际使用目标');
-          }
-        }
-      }
-    } finally { readiness.applyPhaseEntryDeviceGate = originalGate; }
-    assert(
-      /if \(deviceConclusionCap\) checks\.push\(deviceConclusionCap\)/.test(src),
-      '封顶结果须入 checks 账（参与 violations/报告/退出码），否则等于没封',
-    );
-    // 托管实例必须注册回收（登记点在 helper 内，且早于任何返回——见 D1 helper 行为用例）
-    assert(
-      /registerManagedDeviceCleanup\b/.test(helperSrc) && /reclaimManagedDevice\(/.test(helperSrc),
-      '托管模拟器须注册退出回收，否则进程泄漏',
-    );
-    assert(
-      !/registerManagedDeviceCleanup\b/.test(src),
-      'harness-runner 不得再自己抄一份回收登记（纪律只留一处）',
-    );
-    // 编译跳过 flag 不得用来免除设备门：UT 的真机执行只受 HARNESS_SKIP_HVIGOR_TEST 控制，
-    // testing 更完全不认这个编译 flag——用它让路等于门形同虚设。
-    assert(
-      !/HARNESS_SKIP_HVIGOR\b/.test(src),
-      'harness-runner 不得用 HARNESS_SKIP_HVIGOR 免除设备门（它只跳过编译，装机/跑机照旧）',
-    );
-    // 执行失败与 unset 须走不同出口
-    assert(
-      /设备策略检查执行失败/.test(src),
-      '策略检查执行失败须与 device_policy_unset 分开报告（不得引导重新登记）',
-    );
-  });
+
 
   await run(results, 't2-fix P0 冻结上下文整组原子注入：陈旧 CREDENTIAL_REF 必须被删除（manual 策略不得自动输 PIN）', async () => {
     // 事故形态：进程继承了上一次/别处的 MAISON_DEVICE_CREDENTIAL_REF，本次策略是 manual

@@ -36,7 +36,7 @@ import {
   probeInitTaskPlan,
   type InitTaskPlan,
 } from '../../scripts/utils/init-task-planner';
-import type { InitExecutionContext } from '../../scripts/utils/init-task-executor';
+import { executeInitTask, preflightValidateHooksConfigTargets, type InitExecutionContext } from '../../scripts/utils/init-task-executor';
 
 const HARNESS_ROOT = path.join(__dirname, '../..');
 
@@ -1127,7 +1127,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         generated_at: new Date().toISOString(),
         tasks: [
           {
-            id: 'materialize-entry-file',
+            id: 'materialize-adapter-file:AGENTS.md',
             title: 'CLAUDE.md',
             category: 'adapter-entry',
             scope: 'project',
@@ -1139,14 +1139,14 @@ const cases: Array<{ name: string; run: () => void }> = [
           },
         ],
       };
-      const decision = projectDecision(plan, [{ task_id: 'materialize-entry-file', action: 'skip' }]);
+      const decision = projectDecision(plan, [{ task_id: 'materialize-adapter-file:AGENTS.md', action: 'skip' }]);
       const log = executeInitPlan({
         projectRoot: mkTmp(),
         harnessRoot: HARNESS_ROOT,
         plan,
         decision,
       });
-      const entry = log.entries.find(e => e.task_id === 'materialize-entry-file');
+      const entry = log.entries.find(e => e.task_id === 'materialize-adapter-file:AGENTS.md');
       assert.strictEqual(entry?.status, 'skipped');
       assert.strictEqual(entry?.reason, 'satisfied');
       assert.strictEqual(entry?.message, '已满足，跳过');
@@ -1326,6 +1326,65 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert(validation.error.includes('materialize-adapter:evil'));
       }
       fs.rmSync(root, { recursive: true, force: true });
+    },
+  },
+  {
+    name: 'selected adapter owns per-file CREATE and UPDATE tasks even when the existing or preferred adapter differs',
+    run: () => {
+      for (const update of [false, true]) {
+        const root = mkTmp();
+        try {
+          const config = { ...validConfigWritePayload(), project_profile: { name: 'generic' }, materialized_adapters: ['generic', 'deepseek-harness'] };
+          if (update) fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify(config));
+          const preserved = path.join(root, '.agents', 'skills', 'goal-mode', 'SKILL.md');
+          const dsh = path.join(root, '.dsh', 'skills', 'goal-mode', 'SKILL.md');
+          fs.mkdirSync(path.dirname(preserved), { recursive: true });
+          fs.writeFileSync(preserved, '# User-owned generic entry\n');
+          if (update) {
+            fs.mkdirSync(path.dirname(dsh), { recursive: true });
+            fs.writeFileSync(dsh, '# Previously rendered DSH entry\n');
+          }
+          const materializedAdapters = ['deepseek-harness'];
+          const { plan, staleMaterializeTaskIds } = prepareInitExecutionPlanWithStaleIds({ projectRoot: root, scope: 'project' }, { materializedAdapters });
+          assert(staleMaterializeTaskIds.includes('materialize-adapter-file:.agents/skills/goal-mode/SKILL.md'));
+          assert(!plan.tasks.some(task => task.target_path?.startsWith('.agents/')));
+          const task = plan.tasks.find(candidate => candidate.target_path === '.dsh/skills/goal-mode/SKILL.md');
+          assert.equal(task?.params?.adapter, 'deepseek-harness');
+          assert(task);
+          assert.equal(executeInitTask(task, update ? 'overwrite' : 'run', { projectRoot: root, harnessRoot: HARNESS_ROOT, plan,
+            adapterName: 'generic', materializedAdapters }).file_results?.[0].effect, update ? 'updated' : 'created');
+          assert.match(fs.readFileSync(dsh, 'utf8'), /framework\/skills\/.*goal-mode/);
+          assert.equal(fs.readFileSync(preserved, 'utf8'), '# User-owned generic entry\n');
+          if (update) {
+            const batch = prepareInitExecutionPlan({ projectRoot: root, scope: 'project', adapter: 'deepseek-harness' },
+              { materializedAdapters: ['generic', 'deepseek-harness'] });
+            assert.equal(batch.tasks.find(candidate => candidate.target_path === '.dsh/skills/goal-mode/SKILL.md')?.params?.adapter, 'deepseek-harness');
+            assert(batch.tasks.some(candidate => candidate.id === 'materialize-adapter:generic'));
+          }
+        } finally {
+          clearFrameworkConfigCache();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      }
+    },
+  },
+  {
+    name: 'UPDATE hook preflight follows the selected write set and preserves unselected user files',
+    run: () => {
+      const root = mkTmp();
+      try {
+        fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ ...validConfigWritePayload(), materialized_adapters: ['cursor', 'deepseek-harness'] }));
+        const hooks = path.join(root, '.cursor', 'hooks.json');
+        fs.mkdirSync(path.dirname(hooks), { recursive: true });
+        fs.writeFileSync(hooks, '{user-owned invalid json');
+        assert.deepEqual(preflightValidateHooksConfigTargets(root, { materializedAdapters: ['deepseek-harness'] }), []);
+        const problems = preflightValidateHooksConfigTargets(root, { materializedAdapters: ['deepseek-harness', 'cursor'] });
+        assert(problems.some(problem => problem.adapterName === 'cursor' && problem.targetRel === '.cursor/hooks.json'));
+        assert.equal(fs.readFileSync(hooks, 'utf8'), '{user-owned invalid json');
+      } finally {
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     },
   },
   {

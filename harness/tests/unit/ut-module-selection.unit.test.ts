@@ -594,17 +594,6 @@ function testFailedBuildNeverEntersCollector(): void {
   }
 }
 
-// check-ut.ts 的接线：**一个** collector 按次创建，同时传给 build 与 test 两侧。
-function testCheckUtPassesOneCollectorToBothStages(): void {
-  const src = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'harness', 'scripts', 'check-ut.ts'), 'utf-8');
-  assert(
-    (src.match(/const utBuilds = new Map<string, unknown>\(\);/g) ?? []).length === 1,
-    'check-ut 必须按次创建恰一个 collector',
-  );
-  assert(/featureNewUtFiles,\s*\n\s*utBuilds,\s*\n\s*partition,/.test(src), 'collector 和原分区诊断必须传给 checkUtHvigorBuild');
-  assert(/checkUtHvigorTest\(ctx, runScope, targetCases, utBuilds, partition\)/.test(src), 'collector 和原分区诊断必须传给 checkUtHvigorTest');
-}
-
 // ---------------------------------------------------------------------------
 // V4 / V4b / V5 / V6 / V6b / V11②（plan 5e1c7a93 D2）：UT 同键复用的生产路径。
 // 复用轮的判据落在进程边界：**装机与执行的 hdc spawn 为 0**（身份探针允许非零）。
@@ -925,12 +914,6 @@ async function testOriginalModuleDeclarationDiagnostics(): Promise<void> {
     const firstRun = (await checkUtHvigorTest(fx.ctx, missing.scoped, [], undefined, missing))[0];
     for (const check of [first, firstRun]) assert(check.status === 'FAIL' && check.details.includes('contracts.modules 缺少 name/package_path')
       && check.details.includes('scope-path-not-discovered:' + scoped[0].path), 'existing tests with omitted declarations must carry the original scope diagnostics');
-    const checker = require('../../scripts/check-ut').default as typeof import('../../scripts/check-ut').default;
-    const unbound = await checker.check({ ...fx.ctx, subject: 'feature', resolvedInputs: { values: {
-      contracts: { state: 'invalid', detail: 'input binding stale; return to scope owner' },
-    } } } as unknown as import('../../scripts/utils/types').CheckContext<'feature'>);
-    assert(unbound[0]?.status === 'SKIP' && unbound[0].details.includes('未执行模块发现、编译、运行')
-      && unbound[0].details.includes('input binding stale'), 'the original checker still stops before discovery when its frozen construction binding is stale');
     assert(!boundary.spawns.hvigor.length && !boundary.spawns.aaTest.length && !boundary.spawns.probe.length, 'module selection failure never starts tool/device preparation');
     fx.ctx.featureSpec.contracts!.modules = original.filter(module => module.name === 'Phone');
     const wrong = partition();
@@ -1001,7 +984,6 @@ export async function runAll(): Promise<UnitCaseResult[]> {
     { name: 'V3a HARNESS_SKIP_HVIGOR=1 正式编排：ut.run 零 dispatch、hvigor/hdc 零 spawn', fn: testV3aSkipEnvShortCircuit },
     { name: 'V11① 无 collector 路径：prebuild 缺席且不参与同键复用', fn: testV11NoCollectorNoReuse },
     { name: '失败出包不得进 collector（不把跳过/失败洗成构建成功）', fn: testFailedBuildNeverEntersCollector },
-    { name: 'check-ut 接线：一个 collector 同时传给 build 与 test', fn: testCheckUtPassesOneCollectorToBothStages },
     { name: 'V4/V5 UT 同键复用：输入不变零装机零执行；HAP 变 / --force-device 真跑', fn: testV4V5SameKeyReuse },
     { name: 'V4b 整轮键：只改次模块也整轮真跑（不半复用）', fn: testV4bWholeRoundKey },
     { name: 'V11② 源码变 → 重新出包 → 键变 → 真跑（spawn 边界可证的那一半）', fn: testV11bRecompileOnSourceChange },

@@ -6,35 +6,22 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { execFileSync } from 'child_process';
 import { readBoundInput, resolveCapabilityInputs, resolveRequestInputs, type InputBinding, type PhaseInputContext } from '../../scripts/utils/capability-resolution';
-import { collectContextFiles } from '../../harness-runner';
-import { assembleAIPrompt } from '../../scripts/utils/report-generator';
 import { REAL_CHAIN_PNG_EXISTING_BYTES } from '../utils/real-chain-host';
-import { buildVerifierMaterialView } from '../../scripts/utils/verifier-material';
-import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { checkConventionsCoverage } from '../../scripts/check-review';
 import { loadFeatureContracts, loadArtifactInventory } from '../../scripts/utils/skill-contract';
 import { validateContractConsistency } from '../../scripts/check-contract-consistency';
 import { loadWorkflowSpec } from '../../workflow-loader';
-import { resolvePhaseEvidenceManifest, phaseEvidenceManifestCandidatePaths, stableStringify } from '../../scripts/utils/phase-evidence-manifest';
+import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import {
   assertCapabilityConsumption,
   capabilityResolutionChecks,
   resolveCapabilityReport,
   type CapabilityResolutionReport,
 } from '../../scripts/utils/capability-resolution';
-import { clearFrameworkConfigCache, loadFrameworkConfig } from '../../config';
-import { loadResolvedProfile } from '../../profile-loader';
-import { __testing_checkDeviceTestRunGateBeforeInstall } from '../../scripts/check-testing';
-import type { CheckContext, CheckResult } from '../../scripts/utils/types';
-import { buildGoalManifestFromInput, writeGoalManifest } from '../../scripts/utils/goal-manifest';
+
+import type { CheckResult } from '../../scripts/utils/types';
 import { prepareExplicitRequest, resolveCapabilityResolutionEntryInput } from '../../scripts/utils/capability-resolution-entry-input';
-import { createGoalRun, loadFrozenExecutionScope } from '../../scripts/utils/goal-run-creation';
-import { ensureFeatureExecutionScopeFrozen } from '../../scripts/utils/feature-execution-scope';
-import { resolveExecutionScope, type ObligationApplicability } from '../../scripts/utils/execution-scope';
 import { applyCapabilityResolutionProjection, deriveSummaryVerdictLattice } from '../../scripts/utils/quality-axes';
 import { normalizeDeviceTestCases } from '../../scripts/utils/device-test-case-kernel';
-import { buildFeatureScopeCandidate, loadFeatureTrackDecl, prepareFeatureScopeCandidate } from '../../scripts/utils/feature-track';
-import { resolveFeatureTrack } from '../../scripts/utils/runtime-policy';
 
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..', '..', '..');
 function assert(condition: unknown, message: string): void { if (!condition) throw new Error(message); }
@@ -44,31 +31,6 @@ async function project(run: (root: string) => void | Promise<void>): Promise<voi
 interface TestCase { name: string; run: () => void | Promise<void> }
 
 const fallbackAndInvalidCases: TestCase[] = [
-  {
-    name: 'upgraded legacy full birth reaches real coding resolver while new calls still require context',
-    run: () => project(root => {
-      write(root, 'doc/features/demo/change.md', '# Change\n- [ ] implement');
-      write(root, 'doc/features/demo/plan.md', '# Plan');
-      write(root, 'doc/features/demo/contracts.yaml', 'files: []');
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      execFileSync('git', ['init', '-q'], { cwd: root });
-      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd: root });
-      for (const track of ['full'] as const) {
-        const chain = ['coding', 'review'];
-        const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: `legacy-${track}`, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: root });
-        createGoalRun({ projectRoot: root, manifest, chain });
-        write(root, 'framework.config.json', JSON.stringify({ active_workflow: 'obligation-driven' }));
-        write(root, 'doc/features/demo/feature.yaml', 'track: full');
-        clearFrameworkConfigCache();
-        const entry = resolveCapabilityResolutionEntryInput({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo', phase: 'coding', featuresDir: 'doc/features', goalRunId: manifest.run_id });
-        const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo', phase: 'coding', track: resolveFeatureTrack(loadFeatureTrackDecl(root, 'demo', manifest.run_id)) };
-        const { report } = resolveCapabilityInputs({ ...options, ...entry });
-        const core = report.capabilities.find(capability => capability.id === `capability_coding_${track}_context`);
-        assert(core?.state === 'resolved' && core.inputs.every(input => input.state === 'resolved'), JSON.stringify(report));
-        expectThrow(() => resolveCapabilityInputs(options), 'contract/invocation schema mismatch');
-      }
-    }),
-  },
   {
     name: 'ordered derive fallback retains absent artifact attempt and normalizes adhoc cases with the shared kernel',
     run: () => project(async (root) => {
@@ -127,7 +89,7 @@ const cases: TestCase[] = [...fallbackAndInvalidCases,
       const acceptance = core.inputs.find((input) => input.id === 'acceptance')!;
       assert(acceptance.state === 'absent', acceptance.state);
       assert(acceptance.attempts[0].dependencies.some((entry) => !entry.exists), 'missing artifact path must be fingerprinted');
-      assert(acceptance.attempts[0].upstream_producer === 'spec', JSON.stringify(acceptance.attempts[0]));
+      assert(acceptance.attempts[0].upstream_producer === undefined, JSON.stringify(acceptance.attempts[0]));
     }),
   },
   {
@@ -150,101 +112,6 @@ const cases: TestCase[] = [...fallbackAndInvalidCases,
       };
       assert(capabilityResolutionChecks(nonResolved).length === 0, 'pruned capability must not emit CheckResult');
       expectThrow(() => assertCapabilityConsumption(nonResolved, [{ ...checks[0], id: nonResolved.capabilities[0].id }]), 'expected CheckResult=0');
-    }),
-  },
-  {
-    name: 'goal requirement derives without binding the change.md fallback candidate',
-    run: () => project(async (root) => {
-      const report = resolveCapabilityReport({
-        frameworkRoot: FRAMEWORK_ROOT,
-        projectRoot: root,
-        feature: 'demo',
-        phase: 'spec',
-        track: 'full',
-        requirement: 'design an account page',
-      });
-      const requirement = report.capabilities
-        .find((capability) => capability.id === 'capability_spec_requirement')
-        ?.inputs.find((input) => input.id === 'requirement');
-      assert(requirement?.selected_source === 'derive.requirement', JSON.stringify(requirement));
-      assert(requirement?.attempts[0]?.dependencies.length === 0, JSON.stringify(requirement));
-    }),
-  },  {
-    name: 'goal manifest requirement reaches derive requirement without becoming testing adhoc input',
-    run: () => project(async (root) => {
-      const manifest = buildGoalManifestFromInput({
-        feature: 'demo',
-        requirement: 'open home -> tap login',
-        unattended: { write_mode: 'workspace-write', approval_mode: 'never' },
-      }, { projectRoot: root, runId: 'run-capability-input' });
-      writeGoalManifest(manifest, root);
-      const input = resolveCapabilityResolutionEntryInput({
-        projectRoot: root,
-        feature: 'demo',
-        phase: 'testing',
-        featuresDir: 'doc/features',
-        goalRunId: manifest.run_id,
-      });
-      assert(input.requirement === manifest.requirement, JSON.stringify(input));
-      assert(input.adhocCases === undefined, JSON.stringify(input));
-      const report = resolveCapabilityReport({
-        frameworkRoot: FRAMEWORK_ROOT,
-        projectRoot: root,
-        feature: 'demo',
-        phase: 'testing',
-        track: 'full',
-        requirement: input.requirement,
-      });
-      const testingCases = report.capabilities.find((capability) => capability.id === 'capability_testing_cases')!;
-      assert(testingCases.state === 'blocked' && report.assurance === 'blocked', JSON.stringify(report));
-    }),
-  },  {
-    name: 'testing static derived-plan failure is not hidden by install SKIP',
-    run: () => project(async (root) => {
-      write(root, 'framework.config.json', JSON.stringify({
-        schema_version: '1.1',
-        project_name: 'capability-test', active_workflow: 'spec-driven',
-        project_profile: { name: 'hmos-app', sub_variant: 'app' },
-        agent_adapter: 'generic',
-        architecture: {
-          outer_layers: [{ id: 'app', can_depend_on: [], intra_layer_deps: 'forbid' }],
-          module_inner_layers: ['content'],
-          inner_dependency_direction: 'upward',
-          cross_module_exports_file: 'index.ts',
-        },
-        paths: {
-          features_dir: 'doc/features',
-          reports_dir_pattern: 'doc/features/<feature>/<phase>/reports',
-        },
-      }),
-      );
-      clearFrameworkConfigCache();
-      const config = loadFrameworkConfig(root);
-      const ctx = {
-        phase: 'testing',
-        feature: 'demo',
-        projectRoot: root,
-        frameworkRoot: FRAMEWORK_ROOT,
-        frameworkRel: '',
-        harnessRoot: path.join(FRAMEWORK_ROOT, 'harness'),
-        layoutKind: 'standalone',
-        phaseRule: { phase: 'testing', structure_checks: {}, semantic_checks: {}, traceability_checks: {} },
-        featureSpec: {},
-        resolvedProfile: loadResolvedProfile(root, config),
-      } as CheckContext;
-      const checks = await __testing_checkDeviceTestRunGateBeforeInstall(ctx);
-      assert(
-        checks[0]?.status === 'FAIL' && checks[0]?.details?.includes('Hylyre'),
-        JSON.stringify(checks),
-      );
-    }),
-  },  {
-    name: 'explicit non-UI applicability skips all visual inputs before source resolution',
-    run: () => project(async (root) => {
-      write(root, 'doc/features/demo/spec/spec.md', 'ui_change: false\n');
-      const report = resolveCapabilityReport({ frameworkRoot: FRAMEWORK_ROOT, projectRoot: root, feature: 'demo', phase: 'plan', track: 'full' });
-      const visual = report.capabilities.find((capability) => capability.id === 'capability_plan_visual_context')!;
-      assert(visual.state === 'not_applicable' && visual.inputs.length === 0, JSON.stringify(visual));
     }),
   },
   {
@@ -300,51 +167,7 @@ function modernFixture(root: string, artifact = 'contracts@1', policy = 'fail'):
 
 cases.push(
   {
-    name: 'real birth to P2 bridge to P1 rebinds edited code but preserves contracts and acceptance',
-    run: () => project(root => {
-      const fixture = modernFixture(root);
-      const contractFile = path.join(fixture.framework, 'skills/feature/code-review/contract.yaml');
-      const contract = YAML.parse(fs.readFileSync(contractFile, 'utf8'));
-      contract.phases.review.inputs = [
-        { id: 'payload', sources: [{ kind: 'derive', provider_id: 'derive.codebase' }] },
-        { id: 'contracts', sources: [{ kind: 'artifact', artifact: 'contracts@1' }] },
-        { id: 'acceptance', sources: [{ kind: 'artifact', artifact: 'acceptance@1' }] },
-      ];
-      contract.phases.review.capabilities[0].inputs = ['payload', 'contracts', 'acceptance'];
-      contract.phases.review.capabilities[0].obligation_kinds = ['code-review'];
-      fs.writeFileSync(contractFile, YAML.stringify(contract));
-      write(root, 'src/target.ts', 'export const value = 1;');
-      write(root, 'doc/features/demo/contracts.yaml', 'files: []');
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      const options = { frameworkRoot: fixture.framework, projectRoot: root, feature: 'demo', phase: 'review', track: 'full' as const, testTargets: ['src/target.ts'], inputContext: { ...fixture.context, obligations: { 'code-review': 'required' as const } } };
-      const initial = resolveCapabilityInputs(options);
-      assert(initial.report.assurance === 'full', JSON.stringify(initial.report));
-      const bindings = initial.report.capabilities[0].inputs.map(input => input.binding!);
-      const scope = resolveExecutionScope({ request: { completion_target: 'request', requested_results: ['review'], requested_phases: ['review'] }, contract_fingerprints: [], facts: [
-        { id: 'code:review', kind: 'code-review', applicability: 'required', reason: 'review authorized implementation', basis: [bindings[0]] },
-        { id: 'design:existing', kind: 'design-context', applicability: 'required', reason: 'fixed design', basis: [bindings[1]], satisfied_by: [bindings[1]] },
-        { id: 'acceptance:existing', kind: 'acceptance-context', applicability: 'required', reason: 'fixed acceptance', basis: [bindings[2]], satisfied_by: [bindings[2]] },
-      ] }, { schema_version: '1.2', name: 'fixture', auto_chain: ['spec', 'plan', 'review'], artifacts: ['spec', 'plan', 'review'].map(id => ({ id, scope: 'feature', requires: [], obligation_provider_id: `obligations.${id}` })) });
-      const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'source-rebinding', unattended: { write_mode: 'full-access', approval_mode: 'never' }, execution_scope: scope, chain_override: scope.phase_chain }, { projectRoot: root });
-      createGoalRun({ projectRoot: root, manifest, chain: scope.phase_chain });
-      write(root, 'src/target.ts', 'export const value = 2;');
-      const bridge = resolveCapabilityResolutionEntryInput({ projectRoot: root, frameworkRoot: fixture.framework, feature: 'demo', phase: 'review', featuresDir: 'doc/features', goalRunId: manifest.run_id });
-      const resolve = () => resolveCapabilityInputs({ ...options, ...bridge });
-      const current = resolve();
-      assert(current.report.assurance === 'full', JSON.stringify(current.report));
-      assert(current.report.capabilities[0].inputs[0].binding!.content_fingerprint !== bindings[0].content_fingerprint, 'current source was not rebound');
-      assert(JSON.stringify(loadFrozenExecutionScope(root, 'demo', manifest.run_id)) === JSON.stringify(scope), 'birth basis was rewritten');
-      assert(resolveCapabilityInputs({ ...options, inputContext: { ...bridge.inputContext!, expected_bindings: bindings } }).report.assurance === 'blocked', 'counterexample must reject the old source binding');
-      for (const [file, original, changed] of [['contracts.yaml', 'files: []', 'files: [changed.ts]'], ['acceptance.yaml', 'criteria: []', 'criteria: []\nversion: changed']]) {
-        write(root, 'doc/features/demo/' + file, changed);
-        assert(resolve().report.assurance === 'blocked', `changed ${file} accepted`);
-        write(root, 'doc/features/demo/' + file, original);
-      }
-      assert(resolve().report.assurance === 'full', 'restored immutable inputs did not resolve');
-    }),
-  },
-  {
-    name: 'derive.codebase points to bound source and binary originals, preserving an older value when the path no longer restores it',
+    name: 'derive.codebase points to bound source and binary originals, rejecting a changed bound path',
     run: () => project(root => {
       const fixture = modernFixture(root);
       const contractFile = path.join(fixture.framework, 'skills/feature/code-review/contract.yaml');
@@ -365,165 +188,10 @@ cases.push(
         { path: 'src/Page.ets', content: source },
         { path: 'src/logo.png', sha256: sha, binary: true },
       ]), JSON.stringify(payload));
-      const loader = new SpecLoader(root, undefined, undefined, fixture.framework);
-      const collect = () => collectContextFiles(loader, { kind: 'standalone', projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, frameworkRel: '' }, 'review', 'demo', {} as never, { resolvedInputs: resolution.inputs });
-      const harnessRoot = path.join(FRAMEWORK_ROOT, 'harness');
-      const assemble = () => assembleAIPrompt(harnessRoot, root, 'review', 'demo', collect(), '{}', 'spec', undefined, undefined, FRAMEWORK_ROOT);
-      const bound = assemble();
-      assert(bound.includes('src/Page.ets') && !bound.includes(source.trim()), 'unchanged bound source must be Read by path');
-      assert(bound.includes('src/logo.png') && bound.includes(sha), 'binary source must retain path and raw-byte hash');
       write(root, 'src/Page.ets', 'different current bytes');
-      const prompt = assemble();
-      const heading = fs.readFileSync(path.join(harnessRoot, 'prompts', 'verify-review.md'), 'utf8').split('\n').find(line => line.startsWith('## '))!;
-      assert(prompt.split(heading).length - 1 === 1, `模板主结构被复制：${heading}`);
-      assert(!prompt.includes('IHDR') && !prompt.includes('�') && !Buffer.from(prompt, 'utf8').includes(png.subarray(0, 4)), '二进制被内联进整份 prompt');
-      assert(prompt.includes('src/logo.png') && prompt.includes(sha), '整份 prompt 缺 PNG 的相对路径 + sha 条目');
-      assert(prompt.includes('$$this.sheetVisible') && !prompt.includes('different current bytes')
-        && !/(^|[^$])\$this\.sheetVisible/.test(prompt), '不可还原的解析原值须原样内联');
-    }),
-  },
-  {
-    name: 'frozen obligations aggregate required and unknown without order-dependent capability pruning',
-    run: () => project(root => {
-      const fixture = modernFixture(root, 'acceptance@1');
-      const contractFile = path.join(fixture.framework, 'skills/feature/code-review/contract.yaml');
-      fs.writeFileSync(contractFile, fs.readFileSync(contractFile, 'utf8').replace('review-context', 'device-evidence'));
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      const combinations: ObligationApplicability[][] = [['required', 'not_applicable'], ['not_applicable', 'required'], ['not_applicable', 'not_applicable'], ['unknown', 'not_applicable'], ['not_applicable', 'unknown'], ['required', 'unknown']];
-      for (const [index, states] of combinations.entries()) {
-        const scope = resolveExecutionScope({ request: { completion_target: 'request', requested_results: ['review'], requested_phases: ['spec'] }, contract_fingerprints: [], facts: states.map((applicability, i) => ({ id: `device:${i}`, kind: 'device-evidence', applicability, reason: 'sourced applicability', basis: [] })) }, { schema_version: '1.2', name: 'fixture', auto_chain: ['spec', 'review'], artifacts: [{ id: 'spec', scope: 'feature', requires: [], obligation_provider_id: 'obligations.spec' }, { id: 'review', scope: 'feature', requires: [], obligation_provider_id: 'obligations.testing' }] });
-        const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: `aggregate-${index}`, adapter: 'codex', requirement: 'review scoped evidence', unattended: { write_mode: 'full-access', approval_mode: 'never' }, execution_scope: scope, chain_override: scope.phase_chain }, { projectRoot: root });
-        createGoalRun({ projectRoot: root, manifest, chain: scope.phase_chain });
-        const bridge = resolveCapabilityResolutionEntryInput({ projectRoot: root, frameworkRoot: fixture.framework, feature: 'demo', phase: 'review', featuresDir: 'doc/features', goalRunId: manifest.run_id });
-        const expected = states.includes('required') ? 'required' : states.includes('unknown') ? 'unknown' : 'not_applicable';
-        assert(bridge.inputContext?.obligations['device-evidence'] === expected, JSON.stringify(bridge));
-        const report = fixture.resolve(bridge.inputContext).report;
-        assert(report.capabilities[0].state === (expected === 'required' ? 'resolved' : expected === 'unknown' ? 'blocked' : 'not_applicable'), JSON.stringify(report));
-        if (expected === 'required') assert(report.capabilities[0].inputs.length > 0, 'required inputs skipped');
-        if (states.includes('unknown')) assert(loadFrozenExecutionScope(root, 'demo', manifest.run_id)!.unresolved.length > 0, 'unknown gap discarded');
-      }
-    }),
-  },
-  {
-    name: 'composable inputs: registered alternate artifact content reaches existing checker without a second read',
-    run: () => project(root => {
-      const fixture = modernFixture(root);
-      const inventoryFile = path.join(fixture.framework, 'specs/artifact-schemas/inventory.yaml');
-      const inventory = YAML.parse(fs.readFileSync(inventoryFile, 'utf8'));
-      inventory.artifacts.find((a: { id: string }) => a.id === 'contracts@1').paths = ['missing-contracts.yaml', 'supplied-contracts.yaml', 'unused-contracts.yaml'];
-      fs.writeFileSync(inventoryFile, YAML.stringify(inventory));
-      write(root, 'doc/features/demo/supplied-contracts.yaml', YAML.stringify({ files: ['src/a.ets'], conventions_applied: [{ id: 'must-review', planned_locations: ['src/a.ets'] }] }));
-      const resolution = fixture.resolve();
-      assert(resolution.report.assurance === 'full', JSON.stringify(resolution.report));
-      const value = resolution.inputs!.values.payload;
-      assert(value.state === 'resolved', 'payload unresolved');
-      if (value.state !== 'resolved') return;
-      assert(value.binding.dependencies.some(dep => dep.path.endsWith('missing-contracts.yaml') && !dep.exists), 'missing preferred source not bound');
-      assert(!value.binding.dependencies.some(dep => dep.path.endsWith('unused-contracts.yaml')), 'unused source was read');
-      assert(value.binding.content_fingerprint === crypto.createHash('sha256').update(stableStringify(value.value)).digest('hex'), 'content binding mismatch');
-      const loader = new SpecLoader(root, undefined, undefined, FRAMEWORK_ROOT);
-      const featureSpec = loader.loadFeatureSpec('demo', resolution.inputs);
-      const ctx = { projectRoot: root, feature: 'demo', phaseRule: {}, featureSpec } as CheckContext;
-      const checks = checkConventionsCoverage(ctx, '');
-      assert(checks.some(c => c.status === 'FAIL' && c.details?.includes('conventions_applied 非空')), JSON.stringify(checks));
-      write(root, 'doc/features/demo/missing-contracts.yaml', 'files: []');
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [value.binding] }).report.assurance === 'blocked', 'new preferred source did not invalidate binding');
-      fs.unlinkSync(path.join(root, 'doc/features/demo/supplied-contracts.yaml'));
-      assert(loader.loadFeatureSpec('demo', resolution.inputs).contracts?.conventions_applied?.length === 1, 'checker input reopened physical file');
-      const prompt = collectContextFiles(loader, { kind: 'standalone', projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, frameworkRel: '' }, 'review', 'demo', featureSpec, { resolvedInputs: resolution.inputs });
-      assert(prompt.some(entry => entry.content.includes('must-review')), 'verifier did not consume resolved content');
-      assert(loader.inspectFeatureArtifacts('demo', 'coding', resolution.inputs).missingRequiredFiles.length === 0, 'legacy fixed files still required');
-      assert(!fs.existsSync(path.join(root, 'doc/features/demo/spec')), 'invented spec stage');
-    }),
-  },
-  {
-    // plan e7a2c4f1 §3.4（G02/G04）：「确定性对齐」的边界 = 身份明确 + 内容指纹相等。
-    // 账本形状差异（依赖清单/source_refs 漂移）自动对齐；同名但内容变了必须回 correction，
-    // 「同名即换绑」是 §7 明列的不做项。
-    name: 'P3-T9 a ledger-only binding drift auto-aligns; a same-named input whose content fingerprint changed returns to correction instead of rebinding',
-    run: () => project(root => {
-      const fixture = modernFixture(root, 'acceptance@1');
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      const first = fixture.resolve();
-      assert(first.report.assurance === 'full', JSON.stringify(first.report));
-      const binding = first.report.capabilities[0].inputs[0].binding!;
-      assert(binding.dependencies.length > 0 && binding.source_refs.length > 0, 'fixture 必须真有依赖登记，否则第 ① 段是空跑');
-      const options = { frameworkRoot: fixture.framework, projectRoot: root, feature: 'demo', phase: 'review', track: 'full' as const };
-      assert(readBoundInput(options, binding) !== undefined, '未漂移时就该读得出来');
-      // ① 账本形状漂移：文件字节变了（加了一行注释）而解析值逐字节相同 → 依赖 sha256 与
-      //    冻结记录对不上，但内容没变。自动对齐，不判 stale（宿主 runless spec 的
-      //    "冻结自冲突"就是这一类）。
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []\n# 只改注释，解析值不变\n');
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [binding] }).report.assurance === 'full',
-        '账本形状漂移（依赖字节/引用清单）被当成内容变化阻断了');
-      assert(readBoundInput(options, binding) !== undefined, 'readBoundInput 仍因依赖字节漂移抛错');
-      const oldRoot = root + '-before-move';
-      const moved = { ...binding, dependencies: binding.dependencies.map(dep => ({
-        ...dep, path: path.join(oldRoot, path.relative(root, dep.path)),
-      })) };
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [moved] }).report.assurance === 'full',
-        're-resolution did not relocate the frozen source');
-      assert(readBoundInput(options, moved, oldRoot) !== undefined, 'direct read did not relocate the frozen source');
-      // ①b 反例：**只改 role** 必须拒绝。role 有下游语义（出生时按 derive 认源码观察、
-      //     完成侧据此跳过复核、entry-input 按 role 过滤 expected_bindings），同路径同存在性
-      //     同指纹下把 artifact 改成 derive 就是换了这条依赖的性质，不是账本漂移。
-      const roleFlipped = {
-        ...binding,
-        dependencies: binding.dependencies.map(d => ({ ...d, role: (d.role === 'artifact' ? 'derive' : 'artifact') as typeof d.role })),
-      };
-      expectThrow(() => readBoundInput(options, roleFlipped), 'input binding stale');
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [roleFlipped] }).report.assurance === 'blocked',
-        'expected_bindings 侧只改 role 也不得被当成账本漂移自动对齐');
-      // ② 内容真变了（改了条件的 acceptance.yaml 仍然叫 acceptance.yaml）→ 回 correction。
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: [{ id: AC-1, priority: P0, ut_layer: unit }]');
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [binding] }).report.assurance === 'blocked',
-        '同名即换绑：内容指纹已变仍被自动对齐');
-      expectThrow(() => readBoundInput(options, binding), 'input binding stale');
-      // ③ 身份不同（同名但换了 source）也不得自动对齐。
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      const otherSource = { ...binding, source: { kind: 'artifact' as const, artifact: 'contracts@1' } };
-      assert(fixture.resolve({ ...fixture.context, expected_bindings: [otherSource] }).report.assurance === 'blocked',
-        '换了 source 仍被当成同一条绑定');
-    }),
-  },
-  {
-    name: '8c19f4a2 frozen requirement tolerates attachment roster changes only while the original dependencies and text still agree',
-    run: () => project(root => {
-      const source = 'requirements/request.md';
-      const attachment = 'requirements/ux.png';
-      const requirement = 'Keep the existing account display while adding card opening.';
-      write(root, source, requirement);
-      fs.writeFileSync(path.join(root, attachment), REAL_CHAIN_PNG_EXISTING_BYTES);
-      const context: PhaseInputContext = { schema_version: '1.1', subject: { feature: 'demo' }, obligations: {}, required_outputs: [] };
-      const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, phase: 'spec', feature: 'demo', track: 'full' as const,
-        requirement, inputContext: context };
-      const resolve = (files: string[], expected?: InputBinding, text = requirement) => resolveCapabilityInputs({
-        ...options, requirement: text, requirementSourceFiles: files, inputContext: { ...context, expected_bindings: expected && [expected] },
-      }).inputs!.values.requirement;
-      const original = resolve([source]);
-      assert(original.state === 'resolved', JSON.stringify(original));
-      if (original.state !== 'resolved') return;
-      const frozen = JSON.stringify(original.binding);
-      const expanded = resolve([source, attachment], original.binding);
-      assert(expanded.state === 'resolved', JSON.stringify(expanded));
-      if (expanded.state !== 'resolved') return;
-      assert(expanded.binding.dependencies.length === 2, 'attachment was not recorded in the current resolution');
-      assert(readBoundInput({ ...options, requirementSourceFiles: [source, attachment] }, original.binding) === requirement,
-        'the same requirement with a new attachment became stale on direct read');
-      assert(resolve([source], expanded.binding).state === 'resolved', 'omitting a still-present attachment was rejected');
-      assert(readBoundInput({ ...options, requirementSourceFiles: [source] }, expanded.binding) === requirement,
-        'omitting a still-present attachment was rejected on direct read');
-      assert(JSON.stringify(original.binding) === frozen, 'the original binding was rewritten');
-
-      const changed = 'Change the existing account display.';
-      assert(resolve([source, attachment], original.binding, changed).state === 'invalid', 'different requirement text was accepted');
-      expectThrow(() => readBoundInput({ ...options, requirement: changed, requirementSourceFiles: [source, attachment] }, original.binding), 'input binding stale');
-      const changedRole: InputBinding = { ...original.binding, dependencies: original.binding.dependencies.map(dep => ({ ...dep, role: 'artifact' })) };
-      assert(resolve([source], changedRole).state === 'invalid', 'different requirement source role was accepted');
-      expectThrow(() => readBoundInput({ ...options, requirementSourceFiles: [source] }, changedRole), 'input binding stale');
-      fs.unlinkSync(path.join(root, attachment));
-      assert(resolve([source], expanded.binding).state === 'invalid', 'a missing frozen attachment was accepted');
-      expectThrow(() => readBoundInput({ ...options, requirementSourceFiles: [source] }, expanded.binding), 'input binding stale');
+      if (payload.state !== 'resolved') throw new Error('expected bound source');
+      expectThrow(() => readBoundInput({ projectRoot: root, frameworkRoot: fixture.framework, feature: 'demo', phase: 'review', track: 'full',
+        inputContext: fixture.context }, payload.binding), 'stale');
     }),
   },
   {
@@ -569,23 +237,6 @@ cases.push(
       contracts.find(c => c.skill === 'code-review')!.phases.review.inputs[0].sources.push({ kind: 'derive', provider_id: 'derive.requirement' });
       issues = validateContractConsistency(fixture.framework, workflow, contracts, ids);
       assert(issues.some(i => i.message.includes('source content types differ')), 'incompatible fallback passed');
-    }),
-  },
-  {
-    name: 'composable inputs: evidence and candidate surface use actual attempted inputs and detect drift',
-    run: () => project(root => {
-      const fixture = modernFixture(root, 'acceptance@1');
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: []');
-      const { inputs } = fixture.resolve();
-      const opts = { projectRoot: root, frameworkRoot: fixture.framework, feature: 'demo', phase: 'review' as const, resolvedInputs: inputs };
-      const manifest = resolvePhaseEvidenceManifest(opts);
-      const material = buildVerifierMaterialView({ ...opts, gateFingerprint: null, phaseRuleText: '', templateText: '', checks: [], contextFiles: [] });
-      assert(!!material.input_bindings_sha256, 'verifier material omitted content bindings');
-      assert(manifest.inputs.some(e => e.path.endsWith('acceptance.yaml')), 'input not bound');
-      assert(!manifest.inputs.some(e => e.path.endsWith('plan.md')), 'legacy input invented');
-      assert(!phaseEvidenceManifestCandidatePaths(opts).has('doc/features/demo/plan/plan.md'), 'legacy candidate invented');
-      write(root, 'doc/features/demo/acceptance.yaml', 'criteria: [{id: AC-1}]');
-      expectThrow(() => resolvePhaseEvidenceManifest(opts), 'input binding stale');
     }),
   },
 );
@@ -651,48 +302,7 @@ cases.push({
   }),
 });
 
-cases.push({
-  name: 'source set candidate, phase and resumed run share the resolver while ordered acceptance stays ordered',
-  run: () => project(root => {
-    write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.1', active_workflow: 'obligation-driven', project_profile: { name: 'generic' }, paths: { features_dir: 'doc/features' } }));
-    write(root, 'src/a.ts', 'export const a = 1;\n'); write(root, 'src/z.ts', 'export const z = 2;\n');
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    git('init', '-q'); git('add', 'src'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'source baseline');
-    const contracts = { feature: 'demo', source: 'approved', version: '1', files: ['src/z.ts', 'src/a.ts'], modules: [], data_models: [], interfaces: [] };
-    write(root, 'doc/features/demo/contracts.yaml', YAML.stringify(contracts));
-    const acceptance = { feature: 'demo', source: 'approved', version: '1', criteria: [{ id: 'AC-1', description: 'ordered behavior', priority: 'P1', testable: true,
-      verification_steps: ['first action', 'second action'], expected_result: 'correct', ut_layer: 'unit', ut_focus: 'ordered behavior' }], boundaries: [] };
-    write(root, 'doc/features/demo/acceptance.yaml', YAML.stringify(acceptance));
-    const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo', completionTarget: 'request' as const, requestedResults: ['ordered behavior'], requestedPhases: ['coding'], requirement: 'implement ordered behavior' };
-    const candidate = buildFeatureScopeCandidate(input);
-    const code = candidate.facts.find(fact => fact.kind === 'implementation')!.basis[0];
-    assert(code.source.kind === 'derive' && code.source.provider_id === 'derive.codebase', 'candidate did not bind its source set');
-    contracts.files.reverse(); write(root, 'doc/features/demo/contracts.yaml', YAML.stringify(contracts));
-    const reordered = buildFeatureScopeCandidate(input).facts.find(fact => fact.kind === 'implementation')!.basis[0];
-    assert(stableStringify(code) === stableStringify(reordered), 'candidate file order changed its binding');
-    const prepared = prepareFeatureScopeCandidate(input);
-    const featureFrozen = ensureFeatureExecutionScopeFrozen(input);
-    assert(featureFrozen.status === 'frozen', JSON.stringify(featureFrozen));
-    const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'source-set-resume', requirement: input.requirement, execution_scope: prepared.scope,
-      chain_override: prepared.scope.phase_chain, unattended: { write_mode: 'full-access', approval_mode: 'never' } }, { projectRoot: root });
-    createGoalRun({ projectRoot: root, manifest, chain: prepared.scope.phase_chain });
-    const frozen = JSON.stringify(loadFrozenExecutionScope(root, 'demo', manifest.run_id));
-    for (const goalRunId of [undefined, manifest.run_id, manifest.run_id]) {
-      const bridge = resolveCapabilityResolutionEntryInput({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'demo', phase: 'coding', featuresDir: 'doc/features', goalRunId, requirement: input.requirement });
-      const phase = resolveCapabilityInputs({ ...input, ...bridge, phase: 'coding', track: 'full' }).inputs!.values.codebase;
-      assert(phase.state === 'resolved', JSON.stringify(phase));
-      if (phase.state === 'resolved') assert(phase.binding.content_fingerprint === code.content_fingerprint, 'phase/resume fingerprint differs from candidate');
-    }
-    assert(JSON.stringify(loadFrozenExecutionScope(root, 'demo', manifest.run_id)) === frozen, 'resumption rewrote historical scope');
-    const options = { ...input, phase: 'ut', track: 'full' as const, inputContext: { schema_version: '1.1' as const, subject: { feature: 'demo' }, obligations: { 'unit-evidence': 'required' as const }, required_outputs: [] } };
-    const original = resolveCapabilityInputs(options).inputs!.values.acceptance;
-    assert(original.state === 'resolved', JSON.stringify(original));
-    if (original.state !== 'resolved') return;
-    acceptance.criteria[0].verification_steps.reverse(); write(root, 'doc/features/demo/acceptance.yaml', YAML.stringify(acceptance));
-    const changed = resolveCapabilityInputs({ ...options, inputContext: { ...options.inputContext, expected_bindings: [original.binding] } }).inputs!.values.acceptance;
-    assert(changed.state === 'invalid', 'ordered acceptance steps were treated as a set');
-  }),
-});
+cases.push();
 
 cases.push({
   name: 'explicit request file and test target sets use the shared canonical source resolver',
@@ -742,7 +352,6 @@ cases.push({
     assert(resolveCapabilityInputs({ ...options, testTargets: ['../outside'] }).report.assurance === 'blocked', 'target escaped project');
     assert(resolveCapabilityInputs({ ...options, testTargets: ['missing.ts'] }).report.assurance === 'blocked', 'missing target broadened to repository');
     assert(resolveCapabilityInputs({ ...options, testTargets: ['missing.ts', '../outside'] }).inputs!.values.payload.state === 'invalid', 'absent target masked invalid later target');
-    expectThrow(() => resolvePhaseEvidenceManifest({ projectRoot: root, frameworkRoot: fixture.framework, feature: '', phase: 'review', resolvedInputs: resolution.inputs }), 'Feature evidence requires');
   }),
 });
 

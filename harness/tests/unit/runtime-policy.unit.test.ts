@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { runUnitCases } from '../utils/unit-cases';
 // ============================================================================
 // runtime-policy.unit.test.ts — C0 契约单测（plan d4a7c1e8）
@@ -10,8 +11,6 @@ import * as path from 'path';
 import { loadWorkflowSpec, type WorkflowSpec } from '../../workflow-loader';
 import {
   LEGACY_COMPAT_PHASES,
-  LEGACY_EXPLORATION_PHASES,
-  LEGACY_FEATURE_PHASE_ORDER,
   POLICY_SCHEMA_VERSION,
   assertWorkflowFeaturePhase,
   buildEvidencePolicySnapshot,
@@ -76,28 +75,25 @@ function eq(actual: unknown, expected: unknown, label: string): void {
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
-    name: 'workflowFeaturePhases(spec-driven) == legacy canonical order（default 等值）',
+    name: 'workflow lists current construction and named check families',
     run: () => {
-      eq(workflowFeaturePhases(specDriven()), [...LEGACY_FEATURE_PHASE_ORDER], 'feature phases');
+      eq([...workflowFeaturePhases(specDriven())].sort(), ['coding', 'review', 'testing', 'ut'], 'feature phases');
     },
   },
   {
     name: 'resolvePhaseChain(full).idSet 含全部 workflow phase（global+feature）',
     run: () => {
       const chain = resolvePhaseChain(specDriven(), 'full');
-      for (const p of ['init', 'catalog', 'glossary', 'docs', ...LEGACY_FEATURE_PHASE_ORDER]) {
+      for (const p of specDriven().artifacts.map(artifact => artifact.id)) {
         if (!chain.idSet.has(p)) throw new Error(`idSet 缺 ${p}`);
       }
-      eq(chain.featureOrdered, [...LEGACY_FEATURE_PHASE_ORDER], 'featureOrdered');
+      eq([...chain.featureOrdered].sort(), ['coding', 'review', 'testing', 'ut'], 'featureOrdered');
     },
   },
   {
-    name: 'explorationPhases：无 spec 回退 == 有 spec 派生 == 传统 5 阶段',
+    name: 'exploration uses only current declared candidates',
     run: () => {
-      const expected = ['spec', 'plan', 'coding', 'review', 'ut'];
-      eq([...LEGACY_EXPLORATION_PHASES], expected, 'legacy 常量');
-      eq([...explorationPhases()], expected, '无 spec');
-      eq([...explorationPhases(specDriven())], expected, '有 spec');
+      eq([...explorationPhases(specDriven())].sort(), ['coding', 'review', 'ut'], 'current eligible declarations');
     },
   },
   {
@@ -170,16 +166,12 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'resolveAutoChain(spec-driven, spec→testing) == 传统全链（收编后等值）',
+    name: 'a current workflow refuses retired phase endpoints',
     run: () => {
-      eq(
-        resolveAutoChain(specDriven(), 'spec', 'testing'),
-        [...LEGACY_FEATURE_PHASE_ORDER],
-        'full chain',
-      );
-      eq(resolveAutoChain(specDriven(), 'coding', 'ut'), ['coding', 'review', 'ut'], 'sub chain');
-      // legacy alias 仍可作端点
-      eq(resolveAutoChain(specDriven(), 'prd', 'design'), ['spec', 'plan'], 'alias endpoints');
+      for (const removed of ['spec', 'plan', 'prd', 'design']) {
+        assert.throws(() => resolveAutoChain(specDriven(), removed, 'testing'), /非法 phase/);
+      }
+      eq(resolveAutoChain(specDriven(), 'coding', 'coding'), ['coding'], 'named implementation');
     },
   },
   {
@@ -326,7 +318,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const redLineFiles = [
         '../agents/shared/guard-framework-write-core.mjs',
         'scripts/utils/process-integrity.ts',
-        'scripts/utils/fidelity-shared.ts',
+        'scripts/utils/request-intake.ts',
         'scripts/utils/diff-scope.ts',
         'scripts/utils/goal-failure-classifier.ts',
       ];

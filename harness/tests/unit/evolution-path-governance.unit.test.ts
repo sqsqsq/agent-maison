@@ -1,3 +1,4 @@
+import { workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 import { beginUnitCase } from '../utils/unit-cases';
 // ============================================================================
 // evolution-path-governance.unit.test.ts — M5A t4 机械证明补套件（plan e2a7c4b9 §7）
@@ -24,16 +25,11 @@ import {
 } from '../../config';
 import { encodeCuFeatureId, featureRelativePath } from '../../scripts/utils/feature-identity';
 import { loadCatalog } from '../../scripts/utils/catalog-parser';
-import { scanReceiptPathReconcileCandidates } from '../../scripts/utils/receipt-path-reconcile';
 import { resolveGoalReportDir } from '../../scripts/utils/goal-manifest';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { loadVerifierEvidenceForSubject, verifierReportMdPath } from '../../scripts/utils/verifier-evidence';
 // 3.0.0 verifier hook 协议（subject 绑定的 request/result 块）——H6/H7 走生产夹具，不手拼旧 payload
-import { makeVerifierProject, reportsDirOf, seedPhase } from '../utils/verifier-project-fixture';
-import { publishFixtureVerifierEvidence } from '../utils/verifier-evidence-fixture';
-import { detectRepoLayout, frameworkAbs } from '../../repo-layout';
-import { spawnSync, type SpawnSyncReturns } from 'child_process';
+import { makeVerifierProject } from '../utils/verifier-project-fixture';
 
 interface UnitCaseResult {
   name: string;
@@ -41,23 +37,10 @@ interface UnitCaseResult {
   error?: string;
 }
 
-const LAYOUT = detectRepoLayout(__dirname);
-const SCRIPTS_DIR = path.resolve(__dirname, '..', '..', 'scripts');
-const HOOKS_DIR = frameworkAbs(LAYOUT, 'agents/claude/templates/hooks');
 
 const FIXTURE_VALID = path.resolve(__dirname, '..', 'fixtures', 'component-blueprint', 'valid');
 const BLUEPRINT_ID = 'ledger-app-blueprint';
-const COMPONENT_ID = 'ledger';
-const UNIT_IDS = ['ledger-consumer', 'ledger-recovery', 'ledger-refresh', 'ledger-summary'];
 
-function test(name: string, body: () => void): UnitCaseResult {
-  try {
-    body();
-    return { name, ok: true };
-  } catch (error) {
-    return { name, ok: false, error: (error as Error).stack ?? (error as Error).message };
-  }
-}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -91,38 +74,6 @@ function buildFlatProject(dir: string): string {
   return dir;
 }
 
-/** CU 工程：复制 fixture 的单工作区（proof 9 hooks 用）+ 发布件 SSOT 副本（hook 经
- * <projectRoot>/framework/harness/scripts/utils/feature-identity.js 加载，见
- * check-phase-completion.mjs resolveFeatureRel：SSOT 缺失 → null → fail-closed）。 */
-function buildCuProject(dir: string): string {
-  const fd = path.join(dir, 'doc', 'features');
-  const ws = path.join(fd, BLUEPRINT_ID);
-  fs.mkdirSync(path.join(ws, 'blueprint'), { recursive: true });
-  fs.copyFileSync(
-    path.join(FIXTURE_VALID, 'doc', 'features', BLUEPRINT_ID, 'blueprint', 'component-blueprint.yaml'),
-    path.join(ws, 'blueprint', 'component-blueprint.yaml'),
-  );
-  for (const unitId of UNIT_IDS) {
-    const src = path.join(FIXTURE_VALID, 'doc', 'features', BLUEPRINT_ID, unitId);
-    const cu = path.join(ws, unitId);
-    fs.mkdirSync(cu, { recursive: true });
-    fs.copyFileSync(path.join(src, 'change-unit.yaml'), path.join(cu, 'change-unit.yaml'));
-  }
-  fs.mkdirSync(path.join(dir, 'framework', 'skills'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'framework', 'workflows'), { recursive: true });
-  // hook 的 projectRoot 判定标记（PROJECT_ROOT_MARKERS：framework/harness/scripts/check-receipt.ts）
-  // ——缺失时 resolveProjectRoot 无法锚定 dir，会落到 hook 自锚/进程 cwd（H1-H6 假绿风险）
-  fs.mkdirSync(path.join(dir, 'framework', 'harness', 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'framework', 'harness', 'scripts', 'check-receipt.ts'), '// marker\n', 'utf8');
-  // 发布件内唯一 SSOT 副本（Hook 依赖；缺失即 fail-closed——H4 专门删除它做负例）
-  const ssotDir = path.join(dir, 'framework', 'harness', 'scripts', 'utils');
-  fs.mkdirSync(ssotDir, { recursive: true });
-  fs.copyFileSync(
-    path.resolve(__dirname, '..', '..', 'scripts', 'utils', 'feature-identity.js'),
-    path.join(ssotDir, 'feature-identity.js'),
-  );
-  return dir;
-}
 
 // --------------------------------------------------------------------------
 // proof 8：legacy 平铺 Feature 全链路照常（与改造前一致）
@@ -168,10 +119,6 @@ function proof8_flatFullChain(): void {
     if (catalog.ok) {
       assert(Array.isArray(catalog.catalog.modules), 'catalog.modules 应为数组');
     }
-    // receipt reconcile 生产入口（scanReceiptPathReconcileCandidates 枚举平铺 receipt）
-    // 平铺 receipt 的 legacy rel 被扫描出 0 patch（正链：枚举不炸、不误报）
-    const candidates = scanReceiptPathReconcileCandidates(dir);
-    assert(Array.isArray(candidates), 'receipt reconcile 扫描应返回数组');
     // Goal Mode 路径语义对平铺仓照常：resolveGoalReportDir 落 doc/features/demo/goal-runs/<runId>
     const goalDir = resolveGoalReportDir({ featuresDir: path.join(dir, 'doc', 'features'), feature: 'demo', runId: 'r-flat' });
     assert(goalDir.replace(/\\/g, '/').endsWith('/doc/features/demo/goal-runs/r-flat'),
@@ -194,8 +141,7 @@ function proof9_failClosedModes(): void {
     const mixed = path.join(fd, 'mixed');
     fs.mkdirSync(path.join(mixed, 'blueprint'), { recursive: true });
     fs.writeFileSync(path.join(mixed, 'blueprint', 'component-blueprint.yaml'), 'artifact: component-blueprint@1\n', 'utf8');
-    fs.mkdirSync(path.join(mixed, 'spec'), { recursive: true });
-    fs.writeFileSync(path.join(mixed, 'spec', 'spec.md'), '# mixed\n', 'utf8');
+    fs.writeFileSync(path.join(mixed, 'change.md'), '# mixed\n', 'utf8');
     let threw = false;
     try { enumerateFeatures(dir); } catch (error) {
       threw = true;
@@ -220,8 +166,8 @@ function proof9_failClosedModes(): void {
     const orphanWs = path.join(fd, 'orphan-ws');
     fs.mkdirSync(path.join(orphanWs, 'blueprint'), { recursive: true });
     fs.writeFileSync(path.join(orphanWs, 'blueprint', 'component-blueprint.yaml'), 'artifact: component-blueprint@1\n', 'utf8');
-    fs.mkdirSync(path.join(orphanWs, 'cu-orphan', 'spec'), { recursive: true });
-    fs.writeFileSync(path.join(orphanWs, 'cu-orphan', 'spec', 'spec.md'), '# orphan\n', 'utf8');
+    fs.mkdirSync(path.join(orphanWs, 'cu-orphan'), { recursive: true });
+    fs.writeFileSync(path.join(orphanWs, 'cu-orphan', 'change.md'), '# orphan\n', 'utf8');
     threw = false;
     try { enumerateFeatures(dir); } catch (error) {
       threw = true;
@@ -342,27 +288,14 @@ function writeConfig(dir: string, paths: Record<string, string>): void {
     project_type: 'app', agent_adapter: 'claude', paths: { ...paths } }, null, 2), 'utf8');
 }
 
-/** 报告即真源（plan d2f7a9c4）：SubagentStop 发布链退役，报告由调用方直接写到
- * `verifierReportMdPath(reportsDirOf(...), subject)`；M5A 的证明对象从 hook 转到 TS 生产解析器 reportsDirOf。
- * 用与生产同形的 fixture 发布证据，再由生产 loader 读回，证明"物理 CU 目录 + 无编码 id + 可读回"。 */
 function assertReportUnderPhysicalDir(tag: string, root: string, featureId: string, expectedDir: string): void {
-  const coding = seedPhase(root, featureId, 'coding');
-  const reportsDir = reportsDirOf(root, featureId, 'coding');
-  assert(path.resolve(reportsDir) === path.resolve(expectedDir), `${tag} 生产解析器目录错误：${reportsDir}`);
-  const published = publishFixtureVerifierEvidence({
-    projectRoot: root, reportsDir, feature: featureId, phase: 'coding', subjectId: coding.subjectId,
-  });
-  const reportMd = verifierReportMdPath(reportsDir, coding.subjectId);
-  assert(path.resolve(published.mdPath) === path.resolve(reportMd), `${tag} fixture 与生产路径口径不一致：${published.mdPath} vs ${reportMd}`);
-  assert(fs.existsSync(reportMd), `${tag} 报告未落 CU 物理目录：${reportMd}`);
-  const reportPosix = reportMd.replace(/\\/g, '/');
-  assert(!reportPosix.includes(featureId) && !reportPosix.includes('/cu-'), `${tag} 报告路径不得含编码 id：${reportPosix}`);
-  const loaded = loadVerifierEvidenceForSubject(root, featureId, 'coding', coding.subjectId, { frameworkRoot: path.resolve(__dirname, '..', '..', '..') });
-  assert(loaded.ok && loaded.evidence.verdict === 'PASS', `${tag} 生产 loader 应从物理目录读回报告：${loaded.ok ? 'ok' : loaded.code + ' ' + loaded.message}`);
-  assert(!fs.existsSync(path.join(root, 'framework', 'harness', 'reports')), `${tag} 不得写旧 framework/harness/reports 路径`);
+  const reportsDir = workUnitToolDir(root, featureId, 'current-run', 'compile', 'tool-1');
+  const expected = path.join(expectedDir, 'current-run-tool-1');
+  assert(path.resolve(reportsDir) === path.resolve(expected), `${tag} 工作单元报告路径错误：${reportsDir}`);
+  assert(!reportsDir.replace(/\\/g, '/').includes(featureId), `${tag} 报告路径不得含编码 id：${reportsDir}`);
 }
 
-/** H6：无 reports_dir_pattern 时 verifier 报告落 <features_dir>/<blueprint>/<unit>/<phase>/reports
+/** H6：无 reports_dir_pattern 时 工具报告落 <features_dir>/<blueprint>/<unit>/<phase>/reports
  *（BLOCKER2 正面用例：无 pattern 时不得回退 framework/harness/reports；features_dir 自定义时默认落点随之派生） */
 function hookH6_verifierDefaultReportsUnderFeaturesDir(): void {
   const { root } = makeVerifierProject({ omitReportsDirPattern: true });
@@ -373,7 +306,7 @@ function hookH6_verifierDefaultReportsUnderFeaturesDir(): void {
     fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf-8');
     const featureId = encodeCuFeatureId(BLUEPRINT_ID, 'ledger-consumer');
     assertReportUnderPhysicalDir('H6', root, featureId,
-      path.join(root, 'requirements', 'features', BLUEPRINT_ID, 'ledger-consumer', 'coding', 'reports'));
+      path.join(root, 'requirements', 'features', BLUEPRINT_ID, 'ledger-consumer', 'compile', 'reports'));
   } finally {
     rmDir(root);
   }
@@ -385,7 +318,7 @@ function hookH7_verifierCustomPatternKeepsStructure(): void {
   try {
     const featureId = encodeCuFeatureId(BLUEPRINT_ID, 'ledger-consumer');
     assertReportUnderPhysicalDir('H7', root, featureId,
-      path.join(root, 'requirements', 'features', BLUEPRINT_ID, 'ledger-consumer', 'phases', 'coding', 'reports'));
+      path.join(root, 'requirements', 'features', BLUEPRINT_ID, 'ledger-consumer', 'phases', 'compile', 'reports'));
   } finally {
     rmDir(root);
   }
@@ -399,8 +332,8 @@ const CASES: Array<{ name: string; fn: () => void }> = [
   { name: 'proof 8：legacy 平铺 Feature 全链路（枚举/路径/artifact/receipt）与改造前一致', fn: proof8_flatFullChain },
   { name: 'proof 9：判别 fail-closed 四种情形（混合/缺 yaml/孤儿/非法 payload）', fn: proof9_failClosedModes },
   { name: 'proof 10：旧根路径零残留（生产 grep 断言 + fixture 无旧布局）', fn: proof10_oldRootGrep },
-  { name: 'H6：无 reports pattern 时 verifier 报告落 features_dir 派生的 CU 物理目录（无编码 id，生产 loader 可读回）', fn: hookH6_verifierDefaultReportsUnderFeaturesDir },
-  { name: 'H7：verifier 报告显式 custom pattern 保留前缀层级、只展开 <feature>（生产 loader 可读回）', fn: hookH7_verifierCustomPatternKeepsStructure },
+  { name: 'H6：无 reports pattern 时 工具报告落 features_dir 派生的 CU 物理目录（无编码 id）', fn: hookH6_verifierDefaultReportsUnderFeaturesDir },
+  { name: 'H7：工具报告显式 custom pattern 保留前缀层级、只展开 <feature>', fn: hookH7_verifierCustomPatternKeepsStructure },
 ];
 
 export function runAll(): UnitCaseResult[] {

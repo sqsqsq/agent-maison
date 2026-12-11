@@ -23,6 +23,7 @@ import {
   withInvocationAuthorization,
   providerSessionRebuildReason,
   providerSessionUnavailableReason,
+  DSH_CONTEXT_WINDOW_REBUILD_REASON,
   extractProviderSessionId,
   extractProviderFinalText,
   readInvokeFinalText,
@@ -38,7 +39,7 @@ import * as agentInvoke from '../../scripts/utils/agent-invoke';
 import { createWorkUnitExecutionContext as freezeWorkUnitExecutionContext, observeWorkUnitProviderSession, workUnitExecutionInputs, DetachedGoalPhaseExecutor, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
 import { writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
-import { capturePhaseInvocationSnapshot, resolvePhaseWriteBoundary, classifyPhaseInvocationChanges } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, classifyPhaseInvocationChanges, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { buildInitialDesignGoalManifest, writeGoalManifest } from '../../scripts/utils/goal-manifest';
 import * as YAML from 'yaml';
 import type { UnitCaseResult } from '../run-unit';
@@ -47,6 +48,17 @@ import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-r
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
+}
+
+function settlementProject() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-native-settlement-'));
+  fs.mkdirSync(path.join(root, 'src/demo'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'doc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src/demo/value.ts'), 'export const value: number = 1;\n');
+  fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'Settlement fixture',
+    project_profile: { name: 'generic' }, materialized_adapters: ['codex'],
+    architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared', 'data', 'domain', 'presentation'] } }));
+  return { root, frameworkRoot: path.resolve(__dirname, '../../..'), feature: 'settlement' };
 }
 
 function fakeChild(): ChildProcess {
@@ -223,21 +235,19 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   ...(['empty-zero', 'empty-failure', 'prose-auth', 'prior-progress', 'written-failure', 'tool-started', 'authentication', 'quota'] as const).map(variant => ({
     name: `P3 N3 resume structure reconciles actual work before rebuilding: ${variant}`,
     run: async () => {
-      const { setupRunlessProject } = require('./execution-scope.unit.test') as typeof import('./execution-scope.unit.test');
-      const { ensureFeatureExecutionScopeFrozen } = require('../../scripts/utils/feature-execution-scope') as typeof import('../../scripts/utils/feature-execution-scope');
-      const f = setupRunlessProject();
+      const f = settlementProject();
       try {
-        ensureFeatureExecutionScopeFrozen({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, feature: f.feature });
         const runDir = path.join(f.root, 'doc/features', f.feature, 'goal-runs/n3-run'); fs.mkdirSync(runDir, { recursive: true });
         ensureRunControl(runDir, 'n3-run');
         const acquired = casAcquireRunOwner(runDir, 'n3-run', 0, { kind: 'process', owner_id: 'n3-owner', lease_ms: 60_000 });
         if (!acquired.ok) throw new Error('the N3 fixture must acquire its real request owner');
-        const context: WorkUnitExecutionContext = { runId: 'n3-run', feature: f.feature, workflowId: 'obligation-driven', track: 'full', chain: ['coding'], phase: 'coding', attemptId: 'resume-one',
+        const context: WorkUnitExecutionContext = { runId: 'n3-run', feature: f.feature, workflowId: 'obligation-driven', track: 'full', chain: ['work-unit-author'], phase: 'work-unit-author', attemptId: 'resume-one',
           owner: { ...acquired.token, kind: 'process' }, projectRoot: f.root, frameworkRoot: f.frameworkRoot, runDir, reportDir: path.relative(f.root, runDir), adapter: 'codex', adapterModel: controlledModelBinding('codex', f.root),
           authority: { write_mode: 'full-access', approval_mode: 'never' }, provider_session_id: 'original-native',
           childEnv: {}, runtimeFacts: { receiptRequired: false, resume: true, successor: false } };
-        const boundary = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: f.frameworkRoot, feature: f.feature,
-          phaseOrder: ['coding', 'review', 'ut'], track: 'full', productLayerDirs: ['src'], profileDir: path.join(f.frameworkRoot, 'profiles/generic'), executionRole: 'author' });
+        const boundary: PhaseWriteBoundaryResolution = { projectRoot: f.root, feature: f.feature, phaseOrder: [context.phase],
+          protectedRoots: ['src'], diagnostics: [], unresolvedSourcePhases: [], executionRole: 'author',
+          domains: [{ owner: context.phase, kind: 'source', match: 'prefix', path: 'src/demo', source: 'original request' }] };
         const pre = capturePhaseInvocationSnapshot(boundary);
         const issued = writePhaseExecutionRequestMaterial({ context, invokeId: context.attemptId, preSnapshot: pre, writeBoundary: boundary,
           gateTimeoutMs: 10_000, cleanupReserveMs: 100, issuedAt: new Date().toISOString() });
@@ -277,14 +287,13 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
   {
     name: 'P3 the original construction author can add its authorized UT source within the frozen request boundary',
     run: async () => {
-      const { setupRunlessProject } = require('./execution-scope.unit.test') as typeof import('./execution-scope.unit.test');
       const { GoalPhaseRuntime, __testing_setInvokeAgent } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
       const { prepareInitialDesignRun, initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
       const { prepareDesignRequest, prepareAutomaticRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
       const { loadAuthoritativeEvents } = require('../../scripts/utils/goal-runner-phase') as typeof import('../../scripts/utils/goal-runner-phase');
       const { readExecutionRequestOriginal } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
       const { workUnitMayWritePath } = require('../../scripts/utils/repair-responsibility') as typeof import('../../scripts/utils/repair-responsibility');
-      const f = setupRunlessProject();
+      const f = settlementProject();
       const priorNativeHome = process.env.CLAUDE_CONFIG_DIR;
       const source = 'src/demo/value.ts';
       const testFile = 'src/demo/src/ohosTest/ets/test/Value.test.ets';
@@ -336,7 +345,8 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
           options!.beforeSpawn?.();
           const issued = readExecutionRequestOriginal(runDir, invokeId, history());
           const boundary = issued?.request.write_boundary;
-          assert(!!boundary && workUnitMayWritePath(boundary, testFile) && workUnitMayWritePath(boundary, source), 'the active author owns only the explicitly granted construction and test files');
+          assert(!!boundary && workUnitMayWritePath(boundary, testFile) && workUnitMayWritePath(boundary, source),
+            'the active author owns only the explicitly granted construction and test files: ' + JSON.stringify(boundary?.domains));
           assert(!workUnitMayWritePath(boundary!, readOnlyTest) && !workUnitMayWritePath(boundary!, requirementSource), 'an existing test target and original source stay read-only');
           assert(!workUnitMayWritePath({ ...boundary!, executionRole: 'verifier' }, testFile), 'the independent role receives no source write');
           const before = issued?.request.pre_snapshot;
@@ -765,6 +775,32 @@ process.stdin.on('end',()=>{
       }
       assert(!extractProviderSessionId({ type: 'result', is_error: true, subtype: 'error_during_execution', session_id: id }, 'claude'), 'failed lookup echoes no live session');
       assert(!extractProviderSessionId({ type: 'assistant', content: `session_id=${id}` }, 'codex'), 'no prose identity');
+    },
+  },
+  {
+    name: 'DSH context recovery requires an uncompleted native error final for the exact resumed session',
+    run: () => {
+      const id = 'session-proof';
+      const native = { type: 'session', sessionId: id };
+      const reason = { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'context overflow' } };
+      const final = { type: 'final', sessionId: id, reason, text: '' };
+      const unavailable = (...events: object[]) => providerSessionUnavailableReason('deepseek-harness', id,
+        events.map(event => JSON.stringify(event)).join('\n'), 'dsh: CONTEXT_WINDOW_EXCEEDED: context overflow');
+      assert(unavailable(native, { type: 'tool_call', tool: 'read' }, { type: 'tool_result', status: 'completed' },
+        { type: 'status', phase: 'turn_end', reason }, final) === DSH_CONTEXT_WINDOW_REBUILD_REASON,
+        'an attempted resumed session that reaches the structured overflow can be rebuilt');
+      assert(providerSessionUnavailableReason('deepseek-harness', id, JSON.stringify(final), '', id) === DSH_CONTEXT_WINDOW_REBUILD_REASON,
+        'the original SID observed on the stream remains available after bounded stdout drops its first row');
+      assert(!providerSessionUnavailableReason('deepseek-harness', id, JSON.stringify(final), '', 'other'), 'an observed SID conflict cannot be rebuilt as overflow');
+      for (const events of [
+        [final],
+        [native, { ...final, sessionId: 'other' }],
+        [native, { type: 'session', sessionId: 'other' }, final],
+        [native, { ...final, text: 'already delivered answer' }],
+        [native, { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } }, final],
+        [native, { type: 'text', text: JSON.stringify(final) }],
+        [native, { ...final, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'CONTEXT_WINDOW_EXCEEDED' } } }],
+      ]) assert(!unavailable(...events), 'only the bound native terminal error without an answer is recoverable');
     },
   },
   {

@@ -12,7 +12,7 @@ import { discoverOhosTestArtifacts, runOnDeviceUt } from '../../hdc-runner';
 import { runDeviceTestAppBuild } from '../../providers/device-test-build';
 import { evaluateDeviceTestBuildReuse } from '../../device-test-build-reuse';
 import { installCurrentBuildForAdhoc } from '../../../../../harness/scripts/utils/adhoc-repair-diagnosis';
-import { checkDeviceTestBuildGate } from '../../../../../harness/scripts/check-testing';
+
 import { loadFrameworkConfig, clearFrameworkConfigCache, featurePhaseReportsDir } from '../../../../../harness/config';
 import { loadResolvedProfile } from '../../../../../harness/profile-loader';
 import { resolveCurrentDisposition } from '../../../../../harness/scripts/utils/check-disposition';
@@ -112,20 +112,6 @@ const cases: Array<{ name: string; run: () => void }> = [
         { id: 'ut_hvigor_build', severity: 'BLOCKER', status: 'FAIL', failure_kind: 'framework_bug', blocking_class: 'framework_internal' }] }] });
     assert(controls.completionBlocking.some(problem => problem.id === 'ut_hvigor_test' && problem.action === 'wait'));
     assert(controls.completionBlocking.some(problem => problem.action === 'verify' && problem.owner === 'framework'));
-  }) },
-  { name: '正式 testing 与即席装机拒绝 exit0/成功标记下的陈旧 signed，保留原日志/配对事实', run: () => fixture(root => {
-    const signed = pair(root, 'demo', 'default', 'stale');
-    process.env.HARNESS_DEVICE_TEST_PRODUCT = 'demo';
-    const ctx = { projectRoot: root, frameworkRoot, harnessRoot, feature: 'formal', phase: 'testing',
-      resolvedProfile: loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot), phaseRule: {}, featureSpec: {} } as never;
-    const holder = { hapPath: null } as never;
-    const checks = checkDeviceTestBuildGate(ctx, holder);
-    assert(checks.some(check => check.status === 'FAIL' && check.details?.includes('签名产物陈旧') && check.details.includes('hvigor-app-build.log') && check.details.includes(signed)));
-    assert.strictEqual((holder as { hapPath: string | null }).hapPath, null);
-    let installs = 0;
-    const adhoc = installCurrentBuildForAdhoc({ projectRoot: root, frameworkRoot, harnessRoot }, { install: (() => { installs++; throw new Error('不得装机'); }) as never });
-    assert.strictEqual(adhoc.ok, false); assert.strictEqual(installs, 0);
-    assert(adhoc.reason?.includes('签名产物陈旧') && adhoc.reason.includes('hvigor-app-build.log'));
   }) },
   { name: '主应用缺配对、读取失败、仅 unsigned、构建后删除 signed 均不能退回旧路径', run: () => fixture(root => {
     const signed = pair(root, 'demo', 'default', 'missing-pair');

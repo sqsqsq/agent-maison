@@ -997,9 +997,10 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   if (action === 'enable') {
     if (binding) {
       selection.bindings = { ...selection.bindings, [binding]: true };
+      const timingId = at?.trim() ?? chosen?.at;
+      const timing = timingId && readExtensionTimings(frameworkRoot).get(timingId);
+      if (timing && timing.retired) throw new Error(`绑定 ${id}.${binding} 的时点不可用：${timingId ?? '未声明'}`);
       if (at !== undefined || phase !== undefined) {
-        const timingId = at?.trim() ?? chosen?.at;
-        const timing = timingId && readExtensionTimings(frameworkRoot).get(timingId);
         if (!timing) throw new Error(`绑定 ${id}.${binding} 的时点不可用：${timingId ?? '未声明'}`);
         const chosenPhase = phase?.trim() ?? (timing.scope === 'project' ? undefined : chosen?.phase);
         if (timing.scope === 'project' ? chosenPhase : !chosenPhase) throw new Error(`绑定 ${id}.${binding} 的生效阶段不可用`);

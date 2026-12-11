@@ -8,20 +8,16 @@ import { clearFrameworkConfigCache, conventionsPath, relConventions, loadFramewo
 import { loadResolvedProfile } from '../../profile-loader';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { checkConventionsCoverage } from '../../scripts/check-review';
-import { collectContextFiles } from '../../harness-runner';
-import { assembleAIPrompt } from '../../scripts/utils/report-generator';
 import { prepareConfigWriteForTask } from '../../scripts/utils/config-builder';
 import { mergeBackfillFields } from '../../scripts/utils/config-field-merger';
 import { DEFAULT_LAYOUT, ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { CheckContext, ContractsSpec } from '../../scripts/utils/types';
 import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
-import { loadCanonicalChangeUnit, createChangeUnitRef, deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
 import { loadBlueprintReviewSource } from '../../scripts/utils/blueprint-review-materialization';
 import { reconcileChangeUnitBlueprintRefs } from '../../scripts/utils/change-unit-design-preparation';
 import { validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
 import { checkCanonicalComponentBlueprint, checkHostSeamMaterials } from '../../scripts/check-component-blueprint';
-import { renderBlueprintReviewMarkdown } from '../../scripts/utils/blueprint-review-projection';
 
 const FRAMEWORK_ROOT = DEFAULT_LAYOUT.frameworkRoot;
 const ASSET = '# 工程惯例\n\n## repository-fields\n\n规则：MUST 复用 Repository 字段。\n范例：`src/repository.ts#load`\n';
@@ -116,25 +112,15 @@ test('review VIOLATION with issue is complete even for INFO legacy advisory', ()
   const report = ledger('| repository-fields | VIOLATION | legacy |').replace('无问题', '| 编号 | 严重程度 | 分类 | 问题描述 | 涉及文件 | 修复建议 |\n|---|---|---|---|---|---|\n| CR-001 | INFO | 其他 | repository-fields，范例 src/repository.ts#load | src/data/item.ts | legacy advisory |');
   assert.equal(checkConventionsCoverage(context(root), report)[0].status, 'PASS');
 }));
-test('production prompt contains custom-path conventions and all target source files', () => withProject(root => {
-  write(root, 'framework.config.json', JSON.stringify({ paths: { conventions: 'knowledge/practices.md' } })); clearFrameworkConfigCache();
+test('independent review reads custom-path conventions as original text', () => withProject(root => {
+  write(root, 'framework.config.json', JSON.stringify({ project_profile: { name: 'generic' }, paths: { conventions: 'knowledge/practices.md' } }));
   write(root, 'knowledge/practices.md', ASSET);
-  const value = contracts(); value.files = Array.from({ length: 31 }, (_, index) => `src/data/item${index}.ts`);
-  for (const file of value.files) write(root, file, `export const remapped = 'violation-${file}';`);
-  const sources = [...value.files];
-  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]), Buffer.from('PNG_BINARY_SENTINEL')]);
-  value.files.push('src/data/icon.png', 'src/data/raw.bin');
-  fs.writeFileSync(path.join(root, 'src/data/icon.png'), png);
-  fs.writeFileSync(path.join(root, 'src/data/raw.bin'), Buffer.from([255, 254, 253]));
-  write(root, 'doc/features/demo/contracts.yaml', YAML.stringify(value));
-  const loader = new SpecLoader(root, undefined, undefined, FRAMEWORK_ROOT);
-  const entries = collectContextFiles(loader, { ...DEFAULT_LAYOUT, projectRoot: root }, 'review', 'demo', loader.loadFeatureSpec('demo'));
-  const prompt = assembleAIPrompt(path.join(FRAMEWORK_ROOT, 'harness'), root, 'review', 'demo', entries, '{}', '', undefined, undefined, FRAMEWORK_ROOT);
-  assert(prompt.includes(ASSET)); assert(prompt.includes('knowledge/practices.md'));
-  for (const file of sources) assert(prompt.includes(`violation-${file}`));
-  for (const file of ['src/data/icon.png', 'src/data/raw.bin']) assert(entries.some(entry => entry.label === file), '二进制仍须保留目标路径');
-  assert(!prompt.includes('PNG_BINARY_SENTINEL') && !prompt.includes('\0') && !prompt.includes('\uFFFD'), '二进制不得 UTF-8 解码注入 prompt');
-  assert.deepEqual(fs.readFileSync(path.join(root, 'src/data/icon.png')), png);
+  clearFrameworkConfigCache();
+  const { assembleKnowledge, renderKnowledge } = require('../../scripts/utils/knowledge-context') as typeof import('../../scripts/utils/knowledge-context');
+  const review = assembleKnowledge({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, subject: 'request', phase: 'review',
+    role: 'author', requirement: 'Review the affected code.', targetFiles: [] });
+  assert(review.entries.some(source => source.path === 'knowledge/practices.md' && source.available));
+  assert(renderKnowledge(review).includes('knowledge/practices.md'));
 }));
 
 for (const [name, sourceRef, hasFile, expected] of [
@@ -179,7 +165,7 @@ test('default conventions EACCES accepts degraded but rejects not_applicable', (
   } finally { nativeFs.readFileSync = read; }
 }));
 
-test('same direct convention reference traverses canonical blueprint/CU contracts/review', () => withProject(root => {
+test('canonical design validates its convention citation and generates the human-readable review', () => withProject(root => {
   const base = path.join(FRAMEWORK_ROOT, 'harness/tests/fixtures/component-blueprint/valid'); fs.cpSync(base, root, { recursive: true });
   // 新设计由 plan 重新产出当前施工契约，不用旧 fixture 映射冒充中立身份刷新。
   for (const unit of ['ledger-refresh', 'ledger-consumer', 'ledger-recovery', 'ledger-summary']) fs.rmSync(path.join(root, 'doc/features/ledger-app-blueprint', unit, 'contracts.yaml'), { force: true });
@@ -203,14 +189,7 @@ test('same direct convention reference traverses canonical blueprint/CU contract
   assert.equal(checkHostSeamMaterials(root, checked, { projection: projectionPath }).issues.length, 0);
   write(root, path.relative(root, projectionPath), projection + '\nExtra text.\n');
   assert(checkHostSeamMaterials(root, checked, { projection: projectionPath }).issues.some(i => i.id === 'publication_projection_content_mismatch'));
-  const feature = deriveChangeUnitFeatureId('ledger-app-blueprint', 'ledger-refresh');
-  const value = { ...contracts(), feature, change_unit: { change_unit_ref: createChangeUnitRef(loadCanonicalChangeUnit(root, 'ledger-app-blueprint', 'ledger-refresh')), predicate_mappings: [], provide_mappings: [], design_ref_mappings: [] } };
-  write(root, 'doc/features/ledger-app-blueprint/ledger-refresh/contracts.yaml', YAML.stringify(value));
-  const normalized = new SpecLoader(root, undefined, undefined, FRAMEWORK_ROOT).loadFeatureSpec(feature).contracts!;
-  let result = checkConventionsCoverage(context(root, normalized), ledger())[0]; assert.equal(result.status, 'PASS', result.details);
-  normalized.conventions_applied = [];
-  result = checkConventionsCoverage(context(root, normalized), ledger())[0]; assert.equal(result.status, 'FAIL', result.details); assert(result.details?.includes('未被 CU 声明'), result.details);
-  result = checkConventionsCoverage(context(root, normalized), ledger('| repository-fields | NOT_APPLICABLE | 此 CU 不消费该 DTO |'))[0]; assert.equal(result.status, 'PASS', result.details);
+  assert(!fs.existsSync(path.join(root, 'doc/features/ledger-app-blueprint/ledger-refresh/contracts.yaml')));
 }));
 
 export function runAll() { return cases.map(({ name, run }) => { const endUnitCase = beginUnitCase(name);

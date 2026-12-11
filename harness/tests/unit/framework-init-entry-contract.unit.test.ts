@@ -469,38 +469,23 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'compile and test verification is routed to the framework executor in the entry and the skills',
+    name: 'entry and skills expose framework compilation, named testing and toolchain diagnostics',
     run: () => {
       const template = read('templates/AGENTS.md.template');
       const coding = read('skills/feature/coding/SKILL.md');
       const ut = read('skills/feature/business-ut/SKILL.md');
-      // R4：入口与两份技能都要说「经框架执行器、不裸调 hvigor、不引导用户跑宿主脚本」。
-      // **整句逐字锁定**（第二轮代码 review 裁决）：正则版被连续三种语义反转绕过——
-      // 「不要停在该处」被通配区吞掉、「不能不裸调」从内层起匹配、「不建议用户避免运行」把禁止关系反转。
-      // 跟正则打地鼠是打不完的；这里改成从原文取整个分句 includes 比对。
-      // **能保证的**：锁定句内部字节一旦改变（前插「不能不…」、改词、删字）即失配。
-      // **不保证的**：在锁定句之外另起一句推翻它（例如后面补「以下情形不适用」），本断言看不出来——
-      // 那属于全文语义的人工 review 范围，不在 smoke 射程内（第三轮代码 review 的已知上限）。
-      // 三份文件的这句话已统一为完全相同的措辞，故只需一条常量。
-      const R4_EXECUTOR_SENTENCE =
-        '任何需要编译或跑测试的校验一律经框架执行器（纯编译用 `npm run compile`，测试用专项 request CLI 或正式 `harness-runner --phase`）；不裸调 hvigor，也不引导用户去运行宿主自带脚本。';
-      for (const [label, text] of [['AGENTS 模板', template], ['coding SKILL', coding], ['business-ut SKILL', ut]] as const) {
-        assert(
-          text.includes(R4_EXECUTOR_SENTENCE),
-          `${label} 缺 R4 禁止语原句（需求 R4 第一、二条）。期望逐字包含：\n${R4_EXECUTOR_SENTENCE}`,
-        );
-      }
-      assert(template.includes('framework.local.json'), 'AGENTS 模板未写明执行器派生工具链环境的理由（需求 R4 第一条）');
-      // R4 裁决：工具链确认是「执行入口」，诊断是它之后的事——两者不得互换。
-      for (const [label, text] of [['coding SKILL', coding], ['business-ut SKILL', ut]] as const) {
-        assert(text.includes('check-personal-setup.ts --json --ensure'), `${label} 缺工具链确认的执行入口（需求 R4 裁决第二段）`);
-        assert(text.includes('envProbe'), `${label} 缺同次 metadata 诊断口径（需求 R4 第二条）`);
-        assert(text.includes('当前值'), `${label} 未把重新解析出来的值标为「当前值」（需求 R4 第二条）`);
-      }
+      const guide = read('docs/operations/request-harness.md');
+      const policy =
+        '任何需要编译或跑测试的校验一律经框架执行器（纯编译用 `npm run compile`，测试用专项 request CLI）；不裸调 hvigor，也不引导用户去运行宿主自带脚本。';
+      assert(template.includes(policy), 'AGENTS 模板须保留统一执行策略');
+      assert(template.includes('framework.local.json'), 'AGENTS 模板须解释执行器派生工具链环境');
       assert(coding.includes('npm run compile -- --project-root'), 'coding SKILL 缺独立编译入口');
-      assert(!coding.includes('框架当前不提供即时编译校验'), 'coding SKILL 仍把纯编译请求引向旧停机结论');
-      // 「不引导用户去运行宿主自带脚本」已并进上面那条整句常量里，不再单独用正则锁（正则版被
-      // 「不建议用户避免运行宿主自带脚本」这种反转绕过，第二轮代码 review 反例 3）。
+      assert(coding.includes('docs/operations/request-harness.md'), 'coding 须引用实际专项手册');
+      assert(ut.includes('reference/business-ut-workflow-detail.md#具名-ut-执行'), 'UT 须引用具名执行指引');
+      assert(read('skills/reference/business-ut-workflow-detail.md').includes('docs/operations/request-harness.md'), 'UT 具名指引须引用实际专项手册');
+      for (const anchor of ['check-personal-setup.ts --json --ensure', 'envProbe', '当前值']) {
+        assert(guide.includes(anchor), '专项手册缺工具链准备或同次日志诊断契约 ' + anchor);
+      }
     },
   },
   {
@@ -509,11 +494,14 @@ const cases: Array<{ name: string; run: () => void }> = [
       const review = read('skills/feature/code-review/SKILL.md');
       const ut = read('skills/feature/business-ut/SKILL.md');
       const testing = read('skills/feature/device-testing/SKILL.md');
-      // 结构性断言优先：三份专项技能都必须链到同一份 request CLI 文档。
-      for (const [label, text] of [['code-review', review], ['business-ut', ut], ['device-testing', testing]] as const) {
+      for (const [label, text] of [['code-review', review], ['device-testing', testing]] as const) {
         assert(text.includes('docs/operations/request-harness.md'), `${label} 未链到 request CLI 文档（需求 R3 第一条）`);
         assert(text.includes('--prepare-request'), `${label} 未告知准备期入口（需求 R3 第三条）`);
       }
+      const utExecution = read('skills/reference/business-ut-workflow-detail.md');
+      assert(ut.includes('#具名-ut-执行') && utExecution.includes('## 具名 UT 执行')
+        && utExecution.includes('--prepare-request') && utExecution.includes('--allow-test-write'),
+      'UT 需由共享具名执行指引提供准备命令和允许写入路径');
       // R3：hmos UT 只执行已配置模块 src/ohosTest/ 下的 Hypium 用例；能力缺口如实停在该处。
       assert(ut.includes('src/ohosTest/'), 'business-ut 未写明合法落点（需求 R3 第一条）');
       assert(ut.includes('Hypium'), 'business-ut 未写明当前 profile 实际执行什么（需求 R3 第一条）');
@@ -526,7 +514,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         `business-ut 缺「能力缺口 → 停在该处」原句（需求 R3 第二条）。期望逐字包含：\n${UT_CAPABILITY_STOP_SENTENCE}`,
       );
       // R3：testing 写明用例须含可执行步骤与预期结果。
-      assert(testing.includes('可执行步骤'), 'device-testing 缺「可执行步骤」（需求 R3 第一条）');
+      assert(/可执行步骤|实际操作/.test(testing), 'device-testing 缺操作步骤');
       assert(testing.includes('预期结果'), 'device-testing 缺「明确预期结果」（需求 R3 第一条）');
       // R3：review 的输入与报告落点。
       assert(review.includes('report-dir'), 'code-review 未写明报告落点（需求 R3 第一条）');
@@ -547,15 +535,16 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'single-duty skills declare the request endpoint',
+    name: 'retained single-duty entries declare their request endpoint',
     run: () => {
-      // R5：spec / plan / coding 三份技能都要写明「只做本职责、在请求终点停止、不冒充 Feature 整体完成、
-      // 不自动追加后续阶段」。三处措辞统一，故同样**整句逐字锁定**（与 R4 同一口径）。
-      const SINGLE_DUTY_SENTENCE =
-        '**单职责终点**：入口只请求本阶段时，只做本职责、在请求终点停止；不冒充 Feature 整体完成，也不自动追加后续阶段（完成判定由冻结范围决定）。';
-      for (const rel of ['skills/feature/spec/SKILL.md', 'skills/feature/plan/SKILL.md', 'skills/feature/coding/SKILL.md']) {
-        assert(read(rel).includes(SINGLE_DUTY_SENTENCE), `${rel} 缺单职责终点原句（需求 R5 第一条）。期望逐字包含：\n${SINGLE_DUTY_SENTENCE}`);
-      }
+      const expected = [
+        ['skills/feature/coding/SKILL.md', '在原请求授权的终点交回'],
+        ['skills/feature/business-ut/SKILL.md', '独立请求到本次原终点结束'],
+        ['skills/feature/code-review/SKILL.md', '独立请求到本次原终点结束'],
+        ['skills/feature/device-testing/SKILL.md', '独立请求到本次原终点结束'],
+        ['templates/AGENTS.md.template', '到本次设计终点或 CU readiness 即交还结果，不启动施工'],
+      ];
+      for (const [rel, endpoint] of expected) assert(read(rel).includes(endpoint), rel + ' 缺授权终点');
     },
   },
   {

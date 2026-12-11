@@ -74,7 +74,7 @@
   "$defs": {
     "fullContent": {
       "type": "object",
-      "required": ["review_summary", "decisions_and_gaps", "relations", "contracts", "providers", "app_lens", "derived_results"],
+      "required": ["review_summary", "decisions_and_gaps", "relations", "contracts", "providers", "derived_results"],
       "properties": {
         "decisions_and_gaps": { "required": ["decisions", "gaps"] },
         "design_views": { "items": { "required": ["viewpoint_contract", "applicability"] } }

@@ -713,7 +713,8 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
     name: 't3: goal-runner 接线——resume 对账逐项处置（legacy force 路径/settled 条件/收口）',
     run: () => {
       const src = fs.readFileSync(path.join(__dirname, '../../scripts/goal-phase-runtime.ts'), 'utf-8');
-      assert(src.includes('reconcileGuardianOwnership(priorEvents, defaultProcessProbe())'), 'resume 对账未接线');
+      assert(src.includes('reconcileGuardianOwnership(priorEvents.filter(event => !event.work_unit_evidence_tool), defaultProcessProbe())'),
+        'resume 应对账 agent 并将活工具留给当前工具读口');
       assert(src.includes("type: 'orphan_reclaimed'"), 'orphan_reclaimed 事件缺失');
       assert(src.includes('terminateGuardianProcessOnly'), '匹配终止（单进程）未接线');
       assert(src.includes("type: 'agent_process_bound'"), 'agent_process_bound 事件缺失');
@@ -731,8 +732,8 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
       }
       assert(src.includes("concludeStartupBlocker('legacy_run_requires_manual_cleanup'"), 'legacy BLOCKER 未收口');
       assert(src.includes("concludeStartupBlocker('guardian_termination_failed'"), '杀不死 BLOCKER 未收口');
-      const killTreeCallSites = src.match(/killProcessTree\(/g) ?? [];
-      if (killTreeCallSites.length === 0) throw new Error('killProcessTree 调用点缺失（既有杀树路径回归）');
+      const tools = fs.readFileSync(path.join(__dirname, '../../scripts/utils/work-unit-tools.ts'), 'utf8');
+      assert(tools.includes('killProcessTree(child.pid)'), '工具作者取消时仍终止当前运行工具树');
     },
   },
   {
@@ -850,15 +851,13 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-sup-force-'));
       const featDir = path.join(tmp, 'doc/features/f1');
       const runDir = path.join(featDir, 'goal-runs/20260101T000000Z');
-      fs.mkdirSync(runDir, { recursive: true });
-      fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify({
-        run_id: '20260101T000000Z',
-        report_dir: 'doc/features/f1/goal-runs/20260101T000000Z',
-      }), 'utf-8');
+      prepareInitialDesignRun({ projectRoot: tmp, frameworkRoot: path.resolve(__dirname, '../../..'), feature: 'f1',
+        adapter: 'generic', runId: '20260101T000000Z', requirement: '完成此请求并核验结果。' });
+      const birth = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8');
       const writeEvents = (rows: Array<Record<string, unknown>>): void => {
         fs.writeFileSync(
           path.join(runDir, 'events.jsonl'),
-          rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+          birth + rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
           'utf-8',
         );
       };
@@ -884,7 +883,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
       const eventsPath = path.join(runDir, 'events.jsonl');
       const base = [
         { ts: '2026-01-01T00:00:00.000Z', type: 'run_start' },
-        { ts: '2026-01-01T00:01:00.000Z', type: 'phase_verdict', phase: 'spec', verdict: 'PASS', action: 'advance' },
+        { ts: '2026-01-01T00:01:00.000Z', type: 'phase_verdict', phase: 'work-unit-author', verdict: 'PASS', action: 'advance' },
         { ts: '2026-01-01T00:02:00.000Z', type: 'phase_halt', phase: 'coding', halt_reason: 'backtrack_limit' },
         { ts: '2026-01-01T00:03:00.000Z', type: 'run_end', status: 'HALTED', halt_reason: 'backtrack_limit' },
       ];
@@ -960,11 +959,9 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
       const runId = '20260101T000000Z';
       const runDir = path.join(tmp, 'doc/features/f1/goal-runs', runId);
       const eventsPath = path.join(runDir, 'events.jsonl');
-      fs.mkdirSync(runDir, { recursive: true });
-      fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify({
-        run_id: runId,
-        report_dir: `doc/features/f1/goal-runs/${runId}`,
-      }), 'utf-8');
+      prepareInitialDesignRun({ projectRoot: tmp, frameworkRoot: path.resolve(__dirname, '../../..'), feature: 'f1',
+        adapter: 'generic', runId, requirement: '完成此请求并核验结果。' });
+      const birth = fs.readFileSync(eventsPath, 'utf8');
       const supervise = require('../../scripts/goal-supervise') as typeof import('../../scripts/goal-supervise');
       const writeControl = (kind: 'process' | 'session', state: string): void => {
         fs.writeFileSync(path.join(runDir, 'run-control.json'), JSON.stringify({
@@ -995,7 +992,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
           { ts: '2026-01-01T00:01:00.000Z', type: 'phase_backtrack_requested', phase: 'coding', run_disposition: 'RECOVERY_PENDING' },
         ];
         for (const state of ['active', 'quiescing', 'released', 'orphaned_session']) {
-          fs.writeFileSync(eventsPath, sessionEvents.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf-8');
+          fs.writeFileSync(eventsPath, birth + sessionEvents.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf-8');
           writeControl('session', state);
           const before = fs.readFileSync(eventsPath, 'utf-8');
           const code = await runCli();
@@ -1005,7 +1002,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
         assert(spawned === 0, `session owner 不得 spawn（${spawned}）`);
 
         for (const controlCase of ['missing', 'corrupt'] as const) {
-          fs.writeFileSync(eventsPath, sessionEvents.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf-8');
+          fs.writeFileSync(eventsPath, birth + sessionEvents.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf-8');
           const controlPath = path.join(runDir, 'run-control.json');
           if (controlCase === 'missing') fs.rmSync(controlPath, { force: true });
           else fs.writeFileSync(controlPath, '{"schema":"broken"}\n', 'utf-8');
@@ -1034,7 +1031,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
         }
         fs.rmSync(path.join(runDir, 'handoff-request.json'), { force: true });
 
-        fs.writeFileSync(eventsPath, [
+        fs.writeFileSync(eventsPath, birth + [
           JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', type: 'run_start' }),
           JSON.stringify({
             ts: '2026-01-01T00:01:00.000Z', type: 'phase_halt', phase: 'coding',

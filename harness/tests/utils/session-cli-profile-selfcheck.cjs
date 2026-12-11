@@ -7,7 +7,7 @@ const consumer = path.resolve(process.argv[2]);
 const harness = path.join(consumer, 'framework/harness');
 require(path.join(harness, 'node_modules/ts-node')).register({ project: path.join(harness, 'tsconfig.json'), transpileOnly: true });
 const YAML = require(path.join(harness, 'node_modules/yaml'));
-const inventoryReader = require(path.join(harness, 'scripts/utils/closure-attestation.ts'));
+const inventoryReader = require(path.join(harness, 'scripts/utils/product-source-files.ts'));
 const contracts = YAML.parse(fs.readFileSync(path.join(consumer, 'doc/features/clamp/contracts.yaml'), 'utf8'));
 const inventory = inventoryReader.buildSourceInventory(consumer, { expectProductSources: true });
 for (const file of contracts.files) assert(inventory.files.some(entry => entry.path === file), `Product missing from real closure inventory: ${file}`);

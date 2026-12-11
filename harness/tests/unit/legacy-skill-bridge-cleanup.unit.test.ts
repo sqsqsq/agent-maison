@@ -325,7 +325,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'applyLegacySkillBridgeCleanup UPDATE：删 prd-design 留 spec',
+    name: 'UPDATE 只删除受管的同名旧入口，保留宿主内容',
     run: () => {
       const root = mkTmp();
       const legacyDir = path.join(root, '.cursor', 'skills', 'prd-design');
@@ -334,6 +334,15 @@ const cases: Array<{ name: string; run: () => void }> = [
       fs.writeFileSync(path.join(legacyDir, 'SKILL.md'), 'legacy');
       fs.mkdirSync(canonicalDir, { recursive: true });
       fs.writeFileSync(path.join(canonicalDir, 'SKILL.md'), 'canonical');
+      const command = path.join(root, '.cursor', 'commands', 'spec.md');
+      fs.mkdirSync(path.dirname(command), { recursive: true });
+      const managed = [
+        '---', 'description: 进入 spec 撰写阶段（spec）', 'argument-hint: <feature-name> [requirement]', '---', '',
+        '# /spec', '', '**用户输入**：$ARGUMENTS', '',
+        '> 运行身份：cursor（薄入口，逻辑以 framework SKILL 为准；勿被同名 `.claude/commands/spec.md` 误导）', '',
+        '完整 Skill 定义请阅读：**[framework/skills/feature/spec/SKILL.md](../../framework/skills/feature/spec/SKILL.md)**', '',
+      ].join('\r\n');
+      fs.writeFileSync(command, managed);
 
       const config = baseConfig();
       const { cleaned } = applyLegacySkillBridgeCleanup({
@@ -345,6 +354,9 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(cleaned.some(c => c.legacy_id === 'prd-design'));
       assert(!fs.existsSync(legacyDir));
       assert(fs.existsSync(canonicalDir));
+      assert(!fs.existsSync(command));
+      const backup = cleaned.find(item => item.path === '.cursor/commands/spec.md')?.backup_path;
+      assert.equal(fs.readFileSync(path.join(root, backup!), 'utf8'), managed);
       fs.rmSync(root, { recursive: true, force: true });
     },
   },

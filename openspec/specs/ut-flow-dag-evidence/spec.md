@@ -128,7 +128,7 @@ The framework SHALL derive `dag_required` independently for `ut_layer ∈ {unit,
 - **WHEN** a unit/both target is one implementation step with no branch, shared consumers, or lifecycle recovery
 - **THEN** the CU-bound Feature may omit use-cases and DAG and satisfy existing coverage rules through UT tags or AC coverage
 
-> **Enforced by (P2 implementation):** `specs/artifact-schemas/use-cases.schema.yaml`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/spec-loader.ts`, `harness/scripts/check-plan.ts`, `harness/scripts/check-ut.ts`, `skills/feature/business-ut/SKILL.md`
+> **Enforced by (P2 implementation):** `specs/artifact-schemas/use-cases.schema.yaml`, `harness/scripts/utils/types.ts`, `harness/scripts/utils/spec-loader.ts`, `harness/scripts/check-ut.ts`, `skills/feature/business-ut/SKILL.md`
 
 ### Requirement: Route testability findings to their actual owner
 Valid L3 audit findings SHALL enter the existing repair-candidate chain before tests can run: option_b requests coding-owned production seams; option_a requests spec-owned acceptance clarification. Neither selection SHALL authorize UT to modify product code or weaken required verification.

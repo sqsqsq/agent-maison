@@ -19,7 +19,6 @@ import * as path from 'path';
 import { clearFrameworkConfigCache, loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { tryLoadProfileCodingHost } from '../../profile-host-loader';
-import { checkContractFileReferenceClosure } from '../../scripts/check-plan';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { isCheckNotApplicable, type CheckContext, type CheckResult, type FeatureSpec } from '../../scripts/utils/types';
 import { isRequiredCheckGap } from '../../scripts/utils/check-disposition';
@@ -160,22 +159,6 @@ function withHostProject<T>(shape: HostShape, fn: (root: string, spec: FeatureSp
   }
 }
 
-/** 消费者①：生产 plan 引用闭环门禁。 */
-function planClosure(root: string, spec: FeatureSpec): CheckResult {
-  return checkContractFileReferenceClosure({
-    phase: 'plan',
-    feature: FEATURE,
-    projectRoot: root,
-    featureSpec: spec,
-    phaseRule: {
-      phase: 'plan',
-      traceability_checks: {
-        contract_file_reference_closure: { description: 'contracts file reference closure' },
-      },
-    },
-  } as unknown as CheckContext)[0];
-}
-
 /** 消费者②：profile coding host 结构检查入口（经生产 loader 取得，不硬 import profile）。 */
 function pageRegistration(root: string, spec: FeatureSpec, id = 'page_registration'): CheckResult {
   const host = tryLoadProfileCodingHost(HMOS_PROFILE_DIR);
@@ -219,9 +202,9 @@ const cases: Case[] = [
         const loaded = new SpecLoader(root).loadFeatureSpec(FEATURE);
         assert(loaded.contracts!.components[0].asset_selection?.resolution === 'custom', 'loader 必须保留选型');
         const after = pageRegistration(root, loaded);
-        assert(before.status === after.status && before.details === after.details, JSON.stringify({ before, after }));
+        assert(JSON.stringify(before) === JSON.stringify(after), JSON.stringify({ before, after }));
         assert(after.status === (materialize ? 'FAIL' : 'PASS'), '必须实际执行页面注册检查');
-        assert(planClosure(root, loaded).status === 'PASS', '引用闭包不变');
+        assert(loaded.referenceClosure?.invalid_paths.length === 0, '引用关系不变');
       });
     },
   },
@@ -233,8 +216,6 @@ const cases: Case[] = [
         spec.referenceClosure.invalid_paths.length === 0,
         JSON.stringify(spec.referenceClosure.invalid_paths),
       );
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'PASS', `plan 闭环应 PASS：${JSON.stringify(closure)}`);
 
       const registration = pageRegistration(root, spec);
       // PASS（而非 SKIP）本身就是"走了真实校验路径"的判据：SKIP 会在此断言处红。
@@ -245,17 +226,12 @@ const cases: Case[] = [
   {
     name: '8a6d3f21: config_files 不在预测 files 不构成授权失败',
     run: () => withHostProject({ authorized: [COMPONENT_FILE] }, (root, spec) => {
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'PASS' && closure.severity === 'BLOCKER', JSON.stringify(closure));
-      assert(/不构成写授权/.test(closure.details), closure.details);
     }),
   },
   {
     name: 'c7e2a9d4 T4 负例②：已授权但文件未建 → plan 闭环仍 PASS，page_registration FAIL 非 SKIP',
     run: () => withHostProject({ materialize: [] }, (root, spec) => {
       // 阶段归属：plan 相只管路径安全/规范化 + 授权（允许声明 coding 将新建的文件）。
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'PASS', `合法的"计划新建"不得在 plan 相被堵：${JSON.stringify(closure)}`);
 
       const registration = pageRegistration(root, spec);
       assert(registration.status === 'FAIL', `文件缺失必须 FAIL 而非 SKIP：${JSON.stringify(registration)}`);
@@ -277,8 +253,6 @@ const cases: Case[] = [
         fs.statSync(path.join(root, MAIN_PAGES)).isDirectory(),
         '前置条件：声明路径必须真的是目录（existsSync 为真而不可读）',
       );
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'PASS', `plan 相不裁决存在性/类型：${JSON.stringify(closure)}`);
 
       // 不得抛异常——抛出去就会被 check-coding 的 safeRun 降级成 MINOR SKIP
       let registration: CheckResult;
@@ -297,8 +271,6 @@ const cases: Case[] = [
   {
     name: 'c7e2a9d4 T4 负例③：有 NavDestination 但 config_files 为空 → page_registration FAIL',
     run: () => withHostProject({ configFiles: [], materialize: [] }, (root, spec) => {
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'PASS', `空 config_files 不是闭环问题：${JSON.stringify(closure)}`);
 
       const registration = pageRegistration(root, spec);
       assert(registration.status === 'FAIL', `缺注册配置声明必须 FAIL：${JSON.stringify(registration)}`);
@@ -321,9 +293,6 @@ const cases: Case[] = [
           issue.kind === 'unconsumed_file_field' && issue.source === 'navigation.registration_points'),
         `宿主形态 registration_points 未被拒绝：${JSON.stringify(issues)}`,
       );
-      const closure = planClosure(root, spec);
-      assert(closure.status === 'FAIL' && closure.severity === 'BLOCKER', JSON.stringify(closure));
-      assert(/registration_points/.test(closure.details ?? ''), closure.details ?? '');
     }),
   },
   {

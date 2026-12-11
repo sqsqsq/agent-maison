@@ -33,7 +33,7 @@ import {
   isCompilePass,
 } from '../../coding-host-rules';
 import { isDeviceTestBuildOk } from '../../providers/device-test-build';
-import { deviceTestGateCompileOk } from '../../../../../harness/scripts/check-testing';
+
 
 export interface UnitCaseResult {
   name: string;
@@ -159,33 +159,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       assert.strictEqual(isCompilePass(res), false);
       const cls = classifyCodingCompileFailure(res, mkCtx(DEFAULT_LAYOUT.projectRoot));
       assert.strictEqual(cls.kind, 'compile_timeout');
-    },
-  },
-  {
-    // (f) 四处处出口**真实生产函数**在**同一份真实日志解析结果**上判定一致
-    //（review P2 第二轮修正：四种出口均被 import 并执行，不再只测共享 helper）：
-    //   coding → isCompilePass；device provider → isDeviceTestBuildOk；
-    //   check-testing 门禁 → deviceTestGateCompileOk；ut bad 过滤 → isHvigorBuildSuccessful。
-    name: 'coding/device-testing/ut 四出口真实生产函数在真实成功/失败日志上判定一致',
-    run: () => {
-      // 正向：真实成功日志（exit0 + marker + 2 条非致命 ERROR）
-      const okLog = readFixture('nonfatal-error-success.log');
-      const okRes = hostResult(okLog, { exitCode: 0 });
-      assert.strictEqual(isCompilePass(okRes), true, 'coding 出口');
-      assert.strictEqual(isDeviceTestBuildOk(okRes), true, 'device-test provider 出口');
-      assert.strictEqual(deviceTestGateCompileOk(false, okRes), true, 'check-testing 门禁出口（非复用）');
-      assert.strictEqual(deviceTestGateCompileOk(true, okRes), true, 'check-testing 门禁出口（复用恒 PASS）');
-      assert.strictEqual(isHvigorBuildSuccessful(okRes), true, 'ut bad 过滤判据（不 FAIL）');
-      // ut 第四处出口（意见2 P1）：旧判据 `executed && (exitCode!==0 || errors.length>0)`
-      // 在 errors>0 时误杀真成功；新判据与前三处同源。
-      assert.strictEqual(Boolean(okRes.executed && (okRes.exitCode !== 0 || okRes.errors.length > 0)), true, '旧判据会误伤（证明回归必要性）');
-      // 反向：真实失败日志
-      const badLog = readFixture('arkts-fail.log');
-      const badRes = hostResult(badLog, { exitCode: 1 });
-      assert.strictEqual(isCompilePass(badRes), false, 'coding 出口');
-      assert.strictEqual(isDeviceTestBuildOk(badRes), false, 'device-test provider 出口');
-      assert.strictEqual(deviceTestGateCompileOk(false, badRes), false, 'check-testing 门禁出口（非复用）');
-      assert.strictEqual(isHvigorBuildSuccessful(badRes), false, 'ut bad 过滤判据（FAIL）');
     },
   },
   {

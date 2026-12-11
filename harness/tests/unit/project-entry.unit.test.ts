@@ -101,9 +101,13 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert(fs.existsSync(path.join(f.root, 'src/code-graph.yaml')));
     assert((await graphChecker.check({ ...context(f, 'module-graph'), module: 'Wallet', packagePath: 'src' })).every(c => c.status !== 'FAIL'));
     for (const cwd of [f.root, path.join(f.framework, 'harness')]) {
-      const checked = cli(f, 'harness-runner.ts', ['--phase', 'module-graph', '--module', 'Wallet', '--package-path', 'src'], cwd);
+      const checked = cli(f, 'harness-runner.ts', ['--phase', 'module-graph', '--module', 'Wallet', '--package-path', 'src', '--summary'], cwd);
       assert.equal(checked.status, 0, checked.stdout + checked.stderr);
-      assert(checked.stdout.includes('"phase_chain":["module-graph"]'), checked.stdout);
+      const summaryPath = /^summary_json=(.+)$/m.exec(checked.stdout)?.[1].trim();
+      assert(summaryPath, checked.stdout);
+      const summary = JSON.parse(fs.readFileSync(path.resolve(f.root, summaryPath), 'utf8'));
+      assert.deepEqual({ phase: summary.phase, feature: summary.feature, verdict: summary.verdict },
+        { phase: 'module-graph', feature: '_global', verdict: 'PASS' });
     }
     assert.deepEqual(tree(path.join(f.root, 'doc/features')), before);
     assert(!fs.existsSync(path.join(f.root, 'doc/module-catalog.yaml')));

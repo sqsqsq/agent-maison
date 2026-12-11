@@ -12,9 +12,8 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { featureDir, featurePhaseReportsDir } from '../../config';
-import { installCurrentBuildForAdhoc, measureAdhocScreen } from '../../scripts/utils/adhoc-repair-diagnosis';
+import { installCurrentBuildForAdhoc } from '../../scripts/utils/adhoc-repair-diagnosis';
 import { resolveAdhocDumpUiOutPath } from '../../scripts/utils/adhoc-dump-ui';
-import { formatRepairLocalDiagnosis, type RepairCandidate } from '../../scripts/utils/repair-candidates';
 import { computeHapBuildFingerprint, computeHapSha256Full } from '../../../profiles/hmos-app/harness/build-fingerprint';
 import { installDeviceTestApp } from '../../../profiles/hmos-app/harness/providers/device-test-install';
 import type { DeviceTestBuildOptions, DeviceTestBuildResult } from '../../../profiles/hmos-app/harness/providers/device-test-build';
@@ -60,16 +59,6 @@ function fakePng(w: number, h: number): Buffer {
   return buf;
 }
 
-const node = (attrs: Record<string, string>, children: unknown[] = []): unknown => ({ attributes: attrs, children });
-const RAW_DUMP = {
-  schema_version: 'hylyre-hypium-ui-dump-v1',
-  tree: node({ type: 'root', bounds: '[0,0][1080,2340]' }, [
-    node({ type: 'root', bounds: '[0,0][1080,2340]' }, [
-      node({ id: 'title', type: 'Text', text: '标题', bounds: '[40,100][400,160]' }),
-      node({ id: 'card', type: 'Column', bounds: '[40,200][1040,600]' }),
-    ]),
-  ]),
-};
 const UI_SPEC = {
   screens: [{
     id: 'home', priority: 'P0',
@@ -144,7 +133,6 @@ function fakeBuild(hapPath: string, bytes: string, seen: Array<Record<string, un
   };
 }
 
-const CANDIDATE_BASE = { id: 'TC-001', category: 'coding' as const, files: [], summary: 's', item_fingerprint: 'a'.repeat(64), source_phase: 'testing' };
 
 const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
   {
@@ -217,39 +205,6 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: '量测：截图 / 布局 / measure 只写 _adhoc 目录，content 轴 UNKNOWN；正式 visual-diff 不回填、截图不改；取材全失败即停',
-    run: () => {
-      const root = tmpProject('adhoc-diag-measure-');
-      try {
-        writeFormalEvidence(root);
-        const formalBefore = treeHashes(featureDir(root, FEATURE));
-        const outDir = path.join(featurePhaseReportsDir(root, '_adhoc', 'testing'), 'measure-t1');
-        const dests: string[] = [];
-        const r = measureAdhocScreen({
-          projectRoot: root, feature: FEATURE, screenId: 'home', outDir,
-          screenshot: ({ destAbs }) => { dests.push(destAbs); fs.writeFileSync(destAbs, fakePng(1080, 2340)); return { ok: true }; },
-          layoutDump: ({ destAbs }) => { dests.push(destAbs); fs.writeFileSync(destAbs, JSON.stringify(RAW_DUMP)); return { ok: true }; },
-        });
-        assert.ok(r.ok, r.reason);
-        assert.ok(dests.every(d => path.dirname(d) === outDir) && dests.length === 2, `取材落 _adhoc：${dests.join(',')}`);
-        assert.strictEqual(r.measurePath, path.join(outDir, 'measure-home.json'));
-        const m = JSON.parse(fs.readFileSync(r.measurePath!, 'utf-8')) as { elements: Array<{ element_id: string; geometry: string }>; axes: { content: string } };
-        assert.strictEqual(m.axes.content, 'UNKNOWN', '诊断不读正式 visual-diff');
-        assert.deepStrictEqual(m.elements.map(e => [e.element_id, e.geometry]), [['title', 'PASS'], ['card', 'FAIL']]);
-        assert.deepStrictEqual(treeHashes(featureDir(root, FEATURE)), formalBefore, '正式 visual-diff 的 defects note 未回填、正式截图未改');
-
-        const failed = measureAdhocScreen({
-          projectRoot: root, feature: FEATURE, screenId: 'home', outDir: path.join(outDir, '..', 'measure-t2'),
-          screenshot: () => ({ ok: false, error: 'no device' }), layoutDump: () => ({ ok: false, error: 'no device' }),
-        });
-        assert.strictEqual(failed.ok, false);
-        assert.ok(!fs.existsSync(path.join(outDir, '..', 'measure-t2', 'measure-home.json')), '取材全失败不写量测结果');
-      } finally {
-        fs.rmSync(root, { recursive: true, force: true });
-      }
-    },
-  },
-  {
     name: 'dump 缺省落点：即席 reports（不再写 app-snapshot-cache）；显式 --dump-ui-out 照用',
     run: () => {
       const base = path.join(os.tmpdir(), 'x', 'doc', 'features', '_adhoc', 'testing', 'reports');
@@ -260,30 +215,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     },
   },
   {
-    name: 'c3f8a2d7 §3.3 复看要求：coding 收到候选（testing / review 来源）且本 run 有设备资格时给出；无设备资格、非 coding、无候选为空',
-    run: () => {
-      const ctx = { harnessDir: 'framework/harness', feature: FEATURE, deviceCapable: true };
-      const withRef: RepairCandidate = { ...CANDIDATE_BASE, evidence_refs: [{ trace_path: 'doc/features/demo/testing/reports/t/trace.json', case_id: 'TC-001', step_index: 3 }] };
-      const visual: RepairCandidate = { ...CANDIDATE_BASE, id: 'visual_diff:home' };
-      const review: RepairCandidate = { ...CANDIDATE_BASE, id: 'CR-001', source_phase: 'review' };
-      const lines = formatRepairLocalDiagnosis('coding', [review, withRef], ctx).join('\n');
-      assert.ok(lines.includes('--install-current-build') && lines.includes('--dump-ui-only') && lines.includes(`--feature ${FEATURE}`), lines);
-      assert.ok(lines.includes('cd framework/harness && npm run adhoc-device-test'), '入口是既有 npm script');
-      assert.ok(/no visual judgement/.test(lines) && /not acceptance evidence/.test(lines) && lines.includes('doc/features/_adhoc/testing/reports/'), lines);
-      assert.ok(!/optional/i.test(lines), '复看是执行要求，不再标 optional');
-      assert.ok(/you MUST reproduce the relevant state with your current build and check the fix result before handing back/.test(lines), lines);
-      assert.ok(/record what you tried, the obstacle and the remaining uncertainty/.test(lines) && lines.includes('coding/notes.md'), '条件不足时记入既有交回说明');
-      assert.ok(/One valid recheck of the same screen can cover several related candidates/.test(lines), '一次复看覆盖多条候选');
-      assert.ok(/never blocks the phase/.test(lines), '不因缺诊断文件阻断');
-      assert.ok(formatRepairLocalDiagnosis('coding', [visual], ctx).length > 0, 'testing 来源（视觉缺陷）仍含');
-      assert.deepStrictEqual(formatRepairLocalDiagnosis('coding', [review], ctx), formatRepairLocalDiagnosis('coding', [withRef], ctx), 'review 来源与 testing 来源给同一段复看要求');
-      assert.deepStrictEqual(formatRepairLocalDiagnosis('coding', [review, withRef], { ...ctx, deviceCapable: false }), [], '无设备资格的 run 不含');
-      assert.deepStrictEqual(formatRepairLocalDiagnosis('coding', [], ctx), [], '无候选不提示');
-      assert.deepStrictEqual(formatRepairLocalDiagnosis('spec', [withRef], ctx), [], '非 coding 不提示');
-    },
-  },
-  {
-    name: 'CLI 真实入口：装当前构建在设备门不过时按门停（exit 1、无堆栈、未出包）；--measure-screen 缺 --feature 用法错误',
+    name: 'CLI 真实入口：装当前构建在设备门不过时按门停（exit 1、无堆栈、未出包）',
     run: () => {
       const root = tmpProject('adhoc-diag-cli-');
       try {
@@ -297,17 +229,11 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         assert.ok(gated.stderr.includes('ADHOC_PHASE=device_gate') && gated.stderr.includes('device_policy_unset'), gated.stderr);
         assert.ok(!gated.stderr.includes('ADHOC_PHASE=install_current_build') && !/\n\s+at /.test(gated.stderr), gated.stderr);
         assert.ok(!fs.existsSync(path.join(featurePhaseReportsDir(root, '_adhoc', 'testing'), 'device-test-build.result.json')), '门不过不出包');
-        const usage = cli(['--measure-screen', 'home']);
-        assert.strictEqual(usage.status, 2, `${usage.status}\n${usage.stderr}`);
-        assert.ok(usage.stderr.includes('--measure-screen 需要 --feature'), usage.stderr);
         // dump 与 observe 两处 dump 都透传 --dump-ui-out（observe 分支此前漏传）；observe 需真机，这里钉接线
         const src = fs.readFileSync(path.join(HARNESS_ROOT, 'scripts', 'adhoc-device-test.ts'), 'utf-8');
         const dumpCalls = src.split('runAdhocDumpUi({').slice(1).map(s => s.slice(0, s.indexOf('});')));
         assert.ok(dumpCalls.length === 2 && dumpCalls.every(c => c.includes('outPath: dumpUiOutArg || undefined')), `两处 dump 都须透传：${dumpCalls.length}`);
-        // 执行 / observe 路径：量测失败时 JSON 的 ok 与退出码一致（该路径需真机，钉接线）
-        const tail = src.slice(src.indexOf("const measuredOk = run.ok ? measureCurrent("));
-        assert.ok(tail.includes('ok: run.ok && !warmupDegraded && measuredOk,') && tail.includes('process.exit(run.ok && measuredOk ? 0 : 1);'),
-          'JSON ok 与退出码都须计入量测结果');
+
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }

@@ -4,12 +4,7 @@ import { runUnitCases } from '../utils/unit-cases';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import {
-  resolveAutoChain,
-  validateFeatureChainDag,
-  DEFAULT_DEPENDENCY_POLICY,
-  resolveGoalRunStatus,
-} from '../../scripts/utils/phase-transition-policy';
+import { resolveAutoChain, validateFeatureChainDag } from '../../scripts/utils/phase-transition-policy';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import {
   normalizeHeadlessTemplate,
@@ -19,31 +14,11 @@ import {
   injectPromptIntoArgv,
   PROMPT_ARGV_SENTINEL,
 } from '../../scripts/utils/agent-invoke';
-import {
-  isSummaryFresh,
-  resolvePhaseHarnessVerdict,
-  rebuildOutcomesFromEvents,
-  parseCompletedPhasesFromEvents,
-  findUnclosedAgentInvokeStart,
-  isReceiptFreshForInvokeStart,
-  partitionExecutionSessions,
-  resolveResumedBudget,
-  resolveValidationOnlyEligibility,
-  repairInvocationCompleted,
-  collectUncommittedVisualAttemptIds,
-  collectLastCommittedVisualAttemptWindow,
-  type GoalRunEvent,
-} from '../../scripts/utils/goal-runner-phase';
+import { isSummaryFresh, resolvePhaseHarnessVerdict, parseCompletedPhasesFromEvents, findUnclosedAgentInvokeStart, isReceiptFreshForInvokeStart, partitionExecutionSessions, resolveResumedBudget, resolveValidationOnlyEligibility, repairInvocationCompleted, collectUncommittedVisualAttemptIds, collectLastCommittedVisualAttemptWindow, type GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { loadGoalCapability } from '../../scripts/utils/goal-adapter-capability';
-import {
-  buildClosureVisualEvidenceBlock,
-  buildPhasePrompt,
-} from '../../scripts/goal-runner';
 import type { GoalManifest } from '../../scripts/utils/goal-manifest';
 import type { UnitCaseResult } from '../run-unit';
 import { invocationCompleted, type InvocationCompletionFacts } from '../../scripts/utils/invocation-completion';
-import type { GoalPhaseOutcome } from '../../scripts/utils/goal-report-generator';
-import { buildSupersedeAuditEvent } from '../../scripts/utils/goal-run-creation';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const FRAMEWORK_ROOT = REPO_ROOT;
@@ -346,11 +321,12 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'validateFeatureChainDag: prd→testing skip coding throws',
+    name: 'validateFeatureChainDag preserves explicitly declared check dependencies',
     run: () => {
       let threw = false;
       try {
-        validateFeatureChainDag(workflow, ['spec', 'testing'], 'spec');
+        const configured = { ...workflow, artifacts: workflow.artifacts.map(artifact => artifact.id === 'testing' ? { ...artifact, requires: ['ut'] } : artifact) };
+        validateFeatureChainDag(configured, ['coding', 'testing'], 'coding');
       } catch (e) {
         threw = true;
         assert((e as Error).message.includes('ut'), (e as Error).message);
@@ -361,7 +337,7 @@ const cases: Array<{ name: string; run: () => void }> = [
   {
     name: 'resolveAutoChain: explicit applicable check families do not require a phase author queue',
     run: () => {
-      assert(JSON.stringify(resolveAutoChain(workflow, 'spec', 'testing', ['spec', 'testing'])) === JSON.stringify(['spec', 'testing']), 'explicit check families');
+      assert(JSON.stringify(resolveAutoChain(workflow, 'review', 'testing', ['review', 'testing'])) === JSON.stringify(['review', 'testing']), 'explicit check families');
     },
   },
   {
@@ -531,67 +507,6 @@ const MINIMAL_MANIFEST = {
 } as unknown as GoalManifest;
 
 cases.push(
-  {
-    name: 'buildPhasePrompt: 带 priorFailure (code_regression) 时注入回退指令',
-    run: () => {
-      const prior = 'ut_hvigor_build: build-profile.json5 字段无效';
-      const prompt = buildPhasePrompt(
-        MINIMAL_MANIFEST,
-        FRAMEWORK_ROOT,
-        'ut',
-        FRAMEWORK_ROOT,
-        [],
-        prior,
-        'code_regression',
-      );
-      assert(prompt.includes('Prior attempt failure'), '注入失败小节');
-      assert(prompt.includes('build-profile.json5'), '携带上轮证据');
-      assert(prompt.includes('revert that change first'), '回退指令');
-    },
-  },
-  {
-    name: 'buildPhasePrompt: 无 priorFailure（首跑）不注入失败小节',
-    run: () => {
-      const prompt = buildPhasePrompt(MINIMAL_MANIFEST, FRAMEWORK_ROOT, 'ut', FRAMEWORK_ROOT, []);
-      assert(!prompt.includes('Prior attempt failure'), '首跑不回喂');
-    },
-  },
-  {
-    // plan 8d2b4f60 D3：终签改材料寻址后，closure 轮不再被要求逐图重读——
-    // 原断言（Mandatory/REQUIRED/invocation-bound）是本批必改项，不是回归。
-    name: 'buildClosureVisualEvidenceBlock: 列出参考图+「允许读/禁改」话术；不含强制重读五串；空集返回空串',
-    run: () => {
-      const block = buildClosureVisualEvidenceBlock([
-        'doc/features/demo/ux-reference/1-home.jpg',
-        'doc/features/demo/ux-reference/2-list.png',
-      ]);
-      assert(block.includes('## Read-only visual evidencing (spec closure)'), '新标题在场');
-      assert(block.includes('- doc/features/demo/ux-reference/1-home.jpg'), '逐张列路径');
-      assert(block.includes('- doc/features/demo/ux-reference/2-list.png'), '逐张列路径 2');
-      assert(
-        block.includes('FROZEN applies to artifacts, NOT to read-only evidencing'),
-        'FROZEN 豁免只读取证的句子保留',
-      );
-      assert(
-        block.includes('Reading them is allowed;') && block.includes('modifying any artifact remains forbidden'),
-        '仍禁改产物',
-      );
-      assert(
-        block.includes('THIS run still count as long as their content has not changed'),
-        '须写明本 run 内读过且内容未变即可采信',
-      );
-      for (const forbidden of [
-        'Mandatory',
-        'REQUIRED',
-        'only accepts reference images actually read during THIS invocation',
-        'read EVERY authoritative',
-        'Skipping any image',
-      ]) {
-        assert(!block.includes(forbidden), `强制重读文案须删除：${forbidden}`);
-      }
-      assert(buildClosureVisualEvidenceBlock([]) === '', '无参考图不注入');
-    },
-  },
 );
 
 {

@@ -282,34 +282,6 @@ export function runAll(): UnitCaseResult[] {
     assert(retryIdx > elseIdx && elseIdx > 0, '公共重试必须在"设备可用"分支之内');
   });
 
-  run(results, 'P1：install 的 device_locked **能到达** external_block（不被重新探测覆盖）', () => {
-    const checkTesting = executableCode(
-      path.join(__dirname, '..', '..', '..', '..', '..', 'harness', 'scripts', 'check-testing.ts'),
-    );
-    // provider 的诊断必须被传进来，且优先于 diagnoseInstallBlocking 的重新探测——
-    // 后者只看 HDC 在线性与版本，"手机连着但锁屏"会被判成 clear
-    assert(
-      /installDiagnosisKind\?: string,/.test(checkTesting),
-      'buildDeviceInstallFailResults 须接收 provider 侧诊断',
-    );
-    assert(
-      /res\.install\?\.diagnosis\?\.kind,/.test(checkTesting),
-      '装机失败时须把 provider 诊断传进结论构造',
-    );
-    const priority = /if \(systemSetup \|\| installDiagnosisKind === 'device_locked'\) \{[\s\S]*?\n  \}/.exec(checkTesting);
-    assert(priority !== null, 'device_locked 须有独立分支');
-    assert(
-      /return deviceBlockedChecks\(id, desc, fallbackDetails, systemSetup\)/.test(priority![0]) &&
-        /failure_kind: 'device_blocked'/.test(checkTesting.slice(checkTesting.indexOf('function deviceBlockedChecks('), checkTesting.indexOf('function buildDeviceInstallFailResults('))) &&
-        /blocking_class: 'externalBlocked'/.test(checkTesting.slice(checkTesting.indexOf('function deviceBlockedChecks('), checkTesting.indexOf('function buildDeviceInstallFailResults('))),
-      'device_locked 须产出 externalBlocked/device_blocked（goal 据此归 external_block）',
-    );
-    // 该分支必须在重新探测**之前**
-    const kindIdx = checkTesting.indexOf("if (systemSetup || installDiagnosisKind === 'device_locked')");
-    const rediagIdx = checkTesting.indexOf('const diag = diagnoseInstallBlocking(ctx.projectRoot);');
-    assert(kindIdx > 0 && kindIdx < rediagIdx, 'provider 诊断须优先于重新探测');
-  });
-
   run(results, 'a4e7c2f9 桥的两个出口都原样保留 reveal_failed 与执行事实（真正经过 profile bridge）', () => {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const recovery = require('../../../../../harness/scripts/utils/device-runtime-recovery') as {

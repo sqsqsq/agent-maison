@@ -103,4 +103,3 @@ After UT harness passes, business-ut SHALL evaluate whether the requirement touc
 #### Scenario: No core touch keeps ephemeral DAG
 - **WHEN** no `core: true` node is touched
 - **THEN** flow DAG remains ephemeral by default
-

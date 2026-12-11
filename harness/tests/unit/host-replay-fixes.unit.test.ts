@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { assertGoalRunAttachable, createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { beginUnitCase } from '../utils/unit-cases';
 // ============================================================================
 // host-replay-fixes.unit.test.ts — plan e7c2a4d8（宿主回灌三修 v23）
@@ -6,16 +8,11 @@ import { beginUnitCase } from '../utils/unit-cases';
 // ============================================================================
 
 import * as fs from 'fs';
-import { writeReceiptManifestPointer } from '../utils/completion-chain-seed';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import {
-  computeRequirementShaFromText,
-  computeRunRequirementSha,
-  classifyGoalRunsDir,
-  listAuthoritativeGoalRuns,
-} from '../../scripts/utils/fidelity-shared';
+import { computeRequirementShaFromText, computeRunRequirementSha } from '../../scripts/utils/request-intake';
+import { classifyGoalRunsDir, listAuthoritativeGoalRuns, loadEventsJsonlStrict } from '../../scripts/utils/goal-runner-phase';
 import {
   buildGoalManifestFromInput,
   isDryReportDir,
@@ -28,11 +25,6 @@ import {
   DRY_RUNS_SUBDIR,
   type GoalManifest,
 } from '../../scripts/utils/goal-manifest';
-import {
-  recomputePhaseEvidenceStaleness,
-  resolvePhaseEvidenceManifest,
-  writePhaseEvidenceManifest,
-} from '../../scripts/utils/phase-evidence-manifest';
 import {
   isLockStale,
   formatLockBlocker,
@@ -49,16 +41,13 @@ function projectGoalProgress(input: ReplayProgressInput | Omit<ReplayProgressInp
     featuresDir: 'featuresDir' in input && input.featuresDir ? input.featuresDir : 'doc/features',
   });
 }
-import { checkGoalRunIdentityIntact } from '../../scripts/check-spec';
 import { loadWorkflowSpec } from '../../workflow-loader';
 import {
   partitionExecutionSessions,
   readExecutionActivity,
   rebuildOutcomesFromEvents,
   filterAuthoritativeEvents,
-  loadEventsJsonlStrict,
   resolveEffectiveRunEnd,
-  SESSION_HEARTBEAT_MS,
   type GoalRunEvent,
 } from '../../scripts/utils/goal-runner-phase';
 import {
@@ -131,7 +120,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'c7e4a2d9 宿主事故回放：新旧 evidence 跨 provenance hash 等价；冻结 hash 证明后恢复 manifest',
+    name: 'c7e4a2d9 恢复有原始哈希的 adapter 来源，保留真实需求',
     run: () => {
       const root = tmpDir('adapter-provenance-repair');
       try {
@@ -152,59 +141,10 @@ const cases: Array<{ name: string; run: () => void }> = [
         fs.writeFileSync(path.join(path.dirname(manifestAbs), 'events.jsonl'), '{"type":"run_start"}\n');
         const frozenHash = crypto.createHash('sha256').update(fs.readFileSync(manifestAbs)).digest('hex');
 
-        const receiptAbs = path.join(root, 'doc/features', feature, 'spec', 'phase-completion-receipt.md');
-        fs.mkdirSync(path.dirname(receiptAbs), { recursive: true });
-        fs.writeFileSync(receiptAbs, '# spec completion\nstatus: passed\n', 'utf-8');
-        const evidence = resolvePhaseEvidenceManifest({
-          projectRoot: root,
-          feature,
-          phase: 'spec',
-          extraInputs: [manifestAbs],
-          requirementSha: computeRunRequirementSha(root, feature, runId),
-          now: () => new Date('2026-08-18T00:00:00.000Z'),
-        });
-        const written = writePhaseEvidenceManifest(root, evidence);
-        writeReceiptManifestPointer(
-          root,
-          feature,
-          'spec',
-          path.relative(root, written.absPath).replace(/\\/g, '/'),
-          written.sha256,
-        );
-        const before = recomputePhaseEvidenceStaleness(root, feature, ['spec'], { runId });
-        if (before[0]?.verdict !== 'fresh') throw new Error(`出生 evidence 非 fresh：${JSON.stringify(before)}`);
-
         const poisoned = { ...manifest, adapter_provenance: 'override' };
         writeGoalManifest(poisoned, root);
         const poisonedHash = crypto.createHash('sha256').update(fs.readFileSync(manifestAbs)).digest('hex');
         if (poisonedHash === frozenHash) throw new Error('夹具未制造 provenance 全文件 hash 漂移');
-        const specStillFresh = recomputePhaseEvidenceStaleness(root, feature, ['spec'], { runId });
-        if (specStillFresh[0]?.verdict !== 'fresh') {
-          throw new Error(`旧 spec evidence 被审计元数据误伤：${JSON.stringify(specStillFresh)}`);
-        }
-
-        // 模拟事故中 plan 已在污染后的 manifest 下重跑闭环；修复 manifest 后，新 plan
-        // evidence 也必须继续 fresh，不能再吃一次 backtrack 预算。
-        const planReceiptAbs = path.join(root, 'doc/features', feature, 'plan', 'phase-completion-receipt.md');
-        fs.mkdirSync(path.dirname(planReceiptAbs), { recursive: true });
-        fs.writeFileSync(planReceiptAbs, '# plan completion\nstatus: passed\n', 'utf-8');
-        const planEvidence = resolvePhaseEvidenceManifest({
-          projectRoot: root,
-          feature,
-          phase: 'plan',
-          extraInputs: [manifestAbs],
-          requirementSha: computeRunRequirementSha(root, feature, runId),
-          now: () => new Date('2026-08-19T00:00:00.000Z'),
-        });
-        const planWritten = writePhaseEvidenceManifest(root, planEvidence);
-        writeReceiptManifestPointer(
-          root,
-          feature,
-          'plan',
-          path.relative(root, planWritten.absPath).replace(/\\/g, '/'),
-          planWritten.sha256,
-        );
-
         const repair = restoreFrozenAdapterProvenance(poisoned, frozenHash);
         if (!repair.repaired || repair.to !== 'local_config') {
           throw new Error(`冻结 hash 未恢复 provenance：${JSON.stringify(repair)}`);
@@ -212,11 +152,6 @@ const cases: Array<{ name: string; run: () => void }> = [
         writeGoalManifest(repair.manifest, root);
         const repairedHash = crypto.createHash('sha256').update(fs.readFileSync(manifestAbs)).digest('hex');
         if (repairedHash !== frozenHash) throw new Error(`恢复后 hash 未命中冻结值：${repairedHash}`);
-        const freshAgain = recomputePhaseEvidenceStaleness(root, feature, ['spec', 'plan'], { runId });
-        if (freshAgain.some((result) => result.verdict !== 'fresh')) {
-          throw new Error(`恢复后新旧 evidence 未同时 fresh：${JSON.stringify(freshAgain)}`);
-        }
-
         const mixedDrift = restoreFrozenAdapterProvenance(
           { ...poisoned, requirement: '被额外改写的需求' },
           frozenHash,
@@ -232,10 +167,10 @@ const cases: Array<{ name: string; run: () => void }> = [
     name: 'T1a: 内容级/读盘级 requirement sha 两口径逐字节同构',
     run: () => {
       const root = tmpDir('sha');
-      const runDir = path.join(root, 'doc/features/f1/goal-runs/r1');
-      fs.mkdirSync(runDir, { recursive: true });
-      const requirement = '开发银行卡开卡需求（无文档引用，纯内联）';
-      fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify({ requirement }), 'utf-8');
+      const requirement = 'Read and verify the original request text.';
+      const manifest = buildGoalManifestFromInput({ feature: 'f1', run_id: 'r1', requirement, adapter: 'generic',
+        start_phase: 'work-unit-author', end_phase: 'work-unit-author', chain_override: ['work-unit-author'] }, { projectRoot: root });
+      createGoalRun({ projectRoot: root, manifest, chain: ['work-unit-author'] });
       const a = computeRunRequirementSha(root, 'f1', 'r1');
       const b = computeRequirementShaFromText(root, 'f1', requirement);
       if (!a || a !== b) throw new Error(`sha 口径不一致：disk=${a} mem=${b}`);
@@ -376,13 +311,9 @@ const cases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = tmpDir('enum');
       const runs = path.join(root, 'doc/features/f1/goal-runs');
-      fs.mkdirSync(path.join(runs, 'good'), { recursive: true });
-      fs.writeFileSync(path.join(runs, 'good', 'manifest.json'), '{}', 'utf-8');
-      fs.writeFileSync(
-        path.join(runs, 'good', 'events.jsonl'),
-        `${JSON.stringify({ type: 'run_start' })}\n`,
-        'utf-8',
-      );
+      const good = buildGoalManifestFromInput({ feature: 'f1', run_id: 'good', requirement: 'Enumerate this request.', adapter: 'generic',
+        start_phase: 'work-unit-author', end_phase: 'work-unit-author', chain_override: ['work-unit-author'] }, { projectRoot: root });
+      createGoalRun({ projectRoot: root, manifest: good, chain: ['work-unit-author'] });
       fs.mkdirSync(path.join(runs, DRY_RUNS_SUBDIR, 'good'), { recursive: true });
       fs.writeFileSync(path.join(runs, DRY_RUNS_SUBDIR, 'good', 'manifest.json'), '{}', 'utf-8');
       fs.mkdirSync(path.join(runs, 'residue'), { recursive: true });
@@ -616,7 +547,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const root = tmpDir('progmix');
       const workflow = loadWorkflowSpec(path.resolve(__dirname, '../../..'), 'spec-driven');
       const manifest: GoalManifest = {
-        schema_version: '1.0', start_phase: 'ut', end_phase: 'testing',
+        schema_version: '1.0', start_phase: 'coding', end_phase: 'review',
         feature: 'f1', adapter: 'generic',
         budget: { max_retries_per_phase: 2, max_total_turns: 20, wall_clock_minutes: 240, max_transient_api_retries: 3 },
         dependency_policy: { deferrable_blocking_classes: [], deferrable_failure_kinds: [], propagate_to_downstream: true },
@@ -624,27 +555,27 @@ const cases: Array<{ name: string; run: () => void }> = [
         run_id: 'r1', report_dir: 'doc/features/f1/goal-runs/r1',
         created_at: iso(T0),
       } as unknown as GoalManifest;
-      const chain = ['ut', 'testing'];
+      const chain = ['coding', 'review'];
       const realStart = T0 + 60 * 60_000;
       const events: GoalRunEvent[] = [
         // dry 段：ut/testing 全 PASS + COMPLETED（宿主 dry 预埋残留形态）
         ev({ ts: iso(T0), type: 'run_start', chain, dry_run: true }),
-        ev({ ts: iso(T0 + 1_000), type: 'phase_start', phase: 'ut', attempt: 1, dry_run: true }),
-        ev({ ts: iso(T0 + 2_000), type: 'agent_invoke_start', phase: 'ut', invoke_id: 'd1', dry_run: true }),
-        ev({ ts: iso(T0 + 3_000), type: 'agent_invoke_end', phase: 'ut', invoke_id: 'd1', exit_code: 0, dry_run: true }),
-        ev({ ts: iso(T0 + 4_000), type: 'phase_verdict', phase: 'ut', verdict: 'PASS', action: 'advance', dry_run: true }),
-        ev({ ts: iso(T0 + 5_000), type: 'phase_verdict', phase: 'testing', verdict: 'PASS', action: 'advance', dry_run: true }),
+        ev({ ts: iso(T0 + 1_000), type: 'phase_start', phase: 'coding', attempt: 1, dry_run: true }),
+        ev({ ts: iso(T0 + 2_000), type: 'agent_invoke_start', phase: 'coding', invoke_id: 'd1', dry_run: true }),
+        ev({ ts: iso(T0 + 3_000), type: 'agent_invoke_end', phase: 'coding', invoke_id: 'd1', exit_code: 0, dry_run: true }),
+        ev({ ts: iso(T0 + 4_000), type: 'phase_verdict', phase: 'coding', verdict: 'PASS', action: 'advance', dry_run: true }),
+        ev({ ts: iso(T0 + 5_000), type: 'phase_verdict', phase: 'review', verdict: 'PASS', action: 'advance', dry_run: true }),
         ev({ ts: iso(T0 + 6_000), type: 'run_end', status: 'COMPLETED', dry_run: true }),
         // 真实段：1h 后 ut 刚开跑
         ev({ ts: iso(realStart), type: 'run_start', chain }),
-        ev({ ts: iso(realStart + 1_000), type: 'phase_start', phase: 'ut', attempt: 1 }),
-        ev({ ts: iso(realStart + 2_000), type: 'agent_invoke_start', phase: 'ut', invoke_id: 'r1-i1' }),
+        ev({ ts: iso(realStart + 1_000), type: 'phase_start', phase: 'coding', attempt: 1 }),
+        ev({ ts: iso(realStart + 2_000), type: 'agent_invoke_start', phase: 'coding', invoke_id: 'r1-i1' }),
       ];
       const snap = projectGoalProgress({
         projectRoot: root, manifest, events, workflow,
         featureLock: null, runnerLock: null, nowMs: realStart + 120_000,
       });
-      if (snap.chain.current_phase !== 'ut') throw new Error(`current=${snap.chain.current_phase}（dry testing 泄漏）`);
+      if (snap.chain.current_phase !== 'coding') throw new Error(`current=${snap.chain.current_phase}（dry testing 泄漏）`);
       if (snap.phase.status === 'PASSED') throw new Error('dry PASS 泄漏进当前 phase 状态');
       if (snap.status === 'COMPLETED') throw new Error('dry run_end 终态泄漏');
       if (snap.activity!.calls !== 1) throw new Error(`turns=${snap.activity!.calls}（dry 幻影 turn）`);
@@ -667,42 +598,17 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'round2 P1: check-spec goal_run_identity_intact——corrupt 残留 BLOCKER FAIL 点名目录',
+    name: 'a new request ignores retired visual manifest inputs and preserves the original requirement',
     run: () => {
-      const root = tmpDir('csid');
-      const runs = path.join(root, 'doc/features/f1/goal-runs');
-      fs.mkdirSync(path.join(runs, 'good'), { recursive: true });
-      fs.writeFileSync(path.join(runs, 'good', 'manifest.json'), '{}', 'utf-8');
-      fs.writeFileSync(
-        path.join(runs, 'good', 'events.jsonl'),
-        `${JSON.stringify({ type: 'run_start' })}\n`,
-        'utf-8',
-      );
-      const clean = checkGoalRunIdentityIntact({ projectRoot: root, feature: 'f1' } as never);
-      if (clean[0].status !== 'PASS') throw new Error(`clean=${clean[0].status}`);
-      fs.mkdirSync(path.join(runs, 'broken'), { recursive: true });
-      fs.writeFileSync(path.join(runs, 'broken', 'events.jsonl'), '{}', 'utf-8');
-      const dirty = checkGoalRunIdentityIntact({ projectRoot: root, feature: 'f1' } as never);
-      if (dirty[0].status !== 'FAIL' || dirty[0].severity !== 'BLOCKER') {
-        throw new Error(`dirty=${dirty[0].severity}/${dirty[0].status}`);
+      const requirement = 'Open the requested view';
+      const manifest = buildGoalManifestFromInput({
+        feature: 'f1', requirement, fidelity: 'old-value', fidelity_receipt: 'spec/previous.json',
+        visual_provider_pin: { adapter: 'stale', model: 'previous' }, unattended: { write_mode: 'workspace-write', approval_mode: 'never' },
+      }, { projectRoot: '/x' });
+      if (manifest.requirement !== requirement) throw new Error('original requirement changed');
+      for (const key of ['fidelity', 'fidelity_receipt', 'visual_provider_pin']) {
+        if (Object.prototype.hasOwnProperty.call(manifest, key)) throw new Error('retired input copied: ' + key);
       }
-      if (!dirty[0].details?.includes('broken')) throw new Error('未点名损坏目录');
-    },
-  },
-  {
-    name: 'f6b2d9a4 T3: parser 保留 fidelity/fidelity_receipt；非法枚举 fail-closed（手写 manifest 不再静默丢档）',
-    run: () => {
-      const base = { feature: 'f1', unattended: { write_mode: 'workspace-write', approval_mode: 'never' } };
-      const m = buildGoalManifestFromInput(
-        { ...base, fidelity: 'pixel_1to1', fidelity_receipt: 'spec/fd.receipt.json' },
-        { projectRoot: '/x' },
-      );
-      if (m.fidelity !== 'pixel_1to1') throw new Error('fidelity 被 parser 丢弃');
-      if (m.fidelity_receipt !== 'spec/fd.receipt.json') throw new Error('fidelity_receipt 被丢弃');
-      let threw = false;
-      try { buildGoalManifestFromInput({ ...base, fidelity: 'ultra_hd' }, { projectRoot: '/x' }); }
-      catch (e) { threw = /非法/.test((e as Error).message); }
-      if (!threw) throw new Error('非法枚举未 fail-closed');
     },
   },
   // ------------------------------------------------------------ t1（plan c6a9e4d2）
@@ -765,16 +671,11 @@ const cases: Array<{ name: string; run: () => void }> = [
       fs.writeFileSync(path.join(dir, 'blank.jsonl'), '  \n\t\n', 'utf-8');
       const blank = loadEventsJsonlStrict(path.join(dir, 'blank.jsonl'));
       if (blank.events.length !== 0) throw new Error('全空白应解析为 0 事件');
-      // 接线断言：goal-runner resume 分支在恢复决策前必须消费严格视图。
-      const runnerSrc = fs.readFileSync(
-        path.join(__dirname, '../../scripts/goal-phase-runtime.ts'), 'utf-8',
-      );
-      if (!runnerSrc.includes('loadEventsJsonlStrict(eventsPath)')) {
-        throw new Error('goal-runner.ts resume 分支未接线 events 严格加载（fail-closed 缺失）');
-      }
-      if (!runnerSrc.includes('authoritativeResumeEvents.some')) {
-        throw new Error('goal-runner.ts 未做 authoritative run_start 存在性检查（P1-8 fail-closed 缺失）');
-      }
+      const manifest = buildGoalManifestFromInput({ feature: 'demo', run_id: 'damaged', requirement: 'Verify this request.', adapter: 'generic',
+        start_phase: 'work-unit-author', end_phase: 'work-unit-author', chain_override: ['work-unit-author'] }, { projectRoot: dir });
+      const created = createGoalRun({ projectRoot: dir, manifest, chain: ['work-unit-author'] });
+      fs.writeFileSync(created.eventsPath, fs.readFileSync(eventsPath));
+      assert.throws(() => assertGoalRunAttachable(dir, manifest), /CREATION_INCOMPLETE/);
       fs.rmSync(dir, { recursive: true, force: true });
     },
   },

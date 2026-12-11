@@ -41,7 +41,7 @@ todos:
       部分 provenance 比无 provenance 更危险——会让 stale 判定误放行）。
       现状可复用件（勿重造）：d9e4b7c1 已落 `computeHapSha256Full`（完整 64 hex HAP 摘要）
       与 device-test-evidence 的 build 绑定字段；本项要补的是**源码侧**那一环。
-    status: pending
+    status: cancelled
   - id: t2-tc-cascade-executor
     content: >
       6.7b TC 执行器级联控制：前置失败跳过 dependent 用例 / fresh_app reset 真实执行 /
@@ -88,3 +88,7 @@ isProject: false
 - t1：截图 ↔ 构建 ↔ 源码三方可追溯，缺任一环恒 STALE 的负例在场；
 - t2（若启动）：前置失败时 dependent 用例**不执行**（不是执行后归类）、reset 失败归
   BLOCKED_BY_ENV、与 triageCascade 的事后归类结论一致（同源验证）。
+
+## 待办去向（2026-12-09）
+
+冻结 coding 基线与视觉证据的专用链退出；真实受测包仍需核对。T2 的逐例执行依赖保留待议。 由[整合清理 plan](./交付入口与过程件清理_按用户来源独立验收_f4b27d90.plan.md)承接适用范围。上述取消只记录目标或责任变更，不能作为实施或验收通过的证明。

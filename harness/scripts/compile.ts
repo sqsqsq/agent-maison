@@ -14,7 +14,7 @@ import { compareRequestContent, deriveContentImpact } from './utils/content-impa
 import { readDesignVerificationRequest, requestTestingScope } from './utils/automatic-request';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
-import { checkArchitectureFiles } from './check-coding';
+import { checkArchitectureFiles } from './utils/architecture-checks';
 import { SpecLoader } from './utils/spec-loader';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { isBlockingCheck, isRequiredCheckGap } from './utils/check-disposition';

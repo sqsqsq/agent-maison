@@ -276,16 +276,13 @@ Layer 3 合作式编辑/Stop 拦截能力（详见 `CLAUDE.md` §5.1；两者共
 目录与项目根变量——claude=`${CLAUDE_PROJECT_DIR}`、codeagent=`${CODEAGENT3_PROJECT_DIR}`）：
 
 - `settings_file` 注册 `Stop` / `PreToolUse` hook；
-- `hooks/check-phase-completion.mjs` 在主 agent 即将结束消息时按 CLAUDE.md §5.1 四条件物理拦截"假完成"；
+- `hooks/check-phase-completion.mjs` 在有同会话请求绑定时读当前完成结论，并指向原请求的续接入口；
 - `hooks/guard-framework-write.mjs` 在 PreToolUse 拦截对只读发布件 `framework/` 的编辑类写入。
 
-### 阶段独立核验
+### 独立验收
 
-适用性由 profile、workflow 和 evidence policy 决定。模型绑定与运输按实际客户端解析；需要核验但当前无法执行时，保留未完成及恢复条件。完整交付与单阶段入口、request 和报告交回均按[独立阶段核验](../skills/reference/agents-entry-detail.md#独立阶段核验)执行。
+完整交付由同一请求的独立方核对原始用户来源和当前候选。模型绑定与运输按实际客户端解析；缺少必需观察时，报告所缺原件和续点。具名专项交回其执行原件。
 
 由 `framework-init` UPDATE 的 `cleanup-deprecated` 处理已退役受管角色 `.claude/agents/verifier.md`、`.cac/agents/verifier.md` 和 `.codex/agents/verifier.toml`。任务先在 `.framework-backup/<stamp>/` 按原路径备份，再删除该文件；其余角色与用户文件保留。
 
-`cursor` / `generic` adapter 暂无等价物理层，闭环依赖 Layer 1（CLAUDE.md §5.1 + §6.5）+ Layer 2
-（`framework/harness/templates/phase-completion-receipt.md` + `framework/harness/scripts/check-receipt.ts`）
-共同保证。后续如要补 cursor 侧的 hooks，按 `adapter-schema.yaml` 中的 `settings_file` / `hooks` 字段定义
-扩展即可。
+各平台的状态展示均读取当前工作单元的独立结果。

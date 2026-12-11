@@ -1,2 +1,0 @@
-# verifier review
-verdict: PASS

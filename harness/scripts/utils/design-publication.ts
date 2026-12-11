@@ -13,7 +13,7 @@ import { DESIGN_PUBLICATION_TIMING, resolveDesignExtensionBindings, runDesignExt
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import type { DesignRepairInvocationGuard, DesignRepairInvokeOutcome } from './design-repair-unattended';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { selectBlueprintRequestContent } from './blueprint-skill-projection';
 import type { RequestIntake } from './request-intake';
 import type { ExternalDesignSource } from './design-source-acquisition';

@@ -15,9 +15,8 @@ import { implementationFiles, implementationReviewReferences, coveredReviewPaths
 // 独立判断和实际观察由普通独立 Review提供。
 // ============================================================================
 
-import { checkRequirementQuote, loadFidelityIntentSsot, isHardPixelContract } from './utils/fidelity-shared';
-import { loadUiSpecFile, uiSpecAbsPath } from './utils/ui-spec-shared';
-import { getReviewIssueTable as getIssueTable, openReviewIssues, readIndependentReviewFindings, reviewIssueClosedByIndependentReview } from './utils/repair-candidates';
+import { checkRequirementQuote } from './utils/request-intake';
+import { getReviewIssueTable as getIssueTable, openReviewIssues } from './utils/repair-candidates';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -26,24 +25,12 @@ import {
   CheckResult,
 } from './utils/types';
 import { SpecLoader } from './utils/spec-loader';
-import {
-  extractHeadings,
-  getSectionContent,
-  extractTables,
-  extractMetadata,
-  tableHasColumns,
-  getColumnValues,
-  extractReviewVerdict,
-} from './utils/markdown-parser';
-import { relFeatureArtifact, relFeatureFile, featureFilePath, conventionsPath, relConventions, resolveFeatureArtifact } from '../config';
+import { extractHeadings, getSectionContent, extractTables, extractMetadata, extractReviewVerdict } from './utils/markdown-parser';
+import { relFeatureArtifact, conventionsPath, relConventions, resolveFeatureArtifact } from '../config';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { blueprintConventionReferences } from './utils/blueprint-provider-boundary';
 import { asChangeUnitArtifact, resolveChangeUnitRef } from './utils/change-unit-path';
 import { loadCanonicalBlueprint, resolveComponentBlueprintRefFromLoaded } from './utils/component-blueprint-path';
-import { featureArtifactLayoutWarnings } from './utils/feature-artifact-legacy';
-import { checkFactsArtifact } from './utils/context-facts';
-import { checkUpstreamVerdictGate } from './utils/upstream-verdict-gate';
-import { checkChangeUnitFeatureProjection } from './utils/change-unit-feature-projection';
 import { resolveRequestInputs } from './utils/capability-resolution';
 import { realProjectPath } from './utils/project-relative-path';
 import { resolveCurrentScopeSource } from './utils/blueprint-requirement-traceability';
@@ -537,7 +524,7 @@ export function checkConclusionWithVerdict(ctx: CheckContext<'feature' | 'reques
     }];
   }
 
-  const required = openReviewIssues(report, ctx.subject === 'request' ? null : loadFidelityIntentSsot(ctx.projectRoot, ctx.feature));
+  const required = openReviewIssues(report);
   if (foundVerdict === '不通过' && !required.length) {
     return [{ id: 'conclusion_with_verdict', category: 'structure', description: ruleDesc(ctx, 'structure_checks', 'conclusion_with_verdict'),
       severity: 'BLOCKER', status: 'FAIL', affected_files, blocking_class: 'review_context',
@@ -820,93 +807,6 @@ export function checkRequestAcceptanceReview(ctx: Pick<CheckContext<'request'>, 
 }
 
 // --------------------------------------------------------------------------
-// P1-B（plan f2d8c4a6）：视觉保真审查维度——review 报告须有该维度的执行证据。
-// round6 实证（RC6）：review 只查架构/契约/规范/逻辑/数据五维，废图+乱布局下"有条件通过"。
-// review 不重跑度量，**消费** spec/coding 落盘的确定性报告；本 check 确定性核"证据被引用过"，
-// 引用内容的真实性归当前 AI verifier 的 issue_accuracy 及 item-level 证据绑定——诚实边界：报告声称≠真看过。
-// --------------------------------------------------------------------------
-
-/** pixel_1to1 P0 全覆盖证据类别（codex 意见：不许抽查）；非 pixel 至少命中 1 类 */
-const VISUAL_REVIEW_EVIDENCE: ReadonlyArray<{ label: string; re: RegExp }> = [
-  { label: '素材验真核验（asset-crop-validation / contact-sheet）', re: /asset-crop-validation|contact-sheet|裁剪验真|素材验真/i },
-  { label: '可见文案 diff 复核（visible_text / 豁免表）', re: /visible[-_]text|可见文案|文案(白名单|豁免|diff|比对)/i },
-  // P1-4②（c9e2a7f4 子批B）：结构声明复核升级为"逐条核对台账"——证据须引用 structure-conformance
-  // 台账（打开 implemented_by 对应 struct 源码验证 how 属实），不再接受仅提及声明字段名的泛引用。
-  { label: '结构声明台账逐条复核（structure-conformance.yaml，打开 implemented_by 源码验证）', re: /structure-conformance|结构(声明)?台账/i },
-  { label: 'must_have_elements 覆盖', re: /must[-_]have/i },
-];
-
-/** 导出供白盒单测（round6 套件）；生产路径经 checker.check 调用 */
-export function checkVisualFidelityReview(ctx: CheckContext, report: string): CheckResult[] {
-  // 仅 UI 需求需要视觉维度：以 spec.md 的 ui_change 判定（与 spec/coding 视觉门禁同 gate）
-  const specPath = featureFilePath(ctx.projectRoot, ctx.feature, path.join('spec', 'spec.md'));
-  if (!ctx.resolvedInputs && !fs.existsSync(specPath)) return [];
-  let requiresUiSpec = ctx.resolvedInputs?.context.obligations['visual-evidence'] === 'required' || ctx.resolvedInputs?.values.ui_spec?.state === 'resolved';
-  try { if (!ctx.resolvedInputs) {
-    // 延迟 require 避免为非 UI 项目引入依赖面
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const shared = require('./utils/ui-spec-shared') as typeof import('./utils/ui-spec-shared');
-    const uiChange = shared.parseUiChangeFromSpecMarkdown(fs.readFileSync(specPath, 'utf-8'));
-    requiresUiSpec = Boolean(uiChange && shared.UI_CHANGE_REQUIRES_UI_SPEC.has(uiChange));
-  }
-  } catch {
-    return [];
-  }
-  if (!requiresUiSpec) return [];
-
-  const desc = ruleDesc(ctx, 'structure_checks', 'visual_fidelity_review');
-  const reportRel = relFeatureArtifact(ctx.projectRoot, ctx.feature, 'review-report.md');
-  const pixel = isHardPixelContract(ctx); // post-impl2 P1-4：视觉评审维度抬升=裁决类，只在 hard contract 生效
-
-  const hasDimension = getSectionContent(report, '视觉保真') !== null
-    || /视觉保真|视觉维度|visual[\s_-]?fidelity/i.test(getSectionContent(report, '审查方法') ?? getSectionContent(report, '审查维度') ?? '');
-  const uiSpec = loadUiSpecFile(uiSpecAbsPath(ctx.projectRoot, ctx.feature));
-  const applicableEvidence = VISUAL_REVIEW_EVIDENCE.filter((_, index) => {
-    if (!uiSpec) return true;
-    if (index === 0) return (uiSpec.assets ?? []).some(asset => asset.acquisition === 'crop' && !asset.placeholder);
-    if (index === 3) return uiSpec.screens.some(screen => screen.must_have_elements?.length);
-    return true;
-  });
-  const missingEvidence = applicableEvidence.filter(e => !e.re.test(report));
-  const evidenceHit = applicableEvidence.length - missingEvidence.length;
-  const boundaryNote =
-    '【诚实边界】本 check 只确定性核"维度存在+证据被引用"；引用真实性由当前 AI verifier 的 issue_accuracy 与 item-level 证据绑定复验。';
-
-  const insufficient = !hasDimension || (pixel ? missingEvidence.length > 0 : evidenceHit === 0);
-  if (insufficient) {
-    return [{
-      id: 'visual_fidelity_review',
-      category: 'structure',
-      description: desc,
-      severity: pixel ? 'BLOCKER' : 'MAJOR',
-      status: pixel ? 'FAIL' : 'WARN',
-      details: [
-        `【P1-B 视觉保真维度缺失】UI 需求的 review 报告须包含「视觉保真」审查维度${pixel ? '，且 pixel_1to1 下证据类别全覆盖（不许抽查）' : ''}：`,
-        hasDimension ? null : '  缺「视觉保真」维度章节/表行',
-        ...missingEvidence.map(e => `  缺证据引用：${e.label}`),
-        boundaryNote,
-      ].filter(Boolean).join('\n'),
-      suggestion:
-        '按 review SKILL 第 6 维执行：逐项核对 spec/coding 落盘报告（asset-crop-validation.json + contact-sheet、' +
-        'visible_text_whitelist 结果与豁免表、coding/structure-conformance.yaml 台账逐条复核（打开 implemented_by ' +
-        '源码验证 how 属实）、must_have 覆盖），把核对结论与引用写进 review-report.md 的' +
-        '「视觉保真」维度——不重跑度量，消费既有产物。',
-      affected_files: [reportRel],
-    }];
-  }
-
-  return [{
-    id: 'visual_fidelity_review',
-    category: 'structure',
-    description: desc,
-    severity: 'MAJOR',
-    status: 'PASS',
-    details: `视觉保真维度存在，证据类别 ${evidenceHit}/${applicableEvidence.length} 个适用类别命中${pixel ? '（pixel_1to1 全覆盖）' : ''}。\n${boundaryNote}`,
-    affected_files: [reportRel],
-  }];
-}
-
-// --------------------------------------------------------------------------
 // Main Checker
 // --------------------------------------------------------------------------
 
@@ -1024,105 +924,30 @@ export function checkConventionsCoverage(ctx: CheckContext<'feature' | 'request'
 
 const checker: PhaseChecker = {
   phase: 'review',
-  subjects: ['feature', 'request'],
+  subjects: ['request'],
 
   async check(ctx: CheckContext<'feature' | 'request'>): Promise<CheckResult[]> {
-    if (ctx.subject === 'request') {
-      let report = loadReviewReport(ctx);
-      if (!report) return [{ id: 'review_report_exists', category: 'structure', severity: 'BLOCKER', status: 'FAIL', description: '专项审查报告缺失', details: ctx.request.inputs.review_report, suggestion: '完成真实审查并写入本次 review_report，再运行同一请求。' }];
-      const results = [...checkRequiredChapters(ctx, report), ...checkIssueTableFormat(ctx, report), ...checkSeverityValues(ctx, report), ...checkIssueCategoryValues(ctx, report), ...checkStatisticsSummary(ctx, report)];
-      ctx.resolvedInputs = resolveRequestInputs(ctx.projectRoot, ctx.frameworkRoot, ctx.request);
-      report = fs.readFileSync(ctx.request.inputs.review_report, 'utf8');
-      const issueChecks = [...checkIssueToFile(ctx, report), ...checkIssueToCodingRule(ctx, report)];
-      if (!getIssueTable(report) && !results.some(check => check.id === 'issue_table_format' && check.status === 'FAIL')) for (const check of [...results, ...issueChecks]) if (check.status === 'SKIP') check.structured = { applicability: 'not_applicable' };
-      results.push(...checkReviewReferenceLint(ctx, report), ...checkConclusionWithVerdict(ctx, report), ...checkMetadataHeader(ctx, report), ...issueChecks,
-        ...executeCheck(ctx, () => checkRequiredReviewFindings(ctx, report), 'review_required_findings'));
-      const scope = getSectionContent(report, '审查范围') ?? '';
-      const missing = ctx.request.targets.files.filter(file => !scope.includes(file));
-      if (missing.length) results.push({ id: 'review_request_scope', category: 'traceability', severity: 'BLOCKER', status: 'FAIL', description: '审查范围未覆盖请求目标', details: missing.join(', '), suggestion: '按本次目标与基线审查全部指定文件，并在范围中列出真实目标。' });
-      results.push(...checkReviewScopeToDesign(ctx, report), ...checkRequestAcceptanceReview(ctx as CheckContext<'request'>, report), ...checkConventionsCoverage(ctx, report));
-      return results;
-    }
-    const loadedReport = loadReviewReport(ctx);
-    if (!loadedReport) {
-      const reportRel = relFeatureArtifact(ctx.projectRoot, ctx.feature, 'review-report.md');
-      return [{
-        id: 'review_report_exists', category: 'structure',
-        description: `${reportRel} 不存在`,
-        severity: 'BLOCKER', status: 'FAIL',
-        details: `审查报告 ${reportRel} 不存在，无法进行任何检查。`,
-        affected_files: [reportRel],
-        suggestion: '本阶段应生成或补齐 review-report.md；补齐后重跑 review harness。',
-        failure_kind: 'missing_review_report',
-        blocking_class: 'review_context',
-      }];
-    }
-    let report: string = loadedReport;
-
-    const results: CheckResult[] = [
-      ...featureArtifactLayoutWarnings(ctx.projectRoot, ctx.feature, [
-        'plan.md',
-        'review-report.md',
-      ]),
-    ];
-    results.push(...checkReviewContext(ctx));
-    results.push(
-      ...executeCheck(ctx,
-        () => checkFactsArtifact(ctx.projectRoot, ctx.feature, 'review', {
-          factsContext: ctx.factsContext,
-          resolvedInputs: ctx.resolvedInputs,
-          phaseRule: ctx.phaseRule,
-          profileName: ctx.resolvedProfile.name,
-          frameworkRoot: ctx.frameworkRoot,
-        }),
-        'context_exploration_gate',
-      ),
-    );
-
-    // --- Structure checks ---
-    results.push(...executeCheck(ctx, () => checkRequiredChapters(ctx, report), 'required_chapters'));
-    results.push(...executeCheck(ctx, () => checkIssueTableFormat(ctx, report), 'issue_table_format'));
-    results.push(...executeCheck(ctx, () => checkSeverityValues(ctx, report), 'severity_values'));
-    results.push(...executeCheck(ctx, () => checkIssueCategoryValues(ctx, report), 'issue_category_values'));
-    results.push(...executeCheck(ctx, () => checkStatisticsSummary(ctx, report), 'statistics_summary'));
-    // codex review P2：统计表可能刚被回写——后续检查读回写后的正文，避免一轮无意义 WARN
-    report = loadReviewReport(ctx) ?? report;
-    results.push(...executeCheck(ctx, () => checkReviewReferenceLint(ctx, report), 'review_reference_lint'));
-    results.push(...executeCheck(ctx, () => checkScopeDeclaration(ctx, report), 'scope_declaration'));
-    results.push(...executeCheck(ctx, () => checkConclusionWithVerdict(ctx, report), 'conclusion_with_verdict'));
-    results.push(...executeCheck(ctx, () => checkMetadataHeader(ctx, report), 'metadata_header'));
-    // P1-B（f2d8c4a6）：UI 需求须有视觉保真审查维度 + 证据引用（pixel_1to1 全覆盖）
-    results.push(...executeCheck(ctx, () => checkVisualFidelityReview(ctx, report), 'visual_fidelity_review'));
-
-    // --- Traceability checks ---
-    results.push(...executeCheck(ctx, () => checkIssueToFile(ctx, report), 'issue_to_file'));
-    results.push(...executeCheck(ctx, () => checkIssueToCodingRule(ctx, report), 'issue_to_coding_rule'));
-    results.push(...executeCheck(ctx, () => checkReviewScopeToDesign(ctx, report), 'review_scope_to_design'));
-    results.push(...executeCheck(ctx, () => checkConventionsCoverage(ctx, report), 'conventions_coverage'));
-    results.push(...executeCheck(ctx, () => checkChangeUnitFeatureProjection(ctx, 'review'), 'change_unit_feature_projection'));
-
-    results.push(...executeCheck(ctx, () => checkRequiredReviewFindings(ctx, report), 'review_required_findings'));
-    results.push(
-      ...executeCheck(ctx,
-        () => checkUpstreamVerdictGate({ projectRoot: ctx.projectRoot, feature: ctx.feature, phase: 'review', frameworkRoot: ctx.frameworkRoot, resolvedInputs: ctx.resolvedInputs, runId: ctx.resolvedInputs ? process.env.MAISON_GOAL_RUN_ID : undefined }),
-        'upstream_verdict_gate',
-      ),
-    );
-
+    if (ctx.subject !== 'request') throw new Error('review requires a named request');
+    let report = loadReviewReport(ctx);
+    if (!report) return [{ id: 'review_report_exists', category: 'structure', severity: 'BLOCKER', status: 'FAIL', description: '专项审查报告缺失', details: ctx.request.inputs.review_report, suggestion: '完成真实审查并写入本次 review_report，再运行同一请求。' }];
+    const results = [...checkRequiredChapters(ctx, report), ...checkIssueTableFormat(ctx, report), ...checkSeverityValues(ctx, report), ...checkIssueCategoryValues(ctx, report), ...checkStatisticsSummary(ctx, report)];
+    ctx.resolvedInputs = resolveRequestInputs(ctx.projectRoot, ctx.frameworkRoot, ctx.request);
+    report = fs.readFileSync(ctx.request.inputs.review_report, 'utf8');
+    const issueChecks = [...checkIssueToFile(ctx, report), ...checkIssueToCodingRule(ctx, report)];
+    if (!getIssueTable(report) && !results.some(check => check.id === 'issue_table_format' && check.status === 'FAIL')) for (const check of [...results, ...issueChecks]) if (check.status === 'SKIP') check.structured = { applicability: 'not_applicable' };
+    results.push(...checkReviewReferenceLint(ctx, report), ...checkConclusionWithVerdict(ctx, report), ...checkMetadataHeader(ctx, report), ...issueChecks,
+      ...executeCheck(ctx, () => checkRequiredReviewFindings(ctx, report), 'review_required_findings'));
+    const scope = getSectionContent(report, '审查范围') ?? '';
+    const missing = ctx.request.targets.files.filter(file => !scope.includes(file));
+    if (missing.length) results.push({ id: 'review_request_scope', category: 'traceability', severity: 'BLOCKER', status: 'FAIL', description: '审查范围未覆盖请求目标', details: missing.join(', '), suggestion: '按本次目标与基线审查全部指定文件，并在范围中列出真实目标。' });
+    results.push(...checkReviewScopeToDesign(ctx, report), ...checkRequestAcceptanceReview(ctx, report), ...checkConventionsCoverage(ctx, report));
     return results;
   },
 };
 
 /** Every open mandatory issue blocks progress on its own row identity. */
 export function checkRequiredReviewFindings(ctx: CheckContext<'feature' | 'request'>, report: string): CheckResult[] {
-  let rows = openReviewIssues(report, ctx.subject === 'request' ? null : loadFidelityIntentSsot(ctx.projectRoot, ctx.feature));
-  const subject = ctx.factsContext?.subject;
-  const runId = subject && 'run_id' in subject ? subject.run_id : process.env.MAISON_GOAL_RUN_ID?.trim();
-  if (ctx.subject !== 'request' && rows.length && runId) {
-    const context = { projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, feature: ctx.feature, runId };
-    const { closed } = readIndependentReviewFindings(context);
-    rows = rows.filter(row => !reviewIssueClosedByIndependentReview(row, closed, context));
-  }
+  const rows = openReviewIssues(report);
   return rows.map(row => ({
     id: row.id, source: 'review_required_findings', category: 'semantic', description: `当前 Review 发现 ${row.id}`,
     severity: 'BLOCKER', status: 'FAIL', blocking_class: 'review_context',

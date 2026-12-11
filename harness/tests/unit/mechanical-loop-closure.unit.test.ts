@@ -1,3 +1,4 @@
+import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { runUnitCasesAsync, discoveryResult } from '../utils/unit-cases';
 
 // 同一输入上的设计、施工准备与部件闭环检查。
@@ -15,7 +16,6 @@ import { deriveChangeUnitReadySet } from '../../scripts/utils/change-unit-ready-
 import { prepareCompleteProject } from './component-closure.unit.test';
 import type { UnitCaseResult } from '../run-unit';
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const FIXTURE_PROJECT = path.resolve(__dirname, '..', 'fixtures', 'component-blueprint', 'valid');
 const COMPONENT = 'ledger-app-blueprint';
 const FIXED_TIME = '2026-08-20T00:00:00.000Z';
@@ -52,7 +52,7 @@ async function withChainProject(
   try {
     fs.cpSync(FIXTURE_PROJECT, projectRoot, { recursive: true });
     fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ active_workflow: 'spec-driven' }));
-    fs.cpSync(path.join(REPO_ROOT, 'workflows'), path.join(projectRoot, 'framework', 'workflows'), { recursive: true });
+    provisionFrameworkUnder(projectRoot, { inProcessOnly: true });
     if (options.prepared !== false) prepareCompleteProject(projectRoot, options.mutateBlueprint);
     options.mutateProject?.(projectRoot);
     await body(projectRoot);
@@ -202,23 +202,7 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   }
 
   // ── MG-D：宿主演进接缝（§11.3）四项证明落成真行为 + 绕过反例。 ────────────────
-  const SEAM_PROOF_REFS = {
-    contract_compatibility: 'test/ledger/closure.test.ts#proveSeamContractCompatibility',
-    provider_replacement: 'test/ledger/closure.test.ts#proveSeamProviderReplacement',
-    absence_failure: 'test/ledger/closure.test.ts#proveSeamAbsenceFailure',
-    consumer_no_bypass: 'test/ledger/closure.test.ts#proveSeamConsumerNoBypass',
-  };
 
-  function establishSeam(proofs: Record<string, string>): (blueprint: BlueprintRecord) => void {
-    return blueprint => {
-      const decision = asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions)
-        .find(item => item.decision_id === 'seam-shape')!;
-      decision.human_decision = 'establish_seam';
-      decision.failure_semantics = 'block';
-      decision.closure_proofs = { ...proofs };
-      decision.tests = Object.values(proofs);
-    };
-  }
 
   results.push(await asyncTest('a blueprint without historical questioning is constructable and still needs real component evidence', async () => {
     await withChainProject(async projectRoot => {

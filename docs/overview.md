@@ -63,85 +63,15 @@
 
 两个单单元需求、一个模型的场外观察支持部分具体行为。独立方能否稳定自行提出足够具体的判据仍未证实；此前开卡盲测曾静默合并两个来源里的页面名称。新版交付链的正式宿主完成和多 CU 组合也均待验证。当前工具职责、已落接线和验证边界见[执行架构](architecture.md#2-总图与执行循环)。
 
-### 1.3 核心理念：三层分离
+### 1.3 交付如何推进
 
-```mermaid
-flowchart LR
-    subgraph specLayer ["规约层 (Spec) · 独立设计产物"]
-        PR["阶段级规约<br/>specs/phase-rules/*.yaml"]
-        FR["功能级规约<br/>doc/features/<feature>/*.yaml"]
-    end
-    subgraph skillLayer ["生成层 (Skill) · 产出文档/代码"]
-        A["各工作单元专用作者<br/>同一原请求完成协调器"]
-        S0["catalog+glossary 方法"] -.-> A
-        A --- S1["spec 方法"]
-        A --- S2["plan 方法"]
-        A --- S3["Coding 方法"]
-        A --- S4["Review 方法"]
-        A --- S5["业务级 UT 方法"]
-        A --- S6["真机测试方法"]
-    end
-    subgraph harnessLayer ["验证层 (Harness) · 自动化检验"]
-        SH["脚本 Harness<br/>(确定性)"]
-        AH["AI Harness<br/>(语义级)"]
-    end
-    S1 -.->|"产出 Spec"| FR
-    S2 -.->|"产出 Spec"| FR
-    PR -->|"约束"| SH
-    FR -->|"契约"| SH
-    PR -->|"约束"| AH
-    FR -->|"契约"| AH
-    SH -.->|"验证"| skillLayer
-    AH -.->|"验证"| skillLayer
-```
+用户原话、指定原文和参考图给出本次承诺。特别简单的任务直接修改。进入设计时，`component-design` 交付可施工的机器蓝图与同版八章。一个结果沿原请求施工，确有多个可单独交付及验证的结果时，按设计关系接受和推进 Change Unit。
 
-| 层                   | 定位                                                       | 物理位置                                                                                  |
-| -------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| **Skill（生成层）**  | 产出文档和代码；**生产者**                                 | [`../skills/`](../skills/)                                                                |
-| **Spec（规约层）**   | 定义契约 / 验收标准 / 边界用例；**独立于生成和验证**        | [`../specs/phase-rules/`](../specs/phase-rules/)（阶段级） + `doc/features/<feature>/`（功能级） |
-| **Harness（验证层）**| 消费 Spec，自动化检验产出是否合规；**消费者**              | [`../harness/`](../harness/)                                                              |
+`goal-mode` 维持同一请求、作者和完成读取。独立方先从原始来源写可观察预期，在需要设计时对照蓝图，然后核验实际交付候选。差距带原件和关闭条件交回能处理的会话。前台由用户通过下一步领取，后台由运行器主动推进。两种驱动保留原授权、截止及有效结果。
 
-**为什么非要拆三层？**
+### 1.3.1 默认 workflow 按实际工作选择方法
 
-- **Spec 独立**：让"验收标准"可以在没有 Harness 时就供人工审查；而 Spec 本身又是 spec/2 的**产物**（spec 产 `acceptance.yaml` / plan 产 `contracts.yaml`），同时是 coding/5/6 的**输入**和 Harness 的**消费源** —— 一份数据三个方向使用
-- **生成与验证分离**：生成者和验证者**可以是不同模型**（甚至不同厂商），消除"考生自己批改试卷"的偏差
-- **机制 > 文字**：文字里的"应该 / 禁止"靠不住，要落到 `check-*.ts` + `verify-*.md` 可执行的硬门禁
-
-### 1.3.1 默认 workflow：按义务选择方法和检查族（obligation-driven）
-
-[默认 workflow](../workflows/obligation-driven.workflow.yaml) 列出可用方法和检查族。下图表达方法之间的可选资料关系；工作单元从原请求或正式 CU 的真实授权、当前设计与验收差额选择适用方法。
-
-```mermaid
-flowchart LR
-  subgraph glob [全局 phase]
-    ext[extensions]
-    ini[init]
-    cat[catalog]
-    glo[glossary]
-    docp[docs]
-  end
-
-  subgraph feat [功能方法和检查族]
-    spec[spec]
-    plan[plan]
-    cod[coding]
-    rev[review]
-    utp[ut]
-    tst[testing]
-  end
-
-  spec --> plan
-  plan --> cod
-  cod --> rev
-  cod --> utp
-  utp --> tst
-  cat --> spec
-  glo --> spec
-```
-
-兼容降级 **`compat.yaml`** 不是图上节点：仅在 **`spec`～`ut`**（不含 `testing`）的脚本汇总前按需生效；**全局 phase 不参与**。见 [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md)。CLI 仍接受 legacy phase id `prd` / `design`（alias，WARN），见 [MIGRATION.md](../MIGRATION.md) §v2.3。
-
-runner 与各 phase 的命令、报告路径见 **[`operations/harness-runbook.md`](operations/harness-runbook.md)**。
+[默认工作流](../workflows/obligation-driven.workflow.yaml) 登记项目检查与可用的施工和验证方法。作者根据当前设计、依赖和实际条件安排施工、编译、审查和适用的测试。项目维护的目录、术语、Code Graph 和文档检查可以各自执行。
 
 ### 1.3.2 四层扩展：framework → profile → workflow → 实例 extensions
 
@@ -176,14 +106,14 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 | **v2.2 真实编译/真机（hmos-app）**    | 假 PASS 三道护栏    | `coding_hvigor_build` / `ut_hvigor_build` / `ut_hvigor_test`（适用能力下须提供真实构建或执行结果）；源码变化按实际验收与授权影响复核                     |
 | **v2.3 工具链识别（hmos-app）**       | DevEco 适配         | DevEco Studio 路径配置化、`detect-deveco.ts` 自动检测；`ut_hvigor_test` 改用 `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`                |
 | **v2.4 文档体系**         | 对外材料长期化      | `framework/docs/` 文档树 + `DOC_INVENTORY.yaml` + `--phase docs` 自动检查文档新鲜度（即本目录）                                                       |
-| **弱模型三层闭环**        | 步骤跳过 / 规则幻觉 | Layer 1（实例根全局入口 §4.1 / §5.1 / §6）+ Layer 2（`phase-completion-receipt.md` + `check-receipt.ts`）+ Layer 3（Stop hook，Claude adapter 下发）；[`agents/README.md`](../agents/README.md) |
+| **当前交付核验** | 结果缺证或提前停步 | 原始用户来源和当前候选由独立方核验。已绑定会话的 Stop hook 可读取同一 Goal 的结果与续接信息。见 [适配器说明](../agents/README.md) |
 | **init 体检脚本化**       | 反 LLM 幻觉         | 10 项 `check-init.ts` 全脚本化；`--phase init --adapter <name>`；init-diff Hallucination Ban |
 | **v2.5 可扩展**           | workflow + 实例扩展 | `workflows/spec-driven.workflow.yaml`；全局 `--phase extensions`；`doc/extensions/` manifest + lifecycle hooks；`render-agents-md` 桥接扩展 Skill |
 | **v3.1 extension 2.0** | 宿主输入通道 | `/extension` 管理按插件组织的业务 Skill 和时点绑定，负责本地产物准备与 M7 接缝取用 |
 | **Profile 宿主解耦（2.0）** | 根目录中性化        | `profiles/hmos-app` / `generic`；`capability-registry` 按 profile 调度 `coding.compile` / `device_test.*`；宿主模板迁入 profile addendum |
 | **v2.6 compat**           | 升级撞墙过渡        | `doc/features/<feature>/compat.yaml` 可过期降级；`npm run backfill:context`；见 [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md) |
 | **v2.7 hvigor 加速 + product 自动探测（hmos-app）** | hvigor 命令拼装 BLOCKER 与编译性能 | `profiles/hmos-app/harness/hvigor-runner.ts` 装配 flag；`detectProduct`；详见 [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md) |
-| **v2.8 Stop hook 跨会话隔离** | CLI 重启 / 多任务切换 | `state_machine.{grace_period_minutes, ttl_hours}`；`evaluateSessionStaleness`；`--clear-state`；[`operations/harness-runbook.md §10`](operations/harness-runbook.md) |
+| **v2.8 Stop hook 跨会话隔离** | CLI 重启 / 多任务切换 | `state_machine.{grace_period_minutes, ttl_hours}`；`evaluateSessionStaleness`；`--clear-state`；[`operations/harness-runbook.md `10`](operations/harness-runbook.md) |
 | **Stop hook 逃生阀（弱模型死锁）** | 未闭环阶段反复"继续"→ 空回复死循环 | `state_machine.max_consecutive_blocks`（默认 3）；连续 N 次「同一组 blocker + harness 未重跑 + 零进展」后 hook `exit 0` 放行 + 二选一提示，交还用户；放行不改 verdict/receipt、不绕过闭环；与 goal 模式 `shouldHaltNoProgress` 同语义 |
 | **v2.8.1 全局阶段豁免**     | init 中途被 hook 拦截 | `isGlobalPhase` skip；全局 phase 不参与 feature 闭环判据 |
 | **v2.8.2 多问题决策结构化** | framework-init 多个 y/n 并排 | Step 0.3.4 结构化收集；`multi-question single-y Ban` |
@@ -194,7 +124,7 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 | **Hylyre 真机闭环（2.0）**  | device-testing 端到端      | `device_test.build` / `install` / `run`；Maison vendor 源码树 + venv（运行时代码兼容外部 legacy wheel）；标准 feature + 即席 `_adhoc`（`npm run adhoc-device-test`） |
 | **v3.1 merge-framework-config** | UPDATE 补缺       | `merge-framework-config.mjs` 字段级「只补缺不覆盖」；含 `tools.hylyre.*` |
 | **v3.2–v3.4 确认 UX**     | 全 Skill 统一确认   | [`user-confirmation-ux.md`](../skills/reference/user-confirmation-ux.md) + registry schema 2.0；adapter interaction-renderer；`check-skills-confirmation-ux.ts` |
-| **2.4.0 窗口（未发布）· 视觉保真飞轮** | 让自动化可信        | `chi_sim` OCR 文本信号承重；烤字 / 原子图标 / 双渲染 / 素材物化 / 结构声明台账确定性门禁；判定绑定截图 hash + 安装包指纹；进程注入自净。**该版本从未发布，成果并入 3.0.0**；其中 pixel_1to1 关键屏真人确认、验真签名拆位、drift 放行收权三项已在 3.0.0 窗口随人签通行证一并删除 |
+| **早期视觉验收** | 随真实来源与候选核对 | 早期自动评级与专用视觉链由独立方直接读取原图及真机截图的当前做法替代。 |
 | **发布 3.0.0 · 机器事实唯一** | 删掉「签字放行」本身 | **人签质量通行证整体退役**（`confirmed_by` 家族不再影响任何裁决，停等点按机器事实重投影为责任阶段回修）；**Goal 运行时归一**（单一 `GoalPhaseRuntime` + run 出生契约 + `run_base_sha` write-once + run-control fencing）；**Skill 契约化 + assess 调和循环**（`contract.yaml`、`next.json` 为投影、`assurance` 取代 depth、verifier 能力化三态 + 短 request）；**反假 PASS 证据链**（负面裁决阻断、上游裁决门、closure attestation、证据身份绑定）；**testing 证据收编**（Hylyre StepResult v1 三轴 + `execution_channel`）；**一次减法**（强制 UI kit 撤销，产品组件归属唯一归宿主）；**运行时与宿主 Git/hash 解耦** |
 
 更多「**形态 / 宿主**默认假设」的剥离方向见 [`modality-framework-roadmap.md`](modality-framework-roadmap.md)。
@@ -237,104 +167,21 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 └── 业务代码                         ← 按 architecture.md 的层级组织
 ```
 
-### 2.2 全生命周期 Skill
+### 2.2 公开入口
 
-| 用途 | Skill                                                                  | 职责                              | 关键产物                                              | 独立使用该工具时的检查                                                                                                            |
-| ---- | ---------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| ★    | [`framework-init`](../skills/project/framework-init/SKILL.md)             | 接入 / 升级 framework             | `framework.config.json` + agent 入口 + `doc/` 骨架    | adapter 显式选定；存在性体检；S2 staging 仅 OS 临时目录绝对路径（CLI 拒绝相对路径与 `framework/harness` 内路径）；DevEco 工具链路径配置；S3 `run-global-phases` 验收（catalog/glossary/docs）；**UPDATE** 时 `cleanup-deprecated` 备份删除遗留 skill 跳板（含语义旧名 `prd-design` / `requirement-design` 等，保留 `spec` / `plan` / `coding`）；init 后可 `npm test`（= `check:global`） |
-| 0    | [`catalog-bootstrap`](../skills/project/catalog-bootstrap/SKILL.md)         | 模块画像 + 术语表自举             | `module-catalog.yaml` / `glossary.yaml`               | `easily_confused_with` 对称、`key_exports_fresh_vs_index`、种子技术词拦截                                                       |
-| 范围 | [`spec`](../skills/feature/spec/SKILL.md)                       | spec 撰写                          | `spec.md` + `acceptance.yaml`                          | 术语与实际模块的映射、声明范围的内部一致性                                                               |
-| 设计 | [`plan`](../skills/feature/plan/SKILL.md)       | 技术设计                          | `plan.md` + `contracts.yaml` + `use-cases.yaml`*    | Scope 继承一致性、`architecture_impact` 声明、`use-cases.yaml` schema                                                          |
-| 实现 | [`coding`](../skills/feature/coding/SKILL.md)                               | 业务代码（宿主语言由 profile 决定，默认 ArkTS） | 源代码 + `contracts.yaml` + `context-exploration.md` | `diff_within_scope`、逐文件 Lint、**`coding_hvigor_build`**（profile capability） |
-| 审查 | [`code-review`](../skills/feature/code-review/SKILL.md)                     | 代码审查                          | `review-report.md`                                    | 审查报告与实际发现的一致性                                                                                                |
-| 单测 | [`business-ut`](../skills/feature/business-ut/SKILL.md)                     | 业务级 UT                         | `dag.yaml` + `*.test.ets` + 可选 `ut/reports/ac-coverage.json`  | **`ut_tsc_compiles`**、**`ut_hvigor_build`**、**`ut_hvigor_test`**、独立取证写保护、`acceptance_coverage`（profile 驱动） |
-| 真机 | [`device-testing`](../skills/feature/device-testing/SKILL.md)               | 真机 / UI 自动化                  | `test-plan.md` + `test-report.md` + Hylyre trace      | **`device_test.build`** → **`install`** → **`run`**；`device_focus`；即席 **`_adhoc`** |
+| 用户要做什么 | 入口 | 交回内容 |
+|---|---|---|
+| 首次接入或升级 | `framework-init` | 配置与当前 adapter 的原生入口 |
+| 设计并交回 | `component-design` | 源自原请求的蓝图及同版八章 |
+| 完整交付或按原请求独立核验现有对象 | `goal-mode` | 当前候选实际核验、剩余差距及续点 |
+| 已知的局部实现、修复、编译 | `coding` | 受权修改与实际编译结果 |
+| 按范围审查 | `code-review` | 可定位的发现与核验依据 |
+| 跑或维护指定单测 | `business-ut` | 实际用例、结果或缺口 |
+| 具名实机操作 | `device-testing` | 当前包和实际用例的步骤、断言、截图及控件树 |
 
-\* `use-cases.yaml` 仅在 feature 满足复杂度阈值（多 UI / 多步云 / 含回滚 任一）时产出。
+### 2.3 蓝图、施工与验收证据
 
-工具仅消费该次方法真正需要的事实和输入。需要设计的请求直接消费同源蓝图、同版八章稿及独立预期。需要调查时形成可复核的当前事实；再次执行只补发生变化的事实。源码及验证输入按实际工作单元授权划定写域。正式工具原件由责任生产者保存，位置见 [Harness 运行说明](operations/harness-runbook.md)。
-
-### 2.3 三大支柱的细节
-
-#### 2.3.1 Skill 层（生成）
-
-- **双层目录**：实际内容放在 `framework/skills/<skill>/SKILL.md` + `templates/` + `reference/` + `examples/`；各 adapter 在实例根暴露的**轻量入口**（slash / 跳板 / 规则）**不复制**正文，避免双源不一致（路径见 [`agents/README.md`](../agents/README.md)）。
-- **渐进增强确认**（[user-confirmation-ux.md](../skills/reference/user-confirmation-ux.md)）：widget + portable 编号菜单 + 决策复述。各 adapter 通过 **interaction-renderer** 注入渲染协议；选项文案 SSOT：[confirmation-registry.yaml](../skills/reference/confirmation-registry.yaml)；lint：`check-skills-confirmation-ux.ts`
-- **staging + 确认后才落地**：大产物先 staging 展示 diff，用户 `1/2/3/4`（或 `y/e/s/q`）回复之后才落地，对弱模型尤其关键
-
-#### 2.3.1.1 确认 UX 治理
-
-| 资产 | 路径 | 作用 |
-|------|------|------|
-| SSOT | [user-confirmation-ux.md](../skills/reference/user-confirmation-ux.md) | gate / enum / matrix / artifact 渐进增强规则 |
-| Registry | [confirmation-registry.yaml](../skills/reference/confirmation-registry.yaml) | 全库确认点 `id` 登记 |
-| 静态 lint | [check-skills-confirmation-ux.ts](../harness/scripts/check-skills-confirmation-ux.ts) | docs phase + `npm test` BLOCKER |
-| 贡献门禁 | [skills/README.md](../skills/README.md) | 改确认流程须先更新 registry 再跑 lint |
-
-#### 2.3.2 Spec 层（规约）
-
-**阶段级规约**（[`../specs/phase-rules/*.yaml`](../specs/phase-rules/)）：每个 phase 一份 YAML，三类约束：
-
-- `structure_checks`：结构 / 语法 / 一致性（脚本可检）
-- `semantic_checks`：业务逻辑 / 设计合理性（AI 检）
-- `traceability_checks`：跨阶段追溯（脚本 + AI）
-
-**功能级规约与阶段产物**（归档在实例工程的 `doc/features/<feature>/`）：跨阶段契约（`acceptance.yaml`、`contracts.yaml` 等）在 feature 根；阶段主产物在 `<phase>/` 子目录（`spec/spec.md`、`plan/plan.md`、`review/review-report.md`、`testing/test-plan.md` 等，与 `context-exploration.md` / `reports/` 同树）。读侧兼容旧扁平路径，见 `harness/config.ts` artifact resolver。
-
-| 文件               | 生产者              | 内容                                                  |
-| ------------------ | ------------------- | ----------------------------------------------------- |
-| `acceptance.yaml`  | spec             | 验收标准（AC-X），含 `priority` / `ut_layer` / `device_focus` |
-| `contracts.yaml`   | plan             | 接口签名、数据模型、文件清单（从 plan.md 提取）      |
-| `boundaries.yaml`  | spec + 2         | 边界用例、极端输入、性能指标                          |
-| `use-cases.yaml`   | plan（条件式）   | 业务流程规约（仅复杂 feature 产出）                   |
-
-#### 2.3.3 Harness 层（验证）
-
-**双 Harness 组合拳**：
-
-| 类型                                       | 特征                                  | 承担的检查                                                  |
-| ------------------------------------------ | ------------------------------------- | ----------------------------------------------------------- |
-| **脚本 Harness**（`check-*.ts`）           | 确定性、零误判、秒级反馈              | Schema / 一致性 / 符号禁用 / 覆盖率 / 真编译 / 真机执行    |
-| **AI Harness**（`verify-*.md`）            | 语义级、概率性、由独立核验执行器处理 | 业务逻辑正确性 / 设计合理性 / 端到端驱动                |
-
-**跑法**：操作细节见 [`operations/harness-runbook.md`](operations/harness-runbook.md)。
-
-**AI Harness 为什么不直接调 API？**
-因为 Spec / Prompt 是纯文本，把**"组装 prompt"和"调模型"解耦**，才能让用户在任意已接入的 agent 宿主中运行。脚本只生成 prompt，由 agent 层决定怎么调用 —— 这就是"模型无关"的实现路径。
-
-#### 2.3.4 Agent 行为规约与 Context Exploration Gate
-
-与三层 Spec/Skill/Harness 正交，还有 **行为层 + 探索层** 约束（[`agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md)）：
-
-| 原则 | Framework 落地 |
-|------|----------------|
-| **Research First** | 本单元主产物前按真实输入建立facts，后续只补本次方法delta；`source_code_paths` 须真实存在；代码与文档冲突以代码为准 |
-| **Minimum Viable** | 遵守原请求、正式 CU 和真实授权 |
-| **Surgical** | 改动落在工作单元写域，作用范围或外部契约变化交有权方 |
-| **Verify Before Proceed** | 适用真实检查、独立报告和执行证据由同一当前处置核定；receipt仅机器原件的兼容投影，不是作者停止或后继派工资格；源码按实际变更做lint |
-
-**exploration_strategy**（phase-rules + `exploration-strategy.ts`）：plan/coding 默认 **subagent** 探索（L1 trivial 可豁免）；spec/review/ut 按 **复合评分**（模块 LOC、跨层、fan-out 等）决定是否必须 subagent；无 subagent 时走 **sequential** 等价路径（量化阈值 × multiplier）。
-
-升级后要继续旧 Feature 时，由用户删除对应旧 Feature 目录，并用原始需求在新版重新发起。历史报告保留其诊断含义。
-
-#### 2.3.5 device-testing · 真机测试（Hylyre 能力链）
-
-hmos-app profile 下 testing harness 按 capability 串联（`capability-registry.ts` → `profiles/hmos-app/harness/`）：
-
-```mermaid
-flowchart LR
-  TP[test-plan.md SSOT] --> DER[derive Hylyre plan / steps]
-  DER --> BUILD[device_test.build hvigor]
-  BUILD --> INST[device_test.install hdc]
-  INST --> RUN[device_test.run Hylyre]
-  RUN --> RPT[test-report + trace]
-```
-
-- **标准 feature**：`acceptance.yaml`（`ut_layer` + `device_focus`）→ 派生/更新 `test-plan.md` → lint → 执行；报告落 `doc/features/<feature>/testing/reports/<ts>/hylyre/`
-- **即席 `_adhoc`**：外部 bundle / 临时验证；`npm run adhoc-device-test`（derive → agent 写 `test-steps.json` → lint → 执行）；默认冷启动，可选 `--continue-session`；加 `--owner-feature <已有需求或 CU>` 时写进该单元 `testing/reports/adhoc-<ts>/`，只供诊断，不点名仍进 `_adhoc`
-- **配置 SSOT**：`framework.config.json > tools.hylyre.*`（CREATE/UPDATE 可由 `merge-framework-config.mjs` 补缺）
-
-宿主 toolchain 细节见 profile addendum 与 [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md)。
+通用蓝图承载当前工程、方案责任、原始承诺、契约与可执行用例。支持专用 lens 的 profile 可以用领域视角补齐真实约束。需求和 CU 消费现行设计，不用阶段稿或三份施工中间文件充当输入引用。`compile`、专项 request 和工具原件记录真实执行。独立方核对用户点名的页面布局、重要控件与相对位置，并按用户实际要求核查动作后的观察。缺设备、能力或原件时定位缺口，其他可做工作照常进行。
 
 ### 2.4 可插拔 Agent Adapter
 
@@ -346,7 +193,7 @@ flowchart LR
 
 #### A. 架构 DSL 与 project_profile
 
-`framework.config.json → architecture` 声明工程的分层（外层 + 内层）+ 依赖矩阵；`project_profile.name` 选择宿主 profile（默认 `hmos-app`）。`check-plan.ts` / `check-coding.ts` / `check-testing.ts` 等经 **profile-host-loader** 调度宿主 capability，根 harness 只做编排。
+`framework.config.json → architecture` 声明工程的分层（外层 + 内层）+ 依赖矩阵；`project_profile.name` 选择宿主 profile（默认 `hmos-app`）。编译与具名专项按 profile 调度实际宿主 capability，工作单元读取本次工具原件。
 
 - 极简 3 层 App：改 `outer_layers` / `module_inner_layers` 即可，framework 核心一行不改
 - 元规则不可配：依赖方向自上而下、层级图须为 DAG、跨模块只许通过 `cross_module_exports_file`
@@ -416,7 +263,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 **根因**：UT 变成了"数据接口测试"，而不是"业务流端到端驱动"。
 
-**解法**：详见 [`skills/feature/business-ut.md`](skills/feature/business-ut.md) 的"驱动 vs 声明"章节。
+**解法**：详见 [`skills/business-ut.md`](skills/business-ut.md) 的业务入口与测试方法。
 
 ### 3.4 UI mock 泥潭
 
@@ -424,7 +271,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 **根因**：ArkTS 的 `@Component struct` 是编译期语法糖，hypium 下无法实例化；试图在 UT 里验证 UI 交互是反人性的。
 
-**解法（彻底禁 UI import）**：详见 [`skills/feature/business-ut.md`](skills/feature/business-ut.md) 的"UT 与 device 分工"。
+**解法（彻底禁 UI import）**：详见 [`skills/business-ut.md`](skills/business-ut.md) 的业务与设备分工。
 
 ### 3.5 UT "假 PASS"（v2.2 三道护栏）
 
@@ -441,9 +288,8 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 | `ut_hvigor_build`     | `check-ut.ts` → profile `hvigor-runner.ts`                           | BLOCKER | 对 `<module>@ohosTest` 跑 `assembleHap`；兜底 tsc 漏过的跨文件类型违约                                  |
 | `ut_hvigor_test`      | `check-ut.ts` → profile `hdc-runner.ts`                              | BLOCKER | `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`；解析 hypium `OHOS_REPORT_RESULT`            |
 | `ut_no_src_mutation`  | `check-ut.ts` + `scripts/utils/closure-attestation.ts` | 复核提示 | 保留真实写入归因及受检源码变化，按现授权和风险分级复核；同unit作者可合法修实现与测试输入，实际工具/独核不能越权改源码或正式结果。旧版按阶段漂移一律FAIL/回coding的规则已退役 |
-| `device_test_evidence_write`（非门禁） | `check-testing.ts` → profile `device-test-evidence.ts`（plan d9e4b7c1） | —       | goal CLI 按已知装机/run 事实纯组装 holder/proposal；runtime 在正式 gate 后核当前窗口/attempt/device/HAP/trace 再提交 `device-test-evidence.json`（正式 gate 的 `FORCE_INSTALL` 仍由 runtime 注入）（testing→coding 回修的唯一 device 输入；普通模式零变化）。另：testing 写保护对 hvigor 生成的模块根 `BuildProfile.ets` 走生成物分类降级（`testing_generated_file_change` 事件，不 halt） |
 
-**调度模型**：根 `check-coding` / `check-ut` / `check-testing` 只做编排；宿主 toolchain 由 **`project_profile`** 注册 capability（`coding.compile`、`ut.compile`、`ut.run`、`device_test.*`），经 **`capability-registry.ts`** 动态加载 `profiles/<name>/harness/providers/*`。generic profile 可声明 SKIP，脚本层返回 SKIP 而非假 PASS。
+**调度模型**：根 `check-coding` / `check-ut` / `check-device-request` 只做编排；宿主 toolchain 由 **`project_profile`** 注册 capability（`coding.compile`、`ut.compile`、`ut.run`、`device_test.*`），经 **`capability-registry.ts`** 动态加载 `profiles/<name>/harness/providers/*`。generic profile 可声明 SKIP，脚本层返回 SKIP 而非假 PASS。
 
 **历史配套与现职责**：
 
@@ -474,7 +320,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 ### 3.7 过度架构化（v2 UseCase 翻车）
 
-详见 [`skills/feature/business-ut.md`](skills/feature/business-ut.md) 的"v2 → v2.1 教训"。
+详见 [`skills/business-ut.md`](skills/business-ut.md) 的行为与接口说明。
 
 **教训（值得记到墓志铭上）**：
 
@@ -528,14 +374,14 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 ### 4.3 中期（3–6 个月）
 
-- **WP7 · 分层 Repo Map**（详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) §5）：当"术语归属已基本无错，但 contracts 签名错误偏多"时启动
+- **WP7 · 分层 Repo Map**（详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) `5）：当"术语归属已基本无错，但 contracts 签名错误偏多"时启动
 - **元服务差异化规则**：`project_type: atomic_service` 扩展位已预留
 - **DAG 可视化工具**：Mermaid 自动渲染 + 覆盖率热图
 - **`check-*.ts` 与 IDE 深度集成**：保存时跑门禁
 
 ### 4.4 长期（6+ 个月，视真实收益决定）
 
-- **WP8 · 语义检索 / 符号图**（观望）：启动需同时满足多项硬条件，详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) §6
+- **WP8 · 语义检索 / 符号图**（观望）：启动需同时满足多项硬条件，详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) `6
 - **明确的"不做"清单**：
   - 完整的 Kythe / Glean 系统（成本与收益严重不匹配）
   - 训练领域模型（数据不足）
@@ -587,7 +433,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 - [`concepts/extensibility.md`](concepts/extensibility.md) · 四层扩展模型（framework → profile → workflow → extensions）
 - [`concepts/acceptance-layering.md`](concepts/acceptance-layering.md) · acceptance `ut_layer` / `device_focus` 与 UT / 真机分工
 - [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md) · 存量 feature 升级过渡协议
-- [`skills/feature/business-ut.md`](skills/feature/business-ut.md) · 业务级 UT 的设计哲学 + v2 → v2.1 → v2.2 演进
+- [`skills/business-ut.md`](skills/business-ut.md) · 业务测试方法、预期来源与实际执行结果
 - [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md) · hmos-app hvigor / hdc / Hylyre 能力链
 - [`operations/harness-runbook.md`](operations/harness-runbook.md) · Harness（默认 **11** 项 phase / spec-driven DAG）的命令、报告、排错速查
 
@@ -607,7 +453,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 **沿用**：
 
-- **Profile 解耦**：`project_profile` 下宿主实现包括 `harness/ut-host-impl.ts`、`harness/coding-host-rules.ts`、`hvigor-runner.ts`、`hdc-runner.ts` 等；根 `check-ut` / `check-coding` / `check-testing` 经 **`capability-registry.ts`** 调度，generic profile 可 SKIP。
+- **Profile 解耦**：`project_profile` 下宿主实现包括 `harness/ut-host-impl.ts`、`harness/coding-host-rules.ts`、`hvigor-runner.ts`、`hdc-runner.ts` 等；根 `check-ut` / `check-coding` / `check-device-request` 经 **`capability-registry.ts`** 调度，generic profile 可 SKIP。
 - **Hylyre 真机**：device-testing `device_test.build` / `install` / `run`；标准 feature + 即席 `_adhoc`（`npm run adhoc-device-test`）；报告默认 `doc/features/<feature>/testing/reports/<ts>/hylyre/`。
 - **Agent 行为 + 探索**：[`agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md)；`context-exploration.md` schema **1.1.0**；`exploration_strategy` 复合评分 / subagent 默认路径。
 - **确认 UX**：[`user-confirmation-ux.md`](../skills/reference/user-confirmation-ux.md) + registry schema 2.0；adapter **interaction-renderer** 统一注入。

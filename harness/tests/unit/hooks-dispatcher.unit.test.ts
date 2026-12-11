@@ -62,12 +62,12 @@ const cases: Case[] = [
       const harness = path.join(project, 'harness');
       const profile = path.join(project, 'profile');
       const event = 'post_verifier';
-      write(path.join(harness, 'hooks', 'spec', `${event}.md`), 'framework fragment');
-      write(path.join(profile, 'hooks', 'spec', `${event}.md`), 'profile fragment');
-      const textHook = { at: 'harness.post_verifier@1', phase: 'spec', kind: 'knowledge', ref: 'hooks/guide.md' };
+      write(path.join(harness, 'hooks', 'review', `${event}.md`), 'framework fragment');
+      write(path.join(profile, 'hooks', 'review', `${event}.md`), 'profile fragment');
+      const textHook = { at: 'harness.post_verifier@1', phase: 'review', kind: 'knowledge', ref: 'hooks/guide.md' };
       putPlugin(project, 'layer-one', { declaration: { bindings: { text: textHook } }, files: { [textHook.ref]: 'first plugin fragment' } });
       putPlugin(project, 'hook-source', { declaration: { bindings: {
-        native: { at: 'harness.post_verifier@1', phase: 'spec', kind: 'action', ref: 'hooks/check.mjs' },
+        native: { at: 'harness.post_verifier@1', phase: 'review', kind: 'action', ref: 'hooks/check.mjs' },
         broken: { ...textHook, at: 'harness.on_context_loda@1', required: true },
         optional: { ...textHook, at: 'harness.on_context_loda@1' },
       } }, files: { 'hooks/check.mjs': `
@@ -78,7 +78,7 @@ const cases: Case[] = [
       try {
         const bundle = loadInstanceExtensions(project);
         const result = await dispatchLifecycleHooks(harness, event, {
-          projectRoot: project, phase: 'spec', feature: 'fixture',
+          projectRoot: project, phase: 'review', feature: 'fixture',
           resolvedProfileName: 't-profile', hookEvent: event,
         }, resolved(profile, bundle));
         const delivered = result.promptFragments.map(value => value.slice(value.lastIndexOf('\n') + 1)).join('|');
@@ -91,7 +91,7 @@ const cases: Case[] = [
         assert(inspect.manifestErrors.some(error => error.source === 'hook-source' && error.bindingId === 'broken'
           && error.at === 'harness.on_context_loda@1'), JSON.stringify(inspect.manifestErrors));
         assert(checkExtensionManifest(bundle).length === 0, 'health stays scoped to individual contributions');
-        const checks = checkExtensionBindingProduces({ bundle, projectRoot: project, phase: 'spec', at: FEATURE_AUTHOR_AT });
+        const checks = checkExtensionBindingProduces({ bundle, projectRoot: project, phase: 'review', at: FEATURE_AUTHOR_AT });
         assert(checks.length === 1 && checks[0].status === 'FAIL' && !!checks[0].details?.includes('harness.on_context_loda@1'),
           JSON.stringify(checks));
       } finally {

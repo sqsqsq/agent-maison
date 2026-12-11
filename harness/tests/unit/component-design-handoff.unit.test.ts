@@ -19,7 +19,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featureFilePath, featuresDirPath } from '../../config';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
-import { checkUseCaseSpecSchema } from '../../scripts/check-ut';
+import { checkUseCaseSpecSchema } from '../../scripts/utils/design-content-checks';
 import { BlueprintRecord, ComponentBlueprintRef, asRecord, asRecords } from '../../scripts/utils/component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint, sha256Bytes } from '../../scripts/utils/component-blueprint-path';
 import { isChangedView } from '../../scripts/utils/blueprint-views';
@@ -53,7 +53,7 @@ import { deriveChangeUnitProgressionDecision } from '../../scripts/utils/change-
 import { validateRequirementSourceMaterialization } from '../../scripts/utils/blueprint-host-seams';
 import { componentClosurePath } from '../../scripts/utils/component-closure-path';
 import { evaluateComponentClosure } from '../../scripts/utils/component-closure-validator';
-import { prepareCompleteProject } from './component-closure.unit.test';
+import { evaluationOptions, prepareCompleteProject } from './component-closure.unit.test';
 import { clearSkillsIndexCache, resolveSkillPath } from '../../scripts/utils/resolve-skill-path';
 
 interface UnitCaseResult { name: string; ok: boolean; error?: string }
@@ -378,10 +378,8 @@ export function runAll(): UnitCaseResult[] {
       const reentry = evaluateDesignPreparationEntry(projectRoot, BLUEPRINT_ID);
       assert(reentry.existingChangeUnitIds.join(',') === 'continued-cu', '重入未找到可复用 CU');
       assert(deriveDesignPreparationReadiness(projectRoot, BLUEPRINT_ID).ready, '既有 CU 无法交接');
-      let rejected = false;
-      try { acceptChangeUnitDecomposition(projectRoot, BLUEPRINT_ID, [candidate]); }
-      catch (error) { rejected = error instanceof ChangeUnitDecompositionRejected; }
-      assert(rejected, 'consumer 未拒绝重复接受');
+      const repeated = acceptChangeUnitDecomposition(projectRoot, BLUEPRINT_ID, [candidate]);
+      assert(repeated.accepted[0]!.artifactSha256 === accepted.accepted[0]!.artifactSha256, '同一候选应得到原 canonical 身份');
       assert(enumerateCanonicalChangeUnits(projectRoot, BLUEPRINT_ID).length === 1, '重复创建 CU');
       assert(fs.readFileSync(accepted.accepted[0]!.canonicalPath, 'utf8') === unitBefore, '重入改写已接受 CU');
       assert(fs.readFileSync(blueprintFile, 'utf8') === before, '首次分解或重入不应修订蓝图');
@@ -467,11 +465,6 @@ export function runAll(): UnitCaseResult[] {
   results.push(test('M7 fix: a genuinely THIN blueprint runs the full chain through real P3 closure', () => {
     withProject(projectRoot => {
       const soloCandidate = candidateFrom(projectRoot, 'ledger-refresh', 'thin-solo-cu');
-      // configureFeature（既有 closure 装配）是在**已存在**的 contracts.yaml 上打 sidecar，
-      // 因此把模板 CU 的 contracts.yaml 底稿一并捕获，稍后放进新 CU 目录。
-      const contractsTemplate = fs.readFileSync(
-        path.join(workspaceDir(projectRoot), 'ledger-refresh', 'contracts.yaml'), 'utf8',
-      );
       emptyWorkspace(projectRoot);
 
       // ① 把蓝图瘦成"只有 runtime 是 changed"，其余 applicable 视图真实 verified_unchanged
@@ -570,15 +563,7 @@ export function runAll(): UnitCaseResult[] {
       assert(projected.applicable, 'CU sidecar 未被判为适用');
       assert(projected.issues.length === 0, `薄链 CU sidecar 被误拒：${projected.issues.map(i => `${i.id}:${i.message}`).join(' | ')}`);
 
-      // ⑥ 把非空 sidecar **写进真实 contracts.yaml** 并形成 completion/evidence。
-      //    复用既有 closure 套件的现场装配（configureFeature 写同形 sidecar + use-cases，
-      //    writeTrustedEvidenceChain 形成 VALID completion），不另造第二套夹具。
-      const thinFeatureDir = path.join(workspaceDir(projectRoot), 'thin-solo-cu');
-      fs.writeFileSync(
-        path.join(thinFeatureDir, 'contracts.yaml'),
-        contractsTemplate.replace(/^feature: .*$/m, `feature: ${featureId}`),
-        'utf8',
-      );
+      // ⑥ 装配单 CU 的 canonical 施工映射与实际检查原件。
       prepareCompleteProject(projectRoot);
 
       // 薄化在 prepareCompleteProject 重写蓝图后仍然成立
@@ -592,28 +577,20 @@ export function runAll(): UnitCaseResult[] {
         '装配后薄化被冲掉（应仍只有 runtime 为 changed）',
       );
 
-      // ⑦ sidecar 被正式消费：binding 变为 matched，且落盘映射非空
+      // ⑦ 当前读侧从 canonical CU 得到非空映射。
       const binding = inspectDerivedFeatureBinding(projectRoot, BLUEPRINT_ID, 'thin-solo-cu', 'ledger');
       assert(binding.status === 'matched', `CU sidecar 未被正式绑定：status=${binding.status}`);
-      const onDisk = YAML.parse(fs.readFileSync(featureFilePath(projectRoot, featureId, 'contracts.yaml'), 'utf8')) as BlueprintRecord;
-      const onDiskSection = asRecord(onDisk.change_unit)!;
+      const spec = new SpecLoader(projectRoot, undefined, undefined, path.resolve(__dirname, '../../..')).loadFeatureSpec(featureId);
+      const onDiskSection = asRecord(spec.contracts?.change_unit)!;
       assert(
         asRecords(onDiskSection.predicate_mappings).length > 0
           && asRecords(onDiskSection.design_ref_mappings).length > 0,
-        '落盘 sidecar 的映射为空 —— 未真正消费 canonical 集合',
+        '当前读取未消费 canonical CU 映射',
       );
+      assert(!fs.existsSync(featureFilePath(projectRoot, featureId, 'contracts.yaml')), '读侧创建了阶段产物');
 
       // ⑧ 走到真实 P3：单 CU 退化 closure
-      const closure = evaluateComponentClosure(projectRoot, BLUEPRINT_ID, {
-        evaluatedAt: '2026-08-20T12:00:00+08:00',
-        observeCompletion: (_root, cu) => ({
-          state: 'VALID',
-          featureId: deriveChangeUnitFeatureId(cu.blueprint_id, cu.change_unit_id),
-          expectedTrack: 'default',
-          expectedChain: ['ut', 'testing'],
-          reasons: [],
-        }),
-      });
+      const closure = evaluateComponentClosure(projectRoot, BLUEPRINT_ID, evaluationOptions('VALID', projectRoot));
       assert(closure.closure.inputs.change_units.length === 1, `薄链应只有 1 个 CU，实际 ${closure.closure.inputs.change_units.length}`);
       const blockers = closure.issues.filter(item => item.severity === 'BLOCKER');
       assert(blockers.length === 0, `薄链单 CU closure 未通过：${blockers.map(i => `${i.id}@${i.path}`).join(', ')}`);

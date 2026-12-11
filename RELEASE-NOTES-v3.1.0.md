@@ -10,7 +10,10 @@
 ## 消费者可见变化
 
 - **统一请求入口与 `/component-design`**。正式请求从用户原话及真实授权进入，按实际影响确定是否需要设计和拆分。明确只要设计时可进入 `/component-design`，获得同版蓝图与八章稿。
+- **完整交付与专项入口**。`goal-mode` 从原始来源执行完整交付，也可选择独立核验现有对象。局部实现、审查、具名 UT 和真机分别由 `coding`、`code-review`、`business-ut`、`device-testing` 执行。Maison 的 `/spec`、`/plan` 和旧功能阶段 runner 退出。未提供专用 design lens 的 profile 使用通用蓝图与同一施工循环。
+- **独立只核验**。可核验当前源码候选或设备上的已装对象。两种都只交独立结论和原件，均不派作者或自动返修。已装对象保留当前安装。源码候选须有原用户的构建与覆盖安装授权，且绑定受权包和设备，才能通过首次签发的 `--verify-built-candidate-with-install` 安装。仅选择检查或点名包和设备不给予覆盖权限。UI 或设备 UT 无权换包时保留缺证。[只核验的授权与入口](docs/operations/goal-mode-runbook.md#只核验)
 - **蓝图与验收**。机器蓝图保存设计、真实引用及外部契约。独立方从原始来源定可观察预期，对照同版设计一次，再在当前候选上核验。正式 CU 准入检查有效设计、写域和实际依赖。
+- **真机原件与界面核验**。每例交回可取得的截图、控件树、原生步骤与断言。完整请求由独立方对照原图和同状态截图。具名单跑交回工具结果，由发起方核实版式。旧视觉档位、金丝雀和视觉 provider 配置退出执行。
 - **演进工作区**：蓝图位于 `<features_dir>/<blueprint_id>/blueprint/`，CU 与施工产物位于 `<features_dir>/<blueprint_id>/<change_unit_id>/`。同部件多次演进互不覆盖，跨蓝图不能满足依赖或继承完成事实。
 - **连续推进与部件闭环**：CU 消费稳定 `design_refs`，ready set 从依赖、阻塞与真实完成事实派生；复用既有 Goal Mode 恢复。closure 核对需求、设计、实现、运行时边、组合证据及知识归位，单 CU 与多 CU 共用算法。
 - **宿主适配接缝**：需求物化、评审发布、评审反馈保持各自方向和权责。发布件内的 `docs/operations/component-design-host-adaptation.md` 提供适配契约、样例与校验命令。
@@ -19,7 +22,7 @@
 ## 升级操作
 
 1. 把校验后的 zip 解压到消费者工程，得到 `framework/`；仅在 `framework/harness/` 安装依赖。
-2. 运行 `/framework-init` UPDATE，物化统一入口并按既有备份清理流程撤下 `/app-component-blueprint` 旧跳板。
+2. 运行 `framework-init` UPDATE，物化统一入口及四个专项。备份清理可识别的 Maison 旧跳板，包括 `app-component-blueprint`、`spec` 和 `plan`。
 3. 从统一入口发起新需求。升级后若要继续旧 Feature，由用户删除对应的旧 Feature 目录，再用原始需求在新版重新发起。旧 Feature 和 run 的迁移及续跑不在本版范围。
 4. 自定义 `paths.features_dir` 且未显式配置 receipt/reports pattern 时，默认落点随 features_dir 派生。需要保留旧落点时显式配置 pattern。
 

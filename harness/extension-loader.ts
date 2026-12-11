@@ -46,6 +46,7 @@ export interface ExtensionTiming {
   consumer?: string;
   consumers?: Partial<Record<TimingResource, string>>;
   event?: string;
+  retired?: true;
 }
 
 export function readExtensionTimings(frameworkRoot = FRAMEWORK_ROOT): Map<string, ExtensionTiming> {
@@ -63,7 +64,7 @@ export function readExtensionTimings(frameworkRoot = FRAMEWORK_ROOT): Map<string
   const timings = new Map<string, ExtensionTiming>();
   const register = (timing: ExtensionTiming) => {
     if (!timing || typeof timing.id !== 'string' || !/^[a-z][a-z0-9_.-]*@[1-9]\d*$/.test(timing.id)
-      || timings.has(timing.id) || typeof timing.description !== 'string' || !timing.description.trim()
+      || timings.has(timing.id) || timing.retired !== undefined && timing.retired !== true || typeof timing.description !== 'string' || !timing.description.trim()
       || !['project', 'feature', 'harness'].includes(timing.scope) || !Array.isArray(timing.resources)
       || !timing.resources.length || timing.resources.some(resource => !resourceTypes.has(resource)
         || typeof (timing.consumers?.[resource] ?? timing.consumer) !== 'string')) throw invalid();
@@ -497,7 +498,8 @@ function readPlugin(
       binding.issue = (err as Error).message;
       error(override !== undefined ? 'installation_binding_override' : code, `${bindingId} (${binding.at})：${binding.issue}`, binding);
     }
-    binding.reason = unavailable ?? binding.issue ?? (!selected ? '绑定未启用'
+    binding.reason = unavailable ?? binding.issue ?? (timing?.retired ? '时点已退役，仅供检视'
+      : !selected ? '绑定未启用'
       : binding.hookEvent && !context.hooksEnabled ? 'lifecycle_hooks_enabled 已关闭'
       : binding.pendingGenerated ? '引用文件待准备步骤生成' : undefined);
     binding.enabled = !binding.reason;

@@ -11,7 +11,7 @@ import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featureFilePath } from '../../config';
 import { deriveDesignPreparationReadiness, reconcileChangeUnitBlueprintRefs } from '../../scripts/utils/change-unit-design-preparation';
 import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit } from '../../scripts/utils/change-unit-path';
-import { classifyDesignAuthorityCodes, materializeBlueprintSkillInputs, diagnoseBlueprintSkillAuthority } from '../../scripts/utils/blueprint-skill-projection';
+import { classifyDesignAuthorityCodes, diagnoseBlueprintSkillAuthority } from '../../scripts/utils/blueprint-skill-projection';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { FEATURE_LOCK_NAME, releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
 import { BLUEPRINT_ID, withFreshCuHost } from '../utils/real-chain-host';
@@ -54,14 +54,6 @@ function ledgerDomain(bp: Record<string, unknown>): Ev {
   return hit!;
 }
 
-// ---- S15：B 类停机 → 修好 → 自动续跑 -------------------------------------------------------------
-//
-// 两种宿主形状：
-//  · 全手写（宿主原始形状）：acceptance / contracts / use-cases 都是手写无戳文件，绑定是 artifact——蓝图内容变化后
-//    由 spec / plan 在链内改写、经范围修订重签，所以修好后重新接入同一 run。
-//  · 派生施工契约：acceptance 手写、contracts / use-cases 不落盘，施工契约绑定来自 `derive.blueprint-contracts`——
-//    没有责任阶段能重签；修复改了它依赖的蓝图内容时同一 run 续不下去，要自动起后继。
-
 const TEXT_ACCEPTANCE = '验收写成了一段文本';
 const sha = (file: string): string => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const restoreNode = (node: Ev, saved: Ev): void => { for (const key of Object.keys(node)) delete node[key]; Object.assign(node, structuredClone(saved)); };
@@ -100,7 +92,6 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
   ...(['shape', 'unresolved'] as const).map(mode => ({
     name: `S15 current design ${mode}: unchanged input stays blocked and actual owner correction restores readiness`,
     run: () => withFreshCuHost(async s => {
-      materializeBlueprintSkillInputs(s.root, CU_FEATURE, s.frameworkRoot);
       const saved = structuredClone(ledgerDomain(loadCanonicalBlueprint(s.root, BLUEPRINT_ID).blueprint));
       bumpBlueprint(s, bp => { const node = ledgerDomain(bp); if (mode === 'shape') node.acceptance = TEXT_ACCEPTANCE; else node.knowledge_state = 'unknown'; });
       const watched = [blueprintFile(s), loadCanonicalChangeUnit(s.root, BLUEPRINT_ID, CU).canonicalPath];
@@ -143,7 +134,6 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
     name: 'B1-mixed 机器内容形状与真实DSL冲突：两条原因都解除才就绪，续跑或后继仍由既有绑定判断',
     run: () => withFreshCuHost(async s => {
       const feature = CU_FEATURE;
-      materializeBlueprintSkillInputs(s.root, feature, s.frameworkRoot);
       const saved = structuredClone(ledgerDomain(loadCanonicalBlueprint(s.root, BLUEPRINT_ID).blueprint));
       const configBytes = fs.readFileSync(path.join(s.root, 'framework.config.json'));
       bumpBlueprint(s, bp => {

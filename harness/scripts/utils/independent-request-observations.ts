@@ -4,18 +4,19 @@ import { createHash } from 'crypto';
 import { readDesignGoalOrigin } from './automatic-request';
 import { stableAddressIndex } from './blueprint-addressing';
 import { resolveCurrentScopeSource } from './blueprint-requirement-traceability';
-import { blueprintReviewPath, loadBlueprintReviewSource } from './blueprint-review-materialization';
+import { blueprintReviewPath } from './blueprint-review-materialization';
+import { collectBlueprintReviewInputs } from './blueprint-review-inputs';
+import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
-import { asRecord, asRecords, blueprintAuthorContent, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
-import { requirementPathRefMatches, resolveRequirementReferenceImages } from './fidelity-shared';
-import { realProjectPath } from './project-relative-path';
+import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
+import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES } from './request-intake';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
 import { invocationCompleted } from './invocation-completion';
 import { createCodexTerminalScanner, extractProviderFinalText, extractProviderSessionId, resolveTerminalEventParser } from './codex-terminal-events';
 import { modelMismatchInEvents } from './adapter-model';
 import { supportsProviderSessionResume } from './agent-invoke';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { acceptedSessionReport, readExecutionRequestOriginal, readHandoffMaterial, readIndependentProcessOutcome, verifiedReadonlyReturn } from './session-execution-handoff';
 
 export const REQUEST_EXPECTATIONS_PHASE = 'initial-design-expectations';
@@ -27,13 +28,30 @@ export interface IndependentRequestExpectation {
   action: string;
   expected_result: string;
   close_condition: string;
+  /** Exact user clauses or identifiable reference-image objects that must each be checked. */
+  source_requirements?: string[];
+  /** Exact parts of the observation conditions introduced by the independent reader. */
+  model_assumptions?: string[];
 }
 
-interface RequestSource {
+export interface RequestSource {
   source_ref: string;
   sha256?: string;
   text?: string;
   missing?: true;
+}
+
+export function requestSourceFiles(projectRoot: string, sources: readonly RequestSource[]): string[] {
+  return [...new Set(sources.flatMap(source => {
+    const file = source.source_ref.split('#', 1)[0];
+    if (source.missing || path.isAbsolute(file)) return [];
+    try { return fs.existsSync(resolveRequestSourceFile(projectRoot, file)) ? [file] : []; } catch { return []; }
+  }))];
+}
+
+export function requestImageInputs(sources: readonly RequestSource[]) {
+  return sources.flatMap(source => !source.missing && source.sha256 && /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(source.source_ref)
+    ? [{ path: source.source_ref, sha256: source.sha256.replace(/^sha256:/u, '') }] : []);
 }
 
 export interface IndependentRequestExpectations {
@@ -49,45 +67,105 @@ type ExpectationOwner = 'combination' | 'unassigned' | { change_unit_id: string 
 export interface IndependentDesignComparison {
   ownership: Array<{ expectation: number; owner: ExpectationOwner }>;
   findings: Array<{ expectation: number; design_ref: string; difference: string; close_condition: string }>;
-  matchesCurrentDesign: boolean;
   invokeId: string;
+  providerSessionId?: string;
+  corrections?: ExpectationCorrection[];
+}
+
+export interface ExpectationCorrection extends IndependentRequestExpectation {
+  expectation: number;
+  source_anchor: string;
+  reason: string;
+  remove_model_assumptions?: string[];
+  misread_condition?: string;
+}
+
+const correctionInstructions = [
+  '同一独立方发现原编号判据误读时，可在 corrections 写订正。保留编号，指出具体原句、原图对象（或真实用户裁决）、原口径的错误及新的预期、关闭条件。',
+  '文字锚点 source_anchor 逐字引用用户来源，原图锚点写可定位的对象和关系。reason 逐项说明旧判据与来源的差异。候选观察写在 results.actual。',
+  'corrections 每项含 expectation（原承诺编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition。source_requirements 保留已有用户条件并可补录同来源遗漏；remove_model_assumptions 只填最初标明为模型推断、现依原来源可撤回的原样短语。核验时逐项核对保留的用户条件。',
+  '若把未标为假设的旧判据误当用户要求，在 misread_condition 原样摘录错读的旧短语。以对应用户原句或原图对象作 source_anchor，列入现行 source_requirements，指出旧句为何与该来源冲突。',
+  '首次交回没有 source_requirements 的项，先沿原编号补录原来源条件，并保留原判据原文。补齐后可按来源订正。',
+].join('\n');
+
+export const expectationCorrectionInstruction = correctionInstructions;
+
+export function expectationFromCorrection(previous: IndependentRequestExpectation, change: ExpectationCorrection): IndependentRequestExpectation | undefined {
+  const { initial_state, action, expected_result, close_condition, remove_model_assumptions: removed = [] } = change;
+  const priorRequirements = previous.source_requirements ?? [];
+  if (!priorRequirements.length) {
+    const sameCriterion = change.source_ref === previous.source_ref && initial_state === previous.initial_state
+      && action === previous.action && expected_result === previous.expected_result && close_condition === previous.close_condition;
+    return sameCriterion && change.source_requirements?.length && !removed.length && !change.misread_condition
+      ? { ...previous, source_requirements: change.source_requirements } : undefined;
+  }
+  if (change.source_requirements && (priorRequirements.some(requirement => !change.source_requirements?.includes(requirement))
+    || change.source_ref !== previous.source_ref)) return;
+  const sourceRequirements = change.source_requirements ?? priorRequirements;
+  const assumptions = previous.model_assumptions ?? [];
+  if (removed.some(item => !assumptions.includes(item) || sourceRequirements.includes(item))) return;
+  const retainedAssumptions = assumptions.filter(item => !removed.includes(item));
+  if (change.misread_condition && (!sourceRequirements.includes(change.source_anchor)
+    || ![previous.initial_state, previous.action, previous.expected_result, previous.close_condition].some(text => text.includes(change.misread_condition!))
+    || [initial_state, action, expected_result, close_condition].some(text => text.includes(change.misread_condition!))
+    || priorRequirements.some(requirement => requirement.includes(change.misread_condition!)))) return;
+  return { source_ref: previous.source_ref, initial_state, action, expected_result, close_condition,
+    ...(sourceRequirements.length ? { source_requirements: sourceRequirements } : {}),
+    ...(retainedAssumptions.length ? { model_assumptions: retainedAssumptions } : {}) };
+}
+
+function sourceAnchor(source: RequestSource, quote: string): boolean {
+  return typeof source.text === 'string' ? source.text.includes(quote) : /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(source.source_ref);
+}
+
+function suppliedStrings(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every(nonEmptyString) ? [...new Set(value.map(item => item.trim()))] : undefined;
+}
+
+/** A returned correction must point to the same user originals the independent party received. */
+export function readExpectationCorrections(raw: unknown, sources: readonly RequestSource[], numbers: readonly number[]) {
+  const changes: ExpectationCorrection[] = [];
+  const invalid = new Set<number>();
+  const seen = new Set<number>();
+  for (const row of asRecords(raw)) {
+    if (typeof row.expectation !== 'number' || !numbers.includes(row.expectation)) continue;
+    const source = sources.find(item => item.source_ref === row.source_ref && !item.missing && item.sha256);
+    const values = [row.source_ref, row.source_anchor, row.reason, row.initial_state, row.action, row.expected_result, row.close_condition]
+      .filter(nonEmptyString).map(item => item.trim());
+    const [source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition] = values;
+    const sourceRequirements = suppliedStrings(row.source_requirements);
+    const removed = suppliedStrings(row.remove_model_assumptions);
+    const misread = nonEmptyString(row.misread_condition) ? row.misread_condition.trim() : undefined;
+    if (seen.has(row.expectation) || !source || values.length !== 7
+      || !sourceAnchor(source, source_anchor)
+      || row.misread_condition !== undefined && (!misread || source.text?.includes(misread))
+      || row.source_requirements !== undefined && (!sourceRequirements || sourceRequirements.some(item => !sourceAnchor(source, item)))
+      || row.remove_model_assumptions !== undefined && !removed) invalid.add(row.expectation);
+    else changes.push({ expectation: row.expectation, source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition,
+      ...(sourceRequirements ? { source_requirements: sourceRequirements } : {}), ...(removed ? { remove_model_assumptions: removed } : {}),
+      ...(misread ? { misread_condition: misread } : {}) });
+    seen.add(row.expectation);
+  }
+  return { changes: changes.filter(item => !invalid.has(item.expectation)), invalid };
+}
+
+export function applyExpectationCorrections(items: IndependentRequestExpectation[], numbers: readonly number[], changes: readonly ExpectationCorrection[],
+  applied: Set<string>): number[] {
+  return changes.flatMap(change => {
+    const index = numbers.indexOf(change.expectation);
+    const replacement = index >= 0 ? expectationFromCorrection(items[index], change) : undefined;
+    const basis = JSON.stringify([change.expectation, change.source_ref, change.source_anchor.replace(/\s+/gu, ''),
+      Boolean(items[index]?.source_requirements?.length)]);
+    if (!replacement || stableStringify(items[index]) === stableStringify(replacement) || applied.has(basis)) return [];
+    applied.add(basis);
+    items[index] = replacement;
+    return [change.expectation];
+  });
 }
 
 const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
 const sha = (value: string | Buffer) => 'sha256:' + createHash('sha256').update(value).digest('hex');
-
-type NamedPathRole = 'source' | 'excluded' | 'mentioned';
-
-/** Read roles from the actual user clause. A path can name a source, an output, or neither. */
-function namedRequestPaths(projectRoot: string, text: string) {
-  const paths = new Map<string, { file: string; role: NamedPathRole }>();
-  const token = /(?<![\p{L}\p{N}\p{M}_.:\\/-])(?:(?:[\p{L}\p{N}\p{M}_.-]+[\\/])+[\p{L}\p{N}\p{M}_.-]*|[\p{L}\p{N}\p{M}_.-]*\.[a-z][a-z0-9]*)(?![\p{L}\p{N}\p{M}_.\\/-])/giu;
-  for (const clause of text.split(/[。！？；，!?;,\r\n]/u)) {
-    let role: NamedPathRole = 'mentioned';
-    let lastPathEnd = 0;
-    // Prose glued to an anchored features path ("请按doc/features/…") introduces the path; it is not a segment.
-    const anchored = requirementPathRefMatches(clause, projectRoot);
-    for (const match of clause.matchAll(token)) {
-      const end = match.index + match[0].length;
-      const anchor = anchored.find(row => row.index >= match.index && row.index < end);
-      const start = anchor?.index ?? match.index;
-      const named = clause.slice(start, end);
-      const introduction = clause.slice(lastPathEnd, start).replace(/[\s`"“]+$/u, '');
-      lastPathEnd = end;
-      if (/(?:请勿|不要|不得)(?:把|将|使用|参考|依据)?$|(?:输出|写入|保存|归档)(?:到|至|为)?$|\b(?:do not use|write to|save to|output to)$/iu.test(introduction)) role = 'excluded';
-      else if (/(?:按(?:照)?|根据|参考|依据|参照)$|\b(?:according to|based on|refer to)$/iu.test(introduction)
-        || introduction.endsWith('以') && clause.indexOf('为准', lastPathEnd) >= 0) role = 'source';
-      try {
-        const exact = realProjectPath(projectRoot, named, '原请求指定来源');
-        // Like the shared extraction, glued trailing prose backs off to the real path; a named file keeps its own path.
-        const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : exact;
-        const ref = relative(projectRoot, file);
-        if (!paths.has(ref) || role !== 'mentioned') paths.set(ref, { file, role });
-      } catch { /* This is not a safe project path. */ }
-    }
-  }
-  return paths;
-}
+const expectationFields = ['initial_state', 'action', 'expected_result', 'close_condition'] as const;
 
 /** Material for the blind instruction is rooted in the request and its actual authorized sources. */
 export function independentRequestSources(projectRoot: string, manifest: InitialDesignGoalManifest): RequestSource[] {
@@ -136,15 +214,25 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
     ...(prepared?.materialSources ?? []), ...namedText];
   // A registered source brings its sibling images here as it does for the design author, so both read the same pictures.
   for (const ref of registered) if (!excluded.has(ref.split('#', 1)[0])) siblingSources.push(ref.split('#', 1)[0]);
-  const images = resolveRequirementReferenceImages(projectRoot, manifest.feature, userText, {
-    explicitOnly: true, explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
+  const images = resolveRequirementReferenceImages(projectRoot, userText, {
+    explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
   });
   const imageRefs = new Set(images.map(file => relative(projectRoot, file)));
   for (const source_ref of [...refs, ...imageRefs]) {
     if (sources.has(source_ref) || excluded.has(source_ref.split('#', 1)[0])) continue;
-    const { bytes, source_sha256 } = resolveCurrentScopeSource(projectRoot, source_ref);
-    sources.set(source_ref, { source_ref, sha256: source_sha256,
-      ...(!imageRefs.has(source_ref) && !bytes.includes(0) ? { text: bytes.toString('utf8') } : {}) });
+    try {
+      const file = resolveRequestSourceFile(projectRoot, source_ref);
+      const isImage = imageRefs.has(source_ref) || /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(file);
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || !isImage && stat.size > REQUIREMENT_DOC_MAX_BYTES) throw new Error('来源不可作为文档读取');
+      const fragmentAt = source_ref.indexOf('#');
+      const locator = relative(projectRoot, file) + (fragmentAt >= 0 ? source_ref.slice(fragmentAt) : '');
+      const { bytes, source_sha256 } = resolveCurrentScopeSource(projectRoot, locator);
+      sources.set(source_ref, { source_ref, sha256: source_sha256,
+        ...(!isImage && !bytes.includes(0) ? { text: bytes.toString('utf8') } : {}) });
+    } catch {
+      sources.set(source_ref, { source_ref, missing: true });
+    }
   }
   return [...sources.values()];
 }
@@ -152,9 +240,11 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
 export function independentExpectationsInstruction(sources: RequestSource[]): string {
   return [
     '根据下方原始来源独立推导每项用户承诺的可观察结果。只读指定附件及有明确出处的既有权威。不要查看作者设计、候选、作者自评或旧评审。',
-    '逐处对照原文、参考图和裁决中的名称、对象与界面显示。不同读法分别说明动作后的可观察结果、采信读法及依据。引用可见标题原文。没有标题时，以有出处的可见特征定位。',
-    '每项写可复现的初态、动作、预期及关闭条件。推断需交代出处。仅请求约束为必需项，改良建议另放。不交测试数据、定位脚本或错误对照。',
-    '仅返回 JSON，含 items 数组（每项有 source_ref、initial_state、action、expected_result、close_condition）和 interpretations 字符串数组。source_ref 仅选给定的可读来源。附件标为 missing 时，说明本次缺失并保留已有依据的预期。',
+    '逐处对照原文、参考图和裁决中的名称、对象与界面显示。用原生读图工具打开给定参考图。不同读法分别说明动作后的可观察结果、采信读法及依据。引用可见标题原文。没有标题时，以有出处的可见特征定位。',
+    '每项写可复现的初态、动作、预期及关闭条件。能单独核对或补证的承诺分开。能直接定位的用户条件在 source_requirements 摘录原话短语，图源写可定位对象和关系。仅用于取证的额外推断可用 model_assumptions 摘录自身判据中的原样短语。',
+    '对用户点名参考图的每一屏，把适用的布局和图片取用同时写进预期与关闭条件。写清重要控件的宽窄和相对位置、贴底还是紧跟内容、哪些元素同处一个容器、每行有哪些元素。该有图的位置应有图，工程已有同用途图片时应复用，无可复用资源时允许使用不同图片。图位空缺或已有可用资源却另加重复文件时，该项不满足。',
+    '仅从图中读到的颜色（含主色）、文字和状态、形状细节（含圆角）、字重及不影响布局的轻微间距作为建议。用户原话明确要求的行为或文字仍是承诺。只有原话明确要求像素级还原时才设像素级关闭条件。',
+    '仅返回 JSON，含 items 数组（每项有 source_ref、initial_state、action、expected_result、close_condition）和 interpretations 字符串数组。source_ref 仅选给定的可读来源。有 missing 附件时说明缺项，保留已有依据的预期。',
     JSON.stringify(sources),
   ].join('\n\n');
 }
@@ -200,10 +290,9 @@ function* independentReturns(projectRoot: string, manifest: InitialDesignGoalMan
         if (!rebuilt) continue;
       }
       const received = acceptedSessionReport(runDir, issued, events);
-      let output;
+      let raw: unknown;
       try {
         if (!verifiedReadonlyReturn(runDir, issued, end, events)) continue;
-        let raw: unknown;
         if (end.handoff_report && received) {
           const archived = readHandoffMaterial<{ draft_outputs?: Record<string, string> }>(runDir, end.handoff_report);
           const stream = archived.draft_outputs?.['agent-events.jsonl'];
@@ -214,10 +303,13 @@ function* independentReturns(projectRoot: string, manifest: InitialDesignGoalMan
           if (outcome?.ok) raw = outcome.output;
         }
         if (typeof raw !== 'string') continue;
-        output = asRecord(JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/, '$1')));
       }
       catch { continue; }
-      if (output) yield { output, providerSessionId, invokeId: end.invoke_id, segments, context: request.context };
+      const record = { providerSessionId, invokeId: end.invoke_id, segments, context: request.context };
+      try {
+        const output = asRecord(JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/, '$1')));
+        yield { ...record, output, ...(output ? {} : { problem: '顶层不是 JSON 对象' }) };
+      } catch (error) { yield { ...record, output: undefined, problem: (error as Error).message }; }
     }
   } catch { /* A partial or unverifiable return supplies no independent result. */ }
 }
@@ -226,58 +318,80 @@ function latestIndependentExpectations(projectRoot: string, manifest: InitialDes
   let sources: RequestSource[];
   try { sources = independentRequestSources(projectRoot, manifest); } catch { return; }
   const instruction = independentExpectationsInstruction(sources);
-  const returned = independentReturns(projectRoot, manifest, REQUEST_EXPECTATIONS_PHASE, segments => segments[0] === instruction).next().value;
+  const returns = independentReturns(projectRoot, manifest, REQUEST_EXPECTATIONS_PHASE, segments => segments[0] === instruction);
+  const returned = returns.next().value;
   if (!returned) return;
-  const { output } = returned;
+  const problems = expectationReadbackProblems(returned.output, sources, returned.problem);
+  return { returned, sources, instruction, problems, repeats: () => {
+    const issueKey = (issues: readonly string[]) => stableStringify(issues.map(issue => issue.replace(/"[^"\n]*"|'[^'\n]*'/gu, '‹内容›')));
+    const key = issueKey(problems);
+    return [...returns].some(previous => issueKey(expectationReadbackProblems(previous.output, sources, previous.problem)) === key);
+  } };
+}
+
+function expectationReadbackProblems(output: Record<string, unknown> | undefined, sources: readonly RequestSource[], problem?: string): string[] {
+  if (!output) return [problem ?? '原件未返回 JSON 对象'];
   const problems: string[] = [];
   const rows: unknown[] = Array.isArray(output.items) ? output.items : [];
   if (!rows.length) problems.push('items 须为非空数组');
   if (!Array.isArray(output.interpretations) || !output.interpretations.every(nonEmptyString)) problems.push('interpretations 须为非空字符串数组');
   rows.forEach((row, index) => {
     const item = asRecord(row);
-    const blank = ['initial_state', 'action', 'expected_result', 'close_condition'].filter(field => !nonEmptyString(item?.[field]));
+    const blank = expectationFields.filter(field => !nonEmptyString(item?.[field]));
     if (blank.length) problems.push(`items[${index}] 缺 ${blank.join('、')}`);
-    if (!sources.some(source => source.source_ref === item?.source_ref && !source.missing)) {
+    const source = sources.find(candidate => candidate.source_ref === item?.source_ref && !candidate.missing);
+    if (!source) {
       problems.push(`items[${index}] 的 source_ref ${JSON.stringify(item?.source_ref ?? null)} 不在给定的可读来源内`);
     }
   });
-  return { returned, sources, instruction, problems };
+  return problems;
 }
 
 /** Why the latest independent expectation return cannot be read back, named item by item. */
 export function independentExpectationProblems(projectRoot: string, manifest: InitialDesignGoalManifest) {
   const latest = latestIndependentExpectations(projectRoot, manifest);
   return latest?.problems.length ? { instruction: latest.instruction, problems: latest.problems,
-    invokeId: latest.returned.invokeId, providerSessionId: latest.returned.providerSessionId } : undefined;
+    invokeId: latest.returned.invokeId, providerSessionId: latest.returned.providerSessionId, repeated: latest.repeats() } : undefined;
 }
 
 export function readIndependentRequestExpectations(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentRequestExpectations | undefined {
   const latest = latestIndependentExpectations(projectRoot, manifest);
   if (!latest || latest.problems.length) return;
   const { returned: { output, invokeId, providerSessionId }, sources } = latest;
-  const items = asRecords(output.items).map(({ source_ref, initial_state, action, expected_result, close_condition }) =>
-    ({ source_ref, initial_state, action, expected_result, close_condition }) as IndependentRequestExpectation);
+  if (!output) return;
+  const items = asRecords(output.items).map(item => {
+    const { source_ref, initial_state, action, expected_result, close_condition, source_requirements, model_assumptions } = item;
+    const criterion = { source_ref, initial_state, action, expected_result, close_condition } as IndependentRequestExpectation;
+    const source = sources.find(candidate => candidate.source_ref === source_ref);
+    const claimedRequirements = suppliedStrings(source_requirements);
+    // A partly unproven registration stays unanchored. The existing correction path must register sources before changing this criterion.
+    const anchored = source && claimedRequirements?.length && claimedRequirements.every(requirement => sourceAnchor(source, requirement))
+      ? claimedRequirements : undefined;
+    const claimedAssumptions = suppliedStrings(model_assumptions);
+    const assumptions = (source_requirements === undefined || anchored) && claimedAssumptions?.every(assumption =>
+      !anchored?.includes(assumption) && !source?.text?.includes(assumption)
+      && expectationFields.some(field => criterion[field].includes(assumption))) ? claimedAssumptions : undefined;
+    return { ...criterion, ...(anchored ? { source_requirements: anchored } : {}), ...(assumptions ? { model_assumptions: assumptions } : {}) };
+  });
   return { items, interpretations: output.interpretations as string[], sources, invokeId, providerSessionId };
 }
 
 /** Share the exact blueprint addresses and formal unit relationships with the comparison. */
-export function independentComparisonMaterial(projectRoot: string, manifest: InitialDesignGoalManifest, expectations: IndependentRequestExpectations,
-  previous?: IndependentDesignComparison) {
-  const { loaded: blueprint, inputs, markdown } = loadBlueprintReviewSource(projectRoot, manifest.feature);
+export function independentComparisonMaterial(projectRoot: string, manifest: InitialDesignGoalManifest, expectations: IndependentRequestExpectations) {
+  const blueprint = loadCanonicalBlueprint(projectRoot, manifest.feature);
+  const inputs = collectBlueprintReviewInputs(projectRoot, blueprint);
   const review = { path: blueprintReviewPath(projectRoot, manifest.feature) };
-  if (inputs.hasSourceErrors || !fs.existsSync(review.path) || fs.readFileSync(review.path, 'utf8') !== markdown) return;
+  if (inputs.hasSourceErrors) return;
   const units = inputs.units.flatMap(unit => unit.binding === 'bound' && !unit.retiredBy && unit.unit && unit.loaded
-    ? [{ artifact_sha256: unit.loaded.artifactSha256, ...unit.unit }] : []);
-  // The design the author owns is compared; machine-written admission and fingerprints do not make it a different design.
-  const basis = { design: sha(stableStringify(blueprintAuthorContent(blueprint.blueprint))), units: units.map(unit => unit.artifact_sha256), expectations: expectations.invokeId };
+    ? [unit.unit] : []);
+  const basis = { expectations: expectations.invokeId };
   const instruction = [
-    '对照已经从原始来源固定的预期和同版设计一次。仅交回影响兑现的矛盾或遗漏，写明设计位置、差距和可观察关闭条件。已有明确归属的工作可继续。',
+    '从用户原始来源对照已有预期和同版设计。仅交回影响兑现的矛盾或遗漏，写明设计位置、差距和可观察关闭条件。已有明确归属的工作可继续。',
     '多 CU 时依据真实设计地址、提供项、依赖和可单独验收的边界标明归属。共享契约由提供者证明，组合结果标成 combination。无法定位标成 unassigned 并指出遗漏。',
     '仅返回 JSON。findings 每项含 expectation（原数组从零起算位置）、design_ref、difference、close_condition。ownership 每项含 expectation、owner（combination、unassigned 或 {change_unit_id}）、design_ref；共享契约另给 provide_id；单需求可返回空 ownership。',
-    ...(previous ? ['本次只复核已有发现及当前改动直接影响的预期与归属。持有原出处的有效归属和发现沿用。'] : []),
-    JSON.stringify({ basis, expectations: expectations.items, interpretations: expectations.interpretations,
-      blueprint: relative(projectRoot, blueprint.canonicalPath), review: relative(projectRoot, review.path), units,
-      ...(previous ? { previous_findings: previous.findings } : {}) }),
+    expectationCorrectionInstruction,
+    JSON.stringify({ basis, expectations: expectations.items, sources: expectations.sources, interpretations: expectations.interpretations,
+      blueprint: relative(projectRoot, blueprint.canonicalPath), review: relative(projectRoot, review.path), units }),
   ].join('\n\n');
   return { instruction, blueprint, review, units, basis };
 }
@@ -313,7 +427,7 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const current = independentComparisonMaterial(projectRoot, manifest, expectations);
     if (!current) return;
     const originals = [...independentReturns(projectRoot, manifest, DESIGN_COMPARISON_PHASE, segments =>
-      asRecord(segments[1])?.expectations === expectations.invokeId, expectations.providerSessionId)];
+      asRecord(segments[1])?.expectations === expectations.invokeId, expectations.providerSessionId)].flatMap(item => item.output ? [{ ...item, output: item.output }] : []);
     const result = originals[0];
     if (!result || !Array.isArray(result.output.findings) || !Array.isArray(result.output.ownership)) return;
     const inRange = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < expectations.items.length;
@@ -331,11 +445,20 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     }
     const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
       originals.map(original => original.output.ownership));
+    const numbers = expectations.items.map((_, index) => index);
+    const items = [...expectations.items];
+    const applied = new Set<string>();
+    const corrections: ExpectationCorrection[] = [];
+    for (const original of [...originals].reverse()) {
+      const { changes } = readExpectationCorrections(original.output.corrections, expectations.sources, numbers);
+      const changed = applyExpectationCorrections(items, numbers, changes, applied);
+      corrections.push(...changes.filter(item => changed.includes(item.expectation)));
+    }
     if (current.units.length) for (const { expectation, owner } of ownership) {
       if (owner !== 'unassigned' || findings.some(row => row.expectation === expectation)) continue;
       findings.push({ expectation, design_ref: 'blueprint:' + manifest.feature, difference: '原承诺未能归属到一个正式 CU 或父层组合。',
-        close_condition: expectations.items[expectation].close_condition });
+        close_condition: items[expectation].close_condition });
     }
-    return { ownership, findings, invokeId: result.invokeId, matchesCurrentDesign: stableStringify(result.segments[1]) === stableStringify(current.basis) };
+    return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId };
   } catch { /* Current sources, review and formal CU relationships are all needed for comparison. */ }
 }

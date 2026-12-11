@@ -12,7 +12,8 @@ import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { testCliArgs } from '../utils/test-cli-args';
 import { runWorkUnitTool } from '../../scripts/utils/work-unit-tools';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
-import { buildInitialDesignGoalManifest, writeGoalManifest } from '../../scripts/utils/goal-manifest';
+import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { __testing_setInvokeAgent, GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import type { InitialDesignObservation } from '../../scripts/utils/initial-design-delivery';
@@ -65,11 +66,14 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       const local = path.join(root, 'framework.local.json');
       const setup = fs.readFileSync(local);
       const events: GoalRunEvent[] = [];
-      const runDir = path.join(root, 'doc/features/demo/goal-runs/compile-fixture');
-      fs.mkdirSync(runDir, { recursive: true });
+      const manifest = buildInitialDesignGoalManifest({ feature: 'demo', run_id: 'compile-fixture', adapter: 'codex',
+        requirement: 'Compile the selected project.', initial_design: { completion_target: 'feature',
+          requested_results: ['Compile the selected project.'], requested_phases: ['compile'] } }, { projectRoot: root });
+      const { eventsPath } = createGoalRun({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, manifest, chain: [] });
+      const runDir = path.dirname(eventsPath);
       const input = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, runDir, runId: 'compile-fixture', feature: 'demo',
         candidate: 'actual-candidate', targets: ['entry/src/main'], allowed: ['compile'] as const, invokeId: 'selected-compile',
-        tool: { operation: 'compile' as const }, visualEnv: {}, history: () => events,
+        tool: { operation: 'compile' as const }, history: () => events,
         emit: (record: Record<string, unknown>) => events.push({ ts: new Date().toISOString(), ...record }) };
       fs.writeFileSync(local, '{"schema_version":"1.0"}');
       const unavailable = await runWorkUnitTool(input);
@@ -96,9 +100,9 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       const red = await runWorkUnitTool({ ...input, candidate: 'actual-wrong-candidate', invokeId: 'selected-compile-red' });
       assert(red.executed && red.conclusive_failure && !red.successful && red.detail.includes('fixture compile failure'), JSON.stringify(red));
       const outstanding = { ...input, invokeId: 'already-running' };
-      events.push({ type: 'harness_start', phase: 'compile', invoke_id: outstanding.invokeId });
+      events.push({ type: 'harness_start', phase: 'compile', invoke_id: outstanding.invokeId, work_unit_evidence_tool: 'compile' });
       const held = await runWorkUnitTool({ ...outstanding, retryAfter: resume.retryAfter });
-      assert(!held.executed && held.detail.includes('缺结束原件'));
+      assert(!held.executed && held.pending && held.detail.includes('等原进程交回'), JSON.stringify(held));
       assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '2');
     },
   },
@@ -118,10 +122,9 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       const manifest = buildInitialDesignGoalManifest({ feature: 'reselect-observation', run_id: 'reselect-1', adapter: 'codex',
         requirement: 'Report the displayed page.', initial_design: { completion_target: 'feature',
           requested_results: ['Verify the displayed page'], requested_phases: ['compile'] } }, { projectRoot: root });
-      writeGoalManifest(manifest, root);
+      createGoalRun({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, manifest, chain: [] });
       const runDir = path.resolve(root, manifest.report_dir);
       const log = path.join(runDir, 'events.jsonl');
-      fs.writeFileSync(log, '');
       const control = ensureRunControl(runDir, manifest.run_id);
       const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'reselect-fixture', pid: process.pid });
       assert(owner.ok);
@@ -190,9 +193,8 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       const manifest = buildInitialDesignGoalManifest({ feature: 'direct-work', run_id: 'direct-1', adapter: 'codex',
         requirement: '修正返回路径', initial_design: { completion_target: 'feature', requested_results: ['修正返回路径'], requested_phases: [] } },
       { projectRoot: root });
-      writeGoalManifest(manifest, root);
+      createGoalRun({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, manifest, chain: [] });
       const runDir = path.resolve(root, manifest.report_dir);
-      fs.writeFileSync(path.join(runDir, 'events.jsonl'), '');
       const control = ensureRunControl(runDir, manifest.run_id);
       const ownership = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'direct-fixture', pid: process.pid });
       assert(ownership.ok);
@@ -233,7 +235,9 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
           }
           options?.beforeSpawn?.();
           if (authors > 1) fs.writeFileSync(absolute, 'export const route = "Add Card";\n');
-          const raw = [{ type: 'thread.started', thread_id: authority }, { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          const raw = [{ type: 'thread.started', thread_id: authority },
+            { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ test_targets: [], cannot_continue: [] }) } },
+            { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
           const id = options?.extraEnv?.MAISON_GOAL_ATTEMPT;
           assert(id);
           fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), raw);
@@ -255,11 +259,7 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
     name: 'P2 native compiler objects survive real producers writers and reader while line noise and missing identity do not fake progress',
     async run(root) {
       const gc = require('../../scripts/utils/goal-failure-classifier') as typeof import('../../scripts/utils/goal-failure-classifier');
-      const { generateScriptReport } = require('../../scripts/utils/report-generator') as typeof import('../../scripts/utils/report-generator');
-      const { writeRunSummaryBase } = require('../../harness-runner') as typeof import('../../harness-runner');
-      const { readCurrentDispositionInput } = require('../../scripts/utils/verify-feature-completion') as typeof import('../../scripts/utils/verify-feature-completion');
       const { resolveCurrentDisposition } = require('../../scripts/utils/check-disposition') as typeof import('../../scripts/utils/check-disposition');
-      const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
       const { runUtGateInPlace } = require('./ut-module-selection.unit.test') as typeof import('./ut-module-selection.unit.test');
       const source = 'entry/src/main/ets/Calc.ets', absolute = path.join(root, source), feature = 'compiler-object';
       fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, 'export const missingFirst = true;\n');
@@ -275,13 +275,11 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
         assert(native.errors.length > 0 && result.checks.every(check => check.status === 'FAIL'));
         for (const check of result.checks) assert.deepStrictEqual((check.structured as { compiler_diagnostics: unknown }).compiler_diagnostics, native.errors,
           'the producer must preserve every native diagnostic field, not just its first display line');
-        const report = generateScriptReport('', 'coding', feature, root, result.checks, FRAMEWORK_ROOT);
-        const summary = writeRunSummaryBase(root, report, FRAMEWORK_ROOT);
-        const disk = JSON.parse(fs.readFileSync(path.join(featurePhaseReportsDir(root, feature, 'coding', FRAMEWORK_ROOT), 'script-report.json'), 'utf8')) as typeof report;
+        const disk = JSON.parse(fs.readFileSync(path.join(result.reportDir, 'compile-report.json'), 'utf8')) as typeof result;
         assert.deepStrictEqual(disk.checks.map(check => check.structured), result.checks.map(check => check.structured));
-        const input = readCurrentDispositionInput({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature, chain: ['coding'], endpoint: 'request',
-          currentResults: [{ phase: 'coding', summary, checks: disk.checks }] });
-        const disposition = resolveCurrentDisposition(input);
+        const checks = disk.checks.map(check => ({ ...check, evidence: gc.nativeCompileDiagnosticRefs(check, root) }));
+        const disposition = resolveCurrentDisposition({ endpoint: 'request', phases: [{ phase: 'coding', verdict: 'FAIL',
+          summaryPresent: true, schemaCurrent: false, closureCommitted: false, checks, failingChecks: checks }] });
         assert(disposition.completionBlocking.length && disposition.completionBlocking.every(problem => problem.action === 'repair'), JSON.stringify(disposition));
         return { result, disposition, evaluation: { acceptanceKey: 'current-native-compile', inputs: gc.snapshotArtifacts(root, [source]),
           disposition, completed: true, checkFamilies: ['coding'] } };
@@ -357,11 +355,11 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
         const result = JSON.parse(cli.stdout); assert.strictEqual(result.executed, false); assert.match(result.message, message);
         assert(!fs.existsSync(path.join(root, 'calls.txt')), 'enumeration failure must not be hidden behind a fake compile result');
       };
-      fs.mkdirSync(path.join(workspace, 'spec')); fs.writeFileSync(path.join(workspace, 'spec/spec.md'), '# actual flat product\n');
+      fs.writeFileSync(path.join(workspace, 'change.md'), '# actual flat product\n');
       rejected(/歧义/);
-      fs.rmSync(path.join(workspace, 'spec'), { recursive: true });
-      fs.mkdirSync(path.join(workspace, 'orphan/spec'), { recursive: true });
-      fs.writeFileSync(path.join(workspace, 'orphan/spec/spec.md'), '# actual orphan product\n');
+      fs.rmSync(path.join(workspace, 'change.md'));
+      fs.mkdirSync(path.join(workspace, 'orphan'));
+      fs.writeFileSync(path.join(workspace, 'orphan/change.md'), '# actual orphan product\n');
       rejected(/孤儿 Feature/);
     },
   },

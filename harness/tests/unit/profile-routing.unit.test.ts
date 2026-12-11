@@ -19,7 +19,6 @@ import {
   isCapabilitySkipped,
   isDepsInstallExecutable,
 } from '../../capability-registry';
-import { assembleAIPrompt } from '../../scripts/utils/report-generator';
 import type { CheckContext, HarnessResolvedProfile } from '../../scripts/utils/types';
 import { withDefaultLayoutFields, ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 
@@ -180,60 +179,6 @@ const cases: Case[] = [
       }
       assertIncludes(thrown, 'provider metadata capability 不匹配', 'metadata capability mismatch should be explicit');
       fs.rmSync(dir, { recursive: true, force: true });
-    },
-  },
-  {
-    name: 'verify prompt: profile overlay is appended when present',
-    run: () => {
-      const projectRoot = mkTmp('prompt-overlay-proj-');
-      ensureConsumerFrameworkTree(projectRoot);
-      const harnessRoot = path.join(projectRoot, 'framework', 'harness');
-      const profileDir = mkTmp('prompt-overlay-profile-');
-      fs.mkdirSync(path.join(harnessRoot, 'prompts'), { recursive: true });
-      writeFile(path.join(harnessRoot, 'prompts', 'verify-coding.md'), 'base {feature_name} {context_files}');
-      writeFile(path.join(profileDir, 'harness', 'prompts', 'verify-coding.overlay.md'), 'overlay rules');
-      const assembled = assembleAIPrompt(
-        harnessRoot,
-        projectRoot,
-        'coding',
-        'demo',
-        [{ label: 'Doc', content: 'content' }],
-        '{}',
-        'phase: coding',
-        resolvedProfile(profileDir, {}),
-      );
-      assertIncludes(assembled, 'base demo', 'base template should still be rendered');
-      assertIncludes(assembled, 'Profile Overlay：unit-profile', 'profile overlay heading should be appended');
-      assertIncludes(assembled, 'overlay rules', 'overlay content should be appended');
-      fs.rmSync(projectRoot, { recursive: true, force: true });
-      fs.rmSync(profileDir, { recursive: true, force: true });
-    },
-  },
-  {
-    // e7a2c4f1 §10.4④：内联内容里的 `$\``/`$'`/`$&`/`$$` 与占位符字样必须逐字保留
-    //（宿主实锤：PNG 字节里的 `$\`` 让 prompt 自我复制 9 份，ArkTS `$$this` 被改成 `$this`）。
-    name: 'verify prompt: inlined content keeps $-patterns and placeholder text verbatim',
-    run: () => {
-      const projectRoot = mkTmp('prompt-dollar-proj-');
-      ensureConsumerFrameworkTree(projectRoot);
-      const harnessRoot = path.join(projectRoot, 'framework', 'harness');
-      const profileDir = mkTmp('prompt-dollar-profile-');
-      fs.mkdirSync(path.join(harnessRoot, 'prompts'), { recursive: true });
-      writeFile(path.join(harnessRoot, 'prompts', 'verify-coding.md'), 'HEAD {phase}\n{spec_content}\nMID\n{context_files}\nEND');
-      const spec = "a $` b $' c $& d $$this {phase} {timestamp}";
-      // plan 14771034 §2.4：宿主 AllBanksPage.ets 那一行去业务名后的原形 + ④ 记的占位符级联形态
-      //（`${phase}` 内含模板占位符 `{phase}`，顺序替换会二次改写它）。
-      const src = '    .bindSheet($$this.sheetVisible, this.openCardSheet(), {\n    return `${phase}`; $&';
-      const assembled = assembleAIPrompt(
-        harnessRoot, projectRoot, 'coding', 'demo', [{ label: 'Src', content: src }], '{}', spec, resolvedProfile(profileDir, {}),
-      );
-      const count = (needle: string): number => assembled.split(needle).length - 1;
-      assert(count(spec) === 1, `spec_content 须逐字出现一次，实得 ${count(spec)}`);
-      assert(count(src) === 1, `context 源码须逐字出现一次，实得 ${count(src)}`);
-      assert(!/(^|[^$])\$this\.sheetVisible/.test(assembled), `$$this 被改写成单 $：${assembled}`);
-      assert(count('HEAD coding') === 1 && count('MID') === 1 && count('END') === 1, `模板正文只出现一次：${assembled}`);
-      fs.rmSync(projectRoot, { recursive: true, force: true });
-      fs.rmSync(profileDir, { recursive: true, force: true });
     },
   },
   {

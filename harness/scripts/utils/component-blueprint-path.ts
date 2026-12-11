@@ -162,6 +162,16 @@ export function resolveComponentBlueprintRefFromLoaded(loaded: ReturnType<typeof
   return { canonicalPath: loaded.canonicalPath, blueprint: loaded.blueprint, target: resolveBlueprintTarget(loaded.blueprint, ref.target), ref };
 }
 
+/** Rebind read-only construction to the current design while retaining its component, blueprint and target. */
+export function currentComponentBlueprintRef(loaded: ReturnType<typeof loadCanonicalBlueprint>, value: unknown): ComponentBlueprintRef {
+  return assertLoadedBlueprintRefIdentity(loaded, {
+    ...validateComponentBlueprintRefShape(value),
+    revision: loaded.blueprint.revision,
+    source_fingerprint: loaded.blueprint.source_fingerprint,
+    artifact_sha256: loaded.artifactSha256,
+  });
+}
+
 /** Unpublished targets use candidate content while retaining the locked canonical source identity. */
 export function resolveBlueprintCandidateRefFromLoaded(loaded: ReturnType<typeof loadCanonicalBlueprint>, blueprint: BlueprintRecord,
   value: unknown): ResolvedBlueprintTarget {
