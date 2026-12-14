@@ -361,6 +361,10 @@ exports.runRequestTests = ctx => {
             const phase = author ? 'work-unit-author' : 'work-unit-verifier';
             fs.writeFileSync(path.join(runDir, 'phases', phase, id, 'agent-events.jsonl'), raw);
             if (!author) {
+              const prompt = launch.stdin ?? '';
+              assert.match(prompt, /末个计划界面操作前，以及用例结束或中止后尝试采集画面/);
+              assert.match(prompt, /其它中间时点无自动采集保证/);
+              assert.match(prompt, /case-result\.json#\/steps\/N[\s\S]*对应实跑动作的零基索引/);
               reachedVerifier = true;
               controller.abort();
             }

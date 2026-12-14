@@ -13,7 +13,8 @@ import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, observed
   type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import { independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
-import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance } from './independent-request-observations';
+import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance,
+  renderExpectationConditionProblems } from './independent-request-observations';
 import type { ExpectationCorrection } from './independent-request-observations';
 import type { CaseResultV1 } from './hylyre-result-protocol';
 import { normalizeTcToken } from './derived-hylyre-plan';
@@ -111,7 +112,8 @@ export interface WorkUnitDesignFeedback {
   reason: string;
 }
 
-type Outcome = { status: 'complete' | 'verified' | 'handoff' | 'transferred' | 'wait'; detail: string; noProgress?: boolean; design?: WorkUnitDesignFeedback[] };
+type Outcome = { status: 'complete' | 'verified' | 'handoff' | 'transferred' | 'wait'; detail: string; noProgress?: boolean;
+  waitKind?: 'human'; design?: WorkUnitDesignFeedback[] };
 type Row = Record<string, unknown>;
 function object(value: unknown): Row | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Row : undefined;
@@ -124,6 +126,11 @@ function text(value: unknown): string | undefined { return typeof value === 'str
 function strings(input: unknown): string[] { return Array.isArray(input) ? input.flatMap(value => text(value) ?? []) : []; }
 function response(output?: string): Row | undefined { return readReplyObject(output).value; }
 
+function verificationNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && value === value.trim() && /^(?:0|[1-9][0-9]*)$/u.test(value)) return Number(value);
+}
+
 function verificationChoice(projectRoot: string, reply: Row | undefined, numbers: readonly number[], feedback: readonly WorkUnitEvidenceResult[]) {
   const problems: string[] = [];
   if (reply?.deliver !== undefined && typeof reply.deliver !== 'boolean') problems.push('deliver 须为 true 或 false。');
@@ -131,9 +138,11 @@ function verificationChoice(projectRoot: string, reply: Row | undefined, numbers
   if (reply?.verify === 'all') numbers.forEach(number => selected.add(number));
   else if (reply?.verify !== undefined) {
     if (!Array.isArray(reply.verify) || !reply.verify.length) problems.push('verify 须为 "all" 或至少一个本工作单元的承诺编号。');
-    else for (const number of reply.verify) {
-      if (typeof number === 'number' && numbers.includes(number)) selected.add(number);
-      else problems.push(`独立核验编号 ${JSON.stringify(number)} 不属于当前工作单元。`);
+    else for (const value of reply.verify) {
+      const number = verificationNumber(value);
+      if (number === undefined) problems.push(`独立核验编号 ${JSON.stringify(value)} 须为整数或标准十进制编号字符串。`);
+      else if (!numbers.includes(number)) problems.push(`独立核验编号 ${JSON.stringify(value)} 不属于当前工作单元。`);
+      else selected.add(number);
     }
   }
   const challenges: ExpectationChallenge[] = [];
@@ -145,7 +154,12 @@ function verificationChoice(projectRoot: string, reply: Row | undefined, numbers
       problems.push(`第 ${index + 1} 项 challenge 须给出承诺编号、具体异议和原件位置。`);
       continue;
     }
-    const number = row.expectation;
+    const number = verificationNumber(row.expectation);
+    if (number === undefined || !numbers.includes(number)) {
+      problems.push(`异议编号 ${JSON.stringify(row.expectation)} ${number === undefined
+        ? '须为整数或标准十进制编号字符串' : '不属于当前工作单元'}。`);
+      continue;
+    }
     const reason = text(row.reason);
     const evidence = [...new Set(strings(row.evidence).flatMap(reference => {
       const [file] = reference.split('#', 1);
@@ -158,7 +172,7 @@ function verificationChoice(projectRoot: string, reply: Row | undefined, numbers
         return [];
       }
     }))].sort();
-    if (typeof number !== 'number' || !numbers.includes(number) || !reason || !evidence.length) {
+    if (!reason || !evidence.length) {
       problems.push(`异议编号 ${JSON.stringify(number)}：须指向本工作单元的承诺，并给出具体异议、原件或来源位置。`);
       continue;
     }
@@ -346,6 +360,31 @@ function verdictText(input: ConstructionOptions, results: readonly WorkUnitEvide
   ].join('\n')).join('\n\n');
 }
 
+function verificationSummary(results: readonly WorkUnitEvidenceResult[]): string {
+  return Object.entries(verdictNames).map(([status, label]) => {
+    const numbered = results.filter(result => result.status === status).map(result => result.expectation_number);
+    return `${label} ${numbered.length} 项${numbered.length ? `（原编号 ${numbered.join('、')}）` : ''}`;
+  }).join('，');
+}
+
+/** Compare the rejection independently of echoed attempts to locate or quote its basis. */
+function verificationIssueFacts(issues: readonly string[], output: string | undefined, tools: readonly WorkUnitToolObservation[]): string[] {
+  const reply = response(output);
+  const refs = rows(reply?.results).flatMap(item => strings(item.evidence));
+  const quotes = rows(reply?.corrections).flatMap(item => [text(item.source_anchor), text(item.source_requirements), ...strings(item.source_requirements)]
+    .flatMap(quote => quote ? [JSON.stringify(quote)] : []));
+  const locations = [...new Set([...refs, ...refs.map(ref => ref.split('#', 1)[0]),
+    ...tools.flatMap(tool => [...tool.evidence, ...tool.observations ?? []].map(ref => ref.path))]
+    .filter(Boolean).map(ref => ref.replace(/\\/g, '/')))];
+  locations.sort((left, right) => right.length - left.length);
+  return issues.map(issue => {
+    const comparable = issue.includes('的订正未采信。')
+      ? quotes.reduce((detail, quote) => detail.split(quote).join('<引语>'), issue).replace(/<引语>(?:、<引语>)+/gu, '<引语>') : issue;
+    return locations.reduce((detail, ref) => detail.split(ref).join('<原件>'), comparable.replace(/\\/g, '/'))
+      .replace(/<原件>(?:[、；]\s*<原件>)+/gu, '<原件>').replace(/\s+/gu, ' ').trim();
+  });
+}
+
 function verdictFacts(result: WorkUnitEvidenceResult): string {
   // The first reference is the independent handback when it is present. A new copy of the same finding can have a new handback path.
   const [first, ...evidence] = result.evidence;
@@ -464,7 +503,7 @@ function verifierPrompt(input: ConstructionOptions, candidate: string, expectati
     '反例涉及已有用户条件时，在该结果的 source_requirements 列出原件显示未满足的条件原样短语。依原文改正旧错读且用同一原件判满足时，在该结果同一字段列出原件证明满足的全部用户条件，actual 说明原件如何区分新旧口径。普通满足无需填此字段。',
     '核对同名异物、不同标题和有来源的不同读法。用例操作用户实际会点的控件并观察效果；不能用点击父容器证明子控件有效。删掉必需的中间动作仍能通过的用例不能证明这个动作。',
     '用 UT 证明某项用户承诺时，引用读得回、能区分具体对错的用例或断言结果，例如逐例结果；只引次数、总体通过或运行日志汇总不足以区分。你能自行补证时只补本项。源码已经证实反例时交原作者。只有作者能补业务断言时，在实际缺口和关闭条件说明哪种错误会使断言失败，并标 author_action=true。',
-    ...(available.includes('testing') ? ['用户点名的真机验收和承诺中的可见动作结果可以用真机原件核对。工具执行完成只说明记录中的动作和断言已执行。业务结果按相应的断言或观察判定。等待条件成立只说明该条件本身。控件可交互、显示标记和实际提交值分别核对。可见结果判满足时引用同一候选、同一用例中与动作对应的后屏。前屏能保留末次操作之前的状态，也可能记录更早动作的后果。前屏证实的反例须说明对应的早先动作、时点及可核原件。末次操作的可见结果以其后屏核对。实际调用或断言可证明界面未展示的业务事实。多项事实各自取证，缺证按具体事实和限制说明。'] : []),
+    ...(available.includes('testing') ? ['用户点名的真机验收和承诺中的可见动作结果可以用真机原件核对。工具执行完成只说明记录中的动作和断言已执行。业务结果按相应的断言或观察判定。等待条件成立只说明该条件本身。控件可交互、显示标记和实际提交值分别核对。画面证明采集时已出现的状态，变化需要能区分动作前后的观察。用前屏证明早先动作的结果时，在 evidence 一并给出画面路径和同例 case-result.json#/steps/N，N 为对应实跑动作的零基索引。末次操作的可见结果以其后屏核对，更晚或未执行的动作仍需另证。实际调用或断言可证明界面未展示的业务事实。多项事实各自取证，缺证按具体事实和限制说明。'] : []),
     '用原生图像输入或读图工具打开用户原参考图与当前候选同一状态的真机图。按用户来源判断，资源取用可核对候选中的引用和资源原件。判满足须证实共同要求和一种完整的有据读法。布局不符、应有图位空缺或已有同用途可复用资源却另加重复文件，实证违反共同要求或排除全部有据读法时记反例。仅来自图示且不影响布局和行为的颜色、圆角、字重及轻微间距等差异默认列建议。用户明确要求的细节（含像素级还原）按原话核验。对象、时点或必要原件无法核实时，写明具体缺证。',
     ...(blocked.length ? [`作者实际尝试后报告以下事项：\n${JSON.stringify(blocked)}。必须在当前候选上按原编号回应。若报告判据与用户来源不符，重读作者所指的来源位置，沿原编号订正，或引用来源位置说明现行判据为何成立。分别交代仍需作者处理的事实与证据缺口。有需作者处理的产品差距或只有作者能补的业务断言写 author_action=true；其余缺证写 author_action=false 并说明限制。优先复用现有原件。`] : []),
     ...(missing?.length ? [`选择取证操作时，本次只补仍缺必需实证的承诺及相关原件。最终判词逐项覆盖本次签发编号。\n${JSON.stringify(missing.map(item => ({
@@ -476,6 +515,7 @@ function verifierPrompt(input: ConstructionOptions, candidate: string, expectati
       : [`选独立取证操作。获准通道 ${available.join('、') || '无'}。${verification
         ? '这次只按所请编号取证。' : `现行派生和原请求所需通道 ${required.join('、') || '无'}。`}只选择仍缺证的操作，已有正式原件足以判定时可直接交 results。输出 {"tools":[{"operation":"compile"},{"operation":"ut","test_targets":["项目相对路径"]},{"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期","acceptance":["对应承诺或验收编号，仅作导航"]}]}]}。设备用例写在 testing 的 device_plan 里，每步一个对象，按当前 profile 的步骤写法。也可用 test_plan 指定现有用例文件路径；无蓝图时用 cases 指定原用例。`,
         ...(available.includes('ut') ? ['UT 的 test_targets 选择原授权范围内包含可执行用例的具体文件。注册入口只供定位，单列不能执行。用户已限定目标时保留该范围。'] : []),
+        ...(available.includes('testing') ? ['真机通常在工具识别的末个计划界面操作前，以及用例结束或中止后尝试采集画面。操作之后可能还有等待或断言，其它中间时点无自动采集保证。选证时按要核对的动作和状态决定用例或断言。'] : []),
         ...(input.deviceStepGuide && available.includes('testing') ? [input.deviceStepGuide] : [])].join('\n\n'),
     ...(skipped.length ? [`以下所选操作不能执行，本次未运行：\n${skipped.join('\n')}\n缺这些观察的承诺如实写 missing_evidence。选证错误由独立方修正，仍缺时写 author_action=false。`] : []),
     '最终返回 JSON {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"复现动作、实际/预期或具体缺口","evidence":["项目相对路径#/JSON/观察位置","确定性源码原件路径#L12-L16"],"author_action":false}]}。evidence 指明当前候选的实跑观察或可定位的源码事实。按上面的来源口径和原件判定。缺事实时写 missing_evidence，actual 写明哪项事实和限制。缺证确需作者补齐时写 author_action=true。',
@@ -611,7 +651,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const hasCurrentWholeJudgment = input.direct || !effectiveUserSources.length || criteria.judgments.some(judgment =>
       judgment.material.candidate_sha256 === candidate && !judgment.awaitingFinal
       && sameUserSources(judgment.material) && stableStringify(judgment.numbers) === stableStringify(numbers));
-    if (hasCurrentWholeJudgment && sameRequirements && input.verifyOnly && current?.verificationComplete) return { status: 'verified', detail: resultText(feedback, missing) || '原请求指定的核验已取得当前实证。' };
+    if (hasCurrentWholeJudgment && sameRequirements && input.verifyOnly && current?.verificationComplete) return { status: 'verified',
+      detail: [`独立核验已完成，${verificationSummary(feedback)}。`, resultText(feedback, missing)].filter(Boolean).join('\n') };
     if (!ownerLed && hasCurrentWholeJudgment && sameRequirements && !input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
       result.status === 'satisfied' && stableStringify(result.expectation) === stableStringify(expectation))))) {
       return { status: 'complete', detail: '当前候选已按独立预期核验。' };
@@ -678,6 +719,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const lastJudgment = currentCandidateCalls.find(call => call.invokeId === published?.invoke_id);
     const lastEvidence = lastJudgment && judgments.get(lastJudgment.invokeId);
     const lastJudgmentIssues = lastEvidence && current?.judgmentIssues?.[lastEvidence.id];
+    const rejectionHeading = (original: string) => `上次独立判词的待补或拒收事项（原件 ${reportPath(original)}）：`;
     const evidenceIndex = published ? history.indexOf(published) : -1;
     const oldTools = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.tools : [];
     const failedTools = oldTools.filter(tool => !tool.successful);
@@ -698,9 +740,18 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         && criteria.judgments.filter(judgment => judgment.index >= corrected && !judgment.awaitingFinal
           && judgment.material.candidate_sha256 === candidate).length < 2;
     });
-    const firstGapSelection = currentCandidateCalls.find(call => call.material?.candidate_sha256 === candidate && 'tools' in call.material && call.material.selection
+    const gapSelections = currentCandidateCalls.filter(call => call.material?.candidate_sha256 === candidate && 'tools' in call.material && call.material.selection
       && call.instruction?.includes(`\n\n${evidenceGapFollowup}`));
-    const mayFillEvidenceGaps = !ownerLed && (!firstGapSelection || firstGapSelection.index > evidenceIndex);
+    const hasNewRejection = !!(input.verifyOnly && missingResults.length && lastJudgment && lastJudgmentIssues?.length && (() => {
+      const delivered = new Set(currentCandidateCalls.flatMap(call => {
+        const previous = judgments.get(call.invokeId);
+        if (!previous || !gapSelections.some(selection => selection.index > call.index
+          && selection.instruction?.includes(rejectionHeading(previous.original.path)))) return [];
+        return verificationIssueFacts(current?.judgmentIssues?.[previous.id] ?? [], call.output, previous.material.tools ?? []);
+      }));
+      return verificationIssueFacts(lastJudgmentIssues, lastJudgment.output, oldTools).some(issue => !delivered.has(issue));
+    })());
+    const mayFillEvidenceGaps = !ownerLed && (!gapSelections.length || gapSelections[0].index > evidenceIndex || hasNewRejection);
     const missedDevice = mayFillEvidenceGaps && lastJudgment?.session && input.allowedTools?.includes('testing') !== false && !mayRetry(lastJudgment.at)
       && !correctedMissing.length
       ? missedDeviceObservations(input, candidate, history, evidenceIndex, lastJudgment.output, oldTools,
@@ -930,8 +981,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
             .concat(tool.observations?.map(file => file.path) ?? []) })),
         missing: current?.previousCandidateEvidenceGaps?.map(item => ({ expectation: item.expectation_number, missing: item.actual })),
       } : undefined;
-      const verificationScope = () => ({ numbers: focusNumbers, allNumbers: numbers,
-        feedback: current?.candidateSha256 === candidate ? feedback : [], source,
+      const verificationScope = (conditionProblems = criteria.conditionProblems) => ({ numbers: focusNumbers, allNumbers: numbers,
+        feedback: current?.candidateSha256 === candidate ? feedback : [],
+        source: [source, ...renderExpectationConditionProblems(conditionProblems, focusNumbers)].join('\n'),
         pendingUserSources: sourcesForScope(focusNumbers).filter(item => !criteria.continuationImpacts.some(impact =>
           impact.source_ref === item.source_ref)).map(item => item.source_ref) });
       const pickPrompt = verifierPrompt(input, candidate, focusExpectations, verificationScope(), undefined,
@@ -940,14 +992,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         ownerRequest?.challenges ?? fallbackChallenges) + (priorEvidence
           ? `\n\n上一候选的选证路径、工具原件和未解决的缺口：\n${renderPriorEvidence(priorEvidence)}\n历史原件供定位，按本次编号和关闭条件核对当前候选。` : '')
         + (lastEvidence && lastJudgmentIssues?.length
-          ? `\n\n上次独立判词的待补或拒收事项（原件 ${reportPath(lastEvidence.original.path)}）：\n${lastJudgmentIssues.join('\n')}` : '')
+          ? `\n\n${rejectionHeading(lastEvidence.original.path)}\n${lastJudgmentIssues.join('\n')}` : '')
         + (fillEvidenceGaps ? `\n\n${evidenceGapFollowup} 逐条处理上述原始缺证原因。已有原件够时直接用 results 给出更正的引用和判断。只选择确有必要的新操作。没有新操作时返回空 tools；取不到的事实在 results 中逐条写明现有限制。` : '')
         + (missedDevice.length
           ? `\n\n以下是你先前实际执行后未到观察点的用例。可按仍缺的观察在原授权内选择取证方法。复用仍有效的观察，不改产品。遇到外部阻碍、授权不足或没有新的可执行操作时，返回空 tools 保留缺证。\n` +
             JSON.stringify(missedDevice.map(({ plan, source, step, numbers }) => ({ source, step, numbers, case: plan.id, previous: plan.steps })))
           : '');
       const selected = await verifierReturn(pickPrompt, { ...material, tools: reusable, selection: true }, picks,
-        '已保存当前候选的独立核验请求。', '独立取证操作', deviceGaps.length ? lastJudgment?.session : criteria.verifierSession);
+        '已保存当前候选的独立核验请求。', '独立取证操作', deviceGaps.length || hasNewRejection ? lastJudgment?.session : criteria.verifierSession);
       if ('status' in selected) return selected;
       const registeredSelection = rows(response(selected.output)?.corrections).length
         && capture() === candidate && !judgments.has(selected.invokeId) ? publishEvidence(input, candidate, selected) : undefined;
@@ -1047,7 +1099,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           && stableStringify(call.material.expectation_numbers) === stableStringify(finalMaterial.expectation_numbers)
           && byInvocation(call.material.tools) === evaluatedTools);
         if (!finished().length && input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
-        const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations, verificationScope(), tools,
+        const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations, verificationScope(afterSelection.conditionProblems), tools,
           reselect ? correctionFocus : undefined, undefined, issuedReview, skipped,
           afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
           ownerRequest?.challenges ?? fallbackChallenges);
@@ -1154,7 +1206,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         : '判据与来源见上方原承诺编号。',
     ].filter(Boolean).join(' ') : undefined;
     const toolFeedbackCall = ownerResponse || lastJudgment;
-    const operationRejections = ownerLed && toolFeedbackCall?.material && 'tools' in toolFeedbackCall.material ? toolFeedbackCall.material.rejected_operations ?? [] : [];
+    const operationRejections = (ownerLed || input.verifyOnly) && toolFeedbackCall?.material && 'tools' in toolFeedbackCall.material
+      ? toolFeedbackCall.material.rejected_operations ?? [] : [];
     const receivedIssues = ownerLed && receivedJudgment ? current?.judgmentIssues?.[receivedJudgment.id] ?? [] : [];
     const judgmentFeedback = original && receivedIssues.length
       ? `独立判词待补或拒收事项（原件 ${original}）：\n${receivedIssues.join('\n')}` : undefined;
@@ -1173,6 +1226,16 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const blockedHere = (item: CannotContinue) => item.hold || item.authorization && item.result?.author_action === false;
     const ownerHasBlocked = ownerDelivering && finalSaved && cannot.some(blockedHere)
       && feedback.filter(result => result.status !== 'satisfied').every(result => cannot.some(item => item.result === result && blockedHere(item))) && !sendable.length;
+    if (input.verifyOnly && !input.allowAuthor) {
+      const gaps = feedback.filter(result => result.status === 'missing_evidence');
+      const requiresAuthor = gaps.filter(result => result.author_action === true).map(result => result.expectation_number);
+      const rejected = lastEvidence && lastJudgmentIssues?.length ? [rejectionHeading(lastEvidence.original.path), ...lastJudgmentIssues] : [];
+      return { ...pause([`独立核验未完成，${verificationSummary(feedback)}。`,
+        requiresAuthor.length ? `缺证原编号 ${requiresAuthor.join('、')} 需要有写权的一方处理。本次只有核验授权。` : '',
+        details(), ...rejected,
+        ...current?.reasons ?? [],
+      ].filter(Boolean).join('\n')), ...(gaps.length && requiresAuthor.length === gaps.length ? { waitKind: 'human' as const } : {}) };
+    }
     if (!ownerLed && saved && !input.allowAuthor || ownerHasBlocked) {
       return { ...pause(details() || current?.reasons.join('；') || '当前缺独立证据或已无获准的可执行动作。'), ...(design.length ? { design } : {}) };
     }
@@ -1183,9 +1246,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       : authorProgress(ownerLed ? oldTools : toolFeedback);
     const hasNewVerification = !!(ownerRequest && ownerResponse && verdict?.index !== undefined
       && verdict.index > lastAuthor!.index);
-    const hasNewRejection = choiceProblems.some(problem => !prior?.rejected_requests?.includes(problem))
+    const hasNewAuthorRejection = choiceProblems.some(problem => !prior?.rejected_requests?.includes(problem))
       || receivedIssues.some(issue => !priorDeliveries.some(call => call.instruction?.includes(`\n${issue}`)));
-    if (!selfCheckHandback && noProgress >= 2 && !hasNewVerification && !hasNewRejection && !selfChecks?.some(item => !previousSelfChecks.some(previous =>
+    if (!selfCheckHandback && noProgress >= 2 && !hasNewVerification && !hasNewAuthorRejection && !selfChecks?.some(item => !previousSelfChecks.some(previous =>
       stableStringify(toolDecisionFacts(input.projectRoot, item)) === stableStringify(toolDecisionFacts(input.projectRoot, previous))))) return { ...pause(`连续两次获准行动后实际交回，当前结果无决策变化。\n${details()}`, true),
       ...(design.length ? { design } : {}) };
     const material = { candidate_sha256: candidate, feedback: ownerLed ? feedback : [], expectations, expectation_numbers: numbers,

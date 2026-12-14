@@ -453,27 +453,28 @@ function lintResetPreamble(
     });
     return out;
   }
-  const PREAMBLE_FIX =
-    '复位只允许 case 首部恰好一组：{"stop_app":{"bundle":B}}; {"start_app":{"bundle":B,"page_name":P}}' +
-    '（B/P 见 derive hint 的 reset_preamble）。修正身份时，start_app 中已有的合法 params 可以保留，非空时只接受一组 --ps 键 值。其它位置删除该步骤。';
-  const hasPreamble = singleRootOf(steps[0]) === 'stop_app';
+  const preambleFix = '按已解析的预启身份修正首部 stop_app、start_app，或省略复位前奏。'
+    + 'start_app 中已有的合法 params 可以保留，非空时只接受一组 --ps 键 值。';
+  const first = singleRootOf(steps[0]);
+  const hasStop = first === 'stop_app';
+  const hasPair = hasStop && singleRootOf(steps[1]) === 'start_app';
+  const startStep = first === 'start_app' ? steps[0] : hasPair ? steps[1] : undefined;
   steps.forEach((step, index) => {
     const root = singleRootOf(step);
     if (!LIFECYCLE_STEP_ROOTS.has(root)) return;
-    if (index === 0 && root === 'stop_app') return;
-    if (index === 1 && root === 'start_app' && hasPreamble) return;
+    if ((index === 0 && hasStop) || (index === 1 && hasPair)) return;
+    const firstStart = index === 0 && root === 'start_app';
     push(
       `step #${index} 的 ${root} 不在合法复位前奏位置：只允许 index 0 为 stop_app、index 1 为 start_app（恰好一组、只在 case 首部）；` +
-        (root === 'start_app' && index === 0 ? 'start_app 前必须紧跟 stop_app。' : '其它位置一律禁止。'),
-      PREAMBLE_FIX,
+        (firstStart ? 'start_app 必须紧跟在首步 stop_app 后。' : '其它位置一律禁止。'),
+      firstStart ? preambleFix : '（删除此位置的复位步骤）',
     );
   });
-  if (!hasPreamble) return out;
-  if (singleRootOf(steps[1]) !== 'start_app') {
-    push('stop_app 必须被紧邻的 start_app 闭合（stop_app→start_app 成对），不能单独出现。', PREAMBLE_FIX);
-    return out;
+  if (!hasStop && !startStep) return out;
+  if (hasStop && !hasPair) {
+    push('stop_app 必须被紧邻的 start_app 闭合（stop_app→start_app 成对），不能单独出现。', preambleFix);
   }
-  const rawStart = steps[1]!.start_app;
+  const rawStart = startStep?.start_app;
   const start = rawStart && typeof rawStart === 'object' && !Array.isArray(rawStart)
     ? rawStart as Record<string, unknown> : undefined;
   const unknownFields = Object.keys(start ?? {}).filter(field => !START_APP_FIELDS.includes(field));
@@ -491,20 +492,21 @@ function lintResetPreamble(
   if (!identity) {
     push(
       '无法解析 harness 预启身份（安装候选 bundleName / tools.hylyre.hypium_page_name 或 entry mainElement），复位前奏不可验证：修复身份来源或删除前奏。',
-      PREAMBLE_FIX,
+      '（核对预启身份来源或省略复位前奏）',
     );
     return out;
   }
-  const stop = steps[0]!.stop_app as Record<string, unknown> | undefined;
+  const stop = steps[0]?.stop_app as Record<string, unknown> | undefined;
   const problems: string[] = [];
-  if (stop?.bundle !== identity.bundle) problems.push(`stop_app.bundle=${JSON.stringify(stop?.bundle ?? null)} ≠ ${identity.bundle}`);
-  if (start?.bundle !== identity.bundle) problems.push(`start_app.bundle=${JSON.stringify(start?.bundle ?? null)} ≠ ${identity.bundle}`);
-  if (start?.page_name !== identity.page_name) problems.push(`start_app.page_name=${JSON.stringify(start?.page_name ?? null)} ≠ ${identity.page_name}`);
+  if (hasStop && stop?.bundle !== identity.bundle) problems.push('stop_app.bundle');
+  if (startStep && start?.bundle !== identity.bundle) problems.push('start_app.bundle');
+  if (startStep && start?.page_name !== identity.page_name) problems.push('start_app.page_name');
   if (problems.length > 0) {
-    push(
-      `复位前奏身份与 harness 预启不一致：${problems.join('；')}（来源：安装候选 bundleName + tools.hylyre.hypium_page_name/entry mainElement；派生不得自拟）。`,
-      PREAMBLE_FIX,
-    );
+    push(`复位前奏身份与 harness 预启不一致：${problems.join('、')}。`, preambleFix);
+  }
+  const [firstProblem] = out;
+  if (firstProblem) {
+    firstProblem.message += ` 当前已解析的受测身份为 bundle=${JSON.stringify(identity.bundle)}、page_name=${JSON.stringify(identity.page_name)}。`;
   }
   return out;
 }

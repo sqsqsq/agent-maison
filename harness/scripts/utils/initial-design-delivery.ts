@@ -1071,6 +1071,10 @@ export function readInitialDesignPresentation(projectRoot: string, feature: stri
       return { verification, wait: { causes: [{ step: '原调用', detail: waiting, owner: '' }],
         next: '观察原运行，并核对原进程交回或退出的原件。' } };
     }
+    if (verification && candidate && end.run_wait_kind === 'human' && detail.startsWith('独立核验未完成，')) {
+      return { verification, wait: { causes: [{ step: '核验授权', detail: '现有授权内的核验结果已保留。需补充的条件见逐项缺证和关闭条件。', owner: '原授权方' }],
+        next: '由原授权方核对缺证及所需权限。' } };
+    }
     const published = candidate && [...events].reverse().find(event => event.type === 'work_unit_evidence'
       && event.candidate_sha256 === candidate && !!event.invoke_id);
     // A tool refused before spawn still appears in the verifier's signed inputs. Reached tools use their own end facts.
@@ -1135,7 +1139,8 @@ export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjec
     delivery.interruption ? `状态：运行器异常中断；交付完成：${delivery.complete}`
       : `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${role}；`
         + (show && show.verification ? `核验完成：${delivery.completion_target === 'verification'}` : `交付完成：${delivery.complete}`),
-    wait && results.length ? `独立结论：满足 ${count('satisfied')} 项，反例 ${count('counterexample')} 项，缺证 ${count('missing_evidence')} 项` : null,
+    (wait || delivery.completion_target === 'verification') && results.length
+      ? `独立结论：满足 ${count('satisfied')} 项，反例 ${count('counterexample')} 项，缺证 ${count('missing_evidence')} 项` : null,
     ...(projectRoot ? unchangedContinuationLines(projectRoot, delivery.feature, delivery.run_id) : []),
     delivery.independent_failure ? `独立调用失败：${delivery.independent_failure.summary}${delivery.independent_failure.original ? `；原件 ${delivery.independent_failure.original}/` : ''}` : null,
     delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,

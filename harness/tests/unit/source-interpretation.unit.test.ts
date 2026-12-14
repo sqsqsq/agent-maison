@@ -83,6 +83,67 @@ export function runAll() {
       }
     },
   }, {
+    name: 'a bound source correction replaces a mixed closeout criterion and rejudges the same candidate',
+    run() {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'source-correction-')));
+      const restore = observations.readIndependentRequestExpectations;
+      const restoreComparison = observations.readIndependentDesignComparison;
+      try {
+        const source_ref = 'doc/request.md';
+        const clause = '导出功能只包含已勾选的条目';
+        const first = '点击导出后生成表格';
+        const text = `#### 清单：\n- 4）${first}，${clause}。\n#### 执行安排\n运行结束后向我汇报。`;
+        const processMisread = '候选运行产生交付回复';
+        const criterion = { source_ref, initial_state: '勾选一条记录', action: '点击应用里的导出', expected_result: first,
+          close_condition: `${first}，${clause}，${processMisread}`, source_requirements: [first, clause] };
+        const sources = [{ source_ref, text, sha256: hash(text) }];
+        Object.assign(observations, {
+          readIndependentRequestExpectations: () => ({ items: [criterion], interpretations: [], sources,
+            invokeId: 'signed-source', providerSessionId: 'independent' }),
+          readIndependentDesignComparison: () => undefined,
+        });
+        fs.mkdirSync(path.join(root, 'src'));
+        fs.writeFileSync(path.join(root, 'src/index.ets'), 'export const exportRows = (rows) => rows.filter(row => row.selected);\n');
+        fs.writeFileSync(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] },
+          modules: [{ name: 'sheet', srcPath: './src' }] }));
+        const unit = runWorkUnitFixture(root, 'sheet', 'root-1');
+        const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+        const sameCandidate = captureWorkUnitCandidate(root, unit.feature, unit.runId);
+        const evidence = ['src/index.ets#L1'];
+        recordVerdict(unit, 'before-correction', { results: [{ expectation: 0, status: 'counterexample',
+          actual: '产品选择记录后生成表格，运行尚未结束，交付回复未生成。', evidence }] });
+        assert.equal(read().workUnitResults[0].status, 'counterexample');
+
+        const correction = { ...criterion, expectation: 0, source_anchor: `清单4：“${first}”`, misread_condition: processMisread,
+          reason: '交付回复属于运行侧。产品自己的表格及其记录范围仍须核对。', close_condition: `${first}，${clause}`,
+          source_requirements: [first, `清单4：“${clause}”`] };
+        recordVerdict(unit, 'different-section', { corrections: [{ ...correction, source_anchor: `执行安排4：“${first}”` }] });
+        assert.match(read().judgmentIssues!['different-section'].join('\n'), /找不到锚点.*执行安排4/u);
+        recordVerdict(unit, 'shortened-condition', { corrections: [{ ...correction, source_requirements: [first, '包含已勾选的条目'] }] });
+        assert.match(read().judgmentIssues!['shortened-condition'].join('\n'), /漏列仍有效的用户条件.*只包含/u);
+        assert.deepEqual(read().workUnitResults[0].expectation, criterion);
+
+        recordVerdict(unit, 'corrected', { corrections: [correction] }, { selection: true });
+        const updated = read();
+        assert.equal(updated.candidateSha256, sameCandidate);
+        assert.equal(updated.workUnitResults[0].expectation_number, 0);
+        assert.equal(updated.workUnitResults[0].expectation.close_condition, correction.close_condition);
+        assert.deepEqual(updated.workUnitResults[0].expectation.source_requirements, [first, clause]);
+        assert.equal(updated.completionEligible, false);
+
+        recordVerdict(unit, 'actual-rejudgment', { results: [{ expectation: 0, status: 'satisfied',
+          actual: '应用生成的表格仅包含选中记录，未选记录未写入。', evidence, source_requirements: [first, clause] }] });
+        const result = read();
+        assert.equal(result.candidateSha256, sameCandidate);
+        assert.equal(result.workUnitResults[0].status, 'satisfied');
+        assert.equal(result.completionEligible, true);
+      } finally {
+        Object.assign(observations, { readIndependentRequestExpectations: restore, readIndependentDesignComparison: restoreComparison });
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  }, {
     name: 'a same-candidate ruling uses the signed source, preserves a shared condition, and reopens only the affected criterion',
     run() {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'source-interpretation-')));

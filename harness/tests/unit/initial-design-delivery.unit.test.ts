@@ -97,20 +97,35 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       expectationFromCorrection, readExpectationCorrections } = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
     await withProject(async project => {
       const { root: projectRoot, frameworkRoot, feature, requirement, requirementSourceFiles } = project;
+      const quoted = '保留已有单条已读行为';
+      const shared = '批量处理时，不能修改本次未选中的消息';
+      const exportsReport = '在应用中点击导出后生成消息清单';
+      const runDirections = '请无人值守推进，实际执行授权的检查，结束后汇报进展。';
+      const source = [requirement, '#### 批量操作：', `6.${quoted}，${shared}。`, '#### 导出页', `- 4）${exportsReport}。`,
+        '布局参见 doc/result-reference.png。', runDirections].join('\n');
+      const image = 'doc/result-reference.png';
+      fs.writeFileSync(path.join(projectRoot, requirementSourceFiles[0]), source);
+      fs.writeFileSync(path.join(projectRoot, image), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64'));
       const prepared = publicCli(project, 'goal-mode-entry', ['--prepare-run', '--run-mode', 'attended', '--adapter', 'claude',
         '--run-id', 'independent-source-first', '--requirement-file', requirementSourceFiles[0]]);
       const manifest = loadGoalRunManifestFromRun(projectRoot, prepared.run_id, { feature });
       assert(isInitialDesignManifest(manifest));
-      assert.deepEqual(manifest.requirement_source_files, requirementSourceFiles);
+      assert(manifest.requirement_source_files?.includes(requirementSourceFiles[0]));
       const observed: string[] = [];
       const item = { source_ref: 'doc/requirement.md', initial_state: '两条未读', action: '执行批量已读',
-        expected_result: '两条记录均读', close_condition: '两个状态均为已读，单条已读仍可操作。' };
-      const quoted = '保留已有单条已读行为';
+        expected_result: '两条记录均读', close_condition: '两个状态均为已读，单条已读仍可操作。等待交付汇报。' };
       const assumption = '在一组两条未读的样例中';
-      const anchored = { ...item, initial_state: assumption, action: '打开单条消息', expected_result: '仍可单条已读',
-        source_requirements: [quoted], model_assumptions: [assumption] };
-      const modelOnlyInvalid = { ...anchored, action: '再打开一条消息', model_assumptions: ['判据没有写过这个条件'] };
-      const unanchored = { ...item, source_requirements: [quoted, '原用户没有写过这条额外摘录'], model_assumptions: ['两个状态均为已读'] };
+      const label = `批量操作6：“${quoted}”`;
+      const limitation = `批量操作6：“${shared}”`;
+      const anchored = { ...item, initial_state: assumption, source_requirements: [label, limitation], model_assumptions: [assumption] };
+      const exportLabel = `导出页4：“${exportsReport}”`;
+      const exportItem = { ...item, action: '点击应用里的导出', expected_result: '产品生成消息清单', close_condition: '产品生成消息清单。',
+        source_requirements: [exportLabel], model_assumptions: ['判据没有写过这个条件'] };
+      const imageObject = '列表右侧显示选择标记';
+      const imageItem = { ...item, source_ref: image, expected_result: imageObject, close_condition: imageObject, source_requirements: [imageObject] };
+      const wrongSection = `导出页4：“${quoted}”`;
+      const invented = '原用户没有写过这条额外摘录';
+      const mixed = { ...anchored, source_requirements: [label, limitation, wrongSection, invented, `图源 ${image} ${imageObject}`] };
       const runtime = new GoalPhaseRuntime({
         args: ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
         executor: { async execute(context) {
@@ -119,11 +134,15 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
           if (context.phase === REQUEST_EXPECTATIONS_PHASE) {
             assert(!fs.existsSync(componentBlueprintPath(projectRoot, feature)));
             assert(context.instruction?.includes(requirement));
+            assert(context.instruction?.includes(runDirections), 'the raw execution and reporting instructions remain visible');
+            assert(context.instruction?.includes('用户明确要求本次实际做的动作仍须按授权执行'));
+            assert(context.instruction?.includes('产品自身执行操作或生成报告'));
             assert(!context.instruction?.includes('component-blueprint.yaml'));
             assert.equal(context.executionRole, 'verifier');
+            const items = [mixed, { ...exportItem, source_requirements: exportLabel }, imageItem];
             return { ...base, status: 'passed', exitCode: 0, provider_session_id: 'independent-native', readonly_enforced: true,
               stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native',
-                result: JSON.stringify({ items: [unanchored, anchored, modelOnlyInvalid], interpretations: [] }) }) };
+                result: JSON.stringify({ items, interpretations: [] }) }) };
           }
           assert.equal(context.phase, 'initial-design-author');
           assert(context.instruction?.includes(item.close_condition), 'the original author sees the observable closure');
@@ -134,14 +153,30 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       assert.deepEqual(observed, [REQUEST_EXPECTATIONS_PHASE, 'initial-design-author']);
       const retained = readIndependentRequestExpectations(projectRoot, manifest);
       assert(retained);
-      const { model_assumptions: _ignored, ...anchoredWithoutAssumptions } = modelOnlyInvalid;
-      assert.deepEqual(retained.items, [item, anchored, anchoredWithoutAssumptions], 'only business criteria and trusted metadata reach design');
+      const { model_assumptions: _ignored, ...unannotatedExport } = exportItem;
+      const { model_assumptions: _unverified, ...unannotatedBatch } = anchored;
+      assert.deepEqual(retained.items, [{ ...unannotatedBatch, source_requirements: [quoted, shared] },
+        { ...unannotatedExport, source_requirements: [exportsReport] }, imageItem]);
+      assert.deepEqual([...retained.conditionProblems!.keys()], [0]);
+      const diagnostic = retained.conditionProblems!.get(0)!;
+      for (const fragment of [wrongSection, invented, imageObject, '请引用实际图件']) assert(diagnostic.includes(fragment), fragment);
+      assert(!diagnostic.includes(label), 'valid excerpts are not reported as unlocated');
       assert.equal(independentExpectationProblems(projectRoot, manifest), undefined);
-      const correction = { ...item, expectation: 0, source_anchor: quoted, source_requirements: [quoted], reason: '先登记可核对的用户原句' };
-      const weakened = { ...correction, close_condition: '一个状态为已读即可。' };
-      assert.equal(expectationFromCorrection(retained.items[0], weakened), undefined, 'a partly unanchored initial row cannot weaken the criterion when first registering sources');
-      assert.deepEqual(expectationFromCorrection(retained.items[0], correction), { ...item, source_requirements: [quoted] });
-      assert.deepEqual([...readExpectationCorrections([{ ...weakened, source_anchor: '当前候选只做到一个状态已读' }], retained.sources, [0]).invalid], [0]);
+      const previous = [retained.items[0]];
+      const correction = { ...anchored, expectation: 0, source_anchor: label, misread_condition: '等待交付汇报',
+        expected_result: `所选记录均读，${shared}`, close_condition: `所选状态均为已读，单条仍可读；${shared}。`,
+        reason: '用户要求运行结束后给出汇报，应用行为按批量操作原句验收。' };
+      const revised = readExpectationCorrections([correction], retained.sources, [0], previous);
+      assert.deepEqual([...revised.problems], []);
+      assert.equal(revised.changes[0].source_anchor, quoted);
+      const corrected = expectationFromCorrection(retained.items[0], revised.changes[0]);
+      assert.equal(corrected?.close_condition, correction.close_condition);
+      assert.deepEqual(corrected?.source_requirements, [quoted, shared]);
+      const badAnchor = readExpectationCorrections([{ ...correction, source_anchor: wrongSection }], retained.sources, [0], previous);
+      assert(badAnchor.problems.get(0)?.includes(wrongSection));
+      const weakened = { ...correction, source_requirements: [label, '修改本次未选中的消息'] };
+      const weaker = readExpectationCorrections([weakened], retained.sources, [0], previous);
+      assert.equal(expectationFromCorrection(retained.items[0], weaker.changes[0]), undefined, 'an inner quote cannot replace a recorded user limitation');
       const result = path.join(projectRoot, manifest.report_dir, 'phases', REQUEST_EXPECTATIONS_PHASE, retained!.invokeId, 'design-result.json');
       const original = fs.readFileSync(result);
       fs.appendFileSync(result, '\n');
@@ -190,17 +225,35 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       assert.equal(fs.readFileSync(path.join(runDir, 'manifest.json'), 'utf8'), before);
       assert(!fs.existsSync(path.join(runDir, 'detach.log')));
       const calls: string[] = [];
+      const userCondition = '空 id 调用返回 true';
+      const unlocated = '图源 doc/another-reference.png 的状态标记';
+      const misread = '等待交付汇报';
       const item = { source_ref: sourceFile, initial_state: '现有实现', action: '调用 markRead(空字符串)',
-        expected_result: '返回 true', close_condition: '按空字符串实际返回值判定' };
+        expected_result: '返回 true', close_condition: `按空字符串实际返回值判定，${misread}。`, source_requirements: [userCondition, unlocated] };
+      const correction = { ...item, expectation: 0, source_anchor: userCondition, reason: '本条原文只要求核验返回值。',
+        close_condition: '按空字符串实际返回值判定', source_requirements: userCondition, misread_condition: misread };
       const evidence = `${SOURCE_DIR}/InboxStore.ets#return id.length > 0;`;
       const runtime = new runtimeModule.GoalPhaseRuntime({
         args: ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id],
         executor: { async execute(context) {
           calls.push(context.phase);
           assert.equal(context.executionRole, 'verifier');
-          const result = context.phase === 'initial-design-expectations' ? { items: [item], interpretations: [] }
-            : { tools: [], results: [{ expectation: 0, status: 'counterexample', actual: '空字符串的 length 是 0，该表达式返回 false', evidence: [evidence] }] };
           assert(['initial-design-expectations', 'work-unit-verifier'].includes(context.phase));
+          let result: object;
+          if (context.phase === 'initial-design-expectations') result = { items: [item], interpretations: [] };
+          else if (calls.length === 2) {
+            assert(context.instruction?.includes(`独立预期 0：原件 ${sourceFile} 中找不到`));
+            assert(context.instruction?.includes(unlocated));
+            const material = context.workInput!.material.segments.at(-1) as { expectations: Array<{ source_requirements?: string[] }> };
+            assert.deepEqual(material.expectations[0].source_requirements, [userCondition]);
+            result = { tools: [], corrections: [correction] };
+          } else {
+            assert.equal(calls.length, 3);
+            assert(!context.instruction?.includes(unlocated));
+            const material = context.workInput!.material.segments.at(-1) as { expectations: Array<{ close_condition: string }> };
+            assert.equal(material.expectations[0].close_condition, correction.close_condition);
+            result = { results: [{ expectation: 0, status: 'counterexample', actual: '空字符串的 length 是 0，该表达式返回 false', evidence: [evidence] }] };
+          }
           return { phase: context.phase, status: 'passed', exitCode: 0, stderr: '', command: 'verify-existing fixture',
             provider_session_id: 'independent-native', readonly_enforced: true,
             stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native', result: JSON.stringify(result) }) };
@@ -209,13 +262,71 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       const verified = await withRuntimeTest({ root: projectRoot }, () => runtime.run());
       assert.equal(verified, 0, fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').split('\n').filter(line => line.includes('phase_write_violation')).join('\n')
         || JSON.stringify(projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest })));
-      assert.deepEqual(calls, ['initial-design-expectations', 'work-unit-verifier']);
+      assert.deepEqual(calls, ['initial-design-expectations', 'work-unit-verifier', 'work-unit-verifier']);
       const view = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       assert.equal(view.completion_target, 'verification');
       assert.equal(view.complete, false);
+      const report = fs.readFileSync(path.join(runDir, 'goal-report.md'), 'utf8');
+      assert.match(report, /状态：核验已完成/);
+      assert.match(report, /独立结论：满足 0 项，反例 1 项，缺证 0 项/);
+      assert.match(report, /独立预期 0（反例）[\s\S]*返回 false/);
       assert(!fs.existsSync(componentBlueprintPath(projectRoot, feature)));
       assert.equal(await withRuntimeTest({ root: projectRoot }, () => runtime.run()), 0);
-      assert.equal(calls.length, 2);
+      assert.equal(calls.length, 3);
+    }, 'generic');
+  },
+}, {
+  name: 'public verification retains a counterexample and puts an author-only observation back at the authorization boundary',
+  async run() {
+    const { GoalPhaseRuntime } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+    const { loadGoalRunManifestFromRun } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+    await withProject(async ({ root, frameworkRoot, feature, ...project }) => {
+      const sourceFile = 'doc/verify.md';
+      fs.writeFileSync(path.join(root, sourceFile), '只核验已有实现。空 id 应返回 true，另需取得持久化值的观察。');
+      const prepared = publicCli({ ...project, root, frameworkRoot, feature }, 'goal-mode-entry', [
+        '--prepare-run', '--run-mode', 'attended', '--adapter', 'claude', '--requirement-file', sourceFile,
+        '--completion-target', 'verification', '--requested-phases', 'review',
+      ]);
+      const manifest = loadGoalRunManifestFromRun(root, prepared.run_id, { feature });
+      const runDir = path.resolve(root, manifest.report_dir);
+      const calls: string[] = [];
+      const item = { source_ref: sourceFile, initial_state: '现有实现', action: '调用 markRead(空字符串)',
+        expected_result: '返回 true', close_condition: '按空字符串实际返回值判定' };
+      const runtime = new GoalPhaseRuntime({
+        args: ['--project-root', root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id],
+        executor: { async execute(context) {
+          calls.push(context.phase);
+          assert.equal(context.executionRole, 'verifier');
+          const result = context.phase === 'initial-design-expectations'
+            ? { items: [item, { ...item, action: '核对保存后的持久化值', expected_result: '能取得持久化值', close_condition: '取得实际保存值' }], interpretations: [] }
+            : { results: [{ expectation: 0, status: 'counterexample', actual: '空字符串返回 false', evidence: [`${SOURCE_DIR}/InboxStore.ets#return id.length > 0;`] },
+              { expectation: 1, status: 'missing_evidence', actual: '现有原件没有保存后的值，缺少能读回该值的断言', evidence: [], author_action: true }] };
+          return { phase: context.phase, status: 'passed', exitCode: 0, stderr: '', command: 'verify-existing fixture',
+            provider_session_id: 'independent-native', readonly_enforced: true,
+            stdout: JSON.stringify({ type: 'result', subtype: 'success', session_id: 'independent-native', result: JSON.stringify(result) }) };
+        } },
+      });
+      assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 1);
+      assert.deepEqual(calls, ['initial-design-expectations', 'work-unit-verifier']);
+      const report = JSON.parse(fs.readFileSync(path.join(runDir, 'goal-report.json'), 'utf8'));
+      assert.equal(report.status, 'HALTED');
+      assert.equal(report.complete, false);
+      assert.equal(report.current_disposition.verificationComplete, false);
+      assert.equal(report.recovery.run_wait_kind, 'human');
+      assert.deepEqual(report.current_disposition.workUnitResults.map((row: { status: string }) => row.status), ['counterexample', 'missing_evidence']);
+      const markdown = fs.readFileSync(path.join(runDir, 'goal-report.md'), 'utf8');
+      assert.match(markdown, /负责方 原授权方/);
+      assert.match(markdown, /独立预期 1（缺证）[\s\S]*缺少能读回该值的断言/);
+      const { readInitialDesignPresentation } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+      const { loadAuthoritativeEvents } = require('../../scripts/utils/goal-runner-phase') as typeof import('../../scripts/utils/goal-runner-phase');
+      const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+      const stop = [...events].reverse().find(event => event.type === 'run_end');
+      assert(stop);
+      const sourceDetail = '已取得本单原件。原用户请求到取材为止。';
+      const presentation = readInitialDesignPresentation(root, feature, manifest.run_id, report.current_disposition.candidateSha256,
+        events.map(event => event === stop ? { ...stop, error: sourceDetail, halt_guidance: sourceDetail } : event));
+      assert.equal(presentation?.wait?.causes[0].detail, sourceDetail);
+      assert.notEqual(presentation?.wait?.causes[0].step, '核验授权');
     }, 'generic');
   },
 }, {

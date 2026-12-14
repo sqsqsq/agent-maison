@@ -487,9 +487,10 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         readinessCalls++;
         return { ok: false, errors: [{ message: 'fixture stopped before device execution' }] };
       }, restores);
-      const check = async (params: unknown, identity: { bundle: string; page_name?: string } = projectApp, installedBundle?: string) => {
+      const check = async (params: unknown, identity: { bundle: unknown; page_name?: unknown } = projectApp, installedBundle?: string, withStop = true) => {
         const tool = { operation: 'testing' as const, device_plan: [{ id: 'TC-1', expected: 'Reach the expected screen', acceptance: [], steps: [
-          { stop_app: { bundle: identity.bundle } }, { start_app: { ...identity, params } }, { wait_for: { by_id: 'ready' } },
+          ...(withStop ? [{ stop_app: { bundle: identity.bundle } }] : []),
+          { start_app: { ...identity, params } }, { wait_for: { by_id: 'ready' } },
         ] }] };
         const plan = renderRequestDevicePlan(tool.device_plan);
         fs.writeFileSync(f.ctx.request.inputs.test_plan, plan);
@@ -530,6 +531,19 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.match(wrongBundle.selected.join('\n'), /预启不一致/);
       assert.equal(wrongBundle.resolved.state, 'invalid');
       assert.match(wrongBundle.nativeResult?.details ?? '', /预启不一致/);
+      const rawBundle = 'invalid-bundle-payload';
+      const rawParam = 'invalid-param-payload';
+      const orphan = await check(`--ps fixture sample ${rawParam}`, { bundle: { unexpected: rawBundle }, page_name: projectApp.page_name }, installedApp.bundle, false);
+      assert(orphan.resolved.state === 'invalid');
+      assert.equal(orphan.nativeResult?.status, 'FAIL');
+      const expectedIdentity = JSON.stringify(`bundle=${JSON.stringify(installedApp.bundle)}、page_name=${JSON.stringify(installedApp.page_name)}`).slice(1, -1);
+      for (const detail of [orphan.selected.join('\n'), orphan.resolved.detail ?? '', orphan.nativeResult?.details ?? '']) {
+        assert.match(detail, /start_app\.params/);
+        assert.match(detail, /start_app 必须紧跟在首步 stop_app 后/);
+        assert.match(detail, /预启不一致.*start_app\.bundle.*start_app\.page_name/);
+        assert(detail.includes(expectedIdentity), detail);
+        assert(!detail.includes(rawBundle) && !detail.includes(rawParam), detail);
+      }
       assert.equal(readinessCalls, 0);
       for (const valid of [await check('--ps fixture sample'), await check(undefined, installedApp, installedApp.bundle)]) {
         assert.deepEqual(valid.selected, []);

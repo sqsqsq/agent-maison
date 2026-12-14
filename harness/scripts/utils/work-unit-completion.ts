@@ -23,7 +23,8 @@ import { resolveArtifact, resolveToolScreenshot, SCREEN_ARTIFACT_KINDS } from '.
 import { reduceCase } from './hylyre-crossrow-verifier';
 import { loadHylyreOutputSchema } from './hylyre-contract-schema';
 import { validateLiteSchema } from './lite-json-schema';
-import type { ArtifactRefV1, CaseResultV1 } from './hylyre-result-protocol';
+import type { ArtifactRefV1, CaseResultV1, StepResultV1 } from './hylyre-result-protocol';
+import { lastScreenAction } from '../../../profiles/hmos-app/harness/native-request-steps';
 import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, sourcesForIssuedUserBindings, type ContinuationImpact, type ExpectationCorrection, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
@@ -363,7 +364,7 @@ function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
       ? owner : 'unassigned');
   }
   for (const index of repeated) owners.set(index, 'unassigned');
-  return { expectations, owners, units, applied, corrections, sources: expected?.sources ?? [],
+  return { expectations, owners, units, applied, corrections, sources: expected?.sources ?? [], conditionProblems: expected?.conditionProblems,
     pendingUserSources: comparison ? comparison.pendingUserSources ?? [] : expected?.pendingUserSources ?? [],
     continuationImpacts: comparison?.continuationImpacts ?? [],
     verifierSession: comparison?.providerSessionId ?? expected?.providerSessionId };
@@ -385,7 +386,7 @@ export function readWorkUnitExpectations(projectRoot: string, feature: string, r
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     return { ...resolveWorkUnitCriteria(numbers.map(number => current.expectations[number]), numbers, current.sources,
       readWorkUnitJudgments(manifest, eventsForRun(runDir), runDir), current.applied, current.corrections, current.verifierSession,
-      current.pendingUserSources, current.continuationImpacts),
+      current.pendingUserSources, current.continuationImpacts, current.conditionProblems),
       missing: identity && !numbers.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
   } catch (error) {
     return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: [String(error)] };
@@ -453,7 +454,49 @@ export function readCurrentWorkUnitTools(projectRoot: string, feature: string, r
 
 interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1 }
 type DeviceScreenshot = HandoffReference & { caseId: string };
-type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original?: true; screen?: 'before' | 'after' | 'failed_action' };
+type DeviceCaseTiming = { steps: readonly StepResultV1[]; lastAction?: number };
+type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original?: true;
+  screen?: 'before' | 'after' | 'failed_action'; timing?: DeviceCaseTiming };
+
+/** The locator names the exact recorded step, using the original JSON Pointer syntax. */
+function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): StepResultV1 | undefined {
+  if (!record?.original || !record.timing) return;
+  const pointer = reference.slice(reference.indexOf('#') + 1);
+  const index = /^\/steps\/(0|[1-9]\d*)(?:\/|$)/u.exec(pointer)?.[1];
+  const step = index === undefined ? undefined : record.timing.steps[Number(index)];
+  return step?.index === Number(index) ? step : undefined;
+}
+
+type DeviceEvidenceTiming = { ref: string; device?: DeviceCaseFile; step?: StepResultV1; index: number };
+
+function isDeviceScreenAction(step?: StepResultV1): boolean {
+  return step?.role === 'action' && !!lastScreenAction([{ [step.kind]: {} }]);
+}
+
+function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonly T[], counterexample: boolean) {
+  const screens = observed.filter(item => item.device?.screen);
+  const aligns = (screen: T, item: T) => {
+    const timing = screen.device?.timing;
+    if (!timing || item.index !== screen.index || item.device?.timing !== timing || !item.step) return false;
+    // The end screen was captured after the reached steps of this case.
+    if (screen.device?.screen !== 'before') return true;
+    const before = timing.lastAction;
+    if (before === undefined) return false;
+    const step = item.step.index + 1;
+    // A front screen at the attempted operation can show why the action failed.
+    return step < before || step === before && counterexample && item.step.outcome.status === 'failed';
+  };
+  const usable = screens.filter(screen => screen.device?.screen === 'after'
+    || screen.device?.screen === 'before' && (counterexample || observed.some(item =>
+      isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed' && aligns(screen, item))));
+  const unmatched = observed.filter(item => {
+    const step = item.step;
+    if (!step) return false;
+    return step.device_session !== true || step.outcome.status !== 'passed' && !(counterexample && step.outcome.status === 'failed')
+      || screens.length > 0 && !screens.some(screen => aligns(screen, item));
+  }).map(item => item.ref);
+  return { usable, unmatched };
+}
 
 function readableToolObservations(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
   return new Set(tool.observations?.filter(ref => fileMatches(projectRoot, ref)).map(ref => ref.path));
@@ -606,8 +649,10 @@ function deviceCaseFiles(projectRoot: string, tool: WorkUnitToolObservation): Ma
         && lastStep.device_session === true && lastStep.outcome.status === 'passed';
       const captures = caseRef && actual ? nativeStepCaptureFiles(projectRoot, check, caseRef.path, actual, observations, lastAction) : [];
       const files = [...check.affected_files ?? [], ...captures];
+      const timing = caseRef && actual ? { steps: actual.steps,
+        lastAction: lastAction !== undefined && lastStep?.index === lastAction - 1 ? lastAction : undefined } : undefined;
       return files.map(file => [file, { caseId, status: check.status, ...(actual && file === caseFile ? { original: true as const } : {}),
-        screen: facts?.before?.includes(file) ? 'before'
+        timing, screen: facts?.before?.includes(file) ? 'before'
         : actual && facts?.after?.includes(file) ? lastActionPassed ? 'after' : 'failed_action' : undefined }] as const);
     }));
   } catch { return new Map(); }
@@ -815,8 +860,8 @@ function readWorkUnitJudgments(manifest: GoalRunManifest, events: readonly WorkU
 
 function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: number[], sources: RequestSource[], judgments: WorkUnitJudgment[],
   applied: Set<string>, designCorrections: readonly ExpectationCorrection[], verifierSession?: string, pendingUserSources: readonly string[] = [],
-  continuationImpacts: readonly ContinuationImpact[] = []) {
-  const { readExpectationCorrections, applyExpectationCorrections, changedCorrectionBasis } =
+  continuationImpacts: readonly ContinuationImpact[] = [], conditionProblems?: ReadonlyMap<number, string>) {
+  const { readExpectationCorrections, applyExpectationCorrections, changedCorrectionBasis, remainingExpectationConditionProblems } =
     require('./independent-request-observations') as typeof import('./independent-request-observations');
   const correctedAt = new Map<number, number>();
   const accepted = designCorrections.filter(item => numbers.includes(item.expectation));
@@ -859,7 +904,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
       }
       if (repeated.has(number) || !rejectedCorrections.has(number)) continue;
       const issued = material.expectations![supplied.indexOf(number)];
-      const change = issued && changedCorrectionBasis(issued, row);
+      const change = issued && changedCorrectionBasis(issued, row, visible);
       if (change) rejectedBases.set(number, [...rejectedBases.get(number) ?? [], ...change.omitted]);
     }
     const selectedOperations = selectedWorkUnitToolRows(reply?.tools).map(tool => tool.operation);
@@ -871,6 +916,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
   });
   const corrections = [...new Map(accepted.map(item => [item.expectation, item])).values()];
   return { expectations, numbers, sources, verifierSession, correctedAt, corrections, judgments: returns, pendingUserSources,
+    conditionProblems: remainingExpectationConditionProblems(conditionProblems, accepted),
     continuationImpacts: continuationImpacts.filter(impact => !pendingUserSources.includes(impact.source_ref)
       && !accepted.some(item => item.fromContinuation && item.source_ref === impact.source_ref
         && !impact.affected_expectations.includes(item.expectation))) };
@@ -1091,31 +1137,37 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           if (typeof reference !== 'string') return [];
           const file = reference.split('#', 1)[0].replace(/\\/g, '/');
           const related = toolOriginals.flatMap(({ fact, cases, files, originals, screenshots }) => {
-            const screen = cases.get(file)?.screen;
+            const device = cases.get(file);
+            const step = deviceStepAt(reference, device);
             // A later assertion can fail after the recorded action has already succeeded.
             const found = readsMixedUtPass(fact.tool) ? namedUtPassAt(projectRoot, reference, files)
-              : observationAt(projectRoot, reference, needsDeviceFacts && screen ? originals : files, true, screenshots);
-            return found ? [{ ...found, index: fact.index, operation: fact.tool.operation, screen, author: fact.author }] : [];
+              : observationAt(projectRoot, reference, device?.screen || step ? originals : files, true, screenshots);
+            return found ? [{ ...found, index: fact.index, operation: fact.tool.operation, device, step, author: fact.author }] : [];
           });
           if (related.length || !canUseSource || originalsByPath.has(file)) return related;
           const source = observationAt(projectRoot, reference, files);
-          return source ? [{ ...source, index: -1, operation: undefined, screen: undefined, author: false }] : [];
+          return source ? [{ ...source, index: -1, operation: undefined, device: undefined, step: undefined, author: false }] : [];
         });
         const observed = observationsByReference.flat();
-        const after = observed.filter(item => item.screen === 'after');
+        const { usable: postActionScreens, unmatched } = actionRelativeScreens(observed, row.status === 'counterexample');
+        const ut = observed.some(item => item.operation === 'ut');
+        const hasBefore = observed.some(item => item.device?.screen === 'before');
+        const temporalGap = row.status !== 'missing_evidence' && (unmatched.length
+          ? `所引画面时点不能核对这些步骤，请核对同用例实际执行和采集时点：${unmatched.join('、')}`
+          : row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut
+            ? '只引了动作之前那屏，缺同用例中与该时点对应的已执行较早操作定位' : undefined);
         const unreadHints = references.filter((_reference, at) => !observationsByReference[at].length).map(String);
         const onlyUtSource = row.status === 'satisfied' && (citesUtResult || material.required_operations?.includes('ut'))
           && observed.length > 0 && observed.every(item => item.operation === undefined
             && (utTestIssuedAt.get(item.ref.split('#', 1)[0].replace(/\\/g, '/')) ?? Infinity) < index);
-        const gapReason = correctionGap || (onlyUtSource ? '只引了测试源码，缺可定位的逐例实跑原件' : undefined) || needsDeviceFacts && (
-          imageSource && !after.some(item => /\.png$/iu.test(item.ref.split('#', 1)[0])) ? '参考图来源缺之后截图'
-          : after.length || observed.some(item => item.operation === 'ut') ? undefined
-          : observed.some(item => item.screen === 'failed_action') ? '所引用例的最后一个操作没有执行成功'
-          : observed.some(item => item.screen === 'before') ? '只引了动作之前那屏'
+        const gapReason = correctionGap || temporalGap || (onlyUtSource ? '只引了测试源码，缺可定位的逐例实跑原件' : undefined) || needsDeviceFacts && (
+          imageSource && !postActionScreens.some(item => /\.png$/iu.test(item.ref.split('#', 1)[0])) ? '参考图来源缺之后截图'
+          : postActionScreens.length || ut ? undefined
+          : observed.some(item => item.device?.screen === 'failed_action') ? '所引用例的最后一个操作没有执行成功'
           : unreadHints.length ? `引用位置读不回：${unreadHints.join('；')}`
           : observed.length && observed.every(item => item.index === -1) ? '只引了源码，缺当前候选上执行过的原件'
           : '缺当前候选上的动作后画面或实跑断言原件');
-        return { observed, after, unreadHints, gapReason };
+        return { observed, postActionScreens, unreadHints, gapReason, temporalGap };
       };
       const evidenceTools = needsDeviceFacts ? historicalTools : tools;
       const readback = readBack(evidenceTools);
@@ -1129,7 +1181,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             evidence: evidencePaths(historical.observed) });
         } else if (historical.observed.length || row.author_action) previousGaps.delete(number);
       }
-      const { observed, after, unreadHints, gapReason } = readback;
+      const { observed, postActionScreens, unreadHints, gapReason, temporalGap } = readback;
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
       const observations = [...new Map(observed.map(({ ref, value }) => [ref, { ref, value }])).values()]
         .sort((left, right) => left.ref.localeCompare(right.ref));
@@ -1241,9 +1293,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? [],
           ...(withdrawnBasis ? { withdrawnSatisfaction: true as const } : {}), result: {
           ...missingEvidence(current, [row.status === 'missing_evidence' ? row.actual
-            : claimed ? `${row.actual}\n原件定位未能读回：${unread.join('；') || '未给出原件'}`
+            : claimed ? `${row.actual}\n${temporalGap || `原件定位未能读回：${unread.join('；') || '未给出原件'}`}`
             : missingDetail, expiry].filter(Boolean).join('\n')),
-          ...(row.status === 'missing_evidence' && judgingCurrentCandidate ? { evidence: evidencePaths(observed) } : {}),
+          ...((row.status === 'missing_evidence' || temporalGap || gapReason && postActionScreens.length) && judgingCurrentCandidate
+            ? { evidence: evidencePaths(observed) } : {}),
           ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
         continue;
@@ -1252,7 +1305,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       if (wholeCurrent) wholeJudgment = true;
       if (coversUserBasis) answeredOnUserBasis.add(number);
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
-        candidate: material.candidate_sha256, judgedAt: index, postActionScreen: after.length > 0, authorOriginal: observed.some(item => item.author),
+        candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
         superseded, failedSource: row.status === 'counterexample' && Array.isArray(row.source_requirements)
           && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item)),
@@ -1358,6 +1411,9 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   if (inputEvents.corruptLines.length) throw new Error('当前 run 的原始事件不可读取');
   const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
   const origin = originalDeliveryForManifest(projectRoot, manifest);
+  const { initialDesignVerificationOnly } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+  const verificationOnly = !!origin && initialDesignVerificationOnly(origin);
+  const verifier = 'work-unit-verifier';
   const problems: CurrentDispositionProblem[] = [];
   let candidate: string | undefined;
   let results: WorkUnitEvidenceResult[] = [];
@@ -1441,7 +1497,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       verificationComplete = true;
       for (const operation of applicable) {
         const current = tools.filter(tool => tool.operation === operation).at(-1);
-        if (!current?.successful) problems.push(missingProblem(current?.detail ?? `缺当前候选的 ${operation} 实际检查`));
+        if (!current?.successful) problems.push(missingProblem(current?.detail ?? `缺当前候选的 ${operation} 实际检查`,
+          verificationOnly ? operation : undefined));
         if (!current?.successful && !current?.conclusive_failure) verificationComplete = false;
       }
     } catch (error) { problems.push(missingProblem(String(error))); }
@@ -1466,16 +1523,27 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       if (observed.ownerInvestigating) problems.push(missingProblem('负责人仍在调查或等待所请工具的反馈，当前候选尚未交验。'));
       if (observed.missingWholeVerification) problems.push(missingProblem('当前候选尚缺覆盖本单元全部承诺的独立核验及适用通读。'));
       if (observed.pendingUserSources.length) problems.push(missingProblem(`当前独立判词尚未核对原请求用户补充：${observed.pendingUserSources.join('、')}`));
-      problems.push(...observed.missingOperations.map(operation => missingProblem(`缺当前候选的 ${operation} 实际检查`)));
+      problems.push(...observed.missingOperations.map(operation => missingProblem(`缺当前候选的 ${operation} 实际检查`,
+        verificationOnly ? operation : undefined)));
     } catch (error) {
       results = inputs.expectations.map(item => missingEvidence(item, String(error)));
       if (!results.length) problems.push(missingProblem(String(error)));
     }
     problems.push(...results.flatMap(result => problemFor(result)));
   }
+  // The result can block product completion even when this request has no owner authorized to repair it.
+  const evidenceProblems = verificationOnly ? problems.map((problem): CurrentDispositionProblem => {
+    if (problem.id === 'open_finding') {
+      const { owner: _repairOwner, ...finding } = problem;
+      return { ...finding, phase: verifier, action: 'disclose' };
+    }
+    return problem.id === 'required_check_conclusion'
+      ? { ...problem, phase: problem.phase === 'construction' ? verifier : problem.phase, action: 'verify', owner: verifier }
+      : problem;
+  }) : problems;
   const writeConflicts = phaseWriteConflictProblems(projectRoot, events, { feature, runId });
-  problems.push(...writeConflicts);
-  return { ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: problems }), runId,
+  return { ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [],
+    additionalProblems: [...evidenceProblems, ...writeConflicts] }), runId,
     ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns } : {}),
     ...(combinationResults ? { combinationResults } : {}), ...quality, workUnitResults: results,
     ...(satisfiedWithoutPostActionScreen?.length ? { satisfiedWithoutPostActionScreen } : {}),

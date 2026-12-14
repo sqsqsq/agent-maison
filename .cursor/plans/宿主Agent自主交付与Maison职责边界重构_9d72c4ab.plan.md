@@ -36,6 +36,18 @@ todos:
   - id: verify-repository
     content: 按 §5 检查真实消费路径、跨次恢复与反向用例，根全量、同包校验和消费者冒烟。
     status: completed
+  - id: candidate-commitments
+    content: 保留完整原话和授权。签发只针对可在候选上验证的用户结果，运行方式由执行侧遵守，收尾汇报由交付侧负责。核对混合请求、产品本身生成报告和运行结束后汇报的区别，验证完成不依赖自己的结束记录。
+    status: completed
+  - id: verification-number-readback
+    content: 主动核验接受无歧义的十进制编号字符串，与数字沿用相同的范围和去重规则。类型错误与编号越界分别如实反馈。
+    status: completed
+  - id: verification-feedback-return
+    content: 只核验时，把新的可处理拒收原因和原件位置交回独立方。已有一次补证不遮住新反馈，同一事实反复交回不得空转，授权、时限和候选绑定继续有效。
+    status: completed
+  - id: verification-only-outcome
+    content: 在只核验的真实出口区分已核实反例、可补观察和确因条件受限的缺证。无施工授权不派返修，不等待无权处理的一方。核验结束不替代产品通过，必要核验未完成要交代原因。
+    status: completed
   - id: known-defect-candidate-round
     content: 承接 6766f16d 同名待办，依 §6 在同包已知候选上验发现、返修、复验和回归。未满足条件不标完成。
     status: in_progress

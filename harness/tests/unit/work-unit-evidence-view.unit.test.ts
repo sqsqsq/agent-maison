@@ -132,6 +132,8 @@ export function runAll() {
           conclusive_failure: true, detail: '已交回部分用例', observations: originals,
           evidence: [write(report, JSON.stringify({ checks: [a, b, stop, early, unknown] }), false), ...originals] };
         const view = renderToolEvidence([tool], projectRoot);
+        assert.match(view, /同用例画面和对应实跑步骤（case-result\.json#\/steps\/N，N 从 0 开始）/u);
+        assert.match(view, /画面只显示该时点的状态。要判定某次操作造成的变化，需有能区分变化的原件/u);
         const fromA = view.slice(view.indexOf('PAIR-A 已到达'), view.indexOf('PAIR-B 已到达'));
         const fromB = view.slice(view.indexOf('PAIR-B 已到达'), view.indexOf('STOP 已到达'));
         const stopped = view.slice(view.indexOf('STOP 已到达'), view.indexOf('EARLY 缺'));

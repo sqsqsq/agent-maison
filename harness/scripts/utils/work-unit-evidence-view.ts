@@ -97,6 +97,7 @@ function observationLabel(step: StepResultV1): string | undefined {
     const { before, after } = observation.facts ?? {};
     if (typeof before === 'boolean' && typeof after === 'boolean') return `set_checked 读到 checked ${before} → ${after}`;
   }
+  if (observation.performed === true) return `${step.kind} 已执行`;
 }
 
 function deviceComparison(comparison: NonNullable<DeviceCaseDetails['request_device_screen_facts']>['comparison'],
@@ -197,7 +198,7 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
       ...(comparison ? [`两屏对照 ${comparison}。详见 #/checks/${checkIndex}/structured/request_device_screen_facts/comparison`] : []),
     ];
   });
-  return cases.length ? [`设备用例索引 ${reportPath}。原件名相对于各例目录，#/checks 指设备报告。#n 指 case-result.json 的 /steps/(n-1)，其他未采集的时点无画面。`, ...cases] : [];
+  return cases.length ? [`设备用例索引 ${reportPath}。原件名相对于各例目录，#/checks 指设备报告。#n 指 case-result.json 的 /steps/(n-1)。用前屏判满足时，同时引用同用例画面和对应实跑步骤（case-result.json#/steps/N，N 从 0 开始）。前屏可直接引用来报告当时可见的反例。若同时引用该次失败步骤，请说明实际失败。末屏是用例结束时点，可与同例更早实跑步骤一起引用。画面只显示该时点的状态。要判定某次操作造成的变化，需有能区分变化的原件。后续或未执行的操作、未采集的时点仍需另证。`, ...cases] : [];
 }
 
 export function renderToolEvidence(tools: readonly WorkUnitToolObservation[], projectRoot?: string): string {

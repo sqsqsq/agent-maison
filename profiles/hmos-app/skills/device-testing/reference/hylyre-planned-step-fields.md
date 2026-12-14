@@ -11,7 +11,7 @@
 
 根键清单说明 Hylyre 支持的语法。实际执行受原请求授权约束。工作单元自查和独立核验的设备计划会拒绝 `shell`、`clear_app` 和 `uninstall`。
 
-即席 steps-file 由入口启动应用，步骤中禁止 `start_app`。具名测试需要复位时，可在用例第 1、2 步写唯一一组直接根键 `stop_app`、`start_app`。两步的 `bundle` 和启动的 `page_name` 必须与框架预启身份一致。身份无法从宿主配置或已有记录核实时，省略复位前奏。
+即席 steps-file 由入口启动应用，步骤中禁止 `start_app`。具名测试需要复位时，可在用例第 1、2 步写唯一一组直接根键 `stop_app`、`start_app`。两步的 `bundle` 和启动的 `page_name` 必须与框架预启身份一致。首步单写 `start_app` 时，预检会一并指出配对、身份和参数问题中实际存在的各项，并给出已解析的 `bundle` 和 `page_name`。身份无法从宿主配置或已有记录核实时，省略复位前奏。
 
 `start_app` 只接受 `bundle`、`page_name`、`params`、`wait_time`，含其他字段的用例会被预检拒绝。`wait_time` 可省略，默认 1 秒。`params` 可省略或填空字符串。非空时只允许一组 `--ps 键 值`，键为 1–64 个 ASCII 字母、数字或下划线且首字符为字母或下划线，值为 1–64 个 ASCII 字母、数字、下划线或连字符。两处分隔各用一个空格。
 

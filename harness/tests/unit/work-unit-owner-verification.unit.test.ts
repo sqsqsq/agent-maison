@@ -34,7 +34,7 @@ async function exercise(body: (room: {
   events(): ReturnType<typeof loadAuthoritativeEvents>;
   calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }>;
   acceptContinuation(source: RequestSource, impact?: number[] | 'unclassified'): void;
-}) => Promise<void>, answers: Array<{ reply: object; handoff?: boolean; sourceAfter?: string }>, allowCompile = false) {
+}) => Promise<void>, answers: Array<{ reply: object; handoff?: boolean; sourceAfter?: string }>, allowCompile = false, verifyOnly = false) {
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-owner-verification-')));
   const original = observations.readIndependentRequestExpectations;
   const originalComparison = observations.readIndependentDesignComparison;
@@ -58,7 +58,7 @@ async function exercise(body: (room: {
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
     const run = () => runWorkUnitConstruction({
       projectRoot, frameworkRoot: resolveProbeFrameworkRoot(projectRoot), runDir: fixture.dir, feature: fixture.feature, runId: fixture.runId,
-      source, design: '', writeScope: 'src', allowAuthor: true, allowRepair: true, requestedTools: [],
+      source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools: [],
       allowedTools: allowCompile ? ['compile'] : [], history: events,
       emit: fixture.emit,
       invoke: async (label, prompt, material, previousSession) => {
@@ -125,13 +125,15 @@ export function runAll() {
       const returned = calls[2].material.feedback as WorkUnitEvidenceResult[];
       assert.deepEqual(returned.map(row => row.status), ['satisfied', 'missing_evidence']);
       assert.match(calls[2].prompt, /独立预期 0 · 满足[\s\S]*src\/main\/index.ts#L1/);
-      assert.match(calls[2].prompt, /99 不属于当前工作单元/);
+      assert.match(calls[2].prompt, /"99" 不属于当前工作单元/);
+      assert.match(calls[2].prompt, /"00" 须为整数或标准十进制编号字符串/);
+      assert.match(calls[2].prompt, /"0\\n" 须为整数或标准十进制编号字符串/);
       assert.equal(current()?.completionEligible, true);
       assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['satisfied', 'satisfied']);
       assert(Object.values(current()?.judgmentIssues ?? {}).flat().includes('本次独立判词漏答的原承诺编号：0。'));
       assert.equal(events().filter(event => event.type === 'work_unit_evidence').length, 2);
     }, [
-      { reply: { verify: [0, 99] } },
+      { reply: { verify: ['0', 0, '99', '00', '0\n', '+1', '1e0', 1.5] } },
       { reply: { results: [satisfied(0), satisfied(1)] }, handoff: true },
       { reply: { deliver: true } },
       { reply: { results: [satisfied(1)] } },
@@ -324,6 +326,57 @@ export function runAll() {
       ], true);
     },
   }, {
+    name: 'verification-only returns a newly rejected original and ends with the preserved counterexample when it is corrected',
+    run: () => exercise(async ({ run, current, calls }) => {
+      assert.equal((await run()).status, 'handoff');
+      const outcome = await run();
+      assert.equal(outcome.status, 'verified');
+      assert.match(outcome.detail, /满足 1 项[\s\S]*反例 1 项/);
+      assert.deepEqual(calls.map(call => call.label), Array(3).fill('work-unit-verifier'));
+      assert.equal(calls[2].previousSession, 'verifier-native-session');
+      assert.match(calls[2].prompt, /work-unit-verifier-i2\/construction-output\.txt[\s\S]*独立预期 1 的满足未采信[\s\S]*missing-first\.json/);
+      assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'satisfied']);
+      assert.equal(current()?.completionEligible, false);
+    }, [
+      { reply: { results: [{ ...satisfied(0), status: 'counterexample' },
+        { expectation: 1, status: 'missing_evidence', actual: '读回值尚不可核对', evidence: [] }] } },
+      { reply: { results: [{ ...satisfied(1), evidence: ['reports/missing-first.json#/observation'] }] } },
+      { reply: { results: [satisfied(1)] }, handoff: true },
+    ], false, true),
+  }, {
+    name: 'verification-only stops when the same rejection is repeated with a different citation path',
+    run: () => exercise(async ({ run, current, calls }) => {
+      const outcome = await run();
+      assert.equal(outcome.status, 'wait');
+      assert.match(outcome.detail, /反例 1 项[\s\S]*缺证 1 项[\s\S]*missing-later\.json/);
+      assert.equal(calls.length, 3);
+      assert.match(calls[2].prompt, /work-unit-verifier-i2\/construction-output\.txt[\s\S]*missing-first\.json/);
+      assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'missing_evidence']);
+      assert.equal((await run()).status, 'wait');
+      assert.equal(calls.length, 3);
+    }, [
+      { reply: { results: [{ ...satisfied(0), status: 'counterexample' },
+        { expectation: 1, status: 'missing_evidence', actual: '读回值尚不可核对', evidence: [] }] } },
+      { reply: { results: [{ ...satisfied(1), evidence: ['reports/missing-first.json#/observation'] }] } },
+      { reply: { results: [{ ...satisfied(1), evidence: ['reports/missing-later.json#/observation'] }] } },
+    ], false, true),
+  }, {
+    name: 'verification-only stops when repeated rejected corrections change only the unsupported quotation',
+    run: () => {
+      const reply = (source_anchor: string) => ({
+        results: [{ ...satisfied(0), status: 'counterexample' },
+          { expectation: 1, status: 'missing_evidence', actual: '读回值尚不可核对', evidence: [] }],
+        corrections: [{ ...promises[1], expectation: 1, source_anchor, reason: '按原请求订正', close_condition: '读回原值时取得实证' }],
+      });
+      return exercise(async ({ run, current, calls }) => {
+        const outcome = await run();
+        assert.equal(outcome.status, 'wait');
+        assert.equal(calls.length, 2, 'changing the unsupported quote provides no new evidence');
+        assert.match(calls[1].prompt, /独立预期 1 的订正未采信[\s\S]*找不到锚点[\s\S]*未出现的引语/);
+        assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'missing_evidence']);
+      }, ['未出现的引语', '「未出现的引语」', '未出现的另一段引语', '另一段误引'].map(anchor => ({ reply: reply(anchor) })), false, true);
+    },
+  }, {
     name: 'a complete optional judgment stays in the investigation until the owner submits it',
     run: () => exercise(async ({ run, current, calls }) => {
       assert.equal((await run()).status, 'handoff');
@@ -349,7 +402,7 @@ export function runAll() {
     }, [
       { reply: { verify: 'all' } },
       { reply: { results: [satisfied(0), satisfied(1)] } },
-      { reply: { challenge: [{ expectation: 0, reason: 'wrong page', evidence: [`${sourceFile}#L1`] }] } },
+      { reply: { challenge: [{ expectation: '0', reason: 'wrong page', evidence: [`${sourceFile}#L1`] }] } },
       { reply: { results: [{ expectation: 0, status: 'missing_evidence', actual: 'no page observation', evidence: [] }] }, handoff: true },
       { reply: { deliver: false }, handoff: true },
     ]),

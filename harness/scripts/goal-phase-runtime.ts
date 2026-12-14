@@ -4158,7 +4158,7 @@ ${handback}` : instruction,
     if (result.status === 'handoff' || result.status === 'transferred') { runConcluded = true; return 3; }
     // A single result's author revises derived design itself (plan 0dad87e7 §4.1); only CU children return design work.
     if (result.status === 'wait') return stop(result.noProgress ? 'no_progress_guard' : 'executor_waiting', result.detail,
-      { run_disposition: 'WAITING', run_wait_kind: 'external' });
+      { run_disposition: 'WAITING', run_wait_kind: result.waitKind ?? 'external' });
     const pendingPublication = result.status === 'verified' ? undefined : await finalizePublication?.();
     if (typeof pendingPublication === 'number') return pendingPublication;
     const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail });

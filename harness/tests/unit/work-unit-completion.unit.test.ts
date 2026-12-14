@@ -378,7 +378,7 @@ const cases = [{
       const sourceFile = path.join(root, 'src/index.ets');
       const source = fs.readFileSync(sourceFile);
       write(sourceFile, 'export const changedProduct = true;\n');
-      assert.equal(read().previousCandidateEvidenceGaps?.find(row => row.expectation_number === 2)?.actual, '只引了动作之前那屏');
+      assert.match(read().previousCandidateEvidenceGaps?.find(row => row.expectation_number === 2)?.actual ?? '', /只引了动作之前那屏/);
       write(sourceFile, source);
 
       verified(unit, 'complete-parts', [proven(visible, [pre, post, fact(ut, '/testResult/total')]), proven(combined, [post, assertSubmitted]),
@@ -391,6 +391,135 @@ const cases = [{
       // The original UT-only scope still uses its prior readback contract when a commitment references an image.
       verified(utOnly, 'ut-only-read', [proven(reference, [fact(unitOriginal, '/order')])], ['ut'], { available: ['ut'] });
       assert.equal(readWorkUnitCompletion(root, utOnly.feature)?.workUnitResults[3].status, 'satisfied');
+    });
+  },
+}, {
+  name: 'device screens support the cited performed action at their own time and retain partial current evidence',
+  body() {
+    const earlier = { ...EXPECTED, action: '打开记录', expected_result: '显示记录页' };
+    const later = { ...EXPECTED, action: '退出记录', expected_result: '回到首页' };
+    const both = { ...EXPECTED, action: '打开记录再退出', expected_result: '先显示记录页再回到首页' };
+    const other = { ...EXPECTED, action: '打开另一份记录', expected_result: '显示另一份记录页' };
+    const skipped = { ...EXPECTED, action: '再次打开记录', expected_result: '再次显示记录页' };
+    const visual = { ...earlier, source_ref: 'doc/reference.png#记录页', action: '比对记录页' };
+    const visible = { ...earlier, action: '打开记录查看摘要', expected_result: '摘要显示最近的一条' };
+    const explicitRefutation = { ...earlier, action: '打开记录查看标题', expected_result: '显示指定标题' };
+    const submitControl = { ...earlier, action: '查找并点击提交', expected_result: '提交按钮可用' };
+    const submitted = { ...submitControl, action: '验证已提交', expected_result: '提交已成功' };
+    const endState = { ...earlier, action: '打开记录然后退出', expected_result: '首页可见' };
+    const endRefutation = { ...endState, action: '打开记录再退出检查摘要', expected_result: '首页仍显示记录摘要' };
+    const frontState = { ...earlier, action: '打开记录后检查摘要值', expected_result: '前屏显示正确摘要' };
+    room([earlier, later, both, other, skipped, visual, visible, explicitRefutation,
+      submitControl, submitted, endState, endRefutation, frontState], root => {
+      const unit = run(root, 'relative-screen', 'root-1');
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const steps = [
+        { index: 0, kind: 'touch', role: 'action', device_session: true, outcome: { status: 'passed', observation: { kind: 'action', performed: true } } },
+        { index: 1, kind: 'wait_for', role: 'assertion', device_session: true, outcome: { status: 'passed', observation: { kind: 'assertion', facts: { observed_present: true } } } },
+        { index: 2, kind: 'touch', role: 'action', device_session: true, outcome: { status: 'passed', observation: { kind: 'action', performed: true } } },
+      ];
+      const device = (name: string, outcome: 'passed' | 'blocked' | 'failed' = 'passed', twoPriorActions = false) => {
+        const passed = outcome === 'passed';
+        const reached = outcome !== 'blocked';
+        const prefix = [steps[0], twoPriorActions ? { ...steps[0], index: 1 } : steps[1]];
+        const file = counterpart(unit, name, 'testing', 'actual device run', passed, ['src/index.ets'], undefined, {
+          checks: original => {
+            const dir = path.posix.dirname(original);
+            const [before, after, trace, screenshot] = ['before-ui-texts.txt', 'ui-texts.txt', 'case-result.json', 'before-screenshot.png'].map(file => `${dir}/${file}`);
+            return [{ id: 'request_device_native', status: passed ? 'PASS' : 'FAIL', affected_files: [before, after, trace, screenshot],
+              structured: { request_device_case: { tc_id: 'TC-1' }, request_device_case_source: { original: trace },
+                request_device_screen_facts: { last_action: { step: 3 }, before: [before, screenshot], after: [after] } } }];
+          },
+        }, { 'before-ui-texts.txt': '记录页', 'ui-texts.txt': passed ? '首页' : '记录页',
+          'before-screenshot.png': png,
+          'case-result.json': JSON.stringify({ id: 'TC-1', expected_check_mode: 'disabled_by_flag',
+            steps: [...prefix, passed ? steps[2] : { ...steps[2], device_session: reached, outcome: { status: outcome,
+              ...(reached ? { failure: { domain: 'selector', code: 'selector.not_found' } } : {}) } }] }) });
+        const dir = path.posix.dirname(file);
+        return { before: `${dir}/before-ui-texts.txt#L1`, after: `${dir}/ui-texts.txt#L1`,
+          screenshot: `${dir}/before-screenshot.png#TC-1`,
+          step: (index: number) => `${dir}/case-result.json#/steps/${index}` };
+      };
+      const trace = device('one');
+      const blocked = device('two', 'blocked');
+      const failed = device('three', 'failed');
+      const several = device('several', 'passed', true);
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      const before = [trace.before, trace.step(0)];
+      const end = [trace.after, trace.step(0)];
+      const failedAction = [failed.before, failed.step(2)];
+      const extra = [
+        { ...proven(submitControl, failedAction), status: 'counterexample' as const, actual: '前屏无提交按钮，本次点击失败' },
+        proven(submitted, failedAction),
+        proven(endState, end),
+        { ...proven(endRefutation, end), status: 'counterexample' as const, actual: '用例已退出，首页未显示摘要' },
+        { ...proven(frontState, [several.screenshot]), status: 'counterexample' as const, actual: '两次早先操作之后前屏仍显示旧摘要' },
+      ];
+      verified(unit, 'first-read', [
+        proven(earlier, before),
+        proven(later, [trace.before, trace.step(2)]),
+        proven(both, [...before, trace.step(2)]),
+        { ...proven(other, [trace.before, blocked.step(0)]), status: 'counterexample' },
+        proven(skipped, [blocked.before, blocked.step(2)]),
+        proven(visual, before),
+        proven(visible, [trace.step(1) + '/outcome/observation/facts/observed_present']),
+        { ...proven(explicitRefutation, before), status: 'counterexample', actual: '前屏已显示不同标题' },
+        ...extra,
+      ], ['testing']);
+      const first = read();
+      assert.deepEqual(first.workUnitResults.map(item => item.status),
+        ['satisfied', 'missing_evidence', 'missing_evidence', 'missing_evidence', 'missing_evidence', 'missing_evidence', 'missing_evidence', 'counterexample',
+          'counterexample', 'missing_evidence', 'satisfied', 'counterexample', 'counterexample']);
+      assert(first.workUnitResults[8].evidence.includes(failed.step(2)), 'failed action remains a present counterexample');
+      assert(first.workUnitResults[11].evidence.includes(trace.step(0)), 'an earlier action remains usable with the end screen');
+      assert.match(first.workUnitResults[5].actual, /参考图来源缺之后截图/);
+      assert(first.workUnitResults[5].evidence.includes(trace.before), 'retain the timed text observation while the reference image remains unverified');
+      assert(first.workUnitResults[2].evidence.includes(trace.before), 'retain the actually observed part');
+      assert.match(first.workUnitResults[2].actual, /时点不能核对/);
+      verified(unit, 'same-candidate-reread', [
+        proven(earlier, before), proven(later, [trace.after, trace.step(2)]),
+        proven(both, [...before, trace.after, trace.step(2)]),
+        { ...proven(other, []), status: 'missing_evidence' }, { ...proven(skipped, []), status: 'missing_evidence' },
+        proven(visual, [trace.screenshot, trace.step(0)]),
+        { ...proven(visible, []), status: 'missing_evidence' },
+        { ...proven(explicitRefutation, before), status: 'counterexample', actual: '前屏已显示不同标题' },
+        ...extra,
+      ], ['testing']);
+      const second = read();
+      assert.equal(second.candidateSha256, first.candidateSha256);
+      assert.deepEqual(second.workUnitResults.map(item => item.status),
+        ['satisfied', 'satisfied', 'satisfied', 'missing_evidence', 'missing_evidence', 'satisfied', 'missing_evidence', 'counterexample',
+          'counterexample', 'missing_evidence', 'satisfied', 'counterexample', 'counterexample']);
+      assert.deepEqual(second.satisfiedWithoutPostActionScreen, undefined);
+    });
+  },
+}, {
+  name: 'explicit verification-only reports a proven counterexample without a repair owner and leaves unrun checks with verification',
+  body() {
+    room([EXPECTED, SEARCH], root => {
+      const unit = run(root, 'verification-report', 'root-1', undefined, true, ['testing', 'ut']);
+      const original = fact(counterpart(unit, 'device', 'testing', '错误结果页'));
+      verified(unit, 'verdict', [
+        { ...proven(EXPECTED, [original]), status: 'counterexample', actual: '实际到达错误结果页' },
+        { ...proven(SEARCH, []), status: 'missing_evidence', actual: '还需执行观察', author_action: true },
+      ], ['testing', 'ut']);
+      const completion = readWorkUnitCompletion(root, unit.feature)!;
+      assert.equal(completion.completionEligible, false);
+      assert.equal(completion.verificationComplete, false);
+      assert(completion.workUnitResults[0].evidence.includes(original));
+      const finding = completion.completionBlocking.find(item => item.id === 'open_finding');
+      assert.equal(finding?.action, 'disclose');
+      assert.equal(finding?.owner, undefined);
+      assert(finding?.evidence?.includes(original));
+      assert(completion.completionBlocking.some(item => item.phase === 'ut' && item.action === 'verify' && item.owner === 'work-unit-verifier'));
+      assert(completion.completionBlocking.some(item => item.detail.includes('还需执行观察') && item.action === 'verify'));
+
+      const delivery = run(root, 'normal-delivery', 'root-2');
+      const deliveryOriginal = fact(counterpart(delivery, 'device', 'testing', '错误结果页'));
+      verified(delivery, 'verdict', [{ ...proven(EXPECTED, [deliveryOriginal]), status: 'counterexample' }]);
+      const repair = readWorkUnitCompletion(root, delivery.feature)?.completionBlocking.find(item => item.id === 'open_finding');
+      assert.equal(repair?.action, 'repair');
+      assert.equal(repair?.owner, 'construction');
     });
   },
 }, {
@@ -2028,7 +2157,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     });
     assert.equal(round.calls[2].label, 'work-unit-verifier');
     assert.match(round.calls[2].prompt, /前屏（第 2 步前）[^\n]*before-screenshot\.png/);
-    assert.match(round.calls[2].prompt, /前屏证实的反例须说明对应的早先动作/);
+    assert.match(round.calls[2].prompt, /同用例画面和对应实跑步骤（case-result\.json#\/steps\/N/u);
     const author = round.calls[3];
     assert.equal(author.label, 'work-unit-author');
     const rows = (author.material as { feedback: WorkUnitEvidenceResult[] }).feedback;

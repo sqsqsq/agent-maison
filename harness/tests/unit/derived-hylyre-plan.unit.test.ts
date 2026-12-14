@@ -293,20 +293,22 @@ const cases: Case[] = [
           ].join('\n'),
           opts,
         ).violations.filter(v => v.rule_id === 'STEP-003' && v.severity === 'BLOCKER');
-      assertTrue(blockers(`${start} ; ${biz}`).some(v => /紧跟 stop_app/.test(v.message)), '无 stop 直接 start 须 BLOCKER');
+      assertTrue(blockers(`${start} ; ${biz}`).some(v => /紧跟在首步 stop_app 后/.test(v.message) && v.message.includes(ID.bundle) && v.message.includes(ID.page_name)), '无 stop 直接 start 须指出配对错误及已解析身份');
       assertTrue(blockers(`${stop} ; ${biz}`).some(v => /闭合/.test(v.message)), '首步只有 stop_app 随后业务步骤须 BLOCKER');
       assertTrue(blockers(`${stop}`).some(v => /闭合/.test(v.message)), '首步只有 stop_app 且 case 结束须 BLOCKER');
       assertTrue(blockers(`${stop} ; ${start} ; ${stop} ; ${start} ; ${biz}`).length >= 2, '首部两组 stop→start 须 BLOCKER（第二组两步各一条）');
       assertTrue(blockers(`${biz} ; ${stop} ; ${start}`).length >= 2, '中段 lifecycle 须 BLOCKER');
       assertTrue(blockers(`${stop} ; ${start} ; ${biz} ; ${start}`).length === 1, '尾部多余 start_app 须 BLOCKER（合法前奏不受牵连）');
       assertTrue(
-        blockers(`${stop} ; ${start.replace('com.demo.wallet', 'com.other.app')} ; ${biz}`).some(v => /不一致/.test(v.message) && /com\.other\.app/.test(v.message)),
-        'bundle 与预启不一致须 BLOCKER 并点名',
+        blockers(`${stop} ; ${start.replace('com.demo.wallet', 'com.other.app')} ; ${biz}`).some(v => /不一致.*start_app\.bundle/.test(v.message) && v.message.includes(ID.bundle)),
+        'bundle 与预启不一致须点明字段和已解析身份',
       );
       assertTrue(blockers(`${stop} ; {"start_app":{"bundle":"com.demo.wallet"}} ; ${biz}`).some(v => /page_name/.test(v.message)), '缺 page_name 须 BLOCKER');
       assertTrue(blockers(`${stop} ; ${start} ; ${biz}`, { resetIdentity: null }).some(v => /无法解析/.test(v.message)), '身份未解析时前奏须 BLOCKER 而非放行');
       assertTrue(blockers(`${stop} ; ${start} ; ${biz}`, { forbidStartApp: true, resetIdentity: ID }).some(v => /即席/.test(v.message)), '即席语义仍全禁 start_app');
-      assertTrue(blockers(`{"start_app":{}}`, { forbidStartApp: true }).length === 1 && blockers(`{"start_app":{}}`).length === 1, '裸 start_app 在两种语义下都 BLOCKER');
+      const unresolved = blockers('{"start_app":{}}', { resetIdentity: null });
+      assertTrue(unresolved.some(v => /紧跟在首步 stop_app 后/.test(v.message)) && unresolved.some(v => /无法解析/.test(v.message)), '正式首步裸 start_app 同时反馈配对错误与无法核实身份');
+      assertEq(blockers('{"start_app":{}}', { forbidStartApp: true }).length, 1, '即席仍只报告 start_app 被禁止');
       assertEq(blockers(`${biz} ; {"wait_for":{"by_text":"卡包","match":"exact","timeout":10}}`).length, 0, '不含 reset 的计划零 STEP-003');
     },
   },
