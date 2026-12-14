@@ -2755,12 +2755,12 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     const plan = await verifierRound(['{}', invalid, invalid], true);
     assert.deepEqual(plan.calls.slice(0, 4).map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-verifier']);
     assert.equal(plan.calls[2].session, 'native-work-unit-verifier-i2', 'the re-pick resumes the same independent session');
-    assert.match(plan.calls[2].prompt, /上次所选操作不能执行：\ntesting：[^\n]*native assertion/);
+    assert.match(plan.calls[2].prompt, /上次预检发现的可补正事项：\ntesting：[^\n]*native assertion/);
     assert(!plan.ran.some(tool => tool.operation === 'testing'), 'an invalid plan never reaches the device');
-    assert.match(plan.calls[3].prompt, /所选操作不能执行，本次未运行：\ntesting：/);
+    assert.match(plan.calls[3].prompt, /本次预检未接纳的操作或用例未运行：\ntesting：/);
     const ut = await verifierRound(['{}', JSON.stringify({ tools: [{ operation: 'ut' }] })], true, {}, { construction: { requestedTools: ['compile', 'ut'] } });
     assert.deepEqual(ut.calls.slice(0, 4).map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-verifier']);
-    assert.match(ut.calls[2].prompt, /上次所选操作不能执行：\nut：ut 没有 test_targets/);
+    assert.match(ut.calls[2].prompt, /上次预检发现的可补正事项：\nut：ut 没有 test_targets/);
     assert(!ut.ran.some(tool => tool.operation === 'ut'), 'an empty UT selection is not run');
   },
 }, {
@@ -2818,8 +2818,8 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     assert.match(repick, /TC-EX-6[^\n]*用例 id[^\n]*shell/);
     assert.match(repick, /TC-2[^\n]*start_app\.params/);
     assert.match(repick, /TC-3[^\n]*launch_args[^\n]*仅支持 bundle, page_name, params, wait_time/);
-    assert.match(repick, /本候选已取得的可复用原件/);
-    assert.match(verifier.calls[3].prompt, /本次未运行[^]*TC-EX-6[^]*author_action=false/);
+    assert.match(repick, /当前候选可复用的实跑原件/);
+    assert.match(verifier.calls[3].prompt, /本次预检未接纳[^]*TC-EX-6[^]*author_action=false/);
     assert(verifier.calls.slice(1, 4).every(call => call.label === 'work-unit-verifier'));
     assert.equal(verifier.calls[4].label, 'work-unit-author');
     assert.match(verifier.calls[4].prompt, /TC-EX-6/);
@@ -2829,6 +2829,55 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     assert.match(author.calls[1].prompt, /TC-2[^\n]*start_app\.params/);
     assert.match(author.calls[1].prompt, /TC-3[^\n]*launch_args/);
     assert.match(author.calls[1].prompt, /ui-dump\.json/);
+  },
+}, {
+  name: 'a mixed correction presents the latest tool receipts and every preflight rejection once',
+  async body() {
+    const testFile = 'src/src/ohosTest/ets/test/Records.test.ets';
+    const reason = '测试入口在准备检查时拒收了所选套件';
+    const chosen = { operation: 'ut', test_targets: [testFile] };
+    const good = deviceCase('TC-1');
+    const bad = { ...deviceCase('TC-2'), steps: [{ touch: { by_id: 'list' } }] };
+    const first = { tools: [{ operation: 'compile' }, chosen, { operation: 'testing', device_plan: [good, bad] }, { operation: 'unavailable-example' }] };
+    const second = { tools: [chosen, { operation: 'testing', device_plan: [good, deviceCase('TC-2')] }] };
+    const round = await verifierRound([JSON.stringify(first), JSON.stringify(second)], false, {
+      'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record checks', project_profile: { name: 'hmos-app' } }),
+      'src/src/ohosTest/module.json5': '{"module":{"name":"records_test"}}',
+      [testFile]: "export default function records() { describe('records', () => { it('readsValue', 0, () => {}); }); }\n",
+    }, {
+      construction: { requestedTools: ['compile', 'ut', 'testing'], allowedTools: ['compile', 'ut', 'testing'], verifyOnly: true },
+      toolResult(unit, tool, id) {
+        if (tool.operation === 'ut') {
+          const report = path.join(workUnitToolDir(unit.root, unit.feature, unit.runId, 'ut', id), 'rejection.json');
+          const bytes = JSON.stringify({ reason });
+          write(report, bytes);
+          const ref = { path: path.relative(unit.root, report).replace(/\\/g, '/'), sha256: digest(bytes) };
+          return { invoke_id: id, operation: 'ut', executed: false, successful: false, detail: reason, evidence: [ref], observations: [ref] };
+        }
+        const tc = tool.device_plan?.[0];
+        counterpart(unit, id, tool.operation, tc ? 'Recorded screen' : 'Build complete', true, ['src/index.ets'], undefined,
+          tc ? { selection: tool, checks: file => [{ id: 'request_device_native', status: 'PASS', affected_files: [file],
+            structured: { request_device_case: { tc_id: tc.id } } }] } : undefined);
+        return unit.tools.get(id);
+      },
+    });
+    assert.deepEqual(round.ran.map(tool => [tool.operation, tool.device_plan?.map(item => item.id)]),
+      [['compile', undefined], ['ut', undefined], ['testing', ['TC-1']], ['ut', undefined], ['testing', ['TC-2']]]);
+    const [initial, correction, final] = round.calls;
+    assert.equal(correction.session, 'native-work-unit-verifier-i1');
+    assert.match(initial.prompt, /尚缺必需实际检查：compile、ut、testing/);
+    assert.match(initial.prompt, /UT 尚缺 test_targets/);
+    assert.match(correction.prompt, /compile .*（执行通过）/);
+    assert.match(correction.prompt, /testing .*（执行原件已交回）/);
+    assert.match(correction.prompt, /ut .*（无可采信的执行）/);
+    assert.match(correction.prompt, /未取得实证的回执及其原件只供定位/);
+    assert.match(correction.prompt, /上次预检发现的可补正事项：\ntesting：TC-2/);
+    assert.match(correction.prompt, /本次未运行的其它选择：\n第 4 项 tools 的操作不受支持/);
+    assert.equal(correction.prompt.split(reason).length, 2);
+    assert.doesNotMatch(correction.prompt, /尚缺必需实际检查：[^\n]*compile|UT 尚缺 test_targets|真机尚缺 device_plan|rejection\.json\s*\*/);
+    assert((correction.material as { tools: WorkUnitToolObservation[] }).tools.some(tool => tool.operation === 'ut' && !tool.executed && tool.observations?.length));
+    assert.match(final.prompt, /本候选的真实工具原件：[\s\S]*测试入口在准备检查时拒收了所选套件/);
+    assert(round.calls.slice(3).every(call => !call.prompt.includes('UT 尚缺 test_targets')));
   },
 }, {
   name: 'a registration-only UT choice shares one independent re-pick with an invalid device plan, while fixed targets stay fixed',
@@ -2842,16 +2891,20 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
       [registration]: "import selected from './Chosen.test';\nexport default function testsuite() { selected(); }\n",
       [caseFile]: "export default function selected() { describe('group', () => { it('check', 0, () => {}); }); }\n",
     };
-    const initial = JSON.stringify({ tools: [{ operation: 'ut', test_targets: [registration] }, { operation: 'testing' }] });
+    const initialTools = [{ operation: 'ut', test_targets: [registration] }, { operation: 'testing' }];
+    const initial = JSON.stringify({ tools: initialTools });
     const corrected = JSON.stringify({ tools: [{ operation: 'ut', test_targets: [registration, caseFile] },
       { operation: 'testing', device_plan: [deviceCase('TC-1')] }] });
-    const shared = await verifierRound([initial, corrected], false, files, { construction: { requestedTools: ['ut', 'testing'], verifyOnly: true } });
+    const withUnauthorized = JSON.stringify({ tools: [...initialTools, { operation: 'compile' }] });
+    const shared = await verifierRound([withUnauthorized, corrected], false, files,
+      { construction: { requestedTools: ['ut', 'testing'], allowedTools: ['ut', 'testing'], verifyOnly: true } });
     assert.equal(shared.calls.length, 4, 'selection, a single shared correction, the conclusion, then one evidence follow-up');
     assert(shared.calls.every(call => call.label === 'work-unit-verifier'));
     assert.equal(shared.calls[1].session, 'native-work-unit-verifier-i1');
     assert.match(shared.calls[0].prompt, /注册入口只供定位，单列不能执行/);
     assert(!shared.calls[0].prompt.includes(caseFile), 'the verifier must choose the actual case from the authorized source');
-    assert.match(shared.calls[1].prompt, /上次所选操作不能执行：\nut：[^\n]*注册入口不能单独执行[^\n]*\ntesting：testing 没有用例/);
+    assert.match(shared.calls[1].prompt, /上次预检发现的可补正事项：\nut：[^\n]*注册入口不能单独执行[^\n]*\ntesting：testing 没有用例/);
+    assert.match(shared.calls[1].prompt, /本次未运行的其它选择：\ncompile：该操作不在本次核验范围/);
     assert.deepEqual(shared.ran.map(tool => [tool.operation, tool.test_targets]), [['ut', [registration, caseFile]], ['testing', []]]);
 
     const unselected = 'src/src/ohosTest/ets/test/Unselected.test.ets';
@@ -2873,7 +2926,7 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     assert.equal(fixed.calls.length, 3);
     assert(fixed.calls.every(call => call.label === 'work-unit-verifier'));
     assert.match(fixed.calls[1].prompt, /原用户已限定 UT 目标/);
-    assert(!fixed.calls[1].prompt.includes('上次所选操作不能执行'));
+    assert(!fixed.calls[1].prompt.includes('上次预检发现的可补正事项'));
 
     room([EXPECTED], root => {
       for (const [file, text] of Object.entries(files)) write(path.join(root, file), text);

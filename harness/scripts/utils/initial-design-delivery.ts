@@ -41,6 +41,7 @@ import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmiss
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { readCurrentDispositionInput } from './current-disposition-input';
 import { readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns } from './work-unit-completion';
+import type { IndependentDesignComparison } from './independent-request-observations';
 import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
 import type { CheckResult } from './types';
@@ -891,6 +892,15 @@ export function latestInitialDesignAuthorReply(projectRoot: string, runs: readon
   } catch { return undefined; /* An unavailable original supplies no author reply. */ }
 }
 
+export function unresolvedDesignCorrectionFeedback(problems: IndependentDesignComparison['imageCorrectionProblems'],
+  findings: readonly IndependentDesignComparison['findings'][number][] = []): string[] {
+  if (!problems?.length) return [];
+  return ['以下原图订正未采信。继续使用随本次签发的现行判据。同编号的设计发现仍待对照原图，不能作为已订正的结论。',
+    ...problems.map(({ expectation, source_ref, reason }) => `独立预期 ${expectation}（${source_ref}）${reason}`),
+    ...findings.filter(item => problems.some(problem => problem.expectation === item.expectation)).map(item =>
+      `独立预期 ${item.expectation} 的待核设计发现 ${item.design_ref}。${item.difference}。对照意见提出的观察条件 ${item.close_condition}。`)];
+}
+
 export function initialDesignAuthorInstruction(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; autonomyAuthorized: boolean; designOnly?: boolean; deliveryRuns?: readonly DeliveryRunFacts[]; material?: unknown[]; checkerResultPath?: string; questioningInputs?: string[] }): string {
   const { manifest, observation, frameworkRoot, projectRoot } = input;
   const request = observation.request;
@@ -903,9 +913,11 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const comparison = readIndependentDesignComparison(projectRoot, manifest);
   const items = [...expectations?.items ?? []];
   applyExpectationCorrections(items, items.map((_item, number) => number), comparison?.corrections ?? [], new Set());
+  const correctionProblems = comparison?.imageCorrectionProblems;
   const evidence = expectations && { expectations: items, interpretations: expectations.interpretations,
     ...(comparison?.corrections?.length ? { corrections: comparison.corrections } : {}),
-    ...(comparison ? { findings: comparison.findings, comparison_invoke_id: comparison.invokeId } : {}) };
+    ...(comparison ? { findings: comparison.findings.filter(item => !correctionProblems?.some(problem => problem.expectation === item.expectation)),
+      comparison_invoke_id: comparison.invokeId } : {}) };
   const designPreparation = observation.kind === 'author' && request?.frame !== 'trivial'
     ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: manifest.feature, requirement: manifest.requirement,
       requirementSources: sourceRefs, materialSources: external?.materialSources,
@@ -959,6 +971,7 @@ ${scope.command}`,
       : [...(observation.kind === 'author' ? designInstructions : []), ...(canSplit ? splitInstructions : [])]),
     ...(evidence ? [`独立方从原来源取得的现行预期与设计差距。interpretations 记录首次读法，按已订正的现行预期施工。
 ${JSON.stringify(evidence, null, 2)}`] : []),
+    ...unresolvedDesignCorrectionFeedback(correctionProblems, comparison?.findings),
     ...(designPreparation && (participation || external?.externalSource || designPreparation.knowledge.entries.length || designPreparation.knowledge.notices.length)
       ? [renderDesignExtensionPreparation(designPreparation)] : []),
     ...(previousReply ? [previousReply] : []),

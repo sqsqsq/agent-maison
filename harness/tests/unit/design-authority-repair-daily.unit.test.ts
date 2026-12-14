@@ -92,6 +92,63 @@ function independentRun(root: string, requirement: string, sourceFiles: string[]
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
   {
+    name: 'same-image design correction preserves other facts and clears only its own rejection',
+    run: () => withProject(root => {
+      const image = 'requirements/panel.png';
+      const another = 'requirements/dialog.png';
+      fs.writeFileSync(path.join(root, image), 'neutral image fixture');
+      fs.writeFileSync(path.join(root, another), 'other neutral image fixture');
+      const { manifest, record } = independentRun(root, `面板和对话框分别按 ${image} 和 ${another} 核对。`, [image, another]);
+      const sources = independentRequestSources(root, manifest);
+      const left = '上方保留标题，';
+      const wrong = '甲框比乙框宽';
+      const right = '，下方保留提示';
+      const anchor = '甲框比乙框窄';
+      const shared = '两个框并排';
+      const panel = { source_ref: image, initial_state: '已打开预览', action: '观察两个框',
+        expected_result: '第一块面积更大，标题和提示可见', close_condition: '第一块宽幅且两块并排，标题和提示仍在',
+        source_requirements: [left + wrong + right, shared] };
+      const dialog = { ...panel, source_ref: another, action: '打开对话框', expected_result: '有关闭控件',
+        close_condition: '关闭控件可见', source_requirements: ['右侧有关闭控件'] };
+      record(REQUEST_EXPECTATIONS_PHASE, 'original', [independentExpectationsInstruction(sources)], { items: [panel, dialog], interpretations: [] });
+      assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [panel, dialog]);
+      const first = independentComparisonMaterial(root, manifest, readIndependentRequestExpectations(root, manifest)!)!;
+      const corrected = { ...panel, expectation: 0, source_anchor: anchor, reason: '重看同一图确认左右宽窄相反',
+        expected_result: '第一块较窄，标题和提示可见', close_condition: '第一块较窄且两块并排，标题和提示仍在' };
+      const finding = { expectation: 0, design_ref: 'blueprint:' + BLUEPRINT, difference: '面板宽窄误读', close_condition: corrected.close_condition };
+      record(DESIGN_COMPARISON_PHASE, 'partial', [first.instruction, first.basis], {
+        findings: [finding], ownership: [], corrections: [{ ...corrected, source_requirements: [anchor] }],
+      });
+      const refused = readIndependentDesignComparison(root, manifest)!;
+      assert.deepEqual(refused.corrections, []);
+      assert.deepEqual(refused.findings.find(item => item.expectation === 0), finding);
+      assert.equal(refused.imageCorrectionProblems?.[0].expectation, 0);
+      assert.equal(refused.imageCorrectionProblems?.[0].source_ref, image);
+      assert.match(refused.imageCorrectionProblems![0].reason, /漏列仍有效的用户条件.*两个框并排/u);
+      assert.equal(refused.correctionProblems, undefined);
+      assert.equal(refused.pendingUserSources, undefined);
+
+      const invalid = { ...corrected, expectation: 1, source_ref: another, source_requirements: ['左侧有关闭控件'] };
+      const valid = { ...corrected, misread_condition: wrong, source_requirements: [left + anchor + right, shared] };
+      record(DESIGN_COMPARISON_PHASE, 'corrected', [first.instruction, first.basis], { findings: [], ownership: [], corrections: [valid, invalid] });
+      const accepted = readIndependentDesignComparison(root, manifest)!;
+      assert.deepEqual(accepted.corrections, [valid]);
+      assert.equal(accepted.correctionProblems, undefined);
+      assert.equal(accepted.imageCorrectionProblems?.length, 1);
+      assert.equal(accepted.imageCorrectionProblems?.[0].expectation, 1);
+      assert.equal(accepted.imageCorrectionProblems?.[0].source_ref, another);
+      assert.match(accepted.imageCorrectionProblems![0].reason, /右侧有关闭控件/u);
+      assert.equal(accepted.pendingUserSources, undefined);
+      record(DESIGN_COMPARISON_PHASE, 'replay', [first.instruction, first.basis], { findings: [], ownership: [], corrections: [valid] });
+      assert.deepEqual(readIndependentDesignComparison(root, manifest)?.imageCorrectionProblems, accepted.imageCorrectionProblems);
+      const next = independentComparisonMaterial(root, manifest, readIndependentRequestExpectations(root, manifest)!, accepted.corrections)!;
+      const issued = JSON.parse(next.instruction.split('\n\n').at(-1)!);
+      assert.deepEqual(issued.expectations[0].source_requirements, [left + anchor + right, shared]);
+      assert.deepEqual(issued.expectations[1], dialog);
+      assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items, [panel, dialog], 'the signed expectation original remains unchanged');
+    }),
+  },
+  {
     name: 'current independent expectations survive compatible design edits and expire with changed original wording',
     run: () => withProject((root, fixture) => {
       const source = 'requirements/current.md';

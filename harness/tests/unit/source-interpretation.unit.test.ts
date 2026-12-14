@@ -160,6 +160,104 @@ export function runAll() {
       }
     },
   }, {
+    name: 'a signed image correction can match user text containing the old reading as a substring',
+    run() {
+      const image = { source_ref: 'doc/toolbar.png', sha256: hash('signed neutral toolbar') };
+      const old = '显示帮助图标';
+      const anchor = '不显示帮助图标';
+      const before = { source_ref: image.source_ref, initial_state: '工具栏已打开', action: '观察工具栏',
+        expected_result: old, close_condition: old, source_requirements: [old] };
+      const correction = { ...before, expectation: 0, source_anchor: anchor, misread_condition: old,
+        reason: '根据已签发的图件纠正工具栏读法', expected_result: anchor, close_condition: anchor, source_requirements: [anchor] };
+      const apply = (text: string) => {
+        const items = [before];
+        const sources = [image, { source_ref: 'doc/request.md', sha256: hash(text), text }];
+        const parsed = observations.readExpectationCorrections([correction], sources, [0], items);
+        const changed = observations.applyExpectationCorrections(items, [0], parsed.changes, new Set(), parsed.problems);
+        return { changed, problem: parsed.problems.get(0), requirements: items[0].source_requirements };
+      };
+      assert.deepEqual(apply(`初次打开${anchor}。关闭面板时仍${anchor}。`), {
+        changed: [0], problem: undefined, requirements: [anchor],
+      });
+      const protectedOccurrence = apply(`初次打开${anchor}。展开帮助时${old}。`);
+      assert.deepEqual(protectedOccurrence.changed, []);
+      assert.match(protectedOccurrence.problem!, /涉及可定位的用户文字或有效裁决/u);
+      assert.deepEqual(protectedOccurrence.requirements, [old]);
+    },
+  }, {
+    name: 'formal verification replaces only the signed image misread and preserves text and active rulings',
+    run() {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'image-source-correction-')));
+      const restore = observations.readIndependentRequestExpectations;
+      const restoreComparison = observations.readIndependentDesignComparison;
+      try {
+        const source_ref = 'doc/preview.png';
+        const wrong = '可用';
+        const anchor = '不可用';
+        const embeddedText = '顶部标题始终可见';
+        const oldImage = `${embeddedText}，甲框${wrong}，两框之间有分隔线`;
+        const correctedImage = `${embeddedText}，甲框${anchor}，两框之间有分隔线`;
+        const otherImageFact = '乙框始终可用';
+        const originalText = '保留底部标签';
+        const text = `${embeddedText}。${originalText}。`;
+        const note = '关闭控件始终可见';
+        const ruling = { source_ref: 'native:related#close-button', text: note, sha256: hash(note), continuation: true as const };
+        const sources = [{ source_ref, sha256: hash('signed neutral preview') },
+          { source_ref: 'doc/request.md', text, sha256: hash(text) }, ruling];
+        const before = { source_ref, initial_state: '已打开面板', action: '观察面板', expected_result: '第一区域可操作',
+          close_condition: '第一区域可操作，保留其余布局', source_requirements: [oldImage, otherImageFact, originalText] };
+        Object.assign(observations, {
+          readIndependentRequestExpectations: () => ({ items: [before], interpretations: [], sources, invokeId: 'image-source', providerSessionId: 'independent' }),
+          readIndependentDesignComparison: () => undefined,
+        });
+        fs.mkdirSync(path.join(root, 'src'));
+        fs.writeFileSync(path.join(root, 'src/index.ets'), 'export const preview = true;\n');
+        fs.writeFileSync(path.join(root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'preview', srcPath: './src' }] }));
+        const unit = runWorkUnitFixture(root, 'preview', 'root-1');
+        const candidate = captureWorkUnitCandidate(root, unit.feature, unit.runId);
+        const read = () => readWorkUnitExpectations(root, unit.feature, unit.runId);
+        const current = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+        const signed = { userSources: continuationSourceBindings(sources), selection: true as const };
+        recordVerdict(unit, 'ruling', { corrections: [{ ...before, expectation: 0, source_ref: ruling.source_ref,
+          source_anchor: note, reason: '用户明确补充关闭控件条件', close_condition: `${before.close_condition}，${note}` }] }, signed);
+        const old = read().expectations[0];
+        assert.deepEqual(old.source_requirements, [oldImage, otherImageFact, originalText, note]);
+
+        const correction = { ...old, expectation: 0, source_anchor: anchor, misread_condition: wrong, reason: '重读图例后改正甲框状态',
+          expected_result: '第一区域不可用', close_condition: `第一区域不可用，保留其余布局及标签。${note}`,
+          source_requirements: [correctedImage, otherImageFact, originalText, note] };
+        recordVerdict(unit, 'drops-side-fact', { corrections: [{ ...correction,
+          source_requirements: [`${embeddedText}，甲框${anchor}`, otherImageFact, originalText, note] }] }, signed);
+        assert.match(current().judgmentIssues!['drops-side-fact'].join('\n'), /只在旧条款中替换误读片段.*分隔线/u);
+        recordVerdict(unit, 'rephrases-only', { corrections: [{ ...correction, source_anchor: '可 用',
+          source_requirements: [oldImage.replace(wrong, '可 用'), otherImageFact, originalText, note] }] }, signed);
+        assert.match(current().judgmentIssues!['rephrases-only'].join('\n'), /不能重述旧误读/u);
+        for (const [id, clause] of [['protected-text', originalText], ['protected-ruling', note]] as const) {
+          recordVerdict(unit, id, { corrections: [{ ...correction, misread_condition: clause,
+            source_requirements: old.source_requirements!.map(item => item === clause ? anchor : item) }] }, signed);
+          assert.match(current().judgmentIssues![id].join('\n'), /涉及可定位的用户文字或有效裁决/u);
+        }
+        const weakenedText = '顶部标题仅悬停时可见';
+        recordVerdict(unit, 'protected-embedded-text', { corrections: [{ ...correction, source_anchor: weakenedText, misread_condition: embeddedText,
+          source_requirements: [oldImage.replace(embeddedText, weakenedText), otherImageFact, originalText, note] }] }, signed);
+        assert.deepEqual(read().expectations[0], old, 'a compound image clause still protects its verbatim user fragment');
+        assert.match(current().judgmentIssues!['protected-embedded-text'].join('\n'), /涉及可定位的用户文字或有效裁决/u);
+        recordVerdict(unit, 'same-image', { corrections: [correction] }, signed);
+        const revised = read();
+        assert.deepEqual(revised.numbers, [0]);
+        assert.equal(revised.expectations[0].source_ref, source_ref);
+        assert.deepEqual(revised.expectations[0].source_requirements, [correctedImage, otherImageFact, originalText, note]);
+        assert.equal(revised.expectations[0].expected_result, correction.expected_result);
+        assert.equal(current().candidateSha256, candidate);
+        assert.equal(current().workUnitResults[0].status, 'missing_evidence', 'a corrected criterion cannot certify the candidate by itself');
+
+      } finally {
+        Object.assign(observations, { readIndependentRequestExpectations: restore, readIndependentDesignComparison: restoreComparison });
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  }, {
     name: 'a bound source correction replaces a mixed closeout criterion and rejudges the same candidate',
     run() {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'source-correction-')));

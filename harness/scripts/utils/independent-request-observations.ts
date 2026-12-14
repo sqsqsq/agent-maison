@@ -122,6 +122,7 @@ export interface IndependentDesignComparison {
   corrections?: ExpectationCorrection[];
   pendingUserSources?: string[];
   correctionProblems?: string[];
+  imageCorrectionProblems?: Array<{ expectation: number; source_ref: string; reason: string }>;
   continuationImpacts?: ContinuationImpact[];
 }
 
@@ -170,11 +171,33 @@ const correctionInstructions = [
   sourceConditionGuidance,
   '保留 source_requirements 中仍有效的条件，可补同来源遗漏。首次未登记条件时，先保持判据原样并补录。remove_model_assumptions 只填已标明且原来源允许撤回的推断原话。',
   '将误当用户要求的旧短语原样写入 misread_condition，以对应的原句或原图对象为 source_anchor，并列入 source_requirements。说明冲突。暂选另一支有据读法本身不构成误读。',
+  '订正已登记的图上误读时，沿同一原图和编号，在 misread_condition 只摘实际读错的片段。用 source_anchor 写修正后的图上事实，在 source_requirements 的原条款内只替换该片段，两侧内容和其它条件原样保留。说明读错了什么，单纯重述不算订正。派生判据按修正事实更新，无需与旧图描述逐字相同。',
   '后到裁决使用该用户消息的 source_ref 和逐字 source_anchor。用户明确改口时，在 source_requirements 保留共同条件及其余有效裁决，只省略被这次明确替代的旧裁决条件。',
   '订正依据不足时，仍按原编号和现行条件核对候选，results 交回原件能证实的结论。',
 ].join('\n');
 
 export const expectationCorrectionInstruction = correctionInstructions;
+
+export function imageRequirementReplacement(previous: IndependentRequestExpectation, change: ExpectationCorrection) {
+  const misread = change.misread_condition;
+  if (!misread || change.source_ref !== previous.source_ref || change.fromContinuation
+    || !imageReference.test(previous.source_ref.split('#', 1)[0])) return;
+  const matches = previous.source_requirements?.filter(item => item.includes(misread));
+  if (!matches?.length) return;
+  const displaced = matches.filter(item => !change.source_requirements?.includes(item));
+  const [original] = displaced;
+  if (displaced.length !== 1 || original.indexOf(misread) !== original.lastIndexOf(misread)) {
+    return `同图订正无法唯一定位旧误读 ${JSON.stringify(misread)}。请摘录能定位到原条款的具体片段。`;
+  }
+  if (change.source_anchor.replace(/\s+/gu, '') === misread.replace(/\s+/gu, '')) {
+    return '同图订正须说明修正后的图上事实，不能重述旧误读。';
+  }
+  const revised = original.replace(misread, () => change.source_anchor);
+  if (!change.source_requirements?.includes(revised)) {
+    return `同图订正应只在旧条款中替换误读片段 ${JSON.stringify(misread)}。请在 source_requirements 中列入 ${JSON.stringify(revised)}，保留其余条件。`;
+  }
+  return { original, revised };
+}
 
 function resolveExpectationCorrection(previous: IndependentRequestExpectation, change: ExpectationCorrection): IndependentRequestExpectation | string {
   const { initial_state, action, expected_result, close_condition, remove_model_assumptions: removed = [] } = change;
@@ -186,7 +209,10 @@ function resolveExpectationCorrection(previous: IndependentRequestExpectation, c
     return sameCriterion && change.source_requirements?.length && !removed.length && !change.misread_condition
       ? { ...previous, source_requirements: change.source_requirements } : '此编号尚未登记原始用户条件。先补可定位的原话，并保持现行判据原文。';
   }
-  const retained = priorRequirements.filter(requirement => !change.supersededUserConditions?.includes(requirement));
+  const imageReplacement = imageRequirementReplacement(previous, change);
+  if (typeof imageReplacement === 'string') return imageReplacement;
+  const retained = priorRequirements.filter(requirement => requirement !== imageReplacement?.original
+    && !change.supersededUserConditions?.includes(requirement));
   const sourceRequirements = [...new Set([...change.source_requirements ?? retained, ...change.fromContinuation ? [change.source_anchor] : []])];
   const omitted = retained.filter(requirement => !sourceRequirements.includes(requirement));
   if (omitted.length) return `漏列仍有效的用户条件 ${omitted.join('、')}。请保留这些条件。`;
@@ -194,7 +220,7 @@ function resolveExpectationCorrection(previous: IndependentRequestExpectation, c
   const unsupported = removed.filter(item => !assumptions.includes(item) || sourceRequirements.includes(item));
   if (unsupported.length) return `不能通过 remove_model_assumptions 删除 ${unsupported.join('、')}。这里仅可移除已登记且仍非用户条件的模型假设。`;
   const retainedAssumptions = assumptions.filter(item => !removed.includes(item));
-  if (change.misread_condition && (!sourceRequirements.includes(change.source_anchor)
+  if (change.misread_condition && !imageReplacement && (!sourceRequirements.includes(change.source_anchor)
     || ![previous.initial_state, previous.action, previous.expected_result, previous.close_condition].some(text => text.includes(change.misread_condition!))
     || [initial_state, action, expected_result, close_condition].some(text => text.includes(change.misread_condition!))
     || retained.some(requirement => requirement.includes(change.misread_condition!)))) return 'misread_condition 须引用旧判据的错读原话，且不能移除仍有效的用户条件。';
@@ -281,6 +307,37 @@ function resolveRuling(change: ExpectationCorrection, current: IndependentReques
   if (introduced.length) change.introducedUserConditions = introduced;
 }
 
+function hasProtectedTextOccurrence(source: RequestSource, reading: string, imageAnchor: string): boolean {
+  const { text } = source;
+  if (text === undefined) return false;
+  const excerpt = sourceExcerpt(source, reading);
+  if (!excerpt) return false;
+  if (source.continuation || imageAnchor === excerpt || !imageAnchor.includes(excerpt)) return true;
+
+  for (let start = text.indexOf(excerpt); start !== -1; start = text.indexOf(excerpt, start + 1)) {
+    const anchorStart = text.lastIndexOf(imageAnchor, start);
+    if (anchorStart === -1 || start + excerpt.length > anchorStart + imageAnchor.length) return true;
+  }
+  return false;
+}
+
+function protectedImageMisread(previous: IndependentRequestExpectation, change: ExpectationCorrection,
+  sources: readonly RequestSource[], accepted: readonly ExpectationCorrection[]): string | undefined {
+  const misread = change.misread_condition;
+  const replacement = imageRequirementReplacement(previous, change);
+  if (!misread || !replacement || typeof replacement === 'string') return;
+  const preceding = previous.source_requirements ?? [];
+  const textSources = sources.filter(source => !source.missing && source.text !== undefined);
+  const replacesOriginalText = textSources.some(source => !source.continuation && hasProtectedTextOccurrence(source, misread, change.source_anchor));
+  const textConditions = preceding.filter(item => textSources.some(source => hasProtectedTextOccurrence(source, item, change.source_anchor)));
+  const activeRulings = accepted.filter(item => item.fromContinuation && item.expectation === change.expectation)
+    .flatMap(item => item.introducedUserConditions ?? []).filter(item => preceding.includes(item));
+  if (replacesOriginalText || [...textConditions, ...activeRulings].some(item => item === replacement.original
+    || replacement.original.includes(item) && !replacement.revised.includes(item))) {
+    return `旧片段 ${JSON.stringify(misread)} 涉及可定位的用户文字或有效裁决，不能用同图订正撤销。`;
+  }
+}
+
 /** A returned correction must point to the same user originals the independent party received. */
 export function readExpectationCorrections(raw: unknown, sources: readonly RequestSource[], numbers: readonly number[],
   current: readonly IndependentRequestExpectation[] = [], accepted: readonly ExpectationCorrection[] = []) {
@@ -324,7 +381,8 @@ export function readExpectationCorrections(raw: unknown, sources: readonly Reque
       else {
         const checked = checkConditions(preceding);
         if (checked?.conditions) change.source_requirements = checked.conditions;
-        const problem = checked?.problem ?? (source.continuation ? resolveRuling(change, criterion, accepted, sources) : undefined);
+        const problem = checked?.problem ?? (source.continuation ? resolveRuling(change, criterion, accepted, sources)
+          : criterion && source.text === undefined ? protectedImageMisread(criterion, change, sources, accepted) : undefined);
         if (problem) problems.set(number, problem);
         else changes.push(change);
       }
@@ -688,23 +746,26 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const applied = new Set<string>();
     const corrections: ExpectationCorrection[] = [];
     const revisedBy = new Map<string, number[]>();
-    const rejectedRulings = new Map<string, { source: string; detail: string }>();
+    const rejectedCorrections = new Map<string, { expectation: number; source: RequestSource; reason: string }>();
     const continuationImpacts = new Map<string, ContinuationImpact>();
     const earlierFindings = new Set<string>();
     const earlierOwnership = new Map<number, string>();
     for (const original of [...originals].reverse()) {
       const visible = sourcesForIssuedUserBindings(expectations.sources, asRecord(original.segments[1])?.user_sources);
-      const { changes, rows, problems } = readExpectationCorrections(original.output.corrections, visible, numbers, items, corrections);
+      const { changes, rows, problems, repeated } = readExpectationCorrections(original.output.corrections, visible, numbers, items, corrections);
       const changed = applyExpectationCorrections(items, numbers, changes, applied, problems);
       revisedBy.set(original.invokeId, changed);
       corrections.push(...changes.filter(item => changed.includes(item.expectation)));
       for (const row of rows) {
-        const source = visible.find(item => item.continuation && item.source_ref === row.source_ref);
+        const source = visible.find(item => item.source_ref === row.source_ref);
         if (!source || !inRange(row.expectation)) continue;
+        const sameImage = !source.missing && source.sha256 && source.text === undefined && imageReference.test(source.source_ref.split('#', 1)[0])
+          && items[row.expectation].source_ref === source.source_ref;
+        if (!source.continuation && !sameImage) continue;
         const key = stableStringify([source.source_ref, row.expectation]);
         const problem = problems.get(row.expectation);
-        if (problem) rejectedRulings.set(key, { source: source.source_ref, detail: `独立预期 ${row.expectation}（${source.source_ref}）${problem}` });
-        else rejectedRulings.delete(key);
+        if (problem) rejectedCorrections.set(key, { expectation: row.expectation, source, reason: problem });
+        else if (source.continuation || changed.includes(row.expectation) || repeated.has(row.expectation)) rejectedCorrections.delete(key);
       }
       const reported = asRecords(original.output.continuation_impacts);
       const acceptedImpacts: ContinuationImpact[] = [];
@@ -758,14 +819,19 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const visible = new Set(sourcesForIssuedUserBindings(expectations.sources, asRecord(result.segments[1])?.user_sources).map(sourceBinding));
     for (const correction of corrections) if (correction.fromContinuation) {
       // An accepted ruling has been consumed for this commitment even if a later return repeats it incorrectly.
-      rejectedRulings.delete(stableStringify([correction.source_ref, correction.expectation]));
+      rejectedCorrections.delete(stableStringify([correction.source_ref, correction.expectation]));
     }
-    const rejectedSources = new Set([...rejectedRulings.values()].map(item => item.source));
+    const rejected = [...rejectedCorrections.values()];
+    const rejectedRulings = rejected.filter(item => item.source.continuation);
+    const rejectedSources = new Set(rejectedRulings.map(item => item.source.source_ref));
     const pendingUserSources = expectations.sources.filter(source => source.continuation
       && (!visible.has(sourceBinding(source)) || rejectedSources.has(source.source_ref))).map(source => source.source_ref);
-    const correctionProblems = [...rejectedRulings.values()].map(item => item.detail);
+    const correctionProblems = rejectedRulings.map(({ expectation, source, reason }) => `独立预期 ${expectation}（${source.source_ref}）${reason}`);
+    const imageCorrectionProblems = rejected.filter(item => !item.source.continuation)
+      .map(({ expectation, source, reason }) => ({ expectation, source_ref: source.source_ref, reason }));
     return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
       ...(correctionProblems.length ? { correctionProblems } : {}),
+      ...(imageCorrectionProblems.length ? { imageCorrectionProblems } : {}),
       ...(continuationImpacts.size ? { continuationImpacts: [...continuationImpacts.values()] } : {}),
       ...(pendingUserSources.length ? { pendingUserSources } : {}) };
   } catch { /* Current sources, review and formal CU relationships are all needed for comparison. */ }

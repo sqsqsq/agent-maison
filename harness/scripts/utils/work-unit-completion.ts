@@ -26,7 +26,8 @@ import { validateLiteSchema } from './lite-json-schema';
 import { observedControlFlags, type ArtifactRefV1, type CaseResultV1, type StepResultV1 } from './hylyre-result-protocol';
 import { lastScreenAction } from '../../../profiles/hmos-app/harness/native-request-steps';
 import type { CheckResult } from './types';
-import { applicableContinuationSources, continuationSourceBindings, sourcesForIssuedUserBindings, type ContinuationImpact, type ExpectationCorrection, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
+import { applicableContinuationSources, continuationSourceBindings, imageRequirementReplacement, sourcesForIssuedUserBindings,
+  type ContinuationImpact, type ExpectationCorrection, type IndependentDesignComparison, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
 import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
@@ -375,6 +376,7 @@ function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
   }
   for (const index of repeated) owners.set(index, 'unassigned');
   return { expectations, owners, units, applied, corrections, sources: expected?.sources ?? [], conditionProblems: expected?.conditionProblems,
+    designCorrectionProblems: comparison?.imageCorrectionProblems,
     pendingUserSources: comparison ? comparison.pendingUserSources ?? [] : expected?.pendingUserSources ?? [],
     continuationImpacts: comparison?.continuationImpacts ?? [],
     verifierSession: comparison?.providerSessionId ?? expected?.providerSessionId };
@@ -396,7 +398,7 @@ export function readWorkUnitExpectations(projectRoot: string, feature: string, r
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     return { ...resolveWorkUnitCriteria(numbers.map(number => current.expectations[number]), numbers, current.sources,
       readWorkUnitJudgments(manifest, eventsForRun(runDir), runDir), current.applied, current.corrections, current.verifierSession,
-      current.pendingUserSources, current.continuationImpacts, current.conditionProblems),
+      current.pendingUserSources, current.continuationImpacts, current.conditionProblems, current.designCorrectionProblems),
       missing: identity && !numbers.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
   } catch (error) {
     return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: [String(error)] };
@@ -861,6 +863,16 @@ interface IndependentResult {
   source_requirements?: string[];
 }
 
+function counterexampleBasisWithdrawn(row: IndependentResult, previous: WorkUnitExpectation, current: WorkUnitExpectation,
+  replacedImageReading?: string): boolean {
+  const sourceFailures = row.source_requirements ?? [];
+  const assumptionFailures = row.failed_assumptions ?? [];
+  return Array.isArray(sourceFailures) && Array.isArray(assumptionFailures)
+    && sourceFailures.length + assumptionFailures.length > 0
+    && sourceFailures.every(item => item === replacedImageReading && !current.source_requirements?.includes(item))
+    && assumptionFailures.every(item => previous.model_assumptions?.includes(item) && !current.model_assumptions?.includes(item));
+}
+
 interface IndependentMaterial {
   candidate_sha256?: string;
   required_operations?: WorkUnitToolObservation['operation'][];
@@ -957,10 +969,13 @@ function readWorkUnitJudgments(manifest: GoalRunManifest, events: readonly WorkU
 
 function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: number[], sources: RequestSource[], judgments: WorkUnitJudgment[],
   applied: Set<string>, designCorrections: readonly ExpectationCorrection[], verifierSession?: string, pendingUserSources: readonly string[] = [],
-  continuationImpacts: readonly ContinuationImpact[] = [], conditionProblems?: ReadonlyMap<number, string>) {
+  continuationImpacts: readonly ContinuationImpact[] = [], conditionProblems?: ReadonlyMap<number, string>,
+  designCorrectionProblems: NonNullable<IndependentDesignComparison['imageCorrectionProblems']> = []) {
   const { readExpectationCorrections, applyExpectationCorrections, changedCorrectionBasis, remainingExpectationConditionProblems } =
     require('./independent-request-observations') as typeof import('./independent-request-observations');
   const correctedAt = new Map<number, number>();
+  const pendingDesignCorrections = new Map(designCorrectionProblems.filter(item => numbers.includes(item.expectation))
+    .map(item => [item.expectation, item]));
   const accepted = designCorrections.filter(item => numbers.includes(item.expectation));
   const returns = judgments.map(judgment => {
     const { material, output, index, session, adapter, rebuiltFrom } = judgment;
@@ -989,7 +1004,10 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
     if ((sameBasis || revised.length) && canCorrect && verifierSession && rebuiltFrom === verifierSession) verifierSession = session;
     for (const number of revised) {
       correctedAt.set(number, index);
-      accepted.push(applicable.find(item => item.expectation === number)!);
+      const correction = applicable.find(item => item.expectation === number)!;
+      accepted.push(correction);
+      if (!correction.fromContinuation && correction.misread_condition
+        && pendingDesignCorrections.get(number)?.source_ref === correction.source_ref) pendingDesignCorrections.delete(number);
     }
     const rejectedBases = new Map<number, string[]>();
     for (const row of correctionRows) {
@@ -1013,7 +1031,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
   });
   const corrections = [...new Map(accepted.map(item => [item.expectation, item])).values()];
   return { expectations, numbers, sources, verifierSession, correctedAt, corrections, judgments: returns, pendingUserSources,
-    conditionProblems: remainingExpectationConditionProblems(conditionProblems, accepted),
+    conditionProblems: remainingExpectationConditionProblems(conditionProblems, accepted), designCorrectionProblems: [...pendingDesignCorrections.values()],
     continuationImpacts: continuationImpacts.filter(impact => !pendingUserSources.includes(impact.source_ref)
       && !accepted.some(item => item.fromContinuation && item.source_ref === impact.source_ref
         && !impact.affected_expectations.includes(item.expectation))) };
@@ -1191,13 +1209,15 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       if (affectedBindings.get(number)?.some(binding => !material.user_sources?.includes(binding))) continue;
       const superseded = index < (correctedAt.get(number) ?? -1);
+      const imageSource = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(expectation.source_ref.split('#', 1)[0]);
+      const correction = corrections.get(number);
+      const replacement = superseded && correction ? imageRequirementReplacement(expectation, correction) : undefined;
+      const oldImageReading = replacement && typeof replacement !== 'string' && current.source_requirements?.includes(replacement.revised)
+        && !current.source_requirements.includes(replacement.original) ? correction?.misread_condition : undefined;
       if (superseded) {
         if (!sameBasis || row.status !== 'counterexample' || material.candidate_sha256 !== candidate) continue;
-        if (corrections.get(number)?.fromContinuation) continue;
-        // A correction can retire a counterexample when the original failure was confined to discarded model assumptions.
-        const failed = row.failed_assumptions;
-        if (Array.isArray(failed) && failed.length && failed.every(item => expectation.model_assumptions?.includes(item)
-          && !current.model_assumptions?.includes(item))) continue;
+        if (correction?.fromContinuation) continue;
+        if (counterexampleBasisWithdrawn(row, expectation, current, oldImageReading)) continue;
       } else if (expectationKey(expectation) !== expectationKey(current)) {
         reject(`独立预期 ${number} 的判词依据已被订正，须按现行判据重新核对。`);
         continue;
@@ -1208,7 +1228,6 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         && (row.status === 'satisfied' || row.status === 'counterexample' || row.status === 'missing_evidence')) selection.finalized = true;
       if (awaitingFinal && row.status === 'satisfied' && prior?.result.status === 'satisfied'
         && prior.candidate === material.candidate_sha256 && prior.provisionalSelection === undefined) continue;
-      const imageSource = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(expectation.source_ref.split('#', 1)[0]);
       const needsDeviceFacts = row.status === 'satisfied' && screenRulesApply(material);
       const canUseSource = judgingCurrentCandidate || needsDeviceFacts;
       // Request originals explain the acceptance criteria. Referencing them alongside
@@ -1397,7 +1416,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const auxiliary = unread.filter(ref => !candidateUnread.some(item => item.ref === ref));
       const actual = [row.actual, expiry, candidateUnread.length ? `未读回的候选观察：${candidateUnread.map(item => item.ref).join('；')}` : '',
         auxiliary.length ? `（未读回的辅助引用，仅作提示：${auxiliary.join('；')}）` : '',
-        referenceHelp, countHint].filter(Boolean).join('\n');
+        referenceHelp, countHint, oldImageReading ? '此反例原件来自同图订正前。保留仍有证据的事实，已撤的误读不再作为现行条件。' : ''].filter(Boolean).join('\n');
       const currentPrior = !!prior && matches(prior.candidate, prior.judgedAt);
       if (explicit && row.status === 'counterexample') {
         const priorSatisfaction = prior?.result.status === 'satisfied' || prior?.withdrawnSatisfaction;
@@ -1464,8 +1483,8 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
         candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
-        superseded, failedSource: row.status === 'counterexample' && Array.isArray(row.source_requirements)
-          && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item)),
+        superseded, failedSource: row.status === 'counterexample' && (!!oldImageReading || Array.isArray(row.source_requirements)
+          && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item))),
         observedAt: Math.max(observedAt, prior?.observedAt ?? -1), result: {
         expectation: current, status: row.status, actual: row.status === 'counterexample' && typeof row.new_fact === 'string' && row.new_fact.trim()
           ? `${actual}\n新事实：${row.new_fact.trim()}` : actual,

@@ -51,7 +51,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
-import { findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
+import { findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,unresolvedDesignCorrectionFeedback,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
 import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,publicationArchivePending,publicationConstructionReleased } from './utils/design-publication';
 import {
 currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOriginalDeliveryRuns,originalDeliveryForManifest,resolveOriginalDeliveryExecution,
@@ -3050,10 +3050,13 @@ ${handback}` : instruction,
           if (review.status !== 'failed' && (!priorComparison || priorComparison.pendingUserSources?.length)) {
             const expectations = readIndependentRequestExpectations(projectRoot, manifest);
             const comparison = expectations && independentComparisonMaterial(projectRoot, manifest, expectations, priorComparison?.corrections);
-            if (comparison) {
+            if (comparison && expectations) {
               const files = requestSourceFiles(projectRoot, expectations.sources);
               const rejected = priorComparison?.correctionProblems;
-              const handback = rejected?.length ? `上次裁决订正未采信。请按具体原因重交受影响编号的订正，保留其它已有效结论。\n${rejected.join('\n')}` : undefined;
+              const handback = [
+                ...(rejected?.length ? ['上次裁决订正未采信。请按具体原因重交受影响编号的订正，保留其它已有效结论。', ...rejected] : []),
+                ...unresolvedDesignCorrectionFeedback(priorComparison?.imageCorrectionProblems, priorComparison?.findings),
+              ].join('\n') || undefined;
               const result = await askIndependent(DESIGN_COMPARISON_PHASE, comparison.instruction,
                 [comparison.blueprint.canonicalPath, comparison.review.path, ...files], [comparison.basis],
                 priorComparison?.providerSessionId ?? expectations.providerSessionId, false, handback, requestImageInputs(expectations.sources));
@@ -3966,8 +3969,10 @@ ${handback}` : instruction,
       return { status: 'wait' as const, detail: missing.join('；') || '原始请求的独立业务预期尚不可读。' };
     }
     const comparison = original && readIndependentDesignComparison(projectRoot, original);
-    const designFeedback = comparison?.findings.filter(finding => numbers.includes(finding.expectation)).map(finding =>
-      `${finding.design_ref} ${finding.difference}；可观察关闭条件 ${finding.close_condition}`) ?? [];
+    const comparisonFindings = comparison?.findings.filter(finding => numbers.includes(finding.expectation)) ?? [];
+    const disputedDesign = comparison?.imageCorrectionProblems?.filter(problem => numbers.includes(problem.expectation));
+    const designFeedback = comparisonFindings.filter(finding => !disputedDesign?.some(problem => problem.expectation === finding.expectation)).map(finding =>
+      `${finding.design_ref} ${finding.difference}；可观察关闭条件 ${finding.close_condition}`);
     const derivedWrites = [...(blueprint ? [rel(blueprint.canonicalPath), rel(blueprintReviewPath(projectRoot, rootName))] : []),
       ...(unit ? [rel(unit.canonicalPath)] : [])];
     const otherRunOriginals = released ? deliveryCycleView(projectRoot, manifest.feature, manifest.run_id).siblings.flatMap(run =>
@@ -4073,13 +4078,17 @@ ${handback}` : instruction,
         const writes = unresolvedPhaseWrites(projectRoot, history(), { feature: manifest.feature, frameworkRoot, runId: manifest.run_id });
         if (writes.size) return { started: false, ok: false, detail: `原调用写界冲突仍待恢复 ${[...writes.keys()].join('、')}。` };
         const author = label === CONSTRUCTION_AUTHOR;
+        const issuedNumbers = material.expectation_numbers ?? numbers;
+        const scopedDesignProblems = disputedDesign?.length ? readWorkUnitExpectations(projectRoot, manifest.feature, manifest.run_id)
+          .designCorrectionProblems.filter(problem => issuedNumbers.includes(problem.expectation)) : undefined;
         const imageInputs = author ? [] : [...requestImageInputs(sources ?? []), ...('tools' in material ? material.tools.flatMap(tool =>
           workUnitToolCurrent(projectRoot, frameworkRoot, tool, false) ? [...workUnitDeviceScreenshots(projectRoot, tool, true).values()].map(({ path, sha256 }) => ({ path, sha256 })) : []) : [])];
         const runtimeExcluded = [manifest.report_dir, ...(author && authorReports ? [authorReports] : [])];
         for (let changes = 0; ; changes = Math.min(changes + 1, 4)) {
           const selection = author ? captureExtensionAuthorSelection(projectRoot, frameworkRoot) : undefined;
           const extension = author ? prepareWorkUnitExtensions(projectRoot, authorMethods, extensionContext) : undefined;
-          const instruction = [prompt, ...extension?.instructions ?? []].join('\n\n');
+          const instruction = [prompt, ...unresolvedDesignCorrectionFeedback(scopedDesignProblems, comparisonFindings),
+            ...extension?.instructions ?? []].join('\n\n');
           const segments = [prompt, ...extension?.segments ?? [], material];
           const resources = signedExtensionResourcePaths(label, segments);
           if (resources.length && !selection) {
