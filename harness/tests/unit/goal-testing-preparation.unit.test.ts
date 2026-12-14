@@ -15,6 +15,7 @@ import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-
 import { loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
 import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-run-control';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
+import { readExecutionRequestOriginal } from '../../scripts/utils/session-execution-handoff';
 import { initialDesignRequestOptions, prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 import { checkRequestInputs, runExplicitRequest } from '../../scripts/utils/request-phase';
 import { renderRequestDevicePlan } from '../../scripts/utils/derived-hylyre-plan';
@@ -362,9 +363,19 @@ exports.runRequestTests = ctx => {
             fs.writeFileSync(path.join(runDir, 'phases', phase, id, 'agent-events.jsonl'), raw);
             if (!author) {
               const prompt = launch.stdin ?? '';
-              assert.match(prompt, /末个计划界面操作前，以及用例结束或中止后尝试采集画面/);
-              assert.match(prompt, /其它中间时点无自动采集保证/);
-              assert.match(prompt, /case-result\.json#\/steps\/N[\s\S]*对应实跑动作的零基索引/);
+              const issued = readExecutionRequestOriginal(runDir, id);
+              const material = issued?.request.context.workInput?.material.segments.at(-1) as
+                { available_operations?: WorkUnitToolOperation['operation'][] } | undefined;
+              const granted = prompt.match(/获准通道 ([^。]+)。/)?.[1].split('、');
+              const permitsTesting = scenario !== 'install-denied';
+              assert(Array.isArray(material?.available_operations) && granted, 'the independent selection has a signed tool list and a visible channel list');
+              assert.equal(material.available_operations.includes('testing'), permitsTesting);
+              assert.equal(granted.includes('testing'), permitsTesting);
+              for (const guidance of [/末个计划界面操作前，以及用例结束或中止后尝试采集画面/,
+                /其它中间时点无自动采集保证/, /case-result\.json#\/steps\/N[\s\S]*对应实跑动作的零基索引/]) {
+                if (permitsTesting) assert.match(prompt, guidance);
+                else assert.doesNotMatch(prompt, guidance);
+              }
               reachedVerifier = true;
               controller.abort();
             }
@@ -397,6 +408,10 @@ exports.runRequestTests = ctx => {
             assert.equal(handbacks.length, 1, outcome.detail);
             assert.match(handbacks[0], scenario === 'failed' ? /当前候选编译未通过.*compile-report\.json/
               : scenario === 'build-excluded' ? /当前候选编译未执行：该操作不在本次核验范围/ : /该操作不在本次核验范围/);
+            if (scenario === 'install-denied') {
+              assert(reachedVerifier, 'the denied case exercises the independent prompt without testing');
+              assert.match(handbacks[0], /^testing \S+（无可采信的执行）\n该操作不在本次核验范围。/m);
+            }
           }
         } finally {
           __testing_setInvokeAgent(null);

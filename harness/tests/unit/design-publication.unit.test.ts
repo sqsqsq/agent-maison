@@ -553,9 +553,9 @@ const cases = [
       const details = JSON.stringify({ ownership: [], findings: [], corrections: [{ ...expected, expectation: 0,
         source_ref: `native:${sessionId}#${id}`, source_anchor: '面板只放在左侧', reason: '按后到裁决订正' }] });
       assert.doesNotMatch(await submit(first, DESIGN_COMPARISON_PHASE, details, entry) ?? '', /上次裁决订正未采信/u);
-      assert.match(readIndependentDesignComparison(root, manifest)!.correctionProblems!.join('\n'), /找不到锚点 面板只放在左侧/u);
+      assert.match(readIndependentDesignComparison(root, manifest)!.correctionProblems!.join('\n'), /找不到锚点 "面板只放在左侧"/u);
       const fix = await run(entry);
-      assert.match(await submit(fix, DESIGN_COMPARISON_PHASE, details, entry) ?? '', /上次裁决订正未采信[\s\S]*独立预期 0[\s\S]*找不到锚点 面板只放在左侧/u);
+      assert.match(await submit(fix, DESIGN_COMPARISON_PHASE, details, entry) ?? '', /上次裁决订正未采信[\s\S]*独立预期 0[\s\S]*找不到锚点 "面板只放在左侧"/u);
       const waiting = await run(entry);
       assert.notEqual(waiting.type, 'phase_execute_request');
       assert.notEqual((waiting.result as { status?: string })?.status, 'completed');
@@ -599,10 +599,10 @@ const cases = [
         await withRuntimeTest({ root }, () => runtime.run());
         assert.deepEqual(requests.map(request => request.phase), [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, DESIGN_COMPARISON_PHASE]);
         assert.doesNotMatch(requests[1].instruction, /上次裁决订正未采信/u);
-        assert.match(requests[2].instruction, /上次裁决订正未采信[\s\S]*找不到锚点 面板只放在左侧/u);
+        assert.match(requests[2].instruction, /上次裁决订正未采信[\s\S]*找不到锚点 "面板只放在左侧"/u);
         const end = events().filter(event => event.type === 'run_end').at(-1);
         assert.equal(end?.halt_reason, 'executor_waiting');
-        assert.match(String(end?.error), /找不到锚点 面板只放在左侧/u);
+        assert.match(String(end?.error), /找不到锚点 "面板只放在左侧"/u);
       } finally { __testing_setInvokeAgent(null); }
     }, { designOnly: true, execute: true }) },
   { name: 'negative paths in a native request leave other product files writable and positive only paths still limit the author', run: async () => {
