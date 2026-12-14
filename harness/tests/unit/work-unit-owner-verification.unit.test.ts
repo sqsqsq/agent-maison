@@ -9,6 +9,7 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import type { ContinuationImpact, RequestSource } from '../../scripts/utils/independent-request-observations';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
+import { workUnitToolDir, type WorkUnitToolObservation } from '../../scripts/utils/work-unit-tools';
 import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
@@ -19,6 +20,17 @@ const promises = ['open', 'save'].map(action => ({
 }));
 const source = 'The requests are to open and save the record.';
 const sourceFile = 'src/main/index.ts';
+const utFile = 'src/main/records.test.ts';
+const blockedUtFile = 'src/main/inactive.test.ts';
+const alternateUtFile = 'src/main/alternate.test.ts';
+const mixedUtFile = 'src/main/mixed.test.ts';
+const utSelection = (file = utFile) => ({ tools: [{ operation: 'ut', test_targets: [file] }] });
+function utOriginal(material: Record<string, unknown>, target?: string): string {
+  const tools = material.tools as WorkUnitToolObservation[];
+  const original = tools.filter(tool => tool.operation === 'ut' && tool.executed && (!target || tool.binding?.targets.includes(target))).at(-1)?.observations?.[0]?.path;
+  assert(original, 'required signed UT original');
+  return original;
+}
 const satisfied = (expectation: number) => ({ expectation, status: 'satisfied', actual: promises[expectation].expected_result,
   evidence: [`${sourceFile}#L${expectation + 1}`] });
 
@@ -32,9 +44,11 @@ async function exercise(body: (room: {
   run(): ReturnType<typeof runWorkUnitConstruction>;
   current(): ReturnType<typeof readWorkUnitCompletion>;
   events(): ReturnType<typeof loadAuthoritativeEvents>;
+  recordOldUt(): void;
   calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }>;
   acceptContinuation(source: RequestSource, impact?: number[] | 'unclassified'): void;
-}) => Promise<void>, answers: Array<{ reply: object; handoff?: boolean; sourceAfter?: string }>, allowCompile = false, verifyOnly = false) {
+}) => Promise<void>, answers: Array<{ reply: object | ((material: Record<string, unknown>) => object); handoff?: boolean; sourceAfter?: string }>,
+allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false) {
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-owner-verification-')));
   const original = observations.readIndependentRequestExpectations;
   const originalComparison = observations.readIndependentDesignComparison;
@@ -53,13 +67,14 @@ async function exercise(body: (room: {
     write(path.join(projectRoot, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './src/main' }] }));
     write(path.join(projectRoot, 'doc/request.md'), source);
     write(path.join(projectRoot, sourceFile), 'export const open = true;\nexport const save = true;\n');
+    if (allowUt) for (const file of [utFile, blockedUtFile, alternateUtFile, mixedUtFile]) write(path.join(projectRoot, file), 'export const checksRecords = true;\n');
     const fixture = runWorkUnitFixture(projectRoot, 'owner-fixture', 'root-1');
     const events = () => loadAuthoritativeEvents(path.join(fixture.dir, 'events.jsonl'));
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
     const run = () => runWorkUnitConstruction({
       projectRoot, frameworkRoot: resolveProbeFrameworkRoot(projectRoot), runDir: fixture.dir, feature: fixture.feature, runId: fixture.runId,
       source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools: [],
-      allowedTools: allowCompile ? ['compile'] : [], history: events,
+      allowedTools: [...allowCompile ? ['compile' as const] : [], ...allowUt ? ['ut' as const] : [], ...allowTesting ? ['testing' as const] : []], history: events,
       emit: fixture.emit,
       invoke: async (label, prompt, material, previousSession) => {
         const answer = answers[calls.length];
@@ -80,11 +95,30 @@ async function exercise(body: (room: {
         fixture.emit({ type: 'agent_invoke_start', phase: label, invoke_id: invokeId, handoff_request: { path: request, sha256 } });
         fixture.emit({ type: 'agent_invoke_end', phase: label, invoke_id: invokeId, status: 'passed', exit_code: 0,
           provider_session_id: session, readonly_enforced: !author, completion_observed: true });
-        const output = JSON.stringify(answer.reply);
+        const output = JSON.stringify(typeof answer.reply === 'function' ? answer.reply({ ...material }) : answer.reply);
         write(path.join(fixture.dir, path.dirname(request), 'design-result.json'), JSON.stringify({ outcome: { invokeId, ok: true, output } }));
         return { started: true, ok: true, invokeId, output, detail: 'returned', handoff: answer.handoff };
       },
-      runTool: async (tool, _candidate, invokeId) => {
+      runTool: async (tool, candidate, invokeId) => {
+        if (allowUt && tool.operation === 'ut') {
+          if (tool.test_targets?.includes(blockedUtFile)) {
+            const original = path.join(workUnitToolDir(projectRoot, fixture.feature, fixture.runId, 'ut', invokeId), 'script-report.json');
+            const detail = '所选套件的注册不可执行';
+            const sha256 = write(original, JSON.stringify({ checks: [], detail }));
+            const observation: WorkUnitToolObservation = { operation: 'ut', invoke_id: invokeId, executed: false, successful: false, detail,
+              evidence: [{ path: path.relative(projectRoot, original).split(path.sep).join('/'), sha256 }] };
+            const base = { phase: 'ut', work_unit_evidence_tool: 'ut', invoke_id: invokeId, candidate_sha256: candidate };
+            fixture.emit({ ...base, type: 'harness_start' });
+            fixture.emit({ ...base, type: 'harness_end', work_unit_tool_result: observation });
+            return observation;
+          }
+          const target = tool.test_targets?.[0] ?? utFile;
+          const mixed = target === mixedUtFile;
+          const passed_tests = [{ suite: 'Records', test: target === alternateUtFile ? 'readsAlternateValue' : 'readsValue' }];
+          const failures = mixed ? [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] : [];
+          recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
+          return fixture.tools.get(invokeId)!;
+        }
         assert(allowCompile && tool.operation === 'compile', 'the supplied source originals require no managed execution');
         const previous = [...fixture.tools.values()].find(item => item.operation === 'compile');
         if (previous) return previous;
@@ -93,7 +127,8 @@ async function exercise(body: (room: {
       },
     });
     const current = () => readWorkUnitCompletion(projectRoot, fixture.feature, fixture.runId);
-    await body({ run, current, events, calls, acceptContinuation: (item, impact) => {
+    const recordOldUt = () => recordFixtureTool(fixture, 'older-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }] } }, true, [sourceFile]);
+    await body({ run, current, events, calls, recordOldUt, acceptContinuation: (item, impact) => {
       additions.push(item);
       if (impact !== undefined) compared.add(item.source_ref);
       if (Array.isArray(impact)) impacts.push({ source_ref: item.source_ref, affected_expectations: impact });
@@ -375,6 +410,140 @@ export function runAll() {
         assert.match(calls[1].prompt, /独立预期 1 的订正未采信[\s\S]*找不到锚点[\s\S]*未出现的引语/);
         assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'missing_evidence']);
       }, ['未出现的引语', '「未出现的引语」', '未出现的另一段引语', '另一段误引'].map(anchor => ({ reply: reply(anchor) })), false, true);
+    },
+  }, {
+    name: 'verification and delivery return only the affected unread observation and retain whole coverage across handoff',
+    async run() {
+      for (const verifyOnly of [true, false]) {
+        const first = verifyOnly ? 0 : 1;
+        await exercise(async ({ run, current, calls, events }) => {
+          assert.equal((await run()).status, 'handoff');
+          assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['satisfied', 'satisfied']);
+          assert.equal((await run()).status, verifyOnly ? 'verified' : 'complete');
+          assert.equal(calls.length, first + 3, 'a new spelling or number of unread citations adds no review');
+          const followup = calls[first + 2];
+          assert.equal(followup.previousSession, 'verifier-native-session');
+          assert.deepEqual(followup.material.expectation_numbers, [1]);
+          assert.match(followup.prompt, /construction-output\.txt[\s\S]*独立预期 1 的候选观察未读回[\s\S]*passed_tests\/4/);
+          assert.match(followup.prompt, /src\/main\/index.ts#L2/);
+          assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 1);
+          assert.equal(current()?.completionEligible, true);
+        }, [...verifyOnly ? [] : [{ reply: {} }],
+          { reply: utSelection() },
+          { reply: material => ({ results: [satisfied(0), { ...satisfied(1), evidence: [...satisfied(1).evidence,
+            `${utOriginal(material)}#/testResult/passed_tests/4`] }] }) },
+          { reply: material => ({ results: [{ ...satisfied(1), evidence: [...satisfied(1).evidence,
+            `${utOriginal(material)}#/testResult/passed_tests/5`, `${utOriginal(material)}#/testResult/passed_tests/6`] }] }), handoff: true },
+        ], false, verifyOnly, true);
+      }
+    },
+  }, {
+    name: 'same-turn author tools and whole verification use the fresh registered mixed batch without upgrading unavailable results',
+    run: () => exercise(async ({ run, current, calls, events, recordOldUt }) => {
+      recordOldUt();
+      assert.equal((await run()).status, 'handoff');
+      assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-author']);
+      const issued = calls[1].material;
+      assert.deepEqual(issued.expectation_numbers, [0, 1]);
+      const tests = issued.tools as WorkUnitToolObservation[];
+      assert.deepEqual(tests.map(tool => [tool.invoke_id, tool.executed, tool.successful]), [['work-unit-author-i1-self-1', true, false]]);
+      assert((issued.owner_self_checks as WorkUnitToolObservation[]).some(tool => !tool.executed));
+      const accepted = current()?.workUnitResults[0];
+      assert.equal(accepted?.status, 'satisfied');
+      assert(accepted.evidence.includes(`${utOriginal(issued, mixedUtFile)}#/testResult/passed_tests/0`));
+      assert.deepEqual(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').map(event => event.invoke_id),
+        ['older-ut', 'work-unit-author-i1-self-1', 'work-unit-author-i1-self-2']);
+    }, [
+      { reply: { verify: 'all', tools: [...utSelection(mixedUtFile).tools, ...utSelection(blockedUtFile).tools] },
+        sourceAfter: 'export const open = true;\nexport const save = true;\nexport const updated = true;\n' },
+      { reply: material => ({ results: [{ ...satisfied(0), evidence: [`${utOriginal(material, mixedUtFile)}#/testResult/passed_tests/0`] }, satisfied(1)] }) },
+      { reply: { deliver: false }, handoff: true },
+    ], false, false, true),
+  }, {
+    name: 'a different formally observed case gets its own readback while the same case with changed citations does not',
+    run: () => {
+      const observed = (target: string, position: number, whole = false) => (material: Record<string, unknown>) => {
+        const original = utOriginal(material, target);
+        return { results: [...whole ? [satisfied(0)] : [], { ...satisfied(1),
+          evidence: [`${original}#/testResult/passed_tests/0`, `${original}#/testResult/passed_tests/${position}`] }] };
+      };
+      return exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'verified');
+        assert.equal(calls.length, 6);
+        assert.match(calls[2].prompt, /work-unit-verifier-i2\/construction-output\.txt[\s\S]*候选观察未读回/);
+        assert.match(calls[4].prompt, /work-unit-verifier-i4\/construction-output\.txt[\s\S]*候选观察未读回/);
+        assert.equal(calls[4].previousSession, 'verifier-native-session');
+        assert.deepEqual(calls[4].material.expectation_numbers, [1]);
+        assert.equal(current()?.workUnitResults[1].status, 'satisfied');
+        assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 3);
+      }, [
+        { reply: utSelection() }, { reply: observed(utFile, 4, true) }, { reply: utSelection(alternateUtFile) },
+        { reply: observed(alternateUtFile, 5) }, { reply: utSelection(alternateUtFile) }, { reply: observed(alternateUtFile, 6) },
+      ], false, true, true);
+    },
+  }, {
+    name: 'verification-only passes the failed tool original back when every missing result was marked for the author',
+    run: () => exercise(async ({ run, current, calls, events }) => {
+      assert.equal((await run()).status, 'verified');
+      assert.equal(calls.length, 4);
+      assert(calls.every(call => call.label === 'work-unit-verifier'));
+      const followup = calls[2];
+      assert.match(followup.prompt, /此前未取得可复用原件的操作和实际原因[\s\S]*所选套件的注册不可执行[\s\S]*script-report\.json/);
+      assert.match(followup.prompt, /本条缺少实跑值/);
+      assert.match(followup.prompt, /本次只有核验授权/);
+      assert.deepEqual(followup.material.tools, [], 'an unexecuted result is visible without becoming reusable evidence');
+      assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 2);
+      assert.equal(current()?.verificationComplete, true);
+    }, [
+      { reply: utSelection(blockedUtFile) },
+      { reply: { results: promises.map((_item, expectation) => ({ expectation, status: 'missing_evidence',
+        actual: '本条缺少实跑值', evidence: [], author_action: true })) } },
+      { reply: utSelection() },
+      { reply: material => ({ results: [0, 1].map(expectation => ({ ...satisfied(expectation),
+        evidence: [`${utOriginal(material)}#/testResult/passed_tests/0`] })) }) },
+    ], false, true, true),
+  }, {
+    name: 'verification-only keeps author-only gaps without another request when no evidence operation is authorized',
+    run: () => exercise(async ({ run, calls }) => {
+      const outcome = await run();
+      assert.equal(outcome.status, 'wait');
+      assert.equal(outcome.waitKind, 'human');
+      assert.equal(calls.length, 1);
+    }, [{ reply: { results: promises.map((_item, expectation) => ({ expectation, status: 'missing_evidence',
+      actual: '只能由获准写入的一方补观察入口', evidence: [], author_action: true })) } }], false, true),
+  }, {
+    name: 'a locatable nonvisual UT result with a comparison source needs no further independent call',
+    run: () => exercise(async ({ run, current, calls, acceptContinuation }) => {
+      const sourceRef = 'doc/reference.png';
+      acceptContinuation({ source_ref: sourceRef, sha256: createHash('sha256').update('comparison fixture').digest('hex') });
+      assert.equal((await run()).status, 'verified');
+      assert.equal(calls.length, 2);
+      assert.equal(current()?.verificationComplete, true);
+      assert.deepEqual(current()?.satisfiedWithoutPostActionScreen?.map(row => row.expectation_number), [0, 1]);
+    }, [
+      { reply: utSelection() },
+      { reply: material => ({ results: [0, 1].map(expectation => ({ ...satisfied(expectation),
+        evidence: [`${utOriginal(material)}#/testResult/passed_tests/0`, 'doc/reference.png'] })) }) },
+    ], false, true, true, true),
+  }, {
+    name: 'naturally requested followups disclose verified items without end screens once per recipient and scope',
+    run: () => {
+      const actual = (material: Record<string, unknown>, number: number) => ({ ...satisfied(number), evidence: [`${utOriginal(material)}#/testResult/passed_tests/0`] });
+      return exercise(async ({ run, calls }) => {
+        assert.equal((await run()).status, 'complete');
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier',
+          'work-unit-author', 'work-unit-verifier', 'work-unit-author']);
+        assert.match(calls[3].prompt, /未引用动作后画面的已满足原编号：0。/);
+        assert.match(calls[4].prompt, /未引用动作后画面的已满足原编号：0。/);
+        assert.match(calls[5].prompt, /未引用动作后画面的已满足原编号：1。/);
+        assert.doesNotMatch(calls[5].prompt, /未引用动作后画面的已满足原编号：0/);
+      }, [
+        { reply: { verify: 'all' } }, { reply: utSelection() },
+        { reply: material => ({ results: [actual(material, 0),
+          { expectation: 1, status: 'missing_evidence', actual: '还缺一项观察', evidence: [] }] }) },
+        { reply: { verify: 'all' } }, { reply: material => ({ results: [actual(material, 0), actual(material, 1)] }) },
+        { reply: { deliver: true } },
+      ], false, false, true, true);
     },
   }, {
     name: 'a complete optional judgment stays in the investigation until the owner submits it',

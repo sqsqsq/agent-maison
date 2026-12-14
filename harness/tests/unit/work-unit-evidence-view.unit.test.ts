@@ -81,9 +81,10 @@ export function runAll() {
         const action = (index: number, operation: string) => step(index, operation, 'action', {
           status: 'passed', observation: { kind: 'action', operation, performed: true },
         });
-        const presence = step(2, 'wait_for', 'assertion', {
+        const presence: StepResultV1 = { ...step(2, 'wait_for', 'assertion', {
           status: 'passed', observation: { kind: 'assertion', assertion_type: 'presence', matched: true },
-        });
+        }), selector: { request: { kind: 'composite', value: 'option', constraints: { primary: 'by_id', enabled: true, selected: false } },
+          resolution: { state: 'unique', candidate_count: 1, selected: { id: 'option' }, candidates: [] } } };
         const property = step(3, 'get_component_property', 'action', {
           status: 'passed', observation: { kind: 'action', performed: true, facts: { property: 'checked', value: true } },
         });
@@ -132,24 +133,33 @@ export function runAll() {
           conclusive_failure: true, detail: '已交回部分用例', observations: originals,
           evidence: [write(report, JSON.stringify({ checks: [a, b, stop, early, unknown] }), false), ...originals] };
         const view = renderToolEvidence([tool], projectRoot);
-        assert.match(view, /同用例画面和对应实跑步骤（case-result\.json#\/steps\/N，N 从 0 开始）/u);
-        assert.match(view, /画面只显示该时点的状态。要判定某次操作造成的变化，需有能区分变化的原件/u);
-        const fromA = view.slice(view.indexOf('PAIR-A 已到达'), view.indexOf('PAIR-B 已到达'));
-        const fromB = view.slice(view.indexOf('PAIR-B 已到达'), view.indexOf('STOP 已到达'));
-        const stopped = view.slice(view.indexOf('STOP 已到达'), view.indexOf('EARLY 缺'));
-        assert.match(fromA, /PAIR-A\/\n[\s\S]*无原生断言，原生核验无结论[\s\S]*wait 计时结束 #2/u);
+        assert.match(view, /每个 #\/steps\/… 分别接到同例 case-result\.json 路径后引用/u);
+        assert.match(view, /画面只证明采集时的状态，判断变化需能区分前后/u);
+        const fromA = view.slice(view.indexOf('PAIR-A 原件目录'), view.indexOf('PAIR-B 原件目录'));
+        const fromB = view.slice(view.indexOf('PAIR-B 原件目录'), view.indexOf('STOP 原件目录'));
+        const stopped = view.slice(view.indexOf('STOP 原件目录'), view.indexOf('EARLY 缺'));
+        assert.match(fromA, /PAIR-A\/\n[\s\S]*无原生断言，原生核验无结论[\s\S]*touch 已执行 #\/steps\/0、#\/steps\/2。wait 计时结束 #\/steps\/1/u);
         assert.match(fromA, /步骤原件 case-result\.json \*、before-action\/request-steps\.json \*、request-steps\.json \*/u);
-        assert.match(fromA, /前屏（第 3 步前） before-screenshot\.png \*、before-ui-dump\.json \*\n末屏（第 3 步后的用例结束时点） screenshot\.png \*、ui-dump\.json \*/u);
+        assert.match(fromA, /前屏（第 3 步前） before-screenshot\.png \*、before-ui-dump\.json \*。末次计划操作 touch case-result\.json#\/steps\/2（已执行）\n末屏（该操作后结束） screenshot\.png \*、ui-dump\.json \*/u);
         assert.match(fromA, /原报告未区分页面路径不同与结构变化，无法可靠逐项对比/u);
-        assert.match(fromB, /PAIR-B\/\n[\s\S]*wait_for 所写存在条件成立 #3[\s\S]*读取控件属性 checked=true #4/u);
-        assert.match(fromB, /前屏（第 2 步前） before-screenshot\.png[\s\S]*末屏（第 4 步后的用例结束时点） screenshot\.png/u);
+        assert.match(fromB, /wait_for 所写存在条件成立（enabled=true、selected=false） #\/steps\/2。读取控件属性 checked=true #\/steps\/3/u);
+        assert.match(fromB, /前屏（第 2 步前） before-screenshot\.png[^\n]*末次计划操作 touch case-result\.json#\/steps\/1（已执行）\n末屏（用例结束） screenshot\.png[^\n]*最后到达 get_component_property case-result\.json#\/steps\/3/u);
         assert.match(fromB, /控件树报告的页面路径不同，未逐项对比控件/u);
-        assert.match(stopped, /已到达第 2 步 touch，该步失败。末次计划操作第 4 步 touch（未见执行成功）/u);
-        assert.match(stopped, /阻塞未执行 #3、#4[\s\S]*前屏（第 4 步前） （无可读截图）[\s\S]*末屏（第 2 步失败后的用例结束时点） （无可读截图）/u);
-        assert.match(stopped, /失败步骤原件 #2 failures\/step-1\.png \*/u);
+        assert.match(stopped, /touch 失败（selector\.not_found） #\/steps\/1。wait_for 阻塞未执行 #\/steps\/2。touch 阻塞未执行 #\/steps\/3/u);
+        assert.match(stopped, /前屏（第 4 步前） （无可读截图）。末次计划操作 touch case-result\.json#\/steps\/3（未执行）\n末屏（用例结束） （无可读截图）。最后到达 touch case-result\.json#\/steps\/1（失败）/u);
+        assert.match(stopped, /失败步骤原件 #\/steps\/1 failures\/step-1\.png \*/u);
         assert.match(view, /EARLY 缺可读的登记步骤原件及可核实的画面时点。 设备操作前拒绝/u);
         assert.doesNotMatch(stopped, /截图文件字节不同/u);
         assert.match(view, /末屏（未核实到达时点） screenshot\.png \*/u);
+        assert.match(view, /完整对照见对应检查下 \/structured\/request_device_screen_facts\/comparison/u);
+        assert.match(fromB, /两屏对照 .*详见 #\/checks\/1/u);
+        for (const [section, entry] of [[fromA, a], [fromB, b], [stopped, stop]] as const) {
+          const original = entry.structured.request_device_case_source.original;
+          const stored: CaseResultV1 = JSON.parse(fs.readFileSync(path.join(projectRoot, original), 'utf8'));
+          const fragments = [...section.matchAll(/#\/steps\/(\d+)(?=[、 。\n（]|$)/gu)].map(([, index]) => Number(index));
+          assert.deepEqual([...new Set(fragments)].sort(), stored.steps.map(step => step.index));
+          for (const index of fragments) assert.equal(stored.steps[index]?.index, index);
+        }
         const outline = pathsIn(view);
         const indexed = new Set([...a.affected_files, ...b.affected_files]);
         assert.deepEqual(outline, new Map([[report, false],

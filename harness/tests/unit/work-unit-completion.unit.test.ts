@@ -26,14 +26,14 @@ import type { IndependentDesignComparison } from '../../scripts/utils/independen
 import { readRequestExecutionInputs } from '../../scripts/utils/request-execution-inputs';
 import { issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { captureWorkUnitCandidate, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { candidateObservationIssueNumber, captureWorkUnitCandidate, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
 import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
 import { DSH_CONTEXT_WINDOW_REBUILD_REASON } from '../../scripts/utils/agent-invoke';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
-import type { CaseResultV1 } from '../../scripts/utils/hylyre-result-protocol';
+import type { CaseResultV1, StepResultV1 } from '../../scripts/utils/hylyre-result-protocol';
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 import { runWorkUnitFixture as run, recordFixtureTool as counterpart } from '../utils/work-unit-tool-fixture';
 import { fixture as typedBlueprintFixture } from './blueprint-skill-projection.unit.test';
@@ -317,6 +317,144 @@ const cases = [{
       const withHint = readWorkUnitCompletion(root, other.feature)!.workUnitResults[0];
       assert.equal(withHint.status, 'satisfied', 'one readable direct original carries the claim (plan 0dad87e7 §3.5)');
       assert.match(withHint.actual, /未读回的辅助引用，仅作提示/, 'the unread screenshot stays a hint');
+      assert.equal(readWorkUnitCompletion(root, other.feature)?.judgmentIssues?.['title-and-unread-screenshot'], undefined);
+    });
+  },
+}, {
+  name: 'a satisfied verdict returns the unread observation of the same tool and number without claiming its comparison source',
+  body() {
+    const condition = '按参考图查看标题。';
+    const expected = { ...EXPECTED, source_ref: 'doc/reference.png#heading', action: '生成摘要', expected_result: '摘要含标题',
+      source_requirements: [condition] };
+    room([expected], root => {
+      const source = 'doc/reference.png#目标标题';
+      write(path.join(root, 'doc/reference.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64'));
+      const unit = run(root, 'summary-observation', 'root-1');
+      const result = counterpart(unit, 'batch', 'ut', { testResult: { passed_tests: [{ test: 'summary', title: '日报' }] } });
+      const primary = fact(result, '/testResult/passed_tests/0/title');
+      const unread = fact(result, '/testResult/passed_tests/1/title');
+      const unregistered = path.posix.join(path.posix.dirname(result), 'observation.json') + '#/title';
+      const optional = 'doc/notes.md#L999';
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+
+      verified(unit, 'source-comparison', [proven(expected, [source, primary, result, optional])], ['ut'], { expectationNumbers: [0] });
+      const before = read();
+      assert.equal(before.workUnitResults[0].status, 'satisfied');
+      assert(before.workUnitResults[0].evidence.includes(primary));
+      assert(!before.workUnitResults[0].evidence.includes(source));
+      assert.match(before.workUnitResults[0].actual, /未读回的辅助引用/);
+      assert(!before.workUnitResults[0].actual.includes(source));
+      assert.equal(before.judgmentIssues?.['source-comparison'], undefined);
+
+      verified(unit, 'mixed-readback', [proven(expected, [source, primary, unread, unregistered])], ['ut'], { expectationNumbers: [0] });
+      const after = read();
+      assert.equal(after.candidateSha256, before.candidateSha256);
+      assert.equal(after.workUnitResults[0].status, 'satisfied');
+      assert(after.completionEligible);
+      assert(after.workUnitResults[0].evidence.includes(primary));
+      assert(!after.workUnitResults[0].evidence.includes(unread));
+      const [notice] = after.judgmentIssues?.['mixed-readback'] ?? [];
+      assert.equal(candidateObservationIssueNumber(notice ?? ''), 0);
+      assert(notice.includes(unread) && notice.includes(unregistered) && notice.includes(primary));
+      assert(!notice.includes(source));
+      assert.equal(candidateObservationIssueNumber('独立预期 0 的满足未采信：缺观察'), undefined);
+
+      verified(unit, 'confirmed-again', [proven(expected, [source, primary])], ['ut'], { expectationNumbers: [0] });
+      assert.equal(read().judgmentIssues?.['confirmed-again'], undefined);
+
+      const revised = { ...expected, close_condition: '对照原图标题与实际摘要标题' };
+      verified(unit, 'revised-criteria', [proven(expected, [source, primary])], ['ut'], { session: 'independent-source',
+        corrections: [{ ...revised, expectation: 0, source_anchor: condition, reason: '按原图对照实际标题' }] });
+      assert.deepEqual(read().workUnitResults[0].expectation, revised);
+      assert.equal(read().candidateSha256, before.candidateSha256);
+      assert.equal(read().judgmentIssues?.['mixed-readback'], undefined, 'an old basis cannot emit a current readback issue');
+      verified(unit, 'revised-mixed', [proven(revised, [source, primary, unread])], ['ut']);
+      assert.equal(candidateObservationIssueNumber(read().judgmentIssues?.['revised-mixed']?.[0] ?? ''), 0);
+
+      write(path.join(root, 'src/index.ets'), 'export const target = "修改后的候选";\n');
+      assert.notEqual(read().candidateSha256, before.candidateSha256);
+      assert.equal(read().judgmentIssues?.['revised-mixed'], undefined);
+
+      const isolated = run(root, 'unread-only', 'root-2');
+      const isolatedResult = counterpart(isolated, 'batch', 'ut', { testResult: { passed_tests: [{ test: 'summary', title: '日报' }] } });
+      const missing = fact(isolatedResult, '/testResult/passed_tests/2/title');
+      verified(isolated, 'unread-only', [proven(expected, [source, missing])], ['ut']);
+      const missingReadback = readWorkUnitCompletion(root, isolated.feature)!;
+      assert.equal(missingReadback.workUnitResults[0].status, 'missing_evidence');
+      const [rejected] = missingReadback.judgmentIssues?.['unread-only'] ?? [];
+      assert.match(rejected ?? '', /满足未采信/);
+      assert.equal(candidateObservationIssueNumber(rejected ?? ''), undefined);
+    }, [], condition);
+  },
+}, {
+  name: 'device readback distinguishes witnessed selector constraints and property values without counting capture noise',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'observed-property', 'root-1');
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const collect = (id: string, selected: boolean, checked: boolean, noise = false) => {
+        const step = (index: number, kind: string, role: StepResultV1['role'], observation: Extract<StepResultV1['outcome'], { status: 'passed' }>['observation']): StepResultV1 => ({
+          index, kind, role, duration_ms: noise ? 912 : 12, device_session: true, outcome: { status: 'passed', observation },
+          selector: { request: { kind: 'composite', value: 'option', constraints: { primary: 'by_id', selected, text: noise ? '12:10' : '12:09' } },
+            resolution: { state: 'unique', candidate_count: 1, selected: { id: 'option' }, candidates: [] } },
+          artifacts: [], diagnostic: null, extensions: {},
+        });
+        const checkedProperty = (index: number) => step(index, 'get_component_property', 'action',
+          { kind: 'action', performed: true, facts: { property: 'checked', value: checked, clock: noise ? '12:10' : '12:09' } });
+        const steps = [step(0, 'wait_for', 'assertion', { kind: 'assertion', assertion_type: 'presence', matched: true }), checkedProperty(1),
+          ...(noise ? [checkedProperty(2)] : [])];
+        const png = (file: string) => path.posix.join(path.posix.dirname(file), 'screenshot.png');
+        const original = counterpart(unit, id, 'testing', { id: 'TC-STATE', steps, expected_check_mode: 'disabled_by_flag' }, true, undefined, undefined, {
+          checks: file => [{ id: 'request_device_native', status: 'PASS', affected_files: [file, png(file)],
+            structured: { request_device_case: { tc_id: 'TC-STATE' }, request_device_case_source: { original: file },
+              request_device_screen_facts: { after: [png(file)] } } }],
+        }, { 'screenshot.png': noise ? Buffer.concat([image, Buffer.from('\n')]) : image });
+        verified(unit, id + '-verdict', [proven(EXPECTED, [png(original), fact(original, noise ? '/steps/9' : '/steps/8')])],
+          ['testing'], { available: ['testing'] });
+        let keys: readonly string[] | undefined;
+        const completion = readWorkUnitCompletion(root, unit.feature, unit.runId, (invokeId, _issue, facts) => {
+          if (invokeId === id + '-verdict') keys = facts;
+        });
+        assert.equal(completion?.workUnitResults[0].status, 'satisfied');
+        assert(keys?.length === 2, 'one stable rejection reason and one witnessed device case');
+        return keys;
+      };
+      const before = collect('before-selection', false, false);
+      const selected = collect('after-selection', true, false);
+      const checked = collect('after-check', true, true);
+      const repeated = collect('repeat-with-noise', true, true, true);
+      assert.equal(selected[0], before[0]);
+      assert.equal(checked[0], selected[0]);
+      assert.notEqual(selected[1], before[1], 'the same selector now witnessed selected=true');
+      assert.notEqual(checked[1], selected[1], 'the same property query now read checked=true');
+      assert.deepEqual(repeated, checked, 'new paths, pixels, clocks, durations and duplicate steps do not add a fact');
+    });
+  },
+}, {
+  name: 'a device report supplied for navigation does not reopen a witnessed verdict',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'device-navigation', 'root-1');
+      const observed = counterpart(unit, 'native-case', 'testing', '已观察当前界面状态');
+      const directory = path.posix.dirname(observed);
+      const report = path.posix.join(directory, 'script-report.json');
+      const navigation = [report + '#/checks/0', report + '#L1'];
+      const readable = fact(observed);
+      verified(unit, 'navigation', [proven(EXPECTED, [readable, ...navigation])]);
+      const first = readWorkUnitCompletion(root, unit.feature)!;
+      assert.equal(first.workUnitResults[0].status, 'satisfied');
+      assert(first.workUnitResults[0].evidence.includes(readable));
+      assert(!first.judgmentIssues?.navigation?.some(issue => candidateObservationIssueNumber(issue) === 0),
+        'signed navigation must not request another device observation');
+
+      const unresolved = path.posix.join(directory, 'unrecorded.json') + '#/observation';
+      verified(unit, 'actual-gap-beside-navigation', [proven(EXPECTED, [readable, ...navigation, unresolved])]);
+      const second = readWorkUnitCompletion(root, unit.feature)!;
+      assert.equal(second.workUnitResults[0].status, 'satisfied');
+      const issue = second.judgmentIssues?.['actual-gap-beside-navigation']?.find(item => candidateObservationIssueNumber(item) === 0);
+      assert(issue);
+      assert(issue.includes(unresolved));
+      assert(navigation.every(ref => !issue.includes(ref)));
     });
   },
 }, {
@@ -783,10 +921,15 @@ const cases = [{
       const projectedPositive = observe('display-pass-only', assemblyPlan, corrupt);
       verified(parent, 'localized-display-alone', [proven(COMBINATION, evidence(projectedPositive))], []);
       assert.equal(writeCanonicalComponentClosure(root, blueprint).closure.verdict, 'FAIL');
-      verified(parent, 'complete-assembly', [proven(COMBINATION, good)], []);
+      const missingLocator = fact(trace, '/cases/99/steps/1/outcome/observation/facts/observed_present');
+      verified(parent, 'complete-assembly', [proven(COMBINATION, [...good, missingLocator])], []);
       closure = writeCanonicalComponentClosure(root, blueprint);
       assert.notEqual(closure.closure.verdict, 'FAIL', closure.issues.map(issue => `[${issue.id}] ${issue.message}`).join('\n'));
-      assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.completionEligible, true);
+      const complete = readWorkUnitCompletion(root, blueprint, parent.runId);
+      assert.equal(complete?.completionEligible, true);
+      const issue = complete?.judgmentIssues?.['complete-assembly']?.[0] ?? '';
+      assert.equal(candidateObservationIssueNumber(issue), 2, 'composition keeps the original request number');
+      assert(issue.includes(missingLocator));
       write(path.join(root, assemblyPlan), '# The witnessed plan no longer matches.\n');
       assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.completionEligible, false);
     }, ownership);
@@ -1712,6 +1855,85 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
           scenario === 'unproven-product-claim' ? [0, 1, 2] : [0], scenario);
       }
     }
+  },
+}, {
+  name: 'device supplement and readback feedback share one scoped turn and leave the third verified promise alone',
+  async body() {
+    const product = 'src/example/index.ets';
+    const plan = { ...deviceCase('TC-1'),
+      steps: [...deviceCase('TC-1').steps, { touch: { by_id: 'confirm' } }, { wait_for: { by_id: 'result' } }] };
+    const revised = { ...plan, steps: [plan.steps[0], { touch: { by_id: 'expand' } }, ...plan.steps.slice(1)] };
+    const otherCase = deviceCase('TC-2');
+    const directory = (id: string) => `doc/features/demo-feature/testing/reports/root-1-${id}`;
+    const initialDir = directory('work-unit-verifier-i1-tool-2');
+    const repairedDir = directory('work-unit-verifier-i3-tool-1');
+    const valid = initialDir + '/other/ui-dump.json#/observation';
+    const unread = initialDir + '/other/ui-dump.json#/missing';
+    const retained = initialDir + '/other/ui-dump.json#/retained';
+    const toolReply = (...device_plan: NonNullable<WorkUnitToolOperation['device_plan']>) =>
+      JSON.stringify({ tools: [{ operation: 'testing', device_plan }] });
+    const response = (results: object[]) => JSON.stringify({ results });
+    const round = await verifierRound([
+      toolReply(plan, otherCase), response([
+        { expectation: 0, status: 'missing_evidence', author_action: false, actual: '原用例未到观察点',
+          evidence: [initialDir + '/failure.json#/marker'] },
+        { expectation: 1, status: 'satisfied', actual: '已有一处状态读回', evidence: [valid, unread] },
+        { expectation: 2, status: 'satisfied', actual: '另一项已读取', evidence: [retained] },
+      ]), toolReply(revised), response([
+        { expectation: 0, status: 'satisfied', actual: '已到观察点', evidence: [repairedDir + '/ui-dump.json#/observation'] },
+        { expectation: 1, status: 'satisfied', actual: '保留已读回状态', evidence: [valid] },
+      ]),
+    ], false, {
+      'framework.config.json': JSON.stringify({
+        schema_version: '1.0', project_name: 'Readback fixture', project_profile: { name: 'generic' },
+        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] },
+      }),
+      [product]: 'export const target = "PageB";',
+    }, {
+      construction: { verifyOnly: true },
+      promises: { items: [EXPECTED, { ...EXPECTED, action: '核另一处状态' }, { ...EXPECTED, action: '核保留状态' }],
+        sourceText: EXPECTED.expected_result },
+      toolResult(unit, tool, id) {
+        if (tool.operation === 'compile') {
+          counterpart(unit, id, 'compile', 'build completed', true, [product]);
+        } else if (directory(id) === repairedDir) {
+          counterpart(unit, id, 'testing', 'observation reached', true, [product]);
+        } else {
+          const failure = '{"marker":"captured at the unmet prerequisite"}';
+          const result = { id: plan.id, execution: 'aborted',
+            steps: plan.steps.map((_step, index) => index === 0
+              ? { index, device_session: true, outcome: { status: 'passed' } }
+              : index === 1 ? { index, device_session: true, outcome: { status: 'failed', failure: { code: 'assertion.mismatch' } },
+                artifacts: [{ path: 'failure.json', sha256: digest(failure) }] }
+                : { index, outcome: { status: 'blocked', cause: { type: 'prior_step', step_index: 1 } } }) };
+          counterpart(unit, id, 'testing', result, false, [product], undefined, {
+            selection: tool, checks: file => [
+              { id: 'request_device_native', status: 'FAIL', affected_files: [file],
+                structured: { request_device_case_source: { original: file } } },
+              { id: 'request_device_native', status: 'PASS', affected_files: [initialDir + '/other/ui-dump.json'] },
+            ],
+          }, { 'failure.json': failure, 'other/ui-dump.json': '{"observation":"readable state","retained":"unchanged third observation"}' });
+        }
+        return unit.tools.get(id);
+      },
+      after(root, unit) {
+        const result = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+        assert.deepEqual(result.workUnitResults.map(row => row.status), ['satisfied', 'satisfied', 'satisfied']);
+        assert(result.workUnitResults[2].evidence.includes(retained));
+        assert(!result.workUnitResults[2].evidence[0].includes('work-unit-verifier-i4'));
+      },
+    });
+    const [selection, handback] = round.calls.slice(2);
+    for (const call of [selection, handback]) {
+      assert.deepEqual((call.material as { expectation_numbers: number[] }).expectation_numbers, [0, 1]);
+      assert.equal(call.session, 'independent-source');
+      assert(call.prompt.includes(unread));
+    }
+    assert.match(selection.prompt, /未到观察点的用例/);
+    assert.equal(round.calls.length, 4);
+    assert.deepEqual(round.ran.map(tool => tool.operation), ['compile', 'testing', 'testing']);
+    assert.deepEqual(round.ran.at(-1)?.device_plan?.map(item => item.id), [plan.id]);
+    assert.equal(round.outcome.status, 'verified', round.outcome.detail);
   },
 }, {
   name: '4688c97d a request that asks for UT lets the author write and add test files in the authorized module; nothing else widens',

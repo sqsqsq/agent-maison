@@ -78,7 +78,12 @@ function observationLabel(step: StepResultV1): string | undefined {
   const observation = step.outcome.observation;
   if (step.role === 'assertion') {
     switch (observation.assertion_type) {
-      case 'presence': return 'wait_for 所写存在条件成立';
+      case 'presence': {
+        const constraints = step.selector?.request.constraints;
+        const flags = ['visible', 'enabled', 'clickable', 'checked', 'selected'].flatMap(key =>
+          typeof constraints?.[key] === 'boolean' ? [`${key}=${constraints[key]}`] : []);
+        return `wait_for 所写存在条件成立${flags.length ? `（${flags.join('、')}）` : ''}`;
+      }
       case 'absence': return 'wait_gone 所写消失条件成立';
       case 'toast': return 'assert_toast 所写通知条件成立';
       default: return `${step.kind} 所写条件成立`;
@@ -148,28 +153,30 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     }
 
     const directory = path.dirname(original);
+    const filename = path.basename(original);
     const steps = native.steps;
+    const stepRef = (step: StepResultV1, file = '') => steps[step.index] === step
+      ? `${file}#/steps/${step.index}` : `第 ${step.index + 1} 步（定位未核实）`;
     const last = steps.filter(step => step.device_session === true && ['passed', 'failed'].includes(step.outcome.status)).at(-1);
     const relative = (file: string) => {
       if (last && check.status === 'PASS') remaining.delete(file);
       return `${path.relative(directory, file)} *`;
     };
-    const reached = last ? `已到达第 ${last.index + 1} 步 ${last.kind}${last.outcome.status === 'failed' ? '，该步失败' : ''}` : '未见实际到达的设备步骤';
     const screen = details.request_device_screen_facts;
     const action = screen?.last_action;
     const actionStep = action && steps.find(step => step.index + 1 === action.step);
-    const actionState = actionStep?.outcome.status === 'failed' ? '失败' : actionStep?.device_session === true
-      && actionStep.outcome.status === 'passed' ? '已执行' : '未见执行成功';
-    const actionLine = action ? `末次计划操作第 ${action.step} 步 ${action.operation}（${actionState}）` : '';
+    const actionState = actionStep?.outcome.status === 'failed' ? '失败'
+      : actionStep?.outcome.status === 'blocked' || actionStep?.outcome.status === 'skipped' ? '未执行'
+      : actionStep?.device_session === true && actionStep.outcome.status === 'passed' ? '已执行' : '未见执行记录';
 
-    const notes = new Map<string, number[]>();
+    const notes = new Map<string, string[]>();
     for (const step of steps) {
       const outcome = step.outcome;
       const label = outcome.status === 'failed' ? `${step.kind} 失败（${outcome.failure.code}）`
-        : outcome.status === 'blocked' ? '阻塞未执行' : outcome.status === 'skipped' ? '跳过未执行' : observationLabel(step);
-      if (label) notes.set(label, [...notes.get(label) ?? [], step.index + 1]);
+        : outcome.status === 'blocked' ? `${step.kind} 阻塞未执行` : outcome.status === 'skipped' ? `${step.kind} 跳过未执行` : observationLabel(step);
+      if (label) notes.set(label, [...notes.get(label) ?? [], stepRef(step)]);
     }
-    const observations = [...notes].map(([label, numbers]) => `${label} ${numbers.map(number => `#${number}`).join('、')}`);
+    const observations = [...notes].map(([label, refs]) => `${label} ${refs.join('、')}`);
     if (!steps.some(step => step.role === 'assertion')) {
       observations.unshift(native.verification === 'inconclusive' ? '无原生断言，原生核验无结论' : '无原生断言');
     }
@@ -186,19 +193,21 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
       const suffix = '/' + artifact.path.replace(/\\/g, '/');
       const matches = [...registered].filter(([file, sha]) => file.startsWith(directory + '/') && file.endsWith(suffix)
         && sha === artifact.sha256 && boundFile(file, registered));
-      return matches.map(([file]) => `#${step.index + 1} ${relative(file)}`);
+      return matches.map(([file]) => `${stepRef(step)} ${relative(file)}`);
     }));
     const comparison = deviceComparison(screen?.comparison, before, after);
+    const endsAfterAction = last === actionStep && last?.outcome.status === 'passed';
     return [
-      `${id} ${reached}。${actionLine ? `${actionLine}。` : ''}原件目录 ${directory}/`,
+      `${id} 原件目录 ${directory}/`,
       `步骤原件 ${[original, ...nativeInputs.map(file => path.join(directory, file))].map(relative).join('、')}${observations.length ? `。${observations.join('。')}` : ''}`,
-      ...(action ? [picture(`前屏（第 ${action.step} 步前）`, before)] : []),
-      picture(last ? `末屏（第 ${last.index + 1} 步${last.outcome.status === 'failed' ? '失败' : ''}后的用例结束时点）` : '末屏（未核实到达时点）', after),
+      ...(action ? [`${picture(`前屏（第 ${action.step} 步前）`, before)}。末次计划操作 ${action.operation}${actionStep ? ` ${stepRef(actionStep, filename)}` : ''}（${actionState}）`] : []),
+      picture(last ? `末屏（${endsAfterAction ? '该操作后结束' : '用例结束'}）` : '末屏（未核实到达时点）', after)
+        + (last && !endsAfterAction ? `。最后到达 ${last.kind} ${stepRef(last, filename)}${last.outcome.status === 'failed' ? '（失败）' : ''}` : ''),
       ...(failureFiles.length ? [`失败步骤原件 ${failureFiles.join('、')}`] : []),
-      ...(comparison ? [`两屏对照 ${comparison}。详见 #/checks/${checkIndex}/structured/request_device_screen_facts/comparison`] : []),
+      ...(comparison ? [`两屏对照 ${comparison}。详见 #/checks/${checkIndex}`] : []),
     ];
   });
-  return cases.length ? [`设备用例索引 ${reportPath}。原件名相对于各例目录，#/checks 指设备报告。#n 指 case-result.json 的 /steps/(n-1)。用前屏判满足时，同时引用同用例画面和对应实跑步骤（case-result.json#/steps/N，N 从 0 开始）。前屏可直接引用来报告当时可见的反例。若同时引用该次失败步骤，请说明实际失败。末屏是用例结束时点，可与同例更早实跑步骤一起引用。画面只显示该时点的状态。要判定某次操作造成的变化，需有能区分变化的原件。后续或未执行的操作、未采集的时点仍需另证。`, ...cases] : [];
+  return cases.length ? [`设备用例索引 ${reportPath}。文件名相对于各例目录，#/checks 指设备报告，完整对照见对应检查下 /structured/request_device_screen_facts/comparison。每个 #/steps/… 分别接到同例 case-result.json 路径后引用。用前屏判满足时，同时引用同用例画面和对应实跑步骤（case-result.json#/steps/N），前屏也可直接报告可见反例。画面只证明采集时的状态，判断变化需能区分前后。未执行动作或未采集时点仍需另证。`, ...cases] : [];
 }
 
 export function renderToolEvidence(tools: readonly WorkUnitToolObservation[], projectRoot?: string): string {

@@ -36,6 +36,16 @@ export { rebuildableSource } from './request-execution-inputs';
 export type WorkUnitExpectation = IndependentRequestExpectation;
 export const UNOBSERVED_WORK_UNIT_EXPECTATION = '缺当前候选的独立验收原件';
 
+const candidateObservationIssueSuffix = ' 的候选观察未读回：';
+
+/** Identify a formal readback diagnostic in an existing judgmentIssues entry. */
+export function candidateObservationIssueNumber(issue: string): number | undefined {
+  const item = /^独立预期 (\d+)/u.exec(issue);
+  return item && issue.startsWith(candidateObservationIssueSuffix, item[0].length) ? Number(item[1]) : undefined;
+}
+
+type CollectReadbackFacts = (invokeId: string, issue: string, keys: readonly string[]) => void;
+
 export interface WorkUnitEvidenceResult {
   expectation: WorkUnitExpectation;
   expectation_number?: number;
@@ -452,7 +462,8 @@ export function readCurrentWorkUnitTools(projectRoot: string, feature: string, r
   return [...currentToolFacts(projectRoot, events, sameCandidate(projectRoot, feature, runId, candidate)).values()].map(fact => fact.tool);
 }
 
-interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1 }
+interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1;
+  utCase?: readonly [outcome: string, suite: string | undefined, test: string] }
 type DeviceScreenshot = HandoffReference & { caseId: string };
 type DeviceCaseTiming = { steps: readonly StepResultV1[]; lastAction?: number };
 type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original?: true;
@@ -468,6 +479,36 @@ function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): St
 }
 
 type DeviceEvidenceTiming = { ref: string; device?: DeviceCaseFile; step?: StepResultV1; index: number };
+
+const observedControlFlags = ['visible', 'enabled', 'focused', 'clickable', 'scrollable', 'checked', 'checkable', 'selected'];
+
+function verifiedObservationFacts(observed: readonly (EvidenceObservation & DeviceEvidenceTiming & { operation?: WorkUnitToolObservation['operation'] })[]) {
+  return [...new Set(observed.flatMap(item => {
+    if (item.operation === 'ut' && item.utCase) return [stableStringify(['ut', ...item.utCase])];
+    if (item.operation !== 'testing') return [];
+    const timing = item.device?.timing;
+    const steps = item.step ? [item.step] : timing?.steps.filter(step => item.device?.screen !== 'before'
+      || timing.lastAction !== undefined && step.index + 1 < timing.lastAction) ?? [];
+    // Compare witnessed actions and assertion outcomes without clocks, frames or duplicate steps.
+    const reached = new Set(steps.filter(step => step.device_session === true && step.kind !== 'wait').map(step => {
+      const outcome = step.outcome;
+      const seen = outcome.status === 'passed' || outcome.status === 'failed' ? outcome.observation : undefined;
+      const selector = step.selector?.request;
+      const byId = selector?.kind === 'by_id' || selector?.kind === 'composite' && selector.constraints?.primary === 'by_id';
+      const constraints = observedControlFlags.flatMap(flag => {
+        const value = selector?.constraints?.[flag];
+        return typeof value === 'boolean' ? [[flag, value]] : [];
+      });
+      const { property, value } = seen?.facts ?? {};
+      const measured = step.kind === 'get_component_property' && seen?.kind === 'action' && seen.performed === true
+        && typeof property === 'string' && observedControlFlags.includes(property) && typeof value === 'boolean' ? [property, value] : undefined;
+      return stableStringify([step.kind, step.role, selector?.kind, byId ? selector?.value : undefined, constraints,
+        outcome.status, seen?.performed, seen?.assertion_type, seen?.matched, measured,
+        outcome.status === 'failed' ? outcome.failure.code : undefined]);
+    }));
+    return reached.size ? [stableStringify(['testing', [...reached]])] : [];
+  }))];
+}
 
 function isDeviceScreenAction(step?: StepResultV1): boolean {
   return step?.role === 'action' && !!lastScreenAction([{ [step.kind]: {} }]);
@@ -507,6 +548,16 @@ function artifactDescriptor(value: unknown): value is ArtifactRefV1 {
   const record = value as Record<string, unknown>;
   return typeof record.kind === 'string' && (SCREEN_ARTIFACT_KINDS.has(record.kind)
     || 'path' in record && 'sha256' in record);
+}
+
+function utCaseAt(value: unknown, locator: string): EvidenceObservation['utCase'] {
+  const indexed = /^\/testResult\/(passed_tests|failures)\/(0|[1-9]\d*)(?:\/|$)/u.exec(locator);
+  if (!indexed) return;
+  const rows = (value as { testResult?: Record<string, unknown> } | null)?.testResult?.[indexed[1]];
+  const entry = Array.isArray(rows) ? rows[Number(indexed[2])] : undefined;
+  if (typeof entry?.test === 'string' && entry.test.trim() && entry.test.trim() !== '<unknown>') {
+    return [indexed[1], typeof entry.suite === 'string' ? entry.suite.trim() : undefined, entry.test.trim()];
+  }
 }
 
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
@@ -558,6 +609,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
       return !value || typeof value !== 'object' || Object.values(value).every(nestedArtifactsValid);
     };
     let value: unknown = JSON.parse(content);
+    const utCase = toolOriginal ? utCaseAt(value, locator) : undefined;
     const observeCase = (object: unknown): void => {
       if (!object || typeof object !== 'object') return;
       const row = object as Record<string, unknown>;
@@ -572,7 +624,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     if (value !== null && value !== '' && value !== undefined && (!toolOriginal || nestedArtifactsValid(value))) {
       if (toolOriginal) observeCase(value);
       return { ref: `${file}#${locator}`, value, ...(artifacts.size ? { artifacts: [...artifacts] } : {}),
-        ...(nativeCase ? { nativeCase } : {}) };
+        ...(nativeCase ? { nativeCase } : {}), ...(utCase ? { utCase } : {}) };
     }
   } catch { /* An unresolved locator supplies no observation. */ }
 }
@@ -582,8 +634,7 @@ function namedUtPassAt(projectRoot: string, reference: string, files: ReadonlySe
   const caseRef = /^.+?#\/testResult\/passed_tests\/(?:0|[1-9]\d*)(?=\/|$)/u.exec(reference)?.[0];
   if (!caseRef) return;
   const observedCase = observationAt(projectRoot, caseRef, files, true);
-  const name = (observedCase?.value as { test?: unknown } | undefined)?.test;
-  if (typeof name !== 'string' || !name.trim() || name.trim() === '<unknown>') return;
+  if (!observedCase?.utCase) return;
   return reference === caseRef ? observedCase : observationAt(projectRoot, reference, files, true);
 }
 
@@ -923,7 +974,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
 }
 
 function readActualResults(projectRoot: string, feature: string, runId: string, events: readonly WorkUnitRunEvent[], criteria: ReturnType<typeof resolveWorkUnitCriteria>,
-  currentCandidate: ReturnType<typeof readCandidate>): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
+  currentCandidate: ReturnType<typeof readCandidate>, collectReadbackFacts?: CollectReadbackFacts): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
     missingWholeVerification: boolean; pendingUserSources: string[];
     qualityDefects: QualityDefect[]; qualitySuggestions: string[];
     pendingChallenges: ExpectationChallenge[]; ownerInvestigating: boolean; judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']>;
@@ -940,6 +991,8 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     && judgment.material.candidate_sha256 !== candidate).at(-1)?.material.candidate_sha256;
   const previousGaps = new Map<number, WorkUnitEvidenceResult>();
   const { numbers, expectations, correctedAt } = criteria;
+  const sourceFile = (reference: string) => path.posix.normalize(reference.split('#', 1)[0].replace(/\\/g, '/'));
+  const sourceFiles = new Set([...criteria.sources, ...expectations].map(item => sourceFile(item.source_ref)));
   const corrections = new Map(criteria.corrections.map(item => [item.expectation, item]));
   const matches = sameCandidate(projectRoot, feature, runId, candidate);
   const liveTools = readActualTools(projectRoot, events);
@@ -1107,7 +1160,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const imageSource = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu.test(expectation.source_ref.split('#', 1)[0]);
       const needsDeviceFacts = row.status === 'satisfied' && screenRulesApply(material);
       const canUseSource = judgingCurrentCandidate || needsDeviceFacts;
-      const references = row.evidence;
+      // Request originals explain the acceptance criteria. Referencing them alongside
+      // an observation does not introduce another candidate observation to read back.
+      const references = row.evidence.filter(reference => typeof reference !== 'string' || !sourceFiles.has(sourceFile(reference)));
       const confirmed = row.source_requirements;
       const changedBasis = row.status === 'satisfied' ? rejectedBases.get(number) : undefined;
       const unconfirmed = rejectedCorrections.has(number) && row.status === 'satisfied' && Array.isArray(confirmed) && confirmed.length
@@ -1202,6 +1257,27 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const facts = (items: EvidenceObservation[]) => stableStringify([...new Set(items.map(item => stableStringify(item.value)))].sort());
       const freshObservation = prior && observedAt > prior.observedAt && facts(observations) !== facts(prior.observations);
       const unread = unreadHints.filter(ref => !expiredReferences.includes(ref));
+      const candidateUnread = finalCurrent && row.status === 'satisfied' && explicit ? unreadHints.flatMap(ref => {
+        const [file, locator] = ref.replace(/\\/g, '/').split('#', 2);
+        // A bare report path or legacy attachment descriptor can guide navigation.
+        // The existing screenshot citation protocol also accepts a bare image path.
+        if ((!locator?.trim() && !/\.png$/iu.test(file)) || /^\/artifacts(?:\/|$)/u.test(locator ?? '')) return [];
+        const fact = originalsByPath.get(file);
+        if (fact && fact.tool.operation !== 'compile') {
+          const reason = expiredReferences.includes(ref) ? '所指工具原件已过期'
+            : !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id) ? '未随本次核验签发'
+            : !tools.some(item => item.tool.invoke_id === fact.tool.invoke_id) ? '已签发的工具绑定或原件未能核实'
+            : !originalsOf(fact).has(file) ? '原件路径或摘要未核实' : '原件中的定位未能读回';
+          return [{ ref, reason }];
+        }
+        const inIssuedTool = tools.some(({ tool }) => tool.operation !== 'compile'
+          && file.startsWith(path.relative(projectRoot, workUnitToolDir(projectRoot, feature, runId, tool.operation, tool.invoke_id)).replace(/\\/g, '/') + '/')
+          // Signed report and index files can be offered for navigation without registering an observation.
+          && !tool.evidence.some(ref => ref.path === file));
+        const positioned = /\.png$/iu.test(file) || !!locator && /^(?:\/|L\d)/u.test(locator);
+        return inIssuedTool && positioned && !utReferences.has(file) && path.posix.normalize(file) === file
+          ? [{ ref, reason: '未登记为本次工具观察' }] : [];
+      }) : [];
       let unexplained = unread;
       let referenceHelp: string | undefined;
       let countHint: string | undefined;
@@ -1258,7 +1334,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             + (locators.length ? `\n当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。` : '');
         }
       }
-      const actual = [row.actual, expiry, unread.length ? `（未读回的辅助引用，仅作提示：${unread.join('；')}）` : '',
+      const auxiliary = unread.filter(ref => !candidateUnread.some(item => item.ref === ref));
+      const actual = [row.actual, expiry, candidateUnread.length ? `未读回的候选观察：${candidateUnread.map(item => item.ref).join('；')}` : '',
+        auxiliary.length ? `（未读回的辅助引用，仅作提示：${auxiliary.join('；')}）` : '',
         referenceHelp, countHint].filter(Boolean).join('\n');
       const currentPrior = !!prior && matches(prior.candidate, prior.judgedAt);
       if (explicit && row.status === 'counterexample') {
@@ -1304,6 +1382,16 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       answerChallenges(number);
       if (wholeCurrent) wholeJudgment = true;
       if (coversUserBasis) answeredOnUserBasis.add(number);
+      if (candidateUnread.length) {
+        const attempted = [...new Set(candidateUnread.map(({ ref, reason }) => `${ref}（${reason}）`))];
+        const readable = [...new Set(observed.map(item => item.ref))];
+        const issue = `独立预期 ${number}${candidateObservationIssueSuffix}${attempted.join('、')}。本条仍保留满足。已读回的依据：${readable.join('、')}。`;
+        reject(issue);
+        if (collectReadbackFacts) {
+          const reason = stableStringify([number, [...new Set(candidateUnread.map(item => item.reason))].sort()]);
+          collectReadbackFacts(id, issue, [reason, ...verifiedObservationFacts(observed).map(fact => stableStringify([reason, fact]))]);
+        }
+      }
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
         candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
@@ -1394,7 +1482,8 @@ function currentRunId(projectRoot: string, feature: string): string | undefined 
 }
 
 /** Evidence input for the formal assembly evaluator, which contributes the remaining root conditions. */
-export function readWorkUnitConstructionEvidence(projectRoot: string, feature: string, runId?: string): WorkUnitConstructionEvidence | undefined {
+export function readWorkUnitConstructionEvidence(projectRoot: string, feature: string, runId?: string,
+  collectReadbackFacts?: CollectReadbackFacts): WorkUnitConstructionEvidence | undefined {
   runId ??= currentRunId(projectRoot, feature);
   if (!runId) return undefined;
   const runDirectory = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
@@ -1454,11 +1543,12 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
         try {
         const current = readCandidate(projectRoot, feature, runId);
         candidate = current.sha256;
-          const observed = readActualResults(projectRoot, feature, runId, events, readWorkUnitExpectations(projectRoot, feature, runId), current);
+          const observed = readActualResults(projectRoot, feature, runId, events, readWorkUnitExpectations(projectRoot, feature, runId), current, collectReadbackFacts);
           results = observed.results;
           combinationResults = observed.results;
           satisfiedWithoutPostActionScreen = observed.satisfiedWithoutPostActionScreen;
           previousCandidateEvidenceGaps = observed.previousCandidateEvidenceGaps;
+          judgmentIssues = observed.judgmentIssues;
           evidenceCounts = observed.evidenceCounts;
           verificationComplete = observed.verificationComplete;
           problems.push(...observed.missingOperations.map(operation => missingProblem(`缺当前候选的 ${operation} 实际检查`, 'component-closure')));
@@ -1508,7 +1598,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     try {
       const current = readCandidate(projectRoot, feature, runId);
       candidate = current.sha256;
-      const observed = readActualResults(projectRoot, feature, runId, events, inputs, current);
+      const observed = readActualResults(projectRoot, feature, runId, events, inputs, current, collectReadbackFacts);
       results = observed.results;
       satisfiedWithoutPostActionScreen = observed.satisfiedWithoutPostActionScreen;
       previousCandidateEvidenceGaps = observed.previousCandidateEvidenceGaps;
@@ -1555,8 +1645,9 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 }
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */
-export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string): WorkUnitCompletion | undefined {
-  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId);
+export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string,
+  collectReadbackFacts?: CollectReadbackFacts): WorkUnitCompletion | undefined {
+  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts);
   if (!evidence) return;
   const { childRuns, combinationResults: _combinationResults, ...current } = evidence;
   if (!childRuns || !current.completionEligible) return current;

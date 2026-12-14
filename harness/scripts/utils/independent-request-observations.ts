@@ -155,25 +155,23 @@ export function renderExpectationConditionProblems(problems: ReadonlyMap<number,
 }
 
 export const interpretationGuidance: string = [
-  '只有用户原文、参考图和有效裁决仍支持不同读法时，才在同一原编号的 expected_result 和 close_condition 写出每支完整的可观察结果及共同条件。interpretations 可说明采用哪种读法及其来源依据。产品现状、实现便利、测试写法和模型偏好均不产生另一种读法。来源明确时按唯一要求核对。',
-  '按来源支持更强的读法继续施工。判满足须有原件证明共同条件和至少一支完整读法，不能拼接不同读法的部分结果。共同条件有可核反例，或原件证实所有有据读法均不符合，才写反例。只排除一支且其余仍缺证时写 missing_evidence。判词的 actual 说明实证符合哪一支、违反什么或仍缺哪项观察，并给出原件。设计选了哪支只用于理解。',
-  '明确关联本请求的真实用户裁决优先。引用裁决原件，沿受影响的原编号订正为裁定结果，保留其余共同条件。用户继续请求和任何转述本身都不改变判据。',
+  '原文、参考图和有效裁决决定要求。明确且能同时成立的条件都要保留；仅当来源支持不同结果时才列替代读法，不能让附加条件变成对明确要求的例外。需要选择时采用来源依据更强的一支并说明依据。实现、设计和测试不能产生读法。',
+  '考虑已有观察完全相同时用户仍可能遇到什么错误。核对动作后的实际变化和后续处理采用的状态。能区分的已有原件可复用，观察不足时可另选方法。对照和取证假设不增设产品要求。一个观察可证多项，相关观察可合用。不能拼接不同读法或互不相关的执行。',
+  '当前候选的有效证据须覆盖所有共同条件，有替代读法时还须证实一支完整读法，才判满足。共同条件有确证反例或所有有据读法均被排除即判反例。没有确证反例但仍缺必要观察时判缺证，actual 写已核事实和缺口，evidence 引原件。',
+  '只用确属本请求的真实用户裁决订正受影响的原编号，引用裁决原件，保留其余共同条件。继续请求和转述不改变判据。',
 ].join('\n');
 
-const candidateCommitmentGuidance = '从完整来源区分候选产品承诺、本次运行的执行约束、以及交付后的汇报。签发只覆盖候选可兑现的用户结果。无人值守等运行约束由执行侧遵守，用户明确要求本次实际做的动作仍须按授权执行并如实交代，运行结束后的交付汇报由交付侧完成。这些不得成为候选的关闭条件。用户要求产品自身执行操作或生成报告时，仍须签发对应产品行为并核对其产物。';
-const sourceConditionGuidance = 'source_requirements 摘录同一 source_ref 的逐字要求，保留动作、否定、例外、数量和适用条件。章节标签仅用于定位，优先只写正文。图上对象和关系用实际图件的 source_ref，文字来源只记录它写明的要求。说明、解读和证据引用不要填成用户条件。';
+const candidateCommitmentGuidance = '本次运行方式、核验安排和收尾汇报由执行与交付侧负责。用户明确要求本次实际做的动作仍须按授权执行并如实交代。这些不得成为候选的关闭条件。用户要求产品自身执行操作或生成报告时，仍须签发可观察的产品行为和产物。';
+const sourceConditionGuidance = '逐字摘录同一 source_ref 的文字要求，保留动作、否定、例外、数量和适用范围。不连续的原文分写为数组元素，章节只作定位。图上条件引实际图件并写可定位的对象和关系。解读和证据引用不得充作用户条件。';
 
 const correctionInstructions = [
   candidateCommitmentGuidance,
-  '同一独立方发现原编号判据误读时，可在 corrections 写订正。保留编号，指出具体原句、原图对象（或真实用户裁决）、原口径的错误及新的预期、关闭条件。',
-  '文字锚点 source_anchor 逐字引用用户来源，原图锚点写可定位的对象和关系。reason 逐项说明旧判据与来源的差异。候选观察写在 results.actual。',
+  '同一独立方可用 corrections 订正误读。corrections 每项含 expectation（原编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition、source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）。锚点逐字引原文或定位原图对象，reason 说明旧判据与来源的差异，实际观察写在 results.actual。',
   sourceConditionGuidance,
-  'corrections 每项含 expectation（原承诺编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition。source_requirements 保留已有用户条件并可补录同来源遗漏；remove_model_assumptions 只填最初标明为模型推断、现依原来源可撤回的原样短语。核验时逐项核对保留的用户条件。',
-  '若把未标为假设的旧判据误当用户要求，在 misread_condition 原样摘录错读的旧短语。以对应用户原句或原图对象作 source_anchor，列入现行 source_requirements，指出旧句为何与该来源冲突。',
-  '首次交回没有 source_requirements 的项，先沿原编号补录原来源条件，并保留原判据原文。补齐后可按来源订正。',
-  '原请求的真实后续裁决可用该消息的 source_ref 和逐字 source_anchor 订正。保留原编号和已列共同条件；暂选另一支的设计或测试并非原判据误读。',
-  '同一编号已有裁决、后续用户明确改口时，在 source_requirements 列出仍有效的共同条件和裁决条件。只省略这次明确替代的早先裁决条件，新裁决原句从 source_anchor 纳入。',
-  '订正依据不足时，仍按原编号和已签发判据核对当前候选原件。results 写原件能证实的结论，保留所有现行用户条件。',
+  '保留 source_requirements 中仍有效的条件，可补同来源遗漏。首次未登记条件时，先保持判据原样并补录。remove_model_assumptions 只填已标明且原来源允许撤回的推断原话。',
+  '将误当用户要求的旧短语原样写入 misread_condition，以对应的原句或原图对象为 source_anchor，并列入 source_requirements。说明冲突。暂选另一支有据读法本身不构成误读。',
+  '后到裁决使用该用户消息的 source_ref 和逐字 source_anchor。用户明确改口时，在 source_requirements 保留共同条件及其余有效裁决，只省略被这次明确替代的旧裁决条件。',
+  '订正依据不足时，仍按原编号和现行条件核对候选，results 交回原件能证实的结论。',
 ].join('\n');
 
 export const expectationCorrectionInstruction = correctionInstructions;
@@ -468,15 +466,14 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
 
 export function independentExpectationsInstruction(sources: RequestSource[]): string {
   return [
-    '根据下方原始来源独立推导每项用户承诺的可观察结果。只读指定附件及有明确出处的既有权威。不要查看作者设计、候选、作者自评或旧评审。',
+    '只按下方原始来源及有明确出处的既有权威推导用户承诺。有可读参考图才用原生读图工具打开，引用可见标题原文或用可见特征定位。不要查看作者设计、候选、自评或旧评审。',
     candidateCommitmentGuidance,
-    '逐处对照原文、参考图和裁决中的名称、对象与界面显示。用原生读图工具打开给定参考图。不同读法分别说明动作后的可观察结果、采信读法及依据。引用可见标题原文。没有标题时，以有出处的可见特征定位。',
+    '写可复现的初态、动作、预期和关闭条件。若其它结果都正确时某结果仍可出错，就写清什么观察能辨别它。能一起证明的可合写。不同读法分别说明动作后的可观察结果、采信读法及依据，在同一原编号保留共同条件及各支结果。取证推断可用 model_assumptions 摘录判据原话。',
     interpretationGuidance,
-    '每项写可复现的初态、动作、预期及关闭条件。能单独核对或补证的承诺分开。仅用于取证的额外推断可用 model_assumptions 摘录自身判据中的原样短语。',
+    '覆盖用户要求的产品动作、功能反馈和文字。有可读参考图时，依据实际图面写它支持的交互状态、布局、图位及资源复用，定位到宽窄、相对位置、容器、同排元素。应有图处留空或已有可用资源仍增加重复文件属于反例。无可复用图时允许不同图片。仅来自图的示例文案、示例状态、颜色、形状、字重及轻微间距，在不影响用户要求、交互或布局时作为建议。像素级还原须有用户明确要求。',
+    '仅返回 JSON。items 数组只列候选产品应兑现的结果。items 每项含 source_ref、initial_state、action、expected_result、close_condition、source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略），source_ref 仅选给定的可读来源。interpretations 是可为空的字符串数组。产品自身承担的操作与产物列在 items，本次怎么执行、留下核验记录或向用户汇报的安排可简记在 interpretations，不为这些安排签发编号或关闭条件。',
     sourceConditionGuidance,
-    '对用户点名参考图的每一屏，把适用的布局和图片取用同时写进预期与关闭条件。写清重要控件的宽窄和相对位置、贴底还是紧跟内容、哪些元素同处一个容器、每行有哪些元素。该有图的位置应有图，工程已有同用途图片时应复用，无可复用资源时允许使用不同图片。图位空缺或已有可用资源却另加重复文件时，该项不满足。',
-    '用户点名的动作及其功能反馈、参考图体现的交互状态，以及用户明确要求的文字，均写成可观察承诺。仅在图中偶然出现、原文未要求且不影响这些行为的示例文字和状态作为建议。仅来自图中的颜色（含主色）、形状细节（含圆角）、字重及不影响布局的轻微间距也作为建议。只有原话明确要求像素级还原时才设像素级关闭条件。',
-    '仅返回 JSON，含 items 数组（每项有 source_ref、initial_state、action、expected_result、close_condition）和 interpretations 字符串数组。source_ref 仅选给定的可读来源。有 missing 附件时说明缺项，保留已有依据的预期。',
+    '只在 interpretations 说明确有出处却标记 missing 或实际无法读回的附件，保留已有依据的产品预期。未提供且未要求参考图时不列缺项，以文字为准，不从无图推导视觉条件。',
     JSON.stringify(sources),
   ].join('\n\n');
 }

@@ -4,11 +4,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
+import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { writeInitialDesignGoalReport } from '../../scripts/utils/initial-design-delivery';
 import * as observations from '../../scripts/utils/independent-request-observations';
 import { continuationSourceBindings, type IndependentRequestExpectation, type RequestSource } from '../../scripts/utils/independent-request-observations';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, readWorkUnitExpectations } from '../../scripts/utils/work-unit-completion';
-import { runUnitCases } from '../utils/unit-cases';
+import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
+import { runUnitCasesAsync } from '../utils/unit-cases';
 import { runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -37,9 +40,35 @@ function recordVerdict(unit: ReturnType<typeof runWorkUnitFixture>, id: string, 
 }
 
 export function runAll() {
-  return runUnitCases([{
-    name: 'the signed readout preserves separate branch outcomes, required shared facts, and unknown observations',
+  return runUnitCasesAsync([{
+    name: 'first issuance asks for attributable product items and only real attachment gaps',
     run() {
+      const text = '仪表板显示每台机器的温度。温度低于阈值时同时显示警告。每次巡检结束，应用自动生成记录。请执行验收并向我汇报。';
+      const requirement = { source_ref: 'doc/request.md', text, sha256: hash(text) };
+      const prompt = observations.independentExpectationsInstruction([requirement]);
+      const output = prompt.slice(prompt.indexOf('仅返回 JSON。'));
+      assert.match(prompt, /明确且能同时成立的条件都要保留/u);
+      assert.match(prompt, /对照和取证假设不增设产品要求/u);
+      assert.match(prompt, /这些不得成为候选的关闭条件/u);
+      assert.match(output, /items 数组只列候选产品应兑现的结果/u);
+      assert.match(output, /产品自身承担的操作与产物列在 items[\s\S]*可简记在 interpretations[\s\S]*不为这些安排签发编号或关闭条件/u);
+      assert.match(output, /items 每项含 [^。]*source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）/u);
+      assert.match(output, /逐字摘录同一 source_ref 的文字要求/u);
+      assert.match(observations.expectationCorrectionInstruction, /corrections 每项含 [^。]*source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）/u);
+      assert.match(output, /未提供且未要求参考图时不列缺项/u);
+      assert(prompt.endsWith(JSON.stringify([requirement])));
+
+      const image = { source_ref: 'doc/layout.png', sha256: `sha256:${hash('neutral image')}` };
+      const missing = { source_ref: 'doc/threshold.png', missing: true as const };
+      const withAttachments = observations.independentExpectationsInstruction([requirement, image, missing]);
+      assert.match(withAttachments, /有可读参考图时，依据实际图面/u);
+      assert.match(withAttachments, /确有出处却标记 missing 或实际无法读回的附件，保留已有依据的产品预期/u);
+      assert(withAttachments.endsWith(JSON.stringify([requirement, image, missing])));
+      assert.deepEqual(observations.requestImageInputs([requirement, image, missing]), [{ path: image.source_ref, sha256: hash('neutral image') }]);
+    },
+  }, {
+    name: 'the signed readout preserves separate branch outcomes, required shared facts, and unknown observations',
+    async run() {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'interpretation-branches-')));
       const restore = observations.readIndependentRequestExpectations;
       const restoreComparison = observations.readIndependentDesignComparison;
@@ -55,12 +84,18 @@ export function runAll() {
           { view: '独立面板', state: '右侧，标签仍在', status: 'satisfied' },
         ];
         const text = '各面板可居左或居右，均须保留标签。独立面板明确居右。';
+        const sources = [{ source_ref: source, text, sha256: hash(text) }];
         const expectations = descriptions.map(({ view }, index) => ({ source_ref: source, initial_state: '已有标签', action: `打开${view}`,
           expected_result: index === 5 ? '右侧且保留标签' : '左侧或右侧，均须保留标签',
           close_condition: index === 5 ? '右侧完整可见且保留标签' : '左侧或右侧完整可见且保留标签', source_requirements: [shared] }));
+        const first = observations.independentExpectationsInstruction(sources);
+        assert(first.endsWith(JSON.stringify(sources)));
+        assert.match(first, /其它结果都正确时某结果仍可出错[\s\S]*能一起证明的可合写/u);
+        assert.match(first, /不连续的原文分写为数组元素/u);
+        assert(!first.includes(observations.expectationCorrectionInstruction));
         Object.assign(observations, {
           readIndependentRequestExpectations: () => ({ items: expectations, interpretations: ['前五个面板有两种有据读法。'],
-            sources: [{ source_ref: source, text, sha256: hash(text) }], invokeId: 'source', providerSessionId: 'independent' }),
+            sources, invokeId: 'source', providerSessionId: 'independent' }),
           readIndependentDesignComparison: () => undefined,
         });
         fs.mkdirSync(path.join(root, 'src'));
@@ -69,6 +104,26 @@ export function runAll() {
         fs.writeFileSync(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] },
           modules: [{ name: 'panel', srcPath: './src' }] }));
         const unit = runWorkUnitFixture(root, 'panels', 'root-1');
+        const issued = await runWorkUnitConstruction({
+          projectRoot: root, frameworkRoot: resolveProbeFrameworkRoot(root), feature: unit.feature, runId: unit.runId, runDir: unit.dir,
+          source: text, design: '', writeScope: '', allowRepair: false, allowAuthor: false, verifyOnly: true, requestedTools: [], allowedTools: [],
+          history: () => loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')), emit: unit.emit,
+          async invoke(label, prompt, material) {
+            assert.equal(label, 'work-unit-verifier');
+            assert.deepEqual(material.expectations, expectations);
+            assert(prompt.includes(JSON.stringify(sources)));
+            assert(prompt.includes(observations.interpretationGuidance));
+            assert.match(prompt, /已有观察完全相同[\s\S]*后续处理采用的状态/u);
+            assert.match(prompt, /一个观察可证多项，相关观察可合用/u);
+            assert.match(prompt, /当前候选的有效证据须覆盖所有共同条件/u);
+            assert.match(prompt, /共同条件有确证反例或所有有据读法均被排除即判反例/u);
+            assert.match(prompt, /仍缺必要观察时判缺证/u);
+            assert.doesNotMatch(prompt, /继续施工/u);
+            return { started: true, ok: true, handoff: true, detail: 'fixture handoff' };
+          },
+          async runTool() { throw new Error('The fixture stops at actual verifier issuance.'); },
+        });
+        assert.equal(issued.status, 'handoff');
         // These are independent handbacks over fixture originals. The reader verifies the originals and preserves the judgment.
         recordVerdict(unit, 'observed', { results: descriptions.map(({ state, status }, expectation) => ({ expectation, status,
           actual: state, evidence: [`src/index.ets#L${expectation + 1}`] })) });
