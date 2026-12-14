@@ -573,6 +573,10 @@ export function acceptSessionExecution(input: {
     || !['active', 'orphaned_session'].includes(control.owner.state)) throw new Error('[session-handoff] stale owner fence');
   const nowMs = input.nowMs ?? Date.now();
   const nativeEnd = [...sessionEvents(runDir)].reverse().find(event => event.type === 'agent_process_settled' && event.invoke_id === issued.request.invoke_id) as Record<string, unknown> | undefined;
+  if (issued.request.context.authority?.managed_execution_only && report.status === 'passed'
+    && !(nativeEnd && invocationCompleted({ ...nativeEnd, exitCode: nativeEnd.exit_code }))) {
+    throw new Error('provider_authorization_unsupported: 受管执行限定须由本次签发的专用后台执行器交回。');
+  }
   const timedOut = nativeEnd ? nativeEnd.timed_out === true : nowMs >= sessionExecutionDeadlineMs(issued.request);
   if (control.owner.state !== 'active' && !timedOut) throw new Error('[session-handoff] inactive execution window');
   const saved = readUncommittedReport(runDir, issued);

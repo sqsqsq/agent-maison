@@ -171,7 +171,8 @@ export function prepareGoalModeRun(options: PrepareGoalModeRunOptions): {
   }
   const initial = findInitialDesignRun({ projectRoot: options.projectRoot, feature });
   if (initial && !options.supersede?.length) {
-    assertOriginalDeliveryEndpoint(initial, options.verificationOnly ? checks : [], options.verifyBuiltCandidateWithInstall);
+    assertOriginalDeliveryEndpoint(initial, options.verificationOnly ? checks : [], options.verifyBuiltCandidateWithInstall,
+      options.unattended?.managed_execution_only);
   }
   const next = initial ? null : designDeliveryNextStep({ ...options, feature });
   if (next && next.type !== 'design_preparation_required') throw new DesignDeliveryPreparationRequired(next);
@@ -828,6 +829,8 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
             detail: `原交回的写界冲突仍需对应责任方核对：${[...conflicts.keys()].join('、')}` };
         }
         const current = workUnitExecutionInputs(manifest, issued.request.purpose, options.projectRoot);
+        if (current.authority?.managed_execution_only !== original.authority?.managed_execution_only) return { ...view(), status: 'waiting',
+          detail: '原执行请求的受管限定与当前授权不同。请沿原请求重新签发，未启动模型请求。' };
         const input = { ...original, ...current, authority: original.authority ?? current.authority };
         const observed = observeWorkUnitProviderSession(input);
         if ('status' in observed) return { ...view(), status: 'waiting', detail: observed.details,

@@ -3,11 +3,11 @@ import * as fs from 'fs';
 import { createHash } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
-import { AttendedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, DetachedGoalPhaseExecutor, validateWorkUnitExecutionContext, PHASE_EXECUTION_CONTEXT_FORBIDDEN_FIELDS, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
+import { AttendedGoalPhaseExecutor, createWorkUnitExecutionContext, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, DetachedGoalPhaseExecutor, validateWorkUnitExecutionContext, PHASE_EXECUTION_CONTEXT_FORBIDDEN_FIELDS, workUnitExecutionInputs, type WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
 import { GoalPhaseRuntime } from '../../scripts/utils/goal-phase-runtime';
-import { acceptSessionExecution, acceptedSessionReport, capturePhaseBinding, phaseBindingCapture, readExecutionRequestOriginal,
+import { acceptSessionExecution, acceptedSessionReport, capturePhaseBinding, issueSessionExecution, phaseBindingCapture, readExecutionRequestOriginal,
   readSessionExecution, sessionToolEventsLogPath, writePhaseExecutionRequestMaterial, type IssuedSessionExecution } from '../../scripts/utils/session-execution-handoff';
-import { __testing_setInvokeAgent, closeoutPublication, constructionAuthorDomains, enrichOutcomesWithProjection, releasesProductLayer } from '../../scripts/goal-phase-runtime';
+import { __testing_setInvokeAgent, buildDetachedChildArgv, closeoutPublication, constructionAuthorDomains, enrichOutcomesWithProjection, releasesProductLayer } from '../../scripts/goal-phase-runtime';
 import { workUnitMayWritePath, workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import { projectCanonicalLifecycle } from '../../scripts/utils/goal-canonical-lifecycle';
 import type { HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
@@ -16,7 +16,8 @@ import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } fro
 import { recordDesignRepairInvocation } from '../../scripts/utils/design-repair-unattended';
 import { invocationCompleted, invocationEndFacts } from '../../scripts/utils/invocation-completion';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
-import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, computeManifestIdentityFields, diffManifestIdentityFields,
+  loadGoalManifestDefinition, resolveRawRunInput, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { authorToolTargets, captureWorkUnitCandidate, readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
 import { updateLocalConfig } from '../../scripts/utils/framework-local-config';
@@ -24,6 +25,7 @@ import { workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { clearFrameworkConfigCache } from '../../config';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
+import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 interface Case { name: string; run: () => void | Promise<void> }
@@ -836,6 +838,72 @@ const cases: Case[] = [                      {
       );
       const incomplete = await withoutReason.execute(context());
       assert(incomplete.status === 'waiting' && !!incomplete.details, 'an absent reason must not turn waiting into an author failure');
+    },
+  },
+  {
+    name: 'managed execution comes from the original manifest and survives a signed request and context rebuild',
+    run: async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-managed-authority-'));
+      const file = path.join(root, 'request.yaml');
+      const initial = 'feature: records\nadapter: deepseek-harness\nrequirement: Filter a local list\nunattended:\n  write_mode: full-access\n  approval_mode: never\n';
+      try {
+        fs.writeFileSync(file, initial + '  managed_execution_only: true\n');
+        const manifest = loadGoalManifestDefinition(file, root).manifest;
+        assert(resolveRawRunInput({ manifest: file, detach: true }, root).feature === 'records', 'first detached launch should accept the original manifest');
+        const child = buildDetachedChildArgv(['--manifest', file, '--requirement', 'Filter the displayed records', '--override-manifest', '--detach'],
+          manifest.run_id, { resume: false });
+        assert(child[child.indexOf('--manifest') + 1] === file && child.includes('--override-manifest') && child.includes('--detached-child'),
+          'fresh detached child must receive the same original manifest and authorized requirement overlay');
+        applyManifestCliOverrides(manifest, { manifest: file, requirement: child[child.indexOf('--requirement') + 1], 'override-manifest': true });
+        assert(manifest.requirement === 'Filter the displayed records' && manifest.unattended.managed_execution_only === true,
+          'authorized requirement overlay must preserve the execution authorization');
+        for (const purpose of ['author', 'design-repair-author', 'work-unit-author', 'work-unit-verifier', 'questioning']) {
+          const input = workUnitExecutionInputs(manifest, purpose, root);
+          assert(input.authority?.managed_execution_only === true, 'original constraint was lost for ' + purpose);
+          const execution = context({ ...input, phase: purpose, projectRoot: root, runDir: root, adapter: 'deepseek-harness',
+            provider_session_id: 'fixture-native' });
+          const { request } = writePhaseExecutionRequestMaterial({ context: execution, invokeId: purpose + '-i1', purpose,
+            issuedAt: new Date().toISOString(), gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null });
+          const rebuilt = rebuildWorkUnitExecutionContext(request.context, 'fixture context rebuild');
+          assert(rebuilt.authority?.managed_execution_only === true && rebuilt.provider_session_id === undefined,
+            'rebuilt context changed signed authorization');
+          const attended = new AttendedGoalPhaseExecutor(async () => { throw new Error('unexpected uncontrolled execution'); });
+          assert((await attended.execute(execution)).status === 'waiting', 'uncontrolled transport must decline explicit confinement');
+        }
+        const ordinary = { ...manifest, unattended: { write_mode: 'full-access' as const, approval_mode: 'never' as const } };
+        const diff = diffManifestIdentityFields(computeManifestIdentityFields(manifest), computeManifestIdentityFields(ordinary));
+        assert(JSON.stringify(diff) === '["managed_execution_only"]', 'removing the explicit restriction must be identity drift');
+        assert(workUnitExecutionInputs(ordinary, 'author', root).authority?.managed_execution_only === undefined,
+          'ordinary author received an unsolicited restriction');
+        let refusedResume = false;
+        try { resolveRawRunInput({ manifest: file, resume: 'run-1' }, root); }
+        catch (error) { refusedResume = (error as Error).message.includes('首次声明'); }
+        assert(refusedResume, 'resume must use the original manifest authority');
+        fs.writeFileSync(file, initial + '  managed_execution_only: false\n');
+        let invalid = false;
+        try { loadGoalManifestDefinition(file, root); }
+        catch (error) { invalid = (error as Error).message.includes('只接受 true'); }
+        assert(invalid, 'invalid explicit values must not silently authorize ordinary execution');
+
+        const runId = 'managed-session';
+        const control = ensureRunControl(root, runId);
+        const acquired = casAcquireRunOwner(root, runId, control.current_epoch, { kind: 'session', owner_id: 'managed-fixture' });
+        assert(acquired.ok, 'fixture session owner required');
+        const signed = context({ ...workUnitExecutionInputs(manifest, 'author', root), adapter: 'deepseek-harness', runId,
+          projectRoot: root, runDir: root, owner: { ...acquired.token, kind: 'session' }, phase: 'design-repair-author' });
+        const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(root, 'events.jsonl'),
+          JSON.stringify({ ts: new Date().toISOString(), run_id: runId, owner_id: signed.owner.owner_id, owner_epoch: signed.owner.epoch, ...event }) + '\n');
+        emit({ type: 'agent_invoke_start', phase: signed.phase, invoke_id: signed.attemptId });
+        const issued = issueSessionExecution({ context: signed, invokeId: signed.attemptId, purpose: 'author', gateTimeoutMs: 0, cleanupReserveMs: 0,
+          preSnapshot: null, writeBoundary: null, emit });
+        const report = { phase: signed.phase, status: 'passed' as const };
+        const accept = () => acceptSessionExecution({ runDir: root, issued, report, emit });
+        let missingNative = false;
+        try { accept(); } catch (error) { missingNative = (error as Error).message.includes('provider_authorization_unsupported'); }
+        assert(missingNative, 'a manual success cannot attest to the restricted native execution');
+        emit({ type: 'agent_process_settled', phase: signed.phase, invoke_id: signed.attemptId, status: 'passed', exit_code: 0 });
+        assert(!accept().duplicate, 'the actual signed native completion can be consumed');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
   {

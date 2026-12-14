@@ -1092,7 +1092,8 @@ async function verifierRound(replies: string[], author = false, files: Record<st
   /** Reads the finished room before it is removed. */
   after?: (root: string, unit: ReturnType<typeof run>) => void;
   resumeTerminal?: boolean;
-  toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string, candidate: string) => WorkUnitToolObservation | undefined;
+  toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string, candidate: string,
+    explicitSelection?: boolean) => WorkUnitToolObservation | undefined;
   promises?: { items: WorkUnitExpectation[]; sourceText: string };
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-work-unit-verifier-')));
@@ -1142,9 +1143,9 @@ async function verifierRound(replies: string[], author = false, files: Record<st
     const construction: Parameters<typeof runWorkUnitConstruction>[0] = { projectRoot: root, frameworkRoot: resolveProbeFrameworkRoot(root), runDir: unit.dir,
       feature: unit.feature, runId: unit.runId, source: '原始来源', design: '设计', writeScope: '写界 src', allowAuthor: author, allowRepair: author,
       requestedTools: ['compile', 'testing'], history: () => loadAuthoritativeEvents(ledger), emit: unit.emit, invoke,
-      runTool: async (operation, candidate, invokeId) => {
+      runTool: async (operation, candidate, invokeId, _inputs, _compileForTesting, explicitSelection) => {
         ran.push(operation);
-        return options.toolResult?.(unit, operation, invokeId, candidate)
+        return options.toolResult?.(unit, operation, invokeId, candidate, explicitSelection)
           ?? { operation: operation.operation, invoke_id: invokeId, successful: false, executed: false, evidence: [], detail: '本测试不启动设备' };
       }, ...options.construction };
     let outcome = await runWorkUnitConstruction(construction);
@@ -1162,6 +1163,196 @@ async function verifierRound(replies: string[], author = false, files: Record<st
 }
 
 const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
+  name: 'an explicit UT retry returns its own observation and repeated errors use the normal author no-progress exit',
+  async body() {
+    const source = 'src/example/record.ts', test = 'src/example/record.test.ts';
+    const selection = { operation: 'ut' as const, test_targets: [test] };
+    const selected = JSON.stringify({ tools: [selection], deliver: false });
+    const summaries = { total: 2, failure: 0, error: 1, passed: 1 };
+    const wasExplicit: Array<boolean | undefined> = [];
+    const round = await verifierRound([selected, selected, selected], true, {
+      'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record',
+        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+      [source]: 'export const current = 1;', [test]: 'export const checks = true;',
+    }, {
+      construction: { requestedTools: [], allowedTools: ['ut'], managedExecutionOnly: true },
+      toolResult(unit, tool, id, _candidate, explicit) {
+        wasExplicit.push(explicit);
+        counterpart(unit, id, 'ut', 'an observation was not reached', false, [source], undefined, {
+          selection: tool, tests: [test], checks: () => [
+            { id: 'request_ut_native', status: 'FAIL', details: '1/2 observed', structured: { request_ut_native_summary: summaries } },
+          ],
+        }, { 'ut-result.records.json': JSON.stringify({ testResult: {
+          failures: [{ suite: 'Records', test: 'loads', kind: 'error', status_code: -1, message: 'varies ' + id }],
+        } }) });
+        return unit.tools.get(id);
+      },
+    });
+    assert.deepEqual(wasExplicit, [true, true, true]);
+    assert.deepEqual(round.calls.map(call => call.label), Array(3).fill('work-unit-author'));
+    assert.deepEqual(round.calls.map(call => (call.material as { no_progress: number }).no_progress), [0, 0, 1]);
+    assert((round.calls[2].material as { self_checks: WorkUnitToolObservation[] }).self_checks[0].invoke_id.includes('i2-self-1'));
+    assert(!round.calls.some(call => call.prompt.includes('即席自查的步骤文件')));
+    assert.match(round.outcome.detail, /实际交回，当前结果无决策变化/);
+  },
+}, {
+  name: 'repeating the same UT Error with scoped or whole verification stops at the existing no-progress boundary',
+  async body() {
+    const source = 'src/example/record.ts', test = 'src/example/record.test.ts', second = 'src/example/second.test.ts';
+    const tools = [{ operation: 'ut' as const, test_targets: [test, second] }];
+    const items = ['读取第一条记录', '读取第二条记录'].map(action => ({ source_ref: 'doc/requirement.md',
+      initial_state: '记录已保存', action, expected_result: '返回保存值', close_condition: '逐例比较读回值' }));
+    const sourceText = '用具名单测分别核对两条记录的读回值。';
+    const missing = (expectation: number) => ({ expectation, status: 'missing_evidence',
+      actual: '没有取得本项结果', evidence: [], author_action: false });
+    for (const scenario of [{ verify: [0] }, { verify: 'all' }, { verify: 'all', changeScope: true }]) {
+      const { verify, changeScope } = scenario;
+      const selected = JSON.stringify({ tools, verify });
+      const unobserved = JSON.stringify({ results: verify === 'all' ? [missing(0), missing(1)] : [missing(0)] });
+      const chosenSubset = JSON.stringify({ tools: [{ operation: 'ut', test_targets: [test] }], verify });
+      const pointer = 'doc/features/demo-feature/ut/reports/root-1-work-unit-author-i5-self-1/actual.json#/testResult/passed_tests/0/actual';
+      const partiallyObserved = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: '第一条读回 14', evidence: [pointer] }, missing(1)],
+        review: { coverage: { read: [source], unread: [] }, defects: [] } });
+      let executions = 0;
+      const round = await verifierRound([selected, unobserved, selected, unobserved, changeScope ? chosenSubset : selected,
+        changeScope ? partiallyObserved : unobserved, '{"deliver":true}', partiallyObserved], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record',
+          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        'doc/requirement.md': sourceText, [source]: 'export const current = 14;',
+        [test]: 'export const expected = 14;', [second]: 'export const expected = 27;',
+      }, {
+        promises: { items, sourceText },
+        construction: { requestedTools: [], allowedTools: ['ut'] },
+        toolResult(unit, tool, id, _candidate, explicit) {
+          assert.equal(explicit, true);
+          executions++;
+          const passed = tool.test_targets?.length === 1;
+          const original = counterpart(unit, id, 'ut', passed ? { testResult: { passed_tests: [{ suite: 'Records', test: 'readsFirst', actual: 14 }] } }
+            : 'execution stopped at the same point', passed, [source], undefined, {
+            selection: tool, tests: tool.test_targets, checks: () => [{ id: 'request_ut_native', status: passed ? 'PASS' : 'FAIL',
+              structured: { request_ut_native_summary: { total: 1, failure: 0, error: passed ? 0 : 1, passed: passed ? 1 : 0 } } }],
+          });
+          if (passed) assert.equal(fact(original, '/testResult/passed_tests/0/actual'), pointer);
+          return unit.tools.get(id);
+        },
+      });
+      assert.equal(executions, 3, JSON.stringify(scenario));
+      assert.deepEqual(round.calls.slice(0, 6).map(call => call.label), [
+        'work-unit-author', 'work-unit-verifier', 'work-unit-author', 'work-unit-verifier', 'work-unit-author', 'work-unit-verifier',
+      ], JSON.stringify(scenario));
+      assert.deepEqual((round.calls[5].material as { expectation_numbers: number[] }).expectation_numbers, verify === 'all' ? [0, 1] : [0]);
+      if (changeScope) {
+        const continued = round.calls[6];
+        assert.equal(continued?.label, 'work-unit-author');
+        const material = continued.material as { no_progress: number; feedback: WorkUnitEvidenceResult[] };
+        assert.equal(material.no_progress, 0);
+        assert.deepEqual(material.feedback.map(item => item.status), ['satisfied', 'missing_evidence']);
+      } else {
+        assert.equal(round.calls.length, 6);
+        assert.match(round.outcome.detail, /实际交回，当前结果无决策变化/);
+      }
+    }
+  },
+}, {
+  name: 'the independent verifier may explicitly repeat an errored UT but stops selecting unchanged execution facts',
+  async body() {
+    const source = 'src/example/record.ts', test = 'src/example/record.test.ts';
+    const tools = [{ operation: 'ut' as const, test_targets: [test] }];
+    const summaries = { total: 2, failure: 0, error: 1, passed: 1 };
+    const first = JSON.stringify({ tools });
+    const report = JSON.stringify({ tools, results: [{ expectation: 0, status: 'missing_evidence',
+      actual: '执行没有读回所需的记录', evidence: [], author_action: false }] });
+    const wasExplicit: Array<boolean | undefined> = [];
+    const round = await verifierRound([first, report, report], false, {
+      'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Verifier record',
+        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+      [source]: 'export const current = 1;', [test]: 'export const checks = true;',
+    }, {
+      construction: { requestedTools: ['ut'], allowedTools: ['ut'], verifyOnly: true },
+      toolResult(unit, tool, id, _candidate, explicit) {
+        wasExplicit.push(explicit);
+        if (!unit.tools.has('previous-pass')) {
+          counterpart(unit, 'previous-pass', 'ut', 'previously observed', true, [source], undefined, {
+            selection: tool, tests: [test], checks: () => [],
+          });
+        }
+        counterpart(unit, id, 'ut', 'an observation was not reached', false, [source], undefined, {
+          selection: tool, tests: [test], checks: () => [
+            { id: 'request_ut_native', status: 'FAIL', details: '1/2 observed', structured: { request_ut_native_summary: summaries } },
+          ],
+        }, { 'ut-result.records.json': JSON.stringify({ testResult: {
+          failures: [{ suite: 'Records', test: 'loads', kind: 'error', status_code: -1, message: 'different stack ' + id }],
+        } }) });
+        return unit.tools.get(id);
+      },
+      after(_root, unit) {
+        assert(unit.tools.get('previous-pass')?.successful);
+      },
+    });
+    assert.deepEqual(wasExplicit, [true, true]);
+    assert.equal(round.calls[1].label, 'work-unit-verifier');
+    assert.equal(round.calls[2].session, round.calls[1].session);
+    const current = (round.calls[2].material as { tools: WorkUnitToolObservation[] }).tools;
+    assert(current.some(item => item.invoke_id.includes('i2-tool-1')));
+    assert(!current.some(item => item.invoke_id === 'previous-pass'), 'an older PASS cannot cover the latest Error for the same selection');
+  },
+}, {
+  name: 'an older formal UT pass does not cover a later same-scope execution error',
+  body() {
+    const promise = { source_ref: 'doc/requirement.md', initial_state: '记录已载入', action: '按键读回记录',
+      expected_result: '返回保存值 14', close_condition: '按检查用例比较读回值' };
+    room([promise], root => {
+      const tests = 'src/record-values.test.ts', other = 'src/record-count.test.ts';
+      for (const file of [tests, other]) write(path.join(root, file), 'export const recordValue = 14;\n');
+      const unit = run(root, 'current-ut-execution', 'root-1');
+      const record = (id: string, test: string, errors = 0) => counterpart(unit, id, 'ut', {
+        testResult: { passed_tests: [{ suite: 'Records', test: 'readsSavedValue', actual: 14 }] },
+      }, errors === 0, [test], undefined, {
+        tests: [test], selection: { operation: 'ut', test_targets: [test] }, checks: () => [{ id: 'request_ut_native',
+          status: errors ? 'FAIL' : 'PASS', structured: { request_ut_native_summary: { total: 1 + errors, passed: 1, failure: 0, error: errors } } }],
+      });
+      const required = ['ut'];
+      const location = '/testResult/passed_tests/0/actual';
+      const oldValue = fact(record('first-pass', tests), location);
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      verified(unit, 'first-verdict', [proven(promise, [oldValue])], required);
+      assert.equal(read().completionEligible, true);
+      assert.equal(read().verificationComplete, true);
+
+      record('other-scope-error', other, 1);
+      assert.equal(read().completionEligible, true, 'an unrelated scope does not supersede this pass');
+
+      const observedValue = fact(record('same-scope-error', tests, 1), location);
+      const afterError = read();
+      assert.equal(afterError.completionEligible, false, 'the latest error is known before a new independent verdict');
+      assert.equal(afterError.verificationComplete, false);
+      assert(afterError.reasons.some(reason => reason.includes('缺当前候选的 ut 实际检查')));
+      assert.equal(afterError.workUnitResults[0].status, 'satisfied');
+      assert(afterError.workUnitResults[0].evidence.includes(oldValue));
+
+      verified(unit, 'error-verdict', [proven(promise, [observedValue])], required);
+      const afterVerdict = read();
+      assert.equal(afterVerdict.completionEligible, false);
+      assert.equal(afterVerdict.verificationComplete, false);
+      assert.equal(afterVerdict.workUnitResults[0].status, 'satisfied');
+      assert(afterVerdict.workUnitResults[0].evidence.includes(observedValue));
+
+      const freshValue = fact(record('recovered-pass', tests), location);
+      verified(unit, 'recovered-verdict', [proven(promise, [freshValue])], required);
+      assert.equal(read().completionEligible, true);
+      assert.equal(read().verificationComplete, true);
+      assert(read().workUnitResults[0].evidence.includes(freshValue));
+      assert(fs.existsSync(path.join(root, oldValue.split('#')[0])));
+      assert(fs.existsSync(path.join(root, observedValue.split('#')[0])));
+
+      const otherValue = fact(record('other-scope-pass', other), location);
+      verified(unit, 'other-scope-verdict', [proven(promise, [otherValue])], required);
+      record('second-same-scope-error', tests, 1);
+      assert.equal(read().completionEligible, true, 'a pass with its own unaffected scope is still valid');
+      assert(read().workUnitResults[0].evidence.includes(otherValue));
+    });
+  },
+}, {
   name: '6766f16d a terminal verdict returned during handoff is read after reusing the tool that preceded it',
   async body() {
     const verdict = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: 'PageB', evidence: ['src/index.ets#L1'] }] });
@@ -2283,10 +2474,12 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const tests = 'src/record-values.test.ts';
       write(path.join(root, tests), 'export const expectedValues = [14, 27];\n');
       const unit = run(root, 'mixed-unit-tests', 'root-1');
-      const result = counterpart(unit, 'selected-ut', 'ut', { testResult: { total: 2, passed: 1, failed: 1,
+      const result = counterpart(unit, 'selected-ut', 'ut', { testResult: { total: 3, passed: 1, failed: 2,
         passed_tests: [{ suite: 'Records', test: 'readsFirst', actual: 14 }],
-        failures: [{ suite: 'Records', test: 'readsSecond', expected: 27, actual: 32 }] } }, false, [tests], undefined,
-      { tests: [tests], checks: () => [] });
+        failures: [{ suite: 'Records', test: 'readsSecond', kind: 'failure', expected: 27, actual: 32 },
+          { suite: 'Records', test: 'opensThird', kind: 'error' }] } }, false, [tests], undefined,
+      { tests: [tests], checks: () => [{ id: 'request_ut_native', status: 'FAIL',
+        structured: { request_ut_native_summary: { total: 3, passed: 1, failure: 1, error: 1 } } }] });
       const passed = fact(result, '/testResult/passed_tests/0/actual');
       const failed = fact(result, '/testResult/failures/0');
       verified(unit, 'mixed-verdict', [proven(promises[0], [passed, fact(tests, 'L1')]),
@@ -2296,6 +2489,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert(readback.workUnitResults[0].evidence.includes(passed));
       assert(readback.workUnitResults[1].evidence.includes(failed));
       assert.equal(readback.completionEligible, false);
+      assert.equal(readback.verificationComplete, true);
       assert(readback.reasons.some(reason => reason.includes('缺当前候选的 ut 实际检查')));
       const original = path.join(root, result);
       write(original, fs.readFileSync(original, 'utf8') + '\n');
@@ -2351,7 +2545,9 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const unit = run(root, 'demo-feature', 'root-1');
       const original = counterpart(unit, 'previous-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'roundTrip' }] } });
       const tool = unit.tools.get('previous-ut')!;
-      assert(renderUtCaseLocations(root, tool).includes('#/testResult/passed_tests/0 Records / roundTrip'));
+      const legacy = renderUtCaseLocations(root, tool);
+      assert(legacy.includes('#/testResult/passed_tests/0 Records / roundTrip'));
+      assert(!legacy.includes('原生汇总'), 'an older original cannot supply a split native count');
       assert.equal(renderUtCaseLocations(root, { ...tool, observations: [] }), '');
       write(path.join(root, 'src/index.ets'), 'export const changed = true;\n');
       assert.equal(renderUtCaseLocations(root, tool), '');
@@ -2361,6 +2557,30 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const feedback = completion.judgmentIssues?.['stale-reference']?.join('\n') ?? '';
       assert.match(feedback, /工具绑定或原件摘要已不匹配/);
       assert(!feedback.includes('当前候选已签发的 UT 原件和定位格式'));
+    });
+  },
+}, {
+  name: 'UT navigation labels native Error, Failure and unknown rows while preserving signed pass locators',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const original = counterpart(unit, 'native-ut', 'ut', { testResult: {
+        native_summary: { total: 4, passed: 1, failure: 1, error: 2 },
+        passed_tests: [{ suite: 'Records', test: 'readsSaved' }],
+        failures: [
+          { suite: 'Records', test: 'setup', kind: 'error', status_code: -1, stream: 'Error in setup, input not available', message: 'at fixture' },
+          { suite: 'Records', test: 'readsOther', kind: 'failure', status_code: -1, stream: 'Failure in readsOther, values differ', message: 'at comparison' },
+          { suite: 'Records', test: '<unknown>', status_code: -1, message: 'at unresolved case' },
+        ],
+      } }, false);
+      const view = renderUtCaseLocations(root, unit.tools.get('native-ut')!);
+      assert(view.includes(original));
+      assert.match(view, /原生汇总 total=4，Pass=1，Failure=1，Error=2/);
+      assert(view.includes('#/testResult/passed_tests/0 Records / readsSaved'));
+      assert.match(view, /#\/testResult\/failures\/0 Records \/ setup。原生 Error。终态码 -1。Error in setup, input not available/);
+      assert.match(view, /#\/testResult\/failures\/1 Records \/ readsOther。原生 Failure。终态码 -1/);
+      assert.match(view, /#\/testResult\/failures\/2 Records \/ 未能定位用例名。原生类别未记录。终态码 -1/);
+      assert(view.includes('栈见 #/testResult/failures/0/message'));
     });
   },
 }, {
@@ -3514,6 +3734,99 @@ const correctionCases = [{
 }];
 
 const toolRecoveryCases = [{
+  name: 'a new explicitly selected UT obtains fresh evidence after the latest native Error and keeps successful and same-call reuse',
+  async body() {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-ut-select-')));
+    const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+    const { spawnHeadlessChild } = native;
+    const { PassThrough } = require('node:stream') as typeof import('node:stream');
+    let spawns = 0;
+    try {
+      const source = 'src/example/record.ts', tests = ['src/example/first.test.ts', 'src/example/second.test.ts'];
+      write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Record',
+        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+      for (const file of [source, ...tests]) write(path.join(root, file), 'export const current = true;');
+      const unit = run(root, 'record-tool', 'root-1');
+      const frameworkRoot = resolveProbeFrameworkRoot(root);
+      const history = () => loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl'));
+      const candidate = captureWorkUnitCandidate(root, unit.feature, unit.runId, tests);
+      const targets = [source];
+      const tool = { operation: 'ut' as const, test_targets: tests };
+      const rel = (file: string) => path.relative(root, file).split(path.sep).join('/');
+      const input = { projectRoot: root, frameworkRoot, runDir: unit.dir, feature: unit.feature, runId: unit.runId,
+        targets, candidate, candidateInputs: tests, allowed: ['ut'] as const, tool, history, emit: unit.emit };
+      const result = (id: string, failure: number, error: number, selected = tests) => {
+        const dir = workUnitToolDir(root, unit.feature, unit.runId, 'ut', id);
+        const passed = selected.length - failure - error;
+        const verdict = failure || error ? 'FAIL' : 'PASS';
+        const nativeSummary = { total: selected.length, failure, error, passed };
+        const observed = path.join(dir, 'ut-result.records.json');
+        const data = JSON.stringify({ testResult: { native_summary: nativeSummary } });
+        write(observed, data);
+        const request_evidence = [{ path: rel(observed), sha256: digest(data) }];
+        const reportPath = path.join(dir, 'script-report.json');
+        const inputs = readRequestExecutionInputs(root, frameworkRoot, 'ut', [source, ...selected])!;
+        const content = JSON.stringify({ subject: 'request', phase: 'ut', request_sha256: id, summary: { verdict },
+          targets: [source, ...selected], execution_inputs: inputs, checks: [
+            { id: 'request_ut_native', status: verdict, details: verdict, structured: { request_ut_native_summary: nativeSummary } },
+            { id: 'request_test_execution', status: verdict, details: `total=${selected.length}, failed=${failure + error}`,
+              structured: { request_evidence } },
+          ] });
+        write(reportPath, content);
+        write(path.join(dir, 'summary.json'), JSON.stringify({ subject: 'request', phase: 'ut', request_sha256: id, verdict,
+          evidence: { script_report: rel(reportPath), script_report_sha256: digest(content), native: request_evidence } }));
+        return { dir, inputs, stdout: JSON.stringify({ subject: 'request', request_sha256: id, report: reportPath, verdict }) };
+      };
+      const settle = async (id: string, failure: number, error: number) => {
+        const { dir, inputs, stdout } = result(id, failure, error);
+        write(path.join(dir, 'invocation.log'), stdout);
+        const common = { phase: 'ut', invoke_id: id };
+        unit.emit({ ...common, type: 'harness_start', work_unit_evidence_tool: 'ut', candidate_sha256: candidate,
+          work_unit_subject: { targets, tests, selection: tool, execution_inputs: inputs } });
+        unit.emit({ ...common, type: 'agent_process_settled', exit_code: failure || error ? 1 : 0 });
+        return runWorkUnitTool({ ...input, invokeId: id });
+      };
+      Object.assign(native, { spawnHeadlessChild: (_plan: unknown, _cwd: string, opts: { extraEnv: Record<string, string> }) => {
+        spawns++;
+        const { invokeId } = JSON.parse(opts.extraEnv.MAISON_WORK_UNIT_TOOL);
+        const { stdout } = result(invokeId, 0, 0, invokeId === 'subset' ? tests.slice(0, 1) : tests);
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+        queueMicrotask(() => {
+          child.stdout.end(stdout);
+          child.stderr.end();
+          child.emit('exit', 0, null);
+          child.emit('close', 0, null);
+        });
+        return child;
+      } });
+      assert((await settle('old-pass', 0, 0)).successful);
+      const error = await settle('actual-error', 0, 1);
+      assert(error.executed && !error.successful);
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'actual-error', explicitSelection: true })).invoke_id, error.invoke_id);
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'automatic-check' })).invoke_id, error.invoke_id);
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'unavailable', allowed: [], explicitSelection: true })).executed, false);
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'expired', deadline: '2000-01-01T00:00:00Z', explicitSelection: true })).executed, false);
+      assert.equal(spawns, 0);
+      const fresh = await runWorkUnitTool({ ...input, invokeId: 'new-explicit', explicitSelection: true });
+      assert(fresh.successful);
+      assert.equal(fresh.invoke_id, 'new-explicit');
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'reuse-good', explicitSelection: true })).invoke_id, fresh.invoke_id);
+      const mixed = await settle('mixed-failure', 1, 1);
+      assert.equal((await runWorkUnitTool({ ...input, invokeId: 'keep-mixed', explicitSelection: true })).invoke_id, mixed.invoke_id);
+      const subset = await runWorkUnitTool({ ...input, invokeId: 'subset', explicitSelection: true,
+        tool: { operation: 'ut', test_targets: tests.slice(0, 1) } });
+      assert(subset.successful);
+      assert.equal(subset.invoke_id, 'subset');
+      assert.equal(spawns, 2);
+      assert(history().some(event => event.type === 'harness_end' && event.invoke_id === 'actual-error'
+        && event.work_unit_tool_result?.successful === false));
+    } finally {
+      Object.assign(native, { spawnHeadlessChild });
+      clearFrameworkConfigCache();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+}, {
   name: 'cancelled tool without a native exit returns and unfenced recovery keeps its original invocation pending',
   async body() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-tool-held-exit-')));

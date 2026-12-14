@@ -259,11 +259,15 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     total += result.testResult?.total ?? 0; failed += ok ? 0 : Math.max(1, result.testResult?.failed ?? 0);
     const diagnosis = ok ? undefined : buildUtHvigorTestFailDetails([{ module: group.name, packagePath: group.srcPath, result }]);
     const external = result.toolMissing || result.skippedByEnv ? 'capability_missing' : diagnosis?.blockingClass === 'externalBlocked' ? diagnosis.failureKind : undefined;
+    const nativeSummary = result.executed ? result.testResult?.native_summary : undefined;
     checks.push({ id: 'request_ut_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : external ? 'SKIP' : 'FAIL', description: '指定 Hypium 类的原生执行', details: group.name + ': requested=' + group.count + '; actual=' + (result.testResult?.total ?? 0) + (reused ? '; reused_by_execution_key' : '') + '\n' + result.logExcerpt,
       ...(external ? { failure_kind: external, blocking_class: 'externalBlocked' } : diagnosis ? { failure_kind: diagnosis.failureKind, blocking_class: diagnosis.blockingClass } : {}),
-      ...(ok ? { structured: { request_ut_sources: group.sources },
-        affected_files: [path.relative(ctx.projectRoot, resultFile).replace(/\\/g, '/')] }
-        : { suggestion: diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
+      ...(ok || nativeSummary ? { structured: { ...(ok ? { request_ut_sources: group.sources } : {}),
+        ...(nativeSummary ? { request_ut_native_summary: nativeSummary } : {}) },
+        affected_files: [path.relative(ctx.projectRoot, resultFile).replace(/\\/g, '/')] } : {}),
+      ...(ok ? {} : { suggestion: nativeSummary?.error
+        ? '按具名用例原件和同模块原生日志核对执行错误，保留已取得的通过和失败观察。'
+        : diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
     evidence_paths.push(resultFile);
     if (fs.existsSync(nativeLog)) evidence_paths.push(nativeLog);
     const buildLog = path.join(runDir, 'hvigor-build.' + group.name + '.log');

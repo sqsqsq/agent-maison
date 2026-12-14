@@ -58,6 +58,7 @@ interface Input {
   invokeId: string;
   tool: WorkUnitToolOperation;
   compileForTesting?: boolean;
+  explicitSelection?: boolean;
   deadline?: string;
   signal?: AbortSignal;
   retryAfter?: string;
@@ -433,6 +434,75 @@ export function workUnitToolCurrent(projectRoot: string, frameworkRoot: string, 
       .every(entry => toolPaths(projectRoot, [entry.path])[0]?.sha256 === entry.sha256);
 }
 
+function readUtOriginal(projectRoot: string, ref: { path: string; sha256: string }) {
+  const bytes = fs.readFileSync(realProjectPath(projectRoot, ref.path, 'UT 原件'));
+  if (createHash('sha256').update(bytes).digest('hex') !== ref.sha256) throw new Error('UT 原件摘要已变化');
+  return JSON.parse(bytes.toString('utf8'));
+}
+
+type UtNativeSummary = { total: number; failure: number; error: number; passed: number; skipped?: number };
+
+function utNativeErrorSummaries(projectRoot: string, tool: WorkUnitToolObservation): Array<UtNativeSummary | undefined> | undefined {
+  if (tool.operation !== 'ut' || !tool.executed || tool.successful || !tool.binding) return;
+  const report = tool.evidence.find(ref => path.posix.basename(ref.path) === 'script-report.json');
+  if (!report) return;
+  try {
+    const checks = (readUtOriginal(projectRoot, report) as ToolReport).checks?.filter(check => check.id === 'request_ut_native') ?? [];
+    const summaries = checks.map(check => {
+      const item = (check.structured as { request_ut_native_summary?: UtNativeSummary } | undefined)?.request_ut_native_summary;
+      return item && [item.total, item.failure, item.error, item.passed, item.skipped ?? 0].every(n => Number.isInteger(n) && n >= 0)
+        ? item : undefined;
+    });
+    if (summaries.some(item => item && item.error > 0)) return summaries;
+  } catch { /* An unverified native report cannot supersede another result or request a new execution. */ }
+}
+
+/** All native summaries are known, with execution errors and no recorded assertion failure. */
+export function workUnitUtErrorsWithoutAssertionFailure(projectRoot: string, tool: WorkUnitToolObservation): UtNativeSummary[] | undefined {
+  const summaries = utNativeErrorSummaries(projectRoot, tool);
+  if (summaries?.every((item): item is UtNativeSummary => item?.failure === 0)) return summaries;
+}
+
+export function workUnitUtErrorFacts(projectRoot: string, tool: WorkUnitToolObservation): string | undefined {
+  const summaries = workUnitUtErrorsWithoutAssertionFailure(projectRoot, tool);
+  if (!summaries) return;
+  try {
+    // Compare the native facts, not variable paths, clocks, or stack text.
+    const cases = (tool.observations ?? []).filter(ref => /^ut-result\..+\.json$/u.test(path.posix.basename(ref.path))
+      && tool.evidence.some(item => item.path === ref.path && item.sha256 === ref.sha256)).flatMap(ref => {
+      const result = readUtOriginal(projectRoot, ref).testResult;
+      return (Array.isArray(result?.failures) ? result.failures : []).map((item: Record<string, unknown>) =>
+        stableStringify([item.suite, item.test, item.kind, item.status_code]));
+    });
+    return stableStringify([summaries.map(stableStringify).sort(), [...new Set(cases)].sort()]);
+  } catch { return; }
+}
+
+export function workUnitUtScope(history: readonly GoalRunEvent[], invokeId: string): string | undefined {
+  const start = history.find(event => event.type === 'harness_start' && event.phase === 'ut' && event.invoke_id === invokeId);
+  const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
+  if (!subject) return;
+  return stableStringify([subject.origin_request, subject.targets, subject.tests, subject.installed_target, subject.source_install_target]);
+}
+
+/** A batch that preceded a same-scope execution error cannot supply the current aggregate pass. */
+export function currentWorkUnitVerificationTools(projectRoot: string, history: readonly GoalRunEvent[], tools: readonly WorkUnitToolObservation[]): WorkUnitToolObservation[] {
+  const byId = new Map(tools.filter(tool => tool.operation === 'ut').map(tool => [tool.invoke_id, tool]));
+  const errored = new Set<string>();
+  const superseded = new Set<string>();
+  for (let index = history.length - 1; index >= 0; index--) {
+    const event = history[index];
+    if (event.type !== 'harness_end' || !event.invoke_id) continue;
+    const tool = byId.get(event.invoke_id);
+    if (!tool) continue;
+    const scope = workUnitUtScope(history, tool.invoke_id);
+    if (!scope) continue;
+    if (!errored.has(scope) && utNativeErrorSummaries(projectRoot, tool)) errored.add(scope);
+    if (tool.successful && errored.has(scope)) superseded.add(tool.invoke_id);
+  }
+  return tools.filter(tool => !superseded.has(tool.invoke_id));
+}
+
 function toolProcessProbe() {
   const probe = defaultProcessProbe();
   if (process.platform === 'win32') return probe;
@@ -551,15 +621,17 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
         && (operation === 'compile' || stableStringify(recorded.selection) === stableStringify(input.tool));
     };
     if (!pending) {
-      if (prior && !prior.executed && !retry && !last.interrupted && history.some(start => start.type === 'harness_start'
-        && start.invoke_id === last.invoke_id && matchesSelection(start))) return prior;
+      if (prior && history.some(start => start.type === 'harness_start' && start.invoke_id === last.invoke_id && matchesSelection(start))) {
+        if (!prior.executed && !retry && !last.interrupted) return prior;
+        if (prior.executed && workUnitToolCurrent(projectRoot, frameworkRoot, prior)) return prior;
+      }
       const matching = [...history].reverse().find(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
         && event.work_unit_tool_result?.executed && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
         && (!input.compileForTesting || !event.work_unit_tool_result.successful || event.work_unit_tool_result.binding?.artifacts?.length
           || previous.includes(event))
         && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
       const original = matching?.work_unit_tool_result;
-      if (original) return original;
+      if (original && !(input.explicitSelection && !previous.length && workUnitUtErrorFacts(projectRoot, original))) return original;
     }
     // A managed tool reads its targets from the signed start below; listing a whole released layer here could overflow the command line.
     if (!bound) for (const target of scopedTargets) args.push('--target', target);

@@ -168,7 +168,8 @@ export interface HypiumTestResult {
   passed: number;
   failed: number;
   skipped: number;
-  failures: Array<{ suite: string; test: string; message: string }>;
+  native_summary?: { total: number; failure: number; error: number; passed: number; skipped?: number };
+  failures: Array<{ suite: string; test: string; message: string; status_code?: number; stream?: string; kind?: 'failure' | 'error' }>;
   passed_tests?: Array<{ suite: string; test: string }>;
 }
 

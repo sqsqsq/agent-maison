@@ -4,6 +4,10 @@ import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { realProjectPath } from './project-relative-path';
 import { workUnitToolCurrent, type WorkUnitToolObservation } from './work-unit-tools';
 
+function caseText(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim() : '';
+}
+
 /** Index the named cases present in signed native results. The verifier chooses the relevant cases. */
 export function renderUtCaseLocations(projectRoot: string, tool: WorkUnitToolObservation): string {
   if (tool.operation !== 'ut' || !tool.executed || !tool.observations?.length
@@ -18,17 +22,31 @@ export function renderUtCaseLocations(projectRoot: string, tool: WorkUnitToolObs
       const bytes = fs.readFileSync(file);
       if (createHash('sha256').update(bytes).digest('hex') !== ref.sha256) continue;
       const result = JSON.parse(bytes.toString('utf8'))?.testResult;
+      const summary = result?.native_summary;
+      const counts = summary && [summary.total, summary.passed, summary.failure, summary.error]
+        .every(value => Number.isSafeInteger(value) && value >= 0)
+        ? `  #/testResult/native_summary 原生汇总 total=${summary.total}，Pass=${summary.passed}，Failure=${summary.failure}，Error=${summary.error}` : '';
       const cases = ['passed_tests', 'failures'].flatMap(key => {
         const rows: unknown = result?.[key];
         if (!Array.isArray(rows)) return [];
         return rows.flatMap((row, index) => {
-          const test = typeof row?.test === 'string' ? row.test.replace(/\s+/gu, ' ').trim() : '';
-          if (!test || test === '<unknown>') return [];
-          const suite = typeof row.suite === 'string' ? row.suite.replace(/\s+/gu, ' ').trim() : '';
-          return [`  #/testResult/${key}/${index} ${suite ? suite + ' / ' : ''}${test}`];
+          const test = caseText(row?.test);
+          const named = test && test !== '<unknown>';
+          const code = Number.isSafeInteger(row?.status_code) ? `终态码 ${row.status_code}` : '';
+          if (!named && (key === 'passed_tests' || !code)) return [];
+          const suite = caseText(row.suite);
+          const locator = `#/testResult/${key}/${index}`;
+          const title = `  ${locator} ${suite ? suite + ' / ' : ''}${named ? test : '未能定位用例名'}`;
+          if (key === 'passed_tests') return [title];
+          const nativeKind = row.kind === 'error' ? '原生 Error' : row.kind === 'failure' ? '原生 Failure' : '原生类别未记录';
+          const raw = caseText(row.stream);
+          const short = raw.length > 180 ? raw.slice(0, 180) + '…' : raw;
+          const notes = [nativeKind, code, short ? `${short}（${locator}/stream）` : '',
+            caseText(row.message) ? `栈见 ${locator}/message` : ''].filter(Boolean);
+          return [`${title}。${notes.join('。')}`];
         });
       });
-      if (cases.length) sections.push(ref.path, ...cases);
+      if (counts || cases.length) sections.push(ref.path, ...(counts ? [counts] : []), ...cases);
     } catch { /* Missing or unreadable originals have no locator to display. */ }
   }
   return sections.length ? ['UT 具名用例索引。文件路径与下方 JSON Pointer 可合并引用。按承诺核对相应用例的实际结果。', ...sections].join('\n') : '';

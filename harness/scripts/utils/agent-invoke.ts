@@ -309,6 +309,8 @@ export interface HeadlessInvokePlan {
   decodeStdout?: (raw: string) => string | null;
   /** Native readonly intent set by the visual plan builder, not a generic verifier request. */
   readonlyInvocation?: true;
+  /** Native DSH composition selected by the original request's signed authorization. */
+  managedExecutionOnly?: true;
   /** Projection of the responsibility's frozen pin, never an independent selection. */
   modelBinding?: string;
   argv: string[];
@@ -353,7 +355,7 @@ export function withProviderSession(plan: HeadlessInvokePlan, providerSessionId?
   } else if (plan.adapterName === 'deepseek-harness') {
     argv.push('--session-id', providerSessionId);
     // The default preset only seeds new sessions. Reapply the current boundary on native adoption.
-    if (plan.readonlyInvocation) argv.push('--permission-mode', 'read-only', '--approval-policy', 'never');
+    if (plan.readonlyInvocation && !plan.managedExecutionOnly) argv.push('--permission-mode', 'read-only', '--approval-policy', 'never');
   } else if (plan.adapterName === 'opencode') {
     argv.push('--session', providerSessionId);
   } else {
@@ -398,6 +400,7 @@ export function providerSessionRebuildReason(adapterName: string, options: {
   if (!supportsProviderSessionResume(adapterName)) return 'provider_session_resume_unsupported';
   const key = (value: UnattendedContract | undefined): string => JSON.stringify(value && {
     write_mode: value.write_mode, approval_mode: value.approval_mode,
+    ...(value.managed_execution_only === true ? { managed_execution_only: true } : {}),
     ...(value.allowed_tools === undefined ? {} : { allowed_tools: [...value.allowed_tools].sort() }),
   });
   if (key(options.previousAuthorization) !== key(options.authorization)) return 'provider_session_authorization_changed';
@@ -457,6 +460,10 @@ export function supportsNativeReadonlyInvocation(adapter?: string): boolean {
 }
 
 export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: AgentInvokeOptions): HeadlessInvokePlan {
+  const managed = options.authorization?.managed_execution_only === true;
+  if (managed && plan.adapterName !== 'deepseek-harness') {
+    throw new Error('provider_authorization_unsupported: 受管执行限定需要已验证的 DSH 后台组合');
+  }
   const readonly = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
     : options.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
   if (plan.adapterName && !readonly) {
@@ -502,11 +509,19 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
       || argv.slice(lastPatch + 2, json < 0 ? undefined : json).some(argument => argument.startsWith('--patch=')))) {
       throw new Error('provider_authorization_unsupported: deepseek-harness visual readonly patch must be last');
     }
-    if (readonly && argv.some(argument => /^--(?:session-id|permission-mode|approval-policy|add-dir)(?:=|$)/.test(argument))) {
-      throw new Error('provider_authorization_unsupported: deepseek-harness readonly invocation owns session and permission options');
+    if ((readonly || managed) && argv.some(argument => /^--(?:session-id|permission-mode|approval-policy|add-dir)(?:=|$)/.test(argument))) {
+      throw new Error(`provider_authorization_unsupported: deepseek-harness ${readonly ? 'readonly' : 'managed'} invocation owns session and permission options`);
     }
-    if (!readonly && !fullAccess || authority?.allowed_tools !== undefined) {
+    if (!readonly && !fullAccess && !managed || authority?.allowed_tools !== undefined) {
       throw new Error('provider_authorization_unsupported: deepseek-harness requires a verified permission patch');
+    }
+    if (managed) {
+      if (argv[1] !== '--profile' || argv[2] !== 'headless' || json !== argv.length - 1) {
+        throw new Error('provider_authorization_unsupported: 受管执行限定需要标准 DSH headless 启动参数');
+      }
+      if (!readonly) argv.splice(json, 0, '--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml'));
+      argv.push('--permission-mode', readonly ? 'read-only' : 'workspace-write', '--approval-policy', 'never');
+      return { ...plan, argv, managedExecutionOnly: true };
     }
   } else if (readonly || !fullAccess || authority?.allowed_tools !== undefined) {
     throw new Error(`provider_authorization_unsupported: ${plan.adapterName ?? 'custom'}`);
@@ -1264,6 +1279,7 @@ export function buildAgentSpawnEnv(
   extraEnv?: Record<string, string>,
   adapterName?: string,
   readonlyInvocation = false,
+  managedExecutionOnly = false,
 ): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = { ...baseEnv };
   // d9e4b7c1 T1（v12 P2 泛化）：extraEnv 每个键先清大小写变体再写唯一键——父环境存在
@@ -1280,7 +1296,7 @@ export function buildAgentSpawnEnv(
   if (adapterName === 'deepseek-harness') {
     // 本次用途决定权限；父 shell 和 extraEnv 的残留不能改变档位。
     deleteEnvKeyCaseInsensitive(merged, 'DSH_PERMISSION_MODE');
-    merged.DSH_PERMISSION_MODE = readonlyInvocation ? 'read-only' : 'danger-full-access';
+    merged.DSH_PERMISSION_MODE = readonlyInvocation ? 'read-only' : managedExecutionOnly ? 'workspace-write' : 'danger-full-access';
   }
   // plan d7f3a9c4 t3：model pin 只随 extraEnv 显式带入——无 pin（extraEnv 缺键/空值）时显式
   // 清理父环境残留（含大小写变体），不得让陈旧 pin 漏入 agent 子进程冒充"已钉"。走共享
@@ -1353,7 +1369,7 @@ export function spawnHeadlessChild(
     return spawn(invocation.file, invocation.args, {
       cwd,
       // shim 字面设置同样经过清洗；runner 显式上下文优先，不能在清洗后回带信任锚。
-      env: buildAgentSpawnEnv(process.env, { ...resolved.env, ...opts.extraEnv }, plan.adapterName, plan.readonlyInvocation === true),
+      env: buildAgentSpawnEnv(process.env, { ...resolved.env, ...opts.extraEnv }, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true),
       stdio,
       shell: false as const,
       windowsHide: true,
@@ -1365,7 +1381,7 @@ export function spawnHeadlessChild(
     // P0-7①：agent 子进程剥离 NODE_OPTIONS 预加载注入（防经 agent 环境二次传导进工具链）。
     // t10（codex 六轮 P0-2）：信任锚材料不进 agent env。
     // b7e4d2a9 Todo3：合并后统一 strip + HEADLESS 最后定档（见 buildAgentSpawnEnv）。
-    env: buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true),
+    env: buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true),
     stdio,
     detached: !isWin,
     shell: false as const,
@@ -1437,7 +1453,7 @@ async function spawnHeadlessAsync(
   opts: AgentInvokeOptions,
 ): Promise<AgentInvokeResult> {
   const started = Date.now();
-  const nativeModelEnv = buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true);
+  const nativeModelEnv = buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true);
   let codexAfterBytes = 0;
   try {
     const previous = plan.adapterName === 'codex' && opts.providerSessionId ? nativeCodexSessionFile(opts.providerSessionId, nativeModelEnv) : undefined;
@@ -1908,7 +1924,8 @@ export async function invokeAgentHeadless(
   if (plan.adapterName) {
     try {
       const pin = parseAdapterModelBinding(plan.adapterName, plan.modelBinding);
-      assertModelReplay(pin, cwd, buildAgentSpawnEnv(process.env, opts?.extraEnv, plan.adapterName, plan.readonlyInvocation === true), invokeDeadline);
+      assertModelReplay(pin, cwd, buildAgentSpawnEnv(process.env, opts?.extraEnv, plan.adapterName, plan.readonlyInvocation === true,
+        plan.managedExecutionOnly === true), invokeDeadline);
       plan = withFrozenModelArguments(plan);
       opts = { ...opts, extraEnv: { ...opts?.extraEnv, [MAISON_GOAL_MODEL_PIN_ENV]: plan.modelBinding! } };
       if (['claude', 'codeagent'].includes(pin.adapter) && pin.provider) {
@@ -1931,7 +1948,10 @@ export async function invokeAgentHeadless(
       }
       if (pin.adapter === 'deepseek-harness') {
         opts.extraEnv!.DSH_HOME = dshModelHome(pin);
-        const failure = verifyDshModelConfig(plan.argv, pin, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true), cwd, invokeDeadline, plan.readonlyInvocation === true);
+        const readonly = plan.readonlyInvocation === true;
+        const managed = plan.managedExecutionOnly === true;
+        const failure = verifyDshModelConfig(plan.argv, pin,
+          buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, readonly, managed), cwd, invokeDeadline, readonly, managed);
         if (failure) throw new Error(failure);
       } else if (plan.resolvedBinary && ['codex', 'claude', 'codeagent', 'cursor'].includes(pin.adapter)) {
         const failure = await verifyNativeModelCatalogue(plan.argv[0], pin, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true), cwd, invokeDeadline, opts.signal);

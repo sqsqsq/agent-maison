@@ -323,10 +323,17 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         executions++; assert.deepEqual(opts.testClasses, ['Selected']); assert(opts.prebuild);
         if (crash) throw new TypeError('native transport crashed');
         const logPath = path.join(opts.reportDir, 'hdc-test.entry.log'); fs.writeFileSync(logPath, failed ? 'OHOS_REPORT_RESULT: FAILED' : 'OHOS_REPORT_RESULT: PASSED');
-        return { executed: true, exitCode: failed ? 1 : 0, durationMs: 1, logExcerpt: 'actual native results', logPath, testResult: { total: 1, passed: failed ? 0 : 1, failed: failed ? 1 : 0, skipped: 0, failures: [] }, errors: [] };
+        return { executed: true, exitCode: failed ? 1 : 0, durationMs: 1, logExcerpt: 'actual native results', logPath,
+          testResult: { total: 1, passed: failed ? 0 : 1, failed: failed ? 1 : 0, skipped: 0, failures: [],
+            ...(failed ? { native_summary: { total: 1, passed: 0, failure: 0, error: 1, skipped: 0 } } : {}) }, errors: [] };
       }, restores);
       const run = () => checkRequestTests(f.ctx);
-      assert((await run()).some(check => check.id === 'request_test_execution' && check.status === 'PASS'));
+      const summaryOf = (check: CheckResult | undefined) => (check?.structured as {
+        request_ut_native_summary?: hvigor.HypiumTestResult['native_summary'];
+      } | undefined)?.request_ut_native_summary;
+      const legacy = await run();
+      assert(legacy.some(check => check.id === 'request_test_execution' && check.status === 'PASS'));
+      assert.equal(summaryOf(legacy.find(check => check.id === 'request_ut_native')), undefined);
       await run(); assert.equal(executions, 1); assert.equal(builds, 2, 'current package must be rebuilt before reuse');
       assert.match(fs.readFileSync(path.join(listExecutionKeyRuns(f.ctx.reportDir, 'ut')[0].runDir, 'hvigor-build.entry.log'), 'utf8'), /current-build=2/, 'reused native test evidence cannot overwrite the current build log');
       assert((await run()).some(check => check.details.includes('reused_by_execution_key'))); assert.equal(executions, 1);
@@ -336,6 +343,13 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       fs.writeFileSync(hap, 'changed test package'); await run(); assert.equal(executions, 3);
       f.ctx.forceDevice = true; failed = true;
       const checks = await run(); assert(checks.some(check => check.id === 'request_test_execution' && check.status === 'FAIL'));
+      const nativeError = checks.find(check => check.id === 'request_ut_native');
+      assert(nativeError);
+      assert.deepEqual(summaryOf(nativeError), { total: 1, passed: 0, failure: 0, error: 1, skipped: 0 });
+      assert.equal(nativeError.failure_kind, undefined, 'native Error does not assign product responsibility');
+      const original = nativeError.affected_files?.[0];
+      assert(original);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, original), 'utf8')).testResult.native_summary, summaryOf(nativeError));
       f.ctx.forceDevice = false; await run(); assert.equal(executions, 5, 'a new request must never replay the old FAIL');
       failed = false; await run(); assert.equal(executions, 6, 'failure must not be hidden by older success');
       f.ctx.forceDevice = true; crash = true;

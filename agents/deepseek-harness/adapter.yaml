@@ -2,6 +2,7 @@ adapter_name: deepseek-harness
 description: |
   DeepSeek Harness adapter——共享 AGENTS.md + 自有 .dsh/skills 薄跳板。
   headless 使用 dsh --profile headless（stdin + 固定权限/认证 patch），默认模型由 DSH 配置；
+  原请求可用 unattended.managed_execution_only 明确选择只走受管执行，后台仍可编辑、检索和委派。
   有效权限与凭据须满足 docs/operations/goal-mode-runbook.md 中的运行前提。
 
 agent_entry_file:

@@ -129,11 +129,15 @@ export function initialDesignVerificationOnly(manifest: InitialDesignGoalManifes
   return phases.length > 0 && phases.every(phase => ['review', 'ut', 'testing'].includes(phase));
 }
 
-export function assertOriginalDeliveryEndpoint(manifest: InitialDesignGoalManifest, verificationPhases: readonly string[], verifyBuilt?: true): void {
+export function assertOriginalDeliveryEndpoint(manifest: InitialDesignGoalManifest, verificationPhases: readonly string[], verifyBuilt?: true,
+  managedExecutionOnly?: true): void {
   const original = initialDesignVerificationOnly(manifest) ? [...new Set(manifest.initial_design.requested_phases)].sort() : [];
   const requested = [...new Set(verificationPhases)].sort();
   if (JSON.stringify(requested) !== JSON.stringify(original) || verifyBuilt && !manifest.initial_design.verify_built_candidate_with_install) {
     throw new Error('当前目标已有不同交付终点或核验范围。请明确更正该请求，或使用新的请求身份。');
+  }
+  if (managedExecutionOnly && !manifest.unattended?.managed_execution_only) {
+    throw new Error('当前目标的原请求未限定受管执行。请明确更正该请求，或使用新的请求身份。');
   }
 }
 
@@ -275,7 +279,9 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     startPhase: input.startPhase ?? source.start_phase, endPhase: input.endPhase ?? source.end_phase,
     requestedResults: input.requestedResults ?? (isRepeatedRequirement(source.requirement, input.requirement)
       ? source.initial_design.requested_results : [...new Set([...source.initial_design.requested_results, input.requirement])]),
-    unattended: input.unattended ?? source.unattended, adapterModelPin: input.adapterModelPin ?? (source.adapter === input.adapter ? source.adapter_model_pin : undefined),
+    unattended: source.unattended?.managed_execution_only ? { ...input.unattended ?? source.unattended, managed_execution_only: true as const }
+      : input.unattended ?? source.unattended,
+    adapterModelPin: input.adapterModelPin ?? (source.adapter === input.adapter ? source.adapter_model_pin : undefined),
     dependencyPolicy: input.dependencyPolicy ?? source.dependency_policy, minimumAssurance: input.minimumAssurance ?? source.minimum_assurance,
     preAuthorizedMutations: input.preAuthorizedMutations ?? source.pre_authorized_mutations } : input;
   const workflow = featurePhasesFromWorkflow(resolveWorkflowSpec(input.projectRoot, { frameworkRoot: input.frameworkRoot }));
@@ -909,6 +915,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   if (participation && designPreparation) input.material?.push({ extension_preparation: participation, knowledge: designPreparation.knowledge });
   if (evidence) input.material?.push(evidence);
   const scope = observation.scope;
+  const managedExecutionOnly = manifest.unattended?.managed_execution_only === true;
   if (request?.frame === 'trivial') return [
     `原始正式需求：${manifest.requirement}`,
     '本请求沿特别简单入口执行。用原来源和真实写界处理本请求，按已授权范围运行适用的编译、架构和专项验证。',
@@ -925,7 +932,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
     compact ? '短蓝图用开发视图内的 typed acceptance、contracts 和适用用例，明确实际文件；机器写来源身份和同版八章稿。'
       : '按适用的逻辑、运行、开发、场景和部署视图保存可观察行为及共享事实，明确文件、责任、失败恢复和取证方式。机器准入和八章稿由运行器维护。',
     ...(!appLens ? ['使用通用视图和实际工程的事实；当前 profile 无 App 专用 lens，省略 app_lens 及 app-design-lens provider。'] : []),
-    ...(prepared && compact ? [`校验与派生：npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --request-file ${JSON.stringify(path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/'))} --prepare-source --json`] : []),
+    ...(prepared && compact && !managedExecutionOnly ? [`校验与派生：npm run check:component-blueprint -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --request-file ${JSON.stringify(path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/'))} --prepare-source --json`] : []),
     renderBlueprintFieldResponsibilities(),
     '如需说明预计安排，写清施工和实际适用的编译、审查及测试。',
   ];
@@ -934,7 +941,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
     '已验证的分批、消费关系或独立交付边界才支持拆分。多个页面、实现层或测试项本身不构成独立结果。',
     '候选为 JSON 数组 [{providerId,artifact,construction_mapping}]。component_blueprint_ref 锁定同版蓝图，design_refs 以真实 target、implementation_refs、verification_refs 交回；construction_mapping 写实有的 predicate_mappings 与 provide_mappings。',
     // Shown only once a candidates file exists (decompose); a single result needs no split precheck (plan 0dad87e7 §7).
-    ...(fs.existsSync(observation.candidatesPath) ? [`只读预检：npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --candidates ${JSON.stringify(observation.candidatesPath)} --json`] : []),
+    ...(!managedExecutionOnly && fs.existsSync(observation.candidatesPath) ? [`只读预检：npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(manifest.feature)} --precheck --candidates ${JSON.stringify(observation.candidatesPath)} --json`] : []),
   ];
   const prior = latestInitialDesignAuthorReply(projectRoot, input.deliveryRuns ?? []);
   const previousReply = prior && `原作者公开交回（${prior.event.timed_out ? '超时' : String(prior.event.status)}，${path.join(prior.runDir, 'events.jsonl')}）：\n${prior.details}`;

@@ -56,8 +56,8 @@ export type RunAdapterProvenance = (typeof RUN_ADAPTER_PROVENANCES)[number];
 
 /**
  * plan a8e5c3f9 t6：Goal/headless 有效权限——很薄的纯解析点（非状态机、无第二份持久状态）。
- * 用户主动启动 Goal/headless 即授权 non-interactive + no approval prompt + full
- * filesystem/tool execution；adapter 只翻译该语义，不得降级。
+ * 用户主动启动 Goal/headless 默认授权 non-interactive + no approval prompt + full
+ * filesystem/tool execution。明确选择受管执行时，由 adapter 收窄原生工具组合。
  * 旧 manifest 的 write_mode/approval_mode 枚举仍被接受（历史 run 可 resume、原文不重写），
  * 但执行、prompt 与能力判断一律使用本函数的 effective 值；allowed_tools 是审批清单遗留
  * 字段（deprecated/ignored），不构成 effective 权限的一部分。
@@ -77,6 +77,8 @@ export function effectiveHeadlessUnattended(raw?: UnattendedContract): Unattende
 export interface UnattendedContract {
   write_mode: 'workspace-write' | 'accept-edits' | 'full-access';
   approval_mode: 'never' | 'on-request' | 'always';
+  /** Original request selects the verified native composition without arbitrary command execution. */
+  managed_execution_only?: true;
   max_turns?: number;
   /** @deprecated Read-only legacy declaration; never an execution deadline. */
   timeout_seconds?: number;
@@ -258,6 +260,7 @@ export function computeManifestIdentityFields(manifest: GoalRunManifest): Record
     pre_authorized_mutations: manifest.pre_authorized_mutations ?? null,
   };
   if (manifest.user_deadline_at !== undefined) fields.user_deadline_at = manifest.user_deadline_at;
+  if (manifest.unattended?.managed_execution_only === true) fields.managed_execution_only = true;
   if (Object.prototype.hasOwnProperty.call(manifest, 'execution_scope')) fields.execution_scope = JSON.parse(JSON.stringify(manifest.execution_scope ?? null));
   if (isInitialDesignManifest(manifest)) fields.initial_design = manifest.initial_design;
   if (Object.prototype.hasOwnProperty.call(manifest, 'delivery_origin')) fields.delivery_origin = manifest.delivery_origin;
@@ -404,6 +407,9 @@ function mergeDependencyPolicy(raw?: Partial<DependencyPolicy>): Required<Depend
 
 function currentUnattended(raw?: UnattendedContract): UnattendedContract {
   const { max_turns: _turns, timeout_seconds: _timeout, phase_timeout_seconds: _phases, ...current } = raw ?? ({} as UnattendedContract);
+  if (current.managed_execution_only !== undefined && current.managed_execution_only !== true) {
+    throw new Error('[goal-manifest] unattended.managed_execution_only 只接受 true 或省略');
+  }
   return current as UnattendedContract;
 }
 
@@ -420,6 +426,9 @@ export function validateUnattendedContract(u: Partial<UnattendedContract> | unde
   }
   if (!u.approval_mode || !approvalModes.has(u.approval_mode)) {
     issues.push('unattended.approval_mode 必须为 never|on-request|always');
+  }
+  if (u.managed_execution_only !== undefined && u.managed_execution_only !== true) {
+    issues.push('unattended.managed_execution_only 只接受 true 或省略');
   }
   return issues;
 }
@@ -947,6 +956,9 @@ export function resolveRawRunInput(
     if (raw && typeof raw === 'object') {
       manifestFeature = typeof raw.feature === 'string' && raw.feature.trim() ? raw.feature.trim() : undefined;
       manifestRunId = typeof raw.run_id === 'string' && raw.run_id.trim() ? raw.run_id.trim() : undefined;
+      if (isResume && (raw.unattended as Partial<UnattendedContract> | undefined)?.managed_execution_only !== undefined) {
+        throw new Error('[goal-manifest] 受管执行限定只在原请求首次声明，续接请用 run-id 沿原授权');
+      }
     }
   }
 

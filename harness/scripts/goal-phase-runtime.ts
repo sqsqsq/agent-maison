@@ -463,7 +463,7 @@ function resolveDesignDeliveryRequest(argv: minimist.ParsedArgs, projectRoot: st
   const requestedPhases = argv['requested-phases'] === undefined ? undefined
     : [argv['requested-phases']].flat().flatMap(value => String(value).split(',')).map(value => value.trim()).filter(Boolean);
   if (!argv.manifest) return { ...source, startPhase: cli.start, endPhase: cli.end, requirement: requirement.text, requirementSourceFiles: requirement.sources,
-    requestedPhases, deadline: parseUserDeadlineAt(argv['user-deadline-at']) };
+    requestedPhases, deadline: parseUserDeadlineAt(argv['user-deadline-at']), unattended: undefined };
   const definition = loadGoalManifestDefinition(String(argv.manifest), projectRoot);
   if (requestedPhases && definition.requestedPhases && JSON.stringify(requestedPhases) !== JSON.stringify(definition.requestedPhases)) {
     throw new Error('[goal-runner] --requested-phases differs from --manifest');
@@ -472,7 +472,8 @@ function resolveDesignDeliveryRequest(argv: minimist.ParsedArgs, projectRoot: st
   applyManifestCliOverrides(manifest, cli);
   return { ...source, startPhase: cli.start ? manifest.start_phase : definition.startPhase,
     endPhase: cli.end ? manifest.end_phase : definition.endPhase, requirement: manifest.requirement, requirementSourceFiles: manifest.requirement_source_files,
-    requestedPhases: requestedPhases ?? definition.requestedPhases, requestedResults: definition.requestedResults, deadline: manifest.user_deadline_at };
+    requestedPhases: requestedPhases ?? definition.requestedPhases, requestedResults: definition.requestedResults, deadline: manifest.user_deadline_at,
+    unattended: manifest.unattended };
 }
 
 async function runGoalRequestVerification(projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs,
@@ -2467,7 +2468,8 @@ export class GoalPhaseRuntime {
     }
     const existing = findInitialDesignRun({ projectRoot, feature, requirement: request.requirement });
     const supersede = normalizeSupersedeTargets(argv.supersede);
-    if (existing && !supersede.length) assertOriginalDeliveryEndpoint(existing, request.verificationOnly ? phases : [], request.verifyBuiltCandidateWithInstall);
+    if (existing && !supersede.length) assertOriginalDeliveryEndpoint(existing, request.verificationOnly ? phases : [],
+      request.verifyBuiltCandidateWithInstall, request.unattended?.managed_execution_only);
     if (argv.detach && !argv['detached-child'] && !argv['dry-run']) {
       return runDetachLauncher(argv, options.conditionWait?.runProbe, [...args], layout, options.executionControls);
     }
@@ -2479,7 +2481,8 @@ export class GoalPhaseRuntime {
     if (externalRequest?.originRequest && !supersede.length) {
       const linked = readDesignGoalOrigin(projectRoot, externalRequest.originRequest).manifest;
       const original = originalDeliveryForManifest(projectRoot, linked) ?? linked;
-      assertOriginalDeliveryEndpoint(original, request.verificationOnly ? phases : [], request.verifyBuiltCandidateWithInstall);
+      assertOriginalDeliveryEndpoint(original, request.verificationOnly ? phases : [], request.verifyBuiltCandidateWithInstall,
+        request.unattended?.managed_execution_only);
       return this.runInitialDesign(original, projectRoot, frameworkRoot, argv);
     }
     const sourceWait = designSourceFrontDoorResult(projectRoot, externalRequest);
@@ -3237,7 +3240,8 @@ ${handback}` : instruction,
         if (observed.disposition) {
           const acceptanceKey = createHash('sha256').update(stableStringify({ requirement: manifest.requirement,
             ...(observed.request ? { request_frame: observed.request.frame } : {}),
-            authority: manifest.unattended && { write_mode: manifest.unattended.write_mode, approval_mode: manifest.unattended.approval_mode, allowed_tools: manifest.unattended.allowed_tools } })).digest('hex');
+            authority: manifest.unattended && { write_mode: manifest.unattended.write_mode, approval_mode: manifest.unattended.approval_mode,
+              allowed_tools: manifest.unattended.allowed_tools, managed_execution_only: manifest.unattended.managed_execution_only } })).digest('hex');
           const records = history() as Array<GoalRunEvent & { purpose?: string }>;
           const family = observed.request ? 'request' : 'component-design';
           // Every design family reads its previous evaluation back from the issued author originals, so the
@@ -4005,11 +4009,13 @@ ${handback}` : instruction,
     const namedTests = fixedTests.length ? fixedTests : (intake?.targets ?? []).filter(isTest);
     // Tools check what this candidate actually changed, or the released layer when its author changed nothing.
     const toolTargets = (tool: WorkUnitToolOperation) => releasedToolTargets(projectRoot, history(), tool, writeTargets);
+    const authorAuthority = workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority;
+    const managedExecutionOnly = authorAuthority?.managed_execution_only === true;
     // The author may run UT on its own tests through the same request entry the tools use; those reports only serve the
     // author's iteration, sit outside the candidate and are not observed as its writes (plan 0dad87e7 §6.1).
     const authorReports = mandatory.includes('ut') && request?.requestFile
       ? rel(path.join(namedStepReportDir(projectRoot, request.requestFile, 'ut'), `author-${manifest.run_id}`)) : undefined;
-    const authorUtCommand = authorReports && `需要即席自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。该即席输出用于迭代。`;
+    const authorUtCommand = !managedExecutionOnly && authorReports ? `需要即席自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。该即席输出用于迭代。` : undefined;
     let deviceStepGuide = allowedTools.includes('testing') ? requestDeviceCaseStartGuidance(resolvedProfile) : undefined;
     if (allowedTools.includes('testing')) try {
       // The profile's device-testing references reach the verifier through the same skill knowledge channel as authors.
@@ -4027,13 +4033,14 @@ ${handback}` : instruction,
     const installProvider = resolvedProfile.capabilities['device_test.install']?.provider;
     const authorTestingNeedsCompile = !originalVerification && !!installProvider && installProvider !== 'none'
       && !isCapabilitySkipped(resolvedProfile, 'device_test.install');
+    const hasDeviceCheck = allowedTools.includes('testing') || allowedTools.includes('ut') && phaseRequiresDevice('ut', resolvedProfile);
     const selfCheck = !direct && !verifyOnly && allowedTools.length ? [
       '可选正式自查。在交回 JSON 的 tools 中列出仍需实跑的操作。框架在当时的候选上执行，带原件路径续回本会话供你查看，之后也供独立方核对。候选改动后需要按新候选验。无需自查时省略 tools。',
       ...(allowedTools.includes('compile') ? ['编译写 {"operation":"compile"}。'] : []),
       ...(allowedTools.includes('ut') ? ['UT 写 {"operation":"ut","test_targets":["项目相对单测路径"]}。用户已限定用例时保持原目标。引用可定位、能分出对错的用例结果。'] : []),
       ...(allowedTools.includes('testing') ? ['真机写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。框架取最后一个操作前后的画面；纯观察用例取末屏。', deviceStepGuide] : []),
     ].filter(Boolean).join('\n') : '';
-    const authorityBasis = stableStringify({ roles: workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority,
+    const authorityBasis = stableStringify({ roles: authorAuthority,
       targets: [...writeTargets].sort(), excluded: [...restricted, ...userPaths.excluded].sort(), verifyOnly, repairAuthorized });
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
@@ -4049,11 +4056,14 @@ ${handback}` : instruction,
         ? `按原始需求改交付所需页面、路由、资源、测试和工程配置。当前授权范围 ${writeTargets.join('、')}。原始来源、框架、权限配置与正式记录受保护。`
         : `当前授权范围 ${writeTargets.join('、')}。${testWrites.length ? `本请求的单测可写 ${testWrites.map(item => item.match === 'prefix' ? `${item.path}/ 下的文件` : item.path).join('、')}。` : ''}原始来源、用户排除路径、权限配置和正式记录受保护。`,
         ...(derivedWrites.length ? ['可在原授权内修改蓝图和 CU 的派生文字。八章稿沿现有投影从蓝图再生。文稿变动只作记录。按原授权和独立判据交付产品，CU 文稿不扩大写权。'] : []),
+        ...(managedExecutionOnly ? ['本请求只通过受管能力执行命令。当前会话不提供普通终端或即席命令。'] : []),
+        ...(hasDeviceCheck ? ['应用安装、设备 UT 和应用级真机检查各按原授权的对象和操作范围执行。设备就绪和策略内恢复由受管入口处理。检查失败不授予设备维护权限。'] : []),
         ...(authorUtCommand ? [authorUtCommand] : []),
         ...(selfCheck ? [selfCheck] : []),
         ...(designFeedback.length ? [unit ? '独立设计对照中的本单事项及其关闭条件随施工核对。'
           : '独立设计对照中的本单事项按最终候选上的可观察行为关闭。涉及派生设计文字的调整可在授权内修订并在实现里落实。需要说明调整及原因时，沿现有 local_design 交回。', ...designFeedback] : [])].join('\n'),
       allowAuthor: !verifyOnly && !!writeTargets.length, allowRepair: repairAuthorized && !!writeTargets.length, verifyOnly: verifyOnly && !combination, direct, combination,
+      managedExecutionOnly,
       authorityBasis, designRefs, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: fixedTests.length > 0,
       testTargets: namedTests,
       requestedTools: requiredTools, allowedTools, authorTestingNeedsCompile, installedTestingBundle: verifyInstalled ? installedTarget?.bundle ?? null : undefined,
@@ -4098,7 +4108,7 @@ ${handback}` : instruction,
           if (!outcome.extensionSelectionChanged) return outcome;
         }
       },
-      runTool: (tool, candidate, invokeId, candidateInputs, compileForTesting) => {
+      runTool: (tool, candidate, invokeId, candidateInputs, compileForTesting, explicitSelection) => {
         assertFencedOwner(runDir, token, 'current_work_tool');
         const gap = (detail: string) => Promise.resolve({ operation: tool.operation, invoke_id: invokeId, successful: false, executed: false, evidence: [], detail });
         if (!allowedTools.includes(tool.operation)) return gap(tool.operation === 'testing' && !deviceAvailable && !restricted.has('testing') && phases.includes('testing')
@@ -4136,7 +4146,7 @@ ${handback}` : instruction,
         return runWorkUnitTool({ projectRoot, frameworkRoot, runDir, runId: manifest.run_id, feature: manifest.feature,
           installedTarget: pinnedInstalled, sourceInstallTarget,
           originRequest: request?.requestFile && !direct ? rel(request.requestFile) : undefined,
-          targets: released ? toolTargets(tool) : writeTargets, allowed: allowedTools, tool, candidate, candidateInputs, invokeId, compileForTesting,
+          targets: released ? toolTargets(tool) : writeTargets, allowed: allowedTools, tool, candidate, candidateInputs, invokeId, compileForTesting, explicitSelection,
           deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal, retryAfter, history,
           emit: event => emit({ ...event, owner_id: token.owner_id, owner_epoch: token.epoch }) });
       },

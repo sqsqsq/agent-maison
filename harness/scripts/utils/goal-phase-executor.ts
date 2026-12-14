@@ -57,7 +57,7 @@ export interface WorkUnitExecutionContext {
   readonly user_deadline_at?: string;
   /** Derived from the current request's purpose, never a second role authority. */
   readonly executionRole?: 'author' | 'verifier';
-  readonly authority?: Pick<UnattendedContract, 'write_mode' | 'approval_mode' | 'allowed_tools'>;
+  readonly authority?: Pick<UnattendedContract, 'write_mode' | 'approval_mode' | 'allowed_tools' | 'managed_execution_only'>;
   readonly factsContext?: import('./context-facts').FactsInvocationContext;
   /** Runtime-built phase instruction. Executors transport it; they do not interpret policy. */
   readonly instruction?: string;
@@ -133,10 +133,11 @@ export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: str
   const origin = projectRoot && manifest.delivery_origin && (manifest.delivery_origin.feature !== manifest.feature || manifest.delivery_origin.run_id !== manifest.run_id)
     ? (require('./delivery-origin') as typeof import('./delivery-origin')).originalDeliveryForManifest(projectRoot, manifest) : undefined;
   const declared = origin?.unattended ?? manifest.unattended;
-  const { write_mode, approval_mode, allowed_tools } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
+  const { write_mode, approval_mode, allowed_tools, managed_execution_only } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
     ? declared : effectiveHeadlessUnattended(declared);
   const deadline = origin?.user_deadline_at ?? manifest.user_deadline_at;
-  return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}) },
+  return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
+    ...(managed_execution_only === true ? { managed_execution_only } : {}) },
     ...(deadline ? { user_deadline_at: deadline } : {}),
     ...(purpose ? { executionRole: workUnitExecutionRole({ phase: purpose }, purpose) } : {}) };
 }
@@ -313,6 +314,10 @@ export class AttendedGoalPhaseExecutor implements GoalPhaseExecutor {
   async execute(context: WorkUnitExecutionContext, controls?: WorkUnitExecutionControls): Promise<GoalPhaseExecutorResult> {
     const stopped = stoppedBeforeExecution(context, controls);
     if (stopped) return stopped;
+    if (context.authority?.managed_execution_only) return {
+      status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: '', command: 'phase_execute_request', skipped: true,
+      details: 'provider_authorization_unsupported: 受管执行限定需要已签请求的专用 DSH 后台执行入口。',
+    };
     const result = await this.callback(context, controls);
     if (result.phase && result.phase !== context.phase) {
       throw new Error(

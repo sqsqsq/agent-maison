@@ -12,7 +12,7 @@ import type { GoalRunEvent } from './goal-runner-phase';
 import { accountOffered, authorChanges, candidateObservationIssueNumber, captureWorkUnitCandidate, HELD, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, UNOBSERVED_WORK_UNIT_EXPECTATION,
   type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
-import { independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
+import { currentWorkUnitVerificationTools, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
 import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance,
   renderExpectationConditionProblems } from './independent-request-observations';
 import type { ExpectationCorrection } from './independent-request-observations';
@@ -74,6 +74,7 @@ interface ConstructionOptions {
   writeScope: string;
   allowAuthor: boolean;
   allowRepair: boolean;
+  managedExecutionOnly?: boolean;
   requestedTools: Array<WorkUnitToolOperation['operation']> | (() => Array<WorkUnitToolOperation['operation']>);
   allowedTools?: readonly WorkUnitToolOperation['operation'][];
   authorTestingNeedsCompile?: boolean;
@@ -102,7 +103,7 @@ interface ConstructionOptions {
   /** `session` resumes that provider session for a handback; absent starts a fresh one. */
   invoke(label: Label, prompt: string, material: Material, session?: string): Promise<DesignRepairInvokeOutcome>;
   runTool(operation: WorkUnitToolOperation, candidate: string, selector: string, candidateInputs: readonly string[],
-    compileForTesting?: boolean): Promise<WorkUnitToolObservation>;
+    compileForTesting?: boolean, explicitSelection?: boolean): Promise<WorkUnitToolObservation>;
 }
 
 export interface WorkUnitDesignFeedback {
@@ -440,6 +441,8 @@ function feedbackOriginals(input: ConstructionOptions, entry: WorkUnitEvidenceRe
 
 /** What a tool actually observed, without invocation ids or report paths: rerunning the same state compares equal. */
 function toolDecisionFacts(root: string, tool: WorkUnitToolObservation) {
+  const errors = workUnitUtErrorFacts(root, tool);
+  if (errors) return ['ut', errors];
   const compile = tool.evidence.find(file => path.basename(file.path) === 'compile-report.json');
   const script = tool.evidence.find(file => path.basename(file.path) === 'script-report.json');
   let findings: string[] = [];
@@ -764,7 +767,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const authorProgress = (tools: readonly WorkUnitToolObservation[]) => {
       // Preserve the same substantive comparison for author dispatch and the no-progress guard.
       const decisions = stableStringify({ results: feedback.map(item => [stableStringify(item.expectation), item.status, item.author_action === true]),
-        missing, tools: tools.map(tool => toolDecisionFacts(input.projectRoot, tool)), authority: input.authorityBasis,
+        missing, tools: [...new Set(tools.map(tool => stableStringify(toolDecisionFacts(input.projectRoot, tool))))].sort(),
+        authority: input.authorityBasis,
         ...(effectiveUserSources.length ? { user_sources: effectiveUserSources } : {}) });
       if (mayRetry(lastAuthor?.at) || authorStaysInProgress && prior?.candidate_sha256 !== candidate) return { decisions, noProgress: 0 };
       const noProgress = (prior?.feedback.length || prior?.tool_feedback?.length || prior?.quality_feedback?.length)
@@ -871,12 +875,21 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       return { runnable: remaining.runnable, problems: [...selection.problems, ...remaining.problems], reused };
     };
     const previousSelfChecks = prior?.self_checks ?? [];
+    const sameSelfChecks = (results: WorkUnitToolObservation[]) => stableStringify(results.map(tool => toolDecisionFacts(input.projectRoot, tool)))
+      === stableStringify(previousSelfChecks.map(tool => toolDecisionFacts(input.projectRoot, tool)));
+    const utSelfCheckChange = (results: WorkUnitToolObservation[], current: string, sameResults: boolean) => {
+      if (!lastAuthor || !prior || !results.some(tool => tool.operation === 'ut' && tool.executed
+        && tool.invoke_id.startsWith(lastAuthor.invokeId + '-self-') && !previousSelfChecks.some(old => old.invoke_id === tool.invoke_id))
+        || ![...previousSelfChecks, ...results].some(tool => workUnitUtErrorFacts(input.projectRoot, tool))) return undefined;
+      return prior.candidate_sha256 !== current || !sameResults;
+    };
     const authorSelection = lastAuthor && prior && !input.direct && input.allowAuthor ? selectedTools(authorReply, [], new Map())
       .map(tool => tool.operation === 'ut' && !tool.test_targets?.length ? { ...tool, test_targets: testTargets } : tool) : [];
     let selfChecks = currentCandidateCalls.flatMap(call => call.material && 'tools' in call.material
       && call.material.owner_verification?.author_invoke_id === ownerRequest?.author_invoke_id && ownerRequest && call.material.owner_self_checks
       ? [call.material.owner_self_checks] : []).at(-1);
     let selfCheckHandback: AuthorInput | undefined;
+    let newUtSelfCheckFacts: boolean | undefined;
     if (lastAuthor && prior && authorSelection.length && !selfChecks) {
       const originals = authorSelection.some(independentDeviceCases)
         ? readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, history, candidate) : [];
@@ -910,13 +923,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           addResult({ invoke_id: id, operation: tool.operation, executed: false, successful: false, evidence: [], detail: compileProblem });
           continue;
         }
-        const observation = await input.runTool(runnable, capturedForTools, id, selectedInputs, testingNeedsCompile && tool.operation === 'compile');
+        const observation = await input.runTool(runnable, capturedForTools, id, selectedInputs,
+          testingNeedsCompile && tool.operation === 'compile', runnable.operation === 'ut');
         if (observation.pending) return pause(observation.detail);
         addResult(observation);
       }
-      const sameResults = stableStringify(toolResults.map(tool => toolDecisionFacts(input.projectRoot, tool)))
-        === stableStringify(previousSelfChecks.map(tool => toolDecisionFacts(input.projectRoot, tool)));
+      const sameResults = sameSelfChecks(toolResults);
       const toolCandidate = capture();
+      newUtSelfCheckFacts = utSelfCheckChange(toolResults, toolCandidate, sameResults);
       const explicitToolHandback = authorReply?.deliver === true && selfChecksNeedHandback(authorReply,
         response(authors.at(-2)?.output), prior.candidate_sha256 === toolCandidate && previousSelfChecks.length > 0);
       if (ownerRequest || choiceProblems.length || !ownerHasCurrentSources) {
@@ -924,12 +938,16 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         if (ownerResponse?.material && 'tools' in ownerResponse.material
           && ownerResponse.material.owner_verification?.author_invoke_id !== ownerRequest?.author_invoke_id && toolResults.some(tool => tool.executed
           && !currentToolResults.some(earlier => earlier.invoke_id === tool.invoke_id))) ownerResponse = undefined;
-      } else if (explicitToolHandback || prior.candidate_sha256 !== toolCandidate || !sameResults
+      } else if (explicitToolHandback || newUtSelfCheckFacts !== undefined || prior.candidate_sha256 !== toolCandidate || !sameResults
         || seenResults.length !== previousSelfChecks.filter(tool => tool.executed).length) {
         selfCheckHandback = prior;
         selfChecks = toolResults;
       }
       candidate = toolCandidate;
+    }
+    // A combined tools + verify return can resume after the independent handback.
+    if (newUtSelfCheckFacts === undefined && ownerRequest && selfChecks) {
+      newUtSelfCheckFacts = utSelfCheckChange(selfChecks, candidate, sameSelfChecks(selfChecks));
     }
     const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
     if (ownerDelivering && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
@@ -1012,8 +1030,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       // The author may have run self-checks after the round's initial event snapshot.
       const toolHistory = ownerRequest && selfChecks?.length ? input.history() : history;
       const offered = readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, toolHistory, candidate).filter(tool => allows(tool.operation));
-      const reusable = [...new Map([...oldTools.filter(tool => allows(tool.operation) && (tool.successful || tool.conclusive_failure)
-        && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)), ...offered].map(tool => [tool.invoke_id, tool])).values()];
+      const reusable = currentWorkUnitVerificationTools(input.projectRoot, toolHistory, [...new Map([...oldTools.filter(tool => allows(tool.operation)
+        && (tool.successful || tool.conclusive_failure) && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)),
+      ...offered].map(tool => [tool.invoke_id, tool])).values()]);
       const previousObstacles = failedTools.filter(tool => !reusable.some(item => item.invoke_id === tool.invoke_id));
       const previousRejections = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.rejected_operations ?? [] : [];
       const reusableSelections = new Map<WorkUnitToolOperation['operation'], WorkUnitToolOperation>();
@@ -1083,7 +1102,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         expectations: focusNumbers.map(number => afterSelection.expectations[afterSelection.numbers.indexOf(number)]),
         expectation_numbers: focusNumbers };
       const reply = response(selected.output);
-      const reportedUt = rows(reply?.tools).some(operation => operation.operation === 'ut');
+      const reportedUt = selectedWorkUnitToolRows(reply?.tools).some(operation => operation.operation === 'ut');
       const previousUt = picks().filter(call => call.index < selected.index).flatMap(call => rows(response(call.output)?.tools)
         .filter(operation => operation.operation === 'ut').map(operation => strings(operation.test_targets)))
         .filter(targets => targets.length > 0).at(-1);
@@ -1138,17 +1157,27 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       finalMaterial.candidate_sha256 = candidate;
       // Previously successful reports can only cover the candidate they were collected for.
       const currentTools = reusable;
-      const tools: WorkUnitToolObservation[] = [...currentTools];
+      let tools: WorkUnitToolObservation[] = [...currentTools];
+      const selectedUt: Array<{ operation: WorkUnitToolOperation; observation: WorkUnitToolObservation }> = [];
+      const reusedUt = new Set<string>();
       for (const [index, { runnable: selectedOperation }] of prepared.entries()) {
         if (!selectedOperation) continue;
         if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
         if (stopped()) return pause('原请求已取消或明示时限已到；保留已经取得的正式原件。');
-        if (currentTools.some(tool => tool.operation === selectedOperation.operation && (tool.operation === 'compile'
+        const explicitSelection = selectedOperation.operation === 'ut' && reportedUt;
+        if (!explicitSelection && currentTools.some(tool => tool.operation === selectedOperation.operation && (tool.operation === 'compile'
           || stableStringify(reusableSelections.get(tool.operation)) === stableStringify(selectedOperation)))) continue;
-        const observation = await input.runTool(selectedOperation, candidate, `${selected.invokeId}-tool-${index + 1}`, selectedInputs);
+        const invokeId = `${selected.invokeId}-tool-${index + 1}`;
+        const observation = await input.runTool(selectedOperation, candidate, invokeId, selectedInputs, undefined, explicitSelection);
         if (observation.pending) return pause(observation.detail);
+        if (explicitSelection && observation.executed && observation.invoke_id !== invokeId && !observation.invoke_id.startsWith(invokeId + '-')) {
+          reusedUt.add(observation.invoke_id);
+        }
+        if (selectedOperation.operation === 'ut') selectedUt.push({ operation: selectedOperation, observation });
         if (!tools.some(tool => tool.invoke_id === observation.invoke_id)) tools.push(observation);
       }
+      const settledHistory = input.history();
+      tools = currentWorkUnitVerificationTools(input.projectRoot, settledHistory, tools);
       const afterTools = capture();
       if (afterTools !== candidate) {
         if (afterTools !== beforeTools || tools.some(tool => tool.executed)) continue;
@@ -1174,13 +1203,23 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations, verificationScope(afterSelection.conditionProblems, selected.instruction), tools,
           reselect ? correctionFocus : undefined, undefined, issuedReview, skipped,
           afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
-          ownerRequest?.challenges ?? fallbackChallenges) + (returnReadback ? readback : '');
+          ownerRequest?.challenges ?? fallbackChallenges) + (returnReadback ? readback : '') + (reusedUt.size
+            ? `\n\n所选 UT 沿用先前执行原件（调用 ${[...reusedUt].join('、')}），本次未重新执行这些检查。` : '');
         const final = await verifierReturn(finalPrompt, { ...finalMaterial, tools, rejected_operations: skipped }, finished, '已保存真实工具原件及独立终验请求。', '独立终验',
           afterSelection.verifierSession ?? selected.session);
         if ('status' in final) return final;
         const nextTools = selectedTools(response(final.output), [], new Map());
-        if (nextTools.length && !picks().some(call => call.index < final.index
-          && stableStringify(selectedTools(response(call.output), [], new Map())) === stableStringify(nextTools))) continue;
+        const repeatedSelection = picks().some(call => call.index < final.index
+          && stableStringify(selectedTools(response(call.output), [], new Map())) === stableStringify(nextTools));
+        const newUtError = repeatedSelection && nextTools.some(next => next.operation === 'ut' && selectedUt.some(({ operation, observation }) => {
+          const tests = input.testTargetsFixed ? testTargets : next.test_targets?.length ? next.test_targets : operation.test_targets;
+          if (stableStringify(tests) !== stableStringify(operation.test_targets)) return false;
+          const facts = workUnitUtErrorFacts(input.projectRoot, observation);
+          const scope = workUnitUtScope(settledHistory, observation.invoke_id);
+          return facts && scope && !issuedSelection?.tools.some(earlier => workUnitUtScope(settledHistory, earlier.invoke_id) === scope
+            && workUnitUtErrorFacts(input.projectRoot, earlier) === facts);
+        }));
+        if (nextTools.length && (!repeatedSelection || newUtError)) continue;
         // Every offered open defect is closed or still open by index; an incomplete account goes back once, and stays open.
         const judged = issuedReview?.open.length ? parseQualityReview(final.output) : undefined;
         const unaccounted = judged ? accountOffered(issuedReview!.open, judged).unaccounted : [];
@@ -1288,8 +1327,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const toolFeedbackIndex = path.relative(input.projectRoot, path.resolve(input.runDir, toolFeedbackRequest ?? 'events.jsonl')).replace(/\\/g, '/');
     const previousToolFeedback = !input.direct && prior?.candidate_sha256 === candidate && prior.authority_basis === input.authorityBasis
       ? [...prior.tool_feedback ?? [], ...prior.self_checks ?? []] : [];
-    const earlierChecks = selfCheckHandback ? (selfChecks ?? []).filter(tool => tool.executed
-      && previousSelfChecks.some(item => stableStringify(item) === stableStringify(tool))) : [];
+    const earlierChecks = (selfChecks ?? []).filter(tool => tool.executed && (tool.operation === 'ut' && lastAuthor
+      && !tool.invoke_id.startsWith(lastAuthor.invokeId + '-self-') || !!selfCheckHandback
+      && previousSelfChecks.some(item => stableStringify(item) === stableStringify(tool))));
     const newChecks = (selfChecks ?? []).filter(tool => !earlierChecks.includes(tool));
     const outstandingChallenges = (current?.pendingChallenges ?? []).map(item => `独立预期 ${item.expectation} 的异议待回应：${item.reason}`);
     const details = () => [resultText(feedback, missing), ...qualityText(defects), ...cannotText, ...toolFeedback.map(tool => tool.detail), ...choiceProblems,
@@ -1313,15 +1353,19 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     }
     if (!input.allowAuthor) return pause(resultText(feedback, missing) || '当前请求尚无施工授权。');
     // Scoped and final handbacks can display different subsets of the current judgment's tool facts.
-    const { decisions, noProgress } = selfCheckHandback
+    const progress = selfCheckHandback
       ? { decisions: selfCheckHandback.decisions, noProgress: selfCheckHandback.no_progress }
       : authorProgress(ownerLed ? oldTools : toolFeedback);
     const hasNewVerification = !!(ownerRequest && ownerResponse && verdict?.index !== undefined
       && verdict.index > lastAuthor!.index);
+    const hasVerificationProgress = hasNewVerification && (newUtSelfCheckFacts === undefined || prior?.decisions !== progress.decisions);
+    const { decisions } = progress;
+    const noProgress = newUtSelfCheckFacts === undefined ? progress.noProgress
+      : newUtSelfCheckFacts || hasVerificationProgress || mayRetry(lastAuthor?.at) ? 0 : (prior?.no_progress ?? 0) + 1;
     const hasNewAuthorRejection = choiceProblems.some(problem => !prior?.rejected_requests?.includes(problem))
       || receivedIssues.some(issue => !priorDeliveries.some(call => call.instruction?.includes(`\n${issue}`)));
-    if (!selfCheckHandback && noProgress >= 2 && !hasNewVerification && !hasNewAuthorRejection && !selfChecks?.some(item => !previousSelfChecks.some(previous =>
-      stableStringify(toolDecisionFacts(input.projectRoot, item)) === stableStringify(toolDecisionFacts(input.projectRoot, previous))))) return { ...pause(`连续两次获准行动后实际交回，当前结果无决策变化。\n${details()}`, true),
+    if ((!selfCheckHandback || newUtSelfCheckFacts === false) && noProgress >= 2 && !hasVerificationProgress && !hasNewAuthorRejection && !selfChecks?.some(item => !previousSelfChecks.some(previous =>
+      stableStringify(toolDecisionFacts(input.projectRoot, item)) === stableStringify(toolDecisionFacts(input.projectRoot, previous))))) return { ...pause(`连续两次获准行动后实际交回，当前结果无决策变化。\n${[details(), ...newChecks.map(tool => tool.detail)].filter(Boolean).join('\n')}`, true),
       ...(design.length ? { design } : {}) };
     const material = { candidate_sha256: candidate, feedback: ownerLed ? feedback : [], expectations, expectation_numbers: numbers,
       tool_feedback: toolFeedback, quality_feedback: sendable,
@@ -1337,7 +1381,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       current?.candidateSha256 === candidate ? current.satisfiedWithoutPostActionScreen : undefined, priorDeliveries.map(call => call.instruction));
     const prompt = [`继续负责原工作单元 ${input.feature}。当前候选 ${candidate}。`, source, input.design, input.writeScope,
       ...(previousAuthorRequest ? [`先前任务书及随附原件位置见 ${reportPath(previousAuthorRequest)}。以本次候选和下列反馈决定后续。`] : []),
-      `即席自查的步骤文件和临时文件都放 ${path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path)}/，主步骤文件按即席工具给的路径写：${STEPS_FILE_CONTRACT.recommended_write_path}；其他自查临时文件放项目外的系统临时目录。`,
+      ...(!input.managedExecutionOnly ? [`即席自查的步骤文件和临时文件都放 ${path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path)}/，主步骤文件按即席工具给的路径写：${STEPS_FILE_CONTRACT.recommended_write_path}；其他自查临时文件放项目外的系统临时目录。`] : []),
       ...(refused ? [`上次交回未被采信：${refused}`] : []),
       `现行独立预期和关闭条件（expectation 为原承诺编号）：\n${JSON.stringify(expectations.map((item, index) => ({ expectation: numbers[index], ...item })))}`,
       ...(ownerLed ? [interpretationGuidance] : []),
@@ -1353,6 +1397,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       ...(toolFeedback.length ? [...ownerToolFeedbackText(input.projectRoot, toolFeedback, previousToolFeedback),
         `完整工具原件清单见 ${toolFeedbackIndex}。按工具调用编号查 ${toolFeedbackRequest ? '签发材料 tools' : 'harness_end 的 work_unit_tool_result'}。`] : []),
       ...(selfChecks?.length ? [['你选择的正式自查已交回：',
+        ...earlierChecks.filter(tool => tool.operation === 'ut').map(tool =>
+          `沿用先前的 UT 原件（调用 ${tool.invoke_id}）。本次未重新执行该检查。`),
         ...ownerToolFeedbackText(input.projectRoot, earlierChecks, previousSelfChecks),
         ...(newChecks.length ? [renderToolEvidence(newChecks, input.projectRoot)] : []),
         '读取实跑原件并决定后续。仍缺自查时可用 tools 选择适用操作。相同候选上的相同自查结果已交回时，可省略 tools。',

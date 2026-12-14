@@ -45,7 +45,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
     const pin = launchDesignPublicationModelPin(argv, adapter, projectRoot, { blueprintId, requestFile }, origin?.adapter_model_pin);
     assertModelReplay(pin, projectRoot, process.env, deadline ? Date.parse(deadline) : Infinity);
     const model = adapterModelBinding(pin);
-    const authority = effectiveHeadlessUnattended();
+    const authority = effectiveHeadlessUnattended(origin?.unattended);
     const phase = DESIGN_PUBLICATION_AUTHOR;
     const runId = 'publication-' + randomUUID();
     const invokeId = phase + '-' + randomUUID();
@@ -71,7 +71,9 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       outputLogPath: path.join(dir, 'agent-output.log'), toolEventCapture: loaded.capability.tool_event_provenance,
       usageCapture: loaded.capability.usage_capture, containment: { runId, invokeId } });
     const post = capturePhaseInvocationSnapshot(boundary, guard.options);
-    return { started: true, ok: invocationCompleted(result), detail: '独立业务写作交回', invokeId, preSnapshot: guard.pre, postSnapshot: post };
+    return { started: true, ok: invocationCompleted(result),
+      detail: result.stderr.startsWith('provider_authorization_unsupported:') ? result.stderr : '独立业务写作交回',
+      invokeId, preSnapshot: guard.pre, postSnapshot: post };
     }, runtimeDir);
   } finally { if (lockPath && lock) releaseLock(lockPath, lock.ownerId); }
 }

@@ -13,7 +13,7 @@ import { __testing as checkInitTesting } from '../../scripts/check-init';
 import { buildAdapterCatalogOrThrow } from '../../scripts/utils/adapter-catalog';
 import {
   buildAgentSpawnEnv, defaultHeadlessInvokePlan, diagnoseAdapterForBinaryIssue,
-  invokeAgentHeadless, resolveHeadlessInvokePlan, validateHeadlessBinaryForPlan,
+  invokeAgentHeadless, providerSessionRebuildReason, resolveHeadlessInvokePlan, validateHeadlessBinaryForPlan, withInvocationAuthorization,
 } from '../../scripts/utils/agent-invoke';
 import { loadGoalCapability, routeGoalCapability } from '../../scripts/utils/goal-adapter-capability';
 import { resolveFinalModelPin } from '../../scripts/utils/goal-manifest-cli';
@@ -86,15 +86,31 @@ function fixtureBinary(root: string): ResolvedHeadlessBinary {
 if (process.argv.includes('--dump-config')) {
   if (process.argv.some(arg => ['--json','--session-id','--permission-mode','--approval-policy'].includes(arg))) process.exit(1);
   const readonly = process.argv.some(arg => arg.endsWith('visual-readonly-patch.yaml')) && process.env.DSH_TEST_BAD_READONLY !== '1';
+  const managed = process.argv.some(arg => arg.endsWith('managed-author-patch.yaml'));
+  const mode = readonly ? 'read-only' : managed && process.env.DSH_TEST_BAD_MANAGED !== '1' ? 'workspace-write' : 'danger-full-access';
+  const component = (id, plugin, config) => ({ id, name: '@deepseek-ai/dsh-' + plugin, config });
   const entries = [
-    {id:'agent-default-model',config:{provider:'fixture',model:'fixture-model'}},
-    {id:'permission',config:readonly?{defaultPreset:'read-only',presets:{'read-only':{sandbox:'read-only',approval:'never'}}}:{defaultPreset:'danger-full-access'}},
-    {id:'sandbox-policy',config:{mode:'read-only'}},
-    {id:'approval',config:{policy:'never'}},
-    {id:'llm-pi-ai',config:{providers:{fixture:{baseURL:'https://fixture.invalid/v1',apiKeyEnv:'FIXTURE_KEY',models:[{id:'fixture-model',contextWindow:1000,input:['text']}]}}}},
+    component('agent-default-model','agent-default-model',{provider:'fixture',model:'fixture-model'}),
+    component('permission','permission-presets',{defaultPreset:mode,presets:{[mode]:{sandbox:mode,approval:'never'}}}),
+    component('sandbox-policy','sandbox-policy',{mode,workspaceRoot:process.cwd()}),
+    component('approval','user-approval',{policy:'never'}),
+    component('fs-sandbox','fs-sandbox'),
+    component('tool-fs','tool-fs',{read:true,readImage:true,write:!readonly,edit:!readonly,applyPatch:!readonly}),
+    component('tool-fs-search','tool-fs-search'),
+    component('tool-registry-native','tool-registry-native'),
+    component('tool-todo','tool-todo'),
+    component('subagent','subagent'),
+    component('subagent-spawn-in-process','subagent-spawn-in-process',{providerName:process.env.DSH_TEST_CHILD_PROVIDER === '1'?'other':'spawn'}),
+    component('subagent-fork-in-process','subagent-fork-in-process',{providerName:'fork'}),
+    component('tool-subagent','tool-subagent',{provider:'spawn'}),
+    component('tool-subagent-fork','tool-subagent',{provider:'fork'}),
+    component('llm-pi-ai','llm-pi-ai',{providers:{fixture:{baseURL:'https://fixture.invalid/v1',apiKeyEnv:'FIXTURE_KEY',models:[{id:'fixture-model',contextWindow:1000,input:['text']}]}}}),
   ];
   if (process.env.DSH_TEST_EXTRA_TOOL === '1') entries.push({id:'extra-configured-connector',name:'@deepseek-ai/dsh-mcp-manager'});
   if (process.env.DSH_TEST_CHILD_ROUTE === '1') entries.push({id:'extra-spawn',name:'@deepseek-ai/dsh-tool-subagent',config:{provider:'spawn',modelSelection:true}});
+  if (process.env.DSH_TEST_CHILD_PRESET === '1') entries.push(component('preset-spawn','tool-subagent',{provider:'spawn',allowedAgentPresets:['external']}));
+  if (process.env.DSH_TEST_EXEC_ALIAS === '1') entries.push({id:'alternate-command',name:'@deepseek-ai/dsh-tool-pwsh'});
+  if (process.env.DSH_TEST_EXTERNAL === '1') entries.push({id:'unknown-provider',name:'@fixture/no-native-tool'});
   console.log(JSON.stringify(entries));
   process.exit(0);
 }
@@ -358,6 +374,45 @@ cases.push({
     assert.strictEqual(fs.readFileSync(count, 'utf8'), started, 'bad readonly configuration must not reach a model request');
     assert.strictEqual(buildAgentSpawnEnv(extraEnv, extraEnv, ADAPTER).DSH_PERMISSION_MODE, 'danger-full-access');
     assert.strictEqual(buildAgentSpawnEnv(extraEnv, extraEnv, ADAPTER, true).DSH_PERMISSION_MODE, 'read-only');
+  }),
+});
+
+cases.push({
+  name: 'original DSH managed execution narrows fresh and resumed authors and read-only calls before spawning',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root), author = invocation(root, 'neutral author', binary);
+    const count = path.join(root, 'requests.jsonl');
+    fs.appendFileSync(path.join(root, 'fixture.cjs'),
+      '\nif(!process.argv.includes("--dump-config"))require("fs").appendFileSync(' + JSON.stringify(count) + ',"started\\n");\n');
+    const authorization = { ...unattended, managed_execution_only: true as const };
+    for (const providerSessionId of [undefined, 'session-fixture']) {
+      const result = await invokeAgentHeadless(author, root, { authorization, providerSessionId,
+        extraEnv: { Dsh_Permission_Mode: 'danger-full-access' } });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      const spawn = JSON.parse(result.stdout);
+      assert.strictEqual(spawn.permission, 'workspace-write');
+      assert.deepStrictEqual(spawn.permissionKeys, ['DSH_PERMISSION_MODE']);
+      assert.deepStrictEqual(spawn.args.slice(spawn.args.indexOf('--json') - 2), ['--patch',
+        path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-author-patch.yaml'), '--json',
+        '--permission-mode', 'workspace-write', '--approval-policy', 'never',
+        ...(providerSessionId ? ['--session-id', providerSessionId] : [])]);
+    }
+    const at = author.argv.indexOf('--json');
+    const independent = { ...author, readonlyInvocation: true as const, argv: [...author.argv.slice(0, at),
+      '--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/visual-readonly-patch.yaml'), ...author.argv.slice(at)] };
+    const verified = await invokeAgentHeadless(independent, root, { authorization, readonlyInvocation: true, providerSessionId: 'session-fixture' });
+    assert.strictEqual(verified.exitCode, 0, verified.stderr);
+    assert.strictEqual(verified.readonly_enforced, true);
+    assert.strictEqual(JSON.parse(verified.stdout).permission, 'read-only');
+    const started = fs.readFileSync(count, 'utf8');
+    for (const flag of ['BAD_MANAGED', 'EXTRA_TOOL', 'EXEC_ALIAS', 'EXTERNAL', 'CHILD_PRESET', 'CHILD_PROVIDER']) {
+      const rejected = await invokeAgentHeadless(author, root, { authorization, extraEnv: { ['DSH_TEST_' + flag]: '1' } });
+      assert(rejected.skipped && rejected.stderr.includes('provider_authorization_unsupported'), flag + ' ' + rejected.stderr);
+    }
+    assert.strictEqual(fs.readFileSync(count, 'utf8'), started);
+    assert.throws(() => withInvocationAuthorization({ ...author, adapterName: 'codex' }, { authorization }), /provider_authorization_unsupported/);
+    assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: unattended }), 'provider_session_authorization_changed');
+    assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: authorization }), undefined);
   }),
 });
 

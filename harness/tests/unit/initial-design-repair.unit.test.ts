@@ -824,7 +824,7 @@ function parkedQuestioningDecisionReuse(): void {
   }
 }
 
-async function initialCandidateClaimAfterRepair(introduceCollision = false): Promise<void> {
+async function initialCandidateClaimAfterRepair(introduceCollision = false, managedExecutionOnly = false): Promise<void> {
   const f = fixture();
   const frameworkRoot = path.resolve(__dirname, '../../..');
   const feature = 'ledger-app-blueprint';
@@ -841,7 +841,8 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
     const purpose = development.purpose;
     development.purpose = '';
     write(f.blueprintFile, doc);
-    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'first-claim', adapter: 'claude', requirement,
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'first-claim', adapter: managedExecutionOnly ? 'deepseek-harness' : 'claude', requirement,
+      ...(managedExecutionOnly ? { unattended: { write_mode: 'full-access', approval_mode: 'never', managed_execution_only: true } } : {}),
       requirement_source_files: ['requirements/ledger.md'],
       initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: f.root });
     const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
@@ -889,7 +890,8 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
         const blueprint = read(draft);
         const submitted = JSON.parse(fs.readFileSync(batch, 'utf8')) as ChangeUnitCandidateInput[];
         const unit = submitted.find(item => item.artifact.change_unit_id === ownerId)!.artifact;
-        assert(prompt.includes('--pending-decomposition'));
+        assert.equal(prompt.includes('--pending-decomposition'), !managedExecutionOnly);
+        assert.match(prompt, /待接受候选由原 decompose 持有/u);
         const view = blueprint.design_views.find((row: Document) => row.view_id === 'development');
         view.purpose = purpose;
         if (calls.length === 1) view.nodes.push({ ...view.nodes[0], node_id: target.id, delta: 'Add accepted ledger resources.' });
@@ -916,6 +918,7 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false): Pro
     assert.equal(enumerateCanonicalChangeUnits(f.root, feature).length, 0);
     const state = readInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest });
     assert.equal(state.kind, 'decompose');
+    if (managedExecutionOnly) return;
     let failure: unknown;
     try { acceptChangeUnitDecomposition(f.root, feature, staged); } catch (error) { failure = error; }
     assert(failure instanceof ChangeUnitCandidateRejected && failure.message.includes(target.id), String(failure));
@@ -1195,6 +1198,7 @@ export function getCases() { return [
   { name: 'b42e13ad signed future questioning decision reuses unchanged evidence and reopens only on new facts', run: parkedQuestioningDecisionReuse },
   { name: '9f6c2e41 repair candidate sets use actual transaction authority and reject canonical foreign CU and product writes', run: candidateWriteContract },
   { name: '9f54a0c7 first pending CU claim follows blueprint repair publication through original decomposition', run: initialCandidateClaimAfterRepair },
+  { name: 'managed-only design repair leaves pending candidates to decomposition without a terminal precheck', run: () => initialCandidateClaimAfterRepair(false, true) },
   { name: '523706 design repair sends an introduced authority collision back to the writer before decomposition', run: () => initialCandidateClaimAfterRepair(true) },
   { name: 'd18f6c42 machine admission preserves old IDs real gaps and public Q without false admission', run: machineAdmissionCompatibility },
   { name: 'd18f6c42 actual candidate comparison ignores machine metadata and preserves known missing files', run: actualWorkComparison },

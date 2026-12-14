@@ -17,7 +17,7 @@ import { capturePhaseInvocationSnapshot, phaseWriteConflictProblems } from './ph
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn, type HandoffReference } from './session-execution-handoff';
 import { stableStringify } from './evidence-bytes';
-import { WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from './work-unit-tools';
+import { currentWorkUnitVerificationTools, WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorsWithoutAssertionFailure, type WorkUnitToolObservation, type WorkUnitToolOperation } from './work-unit-tools';
 import { requirementHomePath } from './requirement-home';
 import { resolveArtifact, resolveToolScreenshot, SCREEN_ARTIFACT_KINDS } from './hylyre-artifact-resolution';
 import { reduceCase } from './hylyre-crossrow-verifier';
@@ -1043,6 +1043,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const matches = sameCandidate(projectRoot, feature, runId, candidate);
   const liveTools = readActualTools(projectRoot, events);
   const actualTools = new Map([...liveTools].filter(([, fact]) => matches(fact.candidate, fact.startedAt)));
+  // The existing reuse path can credit older judgment material whose execution inputs still match.
+  const currentVerificationIds = new Set(currentWorkUnitVerificationTools(projectRoot, events,
+    [...liveTools.values()].map(fact => fact.tool)).map(tool => tool.invoke_id));
   const caseFiles = new Map<number, Map<string, DeviceCaseFile>>();
   const readableByTool = new Map<number, Set<string>>();
   // A new formal read verifies each tool's registered originals again.
@@ -1156,8 +1159,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     const tools = matchingTools(judgingCurrentCandidate ? actualTools : liveTools);
     const historicalTools = !judgingCurrentCandidate && (deviceEvidence || trackingPreviousGaps) ? matchingTools(priorTools) : tools;
     if (judgingCurrentCandidate || !deviceEvidence && !selectedNumbers.size) for (const { tool } of tools) {
+      // Whole-operation credit follows current execution. Original case references remain available below.
+      if (!currentVerificationIds.has(tool.invoke_id)) continue;
       if (tool.successful) successfulOperations.add(tool.operation);
-      if (tool.successful || tool.conclusive_failure) observedOperations.add(tool.operation);
+      if (tool.successful || tool.conclusive_failure && !workUnitUtErrorsWithoutAssertionFailure(projectRoot, tool)) observedOperations.add(tool.operation);
     }
     const occurrences = new Map<number, number>();
     for (const row of response) if (typeof row.expectation === 'number') occurrences.set(row.expectation, (occurrences.get(row.expectation) ?? 0) + 1);
@@ -1653,7 +1658,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
         const current = tools.filter(tool => tool.operation === operation).at(-1);
         if (!current?.successful) problems.push(missingProblem(current?.detail ?? `缺当前候选的 ${operation} 实际检查`,
           verificationOnly ? operation : undefined));
-        if (!current?.successful && !current?.conclusive_failure) verificationComplete = false;
+        if (!current?.successful && (!current?.conclusive_failure
+          || workUnitUtErrorsWithoutAssertionFailure(projectRoot, current))) verificationComplete = false;
       }
     } catch (error) { problems.push(missingProblem(String(error))); }
   } else if (!parent) {

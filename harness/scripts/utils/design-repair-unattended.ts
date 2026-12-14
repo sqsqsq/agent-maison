@@ -80,6 +80,7 @@ import { stableStringify } from './evidence-bytes';
 import { readableIssueEvidence, REPAIR_DECLINE_GATE_PREFIX, verifiedDeclineBasis } from './repair-candidates';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './goal-manifest';
 import { readOriginalDeliveryActivity, type DeliveryRunFacts } from './delivery-origin';
+import { workUnitExecutionInputs } from './goal-phase-executor';
 import { readSupersededAncestorRuns, type GoalRunEvent } from './goal-runner-phase';
 import { relFeaturesDir } from '../../config';
 import { retiredChangeUnitIds } from './component-closure-inputs';
@@ -1903,12 +1904,15 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       writeBackAdmission(prepared, context);
       return prepared;
     };
+    const managedExecutionOnly = workUnitExecutionInputs(manifest, 'author', projectRoot).authority?.managed_execution_only === true;
     const transactionTiming = [
       `本事务真实基线：blueprint_id=${String(baseDoc.blueprint_id)}；revision=${String(baseDoc.revision)}；source_fingerprint=${String(baseDoc.source_fingerprint)}；artifact_sha256=sha256:${sha256Hex(baseline)}。`,
       `本次可写的是本事务当前未发布候选，首轮从基线准备，后续承接已生成候选；相对基线只预留同一个revision=${Number(baseDoc.revision) + 1}，身份由框架维护，作者不自行升版。`,
       ...(originalCu ? ['CU候选的component_blueprint_ref、design_refs和touches.design_ref中的revision/source_fingerprint/artifact_sha256在发布前可仍绑定已核基线；作者须显式选择本单元要交付的目标及其选型决定，依赖闭包只作机器校验、不回写design_refs。同版蓝图发布后，才用最终身份统一重绑，再经原CU consumer、调和与readiness严格复验。不得要求作者在发布前伪填未来hash或把候选冒充已可施工。'] : []),
       ...(batchDraftFile ? [`原设计单元如需同步修订当前已报缺口或provide确受影响的消费者，使用 ${batchDraftFile} 的既有 ChangeUnitCandidate[]（每项 {providerId, artifact, construction_mapping?}）。主CU内容仍在change-unit.yaml；若本次缺实际施工/测试映射，可在同数组交回主CU同内容及同形construction_mapping（不含change_unit_ref）。consumer填真实身份后交原writer，不另叫plan转录，不把映射写进蓝图或canonical CU。只提交同蓝图已锁定的CU或已冻结的待接受候选，不造新ID、不删除消费者、不虚构依赖或审批；保原承诺与requires，正式接收方核对整批真实变化并原子接受。${pendingIds.size ? `当前草稿预装待接受候选（${[...pendingIds].join('、')}）。按本次简报所列对象修改；若简报仅授蓝图，直接在蓝图增加真实验收，候选引用由原分解方在发布后补齐，预装候选留原样。` : '初始批次为空，没有获准新增项时保持空数组。'}`] : []),
-      ...(pendingDecomposition ? [`本轮待接受候选由原 decompose 持有；作者提交前在 ${frameworkRoot}/harness 运行 npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(blueprintId)} --precheck --draft ${JSON.stringify(draftFile)} --candidates ${JSON.stringify(batchDraftFile)} --pending-decomposition --json。预检使用原候选；decomposition_followup 中的目标由原 decompose 在发布后认领。`] : []),
+      ...(pendingDecomposition ? [`本轮待接受候选由原 decompose 持有。${managedExecutionOnly ? '预装候选保持原样。'
+        : `作者提交前在 ${frameworkRoot}/harness 运行 npm run check:change-unit -- --project-root ${JSON.stringify(projectRoot)} --blueprint ${JSON.stringify(blueprintId)} --precheck --draft ${JSON.stringify(draftFile)} --candidates ${JSON.stringify(batchDraftFile)} --pending-decomposition --json。预检使用原候选。`
+      }decomposition_followup 中的目标由原 decompose 在发布后认领。`] : []),
       '正式接收核对正确blueprint_id、稳定target的存在与语义、契约、原需求和真实内容；上述事务时点不豁免错蓝图、错目标、无依据身份或实际内容缺陷，仍可依据具体证据否定。',
     ];
     // 核对范围：本任务的工作区（蓝图工作区：canonical 蓝图、全部 CU、各 run 的 manifest / run-control）不套用通用的运行时目录排除；
@@ -2140,7 +2144,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const writeDraft = (doc: BlueprintRecord): void => fs.writeFileSync(draftFile, YAML.stringify(doc));
 
     const acceptanceKey = sha256Hex(Buffer.from(stableStringify({ requirement: manifest.requirement,
-      authority: { write_mode: manifest.unattended?.write_mode, approval_mode: manifest.unattended?.approval_mode, allowed_tools: manifest.unattended?.allowed_tools },
+      authority: { write_mode: manifest.unattended?.write_mode, approval_mode: manifest.unattended?.approval_mode,
+        allowed_tools: manifest.unattended?.allowed_tools, managed_execution_only: manifest.unattended?.managed_execution_only },
       baseline: blueprintAuthorContent(baseDoc) })));
     const consumerKinds = new Set<BlueprintProjectionKind>(input.phase === 'initial-design'
       ? ['acceptance', 'contracts'] : input.phase === 'spec' ? ['acceptance'] : input.phase === 'plan' ? ['contracts'] : []);
