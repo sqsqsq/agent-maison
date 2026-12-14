@@ -37,6 +37,12 @@ import { readRequestDeviceResetIdentity } from '../resolve-main-ability';
 
 const nativeCaseFiles = ['device-test-run.log', 'device-test-run.meta.json', 'native-trace.json', 'native-report.md', 'request-steps.json'];
 const beforeActionDir = 'before-action';
+const requestCaseStart = {
+  separateCases: true,
+  guidance: '框架逐例尝试冷启动。前例停留的页面不能当作本例起点，实际打开的页面由应用决定。冷启动不清持久数据，precondition 只描述条件，不会导航。',
+} as const;
+
+export function readRequestDeviceCaseStart() { return requestCaseStart; }
 
 function caseSegments(steps: Array<Record<string, unknown>>, actionStep?: number) {
   if (!actionStep) return [{ dir: '', steps, offset: 0 }];
@@ -100,8 +106,11 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const authorized = ctx.request.managed_tool?.installedTarget;
   if (observeInstalled && !authorized) reject('原请求缺少可核实的已安装包授权，本次未触发设备操作。', 'verification_evidence_gap');
   let resetIdentity: HylyreResetIdentity | null | undefined;
-  const problem = requestDevicePlanProblems(input.value, () =>
-    resetIdentity = readRequestDeviceResetIdentity(ctx.projectRoot, observeInstalled ? authorized!.bundle : undefined))[0];
+  const problem = requestDevicePlanProblems(
+    input.value,
+    () => resetIdentity = readRequestDeviceResetIdentity(ctx.projectRoot, observeInstalled ? authorized!.bundle : undefined),
+    requestCaseStart,
+  )[0];
   if (problem) reject(problem);
   const rows = extractDerivedPlanCases(input.value);
   const blueprint = ctx.request.blueprint;
@@ -311,7 +320,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
         const run = reuse ? { executed: true, exitCode: JSON.parse(fs.readFileSync(path.join(segmentDir, 'device-test-run.meta.json'), 'utf8')).exit_code as number, logPath }
           : runHylyreDeviceTest({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot, phase: 'testing', reportDir: segmentDir, hypiumWorkDir, pythonPath: ready.pythonPath,
             derivedPlanPath: ctx.request.inputs.test_plan, stepsFilePath, reportOutPath: path.join(segmentDir, 'native-report.md'), traceOutPath: path.join(segmentDir, 'native-trace.json'),
-            bundleName, hypiumPageName: resetIdentity?.page_name, deviceSn: device, coldRestart: segmentIndex === 0, skipPageSave: true,
+            bundleName, hypiumPageName: resetIdentity?.page_name, deviceSn: device, coldRestart: requestCaseStart.separateCases && segmentIndex === 0, skipPageSave: true,
             appSnapshotCacheAbs: resolveAppSnapshotCacheAbs(ctx.projectRoot) });
         const logFile = path.relative(ctx.projectRoot, run.logPath).replace(/\\/g, '/');
         const deviceUnavailable = 'trace' in run && (run.trace?.run_failure_kind === 'device_locked' || !!run.trace?.device_setup);

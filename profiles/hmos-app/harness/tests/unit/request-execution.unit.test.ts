@@ -1,4 +1,5 @@
 import { runUnitCasesAsync } from '../../../../../harness/tests/utils/unit-cases';
+import { requestDeviceCaseStartGuidance } from '../../../../../harness/capability-registry';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,10 +29,10 @@ import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/au
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
 import { matchesNativeRequestStep } from '../../native-request-steps';
-import { renderRequestDevicePlan, requestDevicePlanProblems } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
+import { lintHylyrePlanMarkdown, renderRequestDevicePlan, requestDevicePlanProblems } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
 import { compareCaseScreens } from '../../device-case-facts';
 import { resolveRequestInputs } from '../../../../../harness/scripts/utils/capability-resolution';
-import { workUnitSelectionProblems } from '../../../../../harness/scripts/utils/work-unit-tools';
+import { prepareWorkUnitSelection, workUnitSelectionProblems } from '../../../../../harness/scripts/utils/work-unit-tools';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64');
 const repo = path.resolve(__dirname, '../../../../..');
@@ -558,7 +559,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     }
   },
 }, {
-  name: 'a device request retains native observations from the first assertion on either cold-start screen',
+  name: 'a device request retains cold-start observations and runs each valid case separately',
   async run() {
     const f = fixture('testing'), restores: Array<() => void> = [];
     const prior = process.env.HARNESS_HDC_TARGET;
@@ -678,6 +679,57 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const observed = JSON.parse(fs.readFileSync(path.join(f.root, original), 'utf8'));
       assert.deepEqual(observed.steps.map((item: { outcome: { status: string } }) => item.outcome.status), ['failed', 'blocked', 'blocked']);
       assert.equal(observed.steps[0].selector, null);
+
+      const nextCase = { id: 'TC-2', precondition: '已在首页 Tab', steps: [steps[0]], expected: 'See the entry', acceptance: [] };
+      const selectedCases = [{ id: 'TC-1', steps, expected: '进入详情页', acceptance: [] }, nextCase];
+      const testing = { operation: 'testing' as const, device_plan: selectedCases };
+      for (const item of [...selectedCases.map(row => [row]), selectedCases]) {
+        const selection = prepareWorkUnitSelection(f.root, { ...testing, device_plan: item }, repo);
+        assert.deepEqual(selection.problems, []);
+        assert.deepEqual(selection.runnable?.device_plan, item);
+      }
+      const plan = renderRequestDevicePlan(selectedCases);
+      const lint = lintHylyrePlanMarkdown(plan, undefined, { forbidStartApp: true, canonicalTouch: true });
+      assert.deepEqual(lint.nav.violations.map(item => [item.rule_id, item.tc_id]), [['NAV-003', 'TC-2']]);
+      assert(!lint.ok, 'same plan must still fail continuous-plan lint');
+      fs.writeFileSync(f.ctx.request.inputs.test_plan, plan);
+      const named = { operation: 'testing' as const, test_plan: 'plan.md' };
+      assert.deepEqual(prepareWorkUnitSelection(f.root, named, repo), { runnable: named, problems: [] });
+      assert.deepEqual(workUnitSelectionProblems(f.root, testing, repo), []);
+      assert.match(requestDeviceCaseStartGuidance(f.ctx.resolvedProfile) ?? '', /逐例尝试冷启动.*precondition 只描述条件/);
+      const configFile = path.join(f.root, 'framework.config.json');
+      const hmosConfig = fs.readFileSync(configFile);
+      fs.writeFileSync(configFile, JSON.stringify({ schema_version: '1.0', project_name: 'continuous fallback', project_profile: { name: 'generic' } }));
+      clearFrameworkConfigCache();
+      assert.match(workUnitSelectionProblems(f.root, named, repo).join('\n'), /NAV-003/);
+      assert.equal(requestDeviceCaseStartGuidance({ ...f.ctx.resolvedProfile, capabilities: {} }), undefined);
+      fs.writeFileSync(configFile, hmosConfig);
+      clearFrameworkConfigCache();
+
+      const digest = createHash('sha256').update(plan).digest('hex');
+      f.ctx.request.phase = 'testing';
+      f.ctx.request.managed_tool = { devicePlan: { path: 'plan.md', sha256: digest } };
+      f.ctx.resolvedInputs = resolveRequestInputs(f.root, repo, f.ctx.request);
+      const resolvedCases = f.ctx.resolvedInputs.values.cases;
+      assert.equal(resolvedCases.state, 'resolved', JSON.stringify(resolvedCases));
+      assert.deepEqual((resolvedCases as { value: Array<{ id: string }> }).value.map(row => row.id), ['TC-1', 'TC-2']);
+
+      mode = 'completed';
+      const runFirst = native.runHylyreDeviceTest;
+      const started = executions;
+      patch(native, 'runHylyreDeviceTest', (opts: Parameters<typeof runFirst>[0]) => {
+        if (path.basename(opts.reportDir!) !== 'case-2') return runFirst(opts);
+        assert(opts.coldRestart, 'a later case starts with its own cold restart');
+        const planned = JSON.parse(fs.readFileSync(opts.stepsFilePath!, 'utf8'));
+        assert.deepEqual(planned, nextCase.steps, 'precondition does not inject any navigation');
+        executions++;
+        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 1, executed: 1,
+          results: [nativeRow(planned[0], step('passed-assertion-presence'), 0)] });
+        return { executed: true, exitCode: 0, stdout, logPath: writeNativeCaseFiles(opts.stepsFilePath!, stdout, 0) };
+      }, restores);
+      const combined = (await run()).filter(check => check.id === 'request_device_native');
+      assert.deepEqual(combined.map(check => [check.status, check.details.split(':')[0]]), [['PASS', 'TC-1'], ['PASS', 'TC-2']]);
+      assert.equal(executions - started, 2);
     } finally {
       restores.reverse().forEach(restore => restore());
       if (prior === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = prior;

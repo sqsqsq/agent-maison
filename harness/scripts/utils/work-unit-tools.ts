@@ -7,7 +7,7 @@ import type { GoalRunEvent } from './goal-runner-phase';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
-import { dispatchRequestTargetProbe, readRequestDeviceResetIdentity } from '../../capability-registry';
+import { dispatchRequestTargetProbe, readRequestDeviceResetIdentity, runsRequestCasesSeparately } from '../../capability-registry';
 import { createChildSettleWaiter, killProcessTree, spawnHeadlessChild } from './agent-invoke';
 import { defaultProcessProbe } from './device-session';
 import { classifyGuardianBinding, identifyWithRetry, pidExists, type GuardianBoundRecord } from './goal-containment-reconcile';
@@ -366,7 +366,9 @@ export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToo
     const steps = parsePlannedStepsFromCell(row.steps_raw);
     return steps.ok && steps.steps.some(restrictedDeviceStep);
   }).map(row => `${row.tc_id}：${restrictedDeviceDetail}`);
-  return [...requestDevicePlanProblems(plan, () => frameworkRoot ? readRequestDeviceResetIdentity(projectRoot, frameworkRoot, installedBundle) : null), ...sensitive];
+  const separateCases = runsRequestCasesSeparately(projectRoot, frameworkRoot);
+  return [...requestDevicePlanProblems(plan, () => frameworkRoot ? readRequestDeviceResetIdentity(projectRoot, frameworkRoot, installedBundle) : null,
+    { separateCases }), ...sensitive];
 }
 
 /** Only a generated inline plan without a separately bound plan or case list can be trimmed. */
@@ -390,7 +392,8 @@ export function prepareWorkUnitSelection(projectRoot: string, tool: WorkUnitTool
   const duplicates = new Set<string>();
   const runnable: RequestDeviceCase[] = [];
   const problems: string[] = [];
-  const crossCaseProblems = cases.length > 1 ? crossCaseNavigation(cases) : [];
+  const separateCases = runsRequestCasesSeparately(projectRoot, frameworkRoot);
+  const crossCaseProblems = !separateCases && cases.length > 1 ? crossCaseNavigation(cases) : [];
   let identity: HylyreResetIdentity | null | undefined;
   const resetIdentity = () => {
     if (identity === undefined) identity = readRequestDeviceResetIdentity(projectRoot, frameworkRoot, installedBundle);
@@ -412,7 +415,7 @@ export function prepareWorkUnitSelection(projectRoot: string, tool: WorkUnitTool
     })) issues.push(restrictedDeviceDetail);
     issues.push(...crossCaseProblems.filter(issue => issue.tc_id === id).map(issue => issue.message));
     const previous = runnable.at(-1);
-    if (!issues.length && previous) issues.push(...crossCaseNavigation([previous, item]).map(issue => issue.message));
+    if (!separateCases && !issues.length && previous) issues.push(...crossCaseNavigation([previous, item]).map(issue => issue.message));
     if (issues.length) problems.push(`${label}：${issues.join('；')}`);
     else runnable.push(item);
   }

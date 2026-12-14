@@ -3938,7 +3938,7 @@ ${handback}` : instruction,
         : selectBlueprintRequestContent(current.blueprint));
     };
     const { loadResolvedProfile, isPhaseDisabledByProfile } = require('../profile-loader') as typeof import('../profile-loader');
-    const { isCapabilitySkipped, supportsRequestDeviceTests } = require('../capability-registry') as typeof import('../capability-registry');
+    const { isCapabilitySkipped, requestDeviceCaseStartGuidance, supportsRequestDeviceTests } = require('../capability-registry') as typeof import('../capability-registry');
     const profile = () => loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
     const requiresDeviceUt = originalVerification && phases.includes('ut') && phaseRequiresDevice('ut', profile());
     const buildsForDeviceUt = requiresDeviceUt && buildGrant?.testModulesAuthorized;
@@ -4010,12 +4010,13 @@ ${handback}` : instruction,
     const authorReports = mandatory.includes('ut') && request?.requestFile
       ? rel(path.join(namedStepReportDir(projectRoot, request.requestFile, 'ut'), `author-${manifest.run_id}`)) : undefined;
     const authorUtCommand = authorReports && `需要即席自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。该即席输出用于迭代。`;
-    let deviceStepGuide: string | undefined;
+    let deviceStepGuide = allowedTools.includes('testing') ? requestDeviceCaseStartGuidance(resolvedProfile) : undefined;
     if (allowedTools.includes('testing')) try {
       // The profile's device-testing references reach the verifier through the same skill knowledge channel as authors.
       const knowledge = assembleKnowledge({ projectRoot, frameworkRoot, skill: 'device-testing', role: 'verifier', subject: 'request' });
       const entries = knowledge.entries.filter(entry => entry.kind === 'profile-reference' && entry.path.includes('/device-testing/'));
-      if (entries.length) deviceStepGuide = `设备步骤按当前 profile 真机测试参考写：\n${renderKnowledge({ entries, notices: [], extensionInstructions: '' }, false)}`;
+      if (entries.length) deviceStepGuide = [deviceStepGuide,
+        `设备步骤按当前 profile 真机测试参考写：\n${renderKnowledge({ entries, notices: [], extensionInstructions: '' }, false)}`].filter(Boolean).join('\n');
     } catch { /* Without readable references the verifier still has the step check's own reasons. */ }
     if (verifyInstalled) deviceStepGuide = [installedTarget
       ? `原请求只核验已安装包 ${installedTarget.bundle}${installedTarget.device ? `，设备 ${installedTarget.device}` : ''}${installedTarget.excludedDevices?.length ? `，排除设备 ${installedTarget.excludedDevices.join('、')}` : ''}。`
@@ -4030,7 +4031,7 @@ ${handback}` : instruction,
       '可选正式自查。在交回 JSON 的 tools 中列出仍需实跑的操作。框架在当时的候选上执行，带原件路径续回本会话供你查看，之后也供独立方核对。候选改动后需要按新候选验。无需自查时省略 tools。',
       ...(allowedTools.includes('compile') ? ['编译写 {"operation":"compile"}。'] : []),
       ...(allowedTools.includes('ut') ? ['UT 写 {"operation":"ut","test_targets":["项目相对单测路径"]}。用户已限定用例时保持原目标。引用可定位、能分出对错的用例结果。'] : []),
-      ...(allowedTools.includes('testing') ? ['真机写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}，也可用 test_plan 指定现有计划。框架取最后一个操作前后的画面；纯观察用例取末屏。', deviceStepGuide] : []),
+      ...(allowedTools.includes('testing') ? ['真机写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。框架取最后一个操作前后的画面；纯观察用例取末屏。', deviceStepGuide] : []),
     ].filter(Boolean).join('\n') : '';
     const authorityBasis = stableStringify({ roles: workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority,
       targets: [...writeTargets].sort(), excluded: [...restricted, ...userPaths.excluded].sort(), verifyOnly, repairAuthorized });

@@ -70,11 +70,12 @@ async function exercise(body: (room: {
   run(): ReturnType<typeof runWorkUnitConstruction>;
   current(): ReturnType<typeof readWorkUnitCompletion>;
   events(): ReturnType<typeof loadAuthoritativeEvents>;
-  recordOldUt(): void;
+  recordOldUt(withFailure?: boolean): void;
   calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }>;
   acceptContinuation(source: RequestSource, impact?: number[] | 'unclassified'): void;
 }) => Promise<void>, answers: Array<{ reply: object | ((material: Record<string, unknown>) => object); handoff?: boolean; sourceAfter?: string }>,
-allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false) {
+allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false,
+requestedTools: WorkUnitToolOperation['operation'][] = []) {
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-owner-verification-')));
   const original = observations.readIndependentRequestExpectations;
   const originalComparison = observations.readIndependentDesignComparison;
@@ -99,7 +100,7 @@ allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false)
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
     const run = () => runWorkUnitConstruction({
       projectRoot, frameworkRoot: resolveProbeFrameworkRoot(projectRoot), runDir: fixture.dir, feature: fixture.feature, runId: fixture.runId,
-      source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools: [],
+      source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools,
       allowedTools: [...allowCompile ? ['compile' as const] : [], ...allowUt ? ['ut' as const] : [], ...allowTesting ? ['testing' as const] : []], history: events,
       emit: fixture.emit,
       invoke: async (label, prompt, material, previousSession) => {
@@ -154,7 +155,10 @@ allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false)
       },
     });
     const current = () => readWorkUnitCompletion(projectRoot, fixture.feature, fixture.runId);
-    const recordOldUt = () => recordFixtureTool(fixture, 'older-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }] } }, true, [sourceFile]);
+    const recordOldUt = (withFailure = false) => recordFixtureTool(fixture, 'older-ut', 'ut', {
+      testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }],
+        ...(withFailure ? { failures: [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] } : {}) },
+    }, !withFailure, [sourceFile]);
     await body({ run, current, events, calls, recordOldUt, acceptContinuation: (item, impact) => {
       additions.push(item);
       if (impact !== undefined) compared.add(item.source_ref);
@@ -387,6 +391,81 @@ export function runAll() {
         { reply: { deliver: false }, handoff: true },
       ], true);
     },
+  }, {
+    name: 'the first independent selection distinguishes required UT and device inputs from findings',
+    run: () => {
+      const deviceCase = { id: 'TC-1', acceptance: ['1'], expected: 'the saved record is visible',
+        steps: [{ touch: { by_id: 'open' } }, { touch: { by_id: 'save' } }, { wait_for: { by_id: 'saved' } }] };
+      return exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'verified');
+        const [selection, verdict] = calls;
+        assert.equal(calls.length, 2);
+        assert.equal(selection.material.selection, true);
+        assert.deepEqual(selection.material.tools, []);
+        assert.match(selection.prompt, /当前候选尚缺必需实际检查：ut、testing/);
+        assert.match(selection.prompt, /UT 尚缺 test_targets/);
+        assert.match(selection.prompt, /真机尚缺 device_plan 或 test_plan/);
+        assert.match(selection.prompt, /源码可供定位，不能替代尚未执行的必需检查/);
+        assert.doesNotMatch(selection.prompt, /最终返回 JSON/);
+        assert.match(verdict.prompt, /本候选的真实工具原件：[\s\S]*case-result\.json[\s\S]*最终返回 JSON/);
+        assert.deepEqual(events().filter(event => event.type === 'harness_end').map(event => event.phase).sort(), ['testing', 'ut']);
+        assert.equal(current()?.verificationComplete, true);
+      }, [
+        { reply: { tools: [...utSelection().tools, { operation: 'testing', device_plan: [deviceCase] }] } },
+        { reply: material => {
+          const device = (material.tools as WorkUnitToolObservation[]).find(tool => tool.operation === 'testing');
+          const screen = device?.observations?.find(item => item.path.endsWith('/TC-1/screenshot.png'));
+          assert(screen);
+          return { results: [{ ...satisfied(0), evidence: [`${utOriginal(material)}#/testResult/passed_tests/0`] },
+            { ...satisfied(1), evidence: [screen.path] }] };
+        } },
+      ], false, true, true, true, ['ut', 'testing']);
+    },
+  }, {
+    name: 'a current required check can be reused without asking for its inputs again or running it',
+    run: () => exercise(async ({ run, current, calls, events, recordOldUt }) => {
+      recordOldUt();
+      assert.equal((await run()).status, 'verified');
+      assert.equal(calls.length, 1);
+      assert.doesNotMatch(calls[0].prompt, /当前候选尚缺必需实际检查|UT 尚缺 test_targets/);
+      assert.match(calls[0].prompt, /当前候选可复用的实跑原件[\s\S]*older-ut/);
+      assert.match(calls[0].prompt, /已有实证足以判断时可直接交 results/);
+      assert.equal(events().filter(event => event.type === 'harness_end').length, 1);
+      assert.equal(current()?.verificationComplete, true);
+    }, [
+      { reply: material => ({ results: [0, 1].map(expectation => ({ ...satisfied(expectation),
+        evidence: [`${utOriginal(material)}#/testResult/passed_tests/0`] })) }) },
+    ], false, true, true, false, ['ut']),
+  }, {
+    name: 'a scoped evidence request keeps the whole request checks out of its choice',
+    run: () => exercise(async ({ run, calls, events }) => {
+      assert.equal((await run()).status, 'handoff');
+      assert.equal(calls.length, 2);
+      const selection = calls[1];
+      assert.deepEqual(selection.material.expectation_numbers, [0]);
+      assert.deepEqual(selection.material.required_operations, ['ut', 'testing']);
+      assert.match(selection.prompt, /本次签发范围为局部，原承诺编号 0/);
+      assert.match(selection.prompt, /这次只按所请编号取证/);
+      assert.doesNotMatch(selection.prompt, /当前候选尚缺必需实际检查|UT 尚缺 test_targets|真机尚缺 device_plan/);
+      assert(!events().some(event => event.type === 'harness_start'));
+    }, [
+      { reply: { verify: [0] } },
+      { reply: { results: [satisfied(0)] }, handoff: true },
+    ], false, false, true, true, ['ut', 'testing']),
+  }, {
+    name: 'the choice describes a conclusive failed UT as executed when the device check has yet to run',
+    run: () => exercise(async ({ run, calls, recordOldUt }) => {
+      recordOldUt(true);
+      assert.equal((await run()).status, 'handoff');
+      assert.equal(calls.length, 1);
+      const [choice] = calls;
+      assert.match(choice.prompt, /当前候选尚缺必需实际检查：testing/);
+      assert.match(choice.prompt, /必需检查已实跑并有失败：ut。按逐例原件核对失败和已观察的结果，失败不能计作通过/);
+      assert.match(choice.prompt, /older-ut[\s\S]*rejectsInvalidValue/);
+      assert.doesNotMatch(choice.prompt, /尚缺必需实际检查：ut|UT 尚缺 test_targets/);
+      const [ut] = choice.material.tools as WorkUnitToolObservation[];
+      assert(ut.executed && !ut.successful && ut.conclusive_failure);
+    }, [{ reply: { tools: [] }, handoff: true }], false, true, true, true, ['ut', 'testing']),
   }, {
     name: 'verification-only returns a newly rejected original and ends with the preserved counterexample when it is corrected',
     run: () => exercise(async ({ run, current, calls }) => {

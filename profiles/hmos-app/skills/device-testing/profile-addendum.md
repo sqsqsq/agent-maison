@@ -12,7 +12,9 @@ HarmonyOS / OpenHarmony 验证使用当前设备的 hdc、Hylyre 和实际安装
 
 ## 执行输入
 
-通过具名测试 `--test-plan` 或 `inputs.test_plan` 选择执行计划。现有 [计划模板](templates/test-plan-hylyre-template.md) 用「测试用例清单」和七列表头。步骤列使用裸 JSON，多个步骤用分号隔开。每例有唯一编号、真实步骤及明确预期，预期由 `wait_for`、`wait_gone` 或 `assert_toast` 等原生断言核对。`by_text` 显式使用 `exact` 或 `contains`。具名测试逐例冷启动，应用启动由 harness 完成。
+通过具名测试 `--test-plan` 或 `inputs.test_plan` 选择执行计划。现有 [计划模板](templates/test-plan-hylyre-template.md) 用「测试用例清单」和七列表头。步骤列使用裸 JSON，多个步骤用分号隔开。每例有唯一编号、真实步骤及明确预期，预期由 `wait_for`、`wait_gone` 或 `assert_toast` 等原生断言核对。`by_text` 显式使用 `exact` 或 `contains`。
+
+具名请求和工作单元内联计划的新执行都由框架逐例尝试冷启动。冷启动不清数据，也不保证停在哪个业务页面。`precondition` 供说明，不会自动导航或承接上一例的页面。可以直接观察实际已具备的状态，需要先到达别处时自行选择本例的操作。即席单会话 `--plan` 另按连续用例校验导航。
 
 参考 [Hylyre 步骤字段](reference/hylyre-planned-step-fields.md)。图和设计中的对象可供定位；缓存和设备 dump 只提供 selector 候选。先用本次原生结果核实际命中和行为。应用或工具无法提供的状态、数据或采集能力，在该例报告实际缺口。
 

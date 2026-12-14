@@ -65,11 +65,12 @@ export const provider: CapabilityProvider = {
     'parseHylyreTrace',
     'evaluateHylyreNativeEvidenceGate',
     'runRequestTests',
+    'readRequestDeviceCaseStart',
     'readRequestDeviceResetIdentity',
   ],
 };
 
-export { runRequestTests } from './device-test-request';
+export { readRequestDeviceCaseStart, runRequestTests } from './device-test-request';
 export { readRequestDeviceResetIdentity } from '../resolve-main-ability';
 
 // plan a6c4e9f2 T7a/T7b（inventory §一 G10）：最低版本/trace 门随 Step Outcome v1 一并提升。

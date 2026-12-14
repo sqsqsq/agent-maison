@@ -575,6 +575,8 @@ export type LintHylyrePlanOptions = {
   /** 正式路径：harness 预启同源身份；前奏在场而身份为 null → BLOCKER */
   resetIdentity?: ResetIdentitySource;
   canonicalTouch?: boolean;
+  /** Each case has its own startup. Cross-case navigation constraints apply only to continuous execution. */
+  separateCases?: boolean;
   /** When false, STEP-005 backtick is WARN only (post-normalize retry path). */
   backtickBlocker?: boolean;
 };
@@ -723,7 +725,7 @@ export function lintHylyrePlanMarkdown(
   opts?: LintHylyrePlanOptions,
 ): LintHylyrePlanResult {
   const step = lintHylyrePlanStepRules(derivedMd, opts);
-  const nav = lintDerivedHylyrePlanSteps(derivedMd, topCases);
+  const nav = lintDerivedHylyrePlanSteps(derivedMd, topCases, opts);
   return { ok: step.ok && nav.ok, violations: step.violations, nav };
 }
 
@@ -837,6 +839,7 @@ export type LintDerivedHylyrePlanResult = {
 export function lintDerivedHylyrePlanSteps(
   derivedMd: string,
   topCases?: NavigationCase[],
+  opts?: Pick<LintHylyrePlanOptions, 'separateCases'>,
 ): LintDerivedHylyrePlanResult {
   const violations: NavLintViolation[] = [];
   const derivedCases = extractDerivedPlanCases(derivedMd);
@@ -888,7 +891,7 @@ export function lintDerivedHylyrePlanSteps(
       });
     }
 
-    if (i > 0) {
+    if (!opts?.separateCases && i > 0) {
       const prev = derivedCases[i - 1];
       const prevTop = topById.get(prev.tc_id);
       const prevExpected = prevTop?.expected || prev.expected;
@@ -1046,13 +1049,14 @@ export function renderRequestDevicePlan(cases: readonly RequestDeviceCase[]): st
 }
 
 /** The request plan's own parse and step checks, shared by the device entry and the runner's pre-flight. */
-export function requestDevicePlanProblems(plan: string, resetIdentity?: ResetIdentitySource): string[] {
+export function requestDevicePlanProblems(plan: string, resetIdentity?: ResetIdentitySource,
+  opts?: Pick<LintHylyrePlanOptions, 'separateCases'>): string[] {
   let identity: HylyreResetIdentity | null | undefined;
   const resolveIdentity = typeof resetIdentity !== 'function' ? resetIdentity : () => {
     if (identity === undefined) identity = resetIdentity();
     return identity;
   };
-  const lint = lintHylyrePlanMarkdown(plan, undefined, { resetIdentity: resolveIdentity, canonicalTouch: true });
+  const lint = lintHylyrePlanMarkdown(plan, undefined, { ...opts, resetIdentity: resolveIdentity, canonicalTouch: true });
   const problems: string[] = [];
   if (!lint.ok) problems.push('request test_plan invalid: ' + JSON.stringify([
     ...lint.violations.filter(item => item.severity === 'BLOCKER'), ...lint.nav.violations,

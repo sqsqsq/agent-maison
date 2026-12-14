@@ -209,6 +209,28 @@ export function supportsRequestDeviceTests(resolved: HarnessResolvedProfile): bo
   try { return !!requestTestProvider(resolved, 'device_test.run'); } catch { return false; }
 }
 
+/** Optional request execution detail from the selected provider, never from the test plan. */
+function requestDeviceCaseStart(resolved: HarnessResolvedProfile): { separateCases: boolean; guidance: string } | undefined {
+  try {
+    const read = requireProviderFunction<() => { separateCases: boolean; guidance: string }>(
+      resolved, 'device_test.run', 'readRequestDeviceCaseStart',
+    );
+    return read();
+  } catch { return undefined; }
+}
+
+export function requestDeviceCaseStartGuidance(resolved: HarnessResolvedProfile): string | undefined {
+  return requestDeviceCaseStart(resolved)?.guidance;
+}
+
+export function runsRequestCasesSeparately(projectRoot: string, frameworkRoot?: string): boolean {
+  if (!frameworkRoot) return false;
+  try {
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+    return requestDeviceCaseStart(profile)?.separateCases === true;
+  } catch { return false; }
+}
+
 export function readRequestDeviceResetIdentity(projectRoot: string, frameworkRoot: string, installedBundle?: string | null): HylyreResetIdentity | null {
   if (installedBundle === null) return null;
   try {

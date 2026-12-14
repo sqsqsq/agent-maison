@@ -204,6 +204,10 @@ function requestedTools(input: ConstructionOptions): Array<WorkUnitToolOperation
 const acceptanceOperations = (operations: readonly WorkUnitToolOperation['operation'][] | undefined) =>
   stableStringify(operations?.filter(operation => operation !== 'compile'));
 
+const remainingRequiredChecks = (required: readonly WorkUnitToolOperation['operation'][], tools: readonly WorkUnitToolObservation[] = []) =>
+  required.filter(operation => !tools.some(tool => tool.operation === operation
+    && (tool.successful || operation === 'compile' && tool.conclusive_failure)));
+
 const operationInputs = (operation: WorkUnitToolOperation): string[] => operation.operation === 'ut' ? operation.test_targets ?? []
   : operation.operation === 'testing' ? [...operation.device_plan?.length || !operation.test_plan ? [] : [operation.test_plan],
     ...(operation.cases ? [operation.cases] : [])] : [];
@@ -490,14 +494,20 @@ function writeReviewReport(input: ConstructionOptions, invokeId: string, candida
 
 function verifierPrompt(input: ConstructionOptions, candidate: string, expectations: readonly WorkUnitExpectation[],
   scope: { numbers: readonly number[]; allNumbers: readonly number[]; feedback: readonly WorkUnitEvidenceResult[]; source: string;
-    pendingUserSources: readonly string[]; noPostActionScreen?: string },
+    pendingUserSources: readonly string[]; noPostActionScreen?: string;
+    required: readonly WorkUnitToolOperation['operation'][]; testTargets: readonly string[] },
   tools?: readonly WorkUnitToolObservation[], missing?: readonly WorkUnitEvidenceResult[], reusable?: readonly WorkUnitToolObservation[],
   review?: ReviewScope, skipped: readonly string[] = [], corrections: readonly ExpectationCorrection[] = [], blocked: readonly AuthorUnavailable[] = [],
   verification?: OwnerVerification, challenges = verification?.challenges ?? []): string {
-  const required = requestedTools(input);
+  const { numbers, allNumbers, feedback, pendingUserSources, required, testTargets } = scope;
   const available = input.allowedTools ?? required;
-  const { numbers, allNumbers, feedback, pendingUserSources } = scope;
   const whole = stableStringify(numbers) === stableStringify(allNumbers);
+  const remaining = !tools && whole ? remainingRequiredChecks(required, reusable) : [];
+  const unexecuted = remaining.filter(operation => !reusable?.some(tool => tool.operation === operation && tool.executed));
+  const failed = remaining.filter(operation => reusable?.some(tool => tool.operation === operation && tool.executed && tool.conclusive_failure));
+  const partial = remaining.filter(operation => !unexecuted.includes(operation) && !failed.includes(operation));
+  const runnable = unexecuted.filter(operation => available.includes(operation));
+  const blockedChecks = unexecuted.filter(operation => !available.includes(operation));
   const scoped = new Map(numbers.map((number, index) => [number, expectations[index]]));
   const retained = feedback.filter(item => item.expectation_number !== undefined && scoped.has(item.expectation_number)
     && item.status !== 'missing_evidence' && stableStringify(scoped.get(item.expectation_number)) === stableStringify(item.expectation));
@@ -509,7 +519,25 @@ function verifierPrompt(input: ConstructionOptions, candidate: string, expectati
       steps: [{ 一步: '一个对象' }], expected: '可判定的预期', acceptance: ['关联编号，仅作导航'] }] },
   ].filter(item => available.includes(item.operation as WorkUnitToolOperation['operation']));
   return [`独立只读核验 ${input.feature} 的当前候选 ${candidate}。从原始来源核对预期、初态、动作、真实结果及关闭条件。`,
-    `本次签发范围为${whole ? '整单' : '局部'}，原承诺编号 ${numbers.join('、')}。最终判词按本次签发编号逐项交回，通读的改动文件只用于定位。`,
+    `本次签发范围为${whole ? '整单' : '局部'}，原承诺编号 ${numbers.join('、')}。${remaining.length ? '能作出结论时按本次签发编号交回。' : '最终判词按本次签发编号逐项交回，通读的改动文件只用于定位。'}`,
+    ...(!tools ? [
+      `选独立取证操作。获准通道 ${available.join('、') || '无'}。${verification && !whole ? '这次只按所请编号取证。' : ''}`,
+      ...(remaining.length ? [
+        ...(unexecuted.length ? [`当前候选尚缺必需实际检查：${unexecuted.join('、')}。${blockedChecks.length ? `当前没有可执行通道：${blockedChecks.join('、')}，按实际限制保留缺证。` : ''}`] : []),
+        ...(failed.length ? [`必需检查已实跑并有失败：${failed.join('、')}。按逐例原件核对失败和已观察的结果，失败不能计作通过。`] : []),
+        ...(partial.length ? [`必需检查已有实跑记录但尚未取得完整结果：${partial.join('、')}。沿已取得的观察和实际限制判断。`] : []),
+        ...(runnable.includes('ut') ? [testTargets.length
+          ? `UT 已有${input.testTargetsFixed ? '原请求限定的' : '候选'}目标 ${testTargets.join('、')}，沿适用目标核对。`
+          : input.testTargetsFixed ? '原请求限定的 UT 目标当前无可执行文件。保留原范围，说明限制。'
+          : 'UT 尚缺 test_targets。给出原授权范围内实际包含可执行用例的单测文件。'] : []),
+        ...(runnable.includes('testing') ? ['真机尚缺 device_plan 或 test_plan。给出待观察的用例和步骤，或选现有测试计划。'] : []),
+        `选择执行时在 tools 交回操作及输入。可在 results 写已核实的事实和仍缺的观察。${unexecuted.length ? '源码可供定位，不能替代尚未执行的必需检查。' : ''}`,
+      ] : ['已有实证足以判断时可直接交 results，否则按仍缺的观察自选获准工具。']),
+      ...(toolExamples.length ? [`工具输入例如 ${JSON.stringify({ tools: toolExamples })}。`] : []),
+      ...(available.includes('ut') ? ['UT 的 test_targets 选择原授权范围内可执行的用例文件。注册入口只供定位，单列不能执行。用户已限定目标时保留该范围。'] : []),
+      ...(available.includes('testing') ? ['真机步骤每步一个对象，沿本 profile 原生格式。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。真机通常在工具识别的末个计划界面操作前，以及用例结束或中止后尝试采集画面。操作之后可能还有等待或断言，其它中间时点无自动采集保证。'] : []),
+      ...(input.deviceStepGuide && available.includes('testing') ? [input.deviceStepGuide] : []),
+    ] : []),
     ...(pendingUserSources.length ? [`按随本请求提供的用户原件 ${pendingUserSources.join('、')} 核对其适用的承诺。${whole ? '本次按当前来源逐项交回；未受影响的承诺可沿用实际原件。' : '本次只交回签发的编号。'}`] : []),
     ...(needsReview.length && !(whole && pendingUserSources.length) ? [`待补证或复核的原编号 ${needsReview.join('、')}。`] : []),
     ...(retained.length ? [`已有当前候选判词 ${retained.map(item => `${item.expectation_number}（${verdictNames[item.status]}）`).join('、')}。结论仍成立时可沿用有效原件，仍按原编号交回结论。有异议或新事实时按本次依据复核。`] : []),
@@ -521,20 +549,15 @@ function verifierPrompt(input: ConstructionOptions, candidate: string, expectati
     ...(corrections.length ? [`已按来源订正的承诺：\n${JSON.stringify(corrections)}`] : []),
     expectationCorrectionInstruction,
     ...(blocked.length ? [`作者实际尝试后报告以下事项：\n${JSON.stringify(blocked)}。重读所指用户原件，沿原编号订正，或引用来源位置说明现行判据为何成立。按当前原件说明仍需处理的差距或证据缺口。`] : []),
-    ...(missing?.length ? [`选择取证操作时，本次只补仍缺必需实证的承诺及相关原件。最终判词逐项覆盖本次签发编号。\n${JSON.stringify(missing.map(item => ({
+    ...(missing?.length ? [`本次仍缺必需实证的承诺及相关原件：\n${JSON.stringify(missing.map(item => ({
       expectation: item.expectation_number, missing: item.actual,
     })))}`] : []),
-    ...(reusable?.length ? [`以下真实操作仍适用于当前候选，可以直接检查原件。只为缺失观测选择新的实际操作：\n${renderToolEvidence(reusable, input.projectRoot)}`] : []),
-    tools ? `本候选的真实工具原件：\n${renderToolEvidence(tools, input.projectRoot)}\n分别说明实际业务失败和设备、能力或框架限制。`
-      : [`选独立取证操作。获准通道 ${available.join('、') || '无'}。${verification
-        ? '这次只按所请编号取证。' : `现行派生和原请求所需通道 ${required.join('、') || '无'}。`}按待核事实选工具，原件已足时可直接交 results。${toolExamples.length ? `工具输入例如 ${JSON.stringify({ tools: toolExamples })}。` : ''}`,
-        ...(available.includes('ut') ? ['UT 的 test_targets 选择原授权范围内包含可执行用例的具体文件。注册入口只供定位，单列不能执行。用户已限定目标时保留该范围。'] : []),
-        ...(available.includes('testing') ? ['设备步骤每步一个对象，沿本 profile 原生格式；也可用 test_plan 指定文件，无蓝图时可用 cases。真机通常在工具识别的末个计划界面操作前，以及用例结束或中止后尝试采集画面。操作之后可能还有等待或断言，其它中间时点无自动采集保证。'] : []),
-        ...(input.deviceStepGuide && available.includes('testing') ? [input.deviceStepGuide] : [])].join('\n\n'),
+    ...(reusable?.length ? [`当前候选可复用的实跑原件，按实际用例和观察使用，报告索引供定位：\n${renderToolEvidence(reusable, input.projectRoot)}`] : []),
+    ...(tools ? [`本候选的真实工具原件：\n${renderToolEvidence(tools, input.projectRoot)}\n分别说明实际业务失败和设备、能力或框架限制。`] : []),
     ...(available.includes('testing') ? ['画面说明采集时实际可见的状态。核对变化时用可区分前后的观察，原生等待通过只证明其检查条件。用前屏证明早先的动作结果时引用同用例画面和对应实跑步骤（case-result.json#/steps/N，N 为对应实跑动作的零基索引）。核对末次动作使用对应后屏，未到观察点如实写缺口。\n对照用户原图和候选同状态的真机图核对布局、图位与可复用资源。仅来自图示且不影响布局与行为的轻微样式差异可列建议；用户明确要求的细节按原话。'] : []),
     'UT 引用可定位的逐例结果或实跑断言。汇总次数只说明执行。新发现的取证盲区可以用来复核本次范围内的类似结论。',
     ...(skipped.length ? [`以下所选操作不能执行，本次未运行：\n${skipped.join('\n')}\n缺这些观察的承诺如实写 missing_evidence。选证错误由独立方修正，仍缺时写 author_action=false。`] : []),
-    '最终返回 JSON {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"动作、实际结果及仍缺的事实","evidence":["项目相对路径#/JSON/观察位置","源码路径#L12-L16"],"author_action":false}]}。按原编号写事实、出处和结论。可用获准 tools，确需写入才标 author_action=true。',
+    `${tools ? '最终返回 JSON' : '交回判词时用 JSON'} {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"动作、实际结果及仍缺的事实","evidence":["项目相对路径#/JSON/观察位置","源码路径#L12-L16"],"author_action":false}]}。按原编号写事实、出处和结论。可用获准 tools，确需写入才标 author_action=true。`,
     '撤回满足时写明缺失的事实。用同一原件改判反例时在 new_fact 写新增的实证。按订正后判满足时在结果的 source_requirements 列原件证明的现行用户条件；反例列实际违反的条件，用 failed_assumptions 指出受到反例的原模型假设。',
     ...(review ? [reviewPrompt(review)] : []),
   ].join('\n\n');
@@ -1019,6 +1042,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         missing: current?.previousCandidateEvidenceGaps?.map(item => ({ expectation: item.expectation_number, missing: item.actual })),
       } : undefined;
       const verificationScope = (conditionProblems = criteria.conditionProblems, pickedInstruction?: string) => ({ numbers: focusNumbers, allNumbers: numbers,
+        required, testTargets,
         feedback: current?.candidateSha256 === candidate ? feedback : [],
         source: [source, ...renderExpectationConditionProblems(conditionProblems, focusNumbers)].join('\n'),
         noPostActionScreen: noPostActionScreenNotice(focusNumbers, current?.candidateSha256 === candidate ? current.satisfiedWithoutPostActionScreen : undefined,
@@ -1065,8 +1089,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         .filter(targets => targets.length > 0).at(-1);
       // Work resumed from this selection may already have its own tool reports. Use what was offered when it chose.
       const issuedSelection = selected.material && 'tools' in selected.material ? selected.material : undefined;
-      const wanted = ownerRequest || deviceGaps.length || evidenceFollowup ? [] : (issuedSelection?.required_operations ?? required).filter(operation => !issuedSelection?.tools.some(tool =>
-        tool.operation === operation && (tool.successful || operation === 'compile' && tool.conclusive_failure)));
+      const wanted = ownerRequest || deviceGaps.length || evidenceFollowup ? [] : remainingRequiredChecks(issuedSelection?.required_operations ?? required, issuedSelection?.tools);
       const picked = selectedTools(reply, wanted, reusableSelections);
       const operations = picked.flatMap(operation => {
         if (!deviceGaps.length || !independentDeviceCases(operation)) return [operation];

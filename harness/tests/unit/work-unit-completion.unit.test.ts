@@ -2574,9 +2574,12 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
         const bound = prepare([good, invalid], 'named-cases.md');
         assert(!bound.runnable);
         assert.match(bound.problems.join('\n'), /TC-EX-6[^\n]*用例 id[^\n]*shell/);
-        const navigation = prepare([{ ...good, expected: '进入详情页' }, { ...deviceCase('TC-2'), precondition: '已在首页 Tab' }]);
-        assert.deepEqual(navigation.runnable?.device_plan?.map(item => item.id), ['TC-1']);
-        assert.match(navigation.problems.join('\n'), /TC-2.*前序用例 TC-1/);
+        const navigationCases = [{ ...good, expected: '进入详情页' }, { ...deviceCase('TC-2'), precondition: '已在首页 Tab' }];
+        const navigation = prepare(navigationCases);
+        assert.deepEqual(navigation.runnable?.device_plan, navigationCases);
+        assert.deepEqual(navigation.problems, []);
+        assert.match(requestDevicePlanProblems(renderRequestDevicePlan(navigationCases), { bundle, page_name: page }).join('\n'),
+          /NAV-003.*TC-2.*前序用例 TC-1/);
       },
       toolResult(unit, tool, invokeId) {
         assert.deepEqual(workUnitSelectionProblems(unit.root, tool, resolveProbeFrameworkRoot(unit.root)), []);

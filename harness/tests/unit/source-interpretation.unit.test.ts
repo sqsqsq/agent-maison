@@ -43,10 +43,15 @@ export function runAll() {
   return runUnitCasesAsync([{
     name: 'first issuance asks for attributable product items and only real attachment gaps',
     run() {
-      const text = '仪表板显示每台机器的温度。温度低于阈值时同时显示警告。每次巡检结束，应用自动生成记录。请执行验收并向我汇报。';
+      const text = '仪表板显示每台机器的温度。温度低于阈值时同时显示警告。每次巡检结束，应用按 doc/exchange.md 自动生成记录。请实际运行导入兼容性检查并向我汇报。';
       const requirement = { source_ref: 'doc/request.md', text, sha256: hash(text) };
-      const prompt = observations.independentExpectationsInstruction([requirement]);
+      const exchange = '交换记录使用 UTF-8。';
+      const sources = [requirement, { source_ref: 'doc/exchange.md', text: exchange, sha256: hash(exchange) }];
+      const prompt = observations.independentExpectationsInstruction(sources);
       const output = prompt.slice(prompt.indexOf('仅返回 JSON。'));
+      assert.match(prompt, /依据已签发的用户原文、参考图、有效裁决和用户明确要求遵守的规范/u);
+      assert.match(prompt, /保留有出处的技术约束和用户要求的验证方式/u);
+      assert.match(prompt, /候选实现、现有测试和工具可提供定位与实证。来源未限定的默认值、内部命名、实现形式和取证手段不能成为用户关闭条件/u);
       assert.match(prompt, /明确且能同时成立的条件都要保留/u);
       assert.match(prompt, /对照和取证假设不增设产品要求/u);
       assert.match(prompt, /这些不得成为候选的关闭条件/u);
@@ -56,15 +61,15 @@ export function runAll() {
       assert.match(output, /逐字摘录同一 source_ref 的文字要求/u);
       assert.match(observations.expectationCorrectionInstruction, /corrections 每项含 [^。]*source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）/u);
       assert.match(output, /未提供且未要求参考图时不列缺项/u);
-      assert(prompt.endsWith(JSON.stringify([requirement])));
+      assert(prompt.endsWith(JSON.stringify(sources)));
 
       const image = { source_ref: 'doc/layout.png', sha256: `sha256:${hash('neutral image')}` };
       const missing = { source_ref: 'doc/threshold.png', missing: true as const };
-      const withAttachments = observations.independentExpectationsInstruction([requirement, image, missing]);
+      const withAttachments = observations.independentExpectationsInstruction([...sources, image, missing]);
       assert.match(withAttachments, /有可读参考图时，依据实际图面/u);
       assert.match(withAttachments, /确有出处却标记 missing 或实际无法读回的附件，保留已有依据的产品预期/u);
-      assert(withAttachments.endsWith(JSON.stringify([requirement, image, missing])));
-      assert.deepEqual(observations.requestImageInputs([requirement, image, missing]), [{ path: image.source_ref, sha256: hash('neutral image') }]);
+      assert(withAttachments.endsWith(JSON.stringify([...sources, image, missing])));
+      assert.deepEqual(observations.requestImageInputs([...sources, image, missing]), [{ path: image.source_ref, sha256: hash('neutral image') }]);
     },
   }, {
     name: 'the signed readout preserves separate branch outcomes, required shared facts, and unknown observations',
@@ -86,23 +91,24 @@ export function runAll() {
         const sameVersion = '预览和下载均采用本次选定的版本';
         const sameSize = '切换版本不改变纸张大小';
         const versionChecks = [
-          { condition: sameVersion, state: '本次选乙，预览和下载均为乙', status: 'satisfied' },
-          { condition: sameVersion, state: '本次选乙，预览为乙，下载仍为甲，两者各自可用却不对应', status: 'counterexample' },
-          { condition: sameSize, state: '本次选乙，纸张仍为原来的尺寸', status: 'satisfied' },
-          { condition: sameSize, state: '本次选乙，纸张大小也被切换', status: 'counterexample' },
+          { conditions: [sameVersion], state: '本次选乙，预览和下载均为乙', status: 'satisfied' },
+          { conditions: [sameVersion, sameSize], state: '本次选乙，预览为乙，下载仍为甲。此次操作后的纸张大小尚未核到', status: 'counterexample' },
+          { conditions: [sameSize], state: '本次选乙，纸张仍为原来的尺寸', status: 'satisfied' },
+          { conditions: [sameSize], state: '本次选乙，纸张大小也被切换', status: 'counterexample' },
         ];
         const text = `各面板可居左或居右，均须保留标签。独立面板明确居右。${sameVersion}。${sameSize}。`;
         const sources = [{ source_ref: source, text, sha256: hash(text) }];
         const panelExpectations = descriptions.map(({ view }, index) => ({ source_ref: source, initial_state: '已有标签', action: `打开${view}`,
           expected_result: index === 5 ? '右侧且保留标签' : '左侧或右侧，均须保留标签',
           close_condition: index === 5 ? '右侧完整可见且保留标签' : '左侧或右侧完整可见且保留标签', source_requirements: [shared] }));
-        const expectations = [...panelExpectations, ...versionChecks.map(({ condition }) => ({ source_ref: source,
-          initial_state: '已使用版本甲且已有纸张大小设置', action: '选择版本乙', expected_result: condition,
-          close_condition: condition, source_requirements: [condition] }))];
+        const expectations = [...panelExpectations, ...versionChecks.map(({ conditions }) => ({ source_ref: source,
+          initial_state: '已使用版本甲且已有纸张大小设置', action: '选择版本乙', expected_result: conditions.join('。'),
+          close_condition: conditions.join('。'), source_requirements: conditions }))];
         const observed = [...descriptions, ...versionChecks];
         const first = observations.independentExpectationsInstruction(sources);
         assert(first.endsWith(JSON.stringify(sources)));
         assert.match(first, /其它结果都正确时某结果仍可出错[\s\S]*能一起证明的可合写/u);
+        assert.match(first, /一个错误会遮住其它结果，就把可分别判断和返修的结果写清/u);
         assert.match(first, /若来源要求几个结果彼此对应，设想各处单看都对、合起来却不对/u);
         assert.match(first, /证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对/u);
         assert.match(first, /不连续的原文分写为数组元素/u);
@@ -133,6 +139,7 @@ export function runAll() {
             assert.match(prompt, /当前候选的有效证据须覆盖所有共同条件/u);
             assert.match(prompt, /共同条件有确证反例或所有有据读法均被排除即判反例/u);
             assert.match(prompt, /仍缺必要观察时判缺证/u);
+            assert.match(prompt, /actual 写已核事实和缺口。已有反例也要说清它违反的要求及同编号还未核到的独立结果/u);
             assert.doesNotMatch(prompt, /继续施工/u);
             return { started: true, ok: true, handoff: true, detail: 'fixture handoff' };
           },

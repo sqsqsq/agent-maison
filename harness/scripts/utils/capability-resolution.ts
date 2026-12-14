@@ -1,5 +1,5 @@
 import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
-import { readRequestDeviceResetIdentity } from '../../capability-registry';
+import { readRequestDeviceResetIdentity, runsRequestCasesSeparately } from '../../capability-registry';
 // ============================================================================
 // capability-resolution.ts — deterministic pre-check capability resolver
 // ============================================================================
@@ -360,7 +360,8 @@ function resolveDerive(
         const plan = bytes.toString('utf8');
         const installedBundle = request.managed_tool?.verifyExisting ? request.managed_tool.installedTarget?.bundle ?? null : undefined;
         const problem = requestDevicePlanProblems(plan,
-          () => readRequestDeviceResetIdentity(projectRoot, options.frameworkRoot, installedBundle))[0];
+          () => readRequestDeviceResetIdentity(projectRoot, options.frameworkRoot, installedBundle),
+          { separateCases: runsRequestCasesSeparately(projectRoot, options.frameworkRoot) })[0];
         if (problem) return { state: 'invalid', dependencies: [dep], detail: problem };
         const value: NormalizedDeviceTestCase[] = [];
         for (const row of extractDerivedPlanCases(plan)) {

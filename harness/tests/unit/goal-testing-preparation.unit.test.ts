@@ -34,6 +34,7 @@ const steps = [{ touch: { by_id: 'submit' } }, { wait_for: { by_id: 'balance_42'
 const plan = [{ id: 'TC-001', name: '提交账目', precondition: '已有账页', steps, expected: '先看到新余额，重新打开后仍显示 42', acceptance: ['AC-2'] }];
 const originalBuildPermission = '你可以重新编译，并把这个包覆盖安装到指定测试机上。';
 const originalDeviceScope = '应用包名：com.example.ledger。设备序列号：fixture-device。';
+const deviceCaseStart = '工具逐例尝试冷启。业务起始状态由应用决定，不保证沿用上一例页面。precondition 只描述前置条件，不代为导航。冷启不清空持久数据。';
 
 type ToolResult = Awaited<ReturnType<typeof runWorkUnitTool>>;
 const reportChecks = (root: string, result: ToolResult): Array<{ id: string; status: string; details?: string; structured?: { acceptance_id?: string } }> => {
@@ -308,7 +309,8 @@ exports.readRequestCompileHap = root => ({
 `);
         f.write(profile + '/harness/providers/native-request.js', `
 const assert = require('node:assert/strict'), { createHash } = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
-exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests', 'readRequestDeviceCaseStart']};
+exports.readRequestDeviceCaseStart = () => ({ separateCases: true, guidance: ${JSON.stringify(deviceCaseStart)} });
 exports.runRequestTests = ctx => {
   const report = JSON.parse(fs.readFileSync(ctx.request.managed_tool.compileReport, 'utf8'));
   const artifact = report.execution_artifact;
@@ -347,6 +349,11 @@ exports.runRequestTests = ctx => {
             options?.beforeSpawn?.();
             const author = !options?.readonlyInvocation;
             if (author) authors++;
+            const permitsTesting = scenario !== 'install-denied';
+            for (const guidance of [deviceCaseStart, '用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例']) {
+              assert.equal((launch.stdin ?? '').includes(guidance), permitsTesting,
+                'both recipients get the execution and input guide only when testing is authorized');
+            }
             if (author && authors > 1) {
               const results = (launch.stdin ?? '').split('你选择的正式自查已交回：\n')[1]?.split('\n读取实跑原件', 1)[0];
               assert(results);
@@ -367,7 +374,6 @@ exports.runRequestTests = ctx => {
               const material = issued?.request.context.workInput?.material.segments.at(-1) as
                 { available_operations?: WorkUnitToolOperation['operation'][] } | undefined;
               const granted = prompt.match(/获准通道 ([^。]+)。/)?.[1].split('、');
-              const permitsTesting = scenario !== 'install-denied';
               assert(Array.isArray(material?.available_operations) && granted, 'the independent selection has a signed tool list and a visible channel list');
               assert.equal(material.available_operations.includes('testing'), permitsTesting);
               assert.equal(granted.includes('testing'), permitsTesting);
@@ -448,6 +454,8 @@ exports.runRequestTests = ctx => {
         assert.equal(outcome.status, 'wait', outcome.detail);
         assert.match(outcome.detail, /当前 profile 未提供可执行的真机能力/);
         assert(prompts.some(prompt => prompt.includes('当前 profile 未提供可执行的真机能力')));
+        assert.match(prompts[0], /当前候选尚缺必需实际检查：testing。当前没有可执行通道：testing/);
+        assert.doesNotMatch(prompts[0], /真机尚缺 device_plan|工具逐例尝试冷启|可附 cases/);
         assert(!loadAuthoritativeEvents(f.ledger).some(event => event.type === 'harness_start' && event.phase === 'testing'));
       } finally {
         __testing_setInvokeAgent(null);

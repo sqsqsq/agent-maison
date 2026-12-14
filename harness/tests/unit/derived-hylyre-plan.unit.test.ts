@@ -221,14 +221,18 @@ const cases: Case[] = [
         '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |',
         '|----------|---------|---------|---------|---------|--------|---------|',
         '| TC-004 | 进卡包 | 已在「首页」Tab | {"touch":{"by_text":"添加管理卡片"}} | 进入卡包页 | P0 | AC-4 |',
-        '| TC-005 | 加号 | 已在「首页」Tab | {"swipe":{"direction":"RIGHT","distance":60}} ; {"touch":{"by_text":"首页"}} ; {"touch":{"by_text":"+"}} | 进入添卡页 | P0 | AC-5 |',
+        '| TC-005 | 加号 | 系统返回到「首页」Tab | {"swipe":{"direction":"RIGHT","distance":60}} ; {"touch":{"by_text":"首页"}} ; {"touch":{"by_text":"+"}} | 进入添卡页 | P0 | AC-5 |',
         '| TC-003 | 卡面 | 已在「首页」Tab | {"swipe":{"direction":"RIGHT","distance":60}} ; {"touch":{"by_text":"首页"}} | 进入卡包页 | P0 | AC-3 |',
       ].join('\n');
       const r = lintDerivedHylyrePlanSteps(md);
       assertTrue(!r.ok, 'v7-like plan must fail lint');
       const rules = new Set(r.violations.map(v => v.rule_id));
       assertTrue(rules.has('NAV-001'), 'NAV-001');
+      assertTrue(rules.has('NAV-002'), 'NAV-002');
       assertTrue(rules.has('NAV-003'), 'NAV-003');
+      const separate = lintDerivedHylyrePlanSteps(md, undefined, { separateCases: true });
+      assertTrue(!separate.ok, 'separate execution preserves the single-case violations');
+      assertEq(separate.violations, r.violations.filter(v => v.rule_id !== 'NAV-003'), 'only the cross-case violation is removed');
     },
   },
   {

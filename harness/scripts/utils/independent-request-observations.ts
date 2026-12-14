@@ -155,18 +155,18 @@ export function renderExpectationConditionProblems(problems: ReadonlyMap<number,
 }
 
 export const interpretationGuidance: string = [
-  '原文、参考图和有效裁决决定要求。明确且能同时成立的条件都要保留；仅当来源支持不同结果时才列替代读法，不能让附加条件变成对明确要求的例外。需要选择时采用来源依据更强的一支并说明依据。实现、设计和测试不能产生读法。',
+  '依据已签发的用户原文、参考图、有效裁决和用户明确要求遵守的规范。保留有出处的技术约束和用户要求的验证方式。产品技术约束写入判据，本次检查的验证方式由执行侧遵守。预期形成后核对事实时，候选实现、现有测试和工具可提供定位与实证。来源未限定的默认值、内部命名、实现形式和取证手段不能成为用户关闭条件。明确且能同时成立的条件都要保留，不能把附加条件当成例外。仅在来源支持不同结果时列替代读法，需要选择时采用来源依据更强的一支并说明依据。',
   '核对动作后的实际变化和后续处理采用的状态。现有观察还可能放过什么错误？若来源要求几个结果彼此对应，设想各处单看都对、合起来却不对。什么观察能区分？证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对。一个观察可证多项，相关观察可合用。能区分的原件可复用，观察不足可另选方法。对照和取证假设不增设产品要求，不能拼接不同读法。',
-  '当前候选的有效证据须覆盖所有共同条件才判满足。有替代读法时，须证实共同条件和至少一支完整读法。共同条件有确证反例或所有有据读法均被排除即判反例。没有确证反例但仍缺必要观察时判缺证，例如只排除一支且其余仍缺证。actual 写已核事实和缺口，evidence 引原件。',
+  '当前候选的有效证据须覆盖所有共同条件才判满足。有替代读法时，须证实共同条件和至少一支完整读法。共同条件有确证反例或所有有据读法均被排除即判反例。没有确证反例但仍缺必要观察时判缺证，例如只排除一支且其余仍缺证。actual 写已核事实和缺口。已有反例也要说清它违反的要求及同编号还未核到的独立结果。evidence 引原件。',
   '只用确属本请求的真实用户裁决订正受影响的原编号，引用裁决原件，保留其余共同条件。继续请求和转述不改变判据。',
 ].join('\n');
 
-const candidateCommitmentGuidance = '本次运行方式、核验安排和收尾汇报由执行与交付侧负责。用户明确要求本次实际做的动作仍须按授权执行并如实交代。这些不得成为候选的关闭条件。用户要求产品自身执行操作或生成报告时，仍须签发可观察的产品行为和产物。';
+const candidateCommitmentGuidance = '本次运行方式、实际检查和收尾汇报由执行与交付侧负责。用户明确要求本次实际做的动作仍须按授权执行并如实交代。这些不得成为候选的关闭条件。用户要求产品自身执行操作或生成报告时，仍须签发可观察的产品行为和产物。';
 const sourceConditionGuidance = '逐字摘录同一 source_ref 的文字要求，保留动作、否定、例外、数量和适用范围。不连续的原文分写为数组元素，章节只作定位。图上条件引实际图件并写可定位的对象和关系。解读和证据引用不得充作用户条件。';
 
 const correctionInstructions = [
   candidateCommitmentGuidance,
-  '同一独立方可用 corrections 订正误读。corrections 每项含 expectation（原编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition、source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）。锚点逐字引原文或定位原图对象，reason 说明旧判据与来源的差异，实际观察写在 results.actual。',
+  '同一独立方可用 corrections 订正误读或混入判据的实现假设。corrections 每项含 expectation（原编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition、source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略）。锚点逐字引原文或定位原图对象，reason 说明旧判据与来源的差异，实际观察写在 results.actual。',
   sourceConditionGuidance,
   '保留 source_requirements 中仍有效的条件，可补同来源遗漏。首次未登记条件时，先保持判据原样并补录。remove_model_assumptions 只填已标明且原来源允许撤回的推断原话。',
   '将误当用户要求的旧短语原样写入 misread_condition，以对应的原句或原图对象为 source_anchor，并列入 source_requirements。说明冲突。暂选另一支有据读法本身不构成误读。',
@@ -466,9 +466,9 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
 
 export function independentExpectationsInstruction(sources: RequestSource[]): string {
   return [
-    '只按下方原始来源及有明确出处的既有权威推导用户承诺。有可读参考图才用原生读图工具打开，引用可见标题原文或用可见特征定位。不要查看作者设计、候选、自评或旧评审。',
+    '首签推导预期时，只读下方已签发的用户来源及用户明确指认的规范。有可读参考图才用原生读图工具打开，引用可见标题原文或用可见特征定位。不要查阅当前作者设计、候选源码、现有测试、自评或旧评审来补用户要求。',
     candidateCommitmentGuidance,
-    '写可复现的初态、动作、预期和关闭条件。若其它结果都正确时某结果仍可出错，就写清什么观察能辨别它。能一起证明的可合写。不同读法分别说明动作后的可观察结果、采信读法及依据，在同一原编号保留共同条件及各支结果。取证推断可用 model_assumptions 摘录判据原话。',
+    '写可复现的初态、动作、预期和关闭条件。若其它结果都正确时某结果仍可出错，或一个错误会遮住其它结果，就把可分别判断和返修的结果写清。能一起证明的可合写。不同读法分别说明动作后的可观察结果、采信读法及依据，在同一原编号保留共同条件及各支结果。取证推断可用 model_assumptions 摘录判据原话。',
     interpretationGuidance,
     '覆盖用户要求的产品动作、功能反馈和文字。有可读参考图时，依据实际图面写它支持的交互状态、布局、图位及资源复用，定位到宽窄、相对位置、容器、同排元素。应有图处留空或已有可用资源仍增加重复文件属于反例。无可复用图时允许不同图片。仅来自图的示例文案、示例状态、颜色、形状、字重及轻微间距，在不影响用户要求、交互或布局时作为建议。像素级还原须有用户明确要求。',
     '仅返回 JSON。items 数组只列候选产品应兑现的结果。items 每项含 source_ref、initial_state、action、expected_result、close_condition、source_requirements（该项的可定位用户条件字符串数组，无可定位条件时可省略），source_ref 仅选给定的可读来源。interpretations 是可为空的字符串数组。产品自身承担的操作与产物列在 items，本次怎么执行、留下核验记录或向用户汇报的安排可简记在 interpretations，不为这些安排签发编号或关闭条件。',
