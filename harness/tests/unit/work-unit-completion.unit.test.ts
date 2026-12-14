@@ -559,7 +559,8 @@ const cases = [{
       const device = (name: string, outcome: 'passed' | 'blocked' | 'failed' = 'passed', twoPriorActions = false) => {
         const passed = outcome === 'passed';
         const reached = outcome !== 'blocked';
-        const prefix = [steps[0], twoPriorActions ? { ...steps[0], index: 1 } : steps[1]];
+        const prefix = [steps[0], twoPriorActions ? { ...steps[0], index: 1,
+          artifacts: [{ kind: 'screenshot', path: 'before-screenshot.png', sha256: digest(png), bytes: png.length }] } : steps[1]];
         const file = counterpart(unit, name, 'testing', 'actual device run', passed, ['src/index.ets'], undefined, {
           checks: original => {
             const dir = path.posix.dirname(original);
@@ -582,7 +583,12 @@ const cases = [{
       const blocked = device('two', 'blocked');
       const failed = device('three', 'failed');
       const several = device('several', 'passed', true);
-      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      const timingFacts = new Map<string, string[][]>();
+      const read = () => {
+        timingFacts.clear();
+        return readWorkUnitCompletion(root, unit.feature, unit.runId, (id, _issue, keys) =>
+          timingFacts.set(id, [...timingFacts.get(id) ?? [], ...keys.map(key => JSON.parse(key))]))!;
+      };
       const before = [trace.before, trace.step(0)];
       const end = [trace.after, trace.step(0)];
       const failedAction = [failed.before, failed.step(2)];
@@ -614,8 +620,30 @@ const cases = [{
       assert(first.workUnitResults[5].evidence.includes(trace.before), 'retain the timed text observation while the reference image remains unverified');
       assert(first.workUnitResults[2].evidence.includes(trace.before), 'retain the actually observed part');
       assert.match(first.workUnitResults[2].actual, /时点不能核对/);
+      assert.match(first.workUnitResults[1].actual, /所引同例画面采于这些步骤之前/);
+      assert(first.workUnitResults[1].actual.includes(trace.after));
+      assert.match(first.workUnitResults[4].actual, /受阻、跳过或尚未实际执行/);
+      assert(!first.workUnitResults[4].actual.includes(blocked.after));
+      assert(timingFacts.get('first-read')?.some(([number, category, key]) =>
+        Number(number) === 1 && category === 'device-timing' && key === 'same-case-screen-too-early'));
+
+      const retryOne = { expected: [later], expectationNumbers: [1] };
+      verified(unit, 'same-number-other-case', [proven(later, [trace.after, several.step(0)])], ['testing'], retryOne);
+      const otherCase = read();
+      assert.equal(otherCase.candidateSha256, first.candidateSha256);
+      assert.match(otherCase.workUnitResults[1].actual, /画面来自其它用例/);
+      assert(otherCase.workUnitResults[1].actual.includes(several.before));
+      assert(otherCase.workUnitResults[1].actual.includes('before-screenshot.png'));
+      assert(otherCase.workUnitResults[1].evidence.includes(trace.after));
+      assert(otherCase.workUnitResults[1].evidence.includes(several.step(0)));
+      const differentReason = timingFacts.get('same-number-other-case');
+      assert.deepEqual(differentReason, [[1, 'device-timing', 'same-case-screen-not-cited']]);
+
+      verified(unit, 'same-reason-new-locators', [proven(later, [trace.after, failed.step(0), failed.step(1)])], ['testing'], retryOne);
+      read();
+      assert.deepEqual(timingFacts.get('same-reason-new-locators'), differentReason);
       verified(unit, 'same-candidate-reread', [
-        proven(earlier, before), proven(later, [trace.after, trace.step(2)]),
+        proven(earlier, before), proven(later, [trace.after, trace.step(2), several.step(1) + '/artifacts/0']),
         proven(both, [...before, trace.after, trace.step(2)]),
         { ...proven(other, []), status: 'missing_evidence' }, { ...proven(skipped, []), status: 'missing_evidence' },
         proven(visual, [trace.screenshot, trace.step(0)]),
@@ -628,6 +656,7 @@ const cases = [{
       assert.deepEqual(second.workUnitResults.map(item => item.status),
         ['satisfied', 'satisfied', 'satisfied', 'missing_evidence', 'missing_evidence', 'satisfied', 'missing_evidence', 'counterexample',
           'counterexample', 'missing_evidence', 'satisfied', 'counterexample', 'counterexample']);
+      assert(second.workUnitResults[1].evidence.includes(several.step(1) + '/artifacts/0'));
       assert.deepEqual(second.satisfiedWithoutPostActionScreen, undefined);
     });
   },

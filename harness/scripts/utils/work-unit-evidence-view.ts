@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import { posix as path } from 'node:path';
 import { sha256File } from './evidence-bytes';
 import { realProjectPath } from './project-relative-path';
-import type { CaseResultV1, StepResultV1 } from './hylyre-result-protocol';
+import { observedControlFlags, type CaseResultV1, type StepResultV1 } from './hylyre-result-protocol';
 import type { CheckResult } from './types';
 import type { WorkUnitToolObservation } from './work-unit-tools';
 import { renderUtCaseLocations } from './work-unit-ut-view';
@@ -73,36 +73,53 @@ interface DeviceCaseDetails {
   };
 }
 
-function observationLabel(step: StepResultV1): string | undefined {
-  if (step.device_session !== true || step.outcome.status !== 'passed') return;
-  const observation = step.outcome.observation;
+const controlProperties = new Set(['id', 'key', 'text', 'type', ...observedControlFlags]);
+const stableControlId = /^(?!.*\d{6})[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u;
+
+function observationLabel(step: StepResultV1): string {
+  const { kind, outcome } = step;
+  if (outcome.status === 'blocked') return `${kind} 阻塞未执行`;
+  if (outcome.status === 'skipped') return `${kind} 跳过未执行`;
+
+  // Read the native selector only. A text predicate, arbitrary selector fields and input values stay in the originals.
+  const selector = step.device_session === true ? step.selector?.request : undefined;
+  const constraints = selector?.constraints;
+  const selectorKind = selector?.kind === 'composite' ? constraints?.primary : selector?.kind;
+  const id = selector?.value;
+  const target = selectorKind === 'by_id' && typeof id === 'string' && stableControlId.test(id) ? ` by_id=${id}`
+    : selectorKind === 'by_text' ? ' by_text' : '';
+  const label = `${kind}${target}`;
+  const flags = step.role === 'assertion' ? observedControlFlags.flatMap(key =>
+    typeof constraints?.[key] === 'boolean' ? [`${key}=${constraints[key]}`] : []) : [];
+  const condition = flags.length ? `（条件 ${flags.join('、')}）` : '';
+  if (outcome.status === 'failed') return `${label}${condition} 失败（${outcome.failure.code}）`;
+  if (step.device_session !== true) return `${kind} 未见设备执行记录`;
+
+  const observation = outcome.observation;
   if (step.role === 'assertion') {
     switch (observation.assertion_type) {
-      case 'presence': {
-        const constraints = step.selector?.request.constraints;
-        const flags = ['visible', 'enabled', 'clickable', 'checked', 'selected'].flatMap(key =>
-          typeof constraints?.[key] === 'boolean' ? [`${key}=${constraints[key]}`] : []);
-        return `wait_for 所写存在条件成立${flags.length ? `（${flags.join('、')}）` : ''}`;
-      }
-      case 'absence': return 'wait_gone 所写消失条件成立';
-      case 'toast': return 'assert_toast 所写通知条件成立';
-      default: return `${step.kind} 所写条件成立`;
+      case 'presence': return `${label}${condition} 所写存在条件成立`;
+      case 'absence': return `${label}${condition} 所写消失条件成立`;
+      case 'toast': return `${label} 所写通知条件成立`;
+      default: return `${label}${condition} 所写条件成立`;
     }
   }
-  if (step.kind === 'wait') return 'wait 计时结束';
-  if (step.kind === 'get_component_property') {
+  if (kind === 'wait') return 'wait 计时结束';
+  if (kind === 'get_component_property') {
     const { property, value } = observation.facts ?? {};
-    const valueNote = typeof value === 'boolean' ? `=${value}` : value === '[REDACTED]' ? '（值已遮蔽）'
+    const propertyName = typeof property === 'string' && controlProperties.has(property) ? ` ${property}` : '';
+    const booleanProperty = typeof property === 'string' && observedControlFlags.includes(property);
+    const valueNote = booleanProperty && typeof value === 'boolean' ? `=${value}` : value === '[REDACTED]' ? '（值已遮蔽）'
       : value === undefined ? '（未记录值）' : '（值见原生步骤）';
-    return `读取控件属性${typeof property === 'string' ? ` ${property}` : ''}${valueNote}`;
+    return `读取控件属性${target}${propertyName}${valueNote}`;
   }
-  if (step.kind === 'current_app') return '读取当前应用（结果见原生步骤）';
-  if (step.kind === 'has_app') return '读取应用安装状态（结果见原生步骤）';
-  if (step.kind === 'set_checked') {
+  if (kind === 'current_app') return '读取当前应用（结果见原生步骤）';
+  if (kind === 'has_app') return '读取应用安装状态（结果见原生步骤）';
+  if (kind === 'set_checked') {
     const { before, after } = observation.facts ?? {};
-    if (typeof before === 'boolean' && typeof after === 'boolean') return `set_checked 读到 checked ${before} → ${after}`;
+    if (typeof before === 'boolean' && typeof after === 'boolean') return `${label} 读到 checked ${before} → ${after}`;
   }
-  if (observation.performed === true) return `${step.kind} 已执行`;
+  return `${label} ${observation.performed === true ? '已执行' : '未见设备执行记录'}`;
 }
 
 function deviceComparison(comparison: NonNullable<DeviceCaseDetails['request_device_screen_facts']>['comparison'],
@@ -169,18 +186,6 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
       : actionStep?.outcome.status === 'blocked' || actionStep?.outcome.status === 'skipped' ? '未执行'
       : actionStep?.device_session === true && actionStep.outcome.status === 'passed' ? '已执行' : '未见执行记录';
 
-    const notes = new Map<string, string[]>();
-    for (const step of steps) {
-      const outcome = step.outcome;
-      const label = outcome.status === 'failed' ? `${step.kind} 失败（${outcome.failure.code}）`
-        : outcome.status === 'blocked' ? `${step.kind} 阻塞未执行` : outcome.status === 'skipped' ? `${step.kind} 跳过未执行` : observationLabel(step);
-      if (label) notes.set(label, [...notes.get(label) ?? [], stepRef(step)]);
-    }
-    const observations = [...notes].map(([label, refs]) => `${label} ${refs.join('、')}`);
-    if (!steps.some(step => step.role === 'assertion')) {
-      observations.unshift(native.verification === 'inconclusive' ? '无原生断言，原生核验无结论' : '无原生断言');
-    }
-
     const screenFiles = (paths?: string[]) => (paths ?? []).filter(file => file.startsWith(directory + '/')
       && affected.has(file) && boundFile(file, registered));
     const before = screenFiles(screen?.before);
@@ -199,7 +204,9 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     const endsAfterAction = last === actionStep && last?.outcome.status === 'passed';
     return [
       `${id} 原件目录 ${directory}/`,
-      `步骤原件 ${[original, ...nativeInputs.map(file => path.join(directory, file))].map(relative).join('、')}${observations.length ? `。${observations.join('。')}` : ''}`,
+      `步骤原件 ${[original, ...nativeInputs.map(file => path.join(directory, file))].map(relative).join('、')}`,
+      ...(!steps.some(step => step.role === 'assertion') ? [native.verification === 'inconclusive' ? '无原生断言，原生核验无结论' : '无原生断言'] : []),
+      ...steps.map(step => `${stepRef(step)} ${observationLabel(step)}`),
       ...(action ? [`${picture(`前屏（第 ${action.step} 步前）`, before)}。末次计划操作 ${action.operation}${actionStep ? ` ${stepRef(actionStep, filename)}` : ''}（${actionState}）`] : []),
       picture(last ? `末屏（${endsAfterAction ? '该操作后结束' : '用例结束'}）` : '末屏（未核实到达时点）', after)
         + (last && !endsAfterAction ? `。最后到达 ${last.kind} ${stepRef(last, filename)}${last.outcome.status === 'failed' ? '（失败）' : ''}` : ''),
@@ -212,16 +219,21 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
 
 export function renderToolEvidence(tools: readonly WorkUnitToolObservation[], projectRoot?: string): string {
   const guide = tools.some(tool => tool.observations?.length) ? `${pathGuide} 文件名后的 * 表示登记的观察位置。引用使用路径本身。` : pathGuide;
+  const shownTargets = new Map<string, string>();
   return [guide, ...tools.flatMap(tool => {
     const observations = new Set(tool.observations?.map(ref => ref.path));
     const paths = new Set([...tool.evidence.map(ref => ref.path), ...observations]);
     const cases = projectRoot && tool.operation === 'testing' ? renderDeviceCaseLocations(projectRoot, tool, paths) : [];
     const ut = projectRoot && tool.operation === 'ut' ? renderUtCaseLocations(projectRoot, tool) : '';
+    const targets = tool.binding?.targets ?? [];
+    const targetKey = targets.length ? JSON.stringify([...new Set(targets)].sort()) : undefined;
+    const targetOwner = targetKey && shownTargets.get(targetKey);
+    if (targetKey && !targetOwner) shownTargets.set(targetKey, tool.invoke_id);
     return [`${tool.operation} ${tool.invoke_id}（${executionState(tool)}）`, tool.detail,
       ...cases,
       ...(ut ? [ut] : []),
       ...originalsView([...paths], observations),
-      ...(tool.binding?.targets.length ? ['受测目标', ...pathLines(tool.binding.targets)] : []),
+      ...(targetOwner ? [`受测目标同 ${targetOwner}`] : targets.length ? ['受测目标', ...pathLines(targets)] : []),
       ...(tool.binding?.artifacts?.length ? ['受测产物', ...pathLines(tool.binding.artifacts.map(ref => ref.path))] : [])];
   })].join('\n');
 }

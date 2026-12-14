@@ -23,7 +23,7 @@ import { resolveArtifact, resolveToolScreenshot, SCREEN_ARTIFACT_KINDS } from '.
 import { reduceCase } from './hylyre-crossrow-verifier';
 import { loadHylyreOutputSchema } from './hylyre-contract-schema';
 import { validateLiteSchema } from './lite-json-schema';
-import type { ArtifactRefV1, CaseResultV1, StepResultV1 } from './hylyre-result-protocol';
+import { observedControlFlags, type ArtifactRefV1, type CaseResultV1, type StepResultV1 } from './hylyre-result-protocol';
 import { lastScreenAction } from '../../../profiles/hmos-app/harness/native-request-steps';
 import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, sourcesForIssuedUserBindings, type ContinuationImpact, type ExpectationCorrection, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
@@ -473,14 +473,14 @@ type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original
 function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): StepResultV1 | undefined {
   if (!record?.original || !record.timing) return;
   const pointer = reference.slice(reference.indexOf('#') + 1);
+  // An attachment locator reads the attachment, not a claim that the enclosing step executed.
+  if (/^\/steps\/\d+\/artifacts(?:\/|$)/u.test(pointer)) return;
   const index = /^\/steps\/(0|[1-9]\d*)(?:\/|$)/u.exec(pointer)?.[1];
   const step = index === undefined ? undefined : record.timing.steps[Number(index)];
   return step?.index === Number(index) ? step : undefined;
 }
 
 type DeviceEvidenceTiming = { ref: string; device?: DeviceCaseFile; step?: StepResultV1; index: number };
-
-const observedControlFlags = ['visible', 'enabled', 'focused', 'clickable', 'scrollable', 'checked', 'checkable', 'selected'];
 
 function verifiedObservationFacts(observed: readonly (EvidenceObservation & DeviceEvidenceTiming & { operation?: WorkUnitToolObservation['operation'] })[]) {
   return [...new Set(observed.flatMap(item => {
@@ -514,29 +514,53 @@ function isDeviceScreenAction(step?: StepResultV1): boolean {
   return step?.role === 'action' && !!lastScreenAction([{ [step.kind]: {} }]);
 }
 
+const timingReasons = {
+  'same-case-screen-too-early': '所引同例画面采于这些步骤之前',
+  'same-case-screen-not-cited': '所引画面来自其它用例，未引用这些步骤的同例画面',
+  'same-case-screen-time-unknown': '所引同例画面的采集时点无法核实',
+  'step-not-executed': '所引步骤受阻、跳过或尚未实际执行',
+  'step-failed': '所引步骤实际执行失败',
+  'before-screen-without-action': '只引了动作之前那屏，缺同用例中与该时点对应的已执行较早操作定位',
+} as const;
+type TimingReason = keyof typeof timingReasons;
+
+function sameDeviceCase(screen: DeviceEvidenceTiming, item: DeviceEvidenceTiming): boolean {
+  return screen.index === item.index && !!screen.device?.timing && item.device?.timing === screen.device.timing;
+}
+
+function screenCoversStep(screen: DeviceEvidenceTiming, item: DeviceEvidenceTiming, counterexample: boolean): boolean {
+  if (!sameDeviceCase(screen, item) || !item.step) return false;
+  // The end screen was captured after the reached steps of this case.
+  if (screen.device?.screen !== 'before') return true;
+  const before = screen.device.timing?.lastAction;
+  const step = item.step.index + 1;
+  // A front screen at the attempted operation can show why the action failed.
+  return before !== undefined && (step < before || step === before && counterexample && item.step.outcome.status === 'failed');
+}
+
 function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonly T[], counterexample: boolean) {
   const screens = observed.filter(item => item.device?.screen);
-  const aligns = (screen: T, item: T) => {
-    const timing = screen.device?.timing;
-    if (!timing || item.index !== screen.index || item.device?.timing !== timing || !item.step) return false;
-    // The end screen was captured after the reached steps of this case.
-    if (screen.device?.screen !== 'before') return true;
-    const before = timing.lastAction;
-    if (before === undefined) return false;
-    const step = item.step.index + 1;
-    // A front screen at the attempted operation can show why the action failed.
-    return step < before || step === before && counterexample && item.step.outcome.status === 'failed';
-  };
   const usable = screens.filter(screen => screen.device?.screen === 'after'
     || screen.device?.screen === 'before' && (counterexample || observed.some(item =>
-      isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed' && aligns(screen, item))));
-  const unmatched = observed.filter(item => {
+      isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed'
+        && screenCoversStep(screen, item, false))));
+  const gaps = new Map<TimingReason, T[]>();
+  for (const item of observed) {
     const step = item.step;
-    if (!step) return false;
-    return step.device_session !== true || step.outcome.status !== 'passed' && !(counterexample && step.outcome.status === 'failed')
-      || screens.length > 0 && !screens.some(screen => aligns(screen, item));
-  }).map(item => item.ref);
-  return { usable, unmatched };
+    if (!step) continue;
+    let reason: TimingReason;
+    if (step.device_session !== true || step.outcome.status === 'blocked' || step.outcome.status === 'skipped') reason = 'step-not-executed';
+    else if (step.outcome.status === 'failed' && !counterexample) reason = 'step-failed';
+    else {
+      if (!screens.length || screens.some(screen => screenCoversStep(screen, item, counterexample))) continue;
+      const own = screens.filter(screen => sameDeviceCase(screen, item));
+      reason = !own.length ? 'same-case-screen-not-cited'
+        : own.every(screen => screen.device?.screen === 'before' && screen.device.timing?.lastAction !== undefined)
+          ? 'same-case-screen-too-early' : 'same-case-screen-time-unknown';
+    }
+    gaps.set(reason, [...gaps.get(reason) ?? [], item]);
+  }
+  return { usable, gaps };
 }
 
 function readableToolObservations(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
@@ -734,6 +758,28 @@ function deviceCaseOriginals(observed: ReadonlySet<string>, files: ReadonlyMap<s
     const status = files.get(file)?.status;
     return status === 'PASS' || includeFailure && status === 'FAIL';
   }));
+}
+
+function sameCaseScreenLocators(projectRoot: string, item: DeviceEvidenceTiming, counterexample: boolean, bound?: {
+  cases: ReadonlyMap<string, DeviceCaseFile>; originals: ReadonlySet<string>; screenshots: ReadonlyMap<string, DeviceScreenshot>;
+}): string[] {
+  if (!bound || item.step && (item.step.device_session !== true
+    || item.step.outcome.status !== 'passed' && !(counterexample && item.step.outcome.status === 'failed'))) return [];
+  return [...bound.cases].flatMap(([file, device]) => {
+    const screen = { ref: file, device, index: item.index };
+    if (!device.screen || device.screen === 'failed_action' && !counterexample || !bound.originals.has(file)
+      || !(item.step ? screenCoversStep(screen, item, counterexample) : device.screen === 'after' && sameDeviceCase(screen, item))) return [];
+    let ref = file;
+    if (/\.txt$/iu.test(file)) {
+      try {
+        const lines = fs.readFileSync(path.resolve(projectRoot, file), 'utf8').trimEnd().split(/\r?\n/u);
+        const first = lines.findIndex(line => !!line.trim()) + 1;
+        if (!first) return [];
+        ref += `#L${first}${lines.length > first ? `-L${lines.length}` : ''}`;
+      } catch { return []; }
+    } else if (!/\.png$/iu.test(file)) return [];
+    return observationAt(projectRoot, ref, bound.originals, true, bound.screenshots) ? [ref] : [];
+  });
 }
 
 export interface WorkUnitAuthorityObservation {
@@ -1204,13 +1250,22 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           return source ? [{ ...source, index: -1, operation: undefined, device: undefined, step: undefined, author: false }] : [];
         });
         const observed = observationsByReference.flat();
-        const { usable: postActionScreens, unmatched } = actionRelativeScreens(observed, row.status === 'counterexample');
+        const counterexample = row.status === 'counterexample';
+        const { usable: postActionScreens, gaps } = actionRelativeScreens(observed, counterexample);
         const ut = observed.some(item => item.operation === 'ut');
         const hasBefore = observed.some(item => item.device?.screen === 'before');
-        const temporalGap = row.status !== 'missing_evidence' && (unmatched.length
-          ? `所引画面时点不能核对这些步骤，请核对同用例实际执行和采集时点：${unmatched.join('、')}`
-          : row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut
-            ? '只引了动作之前那屏，缺同用例中与该时点对应的已执行较早操作定位' : undefined);
+        const frontOnly = !gaps.size && row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut;
+        if (frontOnly) gaps.set('before-screen-without-action', observed.filter(item => item.device?.screen === 'before'));
+        const temporalGap = row.status === 'missing_evidence' ? undefined
+          : gaps.size ? `${frontOnly ? '' : '所引画面时点不能核对这些步骤。'}${[...gaps].map(([reason, steps]) => {
+            const locators = [...new Set(steps.flatMap(item => sameCaseScreenLocators(projectRoot, item, counterexample,
+              toolOriginals.find(({ fact }) => fact.index === item.index))))];
+            const positions = [...new Set(steps.map(item => item.ref))].join('、');
+            const available = reason === 'step-not-executed' || reason === 'step-failed' ? ''
+              : locators.length ? `同例已登记可核位置：${locators.join('、')}。`
+                : '在本次已签发原件中未找到时点相符的同例截图或可定位文本。';
+            return `${timingReasons[reason]}：${positions}。${available}`;
+          }).join('')}` : undefined;
         const unreadHints = references.filter((_reference, at) => !observationsByReference[at].length).map(String);
         const onlyUtSource = row.status === 'satisfied' && (citesUtResult || material.required_operations?.includes('ut'))
           && observed.length > 0 && observed.every(item => item.operation === undefined
@@ -1222,7 +1277,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           : unreadHints.length ? `引用位置读不回：${unreadHints.join('；')}`
           : observed.length && observed.every(item => item.index === -1) ? '只引了源码，缺当前候选上执行过的原件'
           : '缺当前候选上的动作后画面或实跑断言原件');
-        return { observed, postActionScreens, unreadHints, gapReason, temporalGap };
+        return { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses: [...gaps.keys()] };
       };
       const evidenceTools = needsDeviceFacts ? historicalTools : tools;
       const readback = readBack(evidenceTools);
@@ -1236,7 +1291,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             evidence: evidencePaths(historical.observed) });
         } else if (historical.observed.length || row.author_action) previousGaps.delete(number);
       }
-      const { observed, postActionScreens, unreadHints, gapReason, temporalGap } = readback;
+      const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses } = readback;
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
       const observations = [...new Map(observed.map(({ ref, value }) => [ref, { ref, value }])).values()]
         .sort((left, right) => left.ref.localeCompare(right.ref));
@@ -1362,10 +1417,19 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           if (wholeCurrent) wholeJudgment = true;
           if (coversUserBasis) answeredOnUserBasis.add(number);
         }
-        else reject(`独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：${[
-          !claimed && prior?.result.status === 'counterexample' && explicit ? '未给出能关闭现有反例的新观察' : missingDetail,
-          expiry, referenceHelp, unexplained.length ? `引用位置读不回：${unexplained.join('；')}` : '',
-        ].filter(Boolean).join('；')}`);
+        else {
+          const prefix = `独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：`;
+          const other = [expiry, referenceHelp, unexplained.length ? `引用位置读不回：${unexplained.join('；')}` : ''].filter(Boolean);
+          if (finalCurrent && temporalGap && gapReason === temporalGap) {
+            const issue = prefix + temporalGap;
+            reject(issue);
+            collectReadbackFacts?.(id, issue, timingCauses.map(reason => stableStringify([number, 'device-timing', reason])));
+            if (other.length) reject(prefix + other.join('；'));
+          } else {
+            const reason = !claimed && prior?.result.status === 'counterexample' && explicit ? '未给出能关闭现有反例的新观察' : missingDetail;
+            reject(prefix + [reason, ...other].join('；'));
+          }
+        }
         if (!prior || prior.result.status === 'missing_evidence' || withdrawsSatisfaction) results.set(number, { candidate: material.candidate_sha256,
           judgedAt: index,
           observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? [],

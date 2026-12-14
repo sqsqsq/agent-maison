@@ -83,14 +83,28 @@ export function runAll() {
           { view: '第五个面板', state: '左侧已排除，右侧目标状态未取得', status: 'missing_evidence' },
           { view: '独立面板', state: '右侧，标签仍在', status: 'satisfied' },
         ];
-        const text = '各面板可居左或居右，均须保留标签。独立面板明确居右。';
+        const sameVersion = '预览和下载均采用本次选定的版本';
+        const sameSize = '切换版本不改变纸张大小';
+        const versionChecks = [
+          { condition: sameVersion, state: '本次选乙，预览和下载均为乙', status: 'satisfied' },
+          { condition: sameVersion, state: '本次选乙，预览为乙，下载仍为甲，两者各自可用却不对应', status: 'counterexample' },
+          { condition: sameSize, state: '本次选乙，纸张仍为原来的尺寸', status: 'satisfied' },
+          { condition: sameSize, state: '本次选乙，纸张大小也被切换', status: 'counterexample' },
+        ];
+        const text = `各面板可居左或居右，均须保留标签。独立面板明确居右。${sameVersion}。${sameSize}。`;
         const sources = [{ source_ref: source, text, sha256: hash(text) }];
-        const expectations = descriptions.map(({ view }, index) => ({ source_ref: source, initial_state: '已有标签', action: `打开${view}`,
+        const panelExpectations = descriptions.map(({ view }, index) => ({ source_ref: source, initial_state: '已有标签', action: `打开${view}`,
           expected_result: index === 5 ? '右侧且保留标签' : '左侧或右侧，均须保留标签',
           close_condition: index === 5 ? '右侧完整可见且保留标签' : '左侧或右侧完整可见且保留标签', source_requirements: [shared] }));
+        const expectations = [...panelExpectations, ...versionChecks.map(({ condition }) => ({ source_ref: source,
+          initial_state: '已使用版本甲且已有纸张大小设置', action: '选择版本乙', expected_result: condition,
+          close_condition: condition, source_requirements: [condition] }))];
+        const observed = [...descriptions, ...versionChecks];
         const first = observations.independentExpectationsInstruction(sources);
         assert(first.endsWith(JSON.stringify(sources)));
         assert.match(first, /其它结果都正确时某结果仍可出错[\s\S]*能一起证明的可合写/u);
+        assert.match(first, /若来源要求几个结果彼此对应，设想各处单看都对、合起来却不对/u);
+        assert.match(first, /证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对/u);
         assert.match(first, /不连续的原文分写为数组元素/u);
         assert(!first.includes(observations.expectationCorrectionInstruction));
         Object.assign(observations, {
@@ -99,7 +113,7 @@ export function runAll() {
           readIndependentDesignComparison: () => undefined,
         });
         fs.mkdirSync(path.join(root, 'src'));
-        fs.writeFileSync(path.join(root, 'src/index.ets'), descriptions.map(({ state }, index) =>
+        fs.writeFileSync(path.join(root, 'src/index.ets'), observed.map(({ state }, index) =>
           `export const observation${index} = ${JSON.stringify(state)};`).join('\n') + '\n');
         fs.writeFileSync(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] },
           modules: [{ name: 'panel', srcPath: './src' }] }));
@@ -113,7 +127,8 @@ export function runAll() {
             assert.deepEqual(material.expectations, expectations);
             assert(prompt.includes(JSON.stringify(sources)));
             assert(prompt.includes(observations.interpretationGuidance));
-            assert.match(prompt, /已有观察完全相同[\s\S]*后续处理采用的状态/u);
+            assert.match(prompt, /核对动作后的实际变化和后续处理采用的状态/u);
+            assert.match(prompt, /证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对/u);
             assert.match(prompt, /一个观察可证多项，相关观察可合用/u);
             assert.match(prompt, /当前候选的有效证据须覆盖所有共同条件/u);
             assert.match(prompt, /共同条件有确证反例或所有有据读法均被排除即判反例/u);
@@ -125,12 +140,12 @@ export function runAll() {
         });
         assert.equal(issued.status, 'handoff');
         // These are independent handbacks over fixture originals. The reader verifies the originals and preserves the judgment.
-        recordVerdict(unit, 'observed', { results: descriptions.map(({ state, status }, expectation) => ({ expectation, status,
+        recordVerdict(unit, 'observed', { results: observed.map(({ state, status }, expectation) => ({ expectation, status,
           actual: state, evidence: [`src/index.ets#L${expectation + 1}`] })) });
         const current = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
-        assert.deepEqual(current.workUnitResults.map(({ status, actual }) => [status, actual]), descriptions.map(({ status, state }) => [status, state]));
+        assert.deepEqual(current.workUnitResults.map(({ status, actual }) => [status, actual]), observed.map(({ status, state }) => [status, state]));
         assert.equal(current.completionEligible, false);
-        assert.deepEqual(current.completionBlocking.map(problem => problem.action), ['repair', 'repair', 'verify']);
+        assert.deepEqual(current.completionBlocking.map(problem => problem.action), ['repair', 'repair', 'verify', 'repair', 'repair']);
       } finally {
         Object.assign(observations, { readIndependentRequestExpectations: restore, readIndependentDesignComparison: restoreComparison });
         clearFrameworkConfigCache();

@@ -9,7 +9,7 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import type { ContinuationImpact, RequestSource } from '../../scripts/utils/independent-request-observations';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
-import { workUnitToolDir, type WorkUnitToolObservation } from '../../scripts/utils/work-unit-tools';
+import { workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
@@ -33,6 +33,32 @@ function utOriginal(material: Record<string, unknown>, target?: string): string 
 }
 const satisfied = (expectation: number) => ({ expectation, status: 'satisfied', actual: promises[expectation].expected_result,
   evidence: [`${sourceFile}#L${expectation + 1}`] });
+
+function recordDeviceCases(fixture: ReturnType<typeof runWorkUnitFixture>, operation: WorkUnitToolOperation, invokeId: string) {
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+  const cases = (operation.device_plan ?? []).map(item => {
+    const native = { id: item.id, steps: item.steps.map((_step, index) => ({
+      index, kind: index === 2 ? 'wait_for' : 'touch', role: index === 2 ? 'assertion' : 'action', device_session: true,
+      outcome: { status: 'passed', observation: index === 2
+        ? { kind: 'assertion', assertion_type: 'presence', matched: true } : { kind: 'action', performed: true } },
+    })) };
+    return { id: item.id, files: {
+      'case-result.json': JSON.stringify(native), 'before-screenshot.png': image, 'screenshot.png': image,
+      'reexport/screenshot.png': image,
+    } };
+  });
+  recordFixtureTool(fixture, invokeId, 'testing', 'device trace fixture', true, [sourceFile], undefined, {
+    selection: operation,
+    checks: file => cases.map(({ id, files }) => {
+      const relative = (name: string) => path.posix.join(path.posix.dirname(file), id, name);
+      return { id: 'request_device_native', status: 'PASS', affected_files: Object.keys(files).map(relative),
+        structured: { request_device_case: { tc_id: id }, request_device_case_source: { original: relative('case-result.json') },
+          request_device_screen_facts: { last_action: { step: 2 }, before: [relative('before-screenshot.png')],
+            after: [relative('screenshot.png'), relative('reexport/screenshot.png')] } } };
+    }),
+  }, Object.fromEntries(cases.flatMap(({ id, files }) => Object.entries(files).map(([name, contents]) => [`${id}/${name}`, contents]))));
+  return fixture.tools.get(invokeId)!;
+}
 
 function write(file: string, contents: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -119,6 +145,7 @@ allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false)
           recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
           return fixture.tools.get(invokeId)!;
         }
+        if (allowTesting && tool.operation === 'testing') return recordDeviceCases(fixture, tool, invokeId);
         assert(allowCompile && tool.operation === 'compile', 'the supplied source originals require no managed execution');
         const previous = [...fixture.tools.values()].find(item => item.operation === 'compile');
         if (previous) return previous;
@@ -395,6 +422,60 @@ export function runAll() {
       { reply: { results: [{ ...satisfied(1), evidence: ['reports/missing-first.json#/observation'] }] } },
       { reply: { results: [{ ...satisfied(1), evidence: ['reports/missing-later.json#/observation'] }] } },
     ], false, true),
+  }, {
+    name: 'verification-only returns a different device observation gap and reuses existing originals without another run',
+    async run() {
+      const testCase = (id: string, entry: string) => ({ id, acceptance: ['1'], expected: 'the save result is visible',
+        steps: [{ touch: { by_id: entry } }, { touch: { by_id: 'save' } }, { wait_for: { by_id: 'save-result' } }] });
+      const choose = (...device_plan: ReturnType<typeof testCase>[]) => ({ tools: [{ operation: 'testing', device_plan }] });
+      const reported = (layout: string, stepsOf: string, indices: number[], frame = 'screenshot.png', ownFrame = false) =>
+        (material: Record<string, unknown>) => {
+          const originals = (material.tools as WorkUnitToolObservation[]).flatMap(tool => tool.observations ?? []);
+          const locate = (id: string, name: string) => {
+            const found = originals.find(item => item.path.endsWith(`/${id}/${name}`));
+            assert(found, `missing signed original ${id}/${name}`);
+            return found.path;
+          };
+          const evidence = [locate(layout, frame), ...indices.map(index => `${locate(stepsOf, 'case-result.json')}#/steps/${index}`)];
+          if (ownFrame) evidence.push(locate(stepsOf, 'screenshot.png'));
+          return { results: [{ ...satisfied(0), status: 'counterexample' }, { ...satisfied(1), evidence }] };
+        };
+      for (const pairSameCase of [true, false]) {
+        await exercise(async ({ run, current, calls, events }) => {
+          const outcome = await run();
+          assert.deepEqual(calls.map(call => call.label), Array(5).fill('work-unit-verifier'),
+            'the second distinct rejection must reach the original verifier exactly once');
+          assert.equal(calls[4].previousSession, 'verifier-native-session');
+          assert.match(calls[2].prompt, /work-unit-verifier-i2\/construction-output\.txt[\s\S]*独立预期 1 的满足未采信[\s\S]*TC-1\/case-result\.json#\/steps\/1/);
+          assert.match(calls[4].prompt, /work-unit-verifier-i4\/construction-output\.txt[\s\S]*独立预期 1 的满足未采信[\s\S]*TC-3\/case-result\.json#\/steps\/1/);
+          const issues = current()?.judgmentIssues;
+          const rejection = (invokeId: string) => issues?.[invokeId]?.find(issue => issue.startsWith('独立预期 1')) ?? '';
+          assert.match(rejection('work-unit-verifier-i2'), /同例画面采于这些步骤之前/);
+          const secondRejection = rejection('work-unit-verifier-i4');
+          assert.match(secondRejection, /所引画面来自其它用例/);
+          assert.match(secondRejection, /TC-3\/(?:reexport\/)?screenshot\.png/, 'the diagnostic itself points to an already signed same-case frame');
+          const executions = events().filter(event => event.type === 'harness_end' && event.phase === 'testing');
+          assert.equal(executions.length, 2, 'the existing original can be cited in the next handback without another managed execution');
+          assert.equal(new Set(executions.map(event => event.candidate_sha256)).size, 1);
+          assert.equal(outcome.status, pairSameCase ? 'verified' : 'wait');
+          assert.deepEqual(current()?.workUnitResults.map(row => row.status),
+            ['counterexample', pairSameCase ? 'satisfied' : 'missing_evidence']);
+          if (pairSameCase) {
+            assert(current()?.workUnitResults[1].evidence.some(ref => ref.endsWith('/TC-3/screenshot.png')));
+          } else {
+            assert.equal((await run()).status, 'wait');
+            assert.equal(calls.length, 5, 'changing only the export path and the order or index of cited steps does not reopen the same gap');
+          }
+        }, [
+          { reply: choose(testCase('TC-1', 'open-list')) },
+          { reply: reported('TC-1', 'TC-1', [1], 'before-screenshot.png') },
+          { reply: choose(testCase('TC-2', 'select-row'), testCase('TC-3', 'open-details')) },
+          { reply: reported('TC-2', 'TC-3', [0, 1]) },
+          { reply: reported('TC-2', 'TC-3', pairSameCase ? [0, 1, 2] : [2, 0],
+            pairSameCase ? 'screenshot.png' : 'reexport/screenshot.png', pairSameCase) },
+        ], false, true, false, true);
+      }
+    },
   }, {
     name: 'verification-only stops when repeated rejected corrections change only the unsupported quotation',
     run: () => {

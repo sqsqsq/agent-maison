@@ -78,8 +78,12 @@ export function runAll() {
           index, kind, role, outcome, artifacts, device_session: outcome.status !== 'blocked', duration_ms: 12,
           selector: null, diagnostic: null, extensions: {},
         });
-        const action = (index: number, operation: string) => step(index, operation, 'action', {
-          status: 'passed', observation: { kind: 'action', operation, performed: true },
+        const selector = (kind: string, value: string): NonNullable<StepResultV1['selector']> => ({
+          request: { kind, value }, resolution: { state: 'unique', candidate_count: 1, selected: null, candidates: [] },
+        });
+        const action = (index: number, operation: string, target: StepResultV1['selector'] = null, facts?: Record<string, unknown>): StepResultV1 => ({
+          ...step(index, operation, 'action', { status: 'passed', observation: { kind: 'action', operation, performed: true, facts } }),
+          selector: target,
         });
         const presence: StepResultV1 = { ...step(2, 'wait_for', 'assertion', {
           status: 'passed', observation: { kind: 'assertion', assertion_type: 'presence', matched: true },
@@ -113,17 +117,21 @@ export function runAll() {
         const [bBefore, bAfter] = pictures('PAIR-B', 'second row marked');
         assert.equal(sha256File(path.join(projectRoot, aAfter[0])), sha256File(path.join(projectRoot, bAfter[0])));
         assert.notEqual(sha256File(path.join(projectRoot, aBefore[0])), sha256File(path.join(projectRoot, bBefore[0])));
-        const a = caseRecord('PAIR-A', [action(0, 'touch'), action(1, 'wait'), action(2, 'touch')], aBefore, aAfter, 3, ['页面已切换']);
-        const b = caseRecord('PAIR-B', [action(0, 'touch'), action(1, 'touch'), presence, property], bBefore, bAfter, 2,
+        const a = caseRecord('PAIR-A', [action(0, 'touch', selector('by_id', 'first_option')), action(1, 'wait'),
+          action(2, 'touch', selector('by_id', 'confirm'))], aBefore, aAfter, 3, ['页面已切换']);
+        const b = caseRecord('PAIR-B', [action(0, 'input', selector('by_id', 'filter_field'), { text: 'private-input-value' }),
+          action(1, 'touch', selector('by_text', 'private-predicate-text')), presence, property,
+          action(4, 'get_component_property', selector('by_id', 'token:private-query-key'), { property: 'text', value: 'private-query-value' })], bBefore, bAfter, 2,
           ['控件树报告的页面路径不同，未逐项对比控件']);
 
         const failed = write(`${toolDir}/STOP/failures/step-1.png`, 'failed action');
         const unregistered = write(`${toolDir}/STOP/screenshot.png`, 'unregistered image', false);
-        const failedStep = step(1, 'touch', 'action', { status: 'failed', failure: { domain: 'selector', code: 'selector.not_found' } },
-          [{ kind: 'screenshot', path: 'step-1.png', sha256: failed.sha256 }]);
+        const failedStep = { ...step(1, 'touch', 'action', { status: 'failed', failure: { domain: 'selector', code: 'selector.not_found' } },
+          [{ kind: 'screenshot', path: 'step-1.png', sha256: failed.sha256 }]), selector: selector('by_id', 'record_123456789') };
         const stop = caseRecord('STOP', [action(0, 'touch'), failedStep, step(2, 'wait_for', 'assertion', {
           status: 'blocked', cause: { type: 'prior_step', step_index: 1 },
-        }), step(3, 'touch', 'action', { status: 'blocked', cause: { type: 'prior_step', step_index: 1 } })],
+        }), { ...step(3, 'touch', 'action', { status: 'blocked', cause: { type: 'prior_step', step_index: 1 } }),
+          selector: selector('by_id', 'planned_only_target') }],
         [], [unregistered.path], 4, ['无变化']);
         const early = { id: 'request_device_native', details: '设备操作前拒绝', structured: { request_device_case: { tc_id: 'EARLY' } } };
         const unknownScreen = write(`${toolDir}/UNKNOWN/screenshot.png`, 'screen without a verified step');
@@ -138,14 +146,16 @@ export function runAll() {
         const fromA = view.slice(view.indexOf('PAIR-A 原件目录'), view.indexOf('PAIR-B 原件目录'));
         const fromB = view.slice(view.indexOf('PAIR-B 原件目录'), view.indexOf('STOP 原件目录'));
         const stopped = view.slice(view.indexOf('STOP 原件目录'), view.indexOf('EARLY 缺'));
-        assert.match(fromA, /PAIR-A\/\n[\s\S]*无原生断言，原生核验无结论[\s\S]*touch 已执行 #\/steps\/0、#\/steps\/2。wait 计时结束 #\/steps\/1/u);
+        assert.match(fromA, /无原生断言，原生核验无结论\n#\/steps\/0 touch by_id=first_option 已执行\n#\/steps\/1 wait 计时结束\n#\/steps\/2 touch by_id=confirm 已执行/u);
         assert.match(fromA, /步骤原件 case-result\.json \*、before-action\/request-steps\.json \*、request-steps\.json \*/u);
         assert.match(fromA, /前屏（第 3 步前） before-screenshot\.png \*、before-ui-dump\.json \*。末次计划操作 touch case-result\.json#\/steps\/2（已执行）\n末屏（该操作后结束） screenshot\.png \*、ui-dump\.json \*/u);
         assert.match(fromA, /原报告未区分页面路径不同与结构变化，无法可靠逐项对比/u);
-        assert.match(fromB, /wait_for 所写存在条件成立（enabled=true、selected=false） #\/steps\/2。读取控件属性 checked=true #\/steps\/3/u);
-        assert.match(fromB, /前屏（第 2 步前） before-screenshot\.png[^\n]*末次计划操作 touch case-result\.json#\/steps\/1（已执行）\n末屏（用例结束） screenshot\.png[^\n]*最后到达 get_component_property case-result\.json#\/steps\/3/u);
+        assert.match(fromB, /#\/steps\/0 input by_id=filter_field 已执行\n#\/steps\/1 touch by_text 已执行\n#\/steps\/2 wait_for by_id=option（条件 enabled=true、selected=false） 所写存在条件成立\n#\/steps\/3 读取控件属性 checked=true/u);
+        assert.match(fromB, /#\/steps\/4 读取控件属性 text（值见原生步骤）/u);
+        assert.doesNotMatch(view, /private-input-value|private-predicate-text|record_123456789|planned_only_target|private-query/u);
+        assert.match(fromB, /前屏（第 2 步前） before-screenshot\.png[^\n]*末次计划操作 touch case-result\.json#\/steps\/1（已执行）\n末屏（用例结束） screenshot\.png[^\n]*最后到达 get_component_property case-result\.json#\/steps\/4/u);
         assert.match(fromB, /控件树报告的页面路径不同，未逐项对比控件/u);
-        assert.match(stopped, /touch 失败（selector\.not_found） #\/steps\/1。wait_for 阻塞未执行 #\/steps\/2。touch 阻塞未执行 #\/steps\/3/u);
+        assert.match(stopped, /#\/steps\/1 touch 失败（selector\.not_found）\n#\/steps\/2 wait_for 阻塞未执行\n#\/steps\/3 touch 阻塞未执行/u);
         assert.match(stopped, /前屏（第 4 步前） （无可读截图）。末次计划操作 touch case-result\.json#\/steps\/3（未执行）\n末屏（用例结束） （无可读截图）。最后到达 touch case-result\.json#\/steps\/1（失败）/u);
         assert.match(stopped, /失败步骤原件 #\/steps\/1 failures\/step-1\.png \*/u);
         assert.match(view, /EARLY 缺可读的登记步骤原件及可核实的画面时点。 设备操作前拒绝/u);
@@ -175,6 +185,26 @@ export function runAll() {
         assert.match(reused, /前屏（第 2 步前） before-screenshot\.png \*/u);
         assert.equal(pathsIn(reused).get(aBefore[0]), true);
       } finally { fs.rmSync(projectRoot, { recursive: true, force: true }); }
+    },
+  }, {
+    name: 'one return expands each distinct target set once and points later tools to its first owner',
+    run() {
+      const first = ['src/b.ts', 'src/a.ts'];
+      const other = ['src/b.ts', 'src/c.ts'];
+      const tool = (invoke_id: string, operation: WorkUnitToolObservation['operation'], targets: string[]): WorkUnitToolObservation => ({
+        invoke_id, operation, executed: true, successful: true, detail: `${invoke_id} detail`, evidence: [],
+        binding: { targets, execution_sha256: invoke_id },
+      });
+      const view = renderToolEvidence([
+        tool('compile-first', 'compile', first), tool('ut-same', 'ut', [...first].reverse()),
+        tool('testing-other', 'testing', other), tool('ut-other', 'ut', [...other].reverse()),
+      ]);
+      assert.equal((view.match(/^受测目标$/gmu) ?? []).length, 2);
+      assert.match(view, /ut ut-same（执行通过）\nut-same detail\n受测目标同 compile-first/u);
+      assert.match(view, /ut ut-other（执行通过）\nut-other detail\n受测目标同 testing-other/u);
+      assert.deepEqual([...pathsIn(view.slice(0, view.indexOf('ut ut-same'))).keys()].sort(), [...first].sort());
+      assert.deepEqual([...pathsIn(view.slice(view.indexOf('testing testing-other'), view.indexOf('ut ut-other'))).keys()].sort(), [...other].sort());
+      assert.match(renderToolEvidence([tool('ut-alone', 'ut', first)]), /\n受测目标\n/u);
     },
   }, {
     name: 'a single observation stays directly usable and skipped or partial tools keep their actual reasons',
