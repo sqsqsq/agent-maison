@@ -1,6 +1,6 @@
 # Goal Mode 运行手册
 
-同一原请求持续到其真实终点。执行由一个协调器选择当前可做工作；原始请求、root/CU/request 的专用作者、真实检查和独立核验共用现有 run/owner/request 原件。有人/无人只改变运输和呈现。
+同一原请求持续到其真实终点。正式施工负责人决定授权内怎么推进，协调器发送受管工具及独立核验请求、交回原件并计算完成。原始请求、root/CU/request 的专用作者、真实检查和独立核验共用现有 run/owner/request 原件。有人在场可由前台统筹，业务写权和完成判定沿原请求执行。
 
 ## 入口与原件
 
@@ -26,9 +26,9 @@
 
 readCurrentDispositionInput 组装当前适用义务、真实工具结果和独立发现，resolveCurrentDisposition 是唯一处置。assess、NEXT、report、status、progress 与 Feature/CU/component/release 消费同一结果；瞬时 currentResults/disposition 可在本次调用透传，不另存第二完成状态。
 
-作者负责本单元授权内的设计细化、实现与测试输入，自行安排施工与适用检查。检查沿原作者的请求和写权执行，记录实际工具身份。正式报告、截图与独立核验由实际产生者交回，作者不能自签。
+正式施工由专用作者承担负责人职责，自行安排授权内的设计细化、实现、测试和调查。可请求当前候选的全部或局部独立核验，对已满足项给出有据异议，并按交回的实际结果决定后续。检查沿原请求及写权执行，正式报告、截图与独立判词由各自的实际产生者交回。[作者交回字段](../../skills/project/goal-mode/SKILL.md#唯一协调循环)
 
-首次适用反馈包含全部当时可判定问题。一个读取故障或环境缺口不遮住已有真实 repair；错误原文保留并成为 verify/wait 缺口。当前 unknown 不变时自然 WAITING、无新调用；具体 producer/对象条件恢复后只补受影响工具或独核，验证出的真实 must_fix 交原作者。
+有效结论、当前差距、原件位置和实际失败原因回到原负责人。一个读取故障或环境缺口只影响相关结果。负责人可以继续获准的工作，或在取得新依据后继续调查；无法推进时保留具体未完项和解除条件。交验覆盖适用的全部承诺，并复用当前仍有效的证据。
 
 独核读取前次公开结论、真实 diff/依赖、当前源与完整拒修原文。作者拒修是论据而非结案；新拒修补入实际材料并更换 subject，不重跑无影响工具/作者，旧请求保留。相同有效材料复用原独核，变化材料不得借历史 PASS。
 
@@ -36,7 +36,7 @@ readCurrentDispositionInput 组装当前适用义务、真实工具结果和独�
 
 设备执行使用最低 Hylyre 0.5.0，正式 trace schema 为 `0.4-p0`，`result_protocol` 为 `hylyre.step-outcome/1`。StepResult 从 `outcome.status` 读取状态；失败原因读取嵌套的 `outcome.failure`、`outcome.cause`、`outcome.reason`，选择器请求与实际解析分别读取 `selector.request`、`selector.resolution`。保留原 trace 与截图，不能把平面字段或工具退出码替代步骤验收。
 
-已有同候选真机原件时，独立方读回实际执行及截图，优先补取缺失观察。具名真机报告沿其原 `--request-file` 定位。
+已有同候选真机原件时，独立方按实际动作时点读回[执行及证据](../../skills/reference/device-testing-workflow-detail.md#执行及证据)，优先补取缺失观察。具名真机报告沿其原 `--request-file` 定位。
 
 普通重发先接原 active run。真实 no_progress_guard 表示可比验证已完成且验收无改善；旧重复报告、元数据变化、同条件重入不能购买新窗口。明确继续沿原 force-resume/force-takeover 与授权/owner/写保护处理；原未完用户截止不重置。
 
@@ -60,7 +60,7 @@ Feature/CU 需要适用义务和正式完成原件；部件还需其装配及正
 
 **交付报告与独立调用失败。** 每次 Goal 交回同时写 `goal-report.json` 与同源 `goal-report.md`。独立预期、设计对照或候选核验调用失败且尚未恢复时，状态文字、两份报告和首页给出同一句第一手原因：角色、invoke_id、退出码、调用诊断原文，以及设计稿是否已交回、施工作者是否已启动。
 
-**主会话接手与即席归属。** 框架自身故障使正式路径走不通时，按 [Goal Skill](../../skills/project/goal-mode/SKILL.md) 的接手条件处理：接手者不能签独立验收，结果落到需求目录并注明“未经独立核验”，原正式 run 保持未完成。`npm run adhoc-device-test -- … --owner-feature <已有需求或 CU>` 写进该单元 `testing/reports/adhoc-<时间>/` 并刷新首页；不点名仍进 `_adhoc`，运行器不猜当前需求。即席结果只供诊断，是否采信由同候选的独立方按包身份、步骤和断言判断。
+**主会话接手与即席归属。** 框架自身故障使正式路径走不通时，按 [Goal Skill](../../skills/project/goal-mode/SKILL.md) 的接手条件处理：接手者不能签独立验收，结果落到需求目录并注明“未经独立核验”，原正式 run 保持未完成。`npm run adhoc-device-test -- … --owner-feature <已有需求或 CU>` 写进该单元 `testing/reports/adhoc-<时间>/` 并刷新首页；不点名仍进 `_adhoc`，运行器不猜当前需求。即席结果供诊断。正式判词引用与受测对象绑定且已登记的原件。
 
 ## Adapter 与现场边界
 

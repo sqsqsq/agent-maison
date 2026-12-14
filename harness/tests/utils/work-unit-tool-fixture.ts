@@ -44,7 +44,8 @@ export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, i
     plan?: string; tests?: string[]; selection?: WorkUnitToolOperation; conclusiveFailure?: boolean; checks(original: string): object[];
   }, texts?: Record<string, string | Buffer>) {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId, authority?.plan ? [authority.plan] : authority?.tests);
-  const locator = path.relative(unit.root, path.join(workUnitToolDir(unit.root, unit.feature, unit.runId, operation, invokeId), 'actual.json')).split(path.sep).join('/');
+  const filename = operation === 'testing' && successful && typeof actual === 'string' ? 'ui-dump.json' : 'actual.json';
+  const locator = path.relative(unit.root, path.join(workUnitToolDir(unit.root, unit.feature, unit.runId, operation, invokeId), filename)).split(path.sep).join('/');
   const bytes = JSON.stringify(typeof actual === 'string' ? { observation: actual } : actual);
   write(path.join(unit.root, locator), bytes);
   const binding = readRequestExecutionInputs(unit.root, resolveProbeFrameworkRoot(unit.root), operation, targets);
@@ -58,9 +59,30 @@ export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, i
     evidence: [{ path: locator, sha256: digest(bytes) }, ...inputs], observations: [{ path: locator, sha256: digest(bytes) }], binding: { targets, execution_sha256: binding.sha256,
       ...(packageFile ? { artifacts: [{ path: packageFile, sha256: digest(fs.readFileSync(path.join(unit.root, packageFile))) }] } : {}) },
   };
-  if (authority) {
+  if (authority || operation === 'testing') {
     const report = path.posix.join(path.posix.dirname(locator), 'script-report.json');
-    const content = JSON.stringify({ checks: authority.checks(locator) });
+    const checks = (authority?.checks(locator) ?? []) as Array<{ id: string; status: string; affected_files?: string[];
+      structured?: { request_device_case?: { tc_id: string }; request_device_case_source?: { original: string }; request_device_screen_facts?: object } }>;
+    if (operation === 'testing' && successful && !checks.some(check => check.id === 'request_device_native')) {
+      checks.push({ id: 'request_device_native', status: 'PASS', affected_files: [locator,
+        ...Object.keys(texts ?? {}).map(name => path.posix.join(path.posix.dirname(locator), name))] });
+    }
+    for (const [index, check] of checks.entries()) {
+      if (operation !== 'testing' || check.id !== 'request_device_native' || check.status !== 'PASS'
+        || check.structured?.request_device_case_source || check.structured?.request_device_screen_facts) continue;
+      const tcId = check.structured?.request_device_case?.tc_id ?? `TC-${index + 1}`;
+      const caseOriginal = path.posix.join(path.posix.dirname(locator), `fixture-case-${index + 1}.json`);
+      const caseBytes = JSON.stringify({ id: tcId, steps: [] });
+      write(path.join(unit.root, caseOriginal), caseBytes);
+      const reference = { path: caseOriginal, sha256: digest(caseBytes) };
+      tool.evidence.push(reference);
+      tool.observations.push(reference);
+      const after = (check.affected_files ?? []).filter(file => ['ui-dump.json', 'ui-texts.txt', 'screenshot.png'].includes(path.posix.basename(file)));
+      check.affected_files = [...check.affected_files ?? [], caseOriginal];
+      check.structured = { ...check.structured, request_device_case: { tc_id: tcId },
+        request_device_case_source: { original: caseOriginal }, request_device_screen_facts: { after } };
+    }
+    const content = JSON.stringify({ checks });
     write(path.join(unit.root, report), content);
     tool.evidence.push({ path: report, sha256: digest(content) });
   }

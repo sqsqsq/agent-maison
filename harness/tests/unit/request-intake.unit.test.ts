@@ -7,7 +7,7 @@ import * as YAML from 'yaml';
 import { execFileSync, spawnSync } from 'child_process';
 import { fixture, facts, review } from './request-entry.unit.test';
 import { resolveDeliveryPolicy, readScopeUserControlSource, type DeliveryFacts } from '../../scripts/utils/execution-scope';
-import { designIntentHasToken, readRequestIntake, requestStartFromReflog } from '../../scripts/utils/request-intake';
+import { deliveryToolExclusions, designIntentHasToken, readRequestIntake, requestStartFromReflog } from '../../scripts/utils/request-intake';
 import { automaticRequestChecks, prepareAutomaticRequest, prepareDesignRequest, prepareDesignRequestWithSource, retainRequestFailures } from '../../scripts/utils/automatic-request';
 import { changeExtension } from '../../scripts/utils/extension-lifecycle';
 import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
@@ -115,6 +115,25 @@ function setupExistingFullReview(f: ReturnType<typeof fixture>) {
   };
 }
 const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Promise<void> }> = [
+  { name: '6766f16d direct compile refusals exclude compile without treating quoted text as authority', run: () => {
+    for (const requirement of ['跳过编译。', '请不要编译。', '本次禁止构建。']) {
+      assert.deepEqual(deliveryToolExclusions(requirement, undefined, true), ['compile']);
+    }
+    for (const requirement of ['提示文案写“不要编译”。', '如果不要编译，界面显示提示。', '不要编译结果里的时间戳。']) {
+      assert.deepEqual(deliveryToolExclusions(requirement, undefined, true), []);
+    }
+  } },
+  { name: '6766f16d delivery device restrictions refer to the device or its installed application', run: () => {
+    for (const requirement of ['不要替换现有图片。', '用户不安装证书时点下一步要提示。', '不要替换应用图标。', '保留用户已安装的证书。',
+      '不使用设备定位时，默认展示北京网点。', '用户使用设备定位前，须先获得用户授权。', '不要使用真机上的现有图片。']) {
+      assert(!deliveryToolExclusions(requirement, undefined, true).includes('testing'), requirement);
+    }
+    for (const requirement of ['保留现有安装。', '本次不要覆盖安装。', '请勿连接真机。', '不得替换当前应用包。', '是否覆盖安装等我确认。',
+      '不使用真机。', '不要使用设备。', '是否使用真机等我确认。', '请勿连接真机调试。', '本次不要操作测试机进行验证。', '使用真机前须等我确认。']) {
+      assert(deliveryToolExclusions(requirement, undefined, true).includes('testing'), requirement);
+    }
+    assert(!deliveryToolExclusions('只核验已装包 com.example.app，保留现有安装。', undefined, false).includes('testing'));
+  } },
   { name: 'external design preserves original scope identities and reuses one request before Goal routing', async run(f) {
     const s = setup(f);
     const plugin = 'design-story-example';

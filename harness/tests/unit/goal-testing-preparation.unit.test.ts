@@ -21,7 +21,8 @@ import { renderRequestDevicePlan } from '../../scripts/utils/derived-hylyre-plan
 import { readBuiltCandidateInstallationGrant } from '../../scripts/utils/request-intake';
 import { namedStepReportDir } from '../../scripts/utils/standalone-report-dir';
 import { authorChanges, authorToolTargets, captureWorkUnitCandidate, releasedToolTargets } from '../../scripts/utils/work-unit-completion';
-import { runWorkUnitTool, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
+import { prepareWorkUnitSelection, runWorkUnitTool, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
+import type * as Construction from '../../scripts/utils/work-unit-construction';
 import { createBlueprintReviewDesignFixture } from '../fixtures/blueprint-review-design';
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -266,6 +267,258 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
 
 export function runAll() {
   return runUnitCasesAsync([
+    ...(['built', 'failed', 'build-excluded', 'install-denied'] as const).map(scenario => ({
+      name: '6766f16d author self-check through the managed compile and testing entry: ' + scenario,
+      run: () => withDeviceTool(async f => {
+        for (const file of f.cuFiles) fs.rmSync(path.dirname(file), { recursive: true, force: true });
+        const design = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+        for (const view of design.design_views) for (const node of [...view.nodes ?? [], ...view.runtime_data_flows ?? []]) {
+          delete node.use_cases;
+          delete node.contracts;
+          const selected = node.acceptance?.criteria?.find((item: { id: string }) => item.id === 'AC-2');
+          node.acceptance = selected ? { criteria: [selected] } : undefined;
+        }
+        refreshBlueprintFingerprints(design);
+        fs.writeFileSync(f.blueprintFile, YAML.stringify(design));
+        const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+        f.write('framework.config.json', JSON.stringify({ ...config, architecture: {
+          outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }], module_inner_layers: ['shared'],
+          inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
+        } }));
+        const profile = 'framework/profiles/hmos-app';
+        f.write(profile + '/profile.yaml', 'name: hmos-app\nphases_disabled: []\ncapabilities:\n'
+          + '  device_test.run: {provider: native-request, severity: BLOCKER}\n'
+          + '  device_test.install: {provider: hdc_app, severity: BLOCKER}\npersonal_prerequisites: {}\n');
+        f.write(profile + '/harness/coding-host-rules.js', `
+const fs = require('node:fs'), path = require('node:path');
+exports.profileCodingHost = {...require('./coding-host-rules.ts').profileCodingHost, compileProject({projectRoot}) {
+  if (${JSON.stringify(scenario)} === 'failed') {
+    return {checks: [], execution: {executed: true, exitCode: 1, command: 'fixture compiler'}};
+  }
+  fs.copyFileSync(path.join(projectRoot, ${JSON.stringify(target)}), path.join(projectRoot, ${JSON.stringify(packagePath)}));
+  return {checks: [], execution: {executed: true, exitCode: 0, command: 'fixture compiler'}};
+}};
+`);
+        fs.appendFileSync(path.join(f.root, profile, 'harness/request-build-inputs.js'), `
+exports.readRequestCompileHap = root => ({
+  path: ${JSON.stringify(packagePath)}, module: 'ledger',
+  sha256: createHash('sha256').update(readFileSync(join(root, ${JSON.stringify(packagePath)}))).digest('hex')
+});
+`);
+        f.write(profile + '/harness/providers/native-request.js', `
+const assert = require('node:assert/strict'), { createHash } = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.runRequestTests = ctx => {
+  const report = JSON.parse(fs.readFileSync(ctx.request.managed_tool.compileReport, 'utf8'));
+  const artifact = report.execution_artifact;
+  const bytes = fs.readFileSync(path.join(ctx.projectRoot, artifact.path));
+  assert.equal(report.execution_inputs.sha256, ctx.executionInputs.sha256);
+  assert.equal(artifact.sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(bytes, fs.readFileSync(path.join(ctx.projectRoot, ${JSON.stringify(target)})));
+  ctx.executionArtifacts = [artifact];
+  const file = path.join(ctx.reportDir, 'native-trace.json');
+  fs.writeFileSync(file, JSON.stringify({observed: bytes.toString()}));
+  return {executed: true, total: 1, failed: 0, evidence_paths: [file], checks: []};
+};
+`);
+        clearFrameworkConfigCache();
+        const { feature, runId, runDir } = f.initial;
+        const manifest = loadGoalRunManifestFromRun(f.root, runId, { feature });
+        const control = ensureRunControl(runDir, runId);
+        const acquired = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'self-check-runner', pid: process.pid });
+        assert(acquired.ok);
+        const ledger = path.join(runDir, 'events.jsonl');
+        const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+        const read = observations.readIndependentRequestExpectations;
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
+          initial_state: '账页已打开', action: '重新打开', expected_result: '保留数值', close_condition: '重新打开仍显示原数值' }],
+          sources: [], interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+        const emit = (event: Record<string, unknown>) => fs.appendFileSync(ledger, JSON.stringify({ ts: new Date().toISOString(),
+          run_id: runId, ...event, owner_id: acquired.token.owner_id, owner_epoch: acquired.token.epoch }) + '\n');
+        const controller = new AbortController();
+        const handbacks: string[] = [];
+        let authors = 0;
+        let reachedVerifier = false;
+        try {
+          __testing_setInvokeAgent(async (launch, _cwd, options) => {
+            const id = options?.extraEnv?.MAISON_GOAL_ATTEMPT;
+            assert(id);
+            options?.beforeSpawn?.();
+            const author = !options?.readonlyInvocation;
+            if (author) authors++;
+            if (author && authors > 1) {
+              const results = (launch.stdin ?? '').split('你选择的正式自查已交回：\n')[1]?.split('\n读取实跑原件', 1)[0];
+              assert(results);
+              handbacks.push(results);
+            }
+            const reply = author ? { tools: [
+              ...(authors > 1 && scenario === 'built' ? [{ operation: 'compile' }] : []),
+              { operation: 'testing', device_plan: plan },
+            ] } : {};
+            const sid = author ? 'self-check-author' : 'self-check-verifier';
+            const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: {
+              type: 'agent_message', text: JSON.stringify(reply) } }, { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+            const phase = author ? 'work-unit-author' : 'work-unit-verifier';
+            fs.writeFileSync(path.join(runDir, 'phases', phase, id, 'agent-events.jsonl'), raw);
+            if (!author) {
+              reachedVerifier = true;
+              controller.abort();
+            }
+            return { exitCode: 0, stdout: raw, stderr: '', command: launch.label, completion_observed: true,
+              readonly_enforced: !author, provider_session_id: sid };
+          });
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(24_000)]);
+          const outcome = await new GoalPhaseRuntime({ executionControls: { signal } })
+            .constructWorkUnit(manifest, f.root, f.framework, acquired.token, emit);
+          const events = loadAuthoritativeEvents(ledger);
+          const starts = events.filter(event => event.type === 'harness_start' && event.invoke_id?.includes('-self-'));
+          const results = events.filter(event => event.type === 'harness_end' && event.invoke_id?.includes('-self-'))
+            .flatMap(event => event.work_unit_tool_result ? [event.work_unit_tool_result] : []);
+          assert.deepEqual(starts.map(event => event.phase), scenario === 'built' ? ['compile', 'testing']
+            : scenario === 'failed' ? ['compile'] : [], outcome.detail + '\n' + handbacks.join('\n'));
+          if (scenario === 'built') {
+            assert(reachedVerifier, outcome.detail);
+            assert.equal(authors, 2, 'the explicit selection of the same candidate reuses both outputs');
+            assert.equal(handbacks.length, 1);
+            assert(results.every(tool => tool.executed && tool.successful), JSON.stringify(results));
+            assert.deepEqual([...handbacks[0].matchAll(/^(compile|testing) (\S+)（([^）]+)）$/gm)].map(match => match.slice(1)), [
+              ['compile', results[0].invoke_id, '执行通过'],
+              ['testing', results[1].invoke_id, '执行原件已交回'],
+            ]);
+            const [compiled, tested] = results.map(tool => tool.binding?.artifacts?.[0]?.sha256);
+            assert(compiled);
+            assert.equal(tested, compiled);
+            assert.equal(starts[0].candidate_sha256, starts[1].candidate_sha256);
+          } else {
+            assert.equal(handbacks.length, 1, outcome.detail);
+            assert.match(handbacks[0], scenario === 'failed' ? /当前候选编译未通过.*compile-report\.json/
+              : scenario === 'build-excluded' ? /当前候选编译未执行：该操作不在本次核验范围/ : /该操作不在本次核验范围/);
+          }
+        } finally {
+          __testing_setInvokeAgent(null);
+          Object.assign(observations, { readIndependentRequestExpectations: read });
+        }
+      }, 'observed', '实现账目提交，重新打开仍保留数值。' + (scenario === 'build-excluded' ? '不要编译。'
+        : scenario === 'install-denied' ? '禁止覆盖安装。' : '')),
+    })),
+    { name: '6766f16d an explicit device verification stays unverified when the profile has no provider', run: () => withDeviceTool(async f => {
+      const manifest = loadGoalRunManifestFromRun(f.root, f.runId, { feature: f.feature });
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const read = observations.readIndependentRequestExpectations;
+      const prompts: string[] = [];
+      const emit = (event: Record<string, unknown>) => fs.appendFileSync(f.ledger, JSON.stringify({ ts: new Date().toISOString(),
+        run_id: f.runId, ...event, owner_id: f.owner.owner_id, owner_epoch: f.owner.epoch }) + '\n');
+      Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
+        initial_state: '已装账目应用', action: '打开账页', expected_result: '看到余额 42', close_condition: '已装应用账页显示 42' }],
+        sources: [], interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+      try {
+        __testing_setInvokeAgent(async (launch, _cwd, options) => {
+          assert(options?.readonlyInvocation);
+          const id = options.extraEnv?.MAISON_GOAL_ATTEMPT;
+          assert(id);
+          prompts.push(launch.stdin ?? '');
+          const sid = 'independent-' + id;
+          const reply = { results: [{ expectation: 0, status: 'satisfied', actual: '源码常量为 42', evidence: [target + '#L1'] }] };
+          const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(reply) } },
+            { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          options.beforeSpawn?.();
+          fs.writeFileSync(path.join(f.runDir, 'phases', 'work-unit-verifier', id, 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: launch.label, completion_observed: true, readonly_enforced: true, provider_session_id: sid };
+        });
+        const outcome = await new GoalPhaseRuntime({}).constructWorkUnit(manifest, f.root, f.framework, f.owner, emit);
+        assert.equal(outcome.status, 'wait', outcome.detail);
+        assert.match(outcome.detail, /当前 profile 未提供可执行的真机能力/);
+        assert(prompts.some(prompt => prompt.includes('当前 profile 未提供可执行的真机能力')));
+        assert(!loadAuthoritativeEvents(f.ledger).some(event => event.type === 'harness_start' && event.phase === 'testing'));
+      } finally {
+        __testing_setInvokeAgent(null);
+        Object.assign(observations, { readIndependentRequestExpectations: read });
+      }
+    }, 'unavailable', '只核验已安装对象 com.example.ledger。设备序列号：fixture-device。', true) },
+    ...([
+      ['optional', '原请求要求提交账目，重启后账页显示新余额。', 'observed', true],
+      ['unit-only', '原请求要求提交账目。仅授权 UT。', 'observed', false],
+      ['device-excluded', '原请求要求提交账目。明确排除真机。', 'observed', false],
+      ['no-device-provider', '原请求要求提交账目，重启后账页显示新余额。', 'unavailable', false],
+    ] as const).map(([variant, original, provider, deviceAllowed]) => ({
+      name: '6766f16d normal delivery chooses testing by original authority and signs from current design: ' + variant,
+      run: () => withDeviceTool(async f => {
+        for (const file of f.cuFiles) fs.rmSync(path.dirname(file), { recursive: true, force: true });
+        type Criterion = { id: string; ut_layer: string; device_focus?: string; ut_focus?: string };
+        type DesignTarget = { acceptance?: { criteria?: Criterion[] }; contracts?: unknown; use_cases?: unknown };
+        const design = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8')) as { design_views: Array<{ nodes?: DesignTarget[]; runtime_data_flows?: DesignTarget[] }> };
+        let criterion: Criterion | undefined;
+        for (const view of design.design_views) for (const node of [...view.nodes ?? [], ...view.runtime_data_flows ?? []]) {
+          delete node.use_cases;
+          delete node.contracts;
+          const selected = node.acceptance?.criteria?.find(item => item.id === 'AC-2');
+          node.acceptance = selected ? { criteria: [selected] } : undefined;
+          if (selected) criterion = selected;
+        }
+        assert(criterion);
+        const deviceCriterion = { ...criterion };
+        criterion.ut_layer = 'unit';
+        criterion.ut_focus = '提交后的数值';
+        delete criterion.device_focus;
+        const writeDesign = () => {
+          refreshBlueprintFingerprints(design);
+          fs.writeFileSync(f.blueprintFile, YAML.stringify(design));
+        };
+        writeDesign();
+        const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+        f.write('framework.config.json', JSON.stringify({ ...config, architecture: {
+          outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }], module_inner_layers: ['shared'],
+          inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
+        } }));
+        clearFrameworkConfigCache();
+        const { feature, runId, runDir } = f.initial;
+        const manifest = loadGoalRunManifestFromRun(f.root, runId, { feature });
+        const control = ensureRunControl(runDir, runId);
+        const acquired = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'delivery-tools', pid: process.pid });
+        assert(acquired.ok);
+        const ledger = path.join(runDir, 'events.jsonl');
+        const events = () => loadAuthoritativeEvents(ledger);
+        const emit = (event: Record<string, unknown>) => {
+          fs.appendFileSync(ledger, JSON.stringify({ ts: new Date().toISOString(), run_id: runId, ...event,
+            owner_id: acquired.token.owner_id, owner_epoch: acquired.token.epoch }) + '\n');
+        };
+        const construction = require('../../scripts/utils/work-unit-construction') as typeof Construction;
+        const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+        const previousConstruct = construction.runWorkUnitConstruction, previousRead = observations.readIndependentRequestExpectations;
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
+          initial_state: '账页已打开', action: '提交账目并重新打开', expected_result: '账页显示新余额', close_condition: '重新打开看到余额 42' }],
+          sources: [], interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+        Object.assign(construction, { runWorkUnitConstruction: async (options: Parameters<typeof previousConstruct>[0]) => {
+          assert.equal(options.allowedTools?.includes('testing'), deviceAllowed);
+          const required = options.requestedTools;
+          assert.equal(typeof required, 'function');
+          if (typeof required !== 'function') throw new Error('Expected live tool requirements');
+          assert(!required().includes('testing'), 'there is no device acceptance in the original design');
+          if (deviceAllowed) {
+            const optional = await options.runTool({ operation: 'testing', device_plan: plan }, captureWorkUnitCandidate(f.root, feature, runId), 'optional-device', []);
+            assert(optional.executed && optional.successful, optional.detail);
+            assert.deepEqual(acceptanceStatus(f.root, optional), {});
+          }
+          Object.assign(criterion!, deviceCriterion);
+          delete criterion!.ut_focus;
+          writeDesign();
+          assert.equal(required().includes('testing'), deviceAllowed, 'the same construction reads the current formal blueprint');
+          const tool = { operation: 'testing' as const, device_plan: plan.map(row => ({ ...row, name: '修订后核验' })) };
+          const revised = await options.runTool(tool, captureWorkUnitCandidate(f.root, feature, runId), 'revised-device', []);
+          assert.equal(revised.executed, deviceAllowed, revised.detail);
+          assert.deepEqual(acceptanceStatus(f.root, revised), deviceAllowed ? { 'AC-2': 'PASS' } : {});
+          assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'testing').length, deviceAllowed ? 2 : 0);
+          return { status: 'wait', detail: 'fixture complete' };
+        } });
+        try {
+          const outcome = await new GoalPhaseRuntime({}).constructWorkUnit(manifest, f.root, f.framework, acquired.token, emit);
+          assert.equal(outcome.detail, 'fixture complete');
+        } finally {
+          Object.assign(construction, { runWorkUnitConstruction: previousConstruct });
+          Object.assign(observations, { readIndependentRequestExpectations: previousRead });
+        }
+      }, provider, original),
+    })),
     { name: 'the original testing-only request must explicitly authorize covering the scoped candidate and cannot gain it on rejoin', run: () => withDeviceTool(async f => {
       const bundle = 'com.example.ledger';
       const target = `\n应用包名：${bundle}\n设备序列号：fixture-device`;
@@ -455,14 +708,20 @@ exports.profileCodingHost = {...real, compileProject() {
         + (scenario === 'main-hap-only' ? '只允许主 HAP，不安装测试 HAP。' : '')), 'built', ['ut']),
     })),
     { name: 'managed device testing publishes valid cases and a genuine failure around an invalid case', run: () => withDeviceTool(async f => {
+      const reset = [{ stop_app: { bundle: 'com.example.ledger' } },
+        { start_app: { bundle: 'com.example.ledger', page_name: 'EntryAbility', params: '--ps fixture sample' } }];
       const selected = [1, 2, 3, 4].map(number => ({ ...plan[0], id: `TC-${number}`, name: `Ledger case ${number}`,
-        steps: [{ back: {} }, { get_component_property: { target: { by_id: 'ledger_total' }, property: 'text' } }, { wait_for: { by_id: 'balance_42' } }] }));
+        steps: [...(number === 4 ? reset : []), { back: {} }, { get_component_property: { target: { by_id: 'ledger_total' }, property: 'text' } }, { wait_for: { by_id: 'balance_42' } }] }));
+      const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+      f.write('framework.config.json', JSON.stringify({ ...config, tools: { hylyre: { bundle_abilities: { 'com.example.ledger': 'EntryAbility' } } } }));
+      clearFrameworkConfigCache();
       f.write('framework/profiles/hmos-app/harness/providers/native-request.js', `
 const fs = require('node:fs'), path = require('node:path');
 const native = require('./device-test-run.ts'), profile = require('./device-test-request.ts');
 const fingerprint = require('../build-fingerprint.ts'), hdc = require('../hdc-runner.ts'), spawn = require('../hylyre-spawn.ts');
 const gate = require('../../../../harness/scripts/utils/device-readiness-gate.ts');
-exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests', 'readRequestDeviceResetIdentity']};
+exports.readRequestDeviceResetIdentity = native.readRequestDeviceResetIdentity;
 exports.runRequestTests = context => {
   const serial = 'fixture-device';
   gate.selectDeviceExecutionTarget = () => ({target: {serial}, env: {HARNESS_HDC_TARGET: serial}});
@@ -474,13 +733,14 @@ exports.runRequestTests = context => {
   native.runHylyreDeviceTest = options => {
     const which = path.basename(options.reportDir);
     const signed = JSON.parse(fs.readFileSync(options.stepsFilePath, 'utf8'));
+    require('node:assert/strict').equal(options.hypiumPageName, 'EntryAbility');
     const rows = signed.map((step, index) => {
       const [kind] = Object.keys(step);
       const role = kind === 'wait_for' ? 'assertion' : 'action';
       const value = kind === 'get_component_property' ? step[kind].target.by_id : which === 'case-3' ? 'wrong_target' : step[kind].by_id;
       const selected = {id: value};
       const typed = { index, kind, role, duration_ms: 25, device_session: true, diagnostic: null, artifacts: [], extensions: {},
-        selector: kind === 'back' ? null : {request: request('by_id', value), resolution: resolution('unique', 1, selected)},
+        selector: ['back', 'wait', 'stop_app', 'start_app'].includes(kind) ? null : {request: request('by_id', value), resolution: resolution('unique', 1, selected)},
         outcome: {status: 'passed', observation: role === 'action' ? {kind: 'action', operation: kind, performed: true, facts: {}}
           : {kind: 'assertion', assertion_type: 'presence', matched: true, facts: {expected_present: true, observed_present: true}}} };
       if (which === 'case-2' && index === 1) {
@@ -499,7 +759,7 @@ exports.runRequestTests = context => {
       return {index, step, step_result: typed};
     });
     const exitCode = which === 'case-2' ? 1 : 0;
-    const stdout = JSON.stringify({result_protocol: 'hylyre.step-outcome/1', total: 3, executed: exitCode ? 2 : 3, results: rows});
+    const stdout = JSON.stringify({result_protocol: 'hylyre.step-outcome/1', total: rows.length, executed: exitCode ? 2 : rows.length, results: rows});
     const logPath = path.join(options.reportDir, 'device-test-run.log');
     fs.writeFileSync(logPath, stdout);
     return {executed: true, exitCode, logPath, stdout};
@@ -514,12 +774,19 @@ exports.runRequestTests = context => {
   return profile.runRequestTests(context);
 };
 `);
-      const result = await f.execute({ tool: { operation: 'testing', device_plan: selected } });
+      const rejected = { ...selected[0], id: 'TC-EX-6', steps: [{ shell: {} }, ...selected[0].steps] };
+      const prepared = prepareWorkUnitSelection(f.root, { operation: 'testing', device_plan: [rejected, ...selected] }, f.framework,
+        undefined, 'com.example.ledger');
+      assert.match(prepared.problems.join('\n'), /TC-EX-6[^\n]*用例 id[^\n]*shell/);
+      assert.deepEqual(prepared.runnable?.device_plan, selected);
+      const result = await f.execute({ tool: prepared.runnable! });
       assert(result.executed && result.binding, result.detail);
       assert(!result.successful && !result.conclusive_failure);
       const report = result.evidence.find(row => row.path.endsWith('/script-report.json'))!;
       const document = JSON.parse(fs.readFileSync(path.join(f.root, report.path), 'utf8'));
       const native = document.checks.filter((check: { id: string }) => check.id === 'request_device_native');
+      assert.deepEqual(native.map((check: { structured: { request_device_case: { tc_id: string } } }) => check.structured.request_device_case.tc_id),
+        selected.map(item => item.id));
       assert.equal(document.summary.verdict, 'FAIL', 'the real failed case remains a failure');
       assert.equal(document.checks.find((check: { id: string }) => check.id === 'request_test_execution')?.status, 'SKIP');
       assert.deepEqual(native.map((check: { status: string }) => check.status), ['PASS', 'FAIL', 'SKIP', 'PASS'], JSON.stringify(native));

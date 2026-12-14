@@ -31,11 +31,18 @@ Enforcement: `skills/project/goal-mode/SKILL.md`, `skills/reference/goal-mode-op
 - **THEN** the goal-mode flow SHALL use it directly and MUST NOT construct a competing requested adapter or ask `setup.adapter`
 
 ### Requirement: Goal mode runs the shared assessment loop
-The goal-mode skill SHALL repeatedly consume `assess@1`, enforce driver authorization, execute one recommended feature skill, and reassess until reconciled or fused. It MUST NOT maintain an independent next-phase decision table. Enforcement SHALL be defined in `skills/goal/goal-mode/SKILL.md` and `harness/scripts/assess.ts`.
+The goal-mode skill SHALL use the canonical attended or unattended entry. `assess`, NEXT and status SHALL expose the same current work-unit disposition. The host SHALL use the issued command for execution or continuation. In formal construction, the authorized author SHALL choose how to proceed from the returned evidence, and the runtime SHALL enforce the original request and completion conditions.
 
-#### Scenario: Assessment recommends an authorized phase
-- **WHEN** goal mode is active, the recommendation is qualified, and authorization covers the phase
-- **THEN** the skill SHALL execute that phase once and return to assess
+Enforcement: `skills/project/goal-mode/SKILL.md`, `harness/scripts/goal-mode-entry.ts`, `harness/scripts/assess.ts`, `harness/scripts/utils/work-unit-construction.ts`
+
+#### Scenario: The attended host receives an authorized request
+- **WHEN** NEXT returns an issued execution request for the active run
+- **THEN** the host SHALL use its execution command and relay continuation through the same run
+
+#### Scenario: The user corrects a delivered request
+
+- **WHEN** the user supplies a correction after delivery
+- **THEN** the entry SHALL retain the old result and its effective rulings and direct the correction to a new request for the changed scope
 
 ### Requirement: Goal mode exposes two user-facing run modes
 
@@ -59,11 +66,11 @@ Enforcement: `skills/project/goal-mode/SKILL.md`, `skills/reference/goal-mode-op
 - **THEN** it MUST fail before owner CAS and MUST NOT write a run-mode event
 
 ### Requirement: In-session autonomous phases use isolated context
-An autonomous in-session goal SHALL execute each phase in a fresh phase-scoped context and return only structured outcome/evidence to the thin driver. Adapters without declared context isolation SHALL fall back to manual harness+assess.
+The heading identifies the historical phase path. Current attended construction SHALL use a dedicated author context per work unit, with an independent context for formal verification. The main session MAY coordinate and relay user input within the granted scope. The runtime SHALL retain the issued writer and its authorization boundary.
 
-#### Scenario: Adapter lacks phase isolation
-- **WHEN** someone-present mode is requested on an adapter without in-session phase isolation
-- **THEN** the framework SHALL use manual harness+assess and explain the effective behavior without exposing internal tier terminology
+#### Scenario: The exact author session can no longer resume
+- **WHEN** the prior author has ended and the issued author session cannot resume
+- **THEN** the runtime SHALL reconstruct the dedicated unit context from the original request, current work and valid feedback, preserving independent verification
 
 ### Requirement: In-session execution writes canonical goal evidence
 

@@ -15,6 +15,7 @@ import {
 } from './hylyre-planned-step-keys';
 import { validatePlannedStepObject } from './hylyre-planned-step-lint';
 import { normalizePlannedSteps } from './planned-step-normalizer';
+import { deviceTestCaseIds } from './device-test-case-kernel';
 
 type NavigationCase = { tc_id: string; precondition: string; expected: string };
 
@@ -37,12 +38,7 @@ export function extractTcIdsFromPlanTable(planMd: string): string[] {
   const ids = new Set<string>();
   for (const row of t.rows) {
     const cell = row[col] || '';
-    const found = cell.match(/TC-\d+/gi);
-    if (found) {
-      for (const x of found) {
-        ids.add(x.toUpperCase());
-      }
-    }
+    for (const id of deviceTestCaseIds(cell)) ids.add(id);
   }
   return [...ids];
 }
@@ -86,21 +82,19 @@ export function isPlaceholderDerivedPlan(mdContent: string): boolean {
   return false;
 }
 
-function normalizeTcToken(s: string): string {
-  const m = String(s).trim().match(/TC-\d+/i);
-  return m ? m[0].toUpperCase() : String(s).trim().toUpperCase();
+export function normalizeTcToken(s: string): string {
+  return deviceTestCaseIds(s)[0] ?? s.trim().toUpperCase();
 }
 
 function coerceTcIdList(raw: unknown): string[] {
   if (raw == null) return [];
   if (Array.isArray(raw)) {
-    return raw.map(x => normalizeTcToken(String(x))).filter(x => /^TC-\d+$/i.test(x));
+    return raw.flatMap(x => deviceTestCaseIds(String(x)).slice(0, 1));
   }
   if (typeof raw === 'string') {
     return raw
       .split(/[\s,;]+/u)
-      .map(normalizeTcToken)
-      .filter(x => /^TC-\d+$/i.test(x));
+      .flatMap(token => deviceTestCaseIds(token).slice(0, 1));
   }
   return [];
 }
@@ -272,10 +266,10 @@ export function extractDerivedPlanCases(planMd: string): DerivedPlanCaseRow[] {
   const out: DerivedPlanCaseRow[] = [];
   for (const row of t.rows) {
     const tcRaw = (iId >= 0 ? row[iId] : row[0] || '').trim();
-    const m = tcRaw.match(/TC-\d+/i);
-    if (!m) continue;
+    const id = deviceTestCaseIds(tcRaw)[0];
+    if (!id) continue;
     out.push({
-      tc_id: m[0].toUpperCase(),
+      tc_id: id,
       name: (iName >= 0 ? row[iName] : '').trim(),
       precondition: (iPre >= 0 ? row[iPre] : '').trim(),
       steps_raw: (iSteps >= 0 ? row[iSteps] : '').trim(),
@@ -421,7 +415,11 @@ export interface HylyreResetIdentity {
   page_name: string;
 }
 
+type ResetIdentitySource = HylyreResetIdentity | null | (() => HylyreResetIdentity | null);
+
 const LIFECYCLE_STEP_ROOTS = new Set(['start_app', 'stop_app']);
+// Hylyre's _apply_start_app_block reads only these fields.
+const START_APP_FIELDS = ['bundle', 'page_name', 'params', 'wait_time'];
 const QUERY_ONLY_STEP_KINDS = new Set(['current_app', 'has_app', 'get_component_property']);
 
 function singleRootOf(step: Record<string, unknown> | undefined): string {
@@ -432,15 +430,16 @@ function singleRootOf(step: Record<string, unknown> | undefined): string {
 
 /**
  * plan b3d7e5a1 T4（STEP-003）：case 首部受限复位前奏。
- * 判据只有一条：index 0 才可为 stop_app、index 1 才可为 start_app（且 index 0 必须是 stop_app），
+ * 位置规则：index 0 才可为 stop_app、index 1 才可为 start_app（且 index 0 必须是 stop_app），
  * 其它任何位置出现 start_app/stop_app 根键即 BLOCKER——由此保证前奏成对、至多一组、只在首部。
  * 前奏在场时 bundle/page_name 必须逐字等于 harness 预启身份；身份不可解析 → BLOCKER 而不是放行。
+ * start_app 只接受执行器读取的字段，非空 params 必须符合受管格式。
  * `forbidStartApp:true` 是即席语义：harness 冷重启负责复位，steps 内 start_app 一律禁止。
  */
 function lintResetPreamble(
   steps: Record<string, unknown>[],
   tcId: string,
-  opts: { forbidStartApp: boolean; resetIdentity?: HylyreResetIdentity | null },
+  opts: { forbidStartApp: boolean; resetIdentity?: ResetIdentitySource },
 ): StepLintViolation[] {
   const out: StepLintViolation[] = [];
   const push = (message: string, suggested_fix: string): void => {
@@ -456,7 +455,7 @@ function lintResetPreamble(
   }
   const PREAMBLE_FIX =
     '复位只允许 case 首部恰好一组：{"stop_app":{"bundle":B}}; {"start_app":{"bundle":B,"page_name":P}}' +
-    '（B/P 见 derive hint 的 reset_preamble），其它位置删除该步骤';
+    '（B/P 见 derive hint 的 reset_preamble）。修正身份时，start_app 中已有的合法 params 可以保留，非空时只接受一组 --ps 键 值。其它位置删除该步骤。';
   const hasPreamble = singleRootOf(steps[0]) === 'stop_app';
   steps.forEach((step, index) => {
     const root = singleRootOf(step);
@@ -474,7 +473,21 @@ function lintResetPreamble(
     push('stop_app 必须被紧邻的 start_app 闭合（stop_app→start_app 成对），不能单独出现。', PREAMBLE_FIX);
     return out;
   }
-  const identity = opts.resetIdentity;
+  const rawStart = steps[1]!.start_app;
+  const start = rawStart && typeof rawStart === 'object' && !Array.isArray(rawStart)
+    ? rawStart as Record<string, unknown> : undefined;
+  const unknownFields = Object.keys(start ?? {}).filter(field => !START_APP_FIELDS.includes(field));
+  if (unknownFields.length) {
+    push(
+      `start_app 含 Hylyre 不支持的字段 ${JSON.stringify(unknownFields)}；仅支持 ${START_APP_FIELDS.join(', ')}。`,
+      '（移除不支持的字段；如需传启动参数，使用 params）',
+    );
+  }
+  const params = start?.params;
+  if (params !== undefined && params !== '' && (typeof params !== 'string' || !FIXTURE_PARAMS.test(params))) {
+    push('start_app.params 只允许一组 --ps 键 值，键和值必须符合固定字符串格式。', '（省略 params 或改为一组合法的 --ps 键 值）');
+  }
+  const identity = typeof opts.resetIdentity === 'function' ? opts.resetIdentity() : opts.resetIdentity;
   if (!identity) {
     push(
       '无法解析 harness 预启身份（安装候选 bundleName / tools.hylyre.hypium_page_name 或 entry mainElement），复位前奏不可验证：修复身份来源或删除前奏。',
@@ -483,7 +496,6 @@ function lintResetPreamble(
     return out;
   }
   const stop = steps[0]!.stop_app as Record<string, unknown> | undefined;
-  const start = steps[1]!.start_app as Record<string, unknown> | undefined;
   const problems: string[] = [];
   if (stop?.bundle !== identity.bundle) problems.push(`stop_app.bundle=${JSON.stringify(stop?.bundle ?? null)} ≠ ${identity.bundle}`);
   if (start?.bundle !== identity.bundle) problems.push(`start_app.bundle=${JSON.stringify(start?.bundle ?? null)} ≠ ${identity.bundle}`);
@@ -559,7 +571,7 @@ export type LintHylyrePlanOptions = {
   /** true = 即席语义：steps 内 start_app 一律禁止；默认 false = 正式路径的受限复位前奏（plan b3d7e5a1 T4） */
   forbidStartApp?: boolean;
   /** 正式路径：harness 预启同源身份；前奏在场而身份为 null → BLOCKER */
-  resetIdentity?: HylyreResetIdentity | null;
+  resetIdentity?: ResetIdentitySource;
   canonicalTouch?: boolean;
   /** When false, STEP-005 backtick is WARN only (post-normalize retry path). */
   backtickBlocker?: boolean;
@@ -1032,19 +1044,38 @@ export function renderRequestDevicePlan(cases: readonly RequestDeviceCase[]): st
 }
 
 /** The request plan's own parse and step checks, shared by the device entry and the runner's pre-flight. */
-export function requestDevicePlanProblems(plan: string): string[] {
-  const lint = lintHylyrePlanMarkdown(plan, undefined, { forbidStartApp: true, canonicalTouch: true });
-  if (!lint.ok) return ['request test_plan invalid: ' + JSON.stringify([
+export function requestDevicePlanProblems(plan: string, resetIdentity?: ResetIdentitySource): string[] {
+  let identity: HylyreResetIdentity | null | undefined;
+  const resolveIdentity = typeof resetIdentity !== 'function' ? resetIdentity : () => {
+    if (identity === undefined) identity = resetIdentity();
+    return identity;
+  };
+  const lint = lintHylyrePlanMarkdown(plan, undefined, { resetIdentity: resolveIdentity, canonicalTouch: true });
+  const problems: string[] = [];
+  if (!lint.ok) problems.push('request test_plan invalid: ' + JSON.stringify([
     ...lint.violations.filter(item => item.severity === 'BLOCKER'), ...lint.nav.violations,
-  ])];
+  ]));
   const rows = extractDerivedPlanCases(plan);
-  if (!rows.length || new Set(rows.map(row => row.tc_id)).size !== rows.length || rows.some(row => !row.expected.trim())) {
-    return ['request plan needs unique test cases with explicit expected results'];
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { tc_id } of rows) {
+    if (seen.has(tc_id)) duplicates.add(tc_id);
+    seen.add(tc_id);
   }
-  return rows.flatMap(row => {
+  if (duplicates.size) problems.push(`用例编号重复：${[...duplicates].join('、')}`);
+  if (!rows.length || rows.some(row => !row.expected.trim())) {
+    problems.push('用例清单需要至少一条用例，每条都要写明预期结果');
+  }
+  for (const row of rows) {
     const parsed = parsePlannedStepsFromCell(row.steps_raw);
-    if (!parsed.ok || !parsed.steps.length) return [`invalid executable steps: ${row.tc_id}${parsed.ok ? '' : `: ${parsed.error}`}`];
-    return parsed.steps.some(step => ['wait_for', 'wait_gone', 'assert_toast'].some(key => key in step
-      || (step.action as { type?: string } | undefined)?.type === key)) ? [] : [`request case needs a native assertion: ${row.tc_id}`];
-  });
+    if (!parsed.ok) continue; // The navigation lint already reported the raw JSON parse error.
+    if (!parsed.steps.length) {
+      problems.push(`invalid executable steps: ${row.tc_id}`);
+    } else if (!parsed.steps.some(step => ['wait_for', 'wait_gone', 'assert_toast'].some(key => key in step
+      || (step.action as { type?: string } | undefined)?.type === key))) {
+      problems.push(`request case needs a native assertion: ${row.tc_id}`);
+    }
+  }
+  // The request resolver and the device provider read the first diagnostic.
+  return problems.length ? [problems.join('\n')] : [];
 }

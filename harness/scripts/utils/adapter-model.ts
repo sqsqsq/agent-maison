@@ -101,8 +101,10 @@ export function parseDshConfiguration(text: string): any[] {
   if (!Array.isArray(value)) throw modelSelectionWait('DSH 配置不是原生 entry list');
   return value;
 }
-export function dshEntries(entries: any[]): any[] {
-  return entries.flatMap(entry => [entry, ...(entry.group && Array.isArray(entry.config) ? dshEntries(entry.config) : [])]);
+export function dshEntries(entries: any[], activeOnly = false): any[] {
+  return entries.flatMap(entry => activeOnly && entry.disabled === true ? [] : [
+    entry, ...(entry.group && Array.isArray(entry.config) ? dshEntries(entry.config, activeOnly) : []),
+  ]);
 }
 export function dshModelSource(pin: AdapterModelPin, env: NodeJS.ProcessEnv = process.env): string {
   if (pin.config_source) return pin.config_source;
@@ -715,14 +717,40 @@ export function modelMismatchInEvents(adapter: string, binding: string | undefin
   return undefined;
 }
 
+// Alternate entry IDs can introduce the same native action surfaces from user config.
+const DSH_READONLY_ACTION_PLUGINS = /^@deepseek-ai\/dsh-(?:tool-(?:bash|pwsh|terminal|jobs|workflow|web|exec-host|goal|schedule|document|workspace-dependencies|str-replace-editor|executor-ptc|registry-ptc)(?:-persistent)?|workflow-ptc|ptc-runtime(?:-node)?|plugin-manager\/tools|mcp-(?:client|manager|resources)|computer-use)(?:\/|$)/;
+
+function verifyDshReadonlyConfig(entries: ReturnType<typeof dshEntries>): string | undefined {
+  const permission = entries.find(row => row.id === 'permission');
+  const preset = permission?.config?.presets?.['read-only'];
+  if (permission?.config?.defaultPreset !== 'read-only'
+    || preset?.sandbox !== 'read-only' || preset?.approval !== 'never') return 'DSH 视觉只读权限补丁未生效';
+
+  if (entries.find(row => row.id === 'sandbox-policy')?.config?.mode !== 'read-only'
+    || entries.find(row => row.id === 'approval')?.config?.policy !== 'never') return 'DSH 最终 sandbox/approval 设置与只读边界不同';
+
+  const unsafe = entries.find(row => DSH_READONLY_ACTION_PLUGINS.test(row.name)
+    || row.name === '@deepseek-ai/dsh-tool-fs' && (row.config?.write !== false || row.config?.edit !== false || row.config?.applyPatch !== false));
+  if (unsafe) return `DSH 只读调用发现启用的原生操作入口 ${unsafe.id}，未启动模型请求`;
+
+  const unsafeDelegation = entries.find(row => row.name === '@deepseek-ai/dsh-tool-subagent' && (
+    !['spawn', 'fork'].includes(row.config?.provider) || row.config?.agentOptions !== undefined
+    || row.config?.agentPreset !== undefined || row.config?.allowedAgentPresets !== undefined
+    || ![undefined, false].includes(row.config?.modelSelection) || ![undefined, false].includes(row.config?.modelDiscovery)
+  ));
+  if (unsafeDelegation) return `DSH 只读调用发现可改写子会话作用域或模型的入口 ${unsafeDelegation.id}，未启动模型请求`;
+  return undefined;
+}
+
 /** Final native composition, after authorization/resume transforms; never a credential precheck. */
 export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: NodeJS.ProcessEnv, cwd: string, deadline = Infinity, readonlyInvocation = false): string | undefined {
   assertModelReplay(pin, cwd, env, deadline);
-  const args = argv.slice(1).filter(arg => arg !== '--json');
-  const sid = args.indexOf('--session-id'); if (sid >= 0) args.splice(sid, 2);
+  // The first inner-app option ends the launcher's profile and patch arguments.
+  const appArgs = argv.findIndex(arg => arg === '--json' || arg === '--session-id');
+  const args = argv.slice(1, appArgs < 0 ? undefined : appArgs);
   const config = readNativeModelMetadata(argv[0], [...args, '--dump-config'], env, cwd, deadline);
   try {
-    const entries = dshEntries(parseDshConfiguration(config));
+    const entries = dshEntries(parseDshConfiguration(config), readonlyInvocation);
     const selection = entries.find(row => row.id === 'agent-default-model')?.config;
     const expected = { provider: pin.provider, model: pin.value, reasoningEffort: pin.reasoning_effort };
     const expr = (key: string) => `JSON.parse(process.env.MAISON_GOAL_MODEL_PIN).${key}`;
@@ -741,11 +769,8 @@ export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: 
       for (const key of ['contextWindow', 'input']) if (JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])) return `DSH 模型来源 ${key} 不一致`;
       if (!model) return 'DSH 模型来源未生效';
     }
-    const permission = entries.find(row => row.id === 'permission')?.config;
-    if (readonlyInvocation) {
-      const preset = permission?.presets?.['read-only'];
-      if (permission?.defaultPreset !== 'read-only' || preset?.sandbox !== 'read-only' || preset?.approval !== 'never') return 'DSH 视觉只读权限补丁未生效';
-    } else if (permission?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';
+    if (readonlyInvocation) return verifyDshReadonlyConfig(entries);
+    if (entries.find(row => row.id === 'permission')?.config?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';
   } catch { return 'DSH 最终配置无法与前台模型来源精确核对'; }
   return undefined;
 }

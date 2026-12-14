@@ -28,7 +28,10 @@ import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/au
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
 import { matchesNativeRequestStep } from '../../native-request-steps';
-import { renderRequestDevicePlan } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
+import { renderRequestDevicePlan, requestDevicePlanProblems } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
+import { compareCaseScreens } from '../../device-case-facts';
+import { resolveRequestInputs } from '../../../../../harness/scripts/utils/capability-resolution';
+import { workUnitSelectionProblems } from '../../../../../harness/scripts/utils/work-unit-tools';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64');
 const repo = path.resolve(__dirname, '../../../../..');
@@ -118,6 +121,17 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     const unboundFailure = nativeRow(wait, step('failed-assertion-mismatch-presence'), 0);
     unboundFailure.step_result.selector.request = { kind: 'composite', value: null, match: null, constraints: {} };
     assert(!matchesNativeRequestStep(wait, unboundFailure.step, unboundFailure.step_result), 'a redacted echo cannot identify a missing text predicate');
+
+    const touch = { touch: { by_text: '添加管理卡片', match: 'exact' } };
+    const transportFailure = nativeRow(touch, { ...step('failed-internal-unexpected-exception'), selector: null,
+      diagnostic: 'Fail to get uitree, err:Fail to pull uitree, err: DumpLayout saved to:/data/local/tmp/layout_1009482503793.json\n',
+      outcome: { status: 'failed', failure: { domain: 'internal', code: 'internal.unexpected_exception', facts: { exception_type: 'HypiumOperationFailError' } } },
+    }, 0);
+    assert(matchesNativeRequestStep(touch, transportFailure.step, transportFailure.step_result), 'the original UI transport failure is attributable');
+    const otherwiseUnbound = { ...transportFailure.step_result, diagnostic: 'different native failure' };
+    assert(!matchesNativeRequestStep(touch, transportFailure.step, otherwiseUnbound));
+    const falsePass = { ...transportFailure.step_result, outcome: { status: 'passed', observation: { kind: 'action', operation: 'touch', performed: true } } };
+    assert(!matchesNativeRequestStep(touch, transportFailure.step, falsePass));
 
     const swipe = { swipe: { direction: 'up', area: { by_text: 'Activity' } } };
     const move = nativeRow(swipe, step('passed-action-no-selector-wait'), 0);
@@ -454,6 +468,82 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { restores.reverse().forEach(restore => restore()); }
   },
 }, {
+  name: 'formal reset params and prelaunch identity are enforced at selection, input resolution and device entry',
+  async run() {
+    const f = fixture('testing'), restores: Array<() => void> = [];
+    const projectApp = { bundle: 'com.example.request', page_name: 'EntryAbility' };
+    const installedApp = { bundle: 'com.example.installed', page_name: 'InstalledAbility' };
+    f.ctx.request.phase = 'testing';
+    let readinessCalls = 0;
+    try {
+      fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({
+        project_name: 'request-reset-fixture', project_profile: { name: 'hmos-app' },
+        tools: { hylyre: { hypium_page_name: projectApp.page_name, bundle_abilities: { [installedApp.bundle]: installedApp.page_name } } },
+      }));
+      patch(hdc, 'runHdcShellBmDump', () => assert.fail('plan validation must not query the device'), restores);
+      patch(readiness, 'selectDeviceExecutionTarget', () => ({ target: { serial: 'fixture-device' }, env: {} }), restores);
+      patch(readiness, 'applyFrozenDeviceEnv', () => undefined, restores);
+      patch(native, 'ensureHylyreReady', () => {
+        readinessCalls++;
+        return { ok: false, errors: [{ message: 'fixture stopped before device execution' }] };
+      }, restores);
+      const check = async (params: unknown, identity: { bundle: string; page_name?: string } = projectApp, installedBundle?: string) => {
+        const tool = { operation: 'testing' as const, device_plan: [{ id: 'TC-1', expected: 'Reach the expected screen', acceptance: [], steps: [
+          { stop_app: { bundle: identity.bundle } }, { start_app: { ...identity, params } }, { wait_for: { by_id: 'ready' } },
+        ] }] };
+        const plan = renderRequestDevicePlan(tool.device_plan);
+        fs.writeFileSync(f.ctx.request.inputs.test_plan, plan);
+        f.ctx.request.managed_tool = { devicePlan: { path: 'plan.md', sha256: createHash('sha256').update(plan).digest('hex') },
+          ...(installedBundle ? { verifyExisting: true as const, installedTarget: { bundle: installedBundle } } : {}) };
+        const selected = workUnitSelectionProblems(f.root, tool, repo, undefined, installedBundle);
+        const resolved = resolveRequestInputs(f.root, repo, f.ctx.request).values.cases;
+        f.ctx.resolvedInputs.values = {
+          test_plan: { state: 'resolved', value: plan }, cases: { state: 'resolved', value: [{ id: 'TC-1' }] },
+        } as unknown as RequestCheckContext['resolvedInputs']['values'];
+        const nativeResult = (await checkRequestTests(f.ctx)).find(item => item.id === 'request_device_native');
+        return { selected, resolved, nativeResult };
+      };
+      for (const value of ['--ps fixture sample --ps other sample', '--ps fixture sample; extra',
+        '--ps fixture sample extra', '--ps fixture sample\n', ['--ps fixture sample']]) {
+        const result = await check(value);
+        assert.match(result.selected.join('\n'), /start_app\.params/);
+        assert.equal(result.resolved.state, 'invalid');
+        assert.match(result.nativeResult?.details ?? '', /start_app\.params/);
+      }
+      const missingAbility = { bundle: projectApp.bundle };
+      const both = await check('--ps fixture sample extra', missingAbility);
+      for (const detail of [both.selected.join('\n'), both.nativeResult?.details ?? '']) {
+        assert.match(detail, /start_app\.params/);
+        assert.match(detail, /start_app\.page_name/);
+      }
+      assert.equal(both.resolved.state, 'invalid');
+      const paramsOnlyFixed = await check('--ps fixture sample', missingAbility);
+      assert.match(paramsOnlyFixed.selected.join('\n'), /start_app\.page_name/);
+      assert.doesNotMatch(paramsOnlyFixed.selected.join('\n'), /start_app\.params/);
+      assert.equal(paramsOnlyFixed.resolved.state, 'invalid');
+      assert.match(paramsOnlyFixed.nativeResult?.details ?? '', /start_app\.page_name/);
+      const wrong = await check('--ps fixture sample', { ...projectApp, page_name: 'OtherAbility' });
+      assert.match(wrong.selected.join('\n'), /预启不一致/);
+      assert.equal(wrong.resolved.state, 'invalid');
+      assert.match(wrong.nativeResult?.details ?? '', /预启不一致/);
+      const wrongBundle = await check('--ps fixture sample', projectApp, installedApp.bundle);
+      assert.match(wrongBundle.selected.join('\n'), /预启不一致/);
+      assert.equal(wrongBundle.resolved.state, 'invalid');
+      assert.match(wrongBundle.nativeResult?.details ?? '', /预启不一致/);
+      assert.equal(readinessCalls, 0);
+      for (const valid of [await check('--ps fixture sample'), await check(undefined, installedApp, installedApp.bundle)]) {
+        assert.deepEqual(valid.selected, []);
+        assert.equal(valid.resolved.state, 'resolved');
+        assert.match(valid.nativeResult?.details ?? '', /fixture stopped before device execution/);
+      }
+      assert.equal(readinessCalls, 2);
+    } finally {
+      restores.reverse().forEach(restore => restore());
+      clearFrameworkConfigCache();
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  },
+}, {
   name: 'a device request retains native observations from the first assertion on either cold-start screen',
   async run() {
     const f = fixture('testing'), restores: Array<() => void> = [];
@@ -472,7 +562,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       } as unknown as RequestCheckContext['resolvedInputs']['values'];
       fs.writeFileSync(f.ctx.request.inputs.test_plan, plan);
     };
-    let mode: 'completed' | 'home-missing' | 'unknown-screen' | 'later-failure' = 'completed', executions = 0, deviceBlocked = false;
+    const entryTouch = { touch: { by_text: '添加管理卡片', match: 'exact' } };
+    let mode: 'completed' | 'home-missing' | 'unknown-screen' | 'later-failure' | 'ui-tree-pull-failure' = 'completed', executions = 0, deviceBlocked = false;
     try {
       patch(readiness, 'applyPhaseEntryDeviceGate', async () => ({
         ok: !deviceBlocked, reason: deviceBlocked ? 'device locked' : undefined, notes: [],
@@ -483,15 +574,12 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         ? { status: 0, stdout: JSON.stringify({ name: 'com.example.request', hapModuleInfos: [{ name: 'entry', hapPath: '/data/app/entry.hap' }] }) }
         : { status: 0, stdout: 'a'.repeat(64) + '  /data/app/entry.hap' }, restores);
       patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2' }), restores);
-      patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
       patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => deviceFacts(opts.hylyreArgv), restores);
-      patch(native, 'runHylyreDeviceTest', (opts: { stepsFilePath: string; coldRestart: boolean }) => {
-        assert.equal(opts.coldRestart, true);
-        executions++;
+      patch(native, 'runHylyreDeviceTest', (opts: { reportDir: string; stepsFilePath: string; hypiumWorkDir: string; coldRestart: boolean }) => {
+        if (opts.coldRestart) executions++;
         const planned = JSON.parse(fs.readFileSync(opts.stepsFilePath, 'utf8'));
-        assert.deepEqual(planned, steps);
-        const blocked = (index: number, role: string) => ({ ...step('blocked-prior-step', index), role,
-          device_session: false, outcome: { status: 'blocked', cause: { type: 'prior_step', step_index: 0 } } });
+        assert.deepEqual(planned, opts.coldRestart ? mode === 'ui-tree-pull-failure' ? [entryTouch] : steps.slice(0, 1) : steps.slice(1));
+        assert.equal(path.dirname(opts.hypiumWorkDir), opts.coldRestart ? path.dirname(path.dirname(opts.reportDir)) : path.dirname(opts.reportDir));
         const failed = (index: number) => {
           const artifact = 'failures/screen.json';
           const content = JSON.stringify({ tree: { children: [{ attributes: { text: mode === 'home-missing' ? 'Home heading' : 'Unidentified screen' } }] } });
@@ -502,19 +590,31 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
             { kind: 'ui_dump', path: artifact, sha256: createHash('sha256').update(content).digest('hex') },
           ] };
         };
-        const initialFailure = mode === 'home-missing' || mode === 'unknown-screen';
-        const observations = initialFailure ? [failed(0), blocked(1, 'action'), blocked(2, 'assertion')]
-          : [step('passed-assertion-presence'), step('passed-action-unique-selector'),
-            mode === 'later-failure' ? failed(2) : step('passed-assertion-presence')];
-        const exitCode = mode === 'completed' ? 0 : 1;
-        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 3, executed: initialFailure ? 1 : 3,
+        const pullFailure = mode === 'ui-tree-pull-failure';
+        const initialFailure = mode === 'home-missing' || mode === 'unknown-screen' || pullFailure;
+        const observations = opts.coldRestart ? [pullFailure ? { ...step('failed-internal-unexpected-exception'), selector: null,
+          diagnostic: 'Fail to get uitree, err:Fail to pull uitree, err: DumpLayout saved to:/data/local/tmp/layout_1009482503793.json\n',
+          outcome: { status: 'failed', failure: { domain: 'internal', code: 'internal.unexpected_exception', facts: { exception_type: 'HypiumOperationFailError' } } },
+        } : initialFailure ? failed(0) : step('passed-assertion-presence')]
+          : [step('passed-action-unique-selector'), mode === 'later-failure' ? failed(1) : step('passed-assertion-presence')];
+        const exitCode = opts.coldRestart ? Number(initialFailure) : Number(mode === 'later-failure');
+        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: planned.length, executed: planned.length,
           results: observations.map((observation, index) => nativeRow(planned[index], observation, index)) });
         return { executed: true, exitCode, stdout, logPath: writeNativeCaseFiles(opts.stepsFilePath, stdout, exitCode) };
       }, restores);
       const run = () => checkRequestTests(f.ctx);
       const nativeResult = (checks: CheckResult[]) => checks.find(check => check.id === 'request_device_native');
       select(steps);
-      assert.equal(nativeResult(await run())?.status, 'PASS');
+      const completed = nativeResult(await run());
+      assert(completed && completed.status === 'PASS');
+      const facts = (completed.structured as { request_device_screen_facts?: { last_action: { step: number; succeeded: boolean };
+        before: string[]; after: string[]; extra_observation_ms: number; comparison: { changes: string[] } } }).request_device_screen_facts;
+      assert(facts?.last_action.succeeded && facts.last_action.step === 2);
+      assert.deepEqual(facts.before.map(file => path.basename(file)), ['before-ui-dump.json', 'before-ui-texts.txt', 'before-screenshot.png']);
+      assert.deepEqual(facts.after.map(file => path.basename(file)), ['ui-dump.json', 'ui-texts.txt', 'screenshot.png']);
+      assert([...facts.before, ...facts.after].every(file => completed.affected_files?.includes(file) && fs.existsSync(path.join(f.root, file))));
+      assert.deepEqual(facts.comparison.changes, ['已比较的控件树属性无变化']);
+      assert(facts.extra_observation_ms >= 0);
 
       for (const [screen, title] of [['home-missing', 'Home heading'], ['unknown-screen', 'Unidentified screen']] as const) {
         mode = screen;
@@ -529,7 +629,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         const actual = JSON.parse(fs.readFileSync(file, 'utf8'));
         assert.deepEqual(actual.steps.map((item: { outcome: { status: string } }) => item.outcome.status), ['failed', 'blocked', 'blocked']);
         const [capture] = actual.steps[0].artifacts;
-        const bytes = fs.readFileSync(path.join(path.dirname(file), capture.path));
+        const bytes = fs.readFileSync(path.join(path.dirname(file), 'before-action', capture.path));
         assert.equal(createHash('sha256').update(bytes).digest('hex'), capture.sha256);
         assert.equal(JSON.parse(bytes.toString('utf8')).tree.children[0].attributes.text, title);
       }
@@ -551,6 +651,19 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       f.ctx.request.managed_tool = { verifyExisting: true, verificationOnly: true };
       assert.match(nativeResult(await run())?.details ?? '', /已安装包授权/);
       assert.equal(executions, 4, 'a blocked device, invalid steps or lack of authorization never start a new device action');
+      f.ctx.request.managed_tool = undefined;
+      mode = 'ui-tree-pull-failure';
+      select([entryTouch, ...steps.slice(1)]);
+      const external = nativeResult(await run());
+      assert.equal(external?.status, 'SKIP');
+      assert.equal(external?.failure_kind, 'device_blocked');
+      assert.match(external?.details ?? '', /第 1 步真机控件树回传失败.*Fail to pull uitree/);
+      assert(external && external.affected_files?.some(file => file.endsWith('/before-action/device-test-run.log')));
+      const original = external.affected_files?.find(file => file.endsWith('/case-result.json'));
+      assert(original);
+      const observed = JSON.parse(fs.readFileSync(path.join(f.root, original), 'utf8'));
+      assert.deepEqual(observed.steps.map((item: { outcome: { status: string } }) => item.outcome.status), ['failed', 'blocked', 'blocked']);
+      assert.equal(observed.steps[0].selector, null);
     } finally {
       restores.reverse().forEach(restore => restore());
       if (prior === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = prior;
@@ -568,8 +681,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     for (const [key] of vlm) delete process.env[key];
     try {
       let executions = 0, dumps = 0, unreadable = false, packageByte = 'a', failed = false, blocked = false, nativeInternal = false, factsUnavailable = false;
-      const plan = (expected = 'The title is visible') => ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |', '|---|---|---|---|---|---|---|', '| TC-001 | title | already open | {"back":{}} ; {"wait_for":{"by_text":"Title","match":"exact"}} | ' + expected + ' | P0 | AC-1 |'].join('\n');
-      f.ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan() }, cases: { state: 'resolved', value: [{ id: 'TC-001' }] } } as unknown as RequestCheckContext['resolvedInputs']['values'];
+      const plan = (expected = 'The title is visible') => ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |', '|---|---|---|---|---|---|---|', '| TC-3a | title | already open | {"wait":{"seconds":0}} ; {"wait_for":{"by_text":"Title","match":"exact"}} | ' + expected + ' | P0 | AC-1 |'].join('\n');
+      f.ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan() }, cases: { state: 'resolved', value: [{ id: 'TC-3A' }] } } as unknown as RequestCheckContext['resolvedInputs']['values'];
       fs.writeFileSync(f.ctx.request.inputs.test_plan, plan());
       patch(readiness, 'applyPhaseEntryDeviceGate', async () => ({ ok: !blocked, reason: blocked ? 'device locked' : undefined, notes: [] }), restores);
       patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: 'serial', display_env: '1080x1920' }), restores);
@@ -625,6 +738,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.equal(plainRow?.status, 'PASS', JSON.stringify(plain));
       assert(plainRow?.details.includes('预期未由工具核对，由发起方读本用例真机事实判定'), plainRow?.details);
       assert(plainRow?.details.includes('工具已执行，版式由发起方核实'), plainRow?.details);
+      const facts = (plainRow?.structured as { request_device_screen_facts: object }).request_device_screen_facts;
+      assert.deepEqual(Object.keys(facts), ['after']);
       const plainCase = JSON.parse(fs.readFileSync(path.join(f.root, (plainRow?.structured as { request_device_case_source: { original: string } }).request_device_case_source.original), 'utf8'));
       assert.deepEqual([plainCase.expected_check_mode, plainCase.verification], ['disabled_by_flag', 'passed'], 'the native assertion passed while the business expectation remains unchecked');
       const texts = plainRow?.affected_files?.find(file => file.endsWith('ui-texts.txt'));
@@ -654,14 +769,14 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const row = grouped.find(check => check.id === 'request_device_native');
       assert.equal(row?.status, 'PASS', JSON.stringify(grouped));
       assert.deepEqual((row?.structured as { request_device_case: unknown }).request_device_case, {
-        tc_id: 'TC-001', acceptance_ids: ['AC-1', 'AC-2', 'BD-1', 'NFR-LOOKUP'], expected: 'The title is visible',
+        tc_id: 'TC-3A', acceptance_ids: ['AC-1', 'AC-2', 'BD-1', 'NFR-LOOKUP'], expected: 'The title is visible',
       });
       const link = (row?.structured as { request_device_case_source: { test_plan: string; original: string } }).request_device_case_source;
       assert.equal(link.test_plan, 'plan.md');
       assert(row?.affected_files?.includes(link.original));
       const nativeCase = JSON.parse(fs.readFileSync(path.join(f.root, link.original), 'utf8'));
       assert.deepEqual([nativeCase.id, nativeCase.status, nativeCase.execution, nativeCase.verification, nativeCase.evidence],
-        ['TC-001', '通过', 'completed', 'passed', 'complete']);
+        ['TC-3A', '通过', 'completed', 'passed', 'complete']);
       assert.equal(nativeCase.expected_check_mode, 'disabled_by_flag');
       assert(['ui-dump.json', 'ui-texts.txt', 'screenshot.png'].every(name => row?.affected_files?.some(file => file.endsWith('/' + name))));
       assert.equal(executions, beforeGroup + 1);
@@ -672,13 +787,14 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const unlinked = outside.find(check => check.id === 'request_device_native');
       assert.equal(unlinked?.status, 'PASS', JSON.stringify(outside));
       assert.deepEqual((unlinked?.structured as { request_device_case: unknown }).request_device_case, {
-        tc_id: 'TC-001', acceptance_ids: ['AC-1'], expected: 'The title is visible', unlinked_acceptance_ids: ['AC-3'],
+        tc_id: 'TC-3A', acceptance_ids: ['AC-1'], expected: 'The title is visible', unlinked_acceptance_ids: ['AC-3'],
       });
       assert(unlinked?.details.includes('未关联到该承诺：AC-3'), unlinked?.details);
       assert.equal(executions, beforeGroup + 2, 'the plan is not refused; its changed acceptance link runs once');
       f.ctx.forceDevice = false;
-      f.ctx.resolvedInputs.values.test_plan = { state: 'resolved', value: plan()
-        + '\n| TC-002 | matching rows | already open | {"back":{}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks are visible | P0 | AC-2 |' } as RequestCheckContext['resolvedInputs']['values'][string];
+      const secondCase = '\n| TC-3b | matching rows | already open | {"wait":{"seconds":0}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks are visible | P0 | AC-2 |';
+      assert.deepEqual(requestDevicePlanProblems((plan() + secondCase).replace(/TC-3[ab]/g, 'TC-3')), ['用例编号重复：TC-3']);
+      f.ctx.resolvedInputs.values.test_plan = { state: 'resolved', value: plan() + secondCase } as RequestCheckContext['resolvedInputs']['values'][string];
       const beforeTwo = executions;
       const two = await run();
       assert.equal(two.filter(check => check.id === 'request_device_native' && check.status === 'PASS').length, 2);
@@ -687,8 +803,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       fs.unlinkSync(path.join(saved.runDir, 'frozen.case-2.ui-texts.txt'));
       const restored = (await run()).filter(check => check.id === 'request_device_native');
       assert.equal(executions, beforeTwo + 3, 'only the TC with missing evidence runs again');
-      assert.match(restored[0].details, /TC-001 \(reused_by_execution_key\)/);
-      assert.match(restored[1].details, /^TC-002:/);
+      assert.match(restored[0].details, /TC-3A \(reused_by_execution_key\)/);
+      assert.match(restored[1].details, /^TC-3B:/);
       assert(restored.every(check => check.status === 'PASS'));
       const latest = listExecutionKeyRuns(f.ctx.reportDir)[0];
       const otherCaseLog = path.join(latest.runDir, 'frozen.case-2.device-test-run.log');
@@ -750,7 +866,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       bindPlan('AC-1');
       let execution = { executed: true, exitCode: 0 as number | null };
       const cleanBatch = { result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 2, executed: 2,
-        results: [nativeRow({ back: {} }, step('passed-action-no-selector-wait'), 0),
+        results: [nativeRow({ wait: { seconds: 0 } }, step('passed-action-no-selector-wait'), 0),
           nativeRow({ wait_for: { by_text: 'Title', match: 'exact' } }, step('passed-assertion-presence', 1), 1)] };
       let stdout = 'extend value: {}\n{"results":[]}\n';
       let originalLog = stdout + JSON.stringify(cleanBatch) + '\n';
@@ -782,7 +898,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.match(rejection.details, /contract\.invalid_step/);
       assert.equal(dumps, previousDumps, 'no device facts are taken for a case that never ran');
       const syntheticAction = structuredClone(cleanBatch.results[0]);
-      syntheticAction.step_result.outcome.observation.operation = 'wait';
+      syntheticAction.step_result.outcome.observation.operation = 'back';
       for (const [incomplete, message] of [
         [{ ...cleanBatch, results: cleanBatch.results.slice(0, 1) }, /complete v1 batch/],
         [{ ...cleanBatch, results: [cleanBatch.results[0], { ...cleanBatch.results[1], index: 0 }] }, /invalid native request step index/],
@@ -890,7 +1006,7 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
       }));
       const plan = ['## 测试用例清单', '', '| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |',
         '|---|---|---|---|---|---|---|', ...['TC-001', 'TC-002'].map(id =>
-          '| ' + id + ' | banks | open | {"back":{}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks visible | P0 | AC-2 |')].join('\n');
+          '| ' + id + ' | banks | open | {"wait":{"seconds":0}} ; {"wait_for":{"by_text":"Bank","match":"exact"}} | Matching banks visible | P0 | AC-2 |')].join('\n');
       fs.writeFileSync(ctx.request.inputs.test_plan, plan);
       ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan }, cases: { state: 'resolved',
         value: observe || sourceScoped ? [{ id: 'TC-001' }, { id: 'TC-002' }] : { criteria: [{ id: 'AC-2', ut_layer: 'both' }], boundaries: [], performance: [] } } } as unknown as typeof ctx.resolvedInputs.values;
@@ -1153,6 +1269,47 @@ cases.push({ name: 'a18cb35b short reports isolate shared input drift and the 11
     for (const read of [bankUnit, cardUnit, ui]) assert.throws(read, /构建输入已变化/);
     assert.equal(styleUnit().summary.verdict, 'PASS');
   } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+} });
+cases.push({ name: '6766f16d compares checked controls and page changes in the unlabelled Hypium UiTree app window', run() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-case-screen-'));
+  const bundle = 'com.example.request';
+  try {
+    const node = (type: string, id = '', text = '', checked = 'false', bounds = '[0,117][1320,2120]') => ({
+      attributes: { type, id, key: id, text, checked, bounds, checkable: 'false', clickable: 'false', enabled: 'true', focused: 'false', scrollable: 'false' },
+    });
+    const tree = (time: string, secondChecked = false, nextPage = false, labelled = false, pagePath?: string) => JSON.stringify({
+      schema_version: 'hylyre-hypium-ui-dump-v1', source: 'hypium.UiTree', tree: { ...node('', '', '', '', '[0,0][1320,2120]'), children: [
+        { attributes: { ...node('root').attributes, ...(labelled ? { bundleName: bundle } : {}), ...(pagePath ? { pagePath } : {}) }, children: nextPage
+          ? [{ ...node('Column', 'summary'), children: [node('Text', 'heading', '提交结果'), node('Button', 'done', '完成')] }]
+          : [{ ...node('Navigation', 'choice'), children: [node('Radio', 'first', '第一项', String(!secondChecked)),
+            node('Radio', 'second', '第二项', String(secondChecked))] }] },
+        { attributes: { ...node('WindowScene', 'session31', '', 'false', '[0,0][1320,117]').attributes,
+          ...(labelled ? { bundleName: 'com.ohos.systemui' } : {}) }, children: [node('Text', 'clock', time, 'false', '[0,0][1320,117]')] },
+      ] },
+    });
+    const before = path.join(dir, 'before-ui-dump.json');
+    fs.writeFileSync(before, tree('10:00'));
+    fs.writeFileSync(path.join(dir, 'before-screenshot.png'), png);
+    fs.writeFileSync(path.join(dir, 'screenshot.png'), png);
+    const after = path.join(dir, 'ui-dump.json');
+    fs.writeFileSync(after, tree('10:01'));
+    assert.deepEqual(compareCaseScreens(dir, bundle), { changes: ['已比较的控件树属性无变化'], screenshot_identical: true });
+    fs.writeFileSync(after, tree('10:01', true));
+    const changed = compareCaseScreens(dir, bundle);
+    assert.match(changed.changes.join('\n'), /"second".*checked "false" → "true"/);
+    assert(!changed.changes.join('\n').includes('clock'));
+    fs.writeFileSync(after, tree('10:01', false, true));
+    assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['控件树结构变化较大，无法可靠逐项对比']);
+    fs.writeFileSync(before, tree('10:00', false, false, true, 'list'));
+    fs.writeFileSync(after, tree('10:01', true, false, true, 'details'));
+    assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['控件树报告的页面路径不同，未逐项对比控件']);
+    fs.writeFileSync(before, tree('10:00', false, false, true));
+    fs.writeFileSync(after, tree('10:01', false, false, true));
+    assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['已比较的控件树属性无变化']);
+    assert.deepEqual(compareCaseScreens(dir, 'com.example.missing').changes, ['缺可比较的控件树原件']);
+    fs.writeFileSync(after, '{invalid');
+    assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['缺可比较的控件树原件']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 } });
 export function getCases() { return cases; }
 export async function runAll() {

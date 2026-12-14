@@ -8,9 +8,9 @@ import { asRecord, asRecords, ComponentBlueprintResolutionError, blueprintAuthor
 import { loadFrameworkConfig, relFeaturesDir, featureFilePath, featurePhaseReportsDir } from '../../config';
 import { resolveWorkflowSpec } from '../../workflow-loader';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
-import { prepareDesignRequest, readDesignGoalOrigin, type PreparedDesignRequest } from './automatic-request';
+import { completedDesignRunEnd, prepareDesignRequest, readDesignGoalOrigin, type PreparedDesignRequest } from './automatic-request';
 import { compactPublicationBound } from './design-publication';
-import { nativeFixedScale } from './request-intake';
+import { nativeFixedScale, readRequestIntake, type RequestIntake } from './request-intake';
 import { describePhaseWriteConflicts, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, readPhaseRecoveryFile, unresolvedPhaseWrites } from './phase-write-boundary';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
 import { realProjectPath } from './project-relative-path';
@@ -30,7 +30,7 @@ import { deriveChangeUnitReadySet } from './change-unit-ready-set';
 import { readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { deriveChangeUnitProgressionDecision, inspectActiveChangeUnitRuns } from './change-unit-progress-loop';
 import { profileHasDesignLens } from './blueprint-provider-boundary';
-import { loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
+import { filterAuthoritativeEvents, loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, readSessionExecution, sessionReportInputPath, type SessionExecutionReport } from './session-execution-handoff';
 import { findUnclosedGuardianBounds, unclosedAgentInvokeCount } from './goal-containment-reconcile';
 import { currentDesignPublication, deliveryDesignHalt, readChildDesignRepairResults, readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
@@ -40,7 +40,7 @@ import { invocationCompleted } from './invocation-completion';
 import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { readCurrentDispositionInput } from './current-disposition-input';
-import { readWorkUnitCompletion, readWorkUnitOwnedRuns } from './work-unit-completion';
+import { readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns } from './work-unit-completion';
 import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
 import type { CheckResult } from './types';
@@ -152,6 +152,26 @@ export class InitialDesignBirthBusy extends Error {
   constructor() { super('[initial-design] 原请求正在创建；等待真实出生后接回同一 run。'); }
 }
 
+export function assertNewCompactRequestBlueprint(input: { projectRoot: string; frameworkRoot: string; feature: string;
+  sessionRef?: string; intake?: RequestIntake }): void {
+  let intake = input.intake;
+  if (!intake && input.sessionRef) try { intake = readRequestIntake(input); }
+  catch { /* The ordinary source preparation path still owns unresolved intake. */ }
+  if (intake?.policy.blueprint !== 'compact' || intake.control.exempt) return;
+  const { assertNewCompactBlueprintName } = require('../check-component-blueprint') as typeof import('../check-component-blueprint');
+  assertNewCompactBlueprintName(input.projectRoot, input.feature);
+}
+
+/** An already created successor can present the same new-cycle conflict at its original entry. */
+export function assertExistingCompactRequestBlueprint(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest,
+  prepared?: PreparedDesignRequest): void {
+  if (!manifest.successor_of || initialDesignVerificationOnly(manifest)) return;
+  const events = loadAuthoritativeEvents(path.resolve(projectRoot, manifest.report_dir, 'events.jsonl'));
+  if (!events.some(event => event.type === 'supersede' && 'delivery_cycle_boundary' in event && event.delivery_cycle_boundary === manifest.successor_of)) return;
+  const source = prepared ?? readInitialDesignSource(projectRoot, frameworkRoot, manifest);
+  if (source?.intake && !source.originGap) assertNewCompactRequestBlueprint({ projectRoot, frameworkRoot, feature: manifest.feature, intake: source.intake });
+}
+
 export function findInitialDesignRun(input: Pick<InitialDesignRunInput, 'projectRoot' | 'feature'> & { requirement?: string; runId?: string },
   birthOwnerId?: string): InitialDesignGoalManifest | null {
   const directory = path.join(input.projectRoot, relFeaturesDir(input.projectRoot), input.feature, 'goal-runs');
@@ -192,11 +212,13 @@ export function findInitialDesignRun(input: Pick<InitialDesignRunInput, 'project
 }
 
 export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifest: InitialDesignGoalManifest; manifestPath: string; runDir: string; created: boolean; continuation?: RunContinuationDecision } {
+  let intake: RequestIntake | undefined;
   if (input.sourceRequestFile) {
     const original = prepareDesignRequest({ ...input, blueprintId: input.feature, requestFile: input.sourceRequestFile, readonly: true });
     if ((!original.externalSource && !original.intake?.design_intent) || !original.intake || original.originGap) {
       throw new Error(original.originGap ?? '设计缺少已受理的原用户请求');
     }
+    intake = original.intake;
     input = { ...input, requirement: input.requirement.trim() ? input.requirement : original.intake.user.text,
       userDeadlineAt: original.userDeadlineAt };
     if (original.externalSource) {
@@ -231,8 +253,7 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
   if (source && !isInitialDesignManifest(source)) throw new Error('[initial-design] original request continuation source is a construction run');
   input = { ...input, adapterModelPin: freezeModelPin(input.adapterModelPin?.source === 'frontend' && source?.adapter === input.adapter && source.adapter_model_pin
     ? source.adapter_model_pin : input.adapterModelPin, input.projectRoot) };
-  const sourceEnd = source ? resolveEffectiveRunEnd(loadEventsJsonlStrict(path.resolve(input.projectRoot, source.report_dir, 'events.jsonl')).events) : undefined;
-  const newCycle = sourceEnd?.status === 'COMPLETED';
+  const newCycle = !!source && !!completedDesignRunEnd(loadAuthoritativeEvents(path.resolve(input.projectRoot, source.report_dir, 'events.jsonl')));
   if (source && !newCycle && source.adapter !== input.adapter) throw new Error('[initial-design] 未完成原请求更正须保留原adapter合同；先通过既有入口处理明确的adapter变更。');
   const inheritedRuns = source && !newCycle ? readOriginalDeliveryRuns(input.projectRoot, source) : undefined;
   if (source && !newCycle && inheritedRuns) {
@@ -246,10 +267,10 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
         + `npx ts-node ${quote(path.join(input.frameworkRoot, 'harness/scripts/goal-mode-entry.ts'))} --project-root ${quote(input.projectRoot)} --framework-root ${quote(input.frameworkRoot)} --feature ${quote(source.feature)} --run-id ${quote(source.run_id)} --adapter ${quote(source.adapter ?? input.adapter)} --run-mode attended --request ${quote(path.resolve(execution.runDir, execution.request.reference.path))} --report-result ${quote('@' + sessionReportInputPath(execution.runDir, execution.request))}`);
     }
   }
-  const effectiveInput = source ? { ...source, ...input,
+  const effectiveInput = source && !newCycle ? { ...source, ...input,
     requirement: deriveSuccessorRequirement(source.requirement, input.requirement) ?? input.requirement,
     requirementSourceFiles: [...new Set([...(source.requirement_source_files ?? []), ...(input.requirementSourceFiles ?? [])])],
-    userDeadlineAt: newCycle ? input.userDeadlineAt : source.user_deadline_at ?? input.userDeadlineAt,
+    userDeadlineAt: source.user_deadline_at ?? input.userDeadlineAt,
     requestedPhases: input.requestedPhases ?? source.initial_design.requested_phases,
     startPhase: input.startPhase ?? source.start_phase, endPhase: input.endPhase ?? source.end_phase,
     requestedResults: input.requestedResults ?? (isRepeatedRequirement(source.requirement, input.requirement)
@@ -275,6 +296,7 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
     ...(input.preAuthorizedMutations ? { pre_authorized_mutations: input.preAuthorizedMutations } : {}),
   }, { projectRoot: input.projectRoot, featuresDir: relFeaturesDir(input.projectRoot) });
   initialDesignPhasePolicy(input.projectRoot, input.frameworkRoot, manifest);
+  if (newCycle && !initialDesignVerificationOnly(manifest)) assertNewCompactRequestBlueprint({ ...input, intake });
   if (source) manifest.successor_of = source.run_id;
   const lockPath = featureFilePath(input.projectRoot, input.feature, path.join('goal-runs', FEATURE_LOCK_NAME));
   const birthLock = previous ? null : tryAcquireLock(lockPath, { run_mode: 'authoritative' });
@@ -379,6 +401,52 @@ export function readInitialDesignSource(projectRoot: string, frameworkRoot: stri
   const options = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
   if (!fs.existsSync(path.resolve(projectRoot, options.requestFile))) return undefined;
   return prepareDesignRequest({ ...options, readonly: true });
+}
+
+/** The delivery end seals the request's source boundary. Its current evidence is still checked on every read. */
+export function readDeliveredInitialDesign(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; sessionRef?: string }) {
+  const { projectRoot, frameworkRoot, manifest, sessionRef } = input;
+  const runDir = path.resolve(projectRoot, manifest.report_dir);
+  if (!completedDesignRunEnd(loadAuthoritativeEvents(path.join(runDir, 'events.jsonl')))) return;
+  const view = projectInitialDesignDelivery(input);
+  const detail = [
+    deliveredCandidateChanged(runDir, view) && '交付时已通过。之后候选有变化，原结论只适用于交付时的候选。需要重验时，请按新请求处理。',
+    lateRequestSupplement(projectRoot, frameworkRoot, manifest, sessionRef)
+      && '原请求已完成，本次消息未并入。需要更正时，请按新请求处理，只验改动处。',
+  ].filter(Boolean).join('\n') || undefined;
+  return { view, detail };
+}
+
+function deliveredCandidateChanged(runDir: string, view: InitialDesignDeliveryProjection): boolean {
+  const current = asRecord(view.current_disposition)?.candidateSha256;
+  if (view.status !== 'HALTED' || typeof current !== 'string' || !/^[a-f0-9]{64}$/u.test(current)) return false;
+  try {
+    // The completed report supplies the earlier candidate for this notice only.
+    const report = asRecord(JSON.parse(fs.readFileSync(path.join(runDir, 'goal-report.json'), 'utf8')));
+    const delivered = asRecord(report?.current_disposition)?.candidateSha256;
+    return report?.kind === view.kind && report.feature === view.feature && report.run_id === view.run_id
+      && report.status === 'COMPLETED' && report.complete === true
+      && typeof delivered === 'string' && /^[a-f0-9]{64}$/u.test(delivered) && delivered !== current;
+  } catch { return false; }
+}
+
+function lateRequestSupplement(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest, sessionRef?: string): boolean {
+  try {
+    const intake = readInitialDesignSource(projectRoot, frameworkRoot, manifest)?.intake;
+    if (!intake || intake.user_control_verified === false) return false;
+    const split = (ref: string) => { const at = ref.lastIndexOf('#'); return at < 0 ? [ref, ''] : [ref.slice(0, at), ref.slice(at + 1)]; };
+    const [file] = split(intake.session_ref);
+    const [selectedFile, selectedId] = sessionRef ? split(sessionRef) : [file, ''];
+    if (path.relative(file, selectedFile) !== '') return false;
+    const live = readRequestIntake({ projectRoot, frameworkRoot, previous: intake });
+    const admitted = new Set((intake.user_messages ?? [intake.user]).map(user => user.id));
+    const latest = (live.user_messages ?? []).filter(user => !admitted.has(user.id) && (!selectedId || user.id === selectedId)).at(-1);
+    if (!latest) return false;
+    const { isRelatedUserContinuation } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+    const { readScopeUserControlSource } = require('./execution-scope') as typeof import('./execution-scope');
+    const target = { session_ref: `${file}#${latest.id}`, feature: manifest.feature, run_id: manifest.run_id };
+    return isRelatedUserContinuation(live, readScopeUserControlSource(target, { projectRoot, feature: manifest.feature, runId: manifest.run_id }));
+  } catch { return false; /* An unreadable or unrelated message cannot change a delivered request. */ }
 }
 
 /** An explicit accepted user choice affects only this run's remaining outer work. */
@@ -823,10 +891,14 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const external = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
   const prepared = request?.prepared ?? external;
   const sourceRefs = prepared?.sourceRefs ?? manifest.requirement_source_files;
-  const { readIndependentRequestExpectations, readIndependentDesignComparison } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+  const { applyExpectationCorrections, readIndependentRequestExpectations, readIndependentDesignComparison } =
+    require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expectations = readIndependentRequestExpectations(projectRoot, manifest);
   const comparison = readIndependentDesignComparison(projectRoot, manifest);
-  const evidence = expectations && { expectations: expectations.items, interpretations: expectations.interpretations,
+  const items = [...expectations?.items ?? []];
+  applyExpectationCorrections(items, items.map((_item, number) => number), comparison?.corrections ?? [], new Set());
+  const evidence = expectations && { expectations: items, interpretations: expectations.interpretations,
+    ...(comparison?.corrections?.length ? { corrections: comparison.corrections } : {}),
     ...(comparison ? { findings: comparison.findings, comparison_invoke_id: comparison.invokeId } : {}) };
   const designPreparation = observation.kind === 'author' && request?.frame !== 'trivial'
     ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: manifest.feature, requirement: manifest.requirement,
@@ -848,6 +920,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const designInstructions = [
     `实际读 ${path.join(frameworkRoot, 'skills/project/component-design/SKILL.md')} 和 ${path.join(frameworkRoot, 'harness/schemas/app-component-blueprint.schema.json')}。`,
     `蓝图写 ${observation.blueprintPath}。保留同版机器设计的来源、目标、实际决策、契约与验收。按真实影响面说明八章的内容，确实未知处写出真实缺口。`,
+    '来源尚有多种有据读法时，在现有设计取舍写明采用的读法、依据和仍成立的其它读法。沿当前编号判据保留共同要求，暂选的设计不改变验收范围。原请求有真实裁决时，按已订正判据更新相关取舍。',
     '在适用验收写清触发、先后步骤及可观察结果。涉及持久化或顺序时，说明如何触发真实读回并逐步检查结果。',
     compact ? '短蓝图用开发视图内的 typed acceptance、contracts 和适用用例，明确实际文件；机器写来源身份和同版八章稿。'
       : '按适用的逻辑、运行、开发、场景和部署视图保存可观察行为及共享事实，明确文件、责任、失败恢复和取证方式。机器准入和八章稿由运行器维护。',
@@ -877,7 +950,7 @@ ${manifest.requirement}`,
 ${scope.command}`,
       '明确授权动作继续有效。按真实工程对象核对作用范围和适用验证，保留候选与原请求关系。']
       : [...(observation.kind === 'author' ? designInstructions : []), ...(canSplit ? splitInstructions : [])]),
-    ...(evidence ? [`独立方从原来源取得的可观察预期与设计差距：
+    ...(evidence ? [`独立方从原来源取得的现行预期与设计差距。interpretations 记录首次读法，按已订正的现行预期施工。
 ${JSON.stringify(evidence, null, 2)}`] : []),
     ...(designPreparation && (participation || external?.externalSource || designPreparation.knowledge.entries.length || designPreparation.knowledge.notices.length)
       ? [renderDesignExtensionPreparation(designPreparation)] : []),
@@ -1032,7 +1105,22 @@ export function readInitialDesignPresentation(projectRoot: string, feature: stri
   } catch { return undefined; }
 }
 
-/** One rendering for status text and goal-report.md, so both say the same thing as goal-report.json. */
+function unchangedContinuationLines(projectRoot: string, feature: string, runId: string): string[] {
+  const confirmed = (unit: string, id: string) => readWorkUnitExpectations(projectRoot, unit, id).continuationImpacts
+    .filter(impact => !impact.affected_expectations.length).map(impact => impact.source_ref);
+  const references = confirmed(feature, runId);
+  if (!references.length) return [];
+  try {
+    const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
+    if (!isInitialDesignManifest(manifest)) return [];
+    // A correction in an owned CU can supersede the design comparison for that message.
+    const scopes = [...readWorkUnitOwnedRuns(projectRoot, manifest)].map(([unit, id]) => confirmed(unit, id));
+    return references.filter(reference => scopes.every(scope => scope.includes(reference)))
+      .map(reference => `独立设计对照确认后续消息不影响任何承诺。消息位置 \`${reference}\`。`);
+  } catch { return []; }
+}
+
+/** One rendering for status text and goal-report.md. */
 export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjection, projectRoot?: string): string[] {
   const candidate = 'candidateSha256' in delivery.current_disposition ? delivery.current_disposition.candidateSha256 : undefined;
   const show = projectRoot && readInitialDesignPresentation(projectRoot, delivery.feature, delivery.run_id, typeof candidate === 'string' ? candidate : undefined);
@@ -1048,6 +1136,7 @@ export function initialDesignDeliveryLines(delivery: InitialDesignDeliveryProjec
       : `状态：${delivery.completion_target === 'verification' ? '核验已完成' : delivery.status}；当前职责：${role}；`
         + (show && show.verification ? `核验完成：${delivery.completion_target === 'verification'}` : `交付完成：${delivery.complete}`),
     wait && results.length ? `独立结论：满足 ${count('satisfied')} 项，反例 ${count('counterexample')} 项，缺证 ${count('missing_evidence')} 项` : null,
+    ...(projectRoot ? unchangedContinuationLines(projectRoot, delivery.feature, delivery.run_id) : []),
     delivery.independent_failure ? `独立调用失败：${delivery.independent_failure.summary}${delivery.independent_failure.original ? `；原件 ${delivery.independent_failure.original}/` : ''}` : null,
     delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
     `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
@@ -1070,6 +1159,15 @@ export function writeInitialDesignGoalReport(projectRoot: string, runDir: string
   const record = asRecord(report);
   const lines = record?.kind === 'initial_design_delivery' ? initialDesignDeliveryLines(report as InitialDesignDeliveryProjection, projectRoot)
     : Object.entries(record ?? {}).map(([key, value]) => `${key}：${typeof value === 'string' ? value : JSON.stringify(value)}`);
+  if (record?.kind === 'initial_design_delivery') {
+    const disposition = asRecord(record.current_disposition);
+    for (const row of asRecords(disposition?.workUnitResults)) {
+      const status = row.status === 'satisfied' ? '满足' : row.status === 'counterexample' ? '反例' : '缺证';
+      const number = typeof row.expectation_number === 'number' ? ` ${row.expectation_number}` : '';
+      const refs = Array.isArray(row.evidence) ? row.evidence.filter((item): item is string => typeof item === 'string') : [];
+      if (typeof row.actual === 'string') lines.push(`独立预期${number}（${status}）${row.actual}${refs.length ? `。原件 ${refs.join('、')}` : ''}`);
+    }
+  }
   try {
     const { constructionAuthorityNotes, constructionDesignAdjustments } = require('./work-unit-construction') as typeof import('./work-unit-construction');
     const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -1191,7 +1289,8 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const events = loadEventsJsonlStrict(path.join(runDir, 'events.jsonl'));
   if (events.corruptLines.length) throw new Error('[initial-design] corrupt original request events');
   const observed = readInitialDesignDelivery({ projectRoot, frameworkRoot: input.frameworkRoot, manifest });
-  const end = resolveEffectiveRunEnd(events.events);
+  const sealedEnd = completedDesignRunEnd(filterAuthoritativeEvents(events.events));
+  const end = sealedEnd ?? resolveEffectiveRunEnd(events.events);
   const designEnd = asRecord(end)?.completion_target === 'design';
   const source = designEnd ? readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) : undefined;
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
@@ -1241,7 +1340,7 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const crash = asRecord(end)?.error;
   const interruption = interrupted ? `运行器异常中断${typeof crash === 'string' && crash ? `：${crash}` : ''}` : undefined;
   return { kind: 'initial_design_delivery', feature: manifest.feature, run_id: manifest.run_id,
-    status: complete || verificationEnded ? 'COMPLETED' : interrupted ? 'INTERRUPTED' : verificationEnd || end?.status === 'HALTED' ? 'HALTED' : 'RUNNING', stage, complete,
+    status: complete || verificationEnded ? 'COMPLETED' : interrupted ? 'INTERRUPTED' : sealedEnd || end?.status === 'HALTED' ? 'HALTED' : 'RUNNING', stage, complete,
     ...(verificationEnded ? { completion_target: 'verification' as const } : {}),
     ...(typeof end?.halt_reason === 'string' ? { halt_reason: end.halt_reason } : {}),
     ...(interruption ? { interruption } : {}),

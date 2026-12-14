@@ -30,6 +30,9 @@ function redactStepEcho(value: unknown, key = ''): unknown {
 }
 
 const assertions: Record<string, string> = { wait_for: 'presence', wait_gone: 'absence', assert_toast: 'toast' };
+const screenActions = new Set(['touch', 'input', 'clear_text', 'set_checked', 'move_cursor', 'back', 'home',
+  'swipe', 'scroll', 'scroll_to', 'drag', 'slide', 'fling', 'pinch_in', 'pinch_out', 'two_finger_swipe',
+  'multi_finger_touch', 'gesture', 'press_key', 'press_combination_key', 'stop_app', 'clear_app']);
 const selectorKeys = ['by_id', 'by_key', 'by_text', 'by_type'];
 const selectorConstraints = ['scope', 'within', 'below', 'above', 'after', 'before', 'all', 'index', 'visible', 'clickable', 'enabled', 'scrollable', 'checked', 'checkable', 'focused'];
 const predicateKeys = [...selectorKeys, ...selectorConstraints];
@@ -52,6 +55,25 @@ function observedSelectorInput(kind: string, body: Record<string, unknown>) {
   return targets.filter(isRecord).reverse().find(target => predicateKeys.some(key => target[key] != null));
 }
 
+export function lastScreenAction(steps: ReadonlyArray<Record<string, unknown>>) {
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const { kind, body, selector } = normalizePlannedStep(steps[index]);
+    if (!screenActions.has(kind)) continue;
+    const target = selector ? `${selector.kind}=${selector.value}`
+      : kind === 'touch' && body.x != null && body.y != null ? `(${body.x}, ${body.y})`
+        : [body.key, body.key_code, body.direction].filter(value => typeof value === 'string' || typeof value === 'number').join(' ') || undefined;
+    return { step: index + 1, operation: kind, ...(target ? { target } : {}) };
+  }
+}
+
+export function nativeRequestUiTreeUnavailable(step: StepResultV1): boolean {
+  const { outcome } = step;
+  return step.device_session === true && step.selector === null && outcome.status === 'failed' && !outcome.observation
+    && outcome.failure.domain === 'internal' && outcome.failure.code === 'internal.unexpected_exception'
+    && outcome.failure.facts?.exception_type === 'HypiumOperationFailError'
+    && !!step.diagnostic?.includes('Fail to pull uitree');
+}
+
 export function matchesNativeRequestStep(planned: Record<string, unknown>, echo: unknown, step: StepResultV1): boolean {
   const { kind, body, role } = normalizePlannedStep(planned);
   if (!kind || step.kind !== kind || step.role !== role || stableStringify(redactStepEcho(planned)) !== stableStringify(echo)) return false;
@@ -70,6 +92,7 @@ export function matchesNativeRequestStep(planned: Record<string, unknown>, echo:
     && !Object.keys(request.constraints ?? {}).length;
   if (noNativeTarget) {
     if (step.outcome.status === 'passed') return false;
+    if (nativeRequestUiTreeUnavailable(step)) return true;
     // A non-executed tail row claims no target observation. A failed dispatch can use the signed echo
     // only if its predicate survived redaction. Hylyre's exception adapter may omit a nested predicate.
     if (step.device_session !== true && (step.outcome.status === 'blocked' || step.outcome.status === 'skipped')) return true;
@@ -91,8 +114,8 @@ export function matchesNativeCaseOriginal(reportsBase: string, caseDir: string, 
   if (meta.run_mode !== 'steps_file' || typeof meta.steps_file_path !== 'string' || typeof meta.command !== 'string'
     || typeof meta.log_path !== 'string' || stableStringify(frozenSteps) !== stableStringify(planned)) return false;
   const stepsFile = meta.steps_file_path;
-  const [stamp, leg, name, file, ...rest] = path.relative(reportsBase, stepsFile).split(path.sep);
-  if (!path.isAbsolute(stepsFile) || !stamp || stamp === '..' || leg !== 'hylyre' || name !== caseDir || file !== 'request-steps.json' || rest.length
+  const [stamp, leg, ...relative] = path.relative(reportsBase, stepsFile).split(path.sep);
+  if (!path.isAbsolute(stepsFile) || !stamp || stamp === '..' || leg !== 'hylyre' || relative.join('/') !== `${caseDir}/request-steps.json`
     || path.relative(path.dirname(stepsFile), meta.log_path) !== 'device-test-run.log') return false;
   const commandMarker = ' -m hylyre run --steps-file ';
   const commands = log.split(/\r?\n/u).filter(line => line.startsWith('$ ') && line.includes(commandMarker));

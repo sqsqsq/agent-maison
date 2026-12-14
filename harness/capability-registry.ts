@@ -12,6 +12,9 @@ import type {
 import { normalizeCapabilityKey } from './scripts/utils/capability-alias';
 import * as path from 'path';
 import { CheckExecutionError } from './scripts/utils/check-execution';
+import { loadFrameworkConfig } from './config';
+import { loadResolvedProfile } from './profile-loader';
+import type { HylyreResetIdentity } from './scripts/utils/derived-hylyre-plan';
 
 export function getCapability(
   resolved: HarnessResolvedProfile,
@@ -192,6 +195,33 @@ export function dispatchRequestTargetProbe(
     ...(Array.isArray(result?.caseFiles) ? { caseFiles: strings(result.caseFiles) } : {}) };
 }
 
+function requestTestProvider(resolved: HarnessResolvedProfile, key: 'ut.run' | 'device_test.run') {
+  const capability = getCapability(resolved, key);
+  if (!capability?.provider?.trim() || capability.provider === 'none' || isCapabilitySkipped(resolved, key)) return;
+  const mod = requireCapabilityProvider(resolved, key);
+  const meta = (mod as ProviderModule & { provider?: ProviderMetadata }).provider;
+  if ((!meta || meta.exports.includes('runRequestTests')) && typeof mod.runRequestTests === 'function') {
+    return mod.runRequestTests as (ctx: CheckContext<'request'>) => unknown;
+  }
+}
+
+export function supportsRequestDeviceTests(resolved: HarnessResolvedProfile): boolean {
+  try { return !!requestTestProvider(resolved, 'device_test.run'); } catch { return false; }
+}
+
+export function readRequestDeviceResetIdentity(projectRoot: string, frameworkRoot: string, installedBundle?: string | null): HylyreResetIdentity | null {
+  if (installedBundle === null) return null;
+  try {
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+    const read = requireProviderFunction<(root: string, bundle?: string) => HylyreResetIdentity | null>(
+      profile, 'device_test.run', 'readRequestDeviceResetIdentity',
+    );
+    return read(projectRoot, installedBundle);
+  } catch {
+    return null;
+  }
+}
+
 /** Request transport on the same installed test capability; no caller-supplied commands. */
 export function dispatchRequestTests(ctx: CheckContext<'request'>): unknown | Promise<unknown> {
   const key = ctx.phase === 'ut' ? 'ut.run' : 'device_test.run';
@@ -201,13 +231,8 @@ export function dispatchRequestTests(ctx: CheckContext<'request'>): unknown | Pr
     failure_kind: 'capability_missing', blocking_class: 'externalBlocked',
     suggestion: '请 profile 维护者补齐本次专项执行能力后重新发起请求；保留已有有效产物。',
   }); };
-  const capability = getCapability(ctx.resolvedProfile, key);
-  if (!capability?.provider?.trim() || capability.provider === 'none' || isCapabilitySkipped(ctx.resolvedProfile, key)) return unavailable(`request requires unavailable capability ${key}`);
-  const mod = requireCapabilityProvider(ctx.resolvedProfile, key);
-  const meta = (mod as ProviderModule & { provider?: ProviderMetadata }).provider;
-  if (meta && !meta.exports.includes('runRequestTests') || typeof mod.runRequestTests !== 'function') return unavailable(`provider for ${key} does not support runRequestTests`);
-  const fn = mod.runRequestTests as (ctx: CheckContext<'request'>) => unknown;
-  return fn(ctx);
+  const provider = requestTestProvider(ctx.resolvedProfile, key);
+  return provider ? provider(ctx) : unavailable(`request requires an available ${key} provider supporting runRequestTests`);
 }
 
 export function probeUtRunDevices(ctx: CheckContext): any {

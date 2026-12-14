@@ -234,8 +234,10 @@ const cases: Case[] = [                      {
               assert(opts.providerSessionId === 'source-witness', 'the independent role must retain its own native identity');
               opts.beforeSpawn?.();
               const observations = [source, ...(scoped.length > 1 ? [second] : [])].map((file, expectation) => {
+                if (action === 'observe-missing') return { expectation, status: 'missing_evidence', actual: 'Required device observation did not execute', evidence: [] };
                 const observed = fs.readFileSync(path.join(root, file), 'utf8');
-                const authorityReviewed = expectation === 0 && plan.stdin?.includes('作者实际尝试后报告以下部分不能继续');
+                const authorityReviewed = expectation === 0 && plan.stdin?.includes('作者实际尝试后报告以下事项')
+                  && plan.stdin.includes('Missing authority for the shared navigation');
                 return { expectation, status: observed.includes(expectation === 0 ? 'Add Card' : 'Shown') ? 'satisfied' : 'counterexample',
                   actual: observed, evidence: [file + '#' + observed],
                   ...(authorityReviewed && action !== 'authorization-with-repair' && { author_action: false }) };
@@ -303,6 +305,8 @@ const cases: Case[] = [                      {
           if (ownerKind === 'session') {
             assert(first.status === 'handoff' && offered, `${manifest.requirement}: ${JSON.stringify(first)}`);
             const bound = offered as IssuedSessionExecution;
+            assert(bound.request.context.phase === 'work-unit-author',
+              'saved current feedback must reach the original author before another independent request');
             const result = await runGoalModeSessionStep({ projectRoot: root, frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
               runMode: 'attended', adapter: 'codex', action: 'execute', requestPath: path.resolve(runDir, bound.reference.path) });
             assert(result.status !== 'waiting', JSON.stringify(result));
@@ -854,7 +858,9 @@ const cases: Case[] = [                      {
       const authorized = withInvocationAuthorization(sent, { authorization: full, executionRole: 'verifier', readonlyInvocation: true });
       const resumed = withProviderSession(authorized, 'native-1');
       const appSide = resumed.argv.slice(resumed.argv.indexOf('--json') + 1);
-      assert(JSON.stringify(appSide) === JSON.stringify(['--session-id', 'native-1']), JSON.stringify(resumed.argv));
+      assert(JSON.stringify(appSide) === JSON.stringify([
+        '--session-id', 'native-1', '--permission-mode', 'read-only', '--approval-policy', 'never',
+      ]), JSON.stringify(resumed.argv));
       assert(!resumed.argv.slice(resumed.argv.indexOf('--json')).some(arg => arg === '--patch' || arg === '--profile'), 'a launcher option crossed into the app');
     },
   },

@@ -99,26 +99,34 @@ function fixture(options: { noScreenshot?: boolean; oldCase?: boolean; failedCas
       id: 'STEPS-BATCH', name: 'Neutral device case', priority: 'P0', ac_ref: 'AC-1', notes: '', expected_check_mode: 'empty',
       steps, status: '通过', execution: 'completed', verification: 'passed', evidence: 'complete',
     };
-    const cases = [{ ...item, ...reduceCase(item) } as CaseResultV1];
+    const lastAction = steps.map(step => step.role).lastIndexOf('action');
+    const traceFor = (segment: StepResultV1[]) => {
+      const native = { ...item, steps: segment.map((step, index) => ({ ...step, index })) };
+      const cases = [{ ...native, ...reduceCase(native) } as CaseResultV1];
+      return { schema_version: V1_TRACE_SCHEMA_VERSION, result_protocol: V1_RESULT_PROTOCOL, feature, phase: 'testing', outcome: runOutcome(cases),
+        model_backend: 'none', retries: 0, tool_calls: toolCallsProjection(cases), artifacts: { plan: 'request-steps.json', use_fakes: !!options.fakeTrace },
+        environment: { hylyre_version: '0.5.0', hypium_version: '5.0', trace_schema_version: V1_TRACE_SCHEMA_VERSION,
+          result_protocol: V1_RESULT_PROTOCOL, selector_engine: 'mixed' }, cases };
+    };
     const original = json(path.join(dir, 'case-result.json'), {
       id: options.wrongCase && number === 1 ? 'TC-9' : id,
       steps: number === 1 && options.failedCase ? [{ ...actual, outcome: { status: 'failed' } }] : steps,
     });
-    const trace = json(path.join(dir, 'native-trace.json'), options.changedTrace && number === 1 ? { cases: [] } : {
-      schema_version: V1_TRACE_SCHEMA_VERSION, result_protocol: V1_RESULT_PROTOCOL, feature, phase: 'testing', outcome: runOutcome(cases),
-      model_backend: 'none', retries: 0, tool_calls: toolCallsProjection(cases), artifacts: { plan: 'request-steps.json', use_fakes: !!options.fakeTrace },
-      environment: { hylyre_version: '0.5.0', hypium_version: '5.0', trace_schema_version: V1_TRACE_SCHEMA_VERSION,
-        result_protocol: V1_RESULT_PROTOCOL, selector_engine: 'mixed' }, cases,
-    });
+    const trace = json(path.join(dir, 'native-trace.json'), options.changedTrace && number === 1 ? { cases: [] } : traceFor(steps.slice(Math.max(0, lastAction))));
+    const beforeTrace = lastAction >= 0 ? [json(path.join(dir, 'before-action', 'native-trace.json'), traceFor(lastAction > 0 ? steps.slice(0, lastAction)
+      : [{ ...common, index: 0, kind: 'wait', role: 'action', selector: null,
+        outcome: { status: 'passed', observation: { kind: 'action', operation: 'wait', performed: true, facts: {} } } }]))] : [];
     const summaryVisible = !options.wrongPage && (!options.state || options.state === 'stopped-at-summary');
     const page = number === 1 ? (summaryVisible ? 'Summary' : 'Wrong page') : 'Details';
     const texts = options.missingTexts && number === 1 ? [] : [write(path.join(dir, 'ui-texts.txt'),
       'Text\t[0,0][3,3]\t' + page + '\n' + (number === 2 && options.forbiddenVisible ? 'Text\t[4,4][7,7]\tExtra control\n' : ''))];
     const screenshot = number === 1 && !options.noScreenshot
       ? write(path.join(dir, 'screenshot.png'), options.wrongImage ? 'just text' : png) : undefined;
-    const observations = [original, trace, ...(screenshot ? [screenshot] : []), ...texts];
+    const observations = [original, trace, ...(screenshot ? [screenshot] : []), ...texts, ...beforeTrace];
     return { observations, check: { id: 'request_device_native', status: 'PASS', affected_files: observations.map(file => file.path),
-      structured: { request_device_case: { tc_id: id }, request_device_case_source: { original: original.path } } } };
+      structured: { request_device_case: { tc_id: id }, request_device_case_source: { original: original.path },
+        request_device_screen_facts: { ...(lastAction >= 0 ? { last_action: { step: lastAction + 1 } } : {}),
+          after: [...(screenshot ? [screenshot] : []), ...texts].map(file => file.path) } } } };
   }
   const cases = [deviceCase(1), deviceCase(2)];
   const report = json(path.join(toolDir, 'script-report.json'), { checks: cases.slice(0, options.missingCase ? 1 : 2).map(item => item.check) });
@@ -146,9 +154,11 @@ function fixture(options: { noScreenshot?: boolean; oldCase?: boolean; failedCas
   }, write_boundary: { executionRole: 'verifier' } });
   const output = JSON.stringify({ results: cases.map((item, index) => {
     const image = item.observations.find(file => file.path.endsWith('screenshot.png'));
+    const texts = item.observations.find(file => file.path.endsWith('ui-texts.txt'));
     return { expectation: expectations.indexOf(expectation[index]), actual: index === 0 ? 'I opened the page for summaries' : 'The available controls matched',
       status: options.productFailure && index === 1 ? 'counterexample' : 'satisfied',
-      evidence: [item.observations[0].path + '#/steps/0/outcome/status', ...(image && !options.observerUsesTextOnly ? [image.path + '#' + caseId(index + 1)] : [])],
+      evidence: [item.observations[0].path + '#/steps/0/outcome/status', ...(texts ? [`${texts.path}#L1`] : []),
+        ...(image && !options.observerUsesTextOnly ? [image.path + '#' + caseId(index + 1)] : [])],
     };
   }) });
   const result = write(path.join(runDir, `phases/${phase}/${review}/construction-output.txt`), output);

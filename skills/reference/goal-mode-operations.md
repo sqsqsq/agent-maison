@@ -51,7 +51,7 @@ npx ts-node scripts/goal-mode-entry.ts --prepare-run --run-mode attended --proje
 
 run-control.json 的 epoch、原 request、invoke_id、accepted report 与进程绑定仍是原恢复依据。只对精确 owner/PID/root 中断；不能碰其它任务、伪写 native end 或把未确认 quiesce 算结束。手工改 events、正式报告、manifest 身份或证据不构成恢复。
 
-前台持原 run、请求和游标等待，看到 `FAIL` 只等候或汇报。产品、契约、测试和证据由各自有写权的受管请求处理。签发到绑定、绑定到交回的差异供责任方核对，缺可信快照或出现冲突时保留原件并报告改动时段。快照不指认具体写者。
+前台持原 run、请求和游标观察，可统筹当前工作、转交用户补充和授权，并按返回的续接命令承接交回。产品、契约、测试和证据由各自有写权的受管请求处理。签发到绑定、绑定到交回的差异供责任方核对，缺可信快照或出现冲突时保留原件并报告改动时段。快照不指认具体写者。
 
 ## 活性与工具期限
 

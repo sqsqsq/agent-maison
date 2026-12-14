@@ -115,18 +115,20 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   let intake: import('./request-intake').RequestIntake | undefined;
   let submitted: import('./request-intake').RequestIntake | undefined;
   let originGap = raw.origin_gap as string | undefined;
+  const design = options.phase === 'component-design';
+  const originalDesign = design && typeof raw.origin_request === 'string'
+    ? (require('./automatic-request') as typeof import('./automatic-request')).readDesignGoalOrigin(root, raw.origin_request) : undefined;
   if (raw.intake_context !== undefined) {
     submitted = object(raw.intake_context, 'intake_context') as unknown as import('./request-intake').RequestIntake;
     const { readRequestIntake } = require('./request-intake') as typeof import('./request-intake');
     try {
       intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
-        explicitTargets: submitted.explicit_targets, previous: submitted });
+        explicitTargets: submitted.explicit_targets, previous: submitted, relatedUserAllowed: originalDesign?.relatedUserAllowed });
     } catch (error) {
       if (!/ENOENT|暂不可读|没有可读原件定位|不在已配置客户端的原生存储内|项目身份|定位的真实 user/i.test(String(error))) throw error;
       originGap = `原生用户原件暂不可用：${String(error)}`;
     }
   }
-  const design = options.phase === 'component-design';
   if (!design && raw.user_deadline_at !== undefined) throw new Error('user_deadline_at belongs to the original component design request');
   const userDeadlineAt = parseUserDeadlineAt(raw.user_deadline_at);
   if (!design && raw.external_source !== undefined) throw new Error('external_source belongs to the original component design request');
@@ -176,8 +178,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     originRequest = realRequestPath(root, raw.origin_request, 'origin_request');
     if (originRequest === requestFile) throw new Error('origin_request cannot refer to itself');
     if (design) {
-      const { readDesignGoalOrigin, applyDesignGoalControl, resumeAcceptedDesignIntake } = require('./automatic-request') as typeof import('./automatic-request');
-      const origin = readDesignGoalOrigin(root, path.relative(root, originRequest));
+      const { applyDesignGoalControl, resumeAcceptedDesignIntake } = require('./automatic-request') as typeof import('./automatic-request');
+      const origin = originalDesign!;
       goalBacked = true;
       if (raw.requested_result !== origin.manifest.requirement) throw new Error('design request must retain the original Goal requirement');
       if (intake) intake = applyDesignGoalControl(intake, origin.controls);
@@ -301,8 +303,9 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     if (id !== 'review_report' && id !== 'cases' && !catalog?.inputs.find(input => input.id === id)?.sources.some(source => source.kind === 'artifact')) throw new Error(`inputs.${id} is derived from targets; it has no file parser`);
     inputs[id] = realRequestPath(root, value, `inputs.${id}`);
   }
-  const devicePlan = options.phase === 'testing' && !blueprint ? signedTool?.devicePlan : undefined;
-  if (options.phase === 'testing' && !blueprint && signedTool && (!devicePlan || !inputs.test_plan
+  const devicePlan = options.phase === 'testing' ? signedTool?.devicePlan : undefined;
+  const preparingPlan = !!blueprint && options.allowPlannedTargets && !devicePlan;
+  if (options.phase === 'testing' && signedTool && !preparingPlan && (!devicePlan || !inputs.test_plan
     || path.relative(path.resolve(root, devicePlan.path), inputs.test_plan) !== '')) {
     throw new Error('受管真机测试计划须匹配同次签发的输入原件。');
   }

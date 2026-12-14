@@ -127,6 +127,8 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
         { decision_id: 'decision.storage', view_id: 'logical', conclusion: '账目仍只在应用沙箱保存。', rationale: '账目仍只在应用沙箱保存。',
           alternatives: [{ option: '跨应用共享储存', rejected_reason: '超出本次范围' }] },
         { decision_id: 'decision.only-choice', view_id: 'logical', conclusion: '按月统计只读已提交账目。', alternatives: [{ option: '读取临时快照' }] },
+        { decision_id: 'decision.panel-side', view_id: 'logical', kind: 'design_choice', title: '面板位置', resolution: '暂用左侧面板',
+          rationale: '原图给左侧留有空间', impact: '打开后仍保留筛选', alternatives: [{ option: '右侧面板同样符合原文' }] },
         { decision_id: 'decision.only-reason', view_id: 'deployment', rationale: '账页运行在现有应用进程。', alternatives: [{ option: '另启进程' }] },
         { decision_id: 'decision.unlabeled', view_id: 'development', alternatives: [{ option: '后续评估共享实现' }] },
         { decision_id: 'asset-report', kind: 'component_asset_selection', target_ref: 'view:development/node:ledger-report-module',
@@ -143,6 +145,7 @@ const cases: Array<{ name: string; run(f: Fixture): void }> = [
       ];
     });
     const document = render(f);
+    assert.match(document, /其它考虑的方案[\s\S]*暂用左侧面板 · 原图给左侧留有空间 · 打开后仍保留筛选 \| 右侧面板同样符合原文/u);
     const intro = document.split('## 2 ')[0]!;
     const shownDecisions = intro.split('### 需要关注')[0]! + document.slice(intro.length);
     const withoutTitles = shownDecisions.replace(/ "[^"\n]*"\)/g, ')');

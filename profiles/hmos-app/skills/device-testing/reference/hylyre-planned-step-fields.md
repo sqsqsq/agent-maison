@@ -7,11 +7,19 @@
 
 与 [`hylyre-planned-step-keys.ts`](../../../../../harness/scripts/utils/hylyre-planned-step-keys.ts) 同步：
 
-`touch` · `input` · `swipe` · `scroll` · **`scroll_to`** · `back` · `home` · `stop_app` · `clear_app` · `wait` · `wait_for` · `wait_gone` · `wait_idle` · `assert_toast` · `start_app` · `drag` · `slide` · `fling` · `pinch_in` · `pinch_out` · `two_finger_swipe` · `multi_finger_touch` · `gesture` · `press_key` · `press_combination_key` · `get_component_property` · `shell` · `clear_text` · `move_cursor` · `set_checked` · `current_app` · `has_app` · `recent_tasks`。具名测试和即席 steps-file 由入口启动应用，步骤中不写 `start_app`。
+`touch` · `input` · `swipe` · `scroll` · **`scroll_to`** · `back` · `home` · `stop_app` · `clear_app` · `wait` · `wait_for` · `wait_gone` · `wait_idle` · `assert_toast` · `start_app` · `drag` · `slide` · `fling` · `pinch_in` · `pinch_out` · `two_finger_swipe` · `multi_finger_touch` · `gesture` · `press_key` · `press_combination_key` · `get_component_property` · `shell` · `clear_text` · `move_cursor` · `set_checked` · `current_app` · `has_app` · `recent_tasks`。
+
+根键清单说明 Hylyre 支持的语法。实际执行受原请求授权约束。工作单元自查和独立核验的设备计划会拒绝 `shell`、`clear_app` 和 `uninstall`。
+
+即席 steps-file 由入口启动应用，步骤中禁止 `start_app`。具名测试需要复位时，可在用例第 1、2 步写唯一一组直接根键 `stop_app`、`start_app`。两步的 `bundle` 和启动的 `page_name` 必须与框架预启身份一致。身份无法从宿主配置或已有记录核实时，省略复位前奏。
+
+`start_app` 只接受 `bundle`、`page_name`、`params`、`wait_time`，含其他字段的用例会被预检拒绝。`wait_time` 可省略，默认 1 秒。`params` 可省略或填空字符串。非空时只允许一组 `--ps 键 值`，键为 1–64 个 ASCII 字母、数字或下划线且首字符为字母或下划线，值为 1–64 个 ASCII 字母、数字、下划线或连字符。两处分隔各用一个空格。
 
 **禁止作为步骤根键的 CLI 名**：`dump_ui` / `dump-ui` / `page_save` / `screenshot` 等（见 `FORBIDDEN_STEP_ROOT_KEYS`）。
 
-具名请求按用例自动保存本次可用截图、控件树和文字。步骤使用注册的设备操作和原生断言。
+具名请求保存每例用例结束时的截图、控件树和文字。有操作时，还取末次操作前的 `before-*` 原件，在 `script-report.json` 记录已取得的两屏路径和可比较事实。前屏可能保留更早动作后的状态。两屏以外的时点需要该步骤的实际观察。失败边界已有原件时可查对应步骤。步骤使用注册的设备操作和原生断言。
+
+工作单元内联的 `device_plan` 按例校验可执行性。某例被拒时，按该编号一次收到已知原因。工具回传区分动作执行、等待条件成立和业务结果，索引列出已存原件及其时点。没有原生断言的用例也能提供画面和操作记录。使用当前候选上已有的有效原件，仅重选仍缺证的用例。引用具名计划或用例输入时，沿原绑定核验。
 
 ## 富选择器（Hylyre 0.2+ · touch / wait_for / input 块内）
 

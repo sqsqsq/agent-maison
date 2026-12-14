@@ -145,8 +145,9 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
           const id = options.extraEnv?.MAISON_GOAL_ATTEMPT;
           assert(id);
           const sid = 'independent-' + id;
-          // A new selector can explicitly ask for the same operation; the existing current original is reused.
-          const outcome = calls.length % 2 === 1 ? { tools: [{ operation: 'compile' }] } : missing;
+          // The first supplement can retain the actual limit. An explicit continuation can select the same existing compile.
+          const outcome = prompt.includes('本候选按原编号补证。') ? { tools: [], ...missing }
+            : prompt.includes('本候选的真实工具原件') ? missing : { tools: [{ operation: 'compile' }] };
           const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(outcome) } },
             { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
           options.beforeSpawn?.();
@@ -158,16 +159,19 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
         const first = await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit);
         assert.equal(first.status, 'wait', JSON.stringify(first));
         assert.match(first.detail, /Required screenshot/);
-        assert.equal(calls.length, 2);
+        assert.equal(calls.length, 3, 'initial selection and verdict, then one automatic read-only evidence supplement');
+        assert.match(calls[2], /本候选按原编号补证。/);
+        assert.match(calls[2], /Required screenshot is still missing/);
+        assert.match(calls[2], /compile-report\.json/);
         assert.equal(fs.readFileSync(countFile, 'utf8'), '1');
         await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit);
-        assert.equal(calls.length, 2, 'passive cold inspection should never replay the missing observation');
+        assert.equal(calls.length, 3, 'passive cold inspection should never replay the missing observation');
         emit({ type: 'run_start' });
         const resumed = await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit, undefined, false, true);
         assert.equal(resumed.status, 'wait', JSON.stringify(resumed));
-        assert.equal(calls.length, 4, 'one authorized continuation requests and evaluates another observation route');
-        assert.match(calls[2], /Required screenshot is still missing/);
-        assert.match(calls[2], /compile-report\.json/);
+        assert.equal(calls.length, 5, 'one authorized continuation requests and evaluates another observation route');
+        assert.match(calls[3], /Required screenshot is still missing/);
+        assert.match(calls[3], /compile-report\.json/);
         assert.equal(fs.readFileSync(countFile, 'utf8'), '1', 'current green compile must not run a second time');
       } finally {
         __testing_setInvokeAgent(null);

@@ -122,7 +122,7 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 - 施工：[`/change-unit-progression`](../change-unit-progression/SKILL.md)
 - 闭环：[`/component-closure`](../component-closure/SKILL.md)
 
-**边界（BLOCKER）**：本 Skill 自身**停在设计交接**：不进入 P2 selector、施工循环或 P3 closure，不选择 CU，也不因直接设计请求启动施工 run。用户已授权完整实现时，原始请求已由同一 Goal runtime 受管；runtime 调用本设计职责，按当前检查和授权进入同一施工循环，在真实多 CU 时选择已就绪的单元；全部适用CU完成后，原root仍须达到请求实际部件终点，消费原writer正式closure与适用装配/独核证据，不用只读evaluate代签，不要求主会话先做完设计才启动后台。仅设计请求仍到自身终点结束（[入口边界](../../../docs/operations/project-entry.md)）。独立对照的具体发现随原责任方处理和候选验收。任何验收、契约或蓝图变动均由原设计责任方对照真实用户请求、已受理更正及冻结承诺，逐项核对操作条件、预期结果与验收层级，再由原 writer 签发。若发现删项或降低预期，列出原文、条目和差异，保留原义务。具体写界和恢复见 [design-repair-unattended.md](../../reference/design-repair-unattended.md)。
+**边界（BLOCKER）**：本 Skill 自身**停在设计交接**：不进入 P2 selector、施工循环或 P3 closure，不选择 CU，也不因直接设计请求启动施工 run。用户已授权完整实现时，原始请求已由同一 Goal runtime 受管；runtime 调用本设计职责，按当前检查和授权进入同一施工循环，在真实多 CU 时选择已就绪的单元；全部适用CU完成后，原root仍须达到请求实际部件终点，消费原writer正式closure与适用装配/独核证据，不用只读evaluate代签，不要求主会话先做完设计才启动后台。仅设计请求仍到自身终点结束（[入口边界](../../../docs/operations/project-entry.md)）。独立对照的具体发现随原责任方处理和候选验收。蓝图及其派生验收、契约的变动由原设计责任方对照用户来源和已受理更正，核对操作条件、预期结果与验收层级，再由原 writer 签发。独立方按原始来源及经核实关联本请求的用户裁决订正受影响的原编号，保留其余共同要求。发现未经授权删项或降低预期时，列出原文、条目和差异，保留原义务。具体写界和恢复见 [design-repair-unattended.md](../../reference/design-repair-unattended.md)。
 
 ### 5. 完整设计的本地人读文档与可选宿主接入
 

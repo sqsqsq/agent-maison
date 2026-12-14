@@ -352,6 +352,8 @@ export function withProviderSession(plan: HeadlessInvokePlan, providerSessionId?
     argv.push('--resume', providerSessionId);
   } else if (plan.adapterName === 'deepseek-harness') {
     argv.push('--session-id', providerSessionId);
+    // The default preset only seeds new sessions. Reapply the current boundary on native adoption.
+    if (plan.readonlyInvocation) argv.push('--permission-mode', 'read-only', '--approval-policy', 'never');
   } else if (plan.adapterName === 'opencode') {
     argv.push('--session', providerSessionId);
   } else {
@@ -439,7 +441,6 @@ export function providerSessionUnavailableReason(
       dshSession = true;
     }
     const terminal = record?.reason as { kind?: unknown; error?: { code?: unknown } } | undefined;
-    if (record?.type === 'status' && record.phase === 'turn_end' && terminal?.kind === 'completed') return undefined;
     if (record?.type === 'final') {
       if (dshFinal) return undefined;
       dshFinal = true;
@@ -496,8 +497,13 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
   } else if (plan.adapterName === 'deepseek-harness') {
     const patch = path.resolve(__dirname, '../../../agents/deepseek-harness/visual-readonly-patch.yaml');
     const lastPatch = argv.lastIndexOf('--patch');
-    if (readonly && (lastPatch < 0 || path.resolve(argv[lastPatch + 1] ?? '') !== patch)) {
+    const json = argv.indexOf('--json');
+    if (readonly && (lastPatch < 0 || json >= 0 && lastPatch >= json || path.resolve(argv[lastPatch + 1] ?? '') !== patch
+      || argv.slice(lastPatch + 2, json < 0 ? undefined : json).some(argument => argument.startsWith('--patch=')))) {
       throw new Error('provider_authorization_unsupported: deepseek-harness visual readonly patch must be last');
+    }
+    if (readonly && argv.some(argument => /^--(?:session-id|permission-mode|approval-policy|add-dir)(?:=|$)/.test(argument))) {
+      throw new Error('provider_authorization_unsupported: deepseek-harness readonly invocation owns session and permission options');
     }
     if (!readonly && !fullAccess || authority?.allowed_tools !== undefined) {
       throw new Error('provider_authorization_unsupported: deepseek-harness requires a verified permission patch');

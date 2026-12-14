@@ -342,7 +342,7 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     const acceptance = prepared.blueprint ? resolvedInputs?.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined : undefined;
     const device = acceptance && requestTestingScope(options.projectRoot, prepared.intake_context && { ...prepared.intake_context, targets: prepared.targets.files }, acceptance, prepared.blueprint!.acceptance_ids, prepared.baseline);
     const testingExcluded = prepared.phase === 'testing' && (prepared.intake_context?.control.exempt || prepared.intake_context?.control.excluded.includes('testing'));
-    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required;
+    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required && !prepared.managed_tool?.devicePlan;
     if (args['prepare-request']) {
       const { sourceContents: _contents, ...output } = prepared;
       const knowledge = assembleKnowledge({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot,

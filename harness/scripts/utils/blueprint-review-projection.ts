@@ -447,7 +447,7 @@ export function renderBlueprintReviewMarkdown(blueprint: BlueprintRecord, artifa
           ...list(asRecords(row.alternatives).map(option => text(alternativeText(option)))),
           decisionLink('取舍依据', row), ''];
       }),
-      ...table(['取舍', '选择及理由', '已有被否方案'], condensed.map(row => [
+      ...table(['取舍', '选择及理由', '其它考虑的方案'], condensed.map(row => [
         decisionLink(decisionTitle(row), row), text(decisionExplanation(row).join(' · ')),
         text(asRecords(row.alternatives).map(alternativeText)),
       ])),

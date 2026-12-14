@@ -65,10 +65,12 @@ export const provider: CapabilityProvider = {
     'parseHylyreTrace',
     'evaluateHylyreNativeEvidenceGate',
     'runRequestTests',
+    'readRequestDeviceResetIdentity',
   ],
 };
 
 export { runRequestTests } from './device-test-request';
+export { readRequestDeviceResetIdentity } from '../resolve-main-ability';
 
 // plan a6c4e9f2 T7a/T7b（inventory §一 G10）：最低版本/trace 门随 Step Outcome v1 一并提升。
 // 这两条常量与 `hylyre-result-protocol.ts` 的 dispatch 判别键必须同步——M1 的 typed consumer
@@ -244,6 +246,7 @@ export interface HylyreRunOptions {
   frameworkRoot?: string;
   feature?: string;
   reportDir?: string;
+  hypiumWorkDir?: string;
   phase: 'testing';
   pythonPath: string;
   derivedPlanPath: string;
@@ -1664,7 +1667,8 @@ export function synthesizeTraceFromStepsBatchRun(args: {
 export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
   if (!opts.feature && (!opts.reportDir || !opts.stepsFilePath || !fs.existsSync(opts.stepsFilePath))) throw new Error('request requires reportDir and a real steps file');
   const errors: HylyreRunResult['errors'] = [];
-  const { reportsBase, hypiumWorkDir } = resolveHylyreRuntimeWorkDir(
+  const { reportsBase, hypiumWorkDir } = opts.reportDir && opts.hypiumWorkDir
+    ? { reportsBase: opts.reportDir, hypiumWorkDir: opts.hypiumWorkDir } : resolveHylyreRuntimeWorkDir(
     opts.projectRoot,
     opts.feature,
     opts.phase,

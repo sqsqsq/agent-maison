@@ -791,20 +791,21 @@ process.stdin.on('end',()=>{
         'an attempted resumed session that reaches the structured overflow can be rebuilt');
       assert(providerSessionUnavailableReason('deepseek-harness', id, JSON.stringify(final), '', id) === DSH_CONTEXT_WINDOW_REBUILD_REASON,
         'the original SID observed on the stream remains available after bounded stdout drops its first row');
+      assert(unavailable(native, { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } }, final) === DSH_CONTEXT_WINDOW_REBUILD_REASON,
+        'a completed earlier turn does not hide final overflow after a native helper returns');
       assert(!providerSessionUnavailableReason('deepseek-harness', id, JSON.stringify(final), '', 'other'), 'an observed SID conflict cannot be rebuilt as overflow');
       for (const events of [
         [final],
         [native, { ...final, sessionId: 'other' }],
         [native, { type: 'session', sessionId: 'other' }, final],
         [native, { ...final, text: 'already delivered answer' }],
-        [native, { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } }, final],
         [native, { type: 'text', text: JSON.stringify(final) }],
         [native, { ...final, reason: { kind: 'error', error: { code: 'RATE_LIMIT', message: 'CONTEXT_WINDOW_EXCEEDED' } } }],
       ]) assert(!unavailable(...events), 'only the bound native terminal error without an answer is recoverable');
     },
   },
   {
-    name: 'P1 DSH final text and waiting are not completion; committed turn terminal is shared fact',
+    name: 'DSH whole-run final carries completion after intermediate turns',
     run: () => {
       const scanner = createCodexTerminalScanner({}, 'deepseek_run_jsonl');
       scanner.push('{"type":"session","sessionId":"session-42"}\n{"type":"final","text":"PASS"}\n');
@@ -812,10 +813,32 @@ process.stdin.on('end',()=>{
       scanner.push('{"type":"status","phase":"turn_end","reason":{"kind":"waiting"}}\n');
       assert(!scanner.state().completionObserved, 'waiting unfinished');
       scanner.push('{"type":"status","phase":"turn_end","reason":{"kind":"completed"}}\n');
-      assert(scanner.state().completionObserved, 'native completed');
+      assert(!scanner.state().completionObserved, 'native helper work can continue after a completed parent turn');
+      scanner.push('{"type":"final","sessionId":"session-42","text":"all done","reason":{"kind":"completed"}}\n');
+      assert(scanner.state().completionObserved, 'DSH reached whole-run completion');
       scanner.push('{"type":"error","message":"real terminal failure"}\n');
       assert(!scanner.state().completionObserved && scanner.state().terminalFailureObserved, 'failure wins');
       assert(extractProviderFinalText('{"type":"final","text":"actual answer"}\n', 'deepseek-harness') === 'actual answer', 'text projection');
+    },
+  },
+  {
+    name: 'DSH parent turn cannot end the process or mask cancel while a native helper is active',
+    run: async () => {
+      const first = { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } };
+      const final = { type: 'final', sessionId: 'session-fixture', text: 'helper result', reason: { kind: 'completed' } };
+      const source = `console.log(${JSON.stringify(JSON.stringify(first))}); setTimeout(() => console.log(${JSON.stringify(JSON.stringify(final))}), 250);`;
+      const plan = { argv: [process.execPath, '-e', source], label: 'dsh-native-helper-fixture' };
+      const options = { terminalEventParser: 'deepseek_run_jsonl' as const, completionGraceMs: 20, timeoutMs: 3000 };
+      const completed = await nativeInvokeAgentHeadless(plan, process.cwd(), options);
+      assert(completed.completion_observed === true && !completed.kill_attempted
+        && extractProviderFinalText(completed.stdout, 'deepseek-harness') === 'helper result', 'retain the delayed final result');
+      const controller = new AbortController();
+      const cancelled = await nativeInvokeAgentHeadless(plan, process.cwd(), { ...options, signal: controller.signal,
+        onObservation: observation => {
+          if (observation.type === 'stdout' && observation.chunk?.includes('turn_end')) controller.abort();
+        },
+      });
+      assert(cancelled.interrupted === true && !cancelled.completion_observed, 'cancel still stops the entire active call');
     },
   },
   {

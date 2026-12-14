@@ -42,8 +42,9 @@ import { assembleKnowledge,renderKnowledge } from './utils/knowledge-context';
 import { readBoundInput } from './utils/capability-resolution';
 import { loadGoalCapability,routeGoalCapability } from './utils/goal-adapter-capability';
 import { designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, prepareDesignDeliverySource, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
+import { CompactBlueprintOwnershipConflict } from './check-component-blueprint';
 import { designPublicationSummary } from './utils/design-publication';
-import { findInitialDesignRun,assertOriginalDeliveryEndpoint,InitialDesignBirthBusy,prepareInitialDesignRun,projectInitialDesignDelivery,initialDesignRequestOptions,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
+import { findInitialDesignRun,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,InitialDesignBirthBusy,prepareInitialDesignRun,projectInitialDesignDelivery,readDeliveredInitialDesign,initialDesignRequestOptions,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
 import { unresolvedPhaseWrites } from './utils/phase-write-boundary';
 import { applyManifestCliOverrides, validateManifestCliOverrides, resolveFinalModelPin } from './utils/goal-manifest-cli';
 import { assertCanonicalDeliveryChild,originalDeliveryForManifest,readOriginalDeliveryRuns,resolveOriginalDeliveryExecution } from './utils/delivery-origin';
@@ -587,6 +588,24 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
   if (!isInitialDesignManifest(deliveryManifest) && deliveryManifest.delivery_origin) {
     return runGoalModeSessionStep({ ...options, feature: deliveryManifest.delivery_origin.feature, runId: deliveryManifest.delivery_origin.run_id });
   }
+  if (isInitialDesignManifest(deliveryManifest) && !options.requestPath && !options.report) {
+    if (deliveryManifest.adapter !== options.adapter) throw new Error('[goal-mode-entry] attach adapter mismatch');
+    const delivered = readDeliveredInitialDesign({ ...options, manifest: deliveryManifest });
+    if (delivered) {
+      const { view, detail } = delivered;
+      const status = view.status === 'COMPLETED' ? 'completed' : 'fused';
+      const exitCode = status === 'completed' ? 0 : 1;
+      return { type: 'goal_session_result', run_id: deliveryManifest.run_id, exit_code: exitCode,
+        report_dir: path.resolve(options.projectRoot, deliveryManifest.report_dir),
+        result: { status, ...(detail ? { detail } : {}), completion_target: view.completion_target, exit_code: exitCode,
+          issues: view.issues, next_action: view.next_action } };
+    }
+    try { assertExistingCompactRequestBlueprint(options.projectRoot, options.frameworkRoot, deliveryManifest); }
+    catch (error) {
+      if (error instanceof CompactBlueprintOwnershipConflict) return error.result;
+      throw error;
+    }
+  }
   const selection = goalTransportSelection(options, deliveryManifest);
   if (!options.report && !options.requestPath && !options.forceTakeover && !options.sessionFallback) {
     const detached = await detachFromGoalMode(options, deliveryManifest, selection);
@@ -614,6 +633,7 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
     }
     let issued: IssuedSessionExecution | undefined;
     let completedProjection: ReturnType<typeof projectInitialDesignDelivery> | undefined;
+    let deliveredDetail: string | undefined;
     const runtime = new GoalPhaseRuntime({ args: ['--feature', original.feature, '--resume', original.run_id,
       '--project-root', options.projectRoot, '--framework-root', options.frameworkRoot, '--runtime-executor', 'attended', '--runtime-owner', 'session', '--foreground-ok',
       ...(sessionRef ? ['--session-ref', sessionRef] : []),
@@ -621,12 +641,16 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
       authorization, leaseMs: options.leaseMs,
       sessionHandoff: { requestPath: options.requestPath, report: options.report ? normalizeSessionReport(options.report) : undefined,
         onRequest: request => { issued = request; },
-        onCompletedInitialDesign: view => { completedProjection = view; } } });
+        onCompletedInitialDesign: (view, detail) => { completedProjection = view; deliveredDetail = detail; } } });
     const controlLog = path.join(runDir, 'session-control.log');
     const savedConsole = { log: console.log, warn: console.warn, error: console.error };
     const log = (...args: unknown[]): void => fs.appendFileSync(controlLog, args.map(arg => typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' ') + '\n');
     let exitCode: number;
     try { console.log = log; console.warn = log; console.error = log; exitCode = await runtime.run(); }
+    catch (error) {
+      if (error instanceof CompactBlueprintOwnershipConflict) return error.result;
+      throw error;
+    }
     finally { Object.assign(console, savedConsole); }
     if (issued) return { type: 'phase_execute_request', run_id: issued.request.context.runId, delivery_run_id: original.run_id,
       ...executionActionCommands(options, issued),
@@ -641,7 +665,7 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
     const view = completedProjection?.feature === original.feature && completedProjection.run_id === original.run_id
       ? completedProjection : projectInitialDesignDelivery({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot, manifest: original });
     const status = view.status === 'COMPLETED' ? 'completed' : exitCode === 3 || view.recovery?.run_disposition === 'WAITING' ? 'waiting' : 'fused';
-    const result = { status, completion_target: view.completion_target, exit_code: exitCode, halt_reason: view.halt_reason, ...(view.interruption ? { interruption: view.interruption } : {}), recovery: view.recovery,
+    const result = { status, ...(deliveredDetail ? { detail: deliveredDetail } : {}), completion_target: view.completion_target, exit_code: exitCode, halt_reason: view.halt_reason, ...(view.interruption ? { interruption: view.interruption } : {}), recovery: view.recovery,
       issues: view.issues, current: view.current, next_action: view.next_action };
     return { type: 'goal_session_result', run_id: original.run_id, exit_code: status === 'waiting' ? 0 : exitCode, report_dir: runDir, log: controlLog,
       result, ...(view.recovery ? { recovery: view.recovery } : {}), ...(status === 'completed' ? {} : { next_command: command('--next'), status_line: foregroundWaiting }) };
@@ -1137,6 +1161,11 @@ async function main(): Promise<void> {
 
 if (require.main === module) {
   void main().catch((error) => {
+    if (error instanceof CompactBlueprintOwnershipConflict) {
+      console.log(JSON.stringify(error.result, null, 2));
+      process.exitCode = error.result.exit_code;
+      return;
+    }
     if (error instanceof DesignDeliveryPreparationRequired) {
       console.log(JSON.stringify(error.result, null, 2));
       return;

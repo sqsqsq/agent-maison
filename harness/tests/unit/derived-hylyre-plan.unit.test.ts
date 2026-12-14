@@ -16,6 +16,8 @@ import {
   lintDerivedHylyrePlanSteps,
   lintHylyrePlanStepRules,
   lintHylyrePlanMarkdown,
+  renderRequestDevicePlan,
+  requestDevicePlanProblems,
   validateFormalByTextSelectors,
   normalizePlannedStepsCell,
   isFullscreenHorizontalSwipeStep,
@@ -306,6 +308,28 @@ const cases: Case[] = [
       assertTrue(blockers(`${stop} ; ${start} ; ${biz}`, { forbidStartApp: true, resetIdentity: ID }).some(v => /即席/.test(v.message)), '即席语义仍全禁 start_app');
       assertTrue(blockers(`{"start_app":{}}`, { forbidStartApp: true }).length === 1 && blockers(`{"start_app":{}}`).length === 1, '裸 start_app 在两种语义下都 BLOCKER');
       assertEq(blockers(`${biz} ; {"wait_for":{"by_text":"卡包","match":"exact","timeout":10}}`).length, 0, '不含 reset 的计划零 STEP-003');
+    },
+  },
+  {
+    name: 'formal request reports a malformed selector and missing native assertion together',
+    run: () => {
+      const check = (...steps: unknown[]) =>
+        requestDevicePlanProblems(renderRequestDevicePlan([{ id: 'TC-1', steps, expected: 'Show the result', acceptance: [] }]));
+      const malformed = { touch: { by_text: 'Continue' } };
+      const action = { touch: { by_text: 'Continue', match: 'exact' } };
+      const assertion = { wait_for: { by_id: 'result' } };
+
+      const [both] = check(malformed);
+      assertIncludes(both, 'by_text selector 必须显式声明 match', 'selector problem is visible');
+      assertIncludes(both, 'request case needs a native assertion: TC-1', 'the same feedback also explains the missing assertion');
+      assertEq(check(action), ['request case needs a native assertion: TC-1'], 'a single missing assertion keeps its existing diagnostic');
+      const [selectorOnly] = check(malformed, assertion);
+      assertIncludes(selectorOnly, 'by_text selector 必须显式声明 match', 'the selector is still rejected');
+      assertTrue(!selectorOnly.includes('needs a native assertion'), 'an existing assertion needs no extra diagnostic');
+      const [unreadable] = check('{invalid}');
+      assertIncludes(unreadable, 'JSON 无法解析', 'malformed step JSON still fails');
+      assertTrue(!unreadable.includes('needs a native assertion'), 'unreadable steps cannot establish that an assertion is absent');
+      assertEq(check(action, assertion), [], 'independent fixes allow the case');
     },
   },
   {

@@ -6,13 +6,28 @@ Goal manages the original request, its authorized work units, and independent ev
 
 ### Requirement: Goal runner orchestrates feature phases deterministically
 
-The system SHALL coordinate the original request through work units and one current-disposition loop in `GoalPhaseRuntime`. Each unit SHALL retain its dedicated author context and exact native session identity. Spec, plan, coding, review, UT and testing select applicable methods or check families; they SHALL NOT create a cold author queue or establish dispatch eligibility by phase closure. The same current disposition SHALL select authorized repair, executable checks, independent verification, concrete waiting or the satisfied endpoint.
+The heading identifies the historical capability. New requests SHALL use one work-unit loop in `GoalPhaseRuntime`, with a dedicated author context and exact native session identity for each construction unit. Spec, plan, coding, review, UT and testing identify applicable methods or check families. Phase closure confers no dispatch authority. The current disposition SHALL retain missing conditions and determine completion from actual evidence.
 
-Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`
+In authorized single-result and formal CU construction, the dedicated author SHALL carry the unit's delivery responsibility and MAY choose authorized self-checks, request independent verification with `verify: "all"` or a list of original commitment numbers, or question a current satisfied result with `challenge` carrying `expectation`, `reason` and `evidence`. The attended session MAY coordinate and relay user input while the issued writer retains the write boundary. Maison SHALL dispatch formal verification to its independent read-only context. The owner SHALL receive scoped judgments, actual tool failures and rejection reasons with locations for the original material, then choose how to proceed within the existing authorization.
+
+`deliver: false` SHALL keep the author's return in investigation. Each independent request SHALL state its original commitment numbers and ask for a result for each, with evidence gaps identified separately. For delivery, the same completion reader SHALL require coverage of every applicable commitment and required check on the final candidate, taking account of outstanding evidence gaps and open challenges. Applicable findings and originals from prior scopes remain usable. Direct changes, verification-only requests and parent assembly SHALL retain their own entry and applicable completion conditions.
+
+Managed UT feedback SHALL expose available named case locations from registered current results. When an independent verdict relies on UT, it SHALL cite a current case result or a locatable assertion that distinguishes the promised behavior. Aggregate counts describe execution.
+
+Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/independent-request-observations.ts`
 
 #### Scenario: A unit repairs and verifies its current gap
 - **WHEN** current evidence identifies an authorized product repair
-- **THEN** the original unit author receives all currently decidable findings, affected verification follows, and only the satisfied requested endpoint permits completion
+- **THEN** the original unit author receives the finding, evidence and closing condition, decides how to address it, and completion depends on the verified requested endpoint
+
+#### Scenario: An owner requests partial verification during construction
+- **WHEN** an author requests selected original commitment numbers before offering the candidate for delivery
+- **THEN** the independent context SHALL return results for those numbers to the same author and preserve unaffected results and final coverage requirements
+
+#### Scenario: An owner challenges a current satisfied result
+- **WHEN** the owner identifies a satisfied result and refers the independent verifier to specific evidence or a user source
+- **THEN** the independent verifier SHALL re-examine the originals and may uphold the result, explicitly withdraw it to missing evidence, or report a supported counterexample
+- **AND** an omitted result, unreadable return or stale verdict SHALL NOT by itself withdraw a current satisfaction
 
 #### Scenario: Required evidence is unavailable
 - **WHEN** current required evidence is unknown and no independent repair or executable producer is available
@@ -21,9 +36,22 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 #### Scenario: Source names refer to different objects
 
 - **WHEN** sources use a name for different objects, or use different names for one object, and the readings could change product behavior
-- **THEN** the independent verifier SHALL state the readings, observable outcomes, chosen reading and source evidence before comparing the design
+- **THEN** the independent verifier SHALL state each source-supported reading, its complete observable outcome, shared requirements, and the evidence for the chosen reading before comparing the design
 - **AND** for a page it SHALL record the title shown by the source or distinguish the page using sourced visible evidence when the title is absent or unknown
-- **AND** on the candidate a different observed name or title SHALL be reported as a difference unless evidence identifies the same object; unresolved identity SHALL remain a required evidence gap, while an observable contradiction with the sourced reading SHALL be returned as a counterexample
+- **AND** a satisfied result SHALL establish the shared requirements and one complete source-supported reading. A counterexample SHALL show a violation of a shared requirement or facts that rule out every supported reading. Unresolved identity or an unavailable observation needed to establish a remaining reading SHALL be reported as missing evidence
+- **AND** while that request is active, a verified user ruling SHALL update the affected commitment's interpretation and retain its other applicable requirements and evidence
+
+#### Scenario: An active request receives an associated supplement
+
+- **WHEN** a related user supplement is accepted while the original request is active
+- **THEN** a substantive correction SHALL change the applicable original commitment numbers, and still-applicable evidence SHALL remain available
+- **AND** reuse of same-candidate conclusions SHALL require the independent verifier to confirm explicitly during design comparison that the supplement affects no commitment. The original candidate and evidence SHALL remain valid. Undeclared impact SHALL retain the existing verification requirements
+
+#### Scenario: A correction arrives after delivery
+
+- **WHEN** a user correction arrives after the original request was delivered
+- **THEN** status and continuation SHALL preserve that delivery's result for the delivered candidate and the rulings effective at delivery. A later correction SHALL stay outside the old run, and the entry SHALL explain that it was not incorporated
+- **AND** continuing or querying the old run SHALL NOT reopen it, register the correction as an old source, or dispatch an author or verifier. A new request for the correction SHALL verify the changed scope
 
 #### Scenario: A driver exits with an independent result still to deliver
 
@@ -50,7 +78,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 
 ### Requirement: A single-result delivery constructs in the product layer and converges on outcomes
 
-A single-result initial request that the user asked to have delivered, with no named files, no design-only intent, no exemption and no verification-only phase list, SHALL let its construction author write the product layer minus protected paths; every other request SHALL keep its original boundary. The single-result author SHALL revise derived design details itself and list them as `local_design`; the requirement page and the final report SHALL list every such adjustment with the author return it came from, while the issued blueprint and review draft stay unchanged. Construction tools SHALL check the files the author actually changed, and default UT targets SHALL be the tests the author actually wrote unless the user named the tests; when the author changed nothing, compile and testing SHALL check the whole product layer and UT SHALL run only the existing tests the verifier selected inside it. A verified delivery SHALL close out an archive only when its accepted user asked to publish. The expectation-source registration and acceptances that no device case selected this time SHALL only navigate and SHALL NOT decide a tool verdict or exit code. Open defects already offered SHALL be accounted by index: the verifier closes them in `closed` or keeps them in `open`, and an unaccounted one stays open. A newly reported defect SHALL merge with an open one only when location, wrong behavior, consequence and close condition are all identical; otherwise it SHALL join as a new claim. The author MAY dispute an open defect with facts, and the next independent check SHALL settle it. Progress SHALL be judged on promise states, substantive tool observations, authority and the open-defect count; rewording, line drift, new invocation IDs or added defects SHALL NOT count as progress. An unreadable return, or an empty or invalid tool selection, SHALL go back once to the session that produced it and SHALL NOT dispatch the product author.
+A single-result initial request that the user asked to have delivered, with no named files, no design-only intent, no exemption and no verification-only phase list, SHALL let its construction author write the product layer minus protected paths; every other request SHALL keep its original boundary. The single-result author SHALL revise derived design details itself and list them as `local_design`; the requirement page and the final report SHALL list every such adjustment with the author return it came from, while the issued blueprint and review draft stay unchanged. Construction tools SHALL check the files the author actually changed. Default UT targets SHALL include the tests the author wrote and applicable named tests. An explicit restriction by the user SHALL limit the targets. Mentioning a test file alone SHALL leave other authorized tests available. When the author changed nothing, compile and testing SHALL check the whole product layer and UT SHALL use the selected existing tests within that layer. A verified delivery SHALL close out an archive only when its accepted user asked to publish. The expectation-source registration and acceptances that no device case selected this time SHALL only navigate and SHALL NOT decide a tool verdict or exit code. Open defects already offered SHALL be accounted by index: the verifier closes them in `closed` or keeps them in `open`, and an unaccounted one stays open. A newly reported defect SHALL merge with an open one only when location, wrong behavior, consequence and close condition are all identical; otherwise it SHALL join as a new claim. The author MAY dispute an open defect with facts, and the next independent check SHALL settle it. Progress SHALL be judged on promise states, substantive tool observations, authority and the open-defect count; rewording, line drift, new invocation IDs or added defects SHALL NOT count as progress. An unreadable return SHALL go back once to the session that produced it. Tool rejection SHALL preserve independently executable selections and report the actual reasons for the rejected items.
 
 Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/request-phase.ts`
 
@@ -67,7 +95,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 #### Scenario: An invalid device plan returns to its verifier
 
 - **WHEN** the device plan rendered from the verifier's cases fails the plan or step checks
-- **THEN** the verifier SHALL receive the reasons once in the same session, a still invalid testing item SHALL be recorded as not executed, and the product author SHALL NOT be dispatched for it
+- **THEN** the verifier SHALL receive the actual reasons in the same session for correctable selection errors, a still invalid testing item SHALL be recorded as not executed, and the owner's feedback SHALL retain the reason without asserting a product defect
 
 #### Scenario: An author who changed nothing still gets tools
 
@@ -376,7 +404,7 @@ On a new verification-only Goal request, `--verify-built-candidate-with-install`
 
 Device cases SHALL use the authorized object for the entire execution. Device UT may load a test module from the same candidate only when the original request explicitly asks for device UT and grants replacement of that same application bundle. Keeping the installed object, granting replacement of the main application alone, or forbidding test-module installation SHALL forbid that UT installation. The affected UI or UT observation SHALL remain without evidence if its execution requires a prohibited replacement. The grant SHALL NOT authorize uninstallation or clearing data.
 
-Enforcement: `profiles/hmos-app/harness/providers/device-test-request.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/work-unit-completion.ts`
+Enforcement: `profiles/hmos-app/harness/providers/device-test-request.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/work-unit-construction.ts`, `skills/reference/device-testing-workflow-detail.md`
 
 #### Scenario: Requested tools do not imply a replacement install
 
@@ -393,6 +421,12 @@ Enforcement: `profiles/hmos-app/harness/providers/device-test-request.ts`, `harn
 
 - **WHEN** a valid native assertion records an intermediate state and the test later moves to another state
 - **THEN** the assertion can establish the intermediate fact while the final image identifies the ending observation
+
+#### Scenario: Visual originals establish the effect of a difference
+
+- **WHEN** independent verification compares current observations and applicable user sources
+- **THEN** satisfaction SHALL establish the shared requirements and one complete supported reading. An incorrect layout, a missing required image, or a new duplicate of an available reusable resource serving the same purpose SHALL be a counterexample when the originals establish a violation of a shared requirement or rule out every supported reading
+- **AND** visual-only differences in color, rounding, font weight or other minor styling that leave layout and behavior intact SHALL default to suggestions. Explicit user requirements, including pixel-level fidelity, SHALL govern the affected details. Unavailable necessary observations SHALL be reported as missing evidence
 
 ### Requirement: Timeout attribution follows the freshness decision table
 

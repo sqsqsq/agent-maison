@@ -9,33 +9,55 @@ import { isBlockingCheck } from './check-disposition';
 import type { CheckResult } from './types';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn } from './session-execution-handoff';
 import type { GoalRunEvent } from './goal-runner-phase';
-import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, selectedWorkUnitToolRows,
+import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, UNOBSERVED_WORK_UNIT_EXPECTATION,
   type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
-import { workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
-import { expectationCorrectionInstruction } from './independent-request-observations';
+import { independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
+import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance } from './independent-request-observations';
 import type { ExpectationCorrection } from './independent-request-observations';
 import type { CaseResultV1 } from './hylyre-result-protocol';
+import { normalizeTcToken } from './derived-hylyre-plan';
+import { realProjectPath } from './project-relative-path';
+import { renderPriorEvidence, renderToolEvidence } from './work-unit-evidence-view';
+import { renderUtCaseLocations } from './work-unit-ut-view';
+import { requirementHomePath } from './requirement-home';
 
 export const CONSTRUCTION_AUTHOR = 'work-unit-author';
 export const CONSTRUCTION_VERIFIER = 'work-unit-verifier';
 type Label = typeof CONSTRUCTION_AUTHOR | typeof CONSTRUCTION_VERIFIER;
+const evidenceGapFollowup = '本候选按原编号补证。';
 interface AuthorInput {
   candidate_sha256: string;
+  user_sources?: string[];
   feedback: WorkUnitEvidenceResult[];
   expectations?: WorkUnitExpectation[];
   expectation_numbers?: number[];
   tool_feedback?: WorkUnitToolObservation[];
   quality_feedback?: QualityDefect[];
+  self_checks?: WorkUnitToolObservation[];
+  verification_feedback?: { request: OwnerVerification; evidence?: string };
+  rejected_requests?: string[];
   authority_basis?: string;
   design_refs?: Readonly<Record<string, string>>;
   no_progress: number;
   decisions: string;
 }
-type Material = AuthorInput | { candidate_sha256: string; tools: WorkUnitToolObservation[];
+type Material = AuthorInput | { candidate_sha256: string; user_sources?: string[]; tools: WorkUnitToolObservation[];
   required_operations: Array<WorkUnitToolOperation['operation']>; expectations: WorkUnitExpectation[];
+  available_operations?: readonly WorkUnitToolOperation['operation'][];
   expectation_numbers: number[]; selection?: true; author_unavailable?: AuthorUnavailable[];
+  owner_verification?: OwnerVerification;
+  challenges?: ExpectationChallenge[];
+  owner_self_checks?: WorkUnitToolObservation[];
+  rejected_operations?: string[];
   review_files?: Array<{ path: string; how: string }>; open_defects?: QualityDefect[] };
+export interface ExpectationChallenge { expectation: number; reason: string; evidence: string[] }
+export interface OwnerVerification {
+  author_invoke_id: string;
+  numbers: number[];
+  challenges: ExpectationChallenge[];
+  reason?: string;
+}
 interface Dispute { defect: QualityDefect; reason: string; evidence: string[] }
 interface AuthorUnavailable { expectation: number; attempted: string; reason: string }
 interface ReviewScope { files: Array<{ path: string; how: string }>; open: QualityDefect[]; disputes?: Dispute[] }
@@ -51,8 +73,10 @@ interface ConstructionOptions {
   writeScope: string;
   allowAuthor: boolean;
   allowRepair: boolean;
-  requestedTools: Array<WorkUnitToolOperation['operation']>;
+  requestedTools: Array<WorkUnitToolOperation['operation']> | (() => Array<WorkUnitToolOperation['operation']>);
   allowedTools?: readonly WorkUnitToolOperation['operation'][];
+  authorTestingNeedsCompile?: boolean;
+  installedTestingBundle?: string | null;
   /** The tests explicitly named by the user, when fixed. */
   testTargets?: string[];
   /** The user named the tests to run; the author's own tests are not added. */
@@ -76,7 +100,8 @@ interface ConstructionOptions {
   emit(event: Record<string, unknown>): void;
   /** `session` resumes that provider session for a handback; absent starts a fresh one. */
   invoke(label: Label, prompt: string, material: Material, session?: string): Promise<DesignRepairInvokeOutcome>;
-  runTool(operation: WorkUnitToolOperation, candidate: string, selector: string, candidateInputs: readonly string[]): Promise<WorkUnitToolObservation>;
+  runTool(operation: WorkUnitToolOperation, candidate: string, selector: string, candidateInputs: readonly string[],
+    compileForTesting?: boolean): Promise<WorkUnitToolObservation>;
 }
 
 export interface WorkUnitDesignFeedback {
@@ -98,20 +123,76 @@ function rows(value: unknown): Row[] {
 function text(value: unknown): string | undefined { return typeof value === 'string' && value.trim() ? value.trim() : undefined; }
 function strings(input: unknown): string[] { return Array.isArray(input) ? input.flatMap(value => text(value) ?? []) : []; }
 function response(output?: string): Row | undefined { return readReplyObject(output).value; }
+
+function verificationChoice(projectRoot: string, reply: Row | undefined, numbers: readonly number[], feedback: readonly WorkUnitEvidenceResult[]) {
+  const problems: string[] = [];
+  if (reply?.deliver !== undefined && typeof reply.deliver !== 'boolean') problems.push('deliver 须为 true 或 false。');
+  const selected = new Set<number>();
+  if (reply?.verify === 'all') numbers.forEach(number => selected.add(number));
+  else if (reply?.verify !== undefined) {
+    if (!Array.isArray(reply.verify) || !reply.verify.length) problems.push('verify 须为 "all" 或至少一个本工作单元的承诺编号。');
+    else for (const number of reply.verify) {
+      if (typeof number === 'number' && numbers.includes(number)) selected.add(number);
+      else problems.push(`独立核验编号 ${JSON.stringify(number)} 不属于当前工作单元。`);
+    }
+  }
+  const challenges: ExpectationChallenge[] = [];
+  const rawChallenges = reply?.challenge === undefined ? [] : Array.isArray(reply.challenge) ? reply.challenge : [reply.challenge];
+  if (reply?.challenge !== undefined && !rawChallenges.length) problems.push('challenge 至少需要一项带原件的异议。');
+  for (const [index, entry] of rawChallenges.entries()) {
+    const row = object(entry);
+    if (!row) {
+      problems.push(`第 ${index + 1} 项 challenge 须给出承诺编号、具体异议和原件位置。`);
+      continue;
+    }
+    const number = row.expectation;
+    const reason = text(row.reason);
+    const evidence = [...new Set(strings(row.evidence).flatMap(reference => {
+      const [file] = reference.split('#', 1);
+      try {
+        const original = realProjectPath(projectRoot, file, '核验异议原件');
+        if (!fs.statSync(original).isFile()) throw new Error('不是可读文件');
+        return path.relative(projectRoot, original).replace(/\\/g, '/') + reference.slice(file.length);
+      } catch {
+        problems.push(`异议编号 ${JSON.stringify(number)} 的原件位置无法读取：${reference}。`);
+        return [];
+      }
+    }))].sort();
+    if (typeof number !== 'number' || !numbers.includes(number) || !reason || !evidence.length) {
+      problems.push(`异议编号 ${JSON.stringify(number)}：须指向本工作单元的承诺，并给出具体异议、原件或来源位置。`);
+      continue;
+    }
+    if (!feedback.some(item => item.expectation_number === number && item.status === 'satisfied')) {
+      problems.push(`独立预期 ${number} 当前没有可质疑的满足结论，可用 verify 重新核对。`);
+      continue;
+    }
+    selected.add(number);
+    const challenge = { expectation: number, reason, evidence };
+    if (!challenges.some(item => stableStringify(item) === stableStringify(challenge))) challenges.push(challenge);
+  }
+  return { numbers: numbers.filter(number => selected.has(number)), challenges, reason: text(reply?.verify_reason), problems };
+}
+
+function sameVerification(left: OwnerVerification, right: OwnerVerification) {
+  return stableStringify(left.numbers) === stableStringify(right.numbers)
+    && stableStringify(left.challenges) === stableStringify(right.challenges);
+}
 /** Where and why a non-empty return cannot be read as the requested JSON object. */
 function unreadable(output?: string): string | undefined {
   const read = readReplyObject(output);
   return read.value ? undefined : read.problem;
 }
 
-function requiredToolProblems(output: string | undefined, tools: readonly WorkUnitToolObservation[]): string[] {
-  const executed = new Set(tools.filter(tool => tool.executed && tool.evidence.length).map(tool => tool.invoke_id));
-  return rows(response(output)?.results).flatMap(row => {
-    if (row.status !== 'counterexample' && row.status !== 'satisfied') return [];
-    const unknown = strings(row.required_tools).filter(id => !executed.has(id));
-    return unknown.length ? [`预期 ${row.expectation} 的 required_tools 不是本次已执行的正式核验调用号：${unknown.join('、')}`] : [];
-  });
+function requestedTools(input: ConstructionOptions): Array<WorkUnitToolOperation['operation']> {
+  return typeof input.requestedTools === 'function' ? input.requestedTools() : input.requestedTools;
 }
+
+const acceptanceOperations = (operations: readonly WorkUnitToolOperation['operation'][] | undefined) =>
+  stableStringify(operations?.filter(operation => operation !== 'compile'));
+
+const operationInputs = (operation: WorkUnitToolOperation): string[] => operation.operation === 'ut' ? operation.test_targets ?? []
+  : operation.operation === 'testing' ? [...operation.device_plan?.length || !operation.test_plan ? [] : [operation.test_plan],
+    ...(operation.cases ? [operation.cases] : [])] : [];
 
 const readbackProblem = (problem: string) => problem.replace(/"[^"\n]*"|'[^'\n]*'/gu, '‹内容›');
 
@@ -124,9 +205,36 @@ function repeatedReadback(calls: readonly { output?: string; at?: string }[], la
 
 /** Device cases as the independent wrote them; the runner renders the provider's plan and checks it before running. */
 function deviceCases(value: unknown): WorkUnitToolOperation['device_plan'] {
-  const cases = rows(value).map(row => ({ id: text(row.id) ?? '', name: text(row.name), precondition: text(row.precondition),
+  const entries = Array.isArray(value) ? value : rows(value);
+  const cases = entries.map(entry => object(entry) ?? {}).map(row => ({ id: text(row.id) ?? '', name: text(row.name), precondition: text(row.precondition),
     steps: Array.isArray(row.steps) ? row.steps : [], expected: text(row.expected) ?? '', acceptance: strings(row.acceptance) }));
   return cases.length ? cases : undefined;
+}
+
+function reuseDeviceCases(input: ConstructionOptions, tool: WorkUnitToolOperation | undefined, originals: readonly WorkUnitToolObservation[],
+  history: readonly GoalRunEvent[]): { runnable?: WorkUnitToolOperation; reused: WorkUnitToolObservation[] } {
+  const cases = tool && independentDeviceCases(tool);
+  if (!cases) return { runnable: tool, reused: [] };
+  const available = new Map<string, WorkUnitToolObservation>();
+  for (const original of originals) {
+    if (original.operation !== 'testing' || !workUnitToolCurrent(input.projectRoot, input.frameworkRoot, original)) continue;
+    const start = history.find(event => event.type === 'harness_start' && event.invoke_id === original.invoke_id);
+    const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
+    if (!subject || input.installedTestingBundle === null || subject.installed_target?.bundle !== input.installedTestingBundle) continue;
+    const selected = subject.selection;
+    const previous = selected && independentDeviceCases(selected);
+    if (!previous) continue;
+    const observed = observedWorkUnitDeviceCases(input.projectRoot, original);
+    for (const item of previous) if (observed.has(normalizeTcToken(item.id))) available.set(stableStringify(item), original);
+  }
+  const reused = new Set<WorkUnitToolObservation>();
+  const remaining = cases.filter(item => {
+    const original = available.get(stableStringify(item));
+    if (!original) return true;
+    reused.add(original);
+    return false;
+  });
+  return { runnable: remaining.length ? { ...tool!, device_plan: remaining } : undefined, reused: [...reused] };
 }
 
 /** A reply carries one device plan: the testing entry's own, else the one returned beside the tool list. */
@@ -140,7 +248,20 @@ function selectedTools(reply: Row | undefined, mandatory: readonly WorkUnitToolO
   for (const operation of mandatory) if (!tools.some(tool => tool.operation === operation)) {
     tools.push(operation === 'testing' && plan ? { operation, device_plan: plan } : reusableSelections.get(operation) ?? { operation });
   }
-  return tools.sort((a, b) => Number(b.operation === 'compile') - Number(a.operation === 'compile'));
+  return [...new Map(tools.map(tool => [stableStringify(tool), tool])).values()]
+    .sort((a, b) => Number(b.operation === 'compile') - Number(a.operation === 'compile'));
+}
+
+function toolChoiceProblems(reply: Row | undefined): string[] {
+  if (reply?.tools === undefined) return [];
+  const entries = Array.isArray(reply.tools) ? reply.tools : [reply.tools];
+  return entries.flatMap((entry, index) => selectedWorkUnitToolRows(entry).length ? []
+    : [`第 ${index + 1} 项 tools 的操作不受支持：${JSON.stringify(object(entry)?.operation ?? entry)}。`]);
+}
+
+function selfChecksNeedHandback(reply: Row | undefined, previous: Row | undefined, receipt: boolean): boolean {
+  const tools = selectedWorkUnitToolRows(reply?.tools);
+  return tools.length > 0 && (!receipt || stableStringify(tools) !== stableStringify(selectedWorkUnitToolRows(previous?.tools)));
 }
 
 function missedDeviceObservations(input: ConstructionOptions, candidate: string, history: readonly GoalRunEvent[],
@@ -164,7 +285,7 @@ function missedDeviceObservations(input: ConstructionOptions, candidate: string,
     return cases.length ? [{ id: tool.invoke_id, cases }] : [];
   });
   const caseKey = (plan: NonNullable<WorkUnitToolOperation['device_plan']>[number]) =>
-    stableStringify([plan.id, plan.expected, plan.acceptance]);
+    stableStringify([normalizeTcToken(plan.id), plan.expected, plan.acceptance]);
   return testing.flatMap(tool => {
     const ownPlan = started.find(item => item.id === tool.invoke_id)?.cases;
     const issued = before.find(event => event.type === 'harness_end' && event.invoke_id === tool.invoke_id
@@ -180,7 +301,7 @@ function missedDeviceObservations(input: ConstructionOptions, candidate: string,
         const source = (check.structured as { request_device_case_source?: { original?: string } } | undefined)?.request_device_case_source?.original;
         if (!source || !tool.observations?.some(file => file.path === source)) return [];
         const result = JSON.parse(fs.readFileSync(path.resolve(input.projectRoot, source), 'utf8')) as CaseResultV1;
-        const plan = ownPlan.find(item => item.id === result.id);
+        const plan = ownPlan.find(item => normalizeTcToken(item.id) === result.id);
         if (!plan || result.execution !== 'aborted' || result.steps.length !== plan.steps.length) return [];
         const related = [...started, ...returnedCases].filter(item => item.cases.some(test => caseKey(test) === caseKey(plan)));
         // Multiple operations from one selection belong to the same round. Only this verifier's later selection consumes the repair.
@@ -210,8 +331,47 @@ function resultText(results: readonly WorkUnitEvidenceResult[], missing: readonl
     `${result.expectation.source_ref}；初态 ${result.expectation.initial_state}；${result.expectation.action} → ${result.expectation.expected_result}\n${result.actual}\n原件 ${result.evidence.join('、')}\n关闭条件 ${result.expectation.close_condition}`)].join('\n');
 }
 
-function feedbackOriginals(input: ConstructionOptions, entry: WorkUnitEvidenceResult): string[] {
-  const originals = input.history();
+const verdictNames = { satisfied: '满足', counterexample: '反例', missing_evidence: '缺证' };
+const verdictHeading = (result: WorkUnitEvidenceResult) => `反馈：独立预期 ${result.expectation_number} · ${verdictNames[result.status]}`;
+
+function verdictText(input: ConstructionOptions, results: readonly WorkUnitEvidenceResult[], history: GoalRunEvent[]): string {
+  return results.map(result => [
+    verdictHeading(result),
+    result.actual,
+    `原件 ${feedbackOriginals(input, result, history).join('、') || '无'}`,
+    `关闭条件 ${result.expectation.close_condition}`,
+    ...(result.author_action === true ? ['独立方指出此项需要负责人处理。'] : []),
+    ...(result.status === 'missing_evidence' && result.author_action !== true
+      ? [`可用 verify:[${result.expectation_number}] 请独立方补证或重验。`] : []),
+  ].join('\n')).join('\n\n');
+}
+
+function verdictFacts(result: WorkUnitEvidenceResult): string {
+  // The first reference is the independent handback when it is present. A new copy of the same finding can have a new handback path.
+  const [first, ...evidence] = result.evidence;
+  return stableStringify({ ...result, evidence: first && /^phases\/work-unit-verifier\/[^/]+\/construction-output\.txt$/u
+    .test(first.replace(/\\/g, '/')) ? evidence : result.evidence });
+}
+
+function ownerToolFeedbackText(projectRoot: string, tools: readonly WorkUnitToolObservation[], previous: readonly WorkUnitToolObservation[]): string[] {
+  const returned = new Map(previous.map(tool => [tool.invoke_id, tool]));
+  return tools.map(tool => {
+    const status = tool.successful ? '通过' : tool.conclusive_failure ? '须处理' : '缺证';
+    const reportName = tool.operation === 'compile' ? 'compile-report.json' : 'script-report.json';
+    const entry = tool.evidence.find(ref => path.basename(ref.path) === reportName) ?? tool.evidence[0] ?? tool.observations?.[0];
+    const locator = entry ? `原件 ${entry.path}。` : '';
+    const earlier = returned.get(tool.invoke_id);
+    if (earlier && stableStringify(earlier) === stableStringify(tool))
+      return `沿用当前候选已交回的实际检查${status} ${tool.operation}。调用 ${tool.invoke_id}。${locator}`;
+    const followup = tool.conclusive_failure ? '以当前候选上相同检查通过作为关闭条件。'
+      : tool.successful ? '' : '报告实际阻碍、谁能补和续点，继续可执行事项。';
+    const cases = renderUtCaseLocations(projectRoot, tool);
+    return [`实际检查${status} ${tool.operation}：${tool.detail}。调用 ${tool.invoke_id}。${locator}${followup}`, cases]
+      .filter(Boolean).join('\n');
+  });
+}
+
+function feedbackOriginals(input: ConstructionOptions, entry: WorkUnitEvidenceResult, originals = input.history()): string[] {
   return [...new Set(entry.evidence.flatMap(reference => {
     const paths = originals.find(event => event.type === 'harness_end' && event.invoke_id === reference)?.work_unit_tool_result?.evidence;
     if (paths?.length) return paths.map(file => file.path);
@@ -238,7 +398,8 @@ function toolDecisionFacts(root: string, tool: WorkUnitToolObservation) {
           : isBlockingCheck(check) ? [stableStringify([check.id, check.failure_kind, check.status, check.details])] : []);
     }
   } catch { /* The original tool state remains a comparable fact. */ }
-  return [tool.operation, tool.executed, tool.conclusive_failure, [...new Set(findings)].sort()];
+  return [tool.operation, tool.executed, tool.conclusive_failure, [...new Set(findings)].sort(),
+    !tool.executed && !tool.evidence.length ? tool.detail : undefined];
 }
 
 function qualityText(defects: readonly QualityDefect[]): string[] {
@@ -273,32 +434,52 @@ function writeReviewReport(input: ConstructionOptions, invokeId: string, candida
   fs.writeFileSync(path.join(dir, 'review.md'), lines.join('\n') + '\n', 'utf8');
 }
 
-function verifierPrompt(input: ConstructionOptions, candidate: string, expectations: readonly WorkUnitExpectation[], numbers: readonly number[],
+function verifierPrompt(input: ConstructionOptions, candidate: string, expectations: readonly WorkUnitExpectation[],
+  scope: { numbers: readonly number[]; allNumbers: readonly number[]; feedback: readonly WorkUnitEvidenceResult[]; source: string;
+    pendingUserSources: readonly string[] },
   tools?: readonly WorkUnitToolObservation[], missing?: readonly WorkUnitEvidenceResult[], reusable?: readonly WorkUnitToolObservation[],
-  review?: ReviewScope, skipped: readonly string[] = [], corrections: readonly ExpectationCorrection[] = [], blocked: readonly AuthorUnavailable[] = []): string {
+  review?: ReviewScope, skipped: readonly string[] = [], corrections: readonly ExpectationCorrection[] = [], blocked: readonly AuthorUnavailable[] = [],
+  verification?: OwnerVerification, challenges = verification?.challenges ?? []): string {
+  const required = requestedTools(input);
+  const available = input.allowedTools ?? required;
+  const { numbers, allNumbers, feedback, pendingUserSources } = scope;
+  const whole = stableStringify(numbers) === stableStringify(allNumbers);
+  const scoped = new Map(numbers.map((number, index) => [number, expectations[index]]));
+  const retained = feedback.filter(item => item.expectation_number !== undefined && scoped.has(item.expectation_number)
+    && item.status !== 'missing_evidence' && stableStringify(scoped.get(item.expectation_number)) === stableStringify(item.expectation));
+  const needsReview = numbers.filter(number => !retained.some(item => item.expectation_number === number)
+    || challenges.some(item => item.expectation === number));
   return [`独立只读核验 ${input.feature} 的当前候选 ${candidate}。从原始来源核对预期、初态、动作、真实结果及关闭条件。`,
-    input.source, input.design, `现行独立预期（expectation 为原承诺编号）：\n${JSON.stringify(expectations.map((item, index) => ({ expectation: numbers[index], ...item })))}`,
+    `本次签发范围为${whole ? '整单' : '局部'}，原承诺编号 ${numbers.join('、')}。最终判词按本次签发编号逐项交回，通读的改动文件只用于定位。`,
+    ...(pendingUserSources.length ? [`按随本请求提供的用户原件 ${pendingUserSources.join('、')} 核对其适用的承诺。${whole ? '本次按当前来源逐项交回；未受影响的承诺可沿用实际原件。' : '本次只交回签发的编号。'}`] : []),
+    ...(needsReview.length && !(whole && pendingUserSources.length) ? [`待补证或复核的原编号 ${needsReview.join('、')}。`] : []),
+    ...(retained.length ? [`已有当前候选判词 ${retained.map(item => `${item.expectation_number}（${verdictNames[item.status]}）`).join('、')}。结论仍成立时可沿用有效原件，仍按原编号交回结论。有异议或新事实时按本次依据复核。`] : []),
+    scope.source, input.design, `现行独立预期（expectation 为原承诺编号）：\n${JSON.stringify(expectations.map((item, index) => ({ expectation: numbers[index], ...item })))}`,
+    ...(verification?.reason ? [`负责人请你留意：${verification.reason}。按原始来源和原件独立判断。`] : []),
+    interpretationGuidance,
+    ...(challenges.length ? [`负责人质疑以下满足结论。直接打开所指原件或用户来源，独立判断并说明理由：\n${JSON.stringify(challenges)}。证实原判时说明异议为何不成立。原结论缺依据时，返回 status="missing_evidence" 并具体说明缺口。发现反例时给出足以推翻原判的可核对事实和位置。同一原件有新事实时说明具体事实。`] : []),
     expectationCorrectionInstruction,
     ...(corrections.length ? [`已按来源订正的承诺：\n${JSON.stringify(corrections)}`] : []),
-    '订正后按现行口径逐项核对 source_requirements。已有原件足够可就地重判，包括推翻原满足。反例若只违反最初独立方列出的 model_assumptions，可在该条结果的 failed_assumptions 列出受到反例的全部假设原样短语；若任一用户条件不符，则照实写事实与反例。只缺一个状态就针对该状态补证。选错用例由你修正，产品差距交作者。',
+    '订正后按现行口径逐项核对 source_requirements。已有原件足够可就地重判，包括推翻原满足。观察若只违反最初独立方列出的 model_assumptions，可在该条结果的 failed_assumptions 列出受到反例的全部假设原样短语。缺哪个状态就针对该状态补证。选错用例由你修正，产品差距交作者。',
     '反例涉及已有用户条件时，在该结果的 source_requirements 列出原件显示未满足的条件原样短语。依原文改正旧错读且用同一原件判满足时，在该结果同一字段列出原件证明满足的全部用户条件，actual 说明原件如何区分新旧口径。普通满足无需填此字段。',
     '核对同名异物、不同标题和有来源的不同读法。用例操作用户实际会点的控件并观察效果；不能用点击父容器证明子控件有效。删掉必需的中间动作仍能通过的用例不能证明这个动作。',
-    '用 UT 证明某项用户承诺时，断言须在用户来源所述的错误行为下失败。仅按作者读法写的断言遇到该错误仍绿时，改用其余原件判定，仍无法判定就报本项缺证。你能自行补证时只补本项。源码已经证实反例时交原作者。只有作者补强断言才能取证时，在 review.defects 的关闭条件写清哪种错误行为应使断言失败。',
-    '用原生图像输入或读图工具打开用户原参考图与当前候选同一状态的真机图。对用户点名参考图的每一屏，按预期与关闭条件核对重要控件的宽窄和相对位置、贴底还是紧跟内容、哪些元素同处一个容器、每行有哪些元素，以及该有图的位置是否有图。布局不符或图位空缺记反例。',
-    '独立查候选代码的资源引用和工程资源目录。工程已有同用途图片应复用，另加重复文件记反例。确认无同用途图片时允许使用不同图片。无法核实取用情况时记对应项缺证。没到目标状态、没看到对应图片或环境、设备、包不对时，也对受影响的项记缺证。',
-    '仅来自图中的颜色（含主色）、文字和状态、形状细节（含圆角）、字重及不影响布局的轻微间距差异写 review.suggestions。用户原话明确要求的行为或文字按承诺判定。用户明确要求像素级时核对像素级差距。',
-    ...(blocked.length ? [`作者实际尝试后报告以下部分不能继续：\n${JSON.stringify(blocked)}。按原承诺编号分别交代仍需作者处理的事实和可由外部补齐的缺口。不能按同一个编号把两者一起停派。有需作者处理的产品差距或授权内可补证事项写 author_action=true；只余外部缺口时写 author_action=false，并写清谁能补及续点。优先复用现有原件。`] : []),
-    ...(missing?.length ? [`本次只补仍缺必需实证的承诺及相关原件。原序号保持一致：\n${JSON.stringify(missing.map(item => ({
+    '用 UT 证明某项用户承诺时，引用读得回、能区分具体对错的用例或断言结果，例如逐例结果；只引次数、总体通过或运行日志汇总不足以区分。你能自行补证时只补本项。源码已经证实反例时交原作者。只有作者能补业务断言时，在实际缺口和关闭条件说明哪种错误会使断言失败，并标 author_action=true。',
+    ...(available.includes('testing') ? ['用户点名的真机验收和承诺中的可见动作结果可以用真机原件核对。工具执行完成只说明记录中的动作和断言已执行。业务结果按相应的断言或观察判定。等待条件成立只说明该条件本身。控件可交互、显示标记和实际提交值分别核对。可见结果判满足时引用同一候选、同一用例中与动作对应的后屏。前屏能保留末次操作之前的状态，也可能记录更早动作的后果。前屏证实的反例须说明对应的早先动作、时点及可核原件。末次操作的可见结果以其后屏核对。实际调用或断言可证明界面未展示的业务事实。多项事实各自取证，缺证按具体事实和限制说明。'] : []),
+    '用原生图像输入或读图工具打开用户原参考图与当前候选同一状态的真机图。按用户来源判断，资源取用可核对候选中的引用和资源原件。判满足须证实共同要求和一种完整的有据读法。布局不符、应有图位空缺或已有同用途可复用资源却另加重复文件，实证违反共同要求或排除全部有据读法时记反例。仅来自图示且不影响布局和行为的颜色、圆角、字重及轻微间距等差异默认列建议。用户明确要求的细节（含像素级还原）按原话核验。对象、时点或必要原件无法核实时，写明具体缺证。',
+    ...(blocked.length ? [`作者实际尝试后报告以下事项：\n${JSON.stringify(blocked)}。必须在当前候选上按原编号回应。若报告判据与用户来源不符，重读作者所指的来源位置，沿原编号订正，或引用来源位置说明现行判据为何成立。分别交代仍需作者处理的事实与证据缺口。有需作者处理的产品差距或只有作者能补的业务断言写 author_action=true；其余缺证写 author_action=false 并说明限制。优先复用现有原件。`] : []),
+    ...(missing?.length ? [`选择取证操作时，本次只补仍缺必需实证的承诺及相关原件。最终判词逐项覆盖本次签发编号。\n${JSON.stringify(missing.map(item => ({
       expectation: item.expectation_number, missing: item.actual,
     })))}`] : []),
-    ...(reusable?.length ? [`以下真实操作仍适用于当前候选，可以直接检查原件。只为缺失观测选择新的实际操作：\n${JSON.stringify(reusable)}`] : []),
-    tools ? `本候选的真实工具原件：\n${JSON.stringify(tools)}\n读取工具实际原件，可执行的业务失败与缺设备、能力或框架错误分别说明。${tools.some(tool => tool.operation === 'testing')
-      ? 'testing 工具原件包括用例跑完时的真机控件树、文字清单、截图和已登记的原生步骤附件。同一状态的条件与结果从同一用例同一步或连续可追溯的观察核对。相关步骤未执行、目标被遮挡或未定位时，记该项观察缺失并定向补证。引用截图可用项目相对路径，或用 路径#TC-1 指明所属用例；引用文本时可写原样文字或行号，如 路径#L3-L5。用例自身通过不足以证明该承诺。' : ''}`
-      : [`选独立取证操作。要求的通道 ${input.requestedTools.join('、')}。输出 {"tools":[{"operation":"compile"},{"operation":"ut","test_targets":["项目相对路径"]},{"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期","acceptance":["对应承诺或验收编号，仅作导航"]}]}]}。设备用例写在 testing 的 device_plan 里，每步一个对象，按当前 profile 的步骤写法。用例应停在待核状态取证；中间结果写成该步骤的原生断言。也可用 test_plan 指定现有用例文件路径；无蓝图时用 cases 指定原用例。可独立确定的事实可以直接交 results。`,
-        ...(input.requestedTools.includes('ut') ? ['UT 的 test_targets 选择原授权范围内包含可执行用例的具体文件。注册入口只供定位，单列不能执行。用户已限定目标时保留该范围。'] : []),
-        ...(input.deviceStepGuide && input.requestedTools.includes('testing') ? [input.deviceStepGuide] : [])].join('\n\n'),
-    ...(skipped.length ? [`以下所选操作不能执行，本次未运行：\n${skipped.join('\n')}\n依赖它们的承诺如实写 missing_evidence。`] : []),
-    '最终返回 JSON {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"复现动作、实际/预期或具体缺口","evidence":["项目相对路径#/JSON/观察位置","确定性源码原件路径#L12-L16"],"required_tools":[],"author_action":false}]}。当前源码直接证明违反用户承诺时写 counterexample，并说明哪条有来源的条件无法成立。用户只要求结果时，核对结果是否成立。evidence 引用当前源码的行号或原文，required_tools 留空。依赖实跑时，required_tools 只填上方已执行正式核验的 invoke_id，evidence 指向其可定位的真实观察。原文和原图是判据来源，原生读取命令标签不是正式核验调用号。缺少实际观察时写 missing_evidence。观察覆盖预期和关闭条件的每一部分才写 satisfied。缺证确需作者补齐时写 author_action=true。',
+    ...(reusable?.length ? [`以下真实操作仍适用于当前候选，可以直接检查原件。只为缺失观测选择新的实际操作：\n${renderToolEvidence(reusable, input.projectRoot)}`] : []),
+    tools ? `本候选的真实工具原件：\n${renderToolEvidence(tools, input.projectRoot)}\n读取工具实际原件，可执行的业务失败与缺设备、能力或框架错误分别说明。${tools.some(tool => tool.operation === 'testing')
+      ? '从 testing 的 script-report.json 或已给路径查对应的操作、断言、前后画面及版式对比。按原件能比较的范围陈述事实。画面路径或控件属性的变化本身只描述观察，无法比较时如实报告。引用截图可用项目相对路径，或用 路径#TC-1 指明所属用例。引用文本时可写原样文字或行号，如 路径#L3-L5。步骤没有到达观察点时写具体缺口。' : ''}`
+      : [`选独立取证操作。获准通道 ${available.join('、') || '无'}。${verification
+        ? '这次只按所请编号取证。' : `现行派生和原请求所需通道 ${required.join('、') || '无'}。`}只选择仍缺证的操作，已有正式原件足以判定时可直接交 results。输出 {"tools":[{"operation":"compile"},{"operation":"ut","test_targets":["项目相对路径"]},{"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期","acceptance":["对应承诺或验收编号，仅作导航"]}]}]}。设备用例写在 testing 的 device_plan 里，每步一个对象，按当前 profile 的步骤写法。也可用 test_plan 指定现有用例文件路径；无蓝图时用 cases 指定原用例。`,
+        ...(available.includes('ut') ? ['UT 的 test_targets 选择原授权范围内包含可执行用例的具体文件。注册入口只供定位，单列不能执行。用户已限定目标时保留该范围。'] : []),
+        ...(input.deviceStepGuide && available.includes('testing') ? [input.deviceStepGuide] : [])].join('\n\n'),
+    ...(skipped.length ? [`以下所选操作不能执行，本次未运行：\n${skipped.join('\n')}\n缺这些观察的承诺如实写 missing_evidence。选证错误由独立方修正，仍缺时写 author_action=false。`] : []),
+    '最终返回 JSON {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"复现动作、实际/预期或具体缺口","evidence":["项目相对路径#/JSON/观察位置","确定性源码原件路径#L12-L16"],"author_action":false}]}。evidence 指明当前候选的实跑观察或可定位的源码事实。按上面的来源口径和原件判定。缺事实时写 missing_evidence，actual 写明哪项事实和限制。缺证确需作者补齐时写 author_action=true。',
+    '当前候选已满足的条目如果需要撤回，明确返回 status="missing_evidence" 并说明原判断缺少的事实。沿用同一证据位置改判反例时，在 new_fact 写出原件中此前未采用的具体事实。每条请求按原编号交回。仍需另一项获准操作时，可继续用 tools 选择，读回其原件再下结论。',
     ...(review ? [reviewPrompt(review)] : []),
   ].join('\n\n');
 }
@@ -311,7 +492,7 @@ function publishEvidence(input: ConstructionOptions, candidate: string, call: { 
   return output;
 }
 
-function invocationRecords(input: ConstructionOptions, label: Label) {
+function invocationRecords(input: Pick<ConstructionOptions, 'runDir' | 'history'>, label: Label) {
   const events = input.history();
   return events.flatMap((event, index) => {
     if (event.type !== 'agent_invoke_start' || event.phase !== label || !event.invoke_id) return [];
@@ -321,12 +502,35 @@ function invocationRecords(input: ConstructionOptions, label: Label) {
     if (label === CONSTRUCTION_VERIFIER && !verifiedReadonlyReturn(input.runDir, original, end, events)) return [];
     const dir = path.join(input.runDir, path.dirname(original.reference.path));
     const archived = path.join(dir, 'design-result.json');
-    const output = acceptedSessionReport(input.runDir, original, events)?.report.details ?? (fs.existsSync(archived)
+    const handback = acceptedSessionReport(input.runDir, original, events);
+    const output = handback?.report.details ?? (fs.existsSync(archived)
       ? (JSON.parse(fs.readFileSync(archived, 'utf8')) as { outcome?: DesignRepairInvokeOutcome }).outcome?.output : undefined)
       ?? readInvokeFinalText('', path.join(dir, 'agent-output.log'), original.request.context.adapter) ?? undefined;
     return [{ invokeId: event.invoke_id, dir, at: end.ts, index, session: end.provider_session_id,
+      instruction: original.request.context.instruction,
+      outputPath: handback?.event.handoff_report?.path ? path.join(input.runDir, handback.event.handoff_report.path)
+        : fs.existsSync(archived) ? archived : path.join(dir, 'agent-output.log'),
       material: original.request.context.workInput?.material.segments.at(-1) as Material | undefined, output }];
   });
+}
+
+export function readConstructionChoices(projectRoot: string, runDir: string, events: GoalRunEvent[], numbers: readonly number[],
+  matches: (candidate: string, index: number) => boolean) {
+  const returns = invocationRecords({ runDir, history: () => events }, CONSTRUCTION_AUTHOR).flatMap(call => {
+    const material = call.material;
+    if (!material || !('feedback' in material) || !Array.isArray(material.feedback)) return [];
+    const reply = response(call.output);
+    return [{ candidate: material.candidate_sha256, index: call.index, reply, selfChecks: material.self_checks,
+      ...verificationChoice(projectRoot, reply, numbers, material.feedback) }];
+  });
+  const last = returns.at(-1);
+  const reply = last?.reply;
+  const hadToolFeedback = !!last?.selfChecks?.length && matches(last.candidate, last.index);
+  return {
+    investigating: !!last && (!reply || last.problems.length > 0 || reply.deliver === false || reply.verify !== undefined || reply.challenge !== undefined
+      || selfChecksNeedHandback(reply, returns.at(-2)?.reply, hadToolFeedback) || toolChoiceProblems(reply).length > 0),
+    challenges: returns.flatMap(item => item.challenges.map(challenge => ({ challenge, candidate: item.candidate, index: item.index }))),
+  };
 }
 
 /**
@@ -355,24 +559,35 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
   const pause = (detail: string, noProgress?: boolean): Outcome => ({ status: 'wait', detail, noProgress });
   const stopped = () => input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now();
   const capture = (plannedInputs?: readonly string[]) => captureWorkUnitCandidate(input.projectRoot, input.feature, input.runId, plannedInputs);
+  const reportPath = (at: string) => path.relative(input.projectRoot, path.resolve(input.runDir, at)).replace(/\\/g, '/');
   const mayRetry = (at?: string) => !!input.retryAfter && (!at || Date.parse(at) < Date.parse(input.retryAfter));
+  const ownerLed = input.allowAuthor && !input.direct && !input.verifyOnly && !input.combination;
   if (stopped()) return pause('原请求已取消或明示时限已到；保留当前候选及未完成事项。');
   if (!input.history().some(event => event.type === 'work_unit_start')) input.emit({ type: 'work_unit_start', phase: CONSTRUCTION_AUTHOR,
-    ...(input.direct ? { completion_target: 'direct', required_operations: input.requestedTools } : {}) });
+    ...(input.direct ? { completion_target: 'direct', required_operations: requestedTools(input) } : {}) });
   for (;;) {
     if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
     if (stopped()) return pause('原请求已取消或明示时限已到；保留当前候选及未完成事项。');
+    const required = requestedTools(input);
     let candidate = capture();
     const criteria = readWorkUnitExpectations(input.projectRoot, input.feature, input.runId);
     const { expectations, numbers, missing } = criteria;
+    const userSources = continuationSourceBindings(criteria.sources);
+    const userSourceBasis = stableStringify(userSources);
+    const sourcesForScope = (scope: readonly number[]) => applicableContinuationSources(criteria.sources, criteria.continuationImpacts, scope);
+    const effectiveUserSources = continuationSourceBindings(sourcesForScope(numbers));
+    const sameUserSources = (material?: { user_sources?: string[] }, scope: readonly number[] = numbers) =>
+      continuationSourceBindings(sourcesForScope(scope)).every(binding => material?.user_sources?.includes(binding));
+    const source = criteria.sources.length ? `用户原始来源和已核实的补充（文字、参考图路径和缺失项）：\n${JSON.stringify(criteria.sources)}` : input.source;
     const authors = invocationRecords(input, CONSTRUCTION_AUTHOR).filter(call => call.material && 'feedback' in call.material);
     const lastAuthor = authors.at(-1);
     const prior = lastAuthor?.material as AuthorInput | undefined;
+    const ownerHasCurrentSources = !ownerLed || sameUserSources(prior);
     const history = input.history();
     // An author return that cannot be read goes back once to the same session with where and why; two such returns wait.
     const verifierStart = history.map(event => event.type === 'agent_invoke_start' && event.phase === CONSTRUCTION_VERIFIER).lastIndexOf(true);
     const authorProblem = lastAuthor && lastAuthor.index > verifierStart ? unreadable(lastAuthor.output) : undefined;
-    if (authorProblem && lastAuthor && input.allowAuthor) {
+    if (authorProblem && lastAuthor && input.allowAuthor && ownerHasCurrentSources) {
       if (repeatedReadback(authors.filter(call => call.index > verifierStart), authorProblem, mayRetry)) {
         return pause(`作者交回退回一次后仍不能读回：${authorProblem}`);
       }
@@ -384,25 +599,37 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     }
     const current = readWorkUnitCompletion(input.projectRoot, input.feature, input.runId);
     const feedback = current?.workUnitResults ?? [];
-    if (input.verifyOnly && current?.verificationComplete) return { status: 'verified', detail: resultText(feedback, missing) || '原请求指定的核验已取得当前实证。' };
-    if (!input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
+    const authorReply = response(lastAuthor?.output);
+    const choice = ownerLed && lastAuthor && prior ? verificationChoice(input.projectRoot, authorReply, numbers, prior.feedback) : undefined;
+    const choiceProblems = ownerLed ? [...choice?.problems ?? [], ...toolChoiceProblems(authorReply)] : [];
+    const ownerRequest: OwnerVerification | undefined = lastAuthor && choice?.numbers.length
+      ? { author_invoke_id: lastAuthor.invokeId, numbers: choice.numbers, challenges: choice.challenges, reason: choice.reason } : undefined;
+    const authorStaysInProgress = ownerLed && authorReply?.deliver === false;
+    const lastRequired = criteria.judgments.filter(item => !item.awaitingFinal && item.material.candidate_sha256 === candidate).at(-1)?.material.required_operations;
+    const operationKey = acceptanceOperations;
+    const sameRequirements = input.direct || !lastRequired || operationKey(lastRequired) === operationKey(required);
+    const hasCurrentWholeJudgment = input.direct || !effectiveUserSources.length || criteria.judgments.some(judgment =>
+      judgment.material.candidate_sha256 === candidate && !judgment.awaitingFinal
+      && sameUserSources(judgment.material) && stableStringify(judgment.numbers) === stableStringify(numbers));
+    if (hasCurrentWholeJudgment && sameRequirements && input.verifyOnly && current?.verificationComplete) return { status: 'verified', detail: resultText(feedback, missing) || '原请求指定的核验已取得当前实证。' };
+    if (!ownerLed && hasCurrentWholeJudgment && sameRequirements && !input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
       result.status === 'satisfied' && stableStringify(result.expectation) === stableStringify(expectation))))) {
       return { status: 'complete', detail: '当前候选已按独立预期核验。' };
     }
     const judgments = new Map(criteria.judgments.map(judgment => [judgment.id, judgment]));
-    const allCalls = () => invocationRecords(input, CONSTRUCTION_VERIFIER).filter(call => call.material && 'tools' in call.material
-      && (call.material.candidate_sha256 === candidate || call.material.selection && history.some(event => event.type === 'harness_start'
-        && event.candidate_sha256 === candidate && event.invoke_id?.startsWith(`${call.invokeId}-tool-`))));
+    const candidateCalls = (sha: string, recorded: ReturnType<typeof invocationRecords>) => recorded.filter(call => call.material && 'required_operations' in call.material
+      && (call.material.candidate_sha256 === sha || call.material.selection && history.some(event => event.type === 'harness_start'
+        && event.candidate_sha256 === sha && event.invoke_id?.startsWith(`${call.invokeId}-tool-`))));
+    const allCalls = (recorded = invocationRecords(input, CONSTRUCTION_VERIFIER)) => candidateCalls(candidate, recorded);
     const matchedVerifier = (call: ReturnType<typeof invocationRecords>[number]) => {
       if (!call.material || !('tools' in call.material)) return false;
       const issued = judgments.get(call.invokeId)?.expectations ?? call.material.expectations;
       const issuedNumbers = call.material.expectation_numbers ?? numbers;
-      return issued.length === issuedNumbers.length && issuedNumbers.every((number, index) => {
+      return sameUserSources(call.material, issuedNumbers) && issued.length === issuedNumbers.length && issuedNumbers.every((number, index) => {
         const at = numbers.indexOf(number);
         return at >= 0 && stableStringify(issued[index]) === stableStringify(expectations[at]);
       });
     };
-    const missingResults = feedback.filter(result => result.status === 'missing_evidence' && !result.author_action);
     const calls = () => allCalls().filter(matchedVerifier);
     const defects = current?.qualityDefects ?? [];
     // A held dispute stays open and reported but is not sent back; only the verifier's new facts send it again.
@@ -417,57 +644,196 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const blocked: AuthorUnavailable[] = lastAuthor && prior?.authority_basis === input.authorityBasis ? rows(response(lastAuthor.output)?.cannot_continue).flatMap(item => {
       const attempted = text(item.attempted), reason = text(item.reason);
       if (item.responsibility === 'local_design' || typeof item.expectation !== 'number' || !attempted || !reason) return [];
-      const then = prior?.feedback.find(result => result.expectation_number === item.expectation);
+      const previousPosition = prior?.expectation_numbers?.indexOf(item.expectation) ?? item.expectation;
+      const then = prior?.expectations?.[previousPosition];
       const now = feedback.find(result => result.expectation_number === item.expectation && result.status !== 'satisfied');
-      return then && now && stableStringify(then.expectation) === stableStringify(now.expectation)
+      return then && now && stableStringify(then) === stableStringify(now.expectation)
         ? [{ expectation: item.expectation, attempted, reason }] : [];
     }) : [];
     const unresolvedAuthorNotes = blocked.filter(note => !criteria.judgments.some(judgment => judgment.material.candidate_sha256 === candidate
       && judgment.material.author_unavailable?.some(item => stableStringify(item) === stableStringify(note))));
-    // Direct edits, single tool reruns and parent combinations are not read through by default.
+    const readThrough = criteria.judgments.filter(item => !item.material.owner_verification || item.numbers.length === numbers.length)
+      .filter(item => !!parseQualityReview(item.output)?.coverage.read.length).at(-1);
     const review: ReviewScope | undefined = input.direct || input.verifyOnly || input.combination ? undefined
-      : { files: authorChanges(input.projectRoot, history, history.map(event => event.type === 'work_unit_evidence').lastIndexOf(true) + 1), open: defects,
+      : { files: authorChanges(input.projectRoot, history, (readThrough?.index ?? -1) + 1), open: defects,
         ...(pendingDisputes ? { disputes } : {}) };
-    const matched = calls();
-    const currentCandidateCalls = allCalls();
+    const recordedCalls = invocationRecords(input, CONSTRUCTION_VERIFIER);
+    const currentCandidateCalls = allCalls(recordedCalls);
+    const matched = currentCandidateCalls.filter(matchedVerifier);
+    const currentToolResults = ownerRequest ? readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, history, candidate) : [];
+    let ownerResponse = ownerRequest && matched.filter(call => {
+      const material = call.material && 'tools' in call.material ? call.material : undefined;
+      const request = material?.owner_verification;
+      const verdict = judgments.get(call.invokeId);
+      const repeatedChallenge = authorReply?.verify === undefined && ownerRequest.challenges.length > 0;
+      const repeatedWithoutProgress = (prior?.no_progress ?? 0) >= 2 && prior?.candidate_sha256 === candidate;
+      return !!request && !!verdict && !verdict.awaitingFinal
+        && (request.author_invoke_id === ownerRequest.author_invoke_id
+        || (repeatedChallenge || repeatedWithoutProgress) && sameVerification(request, ownerRequest) && !mayRetry(call.at)
+          && currentToolResults.every(tool => material?.tools.some(earlier => earlier.invoke_id === tool.invoke_id)));
+    }).at(-1);
     const published = history.filter(event => event.type === 'work_unit_evidence' && event.candidate_sha256 === candidate && currentCandidateCalls.some(call =>
       call.invokeId === event.invoke_id && call.material && 'tools' in call.material
       && !judgments.get(call.invokeId)?.awaitingFinal)).at(-1);
     const lastJudgment = currentCandidateCalls.find(call => call.invokeId === published?.invoke_id);
+    const lastEvidence = lastJudgment && judgments.get(lastJudgment.invokeId);
+    const lastJudgmentIssues = lastEvidence && current?.judgmentIssues?.[lastEvidence.id];
     const evidenceIndex = published ? history.indexOf(published) : -1;
     const oldTools = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.tools : [];
+    const failedTools = oldTools.filter(tool => !tool.successful);
+    const authorProgress = (tools: readonly WorkUnitToolObservation[]) => {
+      // Preserve the same substantive comparison for author dispatch and the no-progress guard.
+      const decisions = stableStringify({ results: feedback.map(item => [stableStringify(item.expectation), item.status, item.author_action === true]),
+        missing, tools: tools.map(tool => toolDecisionFacts(input.projectRoot, tool)), authority: input.authorityBasis,
+        ...(effectiveUserSources.length ? { user_sources: effectiveUserSources } : {}) });
+      if (mayRetry(lastAuthor?.at) || authorStaysInProgress && prior?.candidate_sha256 !== candidate) return { decisions, noProgress: 0 };
+      const noProgress = (prior?.feedback.length || prior?.tool_feedback?.length || prior?.quality_feedback?.length)
+        && prior?.decisions === decisions && sendable.length >= (prior?.quality_feedback?.length ?? 0) ? prior.no_progress + 1 : 0;
+      return { decisions, noProgress };
+    };
+    const missingResults = feedback.filter(result => result.status === 'missing_evidence' && !result.author_action);
     const correctedMissing = missingResults.filter(item => {
       const corrected = criteria.correctedAt.get(item.expectation_number!);
       return corrected !== undefined && criteria.judgments.some(judgment => judgment.index === corrected && judgment.material.candidate_sha256 === candidate)
         && criteria.judgments.filter(judgment => judgment.index >= corrected && !judgment.awaitingFinal
           && judgment.material.candidate_sha256 === candidate).length < 2;
     });
-    const canReturnToAuthor = input.allowAuthor && input.allowRepair && (sendable.length > 0
-      || feedback.some(item => item.author_action === true || item.status === 'counterexample' && item.author_action !== false));
-    const deviceGaps = lastJudgment?.session && input.allowedTools?.includes('testing') !== false && !mayRetry(lastJudgment.at)
-      && !correctedMissing.length && !canReturnToAuthor
+    const firstGapSelection = currentCandidateCalls.find(call => call.material?.candidate_sha256 === candidate && 'tools' in call.material && call.material.selection
+      && call.instruction?.includes(`\n\n${evidenceGapFollowup}`));
+    const mayFillEvidenceGaps = !ownerLed && (!firstGapSelection || firstGapSelection.index > evidenceIndex);
+    const missedDevice = mayFillEvidenceGaps && lastJudgment?.session && input.allowedTools?.includes('testing') !== false && !mayRetry(lastJudgment.at)
+      && !correctedMissing.length
       ? missedDeviceObservations(input, candidate, history, evidenceIndex, lastJudgment.output, oldTools,
         currentCandidateCalls.filter(call => call.index < evidenceIndex && call.session === lastJudgment.session
           && call.material && 'tools' in call.material && call.material.selection), missingResults) : [];
-    const reselect = missingResults.length > 0 && !!lastJudgment && (deviceGaps.length > 0 || mayRetry(lastJudgment.at) || correctedMissing.length > 0
+    const deviceGaps = missingResults.every(item => missedDevice.some(gap => gap.numbers.includes(item.expectation_number!))) ? missedDevice : [];
+    const fillEvidenceGaps = missingResults.length > 0 && !!lastJudgment && mayFillEvidenceGaps;
+    const reselect = !ownerLed && missingResults.length > 0 && !!lastJudgment && (fillEvidenceGaps || deviceGaps.length > 0 || mayRetry(lastJudgment.at) || correctedMissing.length > 0
       || matched.some(call => call.index > evidenceIndex && call.material && 'tools' in call.material && !call.material.tools.length));
-    const recheck = reselect || (pendingDisputes || unresolvedAuthorNotes.length > 0) && !!lastJudgment;
+    const sourcePath = (ref: string) => ref.split('#', 1)[0].replace(/\\/g, '/');
+    const notedSources = new Set(criteria.sources.map(item => sourcePath(item.source_ref)));
+    const requestedNotes = unresolvedAuthorNotes.filter(note => {
+      const locator = sourcePath(note.attempted);
+      const expectedRef = expectations[numbers.indexOf(note.expectation)]?.source_ref;
+      return notedSources.has(locator) || !!expectedRef && locator === sourcePath(expectedRef)
+        || rows(authorReply?.cannot_continue).some(item => item.responsibility === 'authorization' && item.expectation === note.expectation);
+    });
+    const recheck = reselect || (pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
     const evidenceCalls = new Set(matched.filter(call =>
       call.material && 'tools' in call.material
       && call.material.tools.every(tool => tool.executed
         ? !tool.binding || workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool) : !mayRetry(call.at)))
       .map(call => call.invokeId));
-    const saved = !recheck && !pendingDisputes && !unresolvedAuthorNotes.length && !!published?.invoke_id && evidenceCalls.has(published.invoke_id);
+    const saved = !recheck && !pendingDisputes && !unresolvedAuthorNotes.length && !!published?.invoke_id
+      && evidenceCalls.has(published.invoke_id) && sameRequirements;
+    const lastScopedWithdrawal = criteria.judgments.filter(judgment => {
+      const request = judgment.material.owner_verification;
+      if (!request || judgment.awaitingFinal || !currentCandidateCalls.some(call => call.invokeId === judgment.id)) return false;
+      const before = authors.find(call => call.invokeId === request.author_invoke_id)?.material as AuthorInput | undefined;
+      return feedback.some(item => item.status === 'missing_evidence' && request.numbers.includes(item.expectation_number!)
+        && before?.feedback.some(earlier => earlier.expectation_number === item.expectation_number && earlier.status === 'satisfied'));
+    }).at(-1)?.index ?? -1;
+    const finalSaved = ownerLed && matched.some(call => {
+      const material = call.material;
+      if (!material || !('tools' in material)) return false;
+      return call.index > lastScopedWithdrawal && judgments.has(call.invokeId) && !judgments.get(call.invokeId)?.awaitingFinal
+        && evidenceCalls.has(call.invokeId) && operationKey(material.required_operations) === operationKey(required)
+        && stableStringify(material.expectation_numbers ?? numbers) === stableStringify(numbers)
+        && (!material.owner_verification || required.every(operation => material.tools.some(tool => tool.operation === operation && tool.executed)));
+    });
     // Default UT targets are the tests this unit's author actually wrote; the user's named targets alone when fixed.
     const testTargets = [...new Set(input.testTargetsFixed ? input.testTargets ?? [] : [
+      ...input.testTargets ?? [],
       ...authorChanges(input.projectRoot, history).map(write => write.path),
       ...strings(response(lastAuthor?.output)?.test_targets),
     ].filter(file => input.canTest?.(file) && fs.existsSync(path.resolve(input.projectRoot, file))))];
+    const allows = (operation: WorkUnitToolOperation['operation']) => input.allowedTools?.includes(operation) !== false;
+    const unavailable = (operation: WorkUnitToolOperation['operation']) => operation === 'testing' && required.includes(operation)
+      ? '当前 profile 未提供可执行的真机能力，原请求的设备核验仍缺证。' : '该操作不在本次核验范围。';
+    const prepare = (tool: WorkUnitToolOperation, originals: readonly WorkUnitToolObservation[]) => {
+      if (!allows(tool.operation)) return { problems: [unavailable(tool.operation)], runnable: undefined, reused: [] };
+      const fixedOutside = tool.operation === 'ut' && input.testTargetsFixed ? tool.test_targets?.filter(file => !testTargets.includes(file)) ?? [] : [];
+      const outside = !fixedOutside.length && tool.operation === 'ut' && input.canTest ? tool.test_targets?.filter(file => !input.canTest!(file)) ?? [] : [];
+      const received = tool.operation === 'ut' && input.testTargetsFixed ? { ...tool, test_targets: testTargets }
+        : outside.length ? { ...tool, test_targets: tool.test_targets?.filter(file => !outside.includes(file)) } : tool;
+      const selection = prepareWorkUnitSelection(input.projectRoot, received, input.frameworkRoot, input.canTest, input.installedTestingBundle);
+      if (fixedOutside.length || outside.length) selection.problems.push(fixedOutside.length
+        ? `原请求限定 UT 目标，不能运行 ${fixedOutside.join('、')}。保留获准目标 ${testTargets.join('、')}。`
+        : `本单元无法启动范围外或不可读的单测 ${outside.join('、')}。`);
+      const { runnable, reused } = reuseDeviceCases(input, selection.runnable, originals, history);
+      if (!runnable || !reused.length) return { ...selection, runnable, reused };
+      const remaining = prepareWorkUnitSelection(input.projectRoot, runnable, input.frameworkRoot, input.canTest, input.installedTestingBundle);
+      return { runnable: remaining.runnable, problems: [...selection.problems, ...remaining.problems], reused };
+    };
+    const previousSelfChecks = prior?.self_checks ?? [];
+    const authorSelection = lastAuthor && prior && !input.direct && input.allowAuthor ? selectedTools(authorReply, [], new Map())
+      .map(tool => tool.operation === 'ut' && !tool.test_targets?.length ? { ...tool, test_targets: testTargets } : tool) : [];
+    let selfChecks = currentCandidateCalls.flatMap(call => call.material && 'tools' in call.material
+      && call.material.owner_verification?.author_invoke_id === ownerRequest?.author_invoke_id && ownerRequest && call.material.owner_self_checks
+      ? [call.material.owner_self_checks] : []).at(-1);
+    let selfCheckHandback: AuthorInput | undefined;
+    if (lastAuthor && prior && authorSelection.length && !selfChecks) {
+      const originals = authorSelection.some(independentDeviceCases)
+        ? readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, history, candidate) : [];
+      const prepared = authorSelection.map(tool => prepare(tool, originals));
+      const testingNeedsCompile = input.authorTestingNeedsCompile && prepared.some(item => item.runnable?.operation === 'testing');
+      if (testingNeedsCompile && !authorSelection.some(tool => tool.operation === 'compile')) {
+        const prerequisite: WorkUnitToolOperation = { operation: 'compile' };
+        authorSelection.unshift(prerequisite);
+        prepared.unshift(prepare(prerequisite, originals));
+      }
+      const selectedInputs = prepared.flatMap(({ runnable }) => runnable ? operationInputs(runnable) : []);
+      const capturedForTools = capture(selectedInputs);
+      const seenResults = previousSelfChecks.filter(tool => workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool));
+      const toolResults: WorkUnitToolObservation[] = [];
+      const addResult = (result: WorkUnitToolObservation) => {
+        if (!toolResults.some(item => item.invoke_id === result.invoke_id)) toolResults.push(result);
+      };
+      for (const [index, tool] of authorSelection.entries()) {
+        if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
+        if (stopped()) return pause('原请求已取消或明示时限已到；保留已取得的自查原件。');
+        const id = `${lastAuthor.invokeId}-self-${index + 1}`;
+        const { runnable, problems, reused } = prepared[index];
+        if (problems.length) addResult({ invoke_id: runnable || reused.length ? `${id}-rejected` : id,
+          operation: tool.operation, executed: false, successful: false, evidence: [], detail: problems.join('；') });
+        reused.forEach(addResult);
+        if (!runnable) continue;
+        const compile = tool.operation === 'testing' && testingNeedsCompile ? toolResults.find(result => result.operation === 'compile') : undefined;
+        const compileProblem = compile && (!compile.successful ? `当前候选编译${compile.executed ? '未通过' : '未执行'}：${compile.detail}`
+          : !compile.binding?.artifacts?.length ? '当前候选编译未产出可绑定的受测包。' : undefined);
+        if (compileProblem) {
+          addResult({ invoke_id: id, operation: tool.operation, executed: false, successful: false, evidence: [], detail: compileProblem });
+          continue;
+        }
+        const observation = await input.runTool(runnable, capturedForTools, id, selectedInputs, testingNeedsCompile && tool.operation === 'compile');
+        if (observation.pending) return pause(observation.detail);
+        addResult(observation);
+      }
+      const sameResults = stableStringify(toolResults.map(tool => toolDecisionFacts(input.projectRoot, tool)))
+        === stableStringify(previousSelfChecks.map(tool => toolDecisionFacts(input.projectRoot, tool)));
+      const toolCandidate = capture();
+      const explicitToolHandback = authorReply?.deliver === true && selfChecksNeedHandback(authorReply,
+        response(authors.at(-2)?.output), prior.candidate_sha256 === toolCandidate && previousSelfChecks.length > 0);
+      if (ownerRequest || choiceProblems.length || !ownerHasCurrentSources) {
+        selfChecks = toolResults;
+        if (ownerResponse?.material && 'tools' in ownerResponse.material
+          && ownerResponse.material.owner_verification?.author_invoke_id !== ownerRequest?.author_invoke_id && toolResults.some(tool => tool.executed
+          && !currentToolResults.some(earlier => earlier.invoke_id === tool.invoke_id))) ownerResponse = undefined;
+      } else if (explicitToolHandback || prior.candidate_sha256 !== toolCandidate || !sameResults
+        || seenResults.length !== previousSelfChecks.filter(tool => tool.executed).length) {
+        selfCheckHandback = prior;
+        selfChecks = toolResults;
+      }
+      candidate = toolCandidate;
+    }
+    const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
+    if (ownerDelivering && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
+      return { status: 'complete', detail: '当前候选已按独立预期核验。' };
     let toolFeedback: WorkUnitToolObservation[] = [];
     if (input.direct && (prior || !input.allowAuthor)) {
-      const selectedInputs = input.requestedTools.includes('ut') ? testTargets : [];
+      const selectedInputs = required.includes('ut') ? testTargets : [];
       candidate = capture(selectedInputs);
-      for (const operation of input.requestedTools) {
+      for (const operation of required) {
         if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
         if (stopped()) return pause('原请求已取消或明示时限已到；保留实际检查结果。');
         const observation = await input.runTool({ operation, ...(operation === 'ut' ? { test_targets: testTargets } : {}) },
@@ -484,140 +850,180 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       toolFeedback = toolFeedback.filter(tool => tool.conclusive_failure || tool.operation === 'ut' && !testTargets.length);
       if (!input.allowRepair || !toolFeedback.length) return pause(detail);
     }
-    if (!input.direct && !saved && (prior || !input.allowAuthor)) {
+    const fallbackChallenges = ownerDelivering ? current?.pendingChallenges ?? [] : [];
+    const retryChallenges = fallbackChallenges.some(challenge => !matched.some(call => call.material && 'tools' in call.material
+      && judgments.has(call.invokeId) && call.material.challenges?.some(previous => stableStringify(previous) === stableStringify(challenge))));
+    const unseenVerdict = !!published?.invoke_id && sameUserSources(lastJudgment?.material)
+      && judgments.has(published.invoke_id) && evidenceIndex > (lastAuthor?.index ?? -1);
+    const needsVerification = ownerLed ? !!ownerRequest && !ownerResponse
+      || ownerDelivering && (recheck || retryChallenges || !unseenVerdict && !finalSaved) : !saved;
+    if (!input.direct && !selfCheckHandback && needsVerification && (prior || !input.allowAuthor)) {
       if (!expectations.length) return pause(missing.join('；') || '原请求尚无独立可观察预期。');
       // A fresh observation can settle this missing promise without reopening other verdicts that cited the same case.
-      const focusNumbers = deviceGaps.length ? numbers.filter(number => deviceGaps.some(gap => gap.numbers.includes(number))) : numbers;
+      const focusNumbers = ownerRequest?.numbers ?? (deviceGaps.length ? numbers.filter(number => deviceGaps.some(gap => gap.numbers.includes(number))) : numbers);
       const focusExpectations = focusNumbers.map(number => expectations[numbers.indexOf(number)]);
-      const issuedReview = deviceGaps.length ? undefined : review;
-      const material = { candidate_sha256: candidate, required_operations: input.requestedTools,
+      const issuedReview = focusNumbers.length === numbers.length ? review : undefined;
+      const verifierNotes = unresolvedAuthorNotes.filter(note => focusNumbers.includes(note.expectation));
+      const material = { candidate_sha256: candidate, required_operations: required, available_operations: input.allowedTools,
         expectations: focusExpectations, expectation_numbers: focusNumbers,
-        ...(unresolvedAuthorNotes.length ? { author_unavailable: unresolvedAuthorNotes } : {}),
+        ...(userSources.length ? { user_sources: userSources } : {}),
+        ...(ownerRequest ? { owner_verification: ownerRequest, ...(selfChecks ? { owner_self_checks: selfChecks } : {}) } : {}),
+        ...(fallbackChallenges.length ? { challenges: fallbackChallenges } : {}),
+        ...(verifierNotes.length ? { author_unavailable: verifierNotes } : {}),
         ...(issuedReview ? { review_files: issuedReview.files, open_defects: issuedReview.open,
           ...(issuedReview.disputes?.length ? { disputed: issuedReview.disputes.map(item => disputedIndex(issuedReview, item)).filter(index => index >= 0) } : {}) } : {}) };
-      const picks = () => calls().filter(call => call.material && 'tools' in call.material && (call.material.selection || !call.material.tools.length)
+      const picks = () => calls().filter(call => call.material && 'tools' in call.material
+        && (call.material.selection || !call.material.tools.length || selectedWorkUnitToolRows(response(call.output)?.tools).length > 0)
+        && call.material.owner_verification?.author_invoke_id === ownerRequest?.author_invoke_id
+        && (!ownerDelivering || call.index > lastScopedWithdrawal)
+        && stableStringify(call.material.challenges ?? []) === stableStringify(fallbackChallenges)
+        && stableStringify(call.material.expectation_numbers ?? numbers) === stableStringify(focusNumbers)
+        && operationKey(call.material.required_operations) === operationKey(required)
         && (!recheck || call.index > evidenceIndex));
       type VerifierCall = ReturnType<typeof calls>[number];
       // A return that cannot be read back goes once to the same independent session with where and why; two such returns wait.
       const verifierReturn = async (prompt: string, sent: Material, returned: () => VerifierCall[], saved: string, name: string,
-        session = criteria.verifierSession, checkRequiredTools = false): Promise<VerifierCall | Outcome> => {
+        session = criteria.verifierSession): Promise<VerifierCall | Outcome> => {
         for (;;) {
           const known = returned();
           const last = known.at(-1);
           const problem = last && unreadable(last.output);
-          const wrongTools = checkRequiredTools && 'tools' in sent ? known
-            .filter(call => call.material?.candidate_sha256 === sent.candidate_sha256)
-            .map(call => ({ call, problems: requiredToolProblems(call.output, sent.tools) }))
-            .find(item => item.problems.length) : undefined;
-          const repairTools = wrongTools && wrongTools.call === last;
-          if (last && !problem && !repairTools) {
-            // The corrected return may cover only the affected claims. Keep the other claims from its original.
-            if (wrongTools && capture() === sent.candidate_sha256 && !input.history().some(event =>
-              event.type === 'work_unit_evidence' && event.invoke_id === wrongTools.call.invokeId)) {
-              publishEvidence(input, sent.candidate_sha256, wrongTools.call);
-            }
-            return last;
-          }
+          if (last && !problem) return last;
           if (problem && repeatedReadback(known, problem, mayRetry)) {
-            return wrongTools?.call ?? pause(`${name}交回退回一次后仍不能读回：${problem}`);
+            return pause(`${name}交回退回一次后仍不能读回：${problem}`);
           }
           const feedback = problem ? `上次交回不能读回（JSON 正文）：${problem}。请在本会话按同一说明重交完整 JSON。`
-            : repairTools ? `上次交回的核验调用号不能读回：${wrongTools.problems.join('；')}。请在本会话按实际证据重交。源码可直接证明的条目保留准确定位，required_tools 留空；确实依赖未执行操作的条目写 missing_evidence。保留其他结果。`
-              : '';
+            : '';
           const result = await input.invoke(CONSTRUCTION_VERIFIER, feedback && last
             ? `${prompt}\n\n${feedback}原提交 ${path.join(last.dir, 'agent-output.log')}。` : prompt,
           sent, feedback && last ? last.session : session);
           if (result.handoff) return { status: 'handoff', detail: saved };
-          if (!result.ok) return wrongTools?.call ?? pause(result.detail);
-          if (returned().length <= known.length) return wrongTools?.call ?? pause(`${name}没有可信的交回原件。`);
+          if (!result.ok) return pause(result.detail);
+          if (returned().length <= known.length) return pause(`${name}没有可信的交回原件。`);
         }
       };
-      const reusable = oldTools.filter(tool => (tool.successful || tool.conclusive_failure)
-        && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool));
+      const offered = readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, history, candidate).filter(tool => allows(tool.operation));
+      const reusable = [...new Map([...oldTools.filter(tool => (tool.successful || tool.conclusive_failure)
+        && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)), ...offered].map(tool => [tool.invoke_id, tool])).values()];
       const reusableSelections = new Map<WorkUnitToolOperation['operation'], WorkUnitToolOperation>();
-      for (const tool of reusable) {
+      for (const tool of reusable.filter(item => item.successful)) {
         const recorded = history.find(event => event.type === 'harness_start' && event.invoke_id === tool.invoke_id);
         const selection = recorded && 'work_unit_subject' in recorded ? object(object(recorded.work_unit_subject)?.selection) : undefined;
         if (selection?.operation === tool.operation) reusableSelections.set(tool.operation, selection as unknown as WorkUnitToolOperation);
       }
-      const correctionFocus = deviceGaps.length ? missingResults.filter(item =>
+      const correctionFocus = fillEvidenceGaps ? missingResults : deviceGaps.length ? missingResults.filter(item =>
         deviceGaps.some(gap => gap.numbers.includes(item.expectation_number))) : correctedMissing.length ? correctedMissing : missingResults;
-      const pickPrompt = verifierPrompt(input, candidate, focusExpectations, focusNumbers, undefined, reselect ? correctionFocus : undefined,
-        reusable, issuedReview, [], criteria.corrections, unresolvedAuthorNotes) + (deviceGaps.length
-          ? `\n\n以下是你先前实际执行后未到观察点的用例。只补自己能在原授权内修正的操作，仍核对同一用例的业务关闭条件。复用其它观察，不改产品。遇到外部阻碍、授权不足或没有新的可执行操作时，返回空 tools 保留缺证。\n` +
-            JSON.stringify(deviceGaps.map(({ plan, source, step, numbers }) => ({ source, step, numbers, case: plan.id, previous: plan.steps })))
+      const priorJudgment = !lastJudgment ? criteria.judgments.filter(judgment => !judgment.awaitingFinal
+        && judgment.material.candidate_sha256 !== candidate).at(-1) : undefined;
+      const priorCandidate = priorJudgment?.material.candidate_sha256 ?? (!lastJudgment ? history.filter(event => event.type === 'harness_end'
+        && event.work_unit_tool_result?.executed && event.candidate_sha256 !== candidate && !reusable.some(tool => tool.invoke_id === event.invoke_id)).at(-1)?.candidate_sha256 : undefined);
+      const priorPick = priorJudgment && priorCandidate && candidateCalls(priorCandidate, recordedCalls).filter(call => call.index <= priorJudgment.index
+        && call.material && 'tools' in call.material && call.material.selection).at(-1);
+      const priorTools = [...new Map(criteria.judgments.filter(item => priorCandidate && item.material.candidate_sha256 === priorCandidate)
+        .flatMap(item => item.material.tools ?? []).concat(history.flatMap(event => event.type === 'harness_end' && event.candidate_sha256 === priorCandidate
+          && event.work_unit_tool_result?.executed ? [event.work_unit_tool_result] : [])).map(tool => [tool.invoke_id, tool])).values()];
+      const priorEvidence = priorCandidate ? {
+        candidate: priorCandidate,
+        ...(priorPick ? { selection: path.relative(input.projectRoot, priorPick.outputPath).replace(/\\/g, '/') } : {}),
+        tools: priorTools.map(tool => ({ operation: tool.operation, expired: !reusable.some(item => item.invoke_id === tool.invoke_id),
+          originals: tool.evidence.filter(file => /\/(?:script-report|compile-report)\.json$/u.test(file.path)).map(file => file.path)
+            .concat(tool.observations?.map(file => file.path) ?? []) })),
+        missing: current?.previousCandidateEvidenceGaps?.map(item => ({ expectation: item.expectation_number, missing: item.actual })),
+      } : undefined;
+      const verificationScope = () => ({ numbers: focusNumbers, allNumbers: numbers,
+        feedback: current?.candidateSha256 === candidate ? feedback : [], source,
+        pendingUserSources: sourcesForScope(focusNumbers).filter(item => !criteria.continuationImpacts.some(impact =>
+          impact.source_ref === item.source_ref)).map(item => item.source_ref) });
+      const pickPrompt = verifierPrompt(input, candidate, focusExpectations, verificationScope(), undefined,
+        reselect ? correctionFocus : undefined,
+        reusable, issuedReview, [], criteria.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
+        ownerRequest?.challenges ?? fallbackChallenges) + (priorEvidence
+          ? `\n\n上一候选的选证路径、工具原件和未解决的缺口：\n${renderPriorEvidence(priorEvidence)}\n历史原件供定位，按本次编号和关闭条件核对当前候选。` : '')
+        + (lastEvidence && lastJudgmentIssues?.length
+          ? `\n\n上次独立判词的待补或拒收事项（原件 ${reportPath(lastEvidence.original.path)}）：\n${lastJudgmentIssues.join('\n')}` : '')
+        + (fillEvidenceGaps ? `\n\n${evidenceGapFollowup} 逐条处理上述原始缺证原因。已有原件够时直接用 results 给出更正的引用和判断。只选择确有必要的新操作。没有新操作时返回空 tools；取不到的事实在 results 中逐条写明现有限制。` : '')
+        + (missedDevice.length
+          ? `\n\n以下是你先前实际执行后未到观察点的用例。可按仍缺的观察在原授权内选择取证方法。复用仍有效的观察，不改产品。遇到外部阻碍、授权不足或没有新的可执行操作时，返回空 tools 保留缺证。\n` +
+            JSON.stringify(missedDevice.map(({ plan, source, step, numbers }) => ({ source, step, numbers, case: plan.id, previous: plan.steps })))
           : '');
-      const selected = await verifierReturn(pickPrompt, { ...material, tools: [], selection: true }, picks,
+      const selected = await verifierReturn(pickPrompt, { ...material, tools: reusable, selection: true }, picks,
         '已保存当前候选的独立核验请求。', '独立取证操作', deviceGaps.length ? lastJudgment?.session : criteria.verifierSession);
       if ('status' in selected) return selected;
-      if (rows(response(selected.output)?.corrections).length && capture() === candidate && !judgments.has(selected.invokeId)) {
-        publishEvidence(input, candidate, selected);
-      }
+      const registeredSelection = rows(response(selected.output)?.corrections).length
+        && capture() === candidate && !judgments.has(selected.invokeId) ? publishEvidence(input, candidate, selected) : undefined;
       const afterSelection = readWorkUnitExpectations(input.projectRoot, input.feature, input.runId);
+      if (stableStringify(continuationSourceBindings(afterSelection.sources)) !== userSourceBasis) continue;
       const selectionRevised = afterSelection.judgments.some(judgment => judgment.id === selected.invokeId && judgment.revised.length);
-      const finalMaterial = { ...material, expectations: deviceGaps.length ? focusExpectations : afterSelection.expectations,
-        expectation_numbers: deviceGaps.length ? focusNumbers : afterSelection.numbers };
+      const finalMaterial = { ...material,
+        expectations: focusNumbers.map(number => afterSelection.expectations[afterSelection.numbers.indexOf(number)]),
+        expectation_numbers: focusNumbers };
       const reply = response(selected.output);
       const reportedUt = rows(reply?.tools).some(operation => operation.operation === 'ut');
       const previousUt = picks().filter(call => call.index < selected.index).flatMap(call => rows(response(call.output)?.tools)
         .filter(operation => operation.operation === 'ut').map(operation => strings(operation.test_targets)))
         .filter(targets => targets.length > 0).at(-1);
-      const picked = selectedTools(reply, deviceGaps.length ? [] : input.requestedTools, reusableSelections);
-      const selectedCases = new Set<string>();
-      const operations = (deviceGaps.length ? picked.flatMap<WorkUnitToolOperation>(operation => {
-        if (operation.operation !== 'testing') return [];
-        const cases = operation.device_plan?.flatMap(item => {
-          const matching = deviceGaps.filter(entry => entry.plan.id === item.id);
-          const gap = matching.length === 1 ? matching[0] : matching.find(entry => entry.plan.expected === item.expected);
-          if (!gap || selectedCases.has(gap.source) || gap.triedSteps.includes(stableStringify(item.steps))) return [];
-          selectedCases.add(gap.source);
-          return [{ ...gap.plan, steps: item.steps }];
-        }) ?? [];
-        return cases.length ? [{ operation: 'testing' as const, device_plan: cases }] : [];
-      }) : picked).map(operation => {
+      // Work resumed from this selection may already have its own tool reports. Use what was offered when it chose.
+      const issuedSelection = selected.material && 'tools' in selected.material ? selected.material : undefined;
+      const wanted = ownerRequest || deviceGaps.length || fillEvidenceGaps ? [] : (issuedSelection?.required_operations ?? required).filter(operation => !issuedSelection?.tools.some(tool =>
+        tool.operation === operation && (tool.successful || operation === 'compile' && tool.conclusive_failure)));
+      const picked = selectedTools(reply, wanted, reusableSelections);
+      const operations = picked.flatMap(operation => {
+        if (!deviceGaps.length || !independentDeviceCases(operation)) return [operation];
+        const device_plan = operation.device_plan!.filter(item => !deviceGaps.some(gap =>
+          normalizeTcToken(gap.plan.id) === normalizeTcToken(item.id) && gap.plan.expected === item.expected
+          && stableStringify(gap.plan.acceptance) === stableStringify(item.acceptance) && gap.triedSteps.includes(stableStringify(item.steps))));
+        return device_plan.length ? [{ ...operation, device_plan }] : [];
+      }).map(operation => {
         if (operation.operation !== 'ut') return operation;
-        if (input.testTargetsFixed) return { ...operation, test_targets: testTargets };
+        if (input.testTargetsFixed && !operation.test_targets?.length) return { ...operation, test_targets: testTargets };
         // Omitting a correction keeps the previous selection in the same check, including any unresolved gap.
-        if (previousUt && (!reportedUt || !operation.test_targets?.length)) return { ...operation, test_targets: previousUt };
+        if (!ownerLed && previousUt && (!reportedUt || !operation.test_targets?.length)) return { ...operation, test_targets: previousUt };
         return operation.test_targets?.length ? operation : { ...operation, test_targets: testTargets };
       });
-      // An empty or refused selection goes back once to the verifier that chose it, never to the product author.
-      const problems = operations.map(operation => workUnitSelectionProblems(input.projectRoot, operation, input.frameworkRoot, input.canTest));
-      const rejected = operations.flatMap((operation, index) => problems[index].length ? [{ detail: `${operation.operation}：${problems[index].join('；')}`,
-        fixed: operation.operation === 'ut' && input.testTargetsFixed }] : []);
-      const skipped = rejected.map(item => item.fixed ? `${item.detail} 原用户已限定 UT 目标，本次保留缺证。` : item.detail);
+      const prepared = operations.map(operation => prepare(operation, reusable));
+      const rejected = operations.flatMap((operation, index) => {
+        const { problems } = prepared[index];
+        const fixedUt = operation.operation === 'ut' && input.testTargetsFixed;
+        return problems.map(problem => ({ detail: `${operation.operation}：${problem}${fixedUt ? ' 原用户已限定 UT 目标。' : ''}`,
+          fixed: !allows(operation.operation) || fixedUt }));
+      });
+      const skipped = [...toolChoiceProblems(reply), ...rejected.map(item => item.detail)];
       const correctable = rejected.filter(item => !item.fixed).map(item => item.detail);
-      if (deviceGaps.length && (!operations.length || correctable.length)) {
-        return pause(resultText(feedback, missing) || '缺当前候选实证，独立方没有交回新的可执行操作。');
-      }
-      if (correctable.length && picks().filter(call => !unreadable(call.output)).length < 2) {
-        const result = await input.invoke(CONSTRUCTION_VERIFIER, `${pickPrompt}\n\n上次所选操作不能执行：\n${correctable.join('\n')}\n请在本会话按同一说明重交完整 JSON，在原授权范围内补齐或改正这些操作，其余照旧。`,
-          { ...finalMaterial, tools: [], selection: true }, selected.session);
+      const knownRejections = picks().flatMap(call => call.material && 'tools' in call.material ? call.material.rejected_operations ?? [] : []);
+      const mayCorrect = correctable.some(problem => !knownRejections.includes(problem))
+        && (!ownerLed ? picks().filter(call => !unreadable(call.output)).length < 2 : true);
+      const partial = prepared.some(item => item.reused.length || item.runnable);
+      const askForCorrection = async (known: WorkUnitToolObservation[]): Promise<Outcome | undefined> => {
+        const originalNotes = known.filter(tool => tool.executed && !reusable.some(item => item.invoke_id === tool.invoke_id));
+        const result = await input.invoke(CONSTRUCTION_VERIFIER, `${pickPrompt}\n\n上次所选操作不能执行：\n${correctable.join('\n')}`
+          + (originalNotes.length ? `\n本候选已取得的可复用原件：\n${renderToolEvidence(originalNotes, input.projectRoot)}` : '')
+          + (partial ? '\n请在本会话按同一说明重交完整 JSON，在原授权范围内补齐或改正未运行的操作。已经取得原件的用例直接复用。'
+            : '\n请在本会话按同一说明重交完整 JSON，在原授权范围内补齐或改正这些操作，其余照旧。'),
+          { ...finalMaterial, tools: known, selection: true, rejected_operations: correctable }, selected.session);
         if (result.handoff) return { status: 'handoff', detail: '已保存当前候选的独立核验请求。' };
         if (!result.ok) return pause(result.detail);
+      };
+      if (mayCorrect && !partial) {
+        const stopped = await askForCorrection(reusable);
+        if (stopped) return stopped;
         continue;
       }
       const beforeTools = candidate;
-      const selectedInputs = operations.flatMap((operation, index) => {
-        if (problems[index].length || input.allowedTools && !input.allowedTools.includes(operation.operation)) return [];
-        return operation.operation === 'ut' ? (operation.test_targets ?? []).filter(file => !input.canTest || input.canTest(file))
-          : operation.operation === 'testing' ? [...operation.device_plan?.length || !operation.test_plan ? [] : [operation.test_plan],
-            ...(operation.cases ? [operation.cases] : [])] : [];
-      });
+      const selectedInputs = prepared.flatMap(({ runnable }) => runnable ? operationInputs(runnable) : []);
       candidate = capture(selectedInputs);
       finalMaterial.candidate_sha256 = candidate;
       // Previously successful reports can only cover the candidate they were collected for.
-      const currentTools = candidate === beforeTools ? reusable : [];
+      const currentTools = reusable;
       const tools: WorkUnitToolObservation[] = [...currentTools];
-      for (const [index, selectedOperation] of operations.entries()) {
-        if (problems[index].length) continue;
+      for (const [index, { runnable: selectedOperation }] of prepared.entries()) {
+        if (!selectedOperation) continue;
         if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
         if (stopped()) return pause('原请求已取消或明示时限已到；保留已经取得的正式原件。');
         if (currentTools.some(tool => tool.operation === selectedOperation.operation && (tool.operation === 'compile'
           || stableStringify(reusableSelections.get(tool.operation)) === stableStringify(selectedOperation)))) continue;
         const observation = await input.runTool(selectedOperation, candidate, `${selected.invokeId}-tool-${index + 1}`, selectedInputs);
         if (observation.pending) return pause(observation.detail);
-        tools.push(observation);
+        if (!tools.some(tool => tool.invoke_id === observation.invoke_id)) tools.push(observation);
       }
       const afterTools = capture();
       if (afterTools !== candidate) {
@@ -625,18 +1031,32 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         candidate = afterTools;
         finalMaterial.candidate_sha256 = candidate;
       }
+      if (mayCorrect) {
+        const stopped = await askForCorrection(tools);
+        if (stopped) return stopped;
+        continue;
+      }
       let handback = selected;
-      if (tools.length || selectionRevised || skipped.length) {
+      if (operations.length || selectionRevised || skipped.length || ownerRequest && !Array.isArray(reply?.results)) {
+        const byInvocation = (observations: readonly WorkUnitToolObservation[]) =>
+          stableStringify([...observations].sort((left, right) => left.invoke_id.localeCompare(right.invoke_id)));
+        const evaluatedTools = byInvocation(tools);
         const finished = () => allCalls().filter(call => call.index > selected.index && call.material && 'tools' in call.material && !call.material.selection
+          && sameUserSources(call.material, focusNumbers)
           && stableStringify(call.material.expectations) === stableStringify(finalMaterial.expectations)
           && stableStringify(call.material.expectation_numbers) === stableStringify(finalMaterial.expectation_numbers)
-          && stableStringify(call.material.tools) === stableStringify(tools));
+          && byInvocation(call.material.tools) === evaluatedTools);
         if (!finished().length && input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
-        const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations, finalMaterial.expectation_numbers, tools,
-          reselect ? correctionFocus : undefined, undefined, issuedReview, skipped, afterSelection.corrections, unresolvedAuthorNotes);
-        const final = await verifierReturn(finalPrompt, { ...finalMaterial, tools }, finished, '已保存真实工具原件及独立终验请求。', '独立终验',
-          afterSelection.verifierSession ?? selected.session, true);
+        const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations, verificationScope(), tools,
+          reselect ? correctionFocus : undefined, undefined, issuedReview, skipped,
+          afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
+          ownerRequest?.challenges ?? fallbackChallenges);
+        const final = await verifierReturn(finalPrompt, { ...finalMaterial, tools, rejected_operations: skipped }, finished, '已保存真实工具原件及独立终验请求。', '独立终验',
+          afterSelection.verifierSession ?? selected.session);
         if ('status' in final) return final;
+        const nextTools = selectedTools(response(final.output), [], new Map());
+        if (nextTools.length && !picks().some(call => call.index < final.index
+          && stableStringify(selectedTools(response(call.output), [], new Map())) === stableStringify(nextTools))) continue;
         // Every offered open defect is closed or still open by index; an incomplete account goes back once, and stays open.
         const judged = issuedReview?.open.length ? parseQualityReview(final.output) : undefined;
         const unaccounted = judged ? accountOffered(issuedReview!.open, judged).unaccounted : [];
@@ -648,17 +1068,13 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           continue;
         }
         handback = final;
-      } else {
-        const final = await verifierReturn(pickPrompt, { ...material, tools: [], selection: true }, picks,
-          '已保存当前候选的独立核验请求。', '独立核验', selected.session, true);
-        if ('status' in final) return final;
-        handback = final;
       }
       if (capture() !== candidate) continue;
-      if (input.history().some(event => event.type === 'work_unit_evidence' && event.invoke_id === handback.invokeId)) {
+      const registered = handback.invokeId === selected.invokeId ? registeredSelection : undefined;
+      if (!registered && input.history().some(event => event.type === 'work_unit_evidence' && event.invoke_id === handback.invokeId)) {
         return pause(resultText(feedback, missing) || current?.reasons.join('；') || '独立原件已保存，仍缺可复核结果。');
       }
-      const output = publishEvidence(input, candidate, handback);
+      const output = registered ?? publishEvidence(input, candidate, handback);
       if (issuedReview) {
         try { writeReviewReport(input, handback.invokeId, candidate, handback.output, issuedReview, output); } catch { /* The page is display only. */ }
       }
@@ -668,9 +1084,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       continue;
     }
     // Tools the judgment rested on that did not succeed reach the author first-hand, as on the direct path.
-    if (!input.direct && lastJudgment?.material && 'tools' in lastJudgment.material) {
-      toolFeedback = lastJudgment.material.tools.filter(tool => !tool.successful);
-    }
+    if (!input.direct) toolFeedback = ownerResponse?.material && 'tools' in ownerResponse.material ? ownerResponse.material.tools : failedTools;
     const same = (a: WorkUnitExpectation, b: WorkUnitExpectation) => stableStringify(a) === stableStringify(b);
     // `expectation` indexes the independent expectations the author was given; an authorization gap may stand alone.
     type CannotContinue = { expectation?: WorkUnitExpectation; result?: WorkUnitEvidenceResult; attempted: string; reason: string;
@@ -698,8 +1112,6 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         return now && then ? [{ expectation, result: now, attempted, reason, hold: false }] : [];
       });
     });
-    const repairs = feedback.filter(result => (result.status === 'counterexample' && result.author_action !== false || result.author_action === true)
-      && !cannot.some(item => item.hold && item.expectation && same(item.expectation, result.expectation)));
     const design: WorkUnitDesignFeedback[] = input.allowRepair ? [...new Map(cannot.flatMap(item => item.ref && item.result
       ? [[stableStringify([item.result.expectation, item.ref]), { result: item.result, ref: item.ref, attempted: item.attempted, reason: item.reason }] as const]
       : [])).values()] : [];
@@ -709,45 +1121,118 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const resume = item.result?.expectation_number;
       return `${detail}。原授权方可补。续点 ${resume === undefined ? '本工作单元的授权缺口' : `独立预期 ${resume}`}`;
     }))];
-    const details = () => [resultText(feedback, missing), ...qualityText(defects), ...cannotText, ...toolFeedback.map(tool => tool.detail)].filter(Boolean).join('\n');
-    if (saved && (!input.allowRepair || !repairs.length && !sendable.length)) {
+    const verdict = ownerResponse && judgments.get(ownerResponse.invokeId);
+    if (verdict && ownerRequest?.challenges.length && verdict.material.owner_verification?.author_invoke_id !== ownerRequest.author_invoke_id) {
+      const unresolved = ownerRequest.challenges.some(item => current?.pendingChallenges?.some(pending => stableStringify(pending) === stableStringify(item)));
+      choiceProblems.push(unresolved ? '此前已按同一候选和原件复核，仍缺可采信的独立回应。附上此前交回。'
+        : '同一候选上已答复这项异议，当前没有新的原件。附上此前判词，有新的可核对事实时可继续质疑。');
+    }
+    const receivedJudgment = verdict || lastEvidence;
+    const original = receivedJudgment ? reportPath(receivedJudgment.original.path) : undefined;
+    const priorDeliveries = authors.filter(call => call.material?.candidate_sha256 === candidate).reverse();
+    const previousAuthorRequest = selfCheckHandback && lastAuthor ? history[lastAuthor.index]?.handoff_request?.path : undefined;
+    const historicalOnly = previousAuthorRequest && selfCheckHandback?.candidate_sha256 !== candidate && !lastEvidence;
+    const shownResults = ownerLed ? feedback.filter(item => {
+      if (item.status === 'missing_evidence' && (item.actual === UNOBSERVED_WORK_UNIT_EXPECTATION
+        || historicalOnly && !item.evidence.length && !item.author_action)) return false;
+      if (ownerRequest) return ownerRequest.numbers.includes(item.expectation_number!);
+      const facts = verdictFacts(item);
+      return !priorDeliveries.some(call => call.instruction?.includes(verdictHeading(item)) && (call.material as AuthorInput).feedback.some(previous =>
+        previous.expectation_number === item.expectation_number && verdictFacts(previous) === facts
+        && call.instruction!.includes(verdictText(input, [previous], history))));
+    }) : [];
+    const pendingNumbers = (status: WorkUnitEvidenceResult['status']) => feedback.flatMap(item =>
+      item.status === status && item.expectation_number !== undefined ? [item.expectation_number] : []);
+    const absent = pendingNumbers('missing_evidence');
+    const contrary = pendingNumbers('counterexample');
+    const home = requirementHomePath(input.projectRoot, input.feature);
+    const currentGaps = ownerLed && (absent.length || contrary.length) ? [
+      absent.length ? `缺证原编号：${absent.join('、')}。可用 verify:[编号] 主动补证或重验，例如 verify:[${absent[0]}]。` : '',
+      contrary.length ? `反例原编号：${contrary.join('、')}。` : '',
+      feedback.some(item => item.actual === UNOBSERVED_WORK_UNIT_EXPECTATION) ? `${UNOBSERVED_WORK_UNIT_EXPECTATION}。` : '',
+      fs.existsSync(home) ? `现行逐项结果和依据见 ${path.relative(input.projectRoot, home).replace(/\\/g, '/')}。`
+        : '判据与来源见上方原承诺编号。',
+    ].filter(Boolean).join(' ') : undefined;
+    const toolFeedbackCall = ownerResponse || lastJudgment;
+    const operationRejections = ownerLed && toolFeedbackCall?.material && 'tools' in toolFeedbackCall.material ? toolFeedbackCall.material.rejected_operations ?? [] : [];
+    const receivedIssues = ownerLed && receivedJudgment ? current?.judgmentIssues?.[receivedJudgment.id] ?? [] : [];
+    const judgmentFeedback = original && receivedIssues.length
+      ? `独立判词待补或拒收事项（原件 ${original}）：\n${receivedIssues.join('\n')}` : undefined;
+    const judgmentFeedbackShown = judgmentFeedback && priorDeliveries.some(call => call.instruction?.includes(judgmentFeedback));
+    const toolFeedbackRequest = !input.direct && toolFeedbackCall ? history[toolFeedbackCall.index]?.handoff_request?.path : undefined;
+    const toolFeedbackIndex = path.relative(input.projectRoot, path.resolve(input.runDir, toolFeedbackRequest ?? 'events.jsonl')).replace(/\\/g, '/');
+    const previousToolFeedback = !input.direct && prior?.candidate_sha256 === candidate && prior.authority_basis === input.authorityBasis
+      ? [...prior.tool_feedback ?? [], ...prior.self_checks ?? []] : [];
+    const earlierChecks = selfCheckHandback ? (selfChecks ?? []).filter(tool => tool.executed
+      && previousSelfChecks.some(item => stableStringify(item) === stableStringify(tool))) : [];
+    const newChecks = (selfChecks ?? []).filter(tool => !earlierChecks.includes(tool));
+    const outstandingChallenges = (current?.pendingChallenges ?? []).map(item => `独立预期 ${item.expectation} 的异议待回应：${item.reason}`);
+    const details = () => [resultText(feedback, missing), ...qualityText(defects), ...cannotText, ...toolFeedback.map(tool => tool.detail), ...choiceProblems,
+      ...operationRejections, judgmentFeedback, ...outstandingChallenges,
+      required.includes('testing') && !allows('testing') ? unavailable('testing') : undefined].filter(Boolean).join('\n');
+    const blockedHere = (item: CannotContinue) => item.hold || item.authorization && item.result?.author_action === false;
+    const ownerHasBlocked = ownerDelivering && finalSaved && cannot.some(blockedHere)
+      && feedback.filter(result => result.status !== 'satisfied').every(result => cannot.some(item => item.result === result && blockedHere(item))) && !sendable.length;
+    if (!ownerLed && saved && !input.allowAuthor || ownerHasBlocked) {
       return { ...pause(details() || current?.reasons.join('；') || '当前缺独立证据或已无获准的可执行动作。'), ...(design.length ? { design } : {}) };
     }
     if (!input.allowAuthor) return pause(resultText(feedback, missing) || '当前请求尚无施工授权。');
-    // Progress is judged on promise states, substantive tool observations and authority; wording, line drift and
-    // invocation ids are not progress, and more open defects is not an improvement.
-    const decisions = stableStringify({ results: feedback.map(item => [stableStringify(item.expectation), item.status, item.author_action === true]),
-      missing, tools: toolFeedback.map(tool => toolDecisionFacts(input.projectRoot, tool)), authority: input.authorityBasis });
-    const noProgress = (prior?.feedback.length || prior?.tool_feedback?.length || prior?.quality_feedback?.length)
-      && prior?.decisions === decisions && sendable.length >= (prior?.quality_feedback?.length ?? 0) ? prior.no_progress + 1 : 0;
-    if (noProgress >= 2) return { ...pause(`连续两次获准行动后实际交回，当前结果无决策变化。\n${details()}`, true),
+    // Scoped and final handbacks can display different subsets of the current judgment's tool facts.
+    const { decisions, noProgress } = selfCheckHandback
+      ? { decisions: selfCheckHandback.decisions, noProgress: selfCheckHandback.no_progress }
+      : authorProgress(ownerLed ? oldTools : toolFeedback);
+    const hasNewVerification = !!(ownerRequest && ownerResponse && verdict?.index !== undefined
+      && verdict.index > lastAuthor!.index);
+    const hasNewRejection = choiceProblems.some(problem => !prior?.rejected_requests?.includes(problem))
+      || receivedIssues.some(issue => !priorDeliveries.some(call => call.instruction?.includes(`\n${issue}`)));
+    if (!selfCheckHandback && noProgress >= 2 && !hasNewVerification && !hasNewRejection && !selfChecks?.some(item => !previousSelfChecks.some(previous =>
+      stableStringify(toolDecisionFacts(input.projectRoot, item)) === stableStringify(toolDecisionFacts(input.projectRoot, previous))))) return { ...pause(`连续两次获准行动后实际交回，当前结果无决策变化。\n${details()}`, true),
       ...(design.length ? { design } : {}) };
-    const material = { candidate_sha256: candidate, feedback: repairs, expectations, expectation_numbers: numbers,
+    const material = { candidate_sha256: candidate, feedback: ownerLed ? feedback : [], expectations, expectation_numbers: numbers,
       tool_feedback: toolFeedback, quality_feedback: sendable,
+      ...(userSources.length ? { user_sources: userSources } : {}),
+      ...(selfChecks?.length ? { self_checks: selfChecks } : {}),
+      ...(ownerRequest ? { verification_feedback: { request: ownerRequest, evidence: original } } : {}),
+      ...(choiceProblems.length ? { rejected_requests: choiceProblems } : {}),
       authority_basis: input.authorityBasis, design_refs: input.designRefs, no_progress: noProgress, decisions };
     // A return refused for its writes is not read back; the next author call is told why, in the refusal's own words.
     const refused = history.slice((lastAuthor?.index ?? -1) + 1).filter(event => event.type === 'agent_invoke_end' && event.phase === CONSTRUCTION_AUTHOR)
       .map(event => (event as unknown as Record<string, unknown>).write_evidence_rejected).filter((value): value is string => typeof value === 'string').at(-1);
-    const prompt = [`继续原工作单元 ${input.feature} 的专用会话。当前候选 ${candidate}。`, input.source, input.design, input.writeScope,
+    const prompt = [`继续负责原工作单元 ${input.feature}。当前候选 ${candidate}。`, source, input.design, input.writeScope,
+      ...(previousAuthorRequest ? [`先前任务书及随附原件位置见 ${reportPath(previousAuthorRequest)}。以本次候选和下列反馈决定后续。`] : []),
       `即席自查的步骤文件和临时文件都放 ${path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path)}/，主步骤文件按即席工具给的路径写：${STEPS_FILE_CONTRACT.recommended_write_path}；其他自查临时文件放项目外的系统临时目录。`,
       ...(refused ? [`上次交回未被采信：${refused}`] : []),
       `现行独立预期和关闭条件（expectation 为原承诺编号）：\n${JSON.stringify(expectations.map((item, index) => ({ expectation: numbers[index], ...item })))}`,
+      ...(ownerLed ? [interpretationGuidance] : []),
+      ...(ownerLed && effectiveUserSources.length ? ['若按新补充作出的整单核验还有编号漏答，可用 verify:"all" 请独立方重验。受补充影响的承诺按当前来源核对，其余仍适用的原件可以复用。'] : []),
       ...(criteria.corrections.length ? [`按用户来源订正的判据：\n${JSON.stringify(criteria.corrections)}`] : []),
-      // One numbering for the author: feedback is headed by the expectation index cannot_continue refers to.
-      ...repairs.map(result => `反馈：独立预期 ${result.expectation_number}\n${resultText([{ ...result, evidence: feedbackOriginals(input, result) }])}`),
-      ...qualityText(sendable).map(item => `${item}\n这是独立通读发现的确定缺陷，按关闭条件修复；由独立方在后续候选上复验关闭。`),
-      ...toolFeedback.map(tool => `实际检查${tool.conclusive_failure ? '须处理' : '缺证'} ${tool.operation}：${tool.detail}。原件 ${tool.evidence.map(item => item.path).join('、')}。${tool.conclusive_failure
-        ? '以当前候选上相同检查通过作为关闭条件。' : '报告实际阻碍、谁能补和续点，继续可执行事项。'}`),
+      ...(ownerRequest ? [`你请求的独立核验已返回。判词原件 ${original ?? '缺可采信的交回原件'}。以下是本次范围在当前候选上的正式结论。`] : []),
+      ...(ownerLed && shownResults.length ? [verdictText(input, shownResults, history)] : shownResults.map(result =>
+        `反馈：独立预期 ${result.expectation_number}\n${resultText([{ ...result, evidence: feedbackOriginals(input, result) }])}`)),
+      ...(currentGaps ? [currentGaps] : []),
+      ...(judgmentFeedback && !judgmentFeedbackShown ? [judgmentFeedback] : []),
+      ...qualityText(sendable),
+      ...(toolFeedback.length ? [...ownerToolFeedbackText(input.projectRoot, toolFeedback, previousToolFeedback),
+        `完整工具原件清单见 ${toolFeedbackIndex}。按工具调用编号查 ${toolFeedbackRequest ? '签发材料 tools' : 'harness_end 的 work_unit_tool_result'}。`] : []),
+      ...(selfChecks?.length ? [['你选择的正式自查已交回：',
+        ...ownerToolFeedbackText(input.projectRoot, earlierChecks, previousSelfChecks),
+        ...(newChecks.length ? [renderToolEvidence(newChecks, input.projectRoot)] : []),
+        '读取实跑原件并决定后续。仍缺自查时可用 tools 选择适用操作。相同候选上的相同自查结果已交回时，可省略 tools。',
+      ].join('\n')] : []),
+      ...(choiceProblems.length ? [`以下请求不能执行：\n${choiceProblems.join('\n')}`] : []),
+      ...(operationRejections.length ? [`独立核验操作未执行的原因：\n${operationRejections.join('\n')}`] : []),
+      ...outstandingChallenges,
+      ...(ownerLed ? ['你决定如何组织交付，可自行实现、用授权内的原生能力委派、调查或换验证方法。交回 JSON 中可选 tools 做受管自查，结果会先回本会话。用 verify:"all" 核验本单元，或用 verify:[原承诺编号] 补证或重验指定承诺。verify_reason 可写要调查的事实和项目相对原件路径。对当前已满足项有新的可核对事实时，可给 challenge:[{"expectation":原编号,"reason":"具体异议","evidence":["原件或用户来源路径#位置"]}]。独立判断回到本会话。仍在调查时用 deliver:false。准备交验时返回 deliver:true 或省略这些字段。每个候选首次交验时，会根据已有有效证据按需发起本单元的整单核验。已有当前候选的整单判词，且适用检查和未决事项未变时，仅再次交验会沿用已有结论，漏答或缺证的编号继续待核。'] : []),
       ...(cannot.length ? [`保留已报告无法继续的事项，处理其它获准工作：\n${cannotText.join('\n')}`] : []),
       input.ownsDerivedDesign
         ? '持续实现、测试及取证。可在授权内修订本单派生设计（如验收的测试层级、内部拆分、非用户承诺的实现选择）并在实现里落实。八章稿沿现有投影从蓝图再生。需要记录调整及原因时，可在最终 JSON 的 local_design 列出 [{"design_ref":"设计位置","change":"改了什么","reason":"原因"}]。要改用户承诺或扩大授权（受保护路径、用户排除的范围、敏感操作）时不改，写进 cannot_continue 并附 responsibility="authorization"，其它工作照常做完。按真实动作交回当前候选。'
         : '持续实现、测试及取证。遇到共享设计、扩大范围或敏感动作先报告实际依赖及有权入口。按真实动作交回当前候选。',
       `最终 JSON 可用 test_targets 列当前授权范围内需实际运行的单测文件。cannot_continue 记录不能继续的事项，形状为 {"expectation":独立预期序号,"attempted":"实际尝试","reason":"不能继续的原因"}，与某条承诺无关的授权缺口可不带 expectation。${input.ownsDerivedDesign
         ? '扩大授权或改用户承诺附 responsibility="authorization"，由原授权方处理。'
-        : '本项确须原设计作者局部修订时附 responsibility="local_design" 和正式设计 design_ref；扩大授权附 responsibility="authorization"，由原授权方处理。'}对某条通读缺陷有据不同意时不改，在 cannot_continue 写 {"defect":通读缺陷序号,"reason":"不改的原因","evidence":["可复核事实的原件位置"]}，由独立方按原关闭条件和你的事实复核。`,
+        : '本项确须原设计作者局部修订时附 responsibility="local_design" 和正式设计 design_ref；扩大授权附 responsibility="authorization"，由原授权方处理。'}判据与用户来源对不上时，可用 verify 选该编号并在 verify_reason 写原始来源和你的读法。用 cannot_continue 申报时，在 attempted 填该承诺的 source_ref 或原用户裁决的项目相对路径#位置，在 reason 写你的读法。对某条通读缺陷有据不同意时不改，在 cannot_continue 写 {"defect":通读缺陷序号,"reason":"不改的原因","evidence":["可复核事实的原件位置"]}，由独立方按原关闭条件和你的事实复核。`,
     ].join('\n\n');
-    const result = await input.invoke(CONSTRUCTION_AUTHOR, prompt, material);
-    if (result.handoff) return { status: 'handoff', detail: '已保存本工作单元的原生作者请求和独立反馈。' };
+    const result = await input.invoke(CONSTRUCTION_AUTHOR, prompt, material, selfCheckHandback || ownerRequest || !ownerHasCurrentSources ? lastAuthor?.session : undefined);
+    if (result.handoff) return { status: 'handoff', detail: selfCheckHandback ? '已保存正式自查原件和原作者请求。' : '已保存本工作单元的原生作者请求和独立反馈。' };
     if (!result.ok) return pause(result.detail);
   }
 }

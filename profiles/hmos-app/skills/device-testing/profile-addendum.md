@@ -20,7 +20,9 @@ HarmonyOS / OpenHarmony 验证使用当前设备的 hdc、Hylyre 和实际安装
 
 请求工具运行前准备 Hylyre。最低版本 `0.5.0`，trace schema `0.4-p0`，结果协议 `hylyre.step-outcome/1`。兼容的中文状态不能代替原生记录。每步读取 `outcome.status` 和相应的 `outcome.failure`、`outcome.cause`、`outcome.reason`。选择器按 `selector.request`、`selector.resolution` 核对。设备离线、依赖或能力异常保留实际原因，业务断言按当时的观察定性。
 
-报告按用例提供 `native-trace.json`、`native-report.md`、执行日志和可用的 `ui-dump.json`、`ui-texts.txt`、`screenshot.png`。等待和断言能核中间状态。用例需核某屏时结束在该屏，按本例末态截图和树核对参考图。具名测试交回真实工具结果和原件，版式由发起方核实。工作单元交由独立方从用户原话、真实参考图及同一候选的原件判断。
+报告按用例提供 `native-trace.json`、`native-report.md`、执行日志和可用的 `ui-dump.json`、`ui-texts.txt`、`screenshot.png`。有操作的用例还自动记录最后一个操作前的 `before-ui-dump.json`、`before-ui-texts.txt`、`before-screenshot.png`，末屏是操作之后的画面。`script-report.json` 列出操作、两屏路径和对比。无操作时只取末屏。具名测试交回真实工具结果和原件，版式由发起方核实。工作单元交由独立方从用户原话、真实参考图及同一候选的原件判断。
+
+工作单元的作者可在交回 JSON 的 `tools` 选 `testing`，提供 `device_plan` 或 `test_plan`。框架按原授权在当时的候选上运行并把原件路径送回作者会话。独立方核对已取得的原件，只选择仍缺的实际观察。可见结果引用操作之后的原件，参考图来源引用对应状态的末屏截图。改动候选后，旧原件可供定位，按新候选核验。
 
 ## 即席导航与观察
 

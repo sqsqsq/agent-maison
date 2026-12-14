@@ -83,7 +83,21 @@ function fixtureBinary(root: string): ResolvedHeadlessBinary {
   const script = path.join(root, 'fixture.cjs');
   write(path.join(root, 'profiles', 'desktop', 'cordis.patch.yml'), YAML.stringify([{ id: 'llm-pi-ai', config: { providers: { fixture: { baseURL: 'https://fixture.invalid/v1', apiKeyEnv: 'FIXTURE_KEY', models: [{ id: 'fixture-model', contextWindow: 1000, input: ['text'] }] } } } }]));
   write(script, `
-if(process.argv.includes('--dump-config')){console.log(JSON.stringify([{id:'agent-default-model',config:{provider:'fixture',model:'fixture-model'}},{id:'permission',config:process.argv.some(arg=>arg.endsWith('visual-readonly-patch.yaml'))&&process.env.DSH_TEST_BAD_READONLY!=='1'?{defaultPreset:'read-only',presets:{'read-only':{sandbox:'read-only',approval:'never'}}}:{defaultPreset:'danger-full-access'}},{id:'llm-pi-ai',config:{providers:{fixture:{baseURL:'https://fixture.invalid/v1',apiKeyEnv:'FIXTURE_KEY',models:[{id:'fixture-model',contextWindow:1000,input:['text']}]}}}}]));process.exit(0);}
+if (process.argv.includes('--dump-config')) {
+  if (process.argv.some(arg => ['--json','--session-id','--permission-mode','--approval-policy'].includes(arg))) process.exit(1);
+  const readonly = process.argv.some(arg => arg.endsWith('visual-readonly-patch.yaml')) && process.env.DSH_TEST_BAD_READONLY !== '1';
+  const entries = [
+    {id:'agent-default-model',config:{provider:'fixture',model:'fixture-model'}},
+    {id:'permission',config:readonly?{defaultPreset:'read-only',presets:{'read-only':{sandbox:'read-only',approval:'never'}}}:{defaultPreset:'danger-full-access'}},
+    {id:'sandbox-policy',config:{mode:'read-only'}},
+    {id:'approval',config:{policy:'never'}},
+    {id:'llm-pi-ai',config:{providers:{fixture:{baseURL:'https://fixture.invalid/v1',apiKeyEnv:'FIXTURE_KEY',models:[{id:'fixture-model',contextWindow:1000,input:['text']}]}}}},
+  ];
+  if (process.env.DSH_TEST_EXTRA_TOOL === '1') entries.push({id:'extra-configured-connector',name:'@deepseek-ai/dsh-mcp-manager'});
+  if (process.env.DSH_TEST_CHILD_ROUTE === '1') entries.push({id:'extra-spawn',name:'@deepseek-ai/dsh-tool-subagent',config:{provider:'spawn',modelSelection:true}});
+  console.log(JSON.stringify(entries));
+  process.exit(0);
+}
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', text => { input += text; });
@@ -326,11 +340,21 @@ cases.push({
     assert.strictEqual(readonly.readonly_enforced, true);
     assert.strictEqual(JSON.parse(readonly.stdout).permission, 'read-only');
     assert.deepStrictEqual(JSON.parse(readonly.stdout).permissionKeys, ['DSH_PERMISSION_MODE']);
+    const resumed = await invokeAgentHeadless(visual, root, { readonlyInvocation: true, extraEnv, providerSessionId: 'session-fixture' });
+    assert.strictEqual(resumed.exitCode, 0, resumed.stderr);
+    assert.deepStrictEqual(JSON.parse(resumed.stdout).args.slice(-6),
+      ['--session-id', 'session-fixture', '--permission-mode', 'read-only', '--approval-policy', 'never']);
     const started = fs.readFileSync(count, 'utf8');
     const bad = await invokeAgentHeadless(visual, root, { readonlyInvocation: true, extraEnv: { ...extraEnv, DSH_TEST_BAD_READONLY: '1' } });
     assert(bad.skipped && bad.stderr.includes('只读权限补丁未生效'));
     const missing = await invokeAgentHeadless({ ...visual, argv: visual.argv.filter(arg => !arg.endsWith('visual-readonly-patch.yaml')) }, root, { readonlyInvocation: true });
     assert(missing.stderr.includes('readonly patch must be last'));
+    const overrides = await invokeAgentHeadless({ ...visual, argv: [...visual.argv, '--permission-mode=workspace-write'] }, root, { readonlyInvocation: true });
+    assert(overrides.stderr.includes('readonly invocation owns session and permission options'));
+    const mcp = await invokeAgentHeadless(visual, root, { readonlyInvocation: true, extraEnv: { ...extraEnv, DSH_TEST_EXTRA_TOOL: '1' } });
+    assert(mcp.skipped && mcp.stderr.includes('extra-configured-connector'));
+    const child = await invokeAgentHeadless(visual, root, { readonlyInvocation: true, extraEnv: { ...extraEnv, DSH_TEST_CHILD_ROUTE: '1' } });
+    assert(child.skipped && child.stderr.includes('extra-spawn'));
     assert.strictEqual(fs.readFileSync(count, 'utf8'), started, 'bad readonly configuration must not reach a model request');
     assert.strictEqual(buildAgentSpawnEnv(extraEnv, extraEnv, ADAPTER).DSH_PERMISSION_MODE, 'danger-full-access');
     assert.strictEqual(buildAgentSpawnEnv(extraEnv, extraEnv, ADAPTER, true).DSH_PERMISSION_MODE, 'read-only');

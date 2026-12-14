@@ -52,6 +52,14 @@ function observedDeviceRows(steps: any[], flat = false) {
   } } : {}) }));
 }
 
+function deviceBatch(steps: any[], coldRestart: boolean, flat = false) {
+  const rows = coldRestart ? [{ index: 0, status: 'ok', step: { wait: { seconds: 0 } }, ...(!flat ? {
+    step_result: { ...steps[0], index: 0, kind: 'wait', role: 'action', selector: null, artifacts: [],
+      outcome: { status: 'passed', observation: { kind: 'action', operation: 'wait', performed: true, facts: { seconds: 0 } } } },
+  } : {}) }] : observedDeviceRows(steps, flat);
+  return JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: rows.length, executed: rows.length, results: rows });
+}
+
 const cases: Array<{ name: string; run(): void | Promise<void> }> = [
   { name: 'performance shares explicit layers; missing layers never mean zero device responsibility', run() {
     assert.equal(isUnitUtLayer(undefined), false);
@@ -105,12 +113,12 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       gate.applyPhaseEntryDeviceGate = async () => ({ ok: true });
       hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
       native.runHylyreDeviceTest = (opts: any) => {
-        calls++; assert.equal(opts.feature, undefined); assert(fs.existsSync(opts.stepsFilePath));
+        if (opts.coldRestart) calls++;
+        assert.equal(opts.feature, undefined); assert(fs.existsSync(opts.stepsFilePath));
         const value = structuredClone(steps);
         if (mode === 'fake') value[0].device_session = false;
         const logPath = path.join(opts.reportDir, 'device-test-run.log');
-        const stdout = JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2,
-          results: observedDeviceRows(value, mode === 'flat') });
+        const stdout = deviceBatch(value, opts.coldRestart, mode === 'flat');
         fs.writeFileSync(logPath, stdout);
         return { executed: true, exitCode: 0, logPath, stdout };
       };
@@ -118,7 +126,8 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       // plan 0dad87e7: only device facts, never a Hylyre model command; 'missing_expected' now means the facts could not be kept.
       hylyre.spawnHylyre = (opts: any) => {
         assert(['dump-ui', 'screenshot'].includes(opts.hylyreArgv[0]), 'never ai: ' + opts.hylyreArgv.join(' '));
-        if (opts.hylyreArgv[0] === 'dump-ui' && (expectedCalls++, mode === 'missing_expected')) return { status: 1, stdout: '', stderr: 'no tree' };
+        if (opts.hylyreArgv[0] === 'dump-ui' && path.basename(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1]) === 'ui-dump.json'
+          && (expectedCalls++, mode === 'missing_expected')) return { status: 1, stdout: '', stderr: 'no tree' };
         fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
           : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,0][100,100]', type: 'Text', text: '余额 0 元' }, children: [] }] }] } }));
         return { status: 0, stdout: '', stderr: '' };
@@ -155,10 +164,9 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       hdc.resolveExecutionDeviceIdentity = () => ({ device: null, display_env: '' });
       let calls = 0;
       native.runHylyreDeviceTest = (opts: any) => {
-        calls++;
+        if (opts.coldRestart) calls++;
         const logPath = path.join(opts.reportDir, 'device-test-run.log');
-        const stdout = JSON.stringify({ result_protocol: 'hylyre.step-outcome/1', total: 2, executed: 2,
-          results: observedDeviceRows(steps) });
+        const stdout = deviceBatch(steps, opts.coldRestart);
         fs.writeFileSync(logPath, stdout);
         return { executed: true, exitCode: 0, logPath, stdout };
       };

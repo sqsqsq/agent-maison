@@ -158,10 +158,40 @@ interface BlueprintSourcePreparationOptions {
   write?: DesignPreparationWrite;
 }
 
+const sourceOwnerMessage = (detail: string): string => `source准备仅允许本请求自有的未完成蓝图；小型须使用本请求自己的 blueprint_id：${detail}`;
+
+export class CompactBlueprintOwnershipConflict extends Error {
+  readonly result: { type: 'design_source_waiting'; reason: string; exit_code: 1 };
+  constructor(blueprintId: string) {
+    super(`所选名称 ${blueprintId} 对应的蓝图已有历史完成记录，归属原已交付请求。新请求须使用自己独立的 blueprint_id，请改用与之匹配的新 feature 后重新准备。`);
+    this.result = { type: 'design_source_waiting', exit_code: 1, reason: this.message };
+  }
+}
+
+function blueprintRunDirectories(file: string): string[] {
+  const runs = path.join(path.dirname(path.dirname(file)), 'goal-runs');
+  if (!fs.existsSync(runs)) return [];
+  return fs.readdirSync(runs, { withFileTypes: true }).filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map(entry => path.join(runs, entry.name));
+}
+
+function assertNoHistoricalBlueprintCompletion(directory: string, blueprintId: string): void {
+  const events = path.join(directory, 'events.jsonl');
+  if (fs.existsSync(events) && loadEventsJsonlStrict(events).events.some(event => event.type === 'run_end' && String(event.status).startsWith('COMPLETED'))) {
+    throw new CompactBlueprintOwnershipConflict(blueprintId);
+  }
+}
+
+/** Read-only part of the existing ownership check, before a compact new request claims a name. */
+export function assertNewCompactBlueprintName(projectRoot: string, blueprintId: string): void {
+  const file = componentBlueprintPath(projectRoot, blueprintId);
+  if (fs.existsSync(file)) for (const directory of blueprintRunDirectories(file)) assertNoHistoricalBlueprintCompletion(directory, blueprintId);
+}
+
 /** Source equality alone does not transfer an older request's blueprint to a new request. */
 function assertBlueprintSourceOwner(projectRoot: string, blueprintId: string, file: string, draft: BlueprintRecord,
   context: ComponentBlueprintValidationContext, requestFile?: string): BlueprintRecord | undefined {
-  const deny = (detail: string): never => { throw new Error(`source准备仅允许本请求自有的未完成蓝图；小型须使用本请求自己的 blueprint_id：${detail}`); };
+  const deny = (detail: string): never => { throw new Error(sourceOwnerMessage(detail)); };
   if (enumerateCanonicalChangeUnitIds(projectRoot, blueprintId).length) deny('已有 canonical CU，继续原设计/CU责任，不重绑定来源。');
   if (asRecord(asRecord(draft.review_summary)?.admission)?.status === 'pass') deny('完整设计已 admitted，继续原完整设计责任。');
   const intake = context.requestIntake!;
@@ -177,13 +207,8 @@ function assertBlueprintSourceOwner(projectRoot: string, blueprintId: string, fi
     || draft.component_id !== undefined && binding.component_id !== draft.component_id)) deny('原 request 绑定的请求或蓝图身份不一致。');
 
   let managedOwner = false;
-  const runs = path.join(path.dirname(path.dirname(file)), 'goal-runs');
-  for (const entry of fs.existsSync(runs) ? fs.readdirSync(runs, { withFileTypes: true }) : []) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-    const directory = path.join(runs, entry.name), events = path.join(directory, 'events.jsonl');
-    if (fs.existsSync(events) && loadEventsJsonlStrict(events).events.some(event => event.type === 'run_end' && String(event.status).startsWith('COMPLETED'))) {
-      deny('该工作区已有历史完成记录。');
-    }
+  for (const directory of blueprintRunDirectories(file)) {
+    assertNoHistoricalBlueprintCompletion(directory, blueprintId);
     const manifestFile = path.join(directory, 'manifest.json');
     if (!fs.existsSync(manifestFile) || typeof request?.origin_request !== 'string'
       || path.resolve(projectRoot, request.origin_request) !== manifestFile) continue;

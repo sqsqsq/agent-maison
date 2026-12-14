@@ -9,7 +9,8 @@ import { collectBlueprintReviewInputs } from './blueprint-review-inputs';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
 import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
-import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES } from './request-intake';
+import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
+import type { VerifiedScopeUserControlSource } from './execution-scope';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
 import { invocationCompleted } from './invocation-completion';
@@ -39,6 +40,52 @@ export interface RequestSource {
   sha256?: string;
   text?: string;
   missing?: true;
+  /** A verified user follow-up associated with the same original request. */
+  continuation?: true;
+}
+
+const sourceBinding = (source: RequestSource): string => stableStringify([source.source_ref, source.sha256]);
+
+export function continuationSourceBindings(sources: readonly RequestSource[]): string[] {
+  return sources.filter(source => source.continuation).map(sourceBinding);
+}
+
+export interface ContinuationImpact {
+  source_ref: string;
+  affected_expectations: number[];
+}
+
+export function applicableContinuationSources(sources: readonly RequestSource[], impacts: readonly ContinuationImpact[], numbers: readonly number[]): RequestSource[] {
+  if (!numbers.length) return [];
+  return sources.filter(source => {
+    if (!source.continuation) return false;
+    const impact = impacts.find(item => item.source_ref === source.source_ref);
+    return !impact || impact.affected_expectations.some(number => numbers.includes(number));
+  });
+}
+
+export function sourcesForIssuedUserBindings(sources: readonly RequestSource[], bindings: unknown): RequestSource[] {
+  const accepted = new Set(Array.isArray(bindings) ? bindings : []);
+  return sources.filter(source => !source.continuation || accepted.has(sourceBinding(source)));
+}
+
+function nativeFile(ref: string): string {
+  const file = path.normalize(ref.slice(0, ref.lastIndexOf('#')));
+  return process.platform === 'win32' ? file.toLowerCase() : file;
+}
+
+function containsRequestSupplement(text: string, intake: RequestIntake): boolean {
+  const message = text.trim();
+  const action = message.split(intake.user.id).join('').replace(/[。！!\s]+$/u, '').trim();
+  // A transport request adds no business source. This only recognizes a whole-message continuation, never a clause in a ruling.
+  return message !== intake.user.text.trim() && !/^(?:请\s*)?(?:(?:继续|接着|恢复|重试|补跑)\s*(?:原(?:请求|任务|运行|run)|本(?:次|轮)?(?:请求|任务)|当前(?:请求|任务)|做|跑|执行|推进|验收|交付|施工)?|(?:please\s+)?(?:continue|resume)(?:\s+(?:the\s+)?(?:original|current)?\s*(?:request|task|run))?)$/iu.test(action);
+}
+
+export function isRelatedUserContinuation(intake: RequestIntake | undefined, source: VerifiedScopeUserControlSource): boolean {
+  return !!intake && intake.user_control_verified !== false && source.user.id !== intake.user.id
+    && nativeFile(source.session_ref) === nativeFile(intake.session_ref)
+    && !!intake.user_messages?.some(message => message.id === source.user.id && message.text === source.user.text)
+    && containsRequestSupplement(source.user.text, intake);
 }
 
 export function requestSourceFiles(projectRoot: string, sources: readonly RequestSource[]): string[] {
@@ -60,6 +107,7 @@ export interface IndependentRequestExpectations {
   sources: RequestSource[];
   invokeId: string;
   providerSessionId: string;
+  pendingUserSources?: string[];
 }
 
 type ExpectationOwner = 'combination' | 'unassigned' | { change_unit_id: string };
@@ -70,6 +118,9 @@ export interface IndependentDesignComparison {
   invokeId: string;
   providerSessionId?: string;
   corrections?: ExpectationCorrection[];
+  pendingUserSources?: string[];
+  correctionProblems?: string[];
+  continuationImpacts?: ContinuationImpact[];
 }
 
 export interface ExpectationCorrection extends IndependentRequestExpectation {
@@ -78,7 +129,17 @@ export interface ExpectationCorrection extends IndependentRequestExpectation {
   reason: string;
   remove_model_assumptions?: string[];
   misread_condition?: string;
+  /** Set by the reader from a verified source in the issued request, never from model output. */
+  fromContinuation?: true;
+  introducedUserConditions?: string[];
+  supersededUserConditions?: string[];
 }
+
+export const interpretationGuidance: string = [
+  '只有用户原文、参考图和有效裁决仍支持不同读法时，才在同一原编号的 expected_result 和 close_condition 写出每支完整的可观察结果及共同条件。interpretations 可说明采用哪种读法及其来源依据。产品现状、实现便利、测试写法和模型偏好均不产生另一种读法。来源明确时按唯一要求核对。',
+  '按来源支持更强的读法继续施工。判满足须有原件证明共同条件和至少一支完整读法，不能拼接不同读法的部分结果。共同条件有可核反例，或原件证实所有有据读法均不符合，才写反例。只排除一支且其余仍缺证时写 missing_evidence。判词的 actual 说明实证符合哪一支、违反什么或仍缺哪项观察，并给出原件。设计选了哪支只用于理解。',
+  '明确关联本请求的真实用户裁决优先。引用裁决原件，沿受影响的原编号订正为裁定结果，保留其余共同条件。用户继续请求和任何转述本身都不改变判据。',
+].join('\n');
 
 const correctionInstructions = [
   '同一独立方发现原编号判据误读时，可在 corrections 写订正。保留编号，指出具体原句、原图对象（或真实用户裁决）、原口径的错误及新的预期、关闭条件。',
@@ -86,32 +147,43 @@ const correctionInstructions = [
   'corrections 每项含 expectation（原承诺编号）、source_ref、source_anchor、reason、initial_state、action、expected_result、close_condition。source_requirements 保留已有用户条件并可补录同来源遗漏；remove_model_assumptions 只填最初标明为模型推断、现依原来源可撤回的原样短语。核验时逐项核对保留的用户条件。',
   '若把未标为假设的旧判据误当用户要求，在 misread_condition 原样摘录错读的旧短语。以对应用户原句或原图对象作 source_anchor，列入现行 source_requirements，指出旧句为何与该来源冲突。',
   '首次交回没有 source_requirements 的项，先沿原编号补录原来源条件，并保留原判据原文。补齐后可按来源订正。',
+  '原请求的真实后续裁决可用该消息的 source_ref 和逐字 source_anchor 订正。保留原编号和已列共同条件；暂选另一支的设计或测试并非原判据误读。',
+  '同一编号已有裁决、后续用户明确改口时，在 source_requirements 列出仍有效的共同条件和裁决条件。只省略这次明确替代的早先裁决条件，新裁决原句从 source_anchor 纳入。',
+  '订正依据不足时，仍按原编号和已签发判据核对当前候选原件。results 写原件能证实的结论，保留所有现行用户条件。',
 ].join('\n');
 
 export const expectationCorrectionInstruction = correctionInstructions;
 
-export function expectationFromCorrection(previous: IndependentRequestExpectation, change: ExpectationCorrection): IndependentRequestExpectation | undefined {
+function resolveExpectationCorrection(previous: IndependentRequestExpectation, change: ExpectationCorrection): IndependentRequestExpectation | string {
   const { initial_state, action, expected_result, close_condition, remove_model_assumptions: removed = [] } = change;
   const priorRequirements = previous.source_requirements ?? [];
-  if (!priorRequirements.length) {
+  if (change.source_ref !== previous.source_ref && !change.fromContinuation) return `订正须引用该编号的原始来源 ${previous.source_ref} 或本次已签发的真实用户补充。`;
+  if (!priorRequirements.length && !change.fromContinuation) {
     const sameCriterion = change.source_ref === previous.source_ref && initial_state === previous.initial_state
       && action === previous.action && expected_result === previous.expected_result && close_condition === previous.close_condition;
     return sameCriterion && change.source_requirements?.length && !removed.length && !change.misread_condition
-      ? { ...previous, source_requirements: change.source_requirements } : undefined;
+      ? { ...previous, source_requirements: change.source_requirements } : '此编号尚未登记原始用户条件。先补可定位的原话，并保持现行判据原文。';
   }
-  if (change.source_requirements && (priorRequirements.some(requirement => !change.source_requirements?.includes(requirement))
-    || change.source_ref !== previous.source_ref)) return;
-  const sourceRequirements = change.source_requirements ?? priorRequirements;
+  const retained = priorRequirements.filter(requirement => !change.supersededUserConditions?.includes(requirement));
+  const sourceRequirements = [...new Set([...change.source_requirements ?? retained, ...change.fromContinuation ? [change.source_anchor] : []])];
+  const omitted = retained.filter(requirement => !sourceRequirements.includes(requirement));
+  if (omitted.length) return `漏列仍有效的用户条件 ${omitted.join('、')}。请保留这些条件。`;
   const assumptions = previous.model_assumptions ?? [];
-  if (removed.some(item => !assumptions.includes(item) || sourceRequirements.includes(item))) return;
+  const unsupported = removed.filter(item => !assumptions.includes(item) || sourceRequirements.includes(item));
+  if (unsupported.length) return `不能通过 remove_model_assumptions 删除 ${unsupported.join('、')}。这里仅可移除已登记且仍非用户条件的模型假设。`;
   const retainedAssumptions = assumptions.filter(item => !removed.includes(item));
   if (change.misread_condition && (!sourceRequirements.includes(change.source_anchor)
     || ![previous.initial_state, previous.action, previous.expected_result, previous.close_condition].some(text => text.includes(change.misread_condition!))
     || [initial_state, action, expected_result, close_condition].some(text => text.includes(change.misread_condition!))
-    || priorRequirements.some(requirement => requirement.includes(change.misread_condition!)))) return;
+    || retained.some(requirement => requirement.includes(change.misread_condition!)))) return 'misread_condition 须引用旧判据的错读原话，且不能移除仍有效的用户条件。';
   return { source_ref: previous.source_ref, initial_state, action, expected_result, close_condition,
     ...(sourceRequirements.length ? { source_requirements: sourceRequirements } : {}),
     ...(retainedAssumptions.length ? { model_assumptions: retainedAssumptions } : {}) };
+}
+
+export function expectationFromCorrection(previous: IndependentRequestExpectation, change: ExpectationCorrection): IndependentRequestExpectation | undefined {
+  const resolved = resolveExpectationCorrection(previous, change);
+  return typeof resolved === 'string' ? undefined : resolved;
 }
 
 function sourceAnchor(source: RequestSource, quote: string): boolean {
@@ -122,41 +194,100 @@ function suppliedStrings(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every(nonEmptyString) ? [...new Set(value.map(item => item.trim()))] : undefined;
 }
 
+function correctionContent(change: ExpectationCorrection): string {
+  return stableStringify([change.expectation, change.source_ref, change.source_anchor, change.initial_state, change.action,
+    change.expected_result, change.close_condition, change.source_requirements?.slice().sort(), change.remove_model_assumptions?.slice().sort(), change.misread_condition]);
+}
+
+function resolveRuling(change: ExpectationCorrection, current: IndependentRequestExpectation | undefined, accepted: readonly ExpectationCorrection[],
+  sources: readonly RequestSource[]): string | undefined {
+  const preceding = current?.source_requirements ?? [];
+  const order = (ref: string) => sources.findIndex(source => source.source_ref === ref);
+  const older = new Set<string>();
+  const at = order(change.source_ref);
+  for (const previous of accepted) {
+    if (!previous.fromContinuation || previous.expectation !== change.expectation || previous.source_ref === change.source_ref) continue;
+    const active = (previous.introducedUserConditions ?? []).filter(item => preceding.includes(item));
+    if (!active.length) continue;
+    const earlier = order(previous.source_ref);
+    if (earlier < 0 || earlier > at) return `所引裁决早于当前有效裁决 ${previous.source_ref}，请按当前裁决核对。`;
+    for (const item of active) older.add(item);
+  }
+  const unchangedCriterion = current && preceding.includes(change.source_anchor) && expectationFields.every(field => current[field] === change[field]);
+  if (older.size && !change.source_requirements && !unchangedCriterion) {
+    return `此编号已有裁决条件 ${[...older].join('、')}。请用 source_requirements 列明仍有效的条件，只省略本次改口明确替代的条款。`;
+  }
+  const retained = change.source_requirements;
+  const superseded = retained ? [...older].filter(item => item !== change.source_anchor && !retained.includes(item)) : [];
+  const introduced = [...new Set([...change.source_requirements ?? [], change.source_anchor])].filter(item => !preceding.includes(item));
+  if (superseded.length) change.supersededUserConditions = superseded;
+  if (introduced.length) change.introducedUserConditions = introduced;
+}
+
 /** A returned correction must point to the same user originals the independent party received. */
-export function readExpectationCorrections(raw: unknown, sources: readonly RequestSource[], numbers: readonly number[]) {
+export function readExpectationCorrections(raw: unknown, sources: readonly RequestSource[], numbers: readonly number[],
+  current: readonly IndependentRequestExpectation[] = [], accepted: readonly ExpectationCorrection[] = []) {
+  const rows = asRecords(raw);
   const changes: ExpectationCorrection[] = [];
-  const invalid = new Set<number>();
+  const problems = new Map<number, string>();
+  const repeated = new Set<number>();
   const seen = new Set<number>();
-  for (const row of asRecords(raw)) {
+  for (const row of rows) {
     if (typeof row.expectation !== 'number' || !numbers.includes(row.expectation)) continue;
     const source = sources.find(item => item.source_ref === row.source_ref && !item.missing && item.sha256);
-    const values = [row.source_ref, row.source_anchor, row.reason, row.initial_state, row.action, row.expected_result, row.close_condition]
-      .filter(nonEmptyString).map(item => item.trim());
-    const [source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition] = values;
+    const fields = ['source_ref', 'source_anchor', 'reason', 'initial_state', 'action', 'expected_result', 'close_condition'] as const;
+    const blank = fields.filter(field => !nonEmptyString(row[field]));
+    const [source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition] =
+      fields.map(field => nonEmptyString(row[field]) ? row[field].trim() : '');
     const sourceRequirements = suppliedStrings(row.source_requirements);
+    const criterion = current[numbers.indexOf(row.expectation)];
+    const preceding = criterion?.source_requirements ?? [];
     const removed = suppliedStrings(row.remove_model_assumptions);
     const misread = nonEmptyString(row.misread_condition) ? row.misread_condition.trim() : undefined;
-    if (seen.has(row.expectation) || !source || values.length !== 7
-      || !sourceAnchor(source, source_anchor)
-      || row.misread_condition !== undefined && (!misread || source.text?.includes(misread))
-      || row.source_requirements !== undefined && (!sourceRequirements || sourceRequirements.some(item => !sourceAnchor(source, item)))
-      || row.remove_model_assumptions !== undefined && !removed) invalid.add(row.expectation);
-    else changes.push({ expectation: row.expectation, source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition,
+    const change: ExpectationCorrection = { expectation: row.expectation, source_ref, source_anchor, reason, initial_state, action, expected_result, close_condition,
       ...(sourceRequirements ? { source_requirements: sourceRequirements } : {}), ...(removed ? { remove_model_assumptions: removed } : {}),
-      ...(misread ? { misread_condition: misread } : {}) });
+      ...(misread ? { misread_condition: misread } : {}), ...(source?.continuation ? { fromContinuation: true } : {}) };
+    const number = row.expectation;
+    if (seen.has(number)) problems.set(number, '同一承诺在本次回执中有重复订正。请合并成一条。');
+    else if (blank.length) problems.set(number, `缺订正字段 ${blank.join('、')}。`);
+    else if (!source) problems.set(number, `原件 ${source_ref} 未随本次请求签发或不可读。`);
+    else if (!sourceAnchor(source, source_anchor)) problems.set(number, `原件 ${source_ref} 中找不到锚点 ${source_anchor}。`);
+    else if (row.misread_condition !== undefined && (!misread || source.text?.includes(misread))) {
+      problems.set(number, 'misread_condition 须写误读的旧判据片段。');
+    } else if (row.source_requirements !== undefined && !sourceRequirements) problems.set(number, 'source_requirements 须为原文条件的字符串数组。');
+    else if (row.remove_model_assumptions !== undefined && !removed) problems.set(number, 'remove_model_assumptions 须为已有模型假设的字符串数组。');
+    else if (accepted.some(previous => correctionContent(previous) === correctionContent(change))) repeated.add(number);
+    else {
+      const ungrounded = sourceRequirements?.filter(item => !preceding.includes(item) && !sourceAnchor(source, item)) ?? [];
+      const problem = ungrounded.length ? `本次原件 ${source_ref} 无法支撑新增条件 ${ungrounded.join('、')}。`
+        : source.continuation ? resolveRuling(change, criterion, accepted, sources) : undefined;
+      if (problem) problems.set(number, problem);
+      else changes.push(change);
+    }
     seen.add(row.expectation);
   }
-  return { changes: changes.filter(item => !invalid.has(item.expectation)), invalid };
+  const invalid = new Set(problems.keys());
+  for (const number of invalid) repeated.delete(number);
+  return { changes: changes.filter(item => !invalid.has(item.expectation)), invalid, rows, problems, repeated };
 }
 
 export function applyExpectationCorrections(items: IndependentRequestExpectation[], numbers: readonly number[], changes: readonly ExpectationCorrection[],
-  applied: Set<string>): number[] {
+  applied: Set<string>, problems?: Map<number, string>): number[] {
   return changes.flatMap(change => {
     const index = numbers.indexOf(change.expectation);
-    const replacement = index >= 0 ? expectationFromCorrection(items[index], change) : undefined;
+    if (index < 0) return [];
+    const replacement = resolveExpectationCorrection(items[index], change);
+    if (typeof replacement === 'string') {
+      problems?.set(change.expectation, replacement);
+      return [];
+    }
     const basis = JSON.stringify([change.expectation, change.source_ref, change.source_anchor.replace(/\s+/gu, ''),
       Boolean(items[index]?.source_requirements?.length)]);
-    if (!replacement || stableStringify(items[index]) === stableStringify(replacement) || applied.has(basis)) return [];
+    if (stableStringify(items[index]) === stableStringify(replacement)) return [];
+    if (applied.has(basis)) {
+      problems?.set(change.expectation, `该来源锚点已有采信的订正。改变现行判据须给新的来源依据。`);
+      return [];
+    }
     applied.add(basis);
     items[index] = replacement;
     return [change.expectation];
@@ -166,6 +297,21 @@ export function applyExpectationCorrections(items: IndependentRequestExpectation
 const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
 const sha = (value: string | Buffer) => 'sha256:' + createHash('sha256').update(value).digest('hex');
 const expectationFields = ['initial_state', 'action', 'expected_result', 'close_condition'] as const;
+
+export function changedCorrectionBasis(issued: IndependentRequestExpectation, row: Record<string, unknown>) {
+  const requirements = Array.isArray(row.source_requirements) ? row.source_requirements.filter(nonEmptyString).map(item => item.trim()) : [];
+  const omitted = row.source_requirements === undefined ? [] : (issued.source_requirements ?? []).filter(item => !requirements.includes(item));
+  const changedField = (['source_ref', ...expectationFields] as const).some(field => {
+    const value = row[field];
+    return nonEmptyString(value) && value.trim() !== issued[field];
+  });
+  const misread = row.misread_condition;
+  const replacesMisread = nonEmptyString(misread) && expectationFields.some(field => issued[field].includes(misread.trim()));
+  const removed = Array.isArray(row.remove_model_assumptions) ? row.remove_model_assumptions : [row.remove_model_assumptions];
+  const activeConditions = [...issued.model_assumptions ?? [], ...issued.source_requirements ?? []];
+  const removesCondition = removed.some(item => nonEmptyString(item) && activeConditions.includes(item.trim()));
+  if (changedField || omitted.length || replacesMisread || removesCondition) return { omitted };
+}
 
 /** Material for the blind instruction is rooted in the request and its actual authorized sources. */
 export function independentRequestSources(projectRoot: string, manifest: InitialDesignGoalManifest): RequestSource[] {
@@ -178,11 +324,25 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const requirement = manifest.requirement ?? '';
   const original = origin.reference + '#requirement';
   const sources = new Map<string, RequestSource>();
-  const addText = (source_ref: string, text: string) => sources.set(source_ref, { source_ref, sha256: sha(text), text });
+  const addText = (source_ref: string, text: string, continuation?: true) =>
+    sources.set(source_ref, { source_ref, sha256: sha(text), text, ...(continuation ? { continuation } : {}) });
   const intake = prepared?.intake;
   if (!intake) addText(original, requirement);
-  if (intake) for (const user of intake.user_messages ?? [intake.user]) addText('native:' + intake.session_id + '#' + user.id, user.text);
-  for (const control of origin.controls) if (control.user) addText('accepted-user:' + control.user.sha256, control.user.text);
+  if (intake) {
+    const nativeRef = (id: string) => `native:${intake.session_id}#${id}`;
+    addText(nativeRef(intake.user.id), intake.user.text);
+    // Control-only returns are accepted separately for execution scope. They cannot introduce new acceptance clauses.
+    const related = new Map<string, string>();
+    if (intake.user_control_verified !== false && fs.existsSync(nativeFile(intake.session_ref))) {
+      for (const user of intake.user_messages ?? []) if (user.id !== intake.user.id) related.set(user.id, user.text);
+    }
+    // The original accepted by the fenced continuation survives later changes to native history.
+    for (const control of origin.controls) {
+      if (control.user && !control.fixed && !control.excluded?.length && !control.included?.length
+        && nativeFile(control.session_ref) === nativeFile(intake.session_ref)) related.set(control.user.id, control.user.text);
+    }
+    for (const [id, text] of related) if (id !== intake.user.id && containsRequestSupplement(text, intake)) addText(nativeRef(id), text, true);
+  }
   const userText = [...sources.values()].map(source => source.text).filter(Boolean).join('\n');
   const named = new Set<string>();
   const namedText: string[] = [];
@@ -241,9 +401,10 @@ export function independentExpectationsInstruction(sources: RequestSource[]): st
   return [
     '根据下方原始来源独立推导每项用户承诺的可观察结果。只读指定附件及有明确出处的既有权威。不要查看作者设计、候选、作者自评或旧评审。',
     '逐处对照原文、参考图和裁决中的名称、对象与界面显示。用原生读图工具打开给定参考图。不同读法分别说明动作后的可观察结果、采信读法及依据。引用可见标题原文。没有标题时，以有出处的可见特征定位。',
+    interpretationGuidance,
     '每项写可复现的初态、动作、预期及关闭条件。能单独核对或补证的承诺分开。能直接定位的用户条件在 source_requirements 摘录原话短语，图源写可定位对象和关系。仅用于取证的额外推断可用 model_assumptions 摘录自身判据中的原样短语。',
     '对用户点名参考图的每一屏，把适用的布局和图片取用同时写进预期与关闭条件。写清重要控件的宽窄和相对位置、贴底还是紧跟内容、哪些元素同处一个容器、每行有哪些元素。该有图的位置应有图，工程已有同用途图片时应复用，无可复用资源时允许使用不同图片。图位空缺或已有可用资源却另加重复文件时，该项不满足。',
-    '仅从图中读到的颜色（含主色）、文字和状态、形状细节（含圆角）、字重及不影响布局的轻微间距作为建议。用户原话明确要求的行为或文字仍是承诺。只有原话明确要求像素级还原时才设像素级关闭条件。',
+    '用户点名的动作及其功能反馈、参考图体现的交互状态，以及用户明确要求的文字，均写成可观察承诺。仅在图中偶然出现、原文未要求且不影响这些行为的示例文字和状态作为建议。仅来自图中的颜色（含主色）、形状细节（含圆角）、字重及不影响布局的轻微间距也作为建议。只有原话明确要求像素级还原时才设像素级关闭条件。',
     '仅返回 JSON，含 items 数组（每项有 source_ref、initial_state、action、expected_result、close_condition）和 interpretations 字符串数组。source_ref 仅选给定的可读来源。有 missing 附件时说明缺项，保留已有依据的预期。',
     JSON.stringify(sources),
   ].join('\n\n');
@@ -317,15 +478,18 @@ function* independentReturns(projectRoot: string, manifest: InitialDesignGoalMan
 function latestIndependentExpectations(projectRoot: string, manifest: InitialDesignGoalManifest) {
   let sources: RequestSource[];
   try { sources = independentRequestSources(projectRoot, manifest); } catch { return; }
-  const instruction = independentExpectationsInstruction(sources);
-  const returns = independentReturns(projectRoot, manifest, REQUEST_EXPECTATIONS_PHASE, segments => segments[0] === instruction);
+  const issuanceSources = (segments: readonly unknown[]) => sourcesForIssuedUserBindings(sources, asRecord(segments[1])?.user_sources);
+  // Real changes to the original materials still invalidate the derivation. Appended user messages use numbered corrections.
+  const returns = independentReturns(projectRoot, manifest, REQUEST_EXPECTATIONS_PHASE, segments =>
+    segments[0] === independentExpectationsInstruction(issuanceSources(segments)));
   const returned = returns.next().value;
   if (!returned) return;
-  const problems = expectationReadbackProblems(returned.output, sources, returned.problem);
-  return { returned, sources, instruction, problems, repeats: () => {
+  const atIssue = issuanceSources(returned.segments);
+  const problems = expectationReadbackProblems(returned.output, atIssue, returned.problem);
+  return { returned, sources, atIssue, instruction: String(returned.segments[0]), problems, repeats: () => {
     const issueKey = (issues: readonly string[]) => stableStringify(issues.map(issue => issue.replace(/"[^"\n]*"|'[^'\n]*'/gu, '‹内容›')));
     const key = issueKey(problems);
-    return [...returns].some(previous => issueKey(expectationReadbackProblems(previous.output, sources, previous.problem)) === key);
+    return [...returns].some(previous => issueKey(expectationReadbackProblems(previous.output, issuanceSources(previous.segments), previous.problem)) === key);
   } };
 }
 
@@ -357,12 +521,12 @@ export function independentExpectationProblems(projectRoot: string, manifest: In
 export function readIndependentRequestExpectations(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentRequestExpectations | undefined {
   const latest = latestIndependentExpectations(projectRoot, manifest);
   if (!latest || latest.problems.length) return;
-  const { returned: { output, invokeId, providerSessionId }, sources } = latest;
+  const { returned: { output, invokeId, providerSessionId }, sources, atIssue } = latest;
   if (!output) return;
   const items = asRecords(output.items).map(item => {
     const { source_ref, initial_state, action, expected_result, close_condition, source_requirements, model_assumptions } = item;
     const criterion = { source_ref, initial_state, action, expected_result, close_condition } as IndependentRequestExpectation;
-    const source = sources.find(candidate => candidate.source_ref === source_ref);
+    const source = atIssue.find(candidate => candidate.source_ref === source_ref);
     const claimedRequirements = suppliedStrings(source_requirements);
     // A partly unproven registration stays unanchored. The existing correction path must register sources before changing this criterion.
     const anchored = source && claimedRequirements?.length && claimedRequirements.every(requirement => sourceAnchor(source, requirement))
@@ -373,24 +537,33 @@ export function readIndependentRequestExpectations(projectRoot: string, manifest
       && expectationFields.some(field => criterion[field].includes(assumption))) ? claimedAssumptions : undefined;
     return { ...criterion, ...(anchored ? { source_requirements: anchored } : {}), ...(assumptions ? { model_assumptions: assumptions } : {}) };
   });
-  return { items, interpretations: output.interpretations as string[], sources, invokeId, providerSessionId };
+  const basis = new Set(atIssue.map(sourceBinding));
+  const pendingUserSources = sources.filter(source => source.continuation && !basis.has(sourceBinding(source))).map(source => source.source_ref);
+  return { items, interpretations: output.interpretations as string[], sources, invokeId, providerSessionId,
+    ...(pendingUserSources.length ? { pendingUserSources } : {}) };
 }
 
 /** Share the exact blueprint addresses and formal unit relationships with the comparison. */
-export function independentComparisonMaterial(projectRoot: string, manifest: InitialDesignGoalManifest, expectations: IndependentRequestExpectations) {
+export function independentComparisonMaterial(projectRoot: string, manifest: InitialDesignGoalManifest, expectations: IndependentRequestExpectations,
+  priorCorrections: readonly ExpectationCorrection[] = []) {
   const blueprint = loadCanonicalBlueprint(projectRoot, manifest.feature);
   const inputs = collectBlueprintReviewInputs(projectRoot, blueprint);
   const review = { path: blueprintReviewPath(projectRoot, manifest.feature) };
   if (inputs.hasSourceErrors) return;
   const units = inputs.units.flatMap(unit => unit.binding === 'bound' && !unit.retiredBy && unit.unit && unit.loaded
     ? [unit.unit] : []);
-  const basis = { expectations: expectations.invokeId };
+  const userSources = continuationSourceBindings(expectations.sources);
+  const basis = { expectations: expectations.invokeId, ...(userSources.length ? { user_sources: userSources } : {}) };
+  const items = [...expectations.items];
+  applyExpectationCorrections(items, items.map((_, index) => index), priorCorrections, new Set());
   const instruction = [
     '从用户原始来源对照已有预期和同版设计。仅交回影响兑现的矛盾或遗漏，写明设计位置、差距和可观察关闭条件。已有明确归属的工作可继续。',
+    interpretationGuidance,
     '多 CU 时依据真实设计地址、提供项、依赖和可单独验收的边界标明归属。共享契约由提供者证明，组合结果标成 combination。无法定位标成 unassigned 并指出遗漏。',
     '仅返回 JSON。findings 每项含 expectation（原数组从零起算位置）、design_ref、difference、close_condition。ownership 每项含 expectation、owner（combination、unassigned 或 {change_unit_id}）、design_ref；共享契约另给 provide_id；单需求可返回空 ownership。',
     expectationCorrectionInstruction,
-    JSON.stringify({ basis, expectations: expectations.items, sources: expectations.sources, interpretations: expectations.interpretations,
+    ...(userSources.length ? ['逐条核对本次已签发的后续用户消息。可选数组 continuation_impacts 的每项用 source_ref 指向消息，affected_expectations 列全受影响的原承诺编号。裁决改动判据仍用 corrections。只有核明确实不改变任何承诺才返回空 affected_expectations。无法确定、消息新增要求但无适用编号、或原件不足时省略这一项，保留原核验。'] : []),
+    JSON.stringify({ basis, expectations: items, sources: expectations.sources, interpretations: expectations.interpretations,
       blueprint: relative(projectRoot, blueprint.canonicalPath), review: relative(projectRoot, review.path), units }),
   ].join('\n\n');
   return { instruction, blueprint, review, units, basis };
@@ -437,28 +610,92 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     });
     const findings = parseFindings(result.output.findings);
     if (findings.length !== result.output.findings.length) return;
-    const scanned = new Set([...findings, ...asRecords(result.output.ownership)].map(row => row.expectation));
-    for (const previous of originals.slice(1)) {
-      const preserved = parseFindings(previous.output.findings);
-      findings.push(...preserved.filter(row => !scanned.has(row.expectation)));
-      for (const row of [...preserved, ...asRecords(previous.output.ownership)]) scanned.add(row.expectation);
-    }
     const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
       originals.map(original => original.output.ownership));
     const numbers = expectations.items.map((_, index) => index);
     const items = [...expectations.items];
     const applied = new Set<string>();
     const corrections: ExpectationCorrection[] = [];
+    const revisedBy = new Map<string, number[]>();
+    const rejectedRulings = new Map<string, { source: string; detail: string }>();
+    const continuationImpacts = new Map<string, ContinuationImpact>();
+    const earlierFindings = new Set<string>();
+    const earlierOwnership = new Map<number, string>();
     for (const original of [...originals].reverse()) {
-      const { changes } = readExpectationCorrections(original.output.corrections, expectations.sources, numbers);
-      const changed = applyExpectationCorrections(items, numbers, changes, applied);
+      const visible = sourcesForIssuedUserBindings(expectations.sources, asRecord(original.segments[1])?.user_sources);
+      const { changes, rows, problems } = readExpectationCorrections(original.output.corrections, visible, numbers, items, corrections);
+      const changed = applyExpectationCorrections(items, numbers, changes, applied, problems);
+      revisedBy.set(original.invokeId, changed);
       corrections.push(...changes.filter(item => changed.includes(item.expectation)));
+      for (const row of rows) {
+        const source = visible.find(item => item.continuation && item.source_ref === row.source_ref);
+        if (!source || !inRange(row.expectation)) continue;
+        const key = stableStringify([source.source_ref, row.expectation]);
+        const problem = problems.get(row.expectation);
+        if (problem) rejectedRulings.set(key, { source: source.source_ref, detail: `独立预期 ${row.expectation}（${source.source_ref}）${problem}` });
+        else rejectedRulings.delete(key);
+      }
+      const reported = asRecords(original.output.continuation_impacts);
+      const acceptedImpacts: ContinuationImpact[] = [];
+      for (const source of visible.filter(item => item.continuation && item.sha256 && !item.missing)) {
+        const claims = reported.filter(item => item.source_ref === source.source_ref);
+        const related = rows.filter(row => row.source_ref === source.source_ref);
+        const changedNumbers = corrections.filter(row => row.source_ref === source.source_ref).map(row => row.expectation);
+        if (!claims.length) {
+          const prior = continuationImpacts.get(source.source_ref);
+          if (prior && related.some(row => !inRange(row.expectation) || problems.has(row.expectation)
+            || !prior.affected_expectations.includes(row.expectation))) continuationImpacts.delete(source.source_ref);
+          continue;
+        }
+        continuationImpacts.delete(source.source_ref);
+        const affected = claims[0].affected_expectations;
+        if (claims.length !== 1 || !Array.isArray(affected) || !affected.every(inRange)
+          || new Set(affected).size !== affected.length || changedNumbers.some(number => !affected.includes(number))
+          || related.some(row => !inRange(row.expectation) || problems.has(row.expectation) || !affected.includes(row.expectation))) continue;
+        acceptedImpacts.push({ source_ref: source.source_ref, affected_expectations: affected });
+      }
+      const returnedFindings = parseFindings(original.output.findings);
+      const returnedOwnership = asRecords(original.output.ownership).filter(row => inRange(row.expectation));
+      const ownerKey = (row: Record<string, unknown>) => stableStringify([row.owner, row.design_ref, row.provide_id]);
+      const uncovered = [
+        ...returnedFindings.filter(row => !earlierFindings.has(stableStringify(row))).map(row => row.expectation),
+        ...returnedOwnership.flatMap(row => {
+          const number = row.expectation as number;
+          return earlierOwnership.has(number) && earlierOwnership.get(number) !== ownerKey(row) ? [number] : [];
+        }),
+      ].some(number => !acceptedImpacts.some(impact => impact.affected_expectations.includes(number)));
+      if (Array.isArray(original.output.findings) && returnedFindings.length === original.output.findings.length
+        && Array.isArray(original.output.ownership) && !uncovered) {
+        for (const impact of acceptedImpacts) continuationImpacts.set(impact.source_ref, impact);
+      }
+      for (const row of returnedFindings) earlierFindings.add(stableStringify(row));
+      for (const row of returnedOwnership) earlierOwnership.set(row.expectation as number, ownerKey(row));
+    }
+    const scanned = new Set([...findings, ...asRecords(result.output.ownership)].map(row => row.expectation));
+    for (const index of revisedBy.get(result.invokeId) ?? []) scanned.add(index);
+    for (const previous of originals.slice(1)) {
+      const preserved = parseFindings(previous.output.findings);
+      findings.push(...preserved.filter(row => !scanned.has(row.expectation)));
+      for (const row of [...preserved, ...asRecords(previous.output.ownership)]) scanned.add(row.expectation);
+      for (const index of revisedBy.get(previous.invokeId) ?? []) scanned.add(index);
     }
     if (current.units.length) for (const { expectation, owner } of ownership) {
       if (owner !== 'unassigned' || findings.some(row => row.expectation === expectation)) continue;
       findings.push({ expectation, design_ref: 'blueprint:' + manifest.feature, difference: '原承诺未能归属到一个正式 CU 或父层组合。',
         close_condition: items[expectation].close_condition });
     }
-    return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId };
+    const visible = new Set(sourcesForIssuedUserBindings(expectations.sources, asRecord(result.segments[1])?.user_sources).map(sourceBinding));
+    for (const correction of corrections) if (correction.fromContinuation) {
+      // An accepted ruling has been consumed for this commitment even if a later return repeats it incorrectly.
+      rejectedRulings.delete(stableStringify([correction.source_ref, correction.expectation]));
+    }
+    const rejectedSources = new Set([...rejectedRulings.values()].map(item => item.source));
+    const pendingUserSources = expectations.sources.filter(source => source.continuation
+      && (!visible.has(sourceBinding(source)) || rejectedSources.has(source.source_ref))).map(source => source.source_ref);
+    const correctionProblems = [...rejectedRulings.values()].map(item => item.detail);
+    return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
+      ...(correctionProblems.length ? { correctionProblems } : {}),
+      ...(continuationImpacts.size ? { continuationImpacts: [...continuationImpacts.values()] } : {}),
+      ...(pendingUserSources.length ? { pendingUserSources } : {}) };
   } catch { /* Current sources, review and formal CU relationships are all needed for comparison. */ }
 }

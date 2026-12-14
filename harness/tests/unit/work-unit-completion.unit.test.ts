@@ -24,9 +24,10 @@ import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, isInitialDe
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import type { IndependentDesignComparison } from '../../scripts/utils/independent-request-observations';
 import { readRequestExecutionInputs } from '../../scripts/utils/request-execution-inputs';
-import { issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
+import { issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { captureWorkUnitCandidate, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { captureWorkUnitCandidate, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
 import { DSH_CONTEXT_WINDOW_REBUILD_REASON } from '../../scripts/utils/agent-invoke';
@@ -61,6 +62,8 @@ function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvi
   expected?: WorkUnitExpectation[]; untrustedEventRows?: WorkUnitEvidenceResult[]; copyInsteadOfNative?: WorkUnitEvidenceResult[];
   review?: object; openDefects?: QualityDefect[]; corrections?: object[]; session?: string; rebuiltFrom?: string; rebuildReason?: string;
   selection?: true; selectedTools?: object | object[]; expectationNumbers?: number[];
+  available?: WorkUnitToolOperation['operation'][];
+  authorUnavailable?: Array<{ expectation: number; attempted: string; reason: string }>;
 }): void {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId);
   const expected = options?.expected ?? readWorkUnitExpectations(unit.root, unit.feature, unit.runId).expectations;
@@ -74,7 +77,9 @@ function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvi
   const request = JSON.stringify({ invoke_id: id, context: {
     feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase, adapter: 'codex',
     workInput: { material: { segments: [{ candidate_sha256: candidate, required_operations: operations, expectations: expected, tools: [...unit.tools.values()],
+      ...(options?.available ? { available_operations: options.available } : {}),
       ...(options?.selection ? { selection: true } : {}),
+      ...(options?.authorUnavailable ? { author_unavailable: options.authorUnavailable } : {}),
       ...(options?.expectationNumbers ? { expectation_numbers: options.expectationNumbers } : {}),
       ...(options?.openDefects ? { open_defects: options.openDefects } : {}) }] } },
   }, write_boundary: { executionRole: 'verifier' } });
@@ -218,20 +223,45 @@ const cases = [{
     });
   },
 }, {
+  name: 'a fresh completion read rechecks the originals shared by several verdicts from one tool run',
+  body() {
+    const firstRow = { source_ref: 'doc/requirement.md#first', initial_state: '列表已打开',
+      action: '选择第一行', expected_result: '第一行显示选中标记', close_condition: '读到第一行的当前标记' };
+    const secondRow = { ...firstRow, source_ref: 'doc/requirement.md#second', action: '选择第二行',
+      expected_result: '第二行显示选中标记', close_condition: '读到第二行的当前标记' };
+    room([firstRow, secondRow], root => {
+      const unit = run(root, 'neutral-list', 'read-originals-again');
+      const first = counterpart(unit, 'device', 'testing', 'the first selected row is visible',
+        true, ['src/index.ets'], undefined, undefined, { 'ui-texts.txt': 'the second selected row is visible\n' });
+      const second = path.posix.join(path.posix.dirname(first), 'ui-texts.txt');
+      const firstFile = path.join(root, first);
+      const signedBytes = fs.readFileSync(firstFile);
+      verified(unit, 'joint-verdict', [proven(firstRow, [fact(first)]), proven(secondRow, [`${second}#L1`])]);
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!.workUnitResults.map(item => item.status);
+      assert.deepEqual(read(), ['satisfied', 'satisfied']);
+
+      write(firstFile, JSON.stringify({ observation: 'another row is visible' }));
+      assert.deepEqual(read(), ['missing_evidence', 'satisfied']);
+
+      write(firstFile, signedBytes);
+      assert.deepEqual(read(), ['satisfied', 'satisfied']);
+    });
+  },
+}, {
   name: 'an independent wrong-page observation remains a concrete counterexample and duplicate closure cannot reopen a fact',
   body() {
     room([EXPECTED, SEARCH], root => {
       const unit = run(root, 'open-card', 'root-1');
       const trace = counterpart(unit, 'same-run', 'testing', { steps: [
         { title: 'Select a bank' }, { title: 'AddCardEntryPage' }, { title: 'Open failure result' }, { title: 'AddBankCardPage' },
-      ] });
+      ] }, true, ['src/index.ets'], undefined, undefined, { 'ui-texts.txt': 'AddCardEntryPage\n' });
       const search = counterpart(unit, 'search-pass', 'testing', 'matching bank found');
-      const oldGreen = proven(EXPECTED, [fact(trace, '/steps/1/title')]);
+      const oldGreen = proven(EXPECTED, [`${path.posix.join(path.posix.dirname(trace), 'ui-texts.txt')}#L1`]);
       verified(unit, 'green', [oldGreen, proven(SEARCH, [fact(search)])]);
       verified(unit, 'repeat', [{ ...proven(EXPECTED, []), status: 'missing_evidence', actual: 'rewording without another observation' }]);
       verified(unit, 'same-observation-relabeled', [{ ...oldGreen, status: 'counterexample', actual: 'same step and observed title, relabeled' }]);
       const dispositions = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults.map(item => item.status);
-      assert.deepEqual(dispositions(), ['satisfied', 'satisfied']);
+      assert.deepEqual(dispositions(), ['missing_evidence', 'satisfied']);
 
       const newFinding: WorkUnitEvidenceResult = { expectation: EXPECTED, status: 'counterexample', actual: 'AddBankCardPage', evidence: [fact(trace, '/steps/3/title')] };
       verified(unit, 'independent-found-step-four', [newFinding]);
@@ -263,7 +293,7 @@ const cases = [{
       const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPuoAAAAASUVORK5CYII=', 'base64');
       const descriptor = { kind: 'screenshot', path: 'after/done.png', sha256: digest(image), bytes: image.length };
       const trace = counterpart(unit, 'with-screenshot', 'testing', { title: 'AddCardEntryPage', artifacts: [descriptor] });
-      verified(unit, 'screenshot', [proven(EXPECTED, [fact(trace, '/artifacts/0')])]);
+      verified(unit, 'screenshot', [proven(EXPECTED, [fact(trace, '/artifacts/0')])], []);
       const read = () => readWorkUnitCompletion(root, unit.feature)!;
       const absoluteImage = path.join(root, path.dirname(trace), descriptor.path);
       assert.equal(read().workUnitResults[0].status, 'missing_evidence');
@@ -278,12 +308,12 @@ const cases = [{
       const actual = path.join(root, path.dirname(realLengthTrace), descriptor.path);
       fs.mkdirSync(path.dirname(actual), { recursive: true });
       fs.writeFileSync(actual, image);
-      verified(unit, 'wrong-byte-count', [proven(EXPECTED, [fact(realLengthTrace, '/artifacts/0/path')])]);
+      verified(unit, 'wrong-byte-count', [proven(EXPECTED, [fact(realLengthTrace, '/artifacts/0/path')])], []);
       assert.equal(read().workUnitResults[0].status, 'missing_evidence');
 
       const other = run(root, 'demo-hint', 'root-2');
       const hinted = counterpart(other, 'hinted', 'testing', { title: 'AddCardEntryPage', artifacts: [{ ...descriptor, path: 'missing/none.png' }] });
-      verified(other, 'title-and-unread-screenshot', [proven(EXPECTED, [fact(hinted, '/title'), fact(hinted, '/artifacts/0')])]);
+      verified(other, 'title-and-unread-screenshot', [proven(EXPECTED, [fact(hinted, '/title'), fact(hinted, '/artifacts/0')])], []);
       const withHint = readWorkUnitCompletion(root, other.feature)!.workUnitResults[0];
       assert.equal(withHint.status, 'satisfied', 'one readable direct original carries the claim (plan 0dad87e7 §3.5)');
       assert.match(withHint.actual, /未读回的辅助引用，仅作提示/, 'the unread screenshot stays a hint');
@@ -300,44 +330,156 @@ const cases = [{
       counterpart(unit, 'compile', 'compile', 'build passed');
       const execution = counterpart(unit, 'unit', 'ut', 'matching bank found');
       verified(unit, 'without-observation', [proven(staticPromise, [fact('src/index.ets', declaration)]),
-        { ...proven(SEARCH, []), required_tools: ['compile'] }], ['compile', 'ut']);
+        proven(SEARCH, [])], ['compile', 'ut']);
       assert.deepEqual(readWorkUnitCompletion(root, unit.feature)?.workUnitResults.map(item => item.status), ['satisfied', 'missing_evidence']);
       verified(unit, 'separate-observations', [proven(staticPromise, [fact('src/index.ets', declaration)]),
-        { ...proven(SEARCH, [fact(execution)]), required_tools: ['unit'] }], ['compile', 'ut']);
+        proven(SEARCH, [fact(execution)])], ['compile', 'ut']);
       const completed = readWorkUnitCompletion(root, unit.feature)!;
       assert.deepEqual(completed.workUnitResults.map(item => item.status), ['satisfied', 'satisfied']);
       assert.equal(completed.completionEligible, true);
     });
   },
 }, {
-  name: 'satisfied claims read back every required non-compile invocation while a single direct counterexample still suffices',
+  name: '6766f16d post-action facts and concrete UT observations establish their own parts of a promise',
   body() {
-    room([EXPECTED, SEARCH], root => {
+    const visible = { ...EXPECTED, action: '点第二项', expected_result: '第二项显示选中', close_condition: '点击后第二项标记为选中' };
+    const hidden = { ...SEARCH, action: '按下一步', expected_result: '实际提交第二项', close_condition: '业务断言显示提交值为第二项' };
+    const combined = { ...visible, action: '选第二项再按下一步', expected_result: '第二项显示选中且提交第二项' };
+    const reference = { ...visible, action: '对照原图', source_ref: 'doc/reference.png#选择列表' };
+    room([visible, hidden, combined, reference], root => {
       const unit = run(root, 'open-card', 'root-1');
-      const ut = counterpart(unit, 'unit', 'ut', 'stored value read back');
-      const device = counterpart(unit, 'device', 'testing', 'current page observed');
-      counterpart(unit, 'compile', 'compile', 'build passed');
-      const read = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults;
-      const onlyUnit = { ...proven(EXPECTED, [ut]), required_tools: ['unit'] };
-      verified(unit, 'bare-unit-original', [onlyUnit], ['ut']);
-      assert.equal(read()[0].status, 'missing_evidence');
-      assert.match(read()[0].actual, /当前原件：unit$/);
+      const ut = counterpart(unit, 'unit', 'ut', { testResult: { passed_tests: [{ submitted: 'second' }], total: 1 } });
+      const caseId = 'TC-3A';
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const after = 'ui-texts.txt', before = 'before-ui-texts.txt', shot = 'screenshot.png', beforeShot = 'before-screenshot.png', result = 'case-result.json';
+      const original = counterpart(unit, 'device', 'testing', 'observed screen and result', true, ['src/index.ets'], undefined, {
+        checks: file => {
+          const relative = (name: string) => path.posix.join(path.posix.dirname(file), name);
+          return [{ id: 'request_device_native', status: 'PASS', affected_files: [before, after, shot, beforeShot, result].map(relative),
+            structured: { request_device_case: { tc_id: caseId }, request_device_case_source: { original: relative(result) },
+              request_device_screen_facts: { last_action: { step: 1 }, before: [before, beforeShot].map(relative), after: [after, shot].map(relative) } } }];
+        },
+      }, { [after]: '第二项 selected=true', [before]: '第一项 selected=true', [shot]: png, [beforeShot]: png,
+        [result]: JSON.stringify({ id: caseId, steps: [{ index: 0, device_session: true, outcome: { status: 'passed' } }] }) });
+      const relative = (name: string) => path.posix.join(path.posix.dirname(original), name);
+      const pre = `${relative(before)}#L1`, post = `${relative(after)}#L1`;
+      const assertSubmitted = fact(ut, '/testResult/passed_tests/0/submitted');
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      verified(unit, 'only-source-before-image-text', [proven(visible, ['src/index.ets#L1']), proven(hidden, [assertSubmitted]),
+        proven(combined, [pre]), proven(reference, [post])], ['ut'], { available: ['ut', 'testing'] });
+      const first = read();
+      assert.deepEqual(first.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied', 'missing_evidence', 'missing_evidence']);
+      assert.match(first.workUnitResults[0].actual, /只引了源码，缺当前候选上执行过的原件/);
+      assert.match(first.workUnitResults[2].actual, /只引了动作之前那屏/);
+      assert.match(first.workUnitResults[3].actual, /参考图来源缺之后截图/);
+      assert.deepEqual(first.satisfiedWithoutPostActionScreen, [{ expectation_number: 1, evidence: [assertSubmitted] }]);
+      assert(!workUnitDeviceScreenshots(root, unit.tools.get('device')!, true).has(relative(beforeShot)));
+      assert(workUnitDeviceScreenshots(root, unit.tools.get('device')!).has(relative(beforeShot)));
+      const sourceFile = path.join(root, 'src/index.ets');
+      const source = fs.readFileSync(sourceFile);
+      write(sourceFile, 'export const changedProduct = true;\n');
+      assert.equal(read().previousCandidateEvidenceGaps?.find(row => row.expectation_number === 2)?.actual, '只引了动作之前那屏');
+      write(sourceFile, source);
 
-      const bothRequired = { ...onlyUnit, evidence: [ut, fact(device)], required_tools: ['unit', 'device'] };
-      verified(unit, 'device-does-not-cover-unit', [bothRequired], ['ut', 'testing']);
-      assert.equal(read()[0].status, 'missing_evidence');
-      assert.match(read()[0].actual, /当前原件：unit$/);
+      verified(unit, 'complete-parts', [proven(visible, [pre, post, fact(ut, '/testResult/total')]), proven(combined, [post, assertSubmitted]),
+        proven(reference, [`${relative(shot)}#TC-3a`])], ['ut'], { available: ['ut', 'testing'] });
+      assert.deepEqual(read().workUnitResults.map(item => item.status), ['satisfied', 'satisfied', 'satisfied', 'satisfied']);
+      assert.deepEqual(read().satisfiedWithoutPostActionScreen, [{ expectation_number: 1, evidence: [assertSubmitted] }]);
 
-      verified(unit, 'both-readable', [
-        { ...bothRequired, evidence: [fact(ut), fact(device), fact(device, '/missing')], required_tools: ['unit', 'device', 'compile'] },
-        { ...bothRequired, expectation: SEARCH, status: 'counterexample', actual: 'the page does not show the promised match' },
-      ], ['compile', 'ut', 'testing']);
-      const [satisfied, counterexample] = read();
-      assert.equal(satisfied.status, 'satisfied');
-      assert.deepEqual(satisfied.evidence.slice(1), [fact(ut), fact(device)]);
-      assert.match(satisfied.actual, /未读回的辅助引用，仅作提示/);
-      assert.equal(counterexample.status, 'counterexample');
-      assert.deepEqual(counterexample.evidence.slice(1), [fact(device)]);
+      const utOnly = run(root, 'only-ut', 'root-2');
+      const unitOriginal = counterpart(utOnly, 'unit', 'ut', { order: 'second' });
+      // The original UT-only scope still uses its prior readback contract when a commitment references an image.
+      verified(utOnly, 'ut-only-read', [proven(reference, [fact(unitOriginal, '/order')])], ['ut'], { available: ['ut'] });
+      assert.equal(readWorkUnitCompletion(root, utOnly.feature)?.workUnitResults[3].status, 'satisfied');
+    });
+  },
+}, {
+  name: '6766f16d current and expired author originals on the same verdict leave only the unproven promise open',
+  body() {
+    const combined = { ...EXPECTED, source_ref: 'doc/list.png#列表', close_condition: '点完成后显示目标页，并提交第二项' };
+    room([combined, SEARCH], root => {
+      const unit = run(root, 'open-card', 'root-1');
+      unit.emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'author-1' });
+      const old = fact(counterpart(unit, 'author-1-self-1', 'testing', '点完成后显示目标页'));
+      write(path.join(root, 'src/index.ets'), 'export const target = "new candidate";\n');
+      unit.emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'author-2' });
+      const currentUt = fact(counterpart(unit, 'author-2-self-1', 'ut', '实际提交第二项'));
+      const currentScreen = fact(counterpart(unit, 'independent-test', 'testing', '输入关键词后显示匹配项'));
+      verified(unit, 'old-and-new', [proven(combined, [old, currentUt]), proven(SEARCH, [currentScreen])], [], { available: ['ut', 'testing'] });
+      const first = readWorkUnitCompletion(root, unit.feature)!;
+      assert.deepEqual(first.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied']);
+      assert.match(first.workUnitResults[0].actual, /已过期.*author-1-self-1/);
+      assert.deepEqual(first.evidenceCounts, { independentDeviceBatches: 1, promisesUsingAuthorOriginals: 0, expiredOriginalsRejected: 1 });
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const newTrace = counterpart(unit, 'independent-followup', 'testing', '在新候选上点完成后显示目标页', true,
+        ['src/index.ets'], undefined, undefined, { 'screenshot.png': png });
+      const newScreen = `${path.posix.join(path.posix.dirname(newTrace), 'screenshot.png')}#TC-1`;
+      verified(unit, 'current-and-auxiliary', [proven(combined, [newScreen, currentUt, old])], [], { available: ['ut', 'testing'] });
+      const finished = readWorkUnitCompletion(root, unit.feature)!;
+      assert.deepEqual(finished.workUnitResults.map(item => item.status), ['satisfied', 'satisfied']);
+      assert(finished.workUnitResults[0].evidence.includes(newScreen) && !finished.workUnitResults[0].evidence.includes(old));
+      assert.match(finished.workUnitResults[0].actual, /已过期.*author-1-self-1/);
+      assert.deepEqual(finished.evidenceCounts, { independentDeviceBatches: 2, promisesUsingAuthorOriginals: 1, expiredOriginalsRejected: 1 });
+    });
+  },
+}, {
+  name: 'only the preceding candidate’s unresolved observations carry forward after replacing the installed package',
+  body() {
+    const order = { ...EXPECTED, action: '点名称列标题', expected_result: '列表按名称升序排列', close_condition: '点按后第一项为 Alpha' };
+    const count = { ...SEARCH, action: '滚动到列表末尾', expected_result: '显示完整条目数', close_condition: '末尾显示 12 条' };
+    const filter = { ...SEARCH, action: '关闭筛选', expected_result: '显示全部条目' };
+    room([order, count, filter], root => {
+      const unit = run(root, 'sort-list', 'root-1');
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      const product = 'src/index.ets';
+      const installed = 'build/under-test.hap';
+      const change = (version: string) => {
+        write(path.join(root, product), `export const version = "${version}";\n`);
+        write(path.join(root, installed), version);
+      };
+      const gap = (expectation: WorkUnitExpectation, actual: string, evidence: string[] = []): WorkUnitEvidenceResult =>
+        ({ expectation, status: 'missing_evidence', actual, evidence });
+      change('initial-list');
+      verified(unit, 'initial-verdict', [gap(order, '没有对应的排序用例'), gap(filter, '未取得关闭筛选的观察')]);
+
+      change('list-with-sorting');
+      const countOriginal = fact(counterpart(unit, 'count-observation', 'testing', { rows: 12 }, true, [product], installed), '/rows');
+      const countGap = gap(count, '原件记录了 12 行，缺列表末尾的可见总数', [countOriginal]);
+      const orderGap = gap(order, '缺点击列标题后的顺序观察');
+      verified(unit, 'sorting-first-verdict', [orderGap, countGap]);
+      const select = { selection: true as const, selectedTools: { operation: 'testing' }, expected: [order], expectationNumbers: [0] };
+      verified(unit, 'select-sort-case', [gap(order, '选证时暂缺排序观察')], ['testing'], select);
+      const sortFile = counterpart(unit, 'sort-observation', 'testing', { first: 'Zulu' }, false, [product], installed);
+      const sortOriginal = fact(sortFile, '/first');
+      const counterexample: WorkUnitEvidenceResult = { expectation: order, status: 'counterexample',
+        actual: '点名称列标题后第一项为 Zulu', evidence: [sortOriginal], author_action: false };
+      verified(unit, 'sort-case-verdict', [counterexample], ['testing'], {
+        authorUnavailable: [{ expectation: 0, attempted: '复查排序用例', reason: '作者当前无法使用测试设备' }],
+      });
+      const confirmed = read().workUnitResults[0];
+      assert.equal(confirmed.status, 'counterexample');
+      assert.equal(confirmed.author_action, false);
+      assert(confirmed.evidence.includes(sortOriginal));
+      verified(unit, 'select-again', [gap(order, '下一次选证尚未执行')], ['testing'], select);
+
+      change('list-with-fixed-order');
+      assert.equal(workUnitToolCurrent(root, resolveProbeFrameworkRoot(root), unit.tools.get('sort-observation')!), false);
+      const newer = read();
+      assert.deepEqual(newer.previousCandidateEvidenceGaps?.map(row => [row.expectation_number, row.actual]), [[1, countGap.actual]]);
+      const [remaining] = newer.previousCandidateEvidenceGaps!;
+      assert(remaining.evidence.includes(countOriginal));
+      assert(remaining.evidence.some(ref => ref.includes('sorting-first-verdict/construction-output.txt')));
+
+      verified(unit, 'tried-old-sort-original', [proven(order, [sortOriginal])]);
+      const stale = read();
+      assert.equal(stale.workUnitResults[0].status, 'missing_evidence');
+      assert.match(stale.workUnitResults[0].actual, /已过期.*sort-observation/);
+      assert(!stale.workUnitResults[0].evidence.includes(sortOriginal));
+      assert.equal(stale.completionEligible, false);
+
+      write(path.join(root, sortFile), JSON.stringify({ first: 'Alpha' }));
+      assert.deepEqual(read().previousCandidateEvidenceGaps?.map(row => [row.expectation_number, row.actual]),
+        [[0, orderGap.actual], [1, countGap.actual]], 'an original with different bytes cannot close a historical gap');
     });
   },
 }, {
@@ -493,7 +635,7 @@ const cases = [{
         })) });
       const evidence = (trace: string) => nativeCases.map((_, index) => fact(trace, `/cases/${index}/steps/1/outcome/observation/facts/observed_present`));
       const otherPlan = observe('wrong-file-same-case', alternateAssemblyPlan);
-      verified(parent, 'same-case-of-other-file', [proven(COMBINATION, evidence(otherPlan))]);
+      verified(parent, 'same-case-of-other-file', [proven(COMBINATION, evidence(otherPlan))], []);
       assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.completionEligible, false);
       let closure = writeCanonicalComponentClosure(root, blueprint);
       assert.equal(closure.closure.verdict, 'FAIL');
@@ -503,16 +645,16 @@ const cases = [{
       const good = evidence(trace);
       const requiredCase = caseIds.get('verifyConsumerRefresh');
       const missing = good.filter((_, index) => nativeCases[index].id !== requiredCase);
-      verified(parent, 'incomplete-assembly', [proven(COMBINATION, missing)]);
+      verified(parent, 'incomplete-assembly', [proven(COMBINATION, missing)], []);
       assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.completionEligible, false);
       closure = writeCanonicalComponentClosure(root, blueprint);
       assert.equal(closure.closure.verdict, 'FAIL');
       assert(closure.issues.some(issue => issue.id === 'component_closure_runtime_edge_evidence_missing'));
       const corrupt = nativeCases.map(item => item.id === requiredCase ? { ...item, verification: 'inconclusive' as const } : item);
       const projectedPositive = observe('display-pass-only', assemblyPlan, corrupt);
-      verified(parent, 'localized-display-alone', [proven(COMBINATION, evidence(projectedPositive))]);
+      verified(parent, 'localized-display-alone', [proven(COMBINATION, evidence(projectedPositive))], []);
       assert.equal(writeCanonicalComponentClosure(root, blueprint).closure.verdict, 'FAIL');
-      verified(parent, 'complete-assembly', [proven(COMBINATION, good)]);
+      verified(parent, 'complete-assembly', [proven(COMBINATION, good)], []);
       closure = writeCanonicalComponentClosure(root, blueprint);
       assert.notEqual(closure.closure.verdict, 'FAIL', closure.issues.map(issue => `[${issue.id}] ${issue.message}`).join('\n'));
       assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.completionEligible, true);
@@ -648,7 +790,8 @@ async function verifierRound(replies: string[], author = false, files: Record<st
   authorRefused?: Record<number, string>;
   /** Reads the finished room before it is removed. */
   after?: (root: string, unit: ReturnType<typeof run>) => void;
-  toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string) => WorkUnitToolObservation | undefined;
+  resumeTerminal?: boolean;
+  toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string, candidate: string) => WorkUnitToolObservation | undefined;
   promises?: { items: WorkUnitExpectation[]; sourceText: string };
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-work-unit-verifier-')));
@@ -677,7 +820,7 @@ async function verifierRound(replies: string[], author = false, files: Record<st
       const refused = author ? options.authorRefused?.[author] : undefined;
       for (const [file, content] of Object.entries(written ?? {})) write(path.join(root, file), content);
       const requestPath = `phases/${label}/${id}/request-e1.json`;
-      const request = JSON.stringify({ invoke_id: id, context: { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex',
+      const request = JSON.stringify({ invoke_id: id, context: { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex', instruction: prompt,
         workInput: { material: { segments: [material] } } }, write_boundary: { executionRole: label === 'work-unit-author' ? 'author' : 'verifier' } });
       write(path.join(unit.dir, requestPath), request);
       unit.emit({ type: 'agent_invoke_start', phase: label, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(request) } });
@@ -692,16 +835,22 @@ async function verifierRound(replies: string[], author = false, files: Record<st
       unit.emit({ type: 'agent_invoke_end', phase: label, invoke_id: id, provider_session_id: session ?? `native-${id}`, status: refused ? 'failed' : 'passed', exit_code: 0,
         readonly_enforced: label === 'work-unit-verifier', completion_observed: true, ...(refused ? { write_evidence_rejected: refused } : {}) });
       write(path.join(unit.dir, `phases/${label}/${id}/design-result.json`), JSON.stringify({ outcome: { invokeId: id, ok: true, output } }));
-      return { started: true, ok: true, invokeId: id, output, detail: 'returned' } as never;
+      return { started: true, ok: true, invokeId: id, output, detail: 'returned',
+        ...(options.resumeTerminal && prompt.includes('本候选的真实工具原件') ? { handoff: true } : {}) } as never;
     };
-    const outcome = await runWorkUnitConstruction({ projectRoot: root, frameworkRoot: resolveProbeFrameworkRoot(root), runDir: unit.dir,
+    const construction: Parameters<typeof runWorkUnitConstruction>[0] = { projectRoot: root, frameworkRoot: resolveProbeFrameworkRoot(root), runDir: unit.dir,
       feature: unit.feature, runId: unit.runId, source: '原始来源', design: '设计', writeScope: '写界 src', allowAuthor: author, allowRepair: author,
       requestedTools: ['compile', 'testing'], history: () => loadAuthoritativeEvents(ledger), emit: unit.emit, invoke,
-      runTool: async (operation, _candidate, invokeId) => {
+      runTool: async (operation, candidate, invokeId) => {
         ran.push(operation);
-        return options.toolResult?.(unit, operation, invokeId)
+        return options.toolResult?.(unit, operation, invokeId, candidate)
           ?? { operation: operation.operation, invoke_id: invokeId, successful: false, executed: false, evidence: [], detail: '本测试不启动设备' };
-      }, ...options.construction });
+      }, ...options.construction };
+    let outcome = await runWorkUnitConstruction(construction);
+    if (options.resumeTerminal) {
+      assert.equal(outcome.status, 'handoff', outcome.detail);
+      outcome = await runWorkUnitConstruction(construction);
+    }
     options.after?.(root, unit);
     return { outcome, calls, ran };
   } finally {
@@ -712,6 +861,59 @@ async function verifierRound(replies: string[], author = false, files: Record<st
 }
 
 const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
+  name: '6766f16d a terminal verdict returned during handoff is read after reusing the tool that preceded it',
+  async body() {
+    const verdict = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: 'PageB', evidence: ['src/index.ets#L1'] }] });
+    for (const selection of [JSON.stringify({ tools: [{ operation: 'compile' }] }), verdict]) {
+      const { calls, ran, outcome } = await verifierRound([selection, verdict], false,
+        { 'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'hmos-app' } }) }, {
+          resumeTerminal: true,
+          construction: { requestedTools: ['compile'], allowedTools: ['compile'], verifyOnly: true },
+          toolResult(unit, tool, invokeId) {
+            counterpart(unit, invokeId, tool.operation, 'current build');
+            return unit.tools.get(invokeId);
+          },
+        });
+      assert.equal(outcome.status, 'verified', outcome.detail);
+      assert.equal(calls.length, 2, 'resume must consume the returned terminal judgment');
+      assert.deepEqual(ran.map(tool => tool.operation), ['compile']);
+    }
+  },
+}, {
+  name: '6766f16d the author receives formal device and UT results and the independent party reuses both without rerunning mandatory checks',
+  async body() {
+    const testFile = 'src/src/ohosTest/ets/test/Ledger.test.ets';
+    const selection: WorkUnitToolOperation[] = [{ operation: 'testing', device_plan: [deviceCase('TC-1')] },
+      { operation: 'ut', test_targets: [testFile] }];
+    const pathFor = (operation: 'ut' | 'testing', index: number, file: string) =>
+      `doc/features/demo-feature/${operation}/reports/root-1-work-unit-author-i1-self-${index}/${file}#/observation`;
+    const screen = pathFor('testing', 1, 'ui-dump.json'), ut = pathFor('ut', 2, 'actual.json');
+    const reply = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: '界面显示目标页，且断言证明提交项', evidence: [screen, ut] }],
+      review: { coverage: { read: ['src/index.ets'], unread: [] }, defects: [] } });
+    const { calls, ran, outcome } = await verifierRound([JSON.stringify({ tools: selection }), '{}', reply], true,
+      { [testFile]: "export default function ledger() { describe('ledger', () => { it('submitted', 0, () => {}); }); }\n",
+        'src/src/ohosTest/module.json5': '{"module":{"name":"entry_test"}}',
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'hmos-app' } }) }, {
+        construction: { requestedTools: ['testing', 'ut'], allowedTools: ['testing', 'ut'], canTest: file => file === testFile },
+        toolResult(unit, tool, invokeId) {
+          counterpart(unit, invokeId, tool.operation, tool.operation === 'testing' ? '点击后看到目标页' : '提交第二项');
+          return unit.tools.get(invokeId);
+        },
+        after(root, unit) {
+          const read = readWorkUnitCompletion(root, unit.feature);
+          assert.deepEqual(read?.evidenceCounts, { independentDeviceBatches: 0, promisesUsingAuthorOriginals: 1, expiredOriginalsRejected: 0 },
+            JSON.stringify({ result: read?.workUnitResults, originals: [...unit.tools.values()].map(tool => [tool.invoke_id, tool.observations]) }));
+        },
+      });
+    assert.deepEqual(ran.map(tool => tool.operation), ['testing', 'ut']);
+    assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-author', 'work-unit-verifier']);
+    assert.equal(calls[1].session, 'native-work-unit-author-i1');
+    for (const call of calls.slice(1)) {
+      assert(call.prompt.includes(screen.split('#')[0]) && call.prompt.includes(ut.split('#')[0]), call.prompt);
+    }
+    assert.equal(outcome.status, 'complete', outcome.detail);
+  },
+}, {
   name: 'waiting home and status show the signed tool gap without copying the answer or proposing repair for verification only',
   body() {
     for (const verify of [true, false]) room([EXPECTED], root => {
@@ -775,58 +977,129 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     });
   },
 }, {
-  name: 'a source-only verifier corrects native read labels in the same session and retains the original readable claim',
+  name: '6766f16d source-only satisfaction and an independent gap return once with the exact missing facts',
   async body() {
     const initial = JSON.stringify({ results: [
-      { expectation: 0, status: 'counterexample', actual: '候选声明落点 PageB', evidence: ['src/index.ets#L1'],
-        required_tools: ['read:src/index.ets'] },
-      { expectation: 1, status: 'counterexample', actual: '源码禁用了搜索', evidence: ['src/search.ets#L1', 'src/search.ets#L999'] },
+      { expectation: 0, status: 'satisfied', actual: '源码声明选中项', evidence: ['src/index.ets#L1'] },
+      { expectation: 1, status: 'missing_evidence', actual: '点选后的画面已有，只有 UT 总数，缺实际提交项的具体断言', evidence: [] },
     ] });
-    const corrected = JSON.stringify({ results: [
-      { expectation: 0, status: 'counterexample', actual: '候选声明落点 PageB', evidence: ['src/index.ets#L1'], required_tools: [] },
+    const limited = JSON.stringify({ tools: [], results: [
+      { expectation: 0, status: 'missing_evidence', actual: '设备暂不可用，未取得选择后的画面', evidence: [] },
+      { expectation: 1, status: 'missing_evidence', actual: '原授权下未取得真实业务调用的值', evidence: [] },
     ] });
-    const { calls, ran } = await verifierRound([initial, corrected], false, { 'src/search.ets': 'export const searchEnabled = false;\n' }, {
+    const { outcome, calls, ran } = await verifierRound([JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-3a')] }] }), initial, limited], false, {}, {
       promises: { items: [EXPECTED, SEARCH], sourceText: '应显示添加卡片页。应显示匹配项。' },
-      construction: { requestedTools: [], verifyOnly: true },
-      after(root, unit) {
-        const results = readWorkUnitCompletion(root, unit.feature)!.workUnitResults;
-        assert.deepEqual(results.map(row => row.status), ['counterexample', 'counterexample']);
-        assert(results[1].evidence.includes('src/search.ets#L1'));
-        assert(!results[1].evidence.includes('src/search.ets#L999'), 'an unreadable auxiliary line is still just a hint');
-      },
+      construction: { requestedTools: ['testing'], verifyOnly: true },
     });
-    assert.deepEqual(calls.map(call => call.label), ['work-unit-verifier', 'work-unit-verifier']);
-    assert(calls[0].session && calls[0].session === calls[1].session);
-    assert.match(calls[1].prompt, /预期 0 的 required_tools[^\n]+read:src\/index\.ets/);
-    assert.deepEqual(ran, []);
+    assert.equal(calls.length, 3);
+    assert.match(calls[2].prompt, /只引了源码，缺当前候选上执行过的原件/);
+    assert.match(calls[2].prompt, /点选后的画面已有，只有 UT 总数，缺实际提交项的具体断言/);
+    assert.deepEqual(ran.map(tool => tool.operation), ['testing']);
+    assert.equal(outcome.status, 'wait');
+    assert.match(outcome.detail, /设备暂不可用，未取得选择后的画面/);
+    assert.match(outcome.detail, /原授权下未取得真实业务调用的值/);
   },
 }, {
-  name: 'a verifier correction does not run tools again or accept an unreadable line or an unexecuted tool',
+  name: 'the owner sees both the product failure and the evidence gap and can request a scoped judgment after repair',
   async body() {
-    const initial = JSON.stringify({ results: [
-      { expectation: 0, status: 'counterexample', actual: '所引源码显示不同页面', evidence: ['src/index.ets#L999'],
-        required_tools: ['read:src/index.ets'] },
-      { expectation: 1, status: 'counterexample', actual: '声称运行了工具', evidence: ['src/index.ets#L1'],
-        required_tools: ['work-unit-verifier-i1-tool-1'] },
-    ] });
-    const corrected = JSON.stringify({ results: [
-      { expectation: 0, status: 'counterexample', actual: '所引源码显示不同页面', evidence: ['src/index.ets#L999'], required_tools: [] },
-      { expectation: 1, status: 'counterexample', actual: '仍声称运行了工具', evidence: ['src/index.ets#L1'],
-        required_tools: ['work-unit-verifier-i1-tool-1'] },
-    ] });
-    const { calls, ran } = await verifierRound(['{"tools":[{"operation":"compile"}]}', initial, corrected], false, {}, {
-      promises: { items: [EXPECTED, SEARCH], sourceText: '应显示添加卡片页。应显示匹配项。' },
-      construction: { requestedTools: ['compile'], verifyOnly: true },
-      after(root, unit) {
-        const completion = readWorkUnitCompletion(root, unit.feature)!;
-        assert.deepEqual(completion.workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
-        assert.equal(completion.verificationComplete, false);
+    const evidenceOriginal = (call: number) => `doc/features/demo-feature/testing/reports/root-1-work-unit-verifier-i${call}-tool-1/ui-dump.json`;
+    const implementation = 'src/example/index.ets';
+    const select = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-3a')] }] });
+    const verdict = (results: object[]) => JSON.stringify({ results });
+    const missing = '画面已有，缺能确认实际提交项的业务断言';
+    const a = verdict([{ expectation: 0, status: 'counterexample', actual: '点击后仍选中第一项', evidence: [`${implementation}#L1`] },
+      { expectation: 1, status: 'missing_evidence', actual: missing, evidence: [] }]);
+    const b = verdict([{ expectation: 0, status: 'satisfied', actual: '点击后第三项可见', evidence: [fact(evidenceOriginal(5))] }]);
+    const { outcome, calls, ran } = await verifierRound(['{}', select, a, '{}', select, b, JSON.stringify({ verify: [1] }),
+      verdict([{ expectation: 1, status: 'missing_evidence', actual: '具名测试未返回提交值', evidence: [] }])], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Proof fixture', project_profile: { name: 'generic' },
+          architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        [implementation]: 'export const target = "selectedFirst";\n',
+      }, {
+      promises: { items: [EXPECTED, SEARCH], sourceText: '点选后标记和提交值都应更新。' },
+      construction: { requestedTools: ['testing'] },
+      authorWrites: { 2: { [implementation]: 'export const target = "selectedSecond";\n' } },
+      toolResult(unit, operation, id) {
+        counterpart(unit, id, operation.operation, '点击后应用列表状态', true, [implementation]);
+        return unit.tools.get(id);
       },
     });
-    assert.deepEqual(calls.map(call => call.label), ['work-unit-verifier', 'work-unit-verifier', 'work-unit-verifier']);
-    assert(calls[1].session && calls[1].session === calls[2].session);
-    assert.match(calls[2].prompt, /预期 1 的 required_tools[^\n]+work-unit-verifier-i1-tool-1/);
-    assert.deepEqual(ran.map(tool => tool.operation), ['compile']);
+    assert.deepEqual(calls.slice(0, 5).map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-author', 'work-unit-verifier']);
+    assert(calls[3].prompt.includes(missing) && calls[3].prompt.includes('点击后仍选中第一项'));
+    assert.match(calls[4].prompt, new RegExp(missing));
+    assert(calls[4].prompt.includes('work-unit-verifier-i2/design-result.json'));
+    assert(calls[4].prompt.includes(evidenceOriginal(2)));
+    assert.match(calls[4].prompt, /按本次编号和关闭条件核对当前候选/);
+    assert(!calls[4].prompt.includes('本次只补仍缺必需实证的承诺'));
+    assert.match(calls[6].prompt, /缺当前候选的独立验收原件/);
+    assert.deepEqual((calls[7].material as { expectation_numbers: number[] }).expectation_numbers, [1]);
+    assert.match(calls[8].prompt, /具名测试未返回提交值/);
+    assert.deepEqual(ran.map(tool => tool.operation), ['testing', 'testing']);
+    assert.equal(outcome.status, 'wait');
+    assert.match(outcome.detail, /具名测试未返回提交值/);
+  },
+}, {
+  name: 'the owner can request independent observations while a product defect remains open',
+  async body() {
+    const implementation = 'src/example/index.ets';
+    const figure = { ...EXPECTED, source_ref: 'doc/reference.png#列表' };
+    const reporting = { ...EXPECTED, action: '汇报当前独立验收结果' };
+    const product = { ...EXPECTED, action: '打开正确目标页' };
+    const select = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-3a')] }] });
+    const request = JSON.stringify({ verify: [0, 1, 2], cannot_continue: [
+      { expectation: 2, attempted: '汇报现有结果并请求独立验证', reason: '正式结果待实际验收' },
+    ] });
+    for (const withProductFailure of [false, true]) {
+      const claims = [
+        { expectation: 0, status: 'satisfied', actual: '声称已比对参考图', evidence: [`${implementation}#L1`] },
+        { expectation: 1, status: 'missing_evidence', actual: '缺点击之后的选中画面', evidence: [] },
+        { expectation: 2, status: 'missing_evidence', actual: '独立核验尚未结束，现有记录只能汇报部分结果', evidence: [], author_action: true },
+        ...(withProductFailure ? [{ expectation: 3, status: 'counterexample', actual: '源码实际指向错误目标页', evidence: [`${implementation}#L1`] }] : []),
+      ];
+      const verdict = JSON.stringify({ results: claims });
+      const supplement = JSON.stringify({ results: claims.slice(0, 3) });
+      const tested = await verifierRound(['{}', select, verdict, request, supplement], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Proof fixture', project_profile: { name: 'generic' },
+          architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        [implementation]: 'export const target = "WrongPage";\n',
+      }, {
+        promises: { items: [figure, SEARCH, reporting, ...(withProductFailure ? [product] : [])], sourceText: '核对候选并汇报结果' },
+        construction: { requestedTools: ['testing'] },
+        toolResult(unit, operation, id) {
+          counterpart(unit, id, operation.operation, '当前原件只显示另一状态', true, [implementation], undefined,
+            { selection: operation, checks: original => [{ id: 'request_device_native', status: 'PASS', affected_files: [original] }] });
+          return unit.tools.get(id);
+        },
+      });
+      const authors = tested.calls.filter(call => call.label === 'work-unit-author');
+      assert.equal(tested.calls[4].label, 'work-unit-verifier');
+      assert.deepEqual((tested.calls[4].material as { expectation_numbers: number[] }).expectation_numbers, [0, 1, 2]);
+      assert.match(tested.calls[4].prompt, /正式结果待实际验收/);
+      assert.match(authors[2].prompt, /你请求的独立核验已返回/);
+      for (const reason of ['参考图来源缺之后截图', '缺点击之后的选中画面', '独立核验尚未结束，现有记录只能汇报部分结果']) {
+        assert(authors[1].prompt.includes(reason), reason);
+      }
+      assert.equal(tested.outcome.status, 'wait');
+      if (withProductFailure) {
+        assert.match(authors[1].prompt, /源码实际指向错误目标页/);
+      }
+      assert.equal(tested.ran.length, 1, 'reuse the current originals when the supplement chooses no new operation');
+      assert.match(tested.outcome.detail, /缺点击之后的选中画面/);
+    }
+  },
+}, {
+  name: '6766f16d a previously satisfied promise requires new post-action evidence on the new device candidate',
+  body() {
+    room([EXPECTED, SEARCH], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const a = fact(counterpart(unit, 'a', 'testing', '两条承诺的动作结束画面'));
+      verified(unit, 'candidate-a', [proven(EXPECTED, [a]), proven(SEARCH, [a])]);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+      write(path.join(root, 'src/index.ets'), 'export const target = "PageB";\n');
+      const b = fact(counterpart(unit, 'b', 'testing', '第一条承诺的动作结束画面'));
+      verified(unit, 'candidate-b', [proven(EXPECTED, [b]), proven(SEARCH, [a])]);
+      assert.deepEqual(readWorkUnitCompletion(root, unit.feature)?.workUnitResults.map(row => row.status), ['satisfied', 'missing_evidence']);
+    });
   },
 }, {
   name: '4688c97d step results and the generated home page keep the candidate; an adjacent author test change is candidate input',
@@ -914,7 +1187,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
         prompts.push({ label, prompt });
         const id = `${label}-i${prompts.length}`;
         const requestPath = `phases/${label}/${id}/request-e1.json`;
-        const request = JSON.stringify({ invoke_id: id, context: { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex',
+        const request = JSON.stringify({ invoke_id: id, context: { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex', instruction: prompt,
           workInput: { material: { segments: [material] } } }, write_boundary: { executionRole: label === 'work-unit-author' ? 'author' : 'verifier' } });
         write(path.join(unit.dir, requestPath), request);
         unit.emit({ type: 'agent_invoke_start', phase: label, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(request) } });
@@ -1128,7 +1401,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert.equal(calls[1].session, 'native-work-unit-verifier-i1', 'the handback resumes the same independent session');
       assert.match(calls[1].prompt, /上次交回不能读回（JSON 正文）：[^\n]*line 1 column \d+/);
       if (secondReadable) {
-        assert.equal(calls.length, 3, 'selection, one handback, then the final judgment');
+        assert.equal(calls.length, 4, 'selection, one format repair, the verdict, then one evidence follow-up');
         assert.deepEqual(ran.map(tool => tool.operation), ['compile', 'testing'], 'a readable reply without a mandatory tool keeps the fill');
         assert.deepEqual(ran[1].device_plan?.map(item => item.id), ['TC-1'], 'the resubmitted device plan reaches the tool');
         assert.equal(calls[2].session, 'native-work-unit-verifier-i1');
@@ -1228,21 +1501,22 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const firstRows = [
         { expectation: 0, status: caseDefectOnly ? 'counterexample' : 'missing_evidence', author_action: caseDefectOnly,
           actual: caseDefectOnly ? '已观察到主页但入口缺失' : '原动作未到可观察状态',
-          evidence: [original(firstDevice, 'failure.json') + '#/marker'], required_tools: firstStep ? [] : [firstDevice] },
-        { expectation: 1, status: 'satisfied', actual: '另一个状态已观察', evidence: [original(goodDevice, many ? 'actual.json' : 'other.json') + '#/observation'],
-          required_tools: [goodDevice] },
+          evidence: [original(firstDevice, 'failure.json') + '#/marker'] },
+        { expectation: 1, status: 'satisfied', actual: '另一个状态已观察', evidence: [original(goodDevice, many ? 'ui-dump.json' : 'other/ui-dump.json') + '#/observation'] },
         ...claimed ? [{ expectation: 2, status: 'counterexample', actual: '另有未满足的产品承诺',
           evidence: scenario === 'verify-only-same-case' ? [original(firstDevice, 'failure.json') + '#/marker']
-            : knownProductDefect ? [implementation + '#L1'] : [original(firstDevice, 'failure.json') + '#L1'], required_tools: [] }] : [],
+            : knownProductDefect ? [implementation + '#L1'] : [original(firstDevice, 'failure.json') + '#L1'] }] : [],
       ];
-      const finalRow = scenario === 'same-gap' ? { ...firstRows[0], evidence: [original(secondDevice, 'failure.json') + '#/marker'],
-        required_tools: [secondDevice] } : { expectation: 0, status: 'satisfied', actual: '改正动作后已看见状态',
-        evidence: [original(secondDevice, 'actual.json') + '#/observation'], required_tools: [secondDevice] };
-      const finalRows = claimed ? [finalRow, { ...finalRow, expectation: 2 }] : [finalRow];
+      const finalRow = scenario === 'same-gap' ? { ...firstRows[0], evidence: [original(secondDevice, 'failure.json') + '#/marker'] } : { expectation: 0, status: 'satisfied', actual: '改正动作后已看见状态',
+        evidence: [original(secondDevice, 'ui-dump.json') + '#/observation'] };
+      const finalRows = claimed ? [finalRow, scenario === 'unproven-product-claim'
+        ? { expectation: 2, status: 'missing_evidence', actual: '所引用例没有观察第三条承诺', evidence: [] } : { ...finalRow, expectation: 2 }] : [finalRow];
       const initial = many ? reply([alreadyRead], [missing]) : reply([missing, alreadyRead]);
       const selected = scenario === 'unchanged' ? unchanged : scenario === 'replace-step' ? replaced : revised;
       const round = await verifierRound([...author ? ['{}'] : [], initial, JSON.stringify({ results: firstRows }),
-        ...author ? [] : [reply([selected, alreadyRead]), JSON.stringify({ results: finalRows })]], author, fixtureFiles, {
+        ...author ? [] : scenario === 'external' ? [JSON.stringify({ tools: [], results: [{ ...firstRows[0], actual: '当前设备被锁定，不能取得屏幕原件' }] })]
+          : [reply(scenario === 'unchanged' || scenario === 'unproven-product-claim' ? [selected] : [selected, alreadyRead]),
+            JSON.stringify({ results: finalRows })]], author, fixtureFiles, {
         promises: { items: [EXPECTED, good, ...claimed ? [{ ...EXPECTED, action: '另一个产品承诺' }] : []], sourceText: EXPECTED.expected_result },
         construction: { verifyOnly },
         toolResult(unit, tool, id) {
@@ -1273,9 +1547,9 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
               { id: 'request_device_native', status: scenario === 'external' ? 'SKIP' : 'FAIL',
                 ...(scenario === 'external' ? { failure_kind: 'device_blocked' } : {}),
                 affected_files: [file], structured: { request_device_case_source: { original: file } } },
-              { id: 'request_device_native', status: 'PASS', affected_files: [path.posix.join(path.posix.dirname(file), 'other.json')] },
+              { id: 'request_device_native', status: 'PASS', affected_files: [path.posix.join(path.posix.dirname(file), 'other/ui-dump.json')] },
             ],
-          }, { 'failure.json': failure, 'other.json': '{"observation":"other actual screen"}' });
+          }, { 'failure.json': failure, 'other/ui-dump.json': '{"observation":"other actual screen"}' });
           return unit.tools.get(id);
         },
         after(root, unit) {
@@ -1292,7 +1566,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
         assert.equal(round.calls[3].label, 'work-unit-author', 'the concurrent real product defect goes straight to the author');
         assert.match(round.calls[3].prompt, /反馈：独立预期 2/);
       } else if (scenario === 'external' || caseDefectOnly) {
-        assert.equal(round.calls.length, 2, scenario);
+        assert.equal(round.calls.length, scenario === 'external' ? 3 : 2, scenario);
       } else {
         assert.equal(round.calls.length, scenario === 'unchanged' ? 3 : 4, scenario);
         assert.equal(round.calls[2].session, 'independent-source');
@@ -1302,9 +1576,11 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       }
       if (repaired || scenario === 'same-gap') {
         const correction = round.ran.at(-1);
-        assert.deepEqual(correction?.device_plan?.map(item => item.id), ['TC-1']);
+        assert.equal(correction?.device_plan?.[0].id, 'TC-1');
+        assert(correction?.device_plan?.every(item => [selected.id, alreadyRead.id].includes(item.id)), scenario);
         assert.deepEqual(correction?.device_plan?.[0].steps, selected.steps, scenario);
-        assert.deepEqual((round.calls[3].material as { expectation_numbers: number[] }).expectation_numbers, [0], scenario);
+        assert.deepEqual((round.calls[3].material as { expectation_numbers: number[] }).expectation_numbers,
+          scenario === 'unproven-product-claim' ? [0, 1, 2] : [0], scenario);
       }
     }
   },
@@ -1450,7 +1726,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       }, { 'case-1/ui-texts.txt': 'Page A\n', 'case-2/ui-texts.txt': 'Button is disabled\n', 'case-3/ui-texts.txt': 'Wrong observation\n', 'case-4/ui-texts.txt': 'Page D\n' });
       const dir = path.posix.dirname(original);
       const claim = (expectation: typeof EXPECTED | typeof SEARCH, status: 'satisfied' | 'counterexample', index: number) => ({
-        expectation, status, actual: `Case ${index} device observation`, evidence: [`${caseFile(dir, index)}#L1`], required_tools: ['partial-device'],
+        expectation, status, actual: `Case ${index} device observation`, evidence: [`${caseFile(dir, index)}#L1`],
       });
       verified(unit, 'wrong-case', [claim(EXPECTED, 'satisfied', 3), claim(SEARCH, 'counterexample', 3)], ['testing']);
       assert.deepEqual(readWorkUnitCompletion(root, unit.feature)!.workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
@@ -1459,6 +1735,309 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert.deepEqual(completion.workUnitResults.map(row => row.status), ['satisfied', 'counterexample']);
       assert.equal(completion.verificationComplete, false);
     });
+  },
+}, {
+  name: 'scoped owner feedback keeps current tool references without repeating long original lists',
+  async body() {
+    const reports: Array<{ id: string; report: string; originals: string[]; actual: string }> = [];
+    const pick = (id: string) => JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase(id)] }] });
+    const verdict = (expectation: number) => JSON.stringify({ results: [{ expectation, status: 'missing_evidence',
+      actual: '现有观察还不能判定这个承诺', evidence: [] }] });
+    const result = await verifierRound([JSON.stringify({ verify: [0] }), pick('TC-1'), verdict(0),
+      JSON.stringify({ verify: [1] }), pick('TC-2'), verdict(1)], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Feedback fixture',
+          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        'src/example/product.ts': 'export const ready = true;\n',
+      }, {
+        promises: { items: [EXPECTED, SEARCH], sourceText: '核对候选的两项不同业务行为。' },
+        construction: { allowedTools: ['testing'], requestedTools: [] },
+        toolResult(unit, operation, id) {
+          const actual = `第 ${reports.length + 1} 批的独立观察摘要`;
+          const files = Object.fromEntries(Array.from({ length: 24 }, (_, at) =>
+            [`native-capture/observation-${at + 1}/record.txt`, '中性观察原件\n']));
+          const original = counterpart(unit, id, 'testing', actual, true, ['src/example/product.ts'], undefined,
+            { selection: operation, checks: () => [] }, files);
+          const report = path.posix.join(path.posix.dirname(original), 'script-report.json');
+          const originals = Object.keys(files).map(file => path.posix.join(path.posix.dirname(original), file));
+          reports.push({ id, report, originals, actual });
+          return unit.tools.get(id);
+        },
+        after(root, unit) {
+          const request = path.join(unit.dir, 'phases/work-unit-verifier/work-unit-verifier-i6/request-e1.json');
+          const material = JSON.parse(fs.readFileSync(request, 'utf8')).context.workInput.material.segments.at(-1);
+          for (const { id, report, originals } of reports) {
+            const stored = material.tools.find((tool: WorkUnitToolObservation) => tool.invoke_id === id);
+            assert(stored && fs.existsSync(path.join(root, report)));
+            assert(originals.every(file => stored.evidence.some((ref: { path: string }) => ref.path === file)
+              && fs.existsSync(path.join(root, file))), 'the signed request still exposes every original');
+          }
+        },
+      });
+    const [, first, second] = result.calls.filter(call => call.label === 'work-unit-author');
+    assert.deepEqual(result.ran.map(tool => tool.operation), ['testing', 'testing']);
+    assert(first.prompt.includes(reports[0].actual) && first.prompt.includes(reports[0].report));
+    assert(!first.prompt.includes(reports[0].originals[0]), 'the first receipt uses the report as an entry point');
+    assert(second.prompt.includes(reports[1].actual) && !second.prompt.includes(reports[0].actual));
+    for (const { id, report, originals } of reports) {
+      assert(second.prompt.includes(id) && second.prompt.includes(report), 'the prompt distinguishes the retained tool batches');
+      assert(!originals.some(file => second.prompt.includes(file)), 'the scoped check must not inline the old artifact lists');
+    }
+    assert(second.prompt.includes('phases/work-unit-verifier/work-unit-verifier-i6/request-e1.json'));
+  },
+}, {
+  name: 'switching between scoped verification and delivery does not reset progress on the same tool facts',
+  async body() {
+    const verdict = (...numbers: number[]) => JSON.stringify({ results: numbers.map(expectation => ({
+      expectation, status: 'missing_evidence', actual: '仍缺当前业务观察', evidence: [],
+    })) });
+    const check = JSON.stringify({ verify: [0] });
+    const selection = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-1')] }] });
+    const product = 'src/example/product.ts';
+    for (const changed of [false, true]) {
+      const next = changed ? JSON.stringify({ deliver: false }) : '{}';
+      const result = await verifierRound([check, selection, verdict(0), '{}', verdict(0, 1), check, verdict(0), next], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Progress fixture',
+          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        [product]: 'export const ready = true;\n',
+      }, {
+        promises: { items: [EXPECTED, SEARCH], sourceText: '核对候选的两项不同业务行为。' },
+        construction: { allowedTools: ['testing'], requestedTools: [] },
+        ...(changed ? { authorWrites: { 4: { [product]: 'export const ready = false;\n' } } } : {}),
+        toolResult(unit, operation, id) {
+          counterpart(unit, id, 'testing', '已观察到页面初态', true, [product], undefined, { selection: operation, checks: () => [] });
+          return unit.tools.get(id);
+        },
+      });
+      const handbacks = result.calls.filter(call => call.label === 'work-unit-author').map(call => call.material as {
+        candidate_sha256: string; no_progress: number; decisions: string; tool_feedback: WorkUnitToolObservation[];
+      });
+      assert.deepEqual(result.ran.map(tool => tool.operation), ['testing']);
+      assert.deepEqual(handbacks.slice(0, 4).map(item => item.tool_feedback.length), [0, 1, 0, 1]);
+      assert.deepEqual(handbacks.slice(0, 4).map(item => item.no_progress), [0, 0, 1, 2]);
+      assert.equal(new Set(handbacks.slice(1, 4).map(item => item.decisions)).size, 1);
+      if (changed) {
+        assert.equal(handbacks[4]?.no_progress, 0, 'the owner can continue on the changed candidate');
+        assert.notEqual(handbacks[4]?.candidate_sha256, handbacks[3].candidate_sha256);
+      } else {
+        assert.equal(handbacks.length, 4);
+        assert.equal(result.outcome.noProgress, true);
+      }
+    }
+  },
+}, {
+  name: 'UT citation feedback distinguishes signed locators and unregistered originals before the next independent judgment',
+  async body() {
+    const reportDir = 'doc/features/demo-feature/ut/reports/root-1-work-unit-verifier-i2-tool-1';
+    const json = `${reportDir}/test-observations.json`;
+    const log = `${reportDir}/runner.log`;
+    const adHoc = 'doc/reports/request/example/ut/notes/runner.log';
+    const product = 'src/example/records.ts';
+    const tests = 'src/example/records.test.ts';
+    const request = JSON.stringify({ verify: [0] });
+    const verdict = (evidence: string[]) => JSON.stringify({ results: [{ expectation: 0, status: 'satisfied',
+      actual: '记录写回后仍保持原值', evidence }] });
+    for (const registered of [true, false]) {
+      const invalidPointers = [12, 13].map(index => `${json}#/testResult/passed_tests/${index}`);
+      const invalidSourceLine = `${product}#L99`;
+      const bad = registered ? [json, log, ...invalidPointers, invalidSourceLine, `${reportDir}/script-report.json#/checks/0/details`]
+        : [`${adHoc}#L2`];
+      const fixed = [`${json}#/testResult/passed_tests/0`, `${json}#/testResult/total`, log];
+      const round = await verifierRound([request, JSON.stringify({ tools: [{ operation: 'ut', test_targets: [tests] }] }),
+        verdict(bad), request, verdict(fixed), '{}'], true, {
+        'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Reference fixture',
+          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        [product]: 'export const initial = 7;\n',
+        [tests]: 'export const recordRoundTrip = () => true;\nexport const keepsIdentity = () => true;\n',
+      }, {
+        construction: { requestedTools: [], allowedTools: ['ut'], canTest: file => file === tests },
+        ...(registered ? {} : { authorWrites: { 1: { [adHoc]: 'start\ntest=recordRoundTrip\n' } } }),
+        toolResult(unit, operation, id) {
+          counterpart(unit, id, 'ut', 'selected test executed', true, [product], undefined,
+            { selection: operation, tests: [tests], checks: () => [] }, {
+              'test-observations.json': JSON.stringify({ testResult: { total: 2, passed: 2, failed: 0,
+                passed_tests: [{ suite: 'Records', test: 'recordRoundTrip' }, { suite: 'Records', test: 'keepsIdentity' }] } }),
+              'runner.log': 'start\ntest=recordRoundTrip\ntest=keepsIdentity\nTests run: 2, Failure: 0\n',
+            });
+          return unit.tools.get(id);
+        },
+      });
+      const first = round.calls[3];
+      const followup = round.calls[4];
+      const final = round.calls[5];
+      assert.deepEqual([first.label, followup.label, final.label], ['work-unit-author', 'work-unit-verifier', 'work-unit-author']);
+      for (const { prompt } of [round.calls[2], first]) {
+        assert(prompt.includes(json));
+        assert(prompt.includes('#/testResult/passed_tests/0 Records / recordRoundTrip'));
+        assert(prompt.includes('#/testResult/passed_tests/1 Records / keepsIdentity'));
+      }
+      assert.equal((first.material as { feedback: WorkUnitEvidenceResult[] }).feedback[0].status, 'missing_evidence');
+      for (const { prompt } of [first, followup]) {
+        assert(prompt.includes(`${json}#/testResult/passed_tests/<用例索引>`), prompt);
+        if (registered) {
+          assert.match(prompt, /缺少定位/);
+          assert.match(prompt, /定位与原件不匹配/);
+          assert.match(prompt, /工具报告汇总/);
+          assert(prompt.includes(`${log}#L<实际行号>`) && !prompt.includes(`${log}#L2`));
+          assert.match(prompt, /独立预期 0 的满足未采信/);
+          for (const ref of [...invalidPointers, invalidSourceLine]) {
+            assert(prompt.includes(ref), `混合失败遗漏引用 ${ref}`);
+          }
+        } else {
+          assert.match(prompt, /未在本次登记为工具观测/);
+          assert(!prompt.includes(`${adHoc}#L<实际行号>`));
+        }
+      }
+      assert.equal((final.material as { feedback: WorkUnitEvidenceResult[] }).feedback[0].status, 'satisfied');
+      assert.match(final.prompt, /汇总计数/);
+      assert(!final.prompt.includes('独立判词待补或拒收事项'), 'auxiliary hints must not reject a valid judgment');
+      assert.deepEqual(round.ran.map(tool => tool.operation), ['ut']);
+      assert.equal(round.outcome.status, 'complete');
+    }
+  },
+}, {
+  name: 'a mixed UT batch preserves its named passing case and its separate business failure',
+  body() {
+    const promises = ['保存第一条记录', '保存第二条记录'].map(action => ({ source_ref: 'doc/requirement.md',
+      initial_state: '记录已载入', action, expected_result: '读回所保存的值', close_condition: '值按记录逐条核对' }));
+    room(promises, root => {
+      const tests = 'src/record-values.test.ts';
+      write(path.join(root, tests), 'export const expectedValues = [14, 27];\n');
+      const unit = run(root, 'mixed-unit-tests', 'root-1');
+      const result = counterpart(unit, 'selected-ut', 'ut', { testResult: { total: 2, passed: 1, failed: 1,
+        passed_tests: [{ suite: 'Records', test: 'readsFirst', actual: 14 }],
+        failures: [{ suite: 'Records', test: 'readsSecond', expected: 27, actual: 32 }] } }, false, [tests], undefined,
+      { tests: [tests], checks: () => [] });
+      const passed = fact(result, '/testResult/passed_tests/0/actual');
+      const failed = fact(result, '/testResult/failures/0');
+      verified(unit, 'mixed-verdict', [proven(promises[0], [passed, fact(tests, 'L1')]),
+        { ...proven(promises[1], [failed, fact(tests, 'L1')]), status: 'counterexample', actual: '读回 32，预期 27' }], ['ut'], { available: ['ut'] });
+      const readback = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.deepEqual(readback.workUnitResults.map(row => row.status), ['satisfied', 'counterexample']);
+      assert(readback.workUnitResults[0].evidence.includes(passed));
+      assert(readback.workUnitResults[1].evidence.includes(failed));
+      assert.equal(readback.completionEligible, false);
+      assert(readback.reasons.some(reason => reason.includes('缺当前候选的 ut 实际检查')));
+      const original = path.join(root, result);
+      write(original, fs.readFileSync(original, 'utf8') + '\n');
+      const expired = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.equal(expired.workUnitResults[0].status, 'missing_evidence');
+      assert(!expired.workUnitResults[0].evidence.includes(passed));
+    });
+  },
+}, {
+  name: 'a mixed UT batch cannot supply satisfaction from its failure, counts, unnamed case, or test source alone',
+  body() {
+    const promises = ['逐例失败', '汇总计数', '未知用例', '环境异常', '源代码可静态核对', '旧结果复用', '测试声明'].map(action => ({
+      source_ref: 'doc/requirement.md', initial_state: '记录已载入', action, expected_result: '查阅对应记录', close_condition: '引用本条可核对原件',
+    }));
+    room(promises, root => {
+      const tests = 'src/record-values.test.ts';
+      const product = 'src/record-options.ts';
+      write(path.join(root, tests), 'export const expectedValue = 14;\n');
+      write(path.join(root, product), 'export const preserveName = true;\n');
+      const unit = run(root, 'unit-test-references', 'root-1');
+      const signedTest = { tests: [tests], checks: () => [] };
+      const earlier = counterpart(unit, 'earlier-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'readsSaved' }] } }, true, [tests], undefined, signedTest);
+      const oldPass = fact(earlier, '/testResult/passed_tests/0');
+      verified(unit, 'earlier-verdict', [proven(promises[5], [oldPass])], [], { available: ['ut'] });
+      const original = counterpart(unit, 'mixed-ut', 'ut', { testResult: { total: 3, passed: 2, failed: 1,
+        passed_tests: [{ suite: 'Records', test: 'readsFirst' }, { suite: 'Records', test: '<unknown>' }],
+        failures: [{ suite: 'Records', test: 'readsSecond' }] } }, false, [tests], undefined, signedTest);
+      const failed = fact(original, '/testResult/failures/0');
+      const environment = counterpart(unit, 'interrupted-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'leftover' }] } },
+        false, [tests], undefined, { ...signedTest, conclusiveFailure: false });
+      const source = fact(tests, 'L1');
+      verified(unit, 'optional-ut', [proven(promises[0], [failed, source]),
+        proven(promises[1], [fact(original, '/testResult/total'), source]),
+        proven(promises[2], [fact(original, '/testResult/passed_tests/1'), source]),
+        proven(promises[3], [fact(environment, '/testResult/passed_tests/0'), source]),
+        proven(promises[4], [fact(product, 'L1'), failed]),
+        proven(promises[5], [failed, source]), proven(promises[6], [source])], [], { available: ['ut'] });
+      const readback = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.deepEqual(readback.workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence', 'missing_evidence',
+        'missing_evidence', 'satisfied', 'satisfied', 'satisfied']);
+      assert(readback.workUnitResults[4].evidence.includes(fact(product, 'L1')));
+      assert(readback.workUnitResults[5].evidence.includes(oldPass));
+      assert(!readback.workUnitResults[5].evidence.includes(source));
+      assert.match(readback.judgmentIssues?.['optional-ut']?.join('\n') ?? '', /缺可定位的逐例实跑原件/);
+      verified(unit, 'required-ut', [proven(promises[0], [source])], ['ut'], { available: ['ut'] });
+      assert.equal(readWorkUnitCompletion(root, unit.feature, unit.runId)?.workUnitResults[0].status, 'missing_evidence');
+    });
+  },
+}, {
+  name: 'an expired UT citation is identified without offering the old case as a current locator',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const original = counterpart(unit, 'previous-ut', 'ut', { testResult: { passed_tests: [{ suite: 'Records', test: 'roundTrip' }] } });
+      const tool = unit.tools.get('previous-ut')!;
+      assert(renderUtCaseLocations(root, tool).includes('#/testResult/passed_tests/0 Records / roundTrip'));
+      assert.equal(renderUtCaseLocations(root, { ...tool, observations: [] }), '');
+      write(path.join(root, 'src/index.ets'), 'export const changed = true;\n');
+      assert.equal(renderUtCaseLocations(root, tool), '');
+      verified(unit, 'stale-reference', [proven(EXPECTED, [`${original}#/testResult/passed_tests/0`])], ['ut']);
+      const completion = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.equal(completion.workUnitResults[0].status, 'missing_evidence');
+      const feedback = completion.judgmentIssues?.['stale-reference']?.join('\n') ?? '';
+      assert.match(feedback, /工具绑定或原件摘要已不匹配/);
+      assert(!feedback.includes('当前候选已签发的 UT 原件和定位格式'));
+    });
+  },
+}, {
+  name: 'the owner receives an earlier action counterexample from the front screen while the later action stays unverified',
+  async body() {
+    const product = 'src/example/selection.ts';
+    const early = { source_ref: 'doc/requirement.md', initial_state: '列表已有两项', action: '选择第二项',
+      expected_result: '第二项标记为选中', close_condition: '选择之后观察第二项标记' };
+    const late = { ...early, action: '选择后点击继续', expected_result: '显示确认状态', close_condition: '点击继续之后观察确认状态' };
+    const caseId = 'TC-1';
+    const directory = 'doc/features/demo-feature/testing/reports/root-1-work-unit-verifier-i2-tool-1';
+    const before = `${directory}/before-screenshot.png`;
+    const screenshot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+    const steps = [{ touch: { by_id: 'choice-two' } }, { touch: { by_id: 'continue' } }, { wait_for: { by_id: 'result' } }];
+    const pick = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [{ ...deviceCase(caseId), steps }] }] });
+    const verdict = JSON.stringify({ results: [
+      { expectation: 0, status: 'counterexample', actual: '第一次点击之后，继续之前仍显示第一项选中', evidence: [`${before}#${caseId}`] },
+      { expectation: 1, status: 'satisfied', actual: '点击继续后已显示确认状态', evidence: [`${before}#${caseId}`] },
+    ] });
+    const round = await verifierRound([JSON.stringify({ verify: 'all' }), pick, verdict], true, {
+      'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Observation fixture',
+        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+      [product]: 'export const selected = 1;\n',
+    }, {
+      construction: { requestedTools: [], allowedTools: ['testing'] },
+      promises: { items: [early, late], sourceText: '选择第二项并显示选中标记，点击继续后显示确认状态。' },
+      toolResult(unit, operation, id) {
+        const native = { id: caseId, steps: steps.map((_step, index) => ({
+          index, kind: index === 2 ? 'wait_for' : 'touch', device_session: true, role: index === 2 ? 'assertion' : 'action',
+          outcome: { status: 'passed', observation: index === 2 ? { kind: 'assertion', assertion_type: 'presence' } : { kind: 'action', performed: true } },
+        })) };
+        counterpart(unit, id, 'testing', '用例步骤已执行', true, [product], undefined, {
+          selection: operation,
+          checks: file => {
+            const parent = path.posix.dirname(file);
+            const original = path.posix.join(parent, 'case-result.json');
+            const after = path.posix.join(parent, 'screenshot.png');
+            return [{ id: 'request_device_native', status: 'PASS', affected_files: [original, before, after],
+              structured: { request_device_case: { tc_id: caseId }, request_device_case_source: { original },
+                request_device_screen_facts: { last_action: { step: 2, operation: 'touch' }, before: [before], after: [after] } } }];
+          },
+        }, { 'case-result.json': JSON.stringify(native), 'before-screenshot.png': screenshot, 'screenshot.png': screenshot });
+        return unit.tools.get(id);
+      },
+    });
+    assert.equal(round.calls[2].label, 'work-unit-verifier');
+    assert.match(round.calls[2].prompt, /前屏（第 2 步前）[^\n]*before-screenshot\.png/);
+    assert.match(round.calls[2].prompt, /前屏证实的反例须说明对应的早先动作/);
+    const author = round.calls[3];
+    assert.equal(author.label, 'work-unit-author');
+    const rows = (author.material as { feedback: WorkUnitEvidenceResult[] }).feedback;
+    assert.deepEqual(rows.map(row => row.status), ['counterexample', 'missing_evidence']);
+    assert(rows[0].evidence.includes(`${before}#${caseId}`));
+    assert.match(author.prompt, /独立预期 0 · 反例[^\n]*\n第一次点击之后，继续之前仍显示第一项选中/);
+    assert.match(author.prompt, /独立预期 1 · 缺证[^\n]*\n只引了动作之前那屏/);
+    assert.deepEqual(round.ran.map(tool => tool.operation), ['testing']);
+    assert.equal(round.outcome.status, 'wait');
   },
 }, {
   name: 'the repair author gets the observed counterexample and each tool gap in its own words',
@@ -1480,6 +2059,52 @@ const COUNTER = JSON.stringify({ results: [{ expectation: 0, status: 'counterexa
 const PICK = JSON.stringify({ tools: [] });
 
 const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
+  name: '6766f16d changed product bytes dispatch a new compile and testing against the new package',
+  async body() {
+    const source = 'src/index.ets';
+    const before = 'export const total = 42;\n';
+    const after = 'export const total = 43;\n';
+    const packageFile = 'build/check.hap';
+    const testing = { operation: 'testing', device_plan: [deviceCase('TC-1')] };
+    const replies = [JSON.stringify({ tools: [testing] }),
+      JSON.stringify({ tools: [testing, { operation: 'compile' }] }), '{}'];
+    const launches: Array<{ candidate: string; operation: string; artifact?: string }> = [];
+    let firstCompile: WorkUnitToolObservation | undefined;
+    let firstTesting: WorkUnitToolObservation | undefined;
+    const config = JSON.stringify({ schema_version: '1.0', project_name: 'Author self-check', project_profile: { name: 'hmos-app' } });
+    await verifierRound(replies, true, { [source]: before, 'framework.config.json': config }, {
+      authorWrites: { 2: { [source]: after } },
+      construction: { requestedTools: [], allowedTools: ['compile', 'testing'], authorTestingNeedsCompile: true },
+      toolResult(unit, tool, invokeId, candidate) {
+        const operation = tool.operation;
+        assert(operation === 'compile' || operation === 'testing');
+        assert.equal(candidate, captureWorkUnitCandidate(unit.root, unit.feature, unit.runId));
+        const sourceBytes = fs.readFileSync(path.join(unit.root, source));
+        if (operation === 'compile') {
+          if (firstCompile && firstTesting) {
+            const framework = resolveProbeFrameworkRoot(unit.root);
+            assert(!workUnitToolCurrent(unit.root, framework, firstCompile));
+            assert(!workUnitToolCurrent(unit.root, framework, firstTesting));
+          }
+          write(path.join(unit.root, packageFile), sourceBytes);
+        }
+        assert.deepEqual(fs.readFileSync(path.join(unit.root, packageFile)), sourceBytes);
+        counterpart(unit, invokeId, operation, 'Observed current total', true, [source], packageFile);
+        const observation = unit.tools.get(invokeId)!;
+        launches.push({ candidate, operation, artifact: observation.binding?.artifacts?.[0]?.sha256 });
+        if (operation === 'compile') firstCompile ??= observation;
+        else firstTesting ??= observation;
+        return observation;
+      },
+    });
+    assert.deepEqual(launches.map(item => item.operation), ['compile', 'testing', 'compile', 'testing']);
+    const [first, firstCheck, second, secondCheck] = launches;
+    assert.notEqual(second.candidate, first.candidate);
+    assert.equal(firstCheck.candidate, first.candidate);
+    assert.equal(secondCheck.candidate, second.candidate);
+    assert.deepEqual(launches.map(item => item.artifact), [digest(before), digest(before), digest(after), digest(after)]);
+  },
+}, {
   name: '0dad87e7 an author return wrapped in prose is read and its authorization gap reaches the next author; an unreadable one goes back once to the same session, then waits',
   async body() {
     const wrapped = '已完成改动。\n```json\n' + JSON.stringify({ status: 'done', cannot_continue: [{ responsibility: 'authorization',
@@ -1539,6 +2164,70 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     assert(!ut.ran.some(tool => tool.operation === 'ut'), 'an empty UT selection is not run');
   },
 }, {
+  name: 'mixed independent device cases report all known case problems and reuse the valid original on the retry',
+  async body() {
+    const bundle = 'com.example.sample', page = 'EntryAbility';
+    const reset = (fields: Record<string, unknown>) => [
+      { stop_app: { bundle } }, { start_app: { bundle, page_name: page, ...fields } },
+    ];
+    const observation = deviceCase('TC-1').steps;
+    const good = { ...deviceCase('TC-1'), steps: [...reset({ params: '--ps fixture sample', wait_time: 1.5 }), ...observation] };
+    const invalid = { ...deviceCase('TC-EX-6'), steps: [{ shell: {} }, ...deviceCase('TC-1').steps] };
+    const badParams = { ...deviceCase('TC-2'), steps: [...reset({ params: '--ps fixture sample extra' }), ...observation] };
+    const unsupportedStart = { ...deviceCase('TC-3'), steps: [...reset({ launch_args: ['placeholder'] }), ...observation] };
+    const initial = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [good, invalid, badParams, unsupportedStart] }] });
+    const revised = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [good, invalid, deviceCase('TC-2')] }] });
+    const files = {
+      'AppScope/app.json5': JSON.stringify({ app: { bundleName: bundle } }),
+      'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Mixed cases',
+        project_profile: { name: 'hmos-app' }, tools: { hylyre: { hypium_page_name: page } } }),
+    };
+    const run = (replies: string[]) => verifierRound(replies, true, files, {
+      construction: { requestedTools: ['testing'], allowedTools: ['testing'] },
+      after(root) {
+        const framework = resolveProbeFrameworkRoot(root);
+        const prepare = (device_plan: NonNullable<WorkUnitToolOperation['device_plan']>, cases?: string) =>
+          prepareWorkUnitSelection(root, { operation: 'testing', device_plan, cases }, framework);
+        const duplicate = prepare([good, good]);
+        assert(!duplicate.runnable);
+        assert.match(duplicate.problems.join('\n'), /用例编号重复：TC-1/);
+        const bound = prepare([good, invalid], 'named-cases.md');
+        assert(!bound.runnable);
+        assert.match(bound.problems.join('\n'), /TC-EX-6[^\n]*用例 id[^\n]*shell/);
+        const navigation = prepare([{ ...good, expected: '进入详情页' }, { ...deviceCase('TC-2'), precondition: '已在首页 Tab' }]);
+        assert.deepEqual(navigation.runnable?.device_plan?.map(item => item.id), ['TC-1']);
+        assert.match(navigation.problems.join('\n'), /TC-2.*前序用例 TC-1/);
+      },
+      toolResult(unit, tool, invokeId) {
+        assert.deepEqual(workUnitSelectionProblems(unit.root, tool, resolveProbeFrameworkRoot(unit.root)), []);
+        const selected = tool.device_plan!;
+        assert.equal(selected.length, 1);
+        counterpart(unit, invokeId, 'testing', 'Observed the current screen', true, ['src/index.ets'], undefined, {
+          selection: tool, checks: file => [{ id: 'request_device_native', status: 'PASS', affected_files: [file],
+            structured: { request_device_case: { tc_id: selected[0].id } } }],
+        });
+        return unit.tools.get(invokeId);
+      },
+    });
+    const verifier = await run(['{}', initial, revised]);
+    assert.deepEqual(verifier.ran.map(tool => tool.device_plan?.map(row => row.id)), [['TC-1'], ['TC-2']]);
+    const repick = verifier.calls[2].prompt;
+    assert.match(repick, /TC-EX-6[^\n]*用例 id[^\n]*shell/);
+    assert.match(repick, /TC-2[^\n]*start_app\.params/);
+    assert.match(repick, /TC-3[^\n]*launch_args[^\n]*仅支持 bundle, page_name, params, wait_time/);
+    assert.match(repick, /本候选已取得的可复用原件/);
+    assert.match(verifier.calls[3].prompt, /本次未运行[^]*TC-EX-6[^]*author_action=false/);
+    assert(verifier.calls.slice(1, 4).every(call => call.label === 'work-unit-verifier'));
+    assert.equal(verifier.calls[4].label, 'work-unit-author');
+    assert.match(verifier.calls[4].prompt, /TC-EX-6/);
+    const author = await run([initial, '{}']);
+    assert.deepEqual(author.ran.map(tool => tool.device_plan?.map(row => row.id)), [['TC-1']]);
+    assert.match(author.calls[1].prompt, /TC-EX-6[^\n]*用例 id[^\n]*shell/);
+    assert.match(author.calls[1].prompt, /TC-2[^\n]*start_app\.params/);
+    assert.match(author.calls[1].prompt, /TC-3[^\n]*launch_args/);
+    assert.match(author.calls[1].prompt, /ui-dump\.json/);
+  },
+}, {
   name: 'a registration-only UT choice shares one independent re-pick with an invalid device plan, while fixed targets stay fixed',
   async body() {
     const registration = 'src/src/ohosTest/ets/test/List.test.ets';
@@ -1554,7 +2243,7 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     const corrected = JSON.stringify({ tools: [{ operation: 'ut', test_targets: [registration, caseFile] },
       { operation: 'testing', device_plan: [deviceCase('TC-1')] }] });
     const shared = await verifierRound([initial, corrected], false, files, { construction: { requestedTools: ['ut', 'testing'], verifyOnly: true } });
-    assert.equal(shared.calls.length, 3, 'selection, a single shared correction, then the independent conclusion');
+    assert.equal(shared.calls.length, 4, 'selection, a single shared correction, the conclusion, then one evidence follow-up');
     assert(shared.calls.every(call => call.label === 'work-unit-verifier'));
     assert.equal(shared.calls[1].session, 'native-work-unit-verifier-i1');
     assert.match(shared.calls[0].prompt, /注册入口只供定位，单列不能执行/);
@@ -1578,9 +2267,9 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
       { construction: { requestedTools: ['ut'], verifyOnly: true, testTargetsFixed: true, testTargets: [registration] } });
     assert.deepEqual(fixed.ran, []);
     assert.equal(fixed.outcome.status, 'wait');
-    assert.equal(fixed.calls.length, 2);
+    assert.equal(fixed.calls.length, 3);
     assert(fixed.calls.every(call => call.label === 'work-unit-verifier'));
-    assert.match(fixed.calls[1].prompt, /原用户已限定 UT 目标，本次保留缺证/);
+    assert.match(fixed.calls[1].prompt, /原用户已限定 UT 目标/);
     assert(!fixed.calls[1].prompt.includes('上次所选操作不能执行'));
 
     room([EXPECTED], root => {
@@ -1650,9 +2339,12 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     assert(report.includes(`作者授权说明：${note.attempted}；${note.reason}`), report);
     assert(home.includes(`${note.attempted}；${note.reason}`), home);
 
-    const blocked = await verifierRound([JSON.stringify({ cannot_continue: [{ ...note, expectation: 0 }] }), COUNTER], true, {}, { construction: { requestedTools: [] } });
+    const confirmed = JSON.stringify({ results: JSON.parse(COUNTER).results.map((row: object) => ({ ...row, author_action: false })) });
+    const blocked = await verifierRound([JSON.stringify({ cannot_continue: [{ ...note, expectation: 0 }] }), confirmed], true, {},
+      { construction: { requestedTools: [] } });
     assert.equal(blocked.outcome.status, 'wait');
     assert(blocked.outcome.detail.includes(`${note.attempted}；${note.reason}`), blocked.outcome.detail);
+    assert(blocked.calls[1].prompt.includes(note.reason), 'the independent role received the applicable authority boundary');
     assert.deepEqual(blocked.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier'], 'everything else is done, so no further author round');
   },
 }, {
@@ -1764,10 +2456,12 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     const upheld = await verifierRound(['{}', PICK, judged({ defects: [DEFECT] }), dispute, PICK, judged({ open: [0] })], true, {},
       { construction: { requestedTools: ['compile'] } });
     const authors = upheld.calls.filter(call => call.label === 'work-unit-author');
-    assert.equal(authors.length, 2, upheld.calls.map(call => call.label).join(','));
+    assert(authors.slice(2).every(call => !(call.material as { quality_feedback?: QualityDefect[] }).quality_feedback?.length),
+      'the held defect stays visible in the result without dispatching the same repair');
     assert.match(upheld.calls[4].prompt, /只把序号写进 review\.open/);
     assert.deepEqual((upheld.calls[4].material as { disputed?: number[] }).disputed, [0]);
-    assert.equal(upheld.calls.length, 6, 'only held defects remain: stop without another author round');
+    assert(upheld.calls.slice(6).every(call => call.label === 'work-unit-author'),
+      'the owner decides what to do about unrelated evidence gaps');
     assert.equal(upheld.outcome.status, 'wait');
     assert(upheld.outcome.detail.includes(DEFECT.close_condition) && upheld.outcome.detail.includes('不再交回作者'), upheld.outcome.detail);
 
@@ -1845,6 +2539,143 @@ const CORRECTED: WorkUnitExpectation = { ...AS_WRITTEN, expected_result: '展开
 const CORRECTION = { ...CORRECTED, expectation: 0, source_anchor: SOURCE, reason: '首版只观察详情，遗漏用户明确要求保留的筛选。' };
 
 const correctionCases = [{
+  name: 'an early recorded verdict with a refused correction resumes the normal feedback loop',
+  async body() {
+    const config = JSON.stringify({ schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'hmos-app' } });
+    const selection = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-1')] }] });
+    const original = 'doc/features/demo-feature/testing/reports/root-1-work-unit-author-i1-self-1/ui-dump.json#/observation';
+    const oldGap = '当前候选缺确认后的状态原件定位';
+    const newGap = '当前原件只显示列表，仍缺确认后的状态';
+    const row = (status: WorkUnitEvidenceResult['status'], actual: string) => ({
+      expectation: 0, status, actual, evidence: status === 'missing_evidence' ? [] : [original],
+    });
+    const review = { coverage: { read: ['src/index.ets'], unread: [] }, defects: [], suggestions: ['另记可观察的反馈'] };
+    const correction = { ...AS_WRITTEN, expectation: 0, source_anchor: '原文中没有此锚点', reason: '试图重定位出处' };
+    const rounds = [
+      { first: row('missing_evidence', oldGap), next: [JSON.stringify({ results: [row('satisfied', '已找到当前状态原件')], review })] },
+      { first: row('missing_evidence', oldGap), next: [JSON.stringify({ results: [row('missing_evidence', newGap)], review })] },
+      { first: row('satisfied', '当前行为满足预期'), next: [] },
+      { first: row('counterexample', '当前状态与预期不同'), next: ['{}'] },
+    ];
+    for (const [index, { first, next }] of rounds.entries()) {
+      const verdict = JSON.stringify({ corrections: [correction], results: [first], review });
+      const result = await verifierRound([selection, '{}', verdict, ...(index < 2 ? [JSON.stringify({ verify: [0] })] : []), ...next], true, { 'framework.config.json': config }, {
+        promises: { items: [AS_WRITTEN], sourceText: SOURCE },
+        construction: { requestedTools: ['testing'], allowedTools: ['testing'] },
+        toolResult(unit, tool, id) {
+          counterpart(unit, id, tool.operation, 'Observed the current screen');
+          return unit.tools.get(id);
+        },
+        after(root, unit) {
+          const events = loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl'));
+          const first = events.filter(event => event.type === 'work_unit_evidence' && event.invoke_id === 'work-unit-verifier-i3');
+          assert.equal(first.length, 1);
+          const report = workUnitToolDir(root, unit.feature, unit.runId, 'review', 'work-unit-verifier-i3');
+          assert.match(fs.readFileSync(path.join(report, 'review.md'), 'utf-8'), /另记可观察的反馈/);
+        },
+      });
+      assert.deepEqual(result.ran.map(tool => tool.operation), ['testing']);
+      if (index < 2) {
+        assert.equal(result.calls[3].label, 'work-unit-author');
+        assert(result.calls[3].prompt.includes(oldGap));
+        assert.equal(result.calls[4].label, 'work-unit-verifier');
+        assert(result.calls[4].prompt.includes(original.split('#')[0]));
+        assert.match(result.calls[5].prompt, /你请求的独立核验已返回/);
+        if (index === 1) {
+          assert.equal(result.outcome.status, 'wait');
+          assert.match(result.outcome.detail, /当前原件只显示列表，仍缺确认后的状态/);
+        }
+      }
+      if (index === 0 || index === 2) assert.equal(result.outcome.status, 'complete', result.outcome.detail);
+      if (index === 2) assert.equal(result.calls.length, 3);
+      if (index === 3) {
+        assert.equal(result.calls[3].label, 'work-unit-author');
+        assert.match(result.calls[3].prompt, /当前状态与预期不同/);
+      }
+    }
+  },
+}, {
+  name: '6766f16d rejected corrections leave numbered judgments on the issued criteria',
+  body() {
+    const items = [CORRECTED, '查看摘要', '返回列表', '再次打开详情'].map(item =>
+      typeof item === 'string' ? { ...CORRECTED, action: item } : item);
+    room(items, root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const original = fact(counterpart(unit, 'observed', 'testing', '观察了详情与原筛选'));
+      const corrections = items.map((item, expectation) => ({
+        ...item, expectation, source_anchor: '原文不存在的锚点', reason: '补记原句位置',
+      }));
+      const partial = { ...proven(items[3], [original]), actual: '仅观察到详情展开', source_requirements: ['点确认后展开详情'] };
+      verified(unit, 'judged', [
+        { ...proven(items[0], [original]), status: 'counterexample', actual: '展开详情时筛选被清除' },
+        { expectation: items[1], status: 'missing_evidence', actual: '需要补摘要内容断言', evidence: [], author_action: true },
+        { ...proven(items[2], [original]), actual: '原筛选保留并返回列表' },
+        partial,
+      ], ['testing'], { session: 'independent-source', corrections });
+      const results = readWorkUnitCompletion(root, unit.feature)!.workUnitResults;
+      assert.deepEqual(results.map(item => item.status), ['counterexample', 'missing_evidence', 'satisfied', 'missing_evidence']);
+      assert.deepEqual(results.map(item => item.expectation), items);
+      assert(results[0].evidence.includes(original));
+      assert.equal(results[1].author_action, true);
+      assert(results[2].evidence.includes(original));
+      assert.match(results[3].actual, /仍缺现行用户条件：保留当前筛选/);
+    }, [], SOURCE);
+  },
+}, {
+  name: '6766f16d a readable after image alone cannot prove a rejected narrower criterion',
+  body() {
+    room([CORRECTED], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const original = counterpart(unit, 'observed', 'testing', '详情已展开', true, ['src/index.ets'], undefined, undefined, { 'screenshot.png': png });
+      const reference = `${path.posix.dirname(original)}/screenshot.png`;
+      const claim = { ...proven(CORRECTED, [reference]), actual: '详情已展开' };
+      const weaker = { ...CORRECTION, expected_result: AS_WRITTEN.expected_result, close_condition: AS_WRITTEN.close_condition,
+        source_requirements: ['点确认后展开详情'] };
+      const attempts = [
+        { name: 'fewer-conditions', correction: weaker, missing: '保留当前筛选' },
+        { name: 'fewer-conditions-with-bad-anchor', correction: { ...weaker, source_anchor: '原文不存在的锚点' }, missing: '保留当前筛选' },
+        { name: 'different-source', correction: { ...CORRECTION, source_ref: 'doc/other.md' } },
+        { name: 'unsupported-removal', correction: { ...CORRECTION, remove_model_assumptions: ['保留当前筛选'] } },
+      ];
+      for (const { name, correction, missing } of attempts) {
+        verified(unit, `judged-${name}`, [claim], ['testing'],
+          { session: 'independent-source', available: ['testing'], corrections: [correction] });
+        const result = readWorkUnitCompletion(root, unit.feature)!;
+        assert.equal(result.completionEligible, false);
+        assert.equal(result.workUnitResults[0].status, 'missing_evidence');
+        assert.deepEqual(result.workUnitResults[0].expectation, CORRECTED);
+        assert.match(result.workUnitResults[0].actual, /订正未成立，满足所依判据与现行判据不同/);
+        if (missing) assert(result.workUnitResults[0].actual.includes(`仍缺现行用户条件：${missing}`));
+      }
+      const complete = fact(counterpart(unit, 'observed-both', 'testing', '详情已展开，原筛选仍生效'));
+      verified(unit, 'recheck-issued-criterion', [{ ...proven(CORRECTED, [complete]), actual: '详情已展开，原筛选仍生效' }], ['testing'],
+        { session: 'independent-source', available: ['testing'],
+          corrections: [{ ...CORRECTION, source_anchor: '原文不存在的锚点' }] });
+      const result = readWorkUnitCompletion(root, unit.feature)!;
+      assert.equal(result.completionEligible, true);
+      assert.equal(result.workUnitResults[0].status, 'satisfied');
+      assert(result.workUnitResults[0].evidence.includes(complete));
+    }, [], SOURCE);
+  },
+}, {
+  name: '6766f16d an author citing a source conflict gets an independent correction and receives the revised criterion',
+  async body() {
+    const conflict = JSON.stringify({ cannot_continue: [{ expectation: 0, attempted: 'doc/requirement.md#当前筛选',
+      reason: '用户同一句还要求保留当前筛选' }] });
+    const narrowed = JSON.stringify({ corrections: [CORRECTION], tools: [] });
+    const failure = JSON.stringify({ results: [{ expectation: 0, status: 'counterexample', actual: '保留筛选逻辑被关闭',
+      evidence: ['src/index.ets#L2'], source_requirements: ['保留当前筛选'] }] });
+    const tested = await verifierRound([conflict, narrowed, failure], true,
+      { 'src/index.ets': 'export const detailsVisible = true;\nexport const retainsFilter = false;\n' }, {
+        promises: { items: [AS_WRITTEN], sourceText: SOURCE }, construction: { requestedTools: [] },
+      });
+    assert.match(tested.calls[1].prompt, /doc\/requirement.md#当前筛选/);
+    assert.match(tested.calls[1].prompt, /沿原编号订正，或引用来源位置/);
+    const author = tested.calls.find((call, index) => index > 0 && call.label === 'work-unit-author');
+    assert.match(author?.prompt ?? '', /点确认后看见详情及筛选仍生效/);
+  },
+}, {
   name: 'a true half-quote or candidate rationale cannot weaken a source constraint already disproved on this candidate',
   body() {
     room([CORRECTED], root => {
@@ -1910,6 +2741,40 @@ const correctionCases = [{
         corrections: [{ ...CORRECTION, reason: '旧关闭条件自行要求两次确认，原句只写点确认。', remove_model_assumptions: [assumption] }] });
       assert.equal(read().completionEligible, true);
       assert.deepEqual(read().workUnitResults[0].expectation, CORRECTED);
+    }, [], SOURCE);
+  },
+}, {
+  name: '6766f16d a previously applied correction may be repeated with a satisfactory new candidate',
+  body() {
+    const misread = '先确认两次';
+    const assumption = '再次刷新页面';
+    const overclaimed = { ...CORRECTED, action: `${misread}再查看`,
+      close_condition: `${CORRECTED.close_condition}，并且${assumption}`, model_assumptions: [assumption] };
+    const correction = { ...CORRECTION, source_anchor: CORRECTED.source_requirements![0], reason: '原句没有要求二次确认或刷新',
+      misread_condition: misread, remove_model_assumptions: [assumption] };
+    room([overclaimed], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      const first = fact(counterpart(unit, 'first-candidate', 'testing', '详情已展开，筛选被清空'));
+      verified(unit, 'corrected-but-failing', [
+        { ...proven(overclaimed, [first]), status: 'counterexample', actual: '展开详情时筛选被清除' },
+      ], ['testing'], { session: 'independent-source', available: ['testing'], corrections: [correction] });
+      assert.deepEqual(read().workUnitResults[0].expectation, CORRECTED);
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      const firstCandidate = read().candidateSha256;
+
+      write(path.join(root, 'src/index.ets'), 'export const retainsFilter = true;\n');
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
+      const next = counterpart(unit, 'fixed-candidate', 'testing', '详情已展开，原筛选仍生效', true, ['src/index.ets'],
+        undefined, undefined, { 'screenshot.png': png });
+      const screenshot = `${path.posix.dirname(next)}/screenshot.png`;
+      verified(unit, 'replayed-correction', [{ ...proven(CORRECTED, [screenshot]), actual: '详情已展开，原筛选仍生效' }], ['testing'],
+        { session: 'independent-source', available: ['testing'], corrections: [correction] });
+      const result = read();
+      assert.notEqual(result.candidateSha256, firstCandidate);
+      assert.equal(result.workUnitResults[0].status, 'satisfied');
+      assert(result.workUnitResults[0].evidence.includes(screenshot));
+      assert(result.completionEligible);
     }, [], SOURCE);
   },
 }, {
@@ -2009,7 +2874,7 @@ const correctionCases = [{
     assert.equal(round.ran.length, 0);
   },
 }, {
-  name: 'a final evidence gap replaces only same-cycle provisional satisfaction',
+  name: 'an explicit current evidence gap withdraws satisfaction while unrelated or unsupported judgments retain their status',
   body() {
     const settled = { ...AS_WRITTEN, action: '返回列表' };
     const contrary = { ...AS_WRITTEN, action: '选择列表项' };
@@ -2033,7 +2898,7 @@ const correctionCases = [{
         { ...grounded(unreadable, '无法读回的新判断'), evidence: ['src/index.ets#L999'] },
       ], [], { session });
       assert.deepEqual(read().map(row => [row.status, row.actual]), [
-        ['missing_evidence', '缺当前设备状态'], ['satisfied', '此前正式看到列表'],
+        ['missing_evidence', '缺当前设备状态'], ['missing_evidence', '缺当前设备状态'],
         ['counterexample', '源码证明反例'], ['satisfied', '已定位的源码依据'],
       ]);
     }, [], SOURCE);
@@ -2068,8 +2933,7 @@ const correctionCases = [{
       };
       const finishB = () => {
         const bObservation = fact(counterpart(unit, 'candidate-b-ut', 'ut', 'unchanged module observed'));
-        verified(unit, 'candidate-b-final', [AS_WRITTEN, outsideSelection].map(expectation =>
-          ({ ...proven(expectation, [bObservation]), required_tools: ['candidate-b-ut'] })), [], { session });
+        verified(unit, 'candidate-b-final', [AS_WRITTEN, outsideSelection].map(expectation => proven(expectation, [bObservation])), [], { session });
         assert(read().workUnitResults[0].evidence.includes(bObservation), 'B genuinely finalizes on its own signed tool original');
         write(filename, original);
         assert(workUnitToolCurrent(root, resolveProbeFrameworkRoot(root), unit.tools.get('candidate-b-ut')!), 'B UT only bound the unchanged module');
@@ -2086,7 +2950,7 @@ const correctionCases = [{
         const current = read();
         assert.equal(current.candidateSha256, candidateA);
         assert.deepEqual(current.workUnitResults.map(row => row.status), [
-          'missing_evidence', 'satisfied', hasBProof ? 'satisfied' : 'missing_evidence',
+          'missing_evidence', 'satisfied', hasBProof && operation !== 'testing' ? 'satisfied' : 'missing_evidence',
         ], draft);
         assert(current.reasons.some(reason => reason.includes(`缺当前候选的 ${operation} 实际检查`)), draft);
         assert.equal(current.verificationComplete, false);
@@ -2108,7 +2972,9 @@ const correctionCases = [{
       pending(true);
 
       const actualA = fact(counterpart(unit, 'candidate-a-actual', operation, 'current observation for A'));
-      verified(unit, 'candidate-a-final', [{ ...proven(AS_WRITTEN, [actualA]), required_tools: ['candidate-a-actual'] }], [...required], scope);
+      const final = [proven(AS_WRITTEN, [actualA]), ...(operation === 'testing' ? [proven(outsideSelection, [actualA])] : [])];
+      verified(unit, 'candidate-a-final', final, [...required], { ...scope, expected: final.map(row => row.expectation),
+        expectationNumbers: operation === 'testing' ? [0, 2] : [0] });
       assert.deepEqual(read().workUnitResults.map(row => row.status), ['satisfied', 'satisfied', 'satisfied'], draft);
       assert.equal(read().verificationComplete, true);
       assert.equal(read().completionEligible, true);
@@ -2203,7 +3069,7 @@ const correctionCases = [{
       });
       const read = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0];
       const claim = (reference: string[], status: WorkUnitEvidenceResult['status'] = 'counterexample'): WorkUnitEvidenceResult => ({
-        ...proven(promise, reference), status, actual: '控件树可确认首页，入口按钮在此状态未出现', required_tools: [id],
+        ...proven(promise, reference), status, actual: '控件树可确认首页，入口按钮在此状态未出现',
       });
       for (const [number, reference] of [`${screenshot}#TC-2`, `${dir}/case-2/failures/current.png`,
         `${caseDir}/failures/mismatched.png`, `${caseDir}/failures/current.json#L1`].entries()) {
@@ -2217,7 +3083,7 @@ const correctionCases = [{
         checks: original => [{ id: 'request_device_native', status: 'FAIL', affected_files: [original] }],
       });
       verified(unit, 'unknown-screen-verdict', [{
-        ...claim([fact(unknown, title)], 'missing_evidence'), required_tools: ['unknown-screen'],
+        ...claim([fact(unknown, title)], 'missing_evidence'),
         actual: '实际看到了其他画面，尚无法确认到达首页',
       }]);
       assert.equal(read().status, 'missing_evidence');
@@ -2249,7 +3115,7 @@ const correctionCases = [{
   async body() {
     const missing = (actual: string, author_action: boolean) => JSON.stringify({ results: [{ expectation: 0, status: 'missing_evidence',
       actual, evidence: [], author_action }] });
-    const cannot = JSON.stringify({ cannot_continue: [{ expectation: 0, attempted: '向机房请求设备', reason: '当前没有获准的设备' }] });
+    const cannot = JSON.stringify({ verify: [0], cannot_continue: [{ expectation: 0, attempted: '向机房请求设备', reason: '当前没有获准的设备' }] });
     const pending = ['{}', missing('筛选未保留，且缺设备取图', true), cannot];
     const options = { promises: { items: [CORRECTED], sourceText: SOURCE }, construction: { requestedTools: [] } };
     const round = await verifierRound([...pending, missing('筛选未保留，继续核对并修正筛选逻辑', true)], true, {}, options);
@@ -2257,8 +3123,9 @@ const correctionCases = [{
     assert.match(round.calls[3].prompt, /向机房请求设备/);
     assert.equal(round.calls[4].label, 'work-unit-author');
     assert.equal((round.calls[4].material as { feedback: WorkUnitEvidenceResult[] }).feedback[0].actual, '筛选未保留，继续核对并修正筛选逻辑');
-    const blocked = await verifierRound([...pending, missing('只缺设备，由机房提供后继续取当前界面', false)], true, {}, options);
-    assert.equal(blocked.calls.length, 4);
+    const limitation = missing('只缺设备，由机房提供后继续取当前界面', false);
+    const blocked = await verifierRound([...pending, limitation, '{}', limitation], true, {}, options);
+    assert.match(blocked.calls[4].prompt, /由机房提供后继续取当前界面/);
     assert.match(blocked.outcome.detail, /由机房提供后继续取当前界面/);
   },
 }];

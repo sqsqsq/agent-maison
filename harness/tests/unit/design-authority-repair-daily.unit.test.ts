@@ -26,7 +26,10 @@ import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { blueprintRefAddress } from '../../scripts/utils/change-unit-model';
 import { blueprintReviewPath, loadBlueprintReviewSource } from '../../scripts/utils/blueprint-review-materialization';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentComparisonMaterial, independentExpectationsInstruction,
-  independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
+  independentRequestSources, isRelatedUserContinuation, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
+import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
+import { initialDesignRequestOptions, projectInitialDesignDelivery, readInitialDesignSource, writeInitialDesignGoalReport } from '../../scripts/utils/initial-design-delivery';
+import { readScopeUserControlSource } from '../../scripts/utils/execution-scope';
 
 type Json = Record<string, any>;
 const FRAMEWORK = path.resolve(__dirname, '../../..'), BLUEPRINT = 'ledger-app-blueprint';
@@ -113,6 +116,140 @@ const cases: Array<{ name: string; run: () => Promise<void> }> = [
         'an unverified technical edit or false design promise cannot replace the original user expectation');
       fs.writeFileSync(absolute, '提交后保持旧余额，重启后显示新余额。');
       assert.equal(readIndependentRequestExpectations(root, manifest), undefined, 'changed original bytes invalidate independent expectations');
+    }),
+  },
+
+  {
+    name: 'a verified related user follow-up narrows one numbered criterion without replacing its original source or the other criterion',
+    run: () => withProject((root) => {
+      const original = '面板打开后保留筛选项，面板位于内容区一侧。关闭说明后仍可检索。';
+      const common = '保留筛选项';
+      const { manifest, record } = independentRun(root, original, []);
+      const priorHome = process.env.CLAUDE_CONFIG_DIR;
+      const home = path.join(root, '.native');
+      process.env.CLAUDE_CONFIG_DIR = home;
+      try {
+        const sourceFile = (session: string) => path.join(home, 'projects', 'example', `${session}.jsonl`);
+        const session = 'aaaaaaaa-1111-4444-8888-bbbbbbbbbbbb';
+        const native = sourceFile(session);
+        const user = (id: string, content: string, sid = session) => JSON.stringify({ type: 'user', uuid: id, sessionId: sid, cwd: root,
+          timestamp: '2026-12-13T00:00:00Z', message: { role: 'user', content } }) + '\n';
+        fs.mkdirSync(path.dirname(native), { recursive: true });
+        fs.writeFileSync(native, user('original-1', original));
+        const options = initialDesignRequestOptions(root, FRAMEWORK, manifest);
+        assert(!prepareDesignRequest({ ...options, sessionRef: `${native}#original-1` }).originGap);
+        const sources = independentRequestSources(root, manifest);
+        const source = sources.find(item => item.text === original)!.source_ref;
+        const panel = { source_ref: source, initial_state: '有筛选项', action: '打开面板', expected_result: '面板位于左侧或右侧，筛选项保留',
+          close_condition: '面板完全位于任一侧，且筛选项保持原样', source_requirements: [common] };
+        const search = { source_ref: source, initial_state: '说明已打开', action: '关闭说明', expected_result: '仍可检索',
+          close_condition: '关闭后实际执行检索' };
+        const instruction = independentExpectationsInstruction(sources);
+        assert.match(instruction, /至少一支完整读法[\s\S]*只排除一支且其余仍缺证/u);
+        const initial = record(REQUEST_EXPECTATIONS_PHASE, 'issued', [instruction], { items: [panel, search],
+          interpretations: ['原文只要求位于一侧，暂按左侧安排，右侧仍可兑现。'] });
+        const first = independentComparisonMaterial(root, manifest, readIndependentRequestExpectations(root, manifest)!)!;
+        assert.match(first.instruction, /共同条件和至少一支完整读法/u);
+        const ruling = '更正原请求 original-1，面板只放在内容区右侧。';
+        const update = { ...panel, expectation: 0, source_ref: `native:${session}#ruling`, source_anchor: '面板只放在内容区右侧',
+          reason: '真实用户裁决了位置', expected_result: '面板位于右侧，筛选项保留', close_condition: '面板完全位于右侧，且筛选项保持原样' };
+        // Even after that exact wording later arrives, a pre-existing handback had no authority to cite it.
+        const findings = [{ expectation: 0, design_ref: 'blueprint:' + BLUEPRINT, difference: '先前的位置缺口', close_condition: '关闭已有位置缺口' },
+          { expectation: 1, design_ref: 'blueprint:' + BLUEPRINT, difference: '关闭说明后的检索仍待对照', close_condition: '关闭后检索' }];
+        record(DESIGN_COMPARISON_PHASE, 'prior', [first.instruction, first.basis], { findings, ownership: [], corrections: [update] });
+        fs.appendFileSync(native, user('continue-1', '继续原请求 original-1。') + user('unrelated', '另一个新任务的面板放在底部。'));
+        assert.deepEqual(independentRequestSources(root, manifest), sources);
+        assert.deepEqual(readIndependentDesignComparison(root, manifest)?.corrections, []);
+        const otherSession = 'cccccccc-1111-4444-8888-dddddddddddd';
+        fs.writeFileSync(sourceFile(otherSession), user('outsider', ruling, otherSession));
+        fs.appendFileSync(native, user('ruling', ruling));
+        const intake = readInitialDesignSource(root, FRAMEWORK, manifest)?.intake;
+        const nativeControl = (file: string, id: string) => readScopeUserControlSource({ feature: manifest.feature, run_id: manifest.run_id,
+          session_ref: `${file}#${id}` }, { projectRoot: root, feature: manifest.feature, runId: manifest.run_id });
+        assert.equal(isRelatedUserContinuation(intake, nativeControl(sourceFile(otherSession), 'outsider')), false);
+        assert.equal(isRelatedUserContinuation(intake, nativeControl(native, 'continue-1')), false);
+        assert.equal(isRelatedUserContinuation(intake, nativeControl(native, 'ruling')), true);
+        const refreshed = readIndependentRequestExpectations(root, manifest)!;
+        assert.equal(refreshed.invokeId, initial);
+        assert.deepEqual(refreshed.items, [panel, search]);
+        assert.deepEqual(refreshed.pendingUserSources, [update.source_ref]);
+        const waiting = readIndependentDesignComparison(root, manifest)!;
+        assert.deepEqual(waiting.pendingUserSources, [update.source_ref]);
+        assert.deepEqual(waiting.corrections, []);
+
+        const next = independentComparisonMaterial(root, manifest, refreshed)!;
+        const impact = { source_ref: update.source_ref, affected_expectations: [0] };
+        record(DESIGN_COMPARISON_PHASE, 'weakened', [next.instruction, next.basis], { findings: [], ownership: [],
+          corrections: [{ ...update, source_requirements: [], close_condition: '只检查位置' }],
+          continuation_impacts: [{ ...impact, affected_expectations: [] }] });
+        assert.deepEqual(readIndependentDesignComparison(root, manifest)?.pendingUserSources, [update.source_ref], 'dropping a common condition does not consume the ruling');
+        assert.equal(readIndependentDesignComparison(root, manifest)?.continuationImpacts, undefined);
+        assert.match(readIndependentDesignComparison(root, manifest)!.correctionProblems!.join('\n'), /预期 0[\s\S]*漏列仍有效的用户条件 保留筛选项/u);
+        record(DESIGN_COMPARISON_PHASE, 'omitted', [next.instruction, next.basis], { findings: [], ownership: [] });
+        assert.deepEqual(readIndependentDesignComparison(root, manifest)?.pendingUserSources, [update.source_ref]);
+        record(DESIGN_COMPARISON_PHASE, 'read-ruling', [next.instruction, next.basis], { findings: [], ownership: [], corrections: [update],
+          continuation_impacts: [impact] });
+        const comparison = readIndependentDesignComparison(root, manifest)!;
+        assert.equal(comparison.pendingUserSources, undefined);
+        assert.deepEqual(comparison.corrections, [{ ...update, fromContinuation: true, introducedUserConditions: [update.source_anchor] }]);
+        assert.deepEqual(comparison.continuationImpacts, [impact]);
+        assert(!comparison.findings.some(finding => finding.difference === findings[0].difference));
+        assert(comparison.findings.some(finding => finding.difference === findings[1].difference));
+        assert.deepEqual(readIndependentRequestExpectations(root, manifest)?.items[1], search);
+        const later = { ...update, source_ref: `native:${session}#updated-ruling`, source_anchor: '面板改放内容区左侧',
+          expected_result: '面板位于左侧，筛选保留', close_condition: '面板完整位于左侧，且筛选项保持原样' };
+        record(DESIGN_COMPARISON_PHASE, 'early-new-ruling', [next.instruction, next.basis], { findings: [], ownership: [], corrections: [later] });
+        fs.appendFileSync(native, user('updated-ruling', `更正原请求 original-1，${later.source_anchor}。`));
+        const asOfRuling = independentComparisonMaterial(root, manifest, readIndependentRequestExpectations(root, manifest)!, comparison.corrections)!;
+        record(DESIGN_COMPARISON_PHASE, 'both-rulings', [asOfRuling.instruction, asOfRuling.basis], { findings: [], ownership: [],
+          corrections: [update, later] });
+        const refusedPair = readIndependentDesignComparison(root, manifest)!;
+        assert.deepEqual(refusedPair.pendingUserSources, [later.source_ref]);
+        assert.equal(refusedPair.correctionProblems?.length, 1);
+        assert.match(refusedPair.correctionProblems![0], /#updated-ruling[\s\S]*重复订正/u);
+        record(DESIGN_COMPARISON_PHASE, 'current-ruling', [asOfRuling.instruction, asOfRuling.basis], { findings: [], ownership: [], corrections: [later] });
+        record(DESIGN_COMPARISON_PHASE, 'replayed-ruling', [asOfRuling.instruction, asOfRuling.basis], { findings: [], ownership: [],
+          corrections: [{ ...later, reason: '重复上次已采信的裁决及其条件' }] });
+        record(DESIGN_COMPARISON_PHASE, 'changed-old-ruling', [asOfRuling.instruction, asOfRuling.basis], { findings: [], ownership: [],
+          corrections: [{ ...update, expected_result: '仍只采用先前的右侧选择' }] });
+        const updated = readIndependentDesignComparison(root, manifest)!;
+        assert.equal(updated.pendingUserSources, undefined);
+        assert.equal(updated.correctionProblems, undefined);
+        assert.deepEqual(updated.corrections?.map(item => item.source_ref), [update.source_ref, later.source_ref]);
+        assert.deepEqual(updated.corrections?.[1].supersededUserConditions, [update.source_anchor]);
+
+        const unchanged = { source_ref: `native:${session}#keep-going`, affected_expectations: [] };
+        const continuation = '继续做保留筛选项吧。';
+        fs.appendFileSync(native, user('keep-going', continuation));
+        const report = () => {
+          const delivery = projectInitialDesignDelivery({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest });
+          const directory = path.resolve(root, manifest.report_dir);
+          writeInitialDesignGoalReport(root, directory, delivery);
+          return fs.readFileSync(path.join(directory, 'goal-report.md'), 'utf8');
+        };
+        const confirmation = `独立设计对照确认后续消息不影响任何承诺。消息位置 \`${unchanged.source_ref}\`。`;
+        const afterContinue = readIndependentRequestExpectations(root, manifest)!;
+        assert(afterContinue.sources.some(item => item.source_ref === unchanged.source_ref));
+        record(DESIGN_COMPARISON_PHASE, 'unissued-impact', [asOfRuling.instruction, asOfRuling.basis],
+          { findings: [], ownership: [], continuation_impacts: [unchanged] });
+        assert(!readIndependentDesignComparison(root, manifest)?.continuationImpacts?.some(item => item.source_ref === unchanged.source_ref));
+        assert(!report().includes(confirmation));
+        const compared = independentComparisonMaterial(root, manifest, afterContinue, updated.corrections)!;
+        record(DESIGN_COMPARISON_PHASE, 'no-change', [compared.instruction, compared.basis],
+          { findings: [], ownership: [], continuation_impacts: [unchanged] });
+        assert(readIndependentDesignComparison(root, manifest)?.continuationImpacts?.some(item => item.source_ref === unchanged.source_ref));
+        const visible = report();
+        assert(visible.includes(confirmation));
+        assert(!visible.includes(continuation));
+        assert(!visible.includes(`消息位置 \`${impact.source_ref}\`。`));
+        record(DESIGN_COMPARISON_PHASE, 'inconsistent-impact', [compared.instruction, compared.basis], {
+          findings: [{ ...findings[1], difference: '还有无法对应受影响编号的新要求' }], ownership: [], continuation_impacts: [unchanged],
+        });
+        assert(!readIndependentDesignComparison(root, manifest)?.continuationImpacts?.some(item => item.source_ref === unchanged.source_ref));
+        assert(!report().includes(confirmation));
+      } finally {
+        if (priorHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorHome;
+      }
     }),
   },
 

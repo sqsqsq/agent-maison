@@ -118,10 +118,11 @@ function excerptOf(raw: unknown, fallback: string): string {
 
 function classifyDeepSeekTerminalEnvelope(record: Record<string, unknown> | null): CodexTerminalLineClassification {
   if (record?.type === 'error') return { kind: 'failed', excerpt: excerptOf(record.message, 'DSH error') };
-  if (record?.type !== 'status' || record.phase !== 'turn_end') return { kind: 'other' };
+  // DSH can finish several root turns while native subagents are still active.
+  if (record?.type !== 'final' || typeof record.sessionId !== 'string' || typeof record.text !== 'string') return { kind: 'other' };
   const reason = record.reason as { kind?: unknown } | undefined;
   if (reason?.kind === 'completed') return { kind: 'completed' };
-  if (reason?.kind === 'error') return { kind: 'failed', excerpt: excerptOf(reason, 'DSH turn failed') };
+  if (reason?.kind === 'error') return { kind: 'failed', excerpt: excerptOf(reason, 'DSH run failed') };
   return { kind: 'other' };
 }
 

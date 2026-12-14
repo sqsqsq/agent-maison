@@ -7,12 +7,12 @@ import type { GoalRunEvent } from './goal-runner-phase';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { featurePhaseReportsDir, loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
-import { dispatchRequestTargetProbe } from '../../capability-registry';
+import { dispatchRequestTargetProbe, readRequestDeviceResetIdentity } from '../../capability-registry';
 import { createChildSettleWaiter, killProcessTree, spawnHeadlessChild } from './agent-invoke';
 import { defaultProcessProbe } from './device-session';
 import { classifyGuardianBinding, identifyWithRetry, pidExists, type GuardianBoundRecord } from './goal-containment-reconcile';
 import { readRequestExecutionInputs, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
-import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type RequestDeviceCase } from './derived-hylyre-plan';
+import { extractDerivedPlanCases, lintDerivedHylyrePlanSteps, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type HylyreResetIdentity, type RequestDeviceCase } from './derived-hylyre-plan';
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
 import type { CheckResult } from './types';
@@ -25,7 +25,7 @@ export interface WorkUnitToolOperation {
   test_targets?: string[];
   test_plan?: string;
   cases?: string;
-  /** Cases the independent verifier wrote; the runner renders the provider's plan from them. */
+  /** Cases selected for formal execution; the runner renders the provider's plan from them. */
   device_plan?: RequestDeviceCase[];
 }
 export interface WorkUnitToolObservation {
@@ -57,6 +57,7 @@ interface Input {
   candidateInputs?: readonly string[];
   invokeId: string;
   tool: WorkUnitToolOperation;
+  compileForTesting?: boolean;
   deadline?: string;
   signal?: AbortSignal;
   retryAfter?: string;
@@ -318,19 +319,23 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const unsourced = (report.checks?.find(check => check.id === 'request_expectation_source')?.structured as { missing_sources?: string[] } | undefined)?.missing_sources ?? [];
   const notes = [subject.tests.length ? `目标 ${subject.tests.join('、')}` : '', untested.length ? `本次未测 ${untested.join('、')}` : '',
     unsourced.length ? `缺来源断言（导航）${unsourced.join('、')}` : '', ...unlinked].filter(Boolean);
-  const ran = counts ? `本次 ${Number(counts[1]) - Number(counts[2])}/${counts[1]} 通过` : assertion?.details;
+  const ran = counts ? `本次 ${Number(counts[1]) - Number(counts[2])}/${counts[1]}`
+    + (operation === 'testing' ? ' 例完成原生步骤并取得末屏控件树。按逐例原件判断业务结果。' : ' 通过') : assertion?.details;
   if (!successful) notes.push(...toolRecoveryLines(report.checks ?? [], operation));
+  const executionDetail = ran ?? (compileFailures || (operation === 'compile' && report.execution?.exitCode
+    ? `编译退出码 ${report.execution.exitCode}` : '已执行'));
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
-    detail: `${operation} ${executed ? ran ?? (compileFailures || '已执行') : `缺完整或当前可比的真实执行${blocking ? `：${blocking}` : ''}`}${notes.map(note => `；${note}`).join('')}；原件 ${reference}`,
+    detail: `${operation} ${executed ? executionDetail : `缺完整或当前可比的真实执行${blocking ? `：${blocking}` : ''}`}${notes.map(note => `；${note}`).join('')}；原件 ${reference}`,
     evidence, ...(reachedTests ? { observations: originals } : {}) };
 }
 
-/**
- * Why a selected tool would run empty or be refused before it starts. The runner returns these to the verifier
- * that chose the tool (plan 0dad87e7 §4.2, §5), never to the product author.
- */
+const restrictedDeviceStep = (step: Record<string, unknown>) => 'clear_app' in step || 'uninstall' in step || 'shell' in step
+  || /^(?:clear_app|uninstall|shell)$/i.test(String((step.action as { type?: unknown } | undefined)?.type ?? ''));
+const restrictedDeviceDetail = '设备操作涉及清除数据、卸载或 shell，需要走具备明确授权的设备操作入口。';
+
+/** Validate the complete plan the tool will sign and execute. */
 export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToolOperation,
-  frameworkRoot?: string, canTest?: (file: string) => boolean): string[] {
+  frameworkRoot?: string, canTest?: (file: string) => boolean, installedBundle?: string | null): string[] {
   if (tool.operation === 'ut') {
     const tests = tool.test_targets ?? [];
     if (!tests.length) return ['ut 没有 test_targets：请选择本工作单元实际可执行的单测文件。'];
@@ -359,10 +364,61 @@ export function workUnitSelectionProblems(projectRoot: string, tool: WorkUnitToo
   if (tool.device_plan?.length && rows.length !== tool.device_plan.length) return ['用例 id 须形如 TC-1，且每条用例都要有 id。'];
   const sensitive = rows.filter(row => {
     const steps = parsePlannedStepsFromCell(row.steps_raw);
-    return steps.ok && steps.steps.some(step => 'clear_app' in step || 'uninstall' in step || 'shell' in step
-      || /^(?:clear_app|uninstall|shell)$/.test(String((step.action as { type?: unknown } | undefined)?.type ?? '')));
-  }).map(row => `${row.tc_id}：设备操作涉及清除数据、卸载或 shell，需要走具备明确授权的设备操作入口。`);
-  return [...requestDevicePlanProblems(plan), ...sensitive];
+    return steps.ok && steps.steps.some(restrictedDeviceStep);
+  }).map(row => `${row.tc_id}：${restrictedDeviceDetail}`);
+  return [...requestDevicePlanProblems(plan, () => frameworkRoot ? readRequestDeviceResetIdentity(projectRoot, frameworkRoot, installedBundle) : null), ...sensitive];
+}
+
+/** Only a generated inline plan without a separately bound plan or case list can be trimmed. */
+export function independentDeviceCases(tool: WorkUnitToolOperation): RequestDeviceCase[] | undefined {
+  return tool.operation === 'testing' && !tool.test_plan && !tool.cases && tool.device_plan?.length ? tool.device_plan : undefined;
+}
+
+const crossCaseNavigation = (cases: readonly RequestDeviceCase[]) => lintDerivedHylyrePlanSteps(renderRequestDevicePlan(cases))
+  .violations.filter(issue => issue.rule_id === 'NAV-003');
+
+/** Check all known problems per case before signing the individually executable subset. */
+export function prepareWorkUnitSelection(projectRoot: string, tool: WorkUnitToolOperation,
+  frameworkRoot: string, canTest?: (file: string) => boolean, installedBundle?: string | null):
+  { runnable?: WorkUnitToolOperation; problems: string[] } {
+  const cases = tool.operation === 'testing' ? tool.device_plan : undefined;
+  if (!cases?.length) {
+    const problems = workUnitSelectionProblems(projectRoot, tool, frameworkRoot, canTest, installedBundle);
+    return { runnable: problems.length ? undefined : tool, problems };
+  }
+  const ids = new Set<string>();
+  const duplicates = new Set<string>();
+  const runnable: RequestDeviceCase[] = [];
+  const problems: string[] = [];
+  const crossCaseProblems = cases.length > 1 ? crossCaseNavigation(cases) : [];
+  let identity: HylyreResetIdentity | null | undefined;
+  const resetIdentity = () => {
+    if (identity === undefined) identity = readRequestDeviceResetIdentity(projectRoot, frameworkRoot, installedBundle);
+    return identity;
+  };
+  for (const [index, item] of cases.entries()) {
+    const plan = renderRequestDevicePlan([item]);
+    const id = extractDerivedPlanCases(plan)[0]?.tc_id;
+    const label = item.id || `第 ${index + 1} 例`;
+    if (id && ids.has(id)) duplicates.add(id);
+    if (id) ids.add(id);
+    const issues = id ? [] : ['用例 id 须形如 TC-1，且每条用例都要有 id。'];
+    // An invalid label must not hide errors in this case's steps. This temporary ID is never signed.
+    const lintPlan = id ? plan : renderRequestDevicePlan([{ ...item, id: 'TC-1' }]);
+    issues.push(...requestDevicePlanProblems(lintPlan, resetIdentity).map(detail => id ? detail : detail.replace(/TC-1\b/g, () => label)));
+    if (item.steps.some(step => {
+      const parsed = parsePlannedStepsFromCell(typeof step === 'string' ? step : JSON.stringify(step) ?? '');
+      return parsed.ok && parsed.steps.some(restrictedDeviceStep);
+    })) issues.push(restrictedDeviceDetail);
+    issues.push(...crossCaseProblems.filter(issue => issue.tc_id === id).map(issue => issue.message));
+    const previous = runnable.at(-1);
+    if (!issues.length && previous) issues.push(...crossCaseNavigation([previous, item]).map(issue => issue.message));
+    if (issues.length) problems.push(`${label}：${issues.join('；')}`);
+    else runnable.push(item);
+  }
+  if (duplicates.size) return { problems: [`用例编号重复：${[...duplicates].join('、')}`, ...problems] };
+  if (problems.length && !independentDeviceCases(tool)) return { problems };
+  return { runnable: runnable.length ? { ...tool, device_plan: runnable } : undefined, problems };
 }
 
 export function workUnitToolCurrent(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation, includeObservations = true): boolean {
@@ -489,13 +545,15 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
         && stableStringify(recorded.source_install_target) === stableStringify(input.sourceInstallTarget)
         && stableStringify(recorded.targets) === stableStringify(scopedTargets)
         && stableStringify(recorded.tests) === stableStringify(input.tool.test_targets ?? [])
-        && stableStringify(recorded.selection) === stableStringify(input.tool);
+        && (operation === 'compile' || stableStringify(recorded.selection) === stableStringify(input.tool));
     };
     if (!pending) {
       if (prior && !prior.executed && !retry && !last.interrupted && history.some(start => start.type === 'harness_start'
         && start.invoke_id === last.invoke_id && matchesSelection(start))) return prior;
       const matching = [...history].reverse().find(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
         && event.work_unit_tool_result?.executed && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
+        && (!input.compileForTesting || !event.work_unit_tool_result.successful || event.work_unit_tool_result.binding?.artifacts?.length
+          || previous.includes(event))
         && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
       const original = matching?.work_unit_tool_result;
       if (original) return original;
@@ -537,7 +595,7 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
     }
     if (operation === 'testing') {
       if (!bound) throw new Error('设备实际执行需要当前原请求和候选包绑定。');
-      const problems = workUnitSelectionProblems(projectRoot, input.tool);
+      const problems = workUnitSelectionProblems(projectRoot, input.tool, frameworkRoot, undefined, input.installedTarget?.bundle);
       if (problems.length) throw new Error(problems.join('；'));
       const testPlan = input.tool.device_plan?.length ? path.join(dir, 'independent-test-plan.md')
         : realProjectPath(projectRoot, input.tool.test_plan!, 'independent device test plan');

@@ -591,6 +591,100 @@ function initialMachinePreparation(): void {
   }
 }
 
+async function recoverConstructionProjection(mode: 'repair' | 'unchanged' | 'unrelated-error'): Promise<void> {
+  const f = fixture();
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, '.trust');
+  const feature = 'ledger-app-blueprint';
+  const userRequest = '按已有账目蓝图交付账目重新打开功能，读回保存值。';
+  const phases: string[] = [];
+  const native = 'fixture-original-construction-owner';
+  let recoveryTurns = 0;
+  try {
+    clearFrameworkConfigCache();
+    removeCanonicalUnitDirectories(f.root, feature);
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'construction-projection', adapter: 'codex',
+      requirement: userRequest, requirement_source_files: ['requirements/ledger.md'],
+      initial_design: { completion_target: 'feature', requested_results: [userRequest], requested_phases: [] },
+    }, { projectRoot: f.root });
+    const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
+    const blueprint = read(f.blueprintFile);
+    bindOriginalFixtureSources(blueprint, prepareDesignRequest(initialDesignRequestOptions(f.root, frameworkRoot, manifest)));
+    write(f.blueprintFile, blueprint);
+    const ready = readInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest });
+    assert.equal(ready.kind, 'construction', ready.issues.join('\n'));
+    assert(ready.request && ready.request.frame !== 'small' && ready.request.frame !== 'trivial');
+    const declared = (blueprint.design_views as Document[]).flatMap(view => (view.nodes ?? []).map((node: Document) => ({ view, node })))
+      .find(({ node }) => node.acceptance?.criteria?.length && Array.isArray(node.acceptance.boundaries));
+    assert(declared);
+    const addedId = 'additional-boundary-node';
+    const newNode = { ...structuredClone(declared.node), node_id: addedId,
+      acceptance: { ...structuredClone(declared.node.acceptance), boundaries: null } };
+    const runtime = new GoalPhaseRuntime({
+      args: ['--project-root', f.root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', manifest.run_id, '--foreground-ok'],
+      executor: { async execute(context) {
+        phases.push(context.phase);
+        if (context.phase === 'initial-design-expectations' || context.phase === 'initial-design-comparison') {
+          return independentRepairFixture(context.phase, context.adapter);
+        }
+        const base = { phase: context.phase, exitCode: 0, stderr: '', command: 'controlled-construction-projection' };
+        if (context.phase === 'work-unit-verifier') {
+          assert.equal(mode, 'repair', 'invalid design must never reach construction verification');
+          assert.equal(recoveryTurns, 1);
+          return { ...base, status: 'waiting', stdout: '', details: '测试在修正后重新进入核验时结束。' };
+        }
+        const original = executionRequestForInvoke(context.runDir, context.attemptId);
+        assert(original);
+        capturePhaseBinding(context.runDir, original);
+        const stdout = [{ type: 'thread.started', thread_id: native },
+          { type: 'item.completed', item: { type: 'agent_message', text: '{}' } },
+          { type: 'turn.completed' }].map(line => JSON.stringify(line)).join('\n') + '\n';
+        fs.writeFileSync(path.join(context.runDir, path.dirname(original.reference.path), 'agent-events.jsonl'), stdout);
+        if (context.phase === 'work-unit-author') {
+          if (mode === 'unrelated-error') throw new Error('unrelated construction fixture failure');
+          const current = read(f.blueprintFile);
+          current.design_views.find((view: Document) => view.view_id === declared.view.view_id).nodes.push(newNode);
+          write(f.blueprintFile, current);
+        } else {
+          assert.equal(context.phase, 'initial-design-author');
+          assert.equal(context.provider_session_id, native, 'recovery must reach the original construction owner');
+          assert(++recoveryTurns <= 2, 'the unchanged conflict must reach the existing no-progress guard');
+          const view = declared.view.view_id;
+          assert(context.instruction?.includes('acceptance.boundaries 存在冲突')
+            && context.instruction.includes(`${view}/${declared.node.node_id}#acceptance.boundaries`)
+            && context.instruction.includes(`${view}/${addedId}#acceptance.boundaries`), context.instruction);
+          if (mode === 'repair') {
+            const current = read(f.blueprintFile);
+            const target = current.design_views.find((item: Document) => item.view_id === view);
+            target.nodes = target.nodes.filter((node: Document) => node.node_id !== addedId);
+            write(f.blueprintFile, current);
+          }
+        }
+        return { ...base, status: 'passed', stdout, provider_session_id: native, completion_observed: true };
+      } },
+    });
+    const run = () => withRuntimeTest({ root: f.root, ...(mode === 'unrelated-error' ? { expectedInterruption: 'unrelated construction fixture failure' } : {}) },
+      () => runtime.run());
+    if (mode === 'unrelated-error') {
+      await assert.rejects(run(), /unrelated construction fixture failure/);
+      assert(!phases.includes('initial-design-author'));
+      return;
+    }
+    assert.equal(await run(), 1);
+    const events = fixtureEvents(born.eventsPath, manifest.run_id).events();
+    assert(!events.some(event => event.type === 'run_end' && event.status === 'INTERRUPTED'));
+    assert.equal(phases.filter(phase => phase === 'work-unit-author').length, 1);
+    assert.equal(phases.at(-1), mode === 'repair' ? 'work-unit-verifier' : 'initial-design-author');
+    if (mode === 'unchanged') assert.equal(events.filter(event => event.type === 'run_end').at(-1)?.halt_reason, 'no_progress_guard');
+  } finally {
+    if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
+    clearFrameworkConfigCache();
+    assert.equal(path.dirname(fs.realpathSync(f.root)), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+}
+
 function questioningReuseProof(): void {
   const f = fixture();
   try {
@@ -1093,6 +1187,8 @@ export function getCases() { return [
   ...(['process', 'session', 'net-change', 'uncovered', 'binding-drift', 'post-handback-drift'] as const)
     .map(mode => ({ name: `opening card bound revision and author write recovery: ${mode}`, run: () => boundBlueprintWriteRecovery(mode) })),
   { name: 'initial design preparation protects bound bytes and preserves machine identity and real blockers', run: initialMachinePreparation },
+  ...(['repair', 'unchanged', 'unrelated-error'] as const)
+    .map(mode => ({ name: `a dynamic single-result construction projection handback: ${mode}`, run: () => recoverConstructionProjection(mode) })),
   { name: 'root accepts a same-revision candidate from the signed author handback', run: () => acceptSameRevisionAuthorCandidate('proven') },
   { name: 'root sends a same-revision candidate with no proven author basis back to decomposition', run: () => acceptSameRevisionAuthorCandidate('unproven') },
   { name: 'e2a4145e Q admission requires completed clean originals and unchanged author candidates', run: questioningReuseProof },

@@ -146,26 +146,36 @@ export function evaluateConsumerGolden(input: GoldenEvalInput) {
       if (!tool.evidence.some(file => file.path === report)) return [];
       const stored = JSON.parse(fs.readFileSync(realProjectPath(projectRoot, report, '真机报告'), 'utf8')) as { checks?: CheckResult[] };
       return (stored.checks ?? []).flatMap(check => {
-        const row = check.structured as { request_device_case?: { tc_id: string }; request_device_case_source?: { original: string } } | undefined;
+        const row = check.structured as { request_device_case?: { tc_id: string }; request_device_case_source?: { original: string };
+          request_device_screen_facts?: { last_action?: { step: number } } } | undefined;
         if (check.id !== 'request_device_native' || check.status !== 'PASS' || !row?.request_device_case?.tc_id) return [];
         const originals = tool.observations?.filter(file => check.affected_files?.includes(file.path)
           && tool.evidence.some(item => item.path === file.path && item.sha256 === file.sha256)
           && isInsideProjectRoot(reportDir, realProjectPath(projectRoot, file.path, '本次设备工具原件'))) ?? [];
         const original = originals.find(file => file.path === row.request_device_case_source?.original);
-        const trace = originals.find(file => path.posix.basename(file.path) === 'native-trace.json');
-        if (!original || !trace || path.posix.dirname(original.path) !== path.posix.dirname(trace.path)) return [];
+        if (!original) return [];
+        const caseDir = path.posix.dirname(original.path);
+        const loadSteps = (trace: string) => {
+          if (!originals.some(file => file.path === trace)) return;
+          const raw = JSON.parse(fs.readFileSync(realProjectPath(projectRoot, trace, '用例原生轨迹'), 'utf8'));
+          if (raw?.artifacts?.use_fakes !== false) return;
+          const checked = requireV1ForGate(raw, { frameworkRoot }).trace;
+          const batch = checked?.cases.length === 1 ? checked.cases[0].steps : undefined;
+          if (batch?.length && batch.every(step => step.device_session === true && step.outcome.status === 'passed')) return batch;
+        };
+        const after = loadSteps(`${caseDir}/native-trace.json`);
+        if (!after) return [];
+        const lastAction = row.request_device_screen_facts?.last_action;
+        const before = lastAction ? loadSteps(`${caseDir}/before-action/native-trace.json`) : [];
+        if (!before || lastAction && before.length !== Math.max(1, lastAction.step - 1)) return [];
+        const combined = [...(lastAction?.step === 1 ? [] : before), ...after].map((step, index) => ({ ...step, index }));
         const native = JSON.parse(fs.readFileSync(realProjectPath(projectRoot, original.path, '用例实际步骤'), 'utf8')) as { id?: string; steps?: unknown };
-        const rawTrace = JSON.parse(fs.readFileSync(realProjectPath(projectRoot, trace.path, '用例原生轨迹'), 'utf8'));
-        if (rawTrace?.artifacts?.use_fakes !== false) return [];
-        const checkedTrace = requireV1ForGate(rawTrace, { frameworkRoot });
-        const batch = checkedTrace.trace?.cases.length === 1 ? checkedTrace.trace.cases[0] : undefined;
-        if (native.id !== row.request_device_case.tc_id || !batch?.steps.length || !isDeepStrictEqual(native.steps, batch.steps)
-          || !batch.steps.every(step => step.device_session === true && step.outcome.status === 'passed')) return [];
-        const caseOriginals = originals.filter(file => path.posix.dirname(file.path) === path.posix.dirname(original.path));
+        if (native.id !== row.request_device_case.tc_id || !isDeepStrictEqual(native.steps, combined)) return [];
+        const caseOriginals = originals.filter(file => path.posix.dirname(file.path) === caseDir);
         const text = caseOriginals.find(file => path.posix.basename(file.path) === 'ui-texts.txt');
         const texts = text && new Set(fs.readFileSync(realProjectPath(projectRoot, text.path, '用例可见文字'), 'utf8')
           .split(/\r?\n/u).filter(line => line.includes('\t')).map(line => comparable(line.split('\t').slice(2).join('\t'))));
-        return [{ originals: caseOriginals, steps: batch.steps, texts }];
+        return [{ originals: caseOriginals, steps: combined, texts }];
       });
     });
     for (const required of contract.observations) {

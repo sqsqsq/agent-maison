@@ -354,7 +354,8 @@ export function resolveRequestSessionReference(requested?: string, projectRoot?:
   return located.file ? { sessionRef: located.file } : { gap: located.gap };
 }
 
-export function readRequestIntake(options: { projectRoot: string; frameworkRoot: string; sessionRef?: string; explicitTargets?: string[]; previous?: RequestIntake }): RequestIntake {
+export function readRequestIntake(options: { projectRoot: string; frameworkRoot: string; sessionRef?: string; explicitTargets?: string[]; previous?: RequestIntake;
+  relatedUserAllowed?: (session: { id: string; file: string }, user: { id: string; text: string }) => boolean }): RequestIntake {
   const root = fs.realpathSync(options.projectRoot);
   const location = resolveRequestSessionReference(options.sessionRef ?? options.previous?.session_ref, root);
   if (!location.sessionRef) throw new Error(location.gap);
@@ -371,7 +372,8 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     path.relative(root, realProjectPath(root, file, 'target')).replace(/\\/g, '/')))].sort();
   const relatedUsers = new Set([origin.id]);
   for (const user of allUsers) {
-    if (user.line > origin.line && refersToRequest(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), root, explicit)) {
+    if (user.line > origin.line && refersToRequest(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), root, explicit)
+      && (!options.relatedUserAllowed || options.relatedUserAllowed({ id: session.sessionId, file: session.file }, user))) {
       relatedUsers.add(user.id);
     }
   }
@@ -413,7 +415,8 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   }
   const boundary = { origin_user_id: origin.id, explanation: '已定位原始真实用户请求及其明确指向的补充', source_line: origin.line };
   let control: RequestIntake['control'] = { exempt: false, scope: 'request', excluded: [], sources: [] };
-  for (const message of allUsers.filter(message => session.userControlVerified !== false)) {
+  for (const message of allUsers.filter(message => session.userControlVerified !== false
+    && (!options.relatedUserAllowed || message.line <= origin.line || relatedUsers.has(message.id)))) {
     const change = native.userControl(message.text);
     const current = relatedUsers.has(message.id);
     if (current && change.transport) control.transport = { mode: change.transport, source: `${session.file}#${message.id}` };
@@ -584,10 +587,25 @@ export type SourceInstallTarget = InstalledVerificationTarget & { device: string
 
 const applicationScopeLabel = String.raw`(?:(?:bundle(?:[ _-]?(?:id|name))?|package[ _-]?(?:id|name))|应用包名|包名|应用标识)\s*[:=：]`;
 const deviceScopeLabel = String.raw`(?:(?:device(?:[ _-]?(?:sn|serial|id))?|serial)|设备(?:序列号|标识|编号)?|序列号)\s*[:=：]`;
-const installationDenial = /设备核验授权\s*[:：]\s*保留现有安装|保留(?:当前|现有|已装)安装|保留.{0,14}(?:已装(?:包|的|应用)|已安装(?:包|的|应用))|(?:只|仅)(?:验|核验|测试|验证)\s*(?:已装(?:包|应用|对象)|已经?安装的)|(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:覆盖安装|重新安装|重装|装机|安装|替换|换包)(?!\s*(?:UT|测试|其他|其它))|(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:操作|动|碰|连接)\s*(?:真机|设备|测试机)/iu;
+const preserveInstallation = /设备核验授权\s*[:：]\s*保留现有安装|保留(?:当前|现有|已装)安装|保留.{0,14}(?:已装(?:包|的|应用)|已安装(?:包|的|应用))|(?:只|仅)(?:验|核验|测试|验证)\s*(?:已装(?:包|应用|对象)|已经?安装的)/iu;
+const installationDenial = new RegExp(String.raw`${preserveInstallation.source}|(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:覆盖安装|重新安装|重装|装机|安装|替换|换包)(?!\s*(?:UT|测试|其他|其它))|(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:操作|动|碰|连接)\s*(?:真机|设备|测试机)`, 'iu');
+const packageInstallationAction = /覆盖安装|重新安装|替换安装|重装|装机/u;
+const installationAction = new RegExp(String.raw`${packageInstallationAction.source}|(?:动|操作|使用)\s*(?:真机|设备|测试机)`, 'u');
+const retainDeliveryInstallation = /设备核验授权\s*[:：]\s*保留现有安装|(?:保留|保持)(?:当前|现有|已装)安装|(?:保留|保持).{0,14}(?:已装包|已安装的?(?:应用(?:包)?|包)|(?:真机|设备)上已装的那份)|(?:只|仅)(?:验|核验|测试|验证)\s*已装(?:包|应用|对象)/iu;
+const deliveryDeviceAction = /(?:动|操作|使用|碰|连接)\s*(?:真机|测试机|设备(?=\s*(?:$|[，,]|等(?:待)?\s*(?:我|用户|人工))))(?!(?:上|里|中)的)/u;
+const deliveryInstallationDenial = new RegExp(String.raw`^(?:(?:本请求|本次|本轮|这次|但(?:是)?|请)\s*)*(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:${packageInstallationAction.source}|${deliveryDeviceAction.source}|(?:在|向)(?:当前|指定|这台)?(?:真机|设备|测试机)上?(?:安装|换包)|(?:安装|替换)\s*(?:(?:当前|现有|已安装的?|任何|这|该)\s*)?(?:应用(?:包)?|主包|HAP|包)(?=$|\s|(?:到|至|在)(?:真机|测试机|设备))|换包\s*$)(?!(?:上|里|中)的)`, 'iu');
+export function deliveryToolExclusions(requirement: string, intake: Pick<RequestIntake, 'control' | 'user' | 'user_control_verified'> | undefined,
+  buildsCandidate: boolean): string[] {
+  const excluded = [...intake && intake.user_control_verified !== false ? intake.control.excluded : native.userControl(requirement).excluded];
+  const clauses = buildsCandidate ? deviceAuthorityClauses(intake?.user.text ?? requirement) : [];
+  if (clauses.some(({ clause, affirmative, pending }) => pending && (packageInstallationAction.test(clause) || deliveryDeviceAction.test(clause))
+    || affirmative && clause.split(/[,，]/u).some(part => retainDeliveryInstallation.test(part) || deliveryInstallationDenial.test(part.trim())))) {
+    excluded.push('testing');
+  }
+  return excluded;
+}
 const deferredApproval = /(?:等(?:待)?|待|未|没(?:有)?|(?:须|需|要)\s*(?:先)?(?:得到|获得|拿到|收到|经|由))\s*(?:得到|获得|拿到|收到|有了|另行)?\s*(?:我(?:的)?|用户(?:的)?|人工)?\s*(?:审批|批准|确认|授权|同意)|(?:审批|批准|确认|授权|同意)(?:通过)?(?:之后|以后|后再)|(?:另行|再次)\s*(?:审批|批准|确认|授权|同意)/u;
 const deviceUt = /(?:(?:设备|真机)\s*(?:UT|单测)|安装\s*测试\s*(?:HAP|包|模块))/iu;
-const installationAction = /覆盖安装|重新安装|替换安装|重装|装机|(?:动|操作|使用)\s*(?:真机|设备|测试机)/u;
 const deviceUtDenial = /(?:只|仅)(?:许可|允许|准许|准)?\s*(?:装|安装)?\s*主\s*(?:包|应用|HAP)|(?:禁止|不得|请勿|不要|不允许|不许|无需|不必|不)\s*(?:(?:执行|运行|补跑|跑|做)\s*(?:(?:现有|任何)\s*)?(?:(?:设备|真机)\s*(?:UT|单测)|UT)|(?:安装|加装|附装)\s*(?:UT|测试\s*(?:HAP|包|模块)))/iu;
 
 function deviceAuthorityClauses(original: string) {

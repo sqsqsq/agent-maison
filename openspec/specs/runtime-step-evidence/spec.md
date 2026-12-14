@@ -19,7 +19,7 @@ Enforcement: `profiles/hmos-app/harness/providers/device-test-request.ts`, `prof
 
 ### Requirement: The device result describes the checks actually executed
 
-A named check SHALL deliver its native action and assertion results and available originals. The initiator checks layout for a standalone run. A device tool return in a managed request supplies the same originals to the independent verifier, who decides the user-visible outcome. Device, capability and framework gaps SHALL be reported separately from product findings.
+A named check SHALL deliver its native action and assertion results and available originals. The initiator checks layout for a standalone run. A device tool return in a managed request supplies the same originals to the independent verifier. The verifier SHALL distinguish executed actions and assertion results from the user-visible outcome and refer to the capture time of the relevant action. A pre-action capture MAY support a counterexample for an earlier action. Satisfaction of a visible outcome of the last action SHALL use the corresponding post-action capture. Device, capability and framework gaps SHALL be reported separately from product findings.
 
 Enforcement: `harness/scripts/utils/request-phase.ts`, `profiles/hmos-app/harness/providers/device-test-request.ts`, `harness/scripts/utils/work-unit-completion.ts`
 

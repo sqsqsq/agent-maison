@@ -7,6 +7,7 @@ import { resolveArtifactContent } from './artifact-content';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isInsideProjectRoot } from './project-relative-path';
+import { deviceTestCaseIds } from './device-test-case-kernel';
 import type { HylyreTrace, HylyreTraceCase } from '../../../profiles/hmos-app/harness/providers/device-test-run';
 import { parseHylyreTrace } from '../../../profiles/hmos-app/harness/providers/device-test-run';
 import { listExecutionKeyRuns } from '../../../profiles/hmos-app/harness/execution-key';
@@ -211,9 +212,8 @@ export function parseReportExecutionRows(reportMd: string): ReportExecutionResul
   const out: ReportExecutionResultRow[] = [];
   for (const row of table.rows) {
     const tcRaw = (iId >= 0 ? row[iId] : row[0] || '').trim();
-    const m = tcRaw.match(/TC-\d+/i);
-    if (!m) continue;
-    const tcId = m[0].toUpperCase();
+    const tcId = deviceTestCaseIds(tcRaw)[0];
+    if (!tcId) continue;
     const status = (iStatus >= 0 ? row[iStatus] : '').trim();
     const durationRaw = (iDuration >= 0 ? row[iDuration] : '').trim();
     out.push({
@@ -640,7 +640,7 @@ export function parseDerivedHylyreCaseMetas(derivedMd: string): DerivedHylyreCas
   if (fmCases) {
     for (const c of fmCases) {
       const tcId = String(c.tc_id ?? c.id ?? '').toUpperCase();
-      if (!/^TC-\d+$/.test(tcId)) continue;
+      if (deviceTestCaseIds(tcId)[0] !== tcId) continue;
       const callsRaw = c.calls;
       const calls = Array.isArray(callsRaw)
         ? callsRaw.map(String)
@@ -664,9 +664,8 @@ export function parseDerivedHylyreCaseMetas(derivedMd: string): DerivedHylyreCas
 
     for (const row of table.rows) {
       const tcRaw = (iId >= 0 ? row[iId] : row[0] || '').trim();
-      const m = tcRaw.match(/TC-\d+/i);
-      if (!m) continue;
-      const tcId = m[0].toUpperCase();
+      const tcId = deviceTestCaseIds(tcRaw)[0];
+      if (!tcId) continue;
       const existing = metas.find(x => x.tcId === tcId);
       const linkedFlow = iFlow >= 0 ? row[iFlow]?.trim() : undefined;
       const entryUi = iEntry >= 0 ? row[iEntry]?.trim() : undefined;

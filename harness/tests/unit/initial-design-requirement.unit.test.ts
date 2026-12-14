@@ -13,7 +13,7 @@ import { enumerateCanonicalChangeUnits } from '../../scripts/utils/change-unit-p
 import { BLUEPRINT_ID, withFreshCuHost } from '../utils/real-chain-host';
 import type { UnitCaseResult } from '../run-unit';
 import { seedLedgerQuestioningInput } from '../utils/initial-questioning-fixture';
-import { REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
+import { independentRequestSources, REQUEST_EXPECTATIONS_PHASE, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 import { readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { withRuntimeTest, type RuntimeTestControl } from '../utils/runtime-test-control';
 const runGoalModeSessionStep = (options: Parameters<typeof runGoalModeSessionStepUnchecked>[0], testControl: RuntimeTestControl = {}) =>
@@ -63,7 +63,7 @@ async function scenario(mode: Scenario): Promise<void> {
     const oldUnits = enumerateCanonicalChangeUnits(host.root, BLUEPRINT_ID).map(unit => ({ path: unit.canonicalPath, bytes: fs.readFileSync(unit.canonicalPath) }));
     if (mode === 'source') fs.writeFileSync(source, `${originalRequirement}\n${increment}`);
     fs.appendFileSync(native, nativeUser('ledger-correction', '更正刚才 doc/requirement.md 的原请求。' + increment));
-    const sessionRef = native + '#ledger-original';
+    const sessionRef = native + (mode === 'completed' ? '#ledger-correction' : '#ledger-original');
     const requirement = mode === 'source' ? fs.readFileSync(source, 'utf8') : increment;
     const prepared = prepareGoalModeRun({ projectRoot: host.root, frameworkRoot: host.frameworkRoot, feature: BLUEPRINT_ID, runId: `request-${mode}`,
       adapter: 'claude', requirement, sessionRef, ...(mode === 'source' ? { requirementSourceFiles: ['doc/requirement.md'] } : {}),
@@ -71,8 +71,9 @@ async function scenario(mode: Scenario): Promise<void> {
     assert(isInitialDesignManifest(prepared.manifest));
     assert.notEqual(prepared.manifest.run_id, old.run_id);
     assert.equal(prepared.manifest.successor_of, old.run_id);
-    assert(prepared.manifest.requirement!.includes(originalRequirement));
     assert(prepared.manifest.requirement!.includes(increment));
+    if (mode === 'completed') assert.equal(prepared.manifest.requirement, increment);
+    else assert(prepared.manifest.requirement!.includes(originalRequirement));
     const rows: Json[] = fs.readFileSync(path.join(prepared.runDir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     const audit = rows.find(row => row.type === 'supersede');
     assert(audit && audit.target_run_id === old.run_id);
@@ -86,6 +87,10 @@ async function scenario(mode: Scenario): Promise<void> {
     if (mode === 'completed') {
       assert.equal(currentOriginalDelivery(host.root, old).run_id, old.run_id);
       assert(!('execution_scope' in prepared.manifest), 'the new request must still go through design');
+      assert.deepEqual(prepared.manifest.initial_design.requested_results, [increment]);
+      const sources = independentRequestSources(host.root, prepared.manifest);
+      assert(sources.some(source => source.source_ref.endsWith('#ledger-correction')));
+      assert(!sources.some(source => source.source_ref.endsWith('#ledger-original')));
       assertOriginals();
       return;
     }

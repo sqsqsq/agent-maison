@@ -166,9 +166,14 @@ function conclusionLines(projectRoot: string, home: string, feature: string, com
     return fs.existsSync(target) ? `[${cell(path.basename(file))}](${homeLink(home, target)})` : cell(ref);
   };
   const quality = completion.qualityDefects ?? [];
+  const withoutScreen = completion.satisfiedWithoutPostActionScreen ?? [];
+  const counts = completion.evidenceCounts;
   return [
+    ...(counts ? [`- 独立方发起真机批次 ${counts.independentDeviceBatches} · 当前正式判定中引用作者原件的承诺 ${counts.promisesUsingAuthorOriginals} · 判词中因过期拒用的不同原件路径 ${counts.expiredOriginalsRejected}`] : []),
     ...(results.length ? ['', '| 承诺 | 结论 | 实际 | 关闭条件 | 原件 |', '|---|---|---|---|---|', ...results.map(item =>
       `| ${cell(item.expectation.source_ref)}：${cell(item.expectation.action)} → ${cell(item.expectation.expected_result)} | ${item.status} | ${cell(item.actual).slice(0, 200)} | ${cell(item.expectation.close_condition)} | ${item.evidence.map(relative).join('<br>')} |`), ''] : []),
+    ...(withoutScreen.length ? ['- 未引用动作后画面而判满足的承诺', ...withoutScreen.map(item =>
+      `  - 独立预期 ${item.expectation_number}，原件 ${item.evidence.map(relative).join('、')}`)] : []),
     `- 通读质量缺陷（未关闭）：${quality.length}，其中有具体反例 ${quality.filter(item => item.counterexample).length}；建议：${(completion.qualitySuggestions ?? []).length}`,
     ...quality.map(item => `  - ${cell(item.location)}：${cell(item.counterexample)}；关闭条件 ${cell(item.close_condition)}${item.held ? cell(HELD) : ''}`),
   ];

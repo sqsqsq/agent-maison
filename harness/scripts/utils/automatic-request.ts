@@ -12,6 +12,8 @@ import type { CurrentScopeItem } from './blueprint-requirement-traceability';
 import type { BlueprintRecord } from './component-blueprint-model';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import type { ScopeUserControlSource } from './execution-scope';
+import type { GoalRunEvent } from './goal-runner-phase';
+import { stableStringify } from './evidence-bytes';
 import type { AcceptanceSpec } from './types';
 import type { ToolSubject } from './work-unit-tools';
 import { collectRequestDeviceAcceptance } from './acceptance-layering';
@@ -30,8 +32,47 @@ export function requestTestingScope(projectRoot: string, intake: RequestIntake |
   return { excluded, items, impacts, required: !excluded && (items.length > 0 || impacts.length > 0) };
 }
 
+export function completedDesignRunEnd(events: readonly GoalRunEvent[]): GoalRunEvent | undefined {
+  return events.find(event => event.type === 'run_end' && event.status === 'COMPLETED');
+}
+
+function deliveredUserFilter(root: string, manifest: InitialDesignGoalManifest, end: GoalRunEvent, rootEvents: GoalRunEvent[],
+  controls: readonly ScopeUserControlSource[]): NonNullable<Parameters<typeof readRequestIntake>[0]['relatedUserAllowed']> {
+  let bindings: Set<string> | undefined;
+  const signedBindings = () => {
+    const { readOriginalDeliveryRuns } = require('./delivery-origin') as typeof import('./delivery-origin');
+    const { filterAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
+    const { readExecutionRequestOriginal, handbackInvocationCompleted, verifiedReadonlyReturn } =
+      require('./session-execution-handoff') as typeof import('./session-execution-handoff');
+    const deliveredAt = Date.parse(String(end.ts));
+    const sources = new Set<string>();
+    for (const run of readOriginalDeliveryRuns(root, manifest)) {
+      const events = run.manifest.run_id === manifest.run_id && run.manifest.feature === manifest.feature ? rootEvents
+        : filterAuthoritativeEvents(run.events).filter(event => Date.parse(String(event.ts)) <= deliveredAt);
+      const runDir = path.resolve(root, run.manifest.report_dir);
+      for (const event of events) {
+        if (event.type !== 'agent_invoke_end' || !event.invoke_id
+          || !['initial-design-expectations', 'initial-design-comparison', 'work-unit-verifier'].includes(event.phase ?? '')) continue;
+        const issued = readExecutionRequestOriginal(runDir, event.invoke_id, events);
+        if (!issued || issued.request.write_boundary?.executionRole !== 'verifier'
+          || !handbackInvocationCompleted(runDir, issued, event, events) || !verifiedReadonlyReturn(runDir, issued, event, events)) continue;
+        const segments = issued.request.context.workInput?.material.segments;
+        const basis = (event.phase === 'work-unit-verifier' ? segments?.at(-1) : segments?.[1]) as { user_sources?: unknown } | undefined;
+        if (Array.isArray(basis?.user_sources)) for (const item of basis.user_sources) if (typeof item === 'string') sources.add(item);
+      }
+    }
+    return sources;
+  };
+  return (session, user) => {
+    if (controls.some(control => control.session_ref === `${session.file}#${user.id}` && control.user?.text === user.text)) return true;
+    bindings ??= signedBindings();
+    const sha = 'sha256:' + crypto.createHash('sha256').update(user.text).digest('hex');
+    return bindings.has(stableStringify([`native:${session.id}#${user.id}`, sha]));
+  };
+}
+
 /** Canonical original Goal is an existing requirement source, never a second mutable request. */
-export function readDesignGoalOrigin(root: string, reference: string): { manifest: InitialDesignGoalManifest; reference: string; controls: ScopeUserControlSource[] } {
+export function readDesignGoalOrigin(root: string, reference: string) {
   root = fs.realpathSync(root);
   const file = realProjectPath(root, reference, 'original design Goal');
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -42,13 +83,17 @@ export function readDesignGoalOrigin(root: string, reference: string): { manifes
   assertGoalRunAttachable(root, manifest);
   const { loadAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
   const { readAcceptedScopeUserControlSource } = require('./execution-scope') as typeof import('./execution-scope');
-  const controls = loadAuthoritativeEvents(path.resolve(root, manifest.report_dir, 'events.jsonl')).flatMap(event => {
+  const history = loadAuthoritativeEvents(path.resolve(root, manifest.report_dir, 'events.jsonl'));
+  const delivered = completedDesignRunEnd(history);
+  const events = delivered ? history.slice(0, history.indexOf(delivered)) : history;
+  const controls = events.flatMap(event => {
     const control = (event as unknown as Record<string, unknown>).user_control;
     if (event.type !== 'run_start' || !control) return [];
     const source = readAcceptedScopeUserControlSource(control as ScopeUserControlSource, { feature: manifest.feature, runId: manifest.run_id });
     return source ? [source] : [];
   });
-  return { manifest, reference: path.relative(root, file).replace(/\\/g, '/'), controls };
+  return { manifest, reference: path.relative(root, file).replace(/\\/g, '/'), controls,
+    relatedUserAllowed: delivered ? deliveredUserFilter(root, manifest, delivered, events, controls) : undefined };
 }
 export function applyDesignGoalControl(intake: RequestIntake, controls: readonly ScopeUserControlSource[]): RequestIntake {
   const { nativeFixedScale } = require('./request-intake') as typeof import('./request-intake');
@@ -229,7 +274,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   if (location.sessionRef) try {
     intake = readonlyIntake?.session_ref === location.sessionRef ? readonlyIntake : readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: location.sessionRef,
       explicitTargets: options.targets ?? (previous?.intake_context as RequestIntake | undefined)?.explicit_targets ?? (!previous?.intake_context ? (previous?.targets as { files?: string[] } | undefined)?.files : undefined),
-      previous: previous?.intake_context as RequestIntake | undefined });
+      previous: previous?.intake_context as RequestIntake | undefined, relatedUserAllowed: origin?.relatedUserAllowed });
   } catch (error) { originGap = String(error); }
   const fallbackId = crypto.createHash('sha256').update(options.blueprintId).digest('hex').slice(0, 16);
   const requestedDir = options.reportDir ?? (existingFile ? path.relative(root, path.dirname(existingFile)) : `doc/reports/request/${origin ? 'goal-' + crypto.createHash('sha256').update(origin.reference).digest('hex').slice(0, 16) : intake ? intakeIdentity(intake) : 'unverified-' + fallbackId}/component-design`);
@@ -243,7 +288,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     if (intake && retained) {
       intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: intake.session_ref,
         explicitTargets: options.targets ?? retained.explicit_targets,
-        previous: retained });
+        previous: retained, relatedUserAllowed: origin?.relatedUserAllowed });
     }
   }
   if (!origin && typeof previous?.origin_request === 'string') origin = readDesignGoalOrigin(root, previous.origin_request);
@@ -527,8 +572,11 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   const devicePlan = selectedPlan ? subject.inputs?.find(file => /^[a-f0-9]{64}$/.test(file.sha256)
     && path.relative(selectedPlan, path.resolve(projectRoot, file.path)) === '') : undefined;
   const normalize = (files: string[]) => [...new Set(files.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, '受管专项文件')).split(path.sep).join('/')))].sort();
+  const testingInputs = operation === 'testing' ? subject.execution_inputs?.sha256 : undefined;
   const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
     && event.work_unit_tool_result?.operation === 'compile' && event.work_unit_tool_result.successful
+    && event.work_unit_tool_result.binding?.artifacts?.length
+    && (!testingInputs || event.work_unit_tool_result.binding.execution_sha256 === testingInputs)
     && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
   const compile = currentCompile?.work_unit_tool_result?.evidence.find(file => path.basename(file.path) === 'compile-report.json');
   return { feature, origin, changeUnitFeature: manifest.delivery_origin ? manifest.feature : undefined, targets: normalize(subject.targets), installedTarget: subject.installed_target,
