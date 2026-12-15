@@ -15,6 +15,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 import { runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const evidenceBoundary = '证据只能证明实际核到的事实。源码可证明实现，UT 可证明实跑断言。用户要求的是操作后的可见反馈时，须有该操作确已发生和界面实际响应的证据。仅凭已有状态、源码推断或逻辑 UT 仍缺证。关闭条件不能缩小用户要求的动作和结果。';
 
 function recordVerdict(unit: ReturnType<typeof runWorkUnitFixture>, id: string, output: object,
   options: { userSources?: string[]; selection?: true } = {}): void {
@@ -51,7 +52,10 @@ export function runAll() {
       const output = prompt.slice(prompt.indexOf('仅返回 JSON。'));
       assert.match(prompt, /依据已签发的用户原文、参考图、有效裁决和用户明确要求遵守的规范/u);
       assert.match(prompt, /保留有出处的技术约束和用户要求的验证方式/u);
-      assert.match(prompt, /候选实现、现有测试和工具可提供定位与实证。来源未限定的默认值、内部命名、实现形式和取证手段不能成为用户关闭条件/u);
+      assert.match(prompt, /首签推导预期时，只读下方已签发的用户来源及用户明确指认的规范/u);
+      assert.match(prompt, /产品技术约束写入判据，本次检查的验证方式由执行侧遵守/u);
+      assert(prompt.includes(evidenceBoundary));
+      assert.match(prompt, /来源未限定的默认值、内部命名、实现形式和取证手段不能成为用户关闭条件/u);
       assert.match(prompt, /明确且能同时成立的条件都要保留/u);
       assert.match(prompt, /对照和取证假设不增设产品要求/u);
       assert.match(prompt, /这些不得成为候选的关闭条件/u);
@@ -133,6 +137,7 @@ export function runAll() {
             assert.deepEqual(material.expectations, expectations);
             assert(prompt.includes(JSON.stringify(sources)));
             assert(prompt.includes(observations.interpretationGuidance));
+            assert(prompt.includes(evidenceBoundary));
             assert.match(prompt, /核对动作后的实际变化和后续处理采用的状态/u);
             assert.match(prompt, /证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对/u);
             assert.match(prompt, /一个观察可证多项，相关观察可合用/u);
