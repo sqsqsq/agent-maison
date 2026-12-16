@@ -458,8 +458,9 @@ export function readCurrentWorkUnitTools(projectRoot: string, feature: string, r
   return [...currentToolFacts(projectRoot, events, sameCandidate(projectRoot, feature, runId, candidate)).values()].map(fact => fact.tool);
 }
 
+type SourceRead = { lines: Array<{ line: number; text: string }> } | { pointer: string[] };
 interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1;
-  utCase?: readonly [outcome: string, suite: string | undefined, test: string] }
+  utCase?: readonly [outcome: string, suite: string | undefined, test: string]; sourceRead?: SourceRead }
 type DeviceScreenshot = HandoffReference & { caseId: string };
 type DeviceCaseTiming = { steps: readonly StepResultV1[]; lastAction?: number };
 type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original?: true;
@@ -583,6 +584,55 @@ function observationLineRange(locator: string) {
   if (lines) return { first: Number(lines[1]), last: Number(lines[2] ?? lines[1]), length: lines[0].length };
 }
 
+const normalizeObservationText = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function observedSourceLines(content: string, first: number, quote?: string) {
+  let offset = 0;
+  const lines = content.split(/\r?\n/).flatMap((row, at) => {
+    const text = normalizeObservationText(row);
+    if (!text) return [];
+    const line = { line: first + at, text, end: offset + text.length };
+    offset = line.end + 1;
+    return [line];
+  });
+  if (!quote) return lines;
+  const text = lines.map(line => line.text).join(' ');
+  const at = text.indexOf(quote);
+  if (at < 0) return;
+  const lastAt = text.lastIndexOf(quote);
+  const lineAt = (position: number) => lines.findIndex(line => position < line.end);
+  const firstLine = lineAt(at), lastLine = lineAt(at + quote.length - 1);
+  // A quote is locatable only if every occurrence covers the same source lines.
+  if (firstLine !== lineAt(lastAt) || lastLine !== lineAt(lastAt + quote.length - 1)) return;
+  return lines.slice(firstLine, lastLine + 1);
+}
+
+function addsNewSourceObservation(previous: Iterable<EvidenceObservation>, observed: readonly EvidenceObservation[]): boolean {
+  const originals = [...previous];
+  return observed.some(({ ref, value, sourceRead }) => {
+    if (!sourceRead) return false;
+    const file = ref.split('#', 1)[0];
+    const sameFile = originals.filter(item => item.ref.split('#', 1)[0] === file);
+    if (!sameFile.length) return false;
+    if ('lines' in sourceRead) {
+      const positions = new Set<number>();
+      const texts = new Set<string>();
+      for (const { sourceRead: original } of sameFile) {
+        if (!original || !('lines' in original)) return false;
+        for (const { line, text } of original.lines) {
+          positions.add(line);
+          texts.add(text);
+        }
+      }
+      return sourceRead.lines.some(({ line, text }) => !positions.has(line) && !texts.has(text));
+    }
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return false;
+    return sameFile.every(({ sourceRead: original, value: oldValue }) => original && 'pointer' in original
+      && oldValue !== value && !(original.pointer.length <= sourceRead.pointer.length
+        && original.pointer.every((key, at) => key === sourceRead.pointer[at])));
+  });
+}
+
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
   screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map()): EvidenceObservation | undefined {
   const separator = ref.indexOf('#');
@@ -604,10 +654,13 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
       // `L12 \`text\`` (spaces for tabs) and an unwrapped note after. A bare quote must appear in the file and a quote
       // after lines within those lines, whitespace aside; lines without a wrapped quote read back as written; a paraphrase
       // never does. No line drift is tolerated: the verifier cites the same immutable original it read (plan 0dad87e7).
-      const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
-      const found = (quoted: string, within: string) => {
-        const quote = squash(quoted);
-        return quote && squash(within).includes(quote) ? { ref: `${file}#${locator}`, value: quote } : undefined;
+      const read = (value: string, within: string, first: number, quote?: string): EvidenceObservation => {
+        const lines = toolOriginal ? undefined : observedSourceLines(within, first, quote);
+        return { ref: `${file}#${locator}`, value, ...(lines ? { sourceRead: { lines } } : {}) };
+      };
+      const found = (quoted: string, within: string, first = 1) => {
+        const quote = normalizeObservationText(quoted);
+        return quote && normalizeObservationText(within).includes(quote) ? read(quote, within, first, quote) : undefined;
       };
       const lines = observationLineRange(locator);
       if (!lines) return found(/`([^`]*)`/.exec(locator)?.[1] ?? locator.trim().replace(/^["'“「]+|["'”」]+$/g, ''), content);
@@ -616,8 +669,8 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
       const text = first >= 1 && last >= first && last <= rows.length ? rows.slice(first - 1, last).join('\n') : '';
       const rest = locator.slice(length);
       const wrapped = /`([^`]*)`/.exec(rest) ?? /"([^"]*)"|“([^”]*)”|「([^」]*)」|'([^']*)'/.exec(rest);
-      if (wrapped) return found(wrapped.slice(1).find(part => part !== undefined) ?? '', text);
-      return text.trim() ? { ref: `${file}#${locator}`, value: text } : undefined;
+      if (wrapped) return found(wrapped.slice(1).find(part => part !== undefined) ?? '', text, first);
+      return text.trim() ? read(text, text, first) : undefined;
     }
     const artifacts = new Set<string>();
     let nativeCase: CaseResultV1 | undefined;
@@ -638,7 +691,8 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
       const row = object as Record<string, unknown>;
       if (typeof row.id === 'string' && Array.isArray(row.steps) && typeof row.expected_check_mode === 'string') nativeCase = row as unknown as CaseResultV1;
     };
-    for (const key of locator.slice(1).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'))) {
+    const pointer = locator.slice(1).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'));
+    for (const key of pointer) {
       if (!value || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, key)) return;
       if (toolOriginal && artifactDescriptor(value) && !verifyDescriptor(value)) return;
       if (toolOriginal) observeCase(value);
@@ -647,7 +701,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     if (value !== null && value !== '' && value !== undefined && (!toolOriginal || nestedArtifactsValid(value))) {
       if (toolOriginal) observeCase(value);
       return { ref: `${file}#${locator}`, value, ...(artifacts.size ? { artifacts: [...artifacts] } : {}),
-        ...(nativeCase ? { nativeCase } : {}), ...(utCase ? { utCase } : {}) };
+        ...(nativeCase ? { nativeCase } : {}), ...(utCase ? { utCase } : {}), ...(!toolOriginal ? { sourceRead: { pointer } } : {}) };
     }
   } catch { /* An unresolved locator supplies no observation. */ }
 }
@@ -1047,7 +1101,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const { sha256: candidate, files } = currentCandidate;
   const results = new Map<number, { result: WorkUnitEvidenceResult; observations: ReadonlyMap<string, EvidenceObservation>; observedAt: number;
     judgedAt: number; superseded?: boolean; failedSource?: boolean; candidate?: string; provisionalSelection?: number; postActionScreen?: boolean;
-    authorOriginal?: boolean; withdrawnSatisfaction?: true }>();
+    authorOriginal?: boolean; withdrawnSatisfaction?: true; verifier?: string; sourceHistory?: ReadonlyMap<string, EvidenceObservation> }>();
   const previousCandidate = criteria.judgments.filter(judgment => !judgment.awaitingFinal
     && judgment.material.candidate_sha256 !== candidate).at(-1)?.material.candidate_sha256;
   const previousGaps = new Map<number, WorkUnitEvidenceResult>();
@@ -1113,8 +1167,13 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   }
   const selections = new Map<number, { index: number; finalized: boolean; operations: WorkUnitToolOperation['operation'][] }>();
   const answeredChallenges = new Set<string>();
+  const verifierContinuity = new Map<string, string>();
   const judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']> = {};
-  for (const { id, index, original, material, output, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued } of criteria.judgments) {
+  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued } of criteria.judgments) {
+    const sessionKey = stableStringify([adapter, session]);
+    const previousSession = rebuiltFrom ? stableStringify([adapter, rebuiltFrom]) : sessionKey;
+    const verifier = verifierContinuity.get(previousSession) ?? previousSession;
+    verifierContinuity.set(sessionKey, verifier);
     const judgingCurrentCandidate = matches(material.candidate_sha256, index);
     const finalCurrent = judgingCurrentCandidate && !awaitingFinal && sameBasis;
     const wholeCurrent = finalCurrent && wholeScope(supplied);
@@ -1318,12 +1377,12 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses, separateAssertions, excludedCases, assertionAnchors } = readback;
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
-      const observations = new Map(observed.map(({ ref, value }) => {
+      const observations = new Map<string, EvidenceObservation>(observed.map(({ ref, value, sourceRead }) => {
         const separator = ref.indexOf('#');
         const range = separator >= 0 ? observationLineRange(ref.slice(separator + 1)) : undefined;
         // Compare the line span the reader used and keep the original reference for feedback.
         const location = range ? [ref.slice(0, separator), range.first, range.last] : ref;
-        return [stableStringify([location, value]), { ref, value }];
+        return [stableStringify([location, value]), { ref, value, sourceRead }];
       }));
       const expiredReferences = unreadHints.filter(ref => {
         const fact = originalsByPath.get(ref.split('#', 1)[0].replace(/\\/g, '/'));
@@ -1405,10 +1464,18 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const actual = [row.actual, referenceHelp.length ? '未读回的辅助引用，仅作提示。' : '', ...observationNotes, countHint,
         oldImageReading ? '此反例原件来自同图订正前。保留仍有证据的事实，已撤的误读不再作为现行条件。' : ''].filter(Boolean).join('\n');
       const currentPrior = !!prior && matches(prior.candidate, prior.judgedAt);
+      const newFact = typeof row.new_fact === 'string' ? row.new_fact.trim() : '';
+      // Static evidence has no execution timestamp. Keep the runtime freshness comparison unchanged.
+      const sourceCounterexample = row.status === 'satisfied' && explicit && finalCurrent
+        && prior?.result.status === 'counterexample' && !prior.superseded && prior.candidate === candidate
+        && material.candidate_sha256 === candidate && prior.observedAt === -1 && observedAt === -1 && prior.verifier === verifier
+        ? prior : undefined;
+      const sourceReread = sourceCounterexample?.sourceHistory && !!newFact
+        && addsNewSourceObservation(sourceCounterexample.sourceHistory.values(), observed);
       let keepEvidenceGap = row.status === 'missing_evidence';
       if (explicit && row.status === 'counterexample') {
         const priorSatisfaction = prior?.result.status === 'satisfied' || prior?.withdrawnSatisfaction;
-        const reread = finalCurrent && currentPrior && priorSatisfaction && !!prior && typeof row.new_fact === 'string' && !!row.new_fact.trim()
+        const reread = finalCurrent && currentPrior && priorSatisfaction && !!prior && !!newFact
           && [...prior.observations.values()].some(old => observed.some(item => old.ref.split('#', 1)[0] === item.ref.split('#', 1)[0]));
         if (prior && !reread && !scopedAuthorDecision && (priorSatisfaction || prior.observations.size === observations.size)
           && [...observations.keys()].every(key => prior.observations.has(key))) {
@@ -1420,7 +1487,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           continue;
         }
       }
-      if (keepEvidenceGap || !explicit || row.status === 'satisfied' && prior?.result.status === 'counterexample' && !freshObservation && !reinterpreted) {
+      if (keepEvidenceGap || !explicit || row.status === 'satisfied' && prior?.result.status === 'counterexample' && !freshObservation && !reinterpreted && !sourceReread) {
         // An unproven claim keeps its own readback problem as missing evidence.
         const claimed = row.status === 'counterexample';
         const missingDetail = gapReason && !gapReason.startsWith(TOOL_READBACK_NOTICE) ? gapReason : '缺可定位且可复核的当前候选业务观察';
@@ -1440,7 +1507,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             reject(issue);
             collectReadbackFacts?.(id, issue, timingCauses.map(reason => stableStringify([number, 'device-timing', reason])));
           } else {
-            const reason = !claimed && prior?.result.status === 'counterexample' && explicit ? '未给出能关闭现有反例的新观察' : missingDetail;
+            const reason = !claimed && prior?.result.status === 'counterexample' && explicit
+              ? '未给出能关闭现有反例的新观察' + (sourceCounterexample
+                ? '。复核同一份源码时，引用同文件此前未采用且足以推翻原判的事实，在 new_fact 说明原观察为何不能支撑反例。' : '')
+              : missingDetail;
             reject(prefix + [reason, ...referenceHelp].join('；'));
           }
         }
@@ -1458,14 +1528,21 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       answerChallenges(number);
       if (wholeCurrent) wholeJudgment = true;
       if (coversUserBasis) answeredOnUserBasis.add(number);
-      if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
+      // Narrowing a still-open source counterexample must not make its earlier evidence new.
+      const sourceHistory = row.status === 'counterexample' && !superseded && material.candidate_sha256 === candidate
+        && observedAt === -1 && (prior?.observedAt ?? -1) === -1
+        ? new Map([...(prior?.result.status === 'counterexample' && prior.candidate === candidate && !prior.superseded
+          ? prior.sourceHistory ?? [] : []), ...observations])
+        : undefined;
+      if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations, sourceHistory,
         candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
+        ...(finalCurrent && row.status === 'counterexample' ? { verifier } : {}),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
         superseded, failedSource: row.status === 'counterexample' && (!!oldImageReading || Array.isArray(row.source_requirements)
           && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item))),
         observedAt: Math.max(observedAt, prior?.observedAt ?? -1), result: {
-        expectation: current, status: row.status, actual: row.status === 'counterexample' && typeof row.new_fact === 'string' && row.new_fact.trim()
-          ? `${actual}\n新事实：${row.new_fact.trim()}` : actual,
+        expectation: current, status: row.status, actual: newFact && (row.status === 'counterexample' || sourceReread)
+          ? `${actual}\n新事实：${newFact}` : actual,
         ...(row.status === 'counterexample' && scopedAuthorDecision ? { author_action: row.author_action } : {}),
         evidence: evidencePaths(observed),
       } });

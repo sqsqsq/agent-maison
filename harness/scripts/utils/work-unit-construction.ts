@@ -596,7 +596,9 @@ function verifierPrompt(input: ConstructionOptions, candidate: string, expectati
     'UT 引用可定位的逐例结果或实跑断言。汇总次数只说明执行。新发现的取证盲区可以用来复核本次范围内的类似结论。',
     ...(skipped.length ? [`本次预检未接纳的操作或用例未运行：\n${[...new Set(skipped)].join('\n')}\n缺这些观察的承诺如实写 missing_evidence。原授权内的选证问题由独立方修正，仍缺时写 author_action=false。`] : []),
     `${tools ? '最终返回 JSON' : '交回判词时用 JSON'} {"results":[{"expectation":0,"status":"satisfied|counterexample|missing_evidence","actual":"动作、实际结果及仍缺的事实","evidence":["项目相对路径#/JSON/观察位置","源码路径#L12-L16"],"author_action":false}]}。按原编号写事实、出处和结论。可用获准 tools，确需写入才标 author_action=true。`,
-    '撤回满足时写明缺失的事实。用同一原件改判反例时在 new_fact 写新增的实证。按订正后判满足时在结果的 source_requirements 列原件证明的现行用户条件；反例列实际违反的条件，用 failed_assumptions 指出受到反例的原模型假设。',
+    '撤回满足时写明缺失的事实。用同一原件改判反例时在 new_fact 写新增的实证。'
+      + (retained.some(item => item.status === 'counterexample') ? '复核同一候选、同一判据上的源码反例，确认原判误读时，在 evidence 引用同一文件中此前未采用且能直接核对该承诺的事实，在 new_fact 说明原观察为何不能支撑反例。仅换标签或找到另一处碰巧符合要求的内容时，仍按实际反例交回。' : '')
+      + '按订正后判满足时在结果的 source_requirements 列原件证明的现行用户条件；反例列实际违反的条件，用 failed_assumptions 指出受到反例的原模型假设。',
     ...(review ? [reviewPrompt(review)] : []),
   ].join('\n\n');
 }

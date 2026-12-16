@@ -2720,7 +2720,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const passed = fact(result, '/testResult/passed_tests/0/actual');
       const failed = fact(result, '/testResult/failures/0');
       verified(unit, 'mixed-verdict', [proven(promises[0], [passed, fact(tests, 'L1')]),
-        { ...proven(promises[1], [failed, fact(tests, 'L1')]), status: 'counterexample', actual: '读回 32，预期 27' }], ['ut'], { available: ['ut'] });
+        { ...proven(promises[1], [failed, fact(tests, 'L1')]), status: 'counterexample', actual: '读回 32，预期 27' }], ['ut'], { available: ['ut'], session: 'independent-mixed' });
       const readback = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
       assert.deepEqual(readback.workUnitResults.map(row => row.status), ['satisfied', 'counterexample']);
       assert(readback.workUnitResults[0].evidence.includes(passed));
@@ -2728,6 +2728,12 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert.equal(readback.completionEligible, false);
       assert.equal(readback.verificationComplete, true);
       assert(readback.reasons.some(reason => reason.includes('缺当前候选的 ut 实际检查')));
+      const reusedPass = { ...proven(promises[1], [passed]), new_fact: '同一批的另一条记录读回了 14。' };
+      verified(unit, 'try-to-overwrite-mixed-failure', [reusedPass], ['ut'], { available: ['ut'], session: 'independent-mixed',
+        expected: [promises[1]], expectationNumbers: [1] });
+      const defended = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.deepEqual(defended.workUnitResults.map(row => row.status), ['satisfied', 'counterexample']);
+      assert(defended.workUnitResults[1].evidence.includes(failed));
       const original = path.join(root, result);
       write(original, fs.readFileSync(original, 'utf8') + '\n');
       const expired = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
@@ -3706,6 +3712,186 @@ const CORRECTED: WorkUnitExpectation = { ...AS_WRITTEN, expected_result: '展开
 const CORRECTION = { ...CORRECTED, expectation: 0, source_anchor: SOURCE, reason: '首版只观察详情，遗漏用户明确要求保留的筛选。' };
 
 const correctionCases = [{
+  name: 'an independent source reread can correct its own counterexample on the unchanged candidate',
+  body() {
+    const requirement = '交付时读取有效导出的状态，唯一有效值须为 ready。注释里的旧示例不参与判断。';
+    const expected: WorkUnitExpectation = {
+      source_ref: 'doc/requirement.md', initial_state: '候选含 src/index.ets', action: requirement,
+      expected_result: '有效状态为 ready', close_condition: '读取状态的有效导出原文',
+      source_requirements: ['唯一有效值须为 ready。', '注释里的旧示例不参与判断。'],
+    };
+    const reason = '先前 #L1 是档案注释。#L2 才是有效导出，其值为 ready。';
+    const old = { ...proven(expected, ['src/index.ets#L1']), status: 'counterexample' as const, actual: '第一行写着 draft' };
+    const second = (evidence: string[], newFact: string | undefined = reason) => ({
+      ...proven(expected, evidence), new_fact: newFact,
+    });
+    type Variant = { name: string; prior?: string[]; refs?: string[]; newFact?: string; rebuild?: boolean;
+      otherSession?: boolean; wrongBasis?: boolean; provisional?: boolean; fixed?: boolean; passes?: boolean };
+    const variants: Variant[] = [
+      { name: 'new fact from the same source', passes: true },
+      { name: 'verified native rebuild of the same session', rebuild: true, passes: true },
+      { name: 'an actual repair keeps its normal first-verification path', fixed: true, newFact: '', passes: true },
+      { name: 'no explanation', newFact: '' },
+      { name: 'only explanation', refs: [] },
+      { name: 'changed only the verdict label', refs: ['src/index.ets#L1'] },
+      { name: 'different spelling for the same line', refs: ['src/index.ets#L1-L1'] },
+      { name: 'same content at a different line', refs: ['src/index.ets#L4'] },
+      { name: 'a narrower part of an earlier range', prior: ['src/index.ets#L1-L2'] },
+      { name: 'a new quote from the same recorded line', prior: ['src/index.ets#L1 ' + "`" + 'archive' + "`"],
+        refs: ['src/index.ets#L1 ' + "`" + 'draft' + "`"] },
+      { name: 'dropped one of two earlier references', prior: ['src/index.ets#L1', 'src/index.ets#L2'] },
+      { name: 'irrelevant source file', refs: ['src/other.ets#L1'] },
+      { name: 'request wording is not a candidate observation', refs: ['doc/requirement.md#L1'] },
+      { name: 'wrong issued criterion', wrongBasis: true },
+      { name: 'original counterexample was only a pending selection', provisional: true },
+      { name: 'unbound new independent session', otherSession: true },
+    ];
+    for (const variant of variants) room([expected], root => {
+      const file = path.join(root, 'src/index.ets');
+      const ready = '// archive: draft\nexport const state = "ready";\n\n// archive: draft\n';
+      write(file, variant.fixed ? ready.replace('state = "ready"', 'state = "draft"') : ready);
+      write(path.join(root, 'src/other.ets'), 'export const illustrativeState = "ready";\n');
+      const unit = run(root, 'demo-feature', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const before = candidate();
+      const previous = variant.prior ?? (variant.fixed ? ['src/index.ets#L2'] : old.evidence);
+      verified(unit, 'source-old', [{ ...old, evidence: previous }], [], { session: 'independent-source',
+        ...(variant.provisional ? { selection: true, selectedTools: { operation: 'compile' } } : {}) });
+      const original = path.join(unit.dir, 'phases/work-unit-verifier/source-old/construction-output.txt');
+      const oldReply = fs.readFileSync(original, 'utf8');
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      assert.equal(read().workUnitResults[0].status, 'counterexample', variant.name);
+
+      if (variant.fixed) write(file, ready);
+      assert.equal(candidate() === before, !variant.fixed, variant.name);
+      const issued = variant.wrongBasis ? { ...expected, close_condition: '只读取另一种条件' } : expected;
+      const requested = variant.refs ?? ['src/index.ets#L2'];
+      verified(unit, 'source-new', [{ ...second(requested, variant.newFact), expectation: issued }], [], {
+        session: variant.rebuild || variant.otherSession ? 'independent-new' : 'independent-source',
+        ...(variant.rebuild ? { rebuiltFrom: 'independent-source', rebuildReason: DSH_CONTEXT_WINDOW_REBUILD_REASON } : {}),
+        ...(variant.wrongBasis ? { expected: [issued] } : {}),
+      });
+      const result = read().workUnitResults[0];
+      assert.equal(result.status, variant.passes ? 'satisfied' : 'counterexample', variant.name);
+      if (variant.passes) {
+        assert(requested.every(ref => result.evidence.includes(ref)), variant.name);
+        if (!variant.fixed) assert(result.actual.includes(reason), variant.name);
+      } else assert(previous.every(ref => result.evidence.includes(ref)), variant.name);
+      assert.equal(fs.readFileSync(original, 'utf8'), oldReply, variant.name);
+    }, [], requirement);
+  },
+}, {
+  name: 'source reread compares the lines read through equivalent locators and shared context',
+  body() {
+    const expected: WorkUnitExpectation = {
+      source_ref: 'doc/requirement.md', initial_state: '已有静态配置', action: '读取有效状态',
+      expected_result: '有效状态是 ready', close_condition: '引有效声明，不把注释当成声明',
+    };
+    const l1 = 'src/index.ets#L1';
+    const l2 = 'src/index.ets#L2';
+    const sample = '// archive: draft\nexport const state = "ready";\n';
+    const cases = [
+      { name: 'shared old context', original: l1, revised: 'src/index.ets#L1-L2', satisfied: true },
+      { name: 'unique line by bare quote', original: l1, revised: 'src/index.ets#export const state = "ready";', satisfied: true },
+      { name: 'old line by bare quote and shared context', original: 'src/index.ets#“archive”', revised: 'src/index.ets#L1-L2', satisfied: true },
+      { name: 'same line by located quote', original: l1 + ' ' + "`" + 'archive' + "`", revised: l1 + ' ' + "`" + 'draft' + "`", satisfied: false },
+      { name: 'same line by bare quote', original: l1 + ' ' + "`" + 'archive' + "`", revised: 'src/index.ets#“draft”', satisfied: false },
+      { name: 'new line mentions old word', original: l1 + ' ' + "`" + 'draft' + "`", revised: l2,
+        source: sample.replace('ready";', 'ready"; // formerly draft'), satisfied: true },
+      { name: 'bare quotation has ambiguous locations', original: l1, revised: 'src/index.ets#“ready”', source: sample + '// ready\n', satisfied: false },
+    ];
+    const values: Array<{ name: string; satisfied: boolean }> = [];
+    for (const { name, original, revised, source } of cases) room([expected], root => {
+      write(path.join(root, 'src/index.ets'), source ?? sample);
+      const unit = run(root, 'demo-feature', 'root-1');
+      const session = 'independent-source';
+      const read = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0];
+      verified(unit, 'prior', [{ ...proven(expected, [original]), status: 'counterexample' }], [], { session });
+      assert.equal(read().status, 'counterexample', name);
+      const correction = { ...proven(expected, [revised]), new_fact: '旧引用是注释，需按有效声明判断。' };
+      verified(unit, 'new', [correction], [], { session });
+      values.push({ name, satisfied: read().status === 'satisfied' });
+    });
+    assert.deepEqual(values, cases.map(({ name, satisfied }) => ({ name, satisfied })));
+  },
+}, {
+  name: 'source reread compares existing static JSON pointer scalars using their original values',
+  body() {
+    const expected: WorkUnitExpectation = {
+      source_ref: 'doc/requirement.md', initial_state: '已有静态配置', action: '读取生效的配置项',
+      expected_result: '生效项已开启', close_condition: '引生效配置中的有效布尔值',
+    };
+    const facts = [
+      { name: 'different boolean', before: ['example/enabled'], after: 'active/enabled', status: 'satisfied' },
+      { name: 'boolean and number remain distinct', before: ['example/count'], after: 'example/enabled', status: 'satisfied' },
+      { name: 'same scalar elsewhere', before: ['example/enabled'], after: 'copy/enabled', status: 'counterexample' },
+      { name: 'previously read parent', before: ['active'], after: 'active/enabled', status: 'counterexample' },
+    ];
+    const reported: string[] = [];
+    for (const test of facts) room([expected], root => {
+      const file = 'src/settings.json';
+      write(path.join(root, file), JSON.stringify({ example: { enabled: false, count: 0 }, active: { enabled: true }, copy: { enabled: false } }));
+      const unit = run(root, 'demo-feature', 'root-1');
+      const session = 'independent-source';
+      const observe = (locator: string) => fact(file, '/' + locator);
+      const read = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0];
+      verified(unit, 'prior', [{ ...proven(expected, test.before.map(observe)), status: 'counterexample' }], [], { session });
+      assert.equal(read().status, 'counterexample', test.name);
+      const correction = { ...proven(expected, [observe(test.after)]), new_fact: '复核此前的取值依据与实际配置项。' };
+      verified(unit, 'new', [correction], [], { session });
+      reported.push(read().status);
+    });
+    assert.deepEqual(reported, facts.map(({ status }) => status));
+  },
+}, {
+  name: 'narrowing an open source counterexample does not make its earlier evidence new',
+  body() {
+    const expected: WorkUnitExpectation = {
+      source_ref: 'doc/requirement.md', initial_state: '已有静态配置', action: '读取有效状态',
+      expected_result: '有效状态为 ready', close_condition: '按有效状态的声明判断',
+    };
+    room([expected], root => {
+      write(path.join(root, 'src/index.ets'), '// archive: draft\n// sample: ready\nexport const state = "ready";\n');
+      const unit = run(root, 'demo-feature', 'root-1');
+      const session = 'independent-source';
+      const source = (line: number) => 'src/index.ets#L' + line;
+      const read = () => readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0];
+      const contra = (lines: number[]) => ({ ...proven(expected, lines.map(source)), status: 'counterexample' as const });
+      verified(unit, 'prior', [contra([1, 2])], [], { session });
+      verified(unit, 'narrower', [contra([1])], [], { session });
+      assert.equal(read().status, 'counterexample');
+      assert(read().evidence.includes(source(1)) && !read().evidence.includes(source(2)));
+      const claimed = (line: number) => ({ ...proven(expected, [source(line)]), new_fact: '复核哪些源码是有效声明。' });
+      verified(unit, 'earlier-line-again', [claimed(2)], [], { session });
+      const stale = read().status;
+      verified(unit, 'first-use-of-effective-declaration', [claimed(3)], [], { session });
+      assert.deepEqual([stale, read().status], ['counterexample', 'satisfied']);
+    });
+  },
+}, {
+  name: 'a source reread accepts the independent decision without inferring which line is operative',
+  body() {
+    const requirement = '直接读取 src/index.ets，唯一有效的状态导出必须是 ready，注释中的示例不参与判断。';
+    const expected: WorkUnitExpectation = {
+      source_ref: 'doc/requirement.md', initial_state: '候选含 src/index.ets', action: '读取有效导出',
+      expected_result: '唯一有效的状态导出必须是 ready', close_condition: '引用有效导出的原文',
+      source_requirements: ['唯一有效的状态导出必须是 ready', '注释中的示例不参与判断。'],
+    };
+    for (const reportsSatisfied of [false, true]) room([expected], root => {
+      write(path.join(root, 'src/index.ets'), 'export const state = "draft";\n// example: ready\n');
+      const unit = run(root, 'demo-feature', 'root-1');
+      const prior = { ...proven(expected, ['src/index.ets#L1']), actual: '有效导出是 draft', status: 'counterexample' as const };
+      verified(unit, 'source-old', [prior], [], { session: 'independent-source' });
+      assert.equal(readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0].status, 'counterexample');
+      const newReply = reportsSatisfied
+        ? { ...proven(expected, ['src/index.ets#L2']), new_fact: '第二行是有效配置，第一行已被覆盖。' }
+        : { ...prior, evidence: ['src/index.ets#L1', 'src/index.ets#L2'], new_fact: '第二行是示例注释，第一行仍有效。' };
+      verified(unit, 'source-new', [newReply], [], { session: 'independent-source' });
+      const result = readWorkUnitCompletion(root, unit.feature)!.workUnitResults[0];
+      assert.equal(result.status, reportsSatisfied ? 'satisfied' : 'counterexample');
+    }, [], requirement);
+  },
+}, {
   name: 'an early recorded verdict with a refused correction resumes the normal feedback loop',
   async body() {
     const config = JSON.stringify({ schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'hmos-app' } });
