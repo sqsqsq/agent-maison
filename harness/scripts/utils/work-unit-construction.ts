@@ -23,6 +23,10 @@ import { realProjectPath } from './project-relative-path';
 import { renderPriorEvidence, renderToolEvidence } from './work-unit-evidence-view';
 import { renderUtCaseLocations } from './work-unit-ut-view';
 import { requirementHomePath } from './requirement-home';
+import { componentBlueprintPath, sha256Bytes } from './component-blueprint-path';
+import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
+import { readPhaseRecoveryFile } from './phase-write-boundary';
+import { workUnitWriteDisposition } from './repair-responsibility';
 
 export const CONSTRUCTION_AUTHOR = 'work-unit-author';
 export const CONSTRUCTION_VERIFIER = 'work-unit-verifier';
@@ -704,11 +708,69 @@ export function constructionAuthorityNotes(runDir: string, events: GoalRunEvent[
     }));
 }
 
+function refreshReturnedBlueprintReview(input: ConstructionOptions, blueprintId: string, authors: ReturnType<typeof invocationRecords>,
+  events: GoalRunEvent[]): string | undefined {
+  const { projectRoot, runDir } = input;
+  const blueprint = componentBlueprintPath(projectRoot, blueprintId);
+  const review = blueprintReviewPath(projectRoot, blueprintId);
+  const relative = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
+  const blueprintFile = relative(blueprint);
+  const reviewFile = relative(review);
+  const latest = events.flatMap(event => event.type === 'phase_write_observed' && event.phase === CONSTRUCTION_AUTHOR
+    ? rows(object(event)?.observations).filter(item => item.path === blueprintFile).map(source => ({ invokeId: event.invoke_id, source })) : []).at(-1);
+  if (!latest) return;
+  const { invokeId, source } = latest;
+  const notice = (detail: string) => `八章稿 ${reviewFile} 未更新，不作为当前设计依据。${detail}。`;
+  try {
+    if (!authors.some(call => call.invokeId === invokeId) || source.how !== 'modified'
+      || typeof source.pre_sha256 !== 'string' || typeof source.post_sha256 !== 'string'
+      || source.pre_sha256 === source.post_sha256) return notice('没有可采信的施工蓝图改写');
+    const sourceBytes = readPhaseRecoveryFile(projectRoot, blueprint).bytes;
+    if (!sourceBytes || sha256Bytes(sourceBytes) !== 'sha256:' + source.post_sha256) {
+      return notice('蓝图与已交回的后像不一致，已保留原稿');
+    }
+
+    const current = inspectBlueprintReview(projectRoot, blueprintId);
+    if (current.status === 'current' && !current.hasSourceErrors) return;
+
+    const issued = readExecutionRequestOriginal(runDir, invokeId, events)?.request;
+    const lastAuthorId = authors.at(-1)?.invokeId;
+    const currentRequest = lastAuthorId === invokeId ? issued : readExecutionRequestOriginal(runDir, lastAuthorId, events)?.request;
+    const canRefresh = (request: typeof issued) => {
+      const boundary = request?.write_boundary;
+      return boundary?.executionRole === 'author' && [blueprint, review].every(file =>
+        boundary.observedWritePaths?.some(known => path.relative(path.resolve(projectRoot, known), file) === '')
+        && workUnitWriteDisposition(boundary, file, request?.snapshot_options) === 'observed');
+    };
+    const before = issued?.pre_snapshot?.entries;
+    if (!canRefresh(issued) || !canRefresh(currentRequest)
+      || before?.find(item => item.path === blueprintFile)?.sha256 !== source.pre_sha256) {
+      return notice('无法核对原写界、当前写界或蓝图前像');
+    }
+
+    const bytes = readPhaseRecoveryFile(projectRoot, review).bytes;
+    const reviewBefore = before?.find(item => item.path === reviewFile);
+    const verified = issued?.context.workInput?.material.segments.some(segment => {
+      const proof = object(object(segment)?.blueprint_review_preimage);
+      return proof?.path === reviewFile && proof.sha256 === reviewBefore?.sha256;
+    });
+    if (!verified || !bytes || reviewBefore?.kind !== 'file' || createHash('sha256').update(bytes).digest('hex') !== reviewBefore.sha256) {
+      return notice('无法确认原稿是仍可替换的旧投影，已保留原稿');
+    }
+
+    const rebuilt = materializeBlueprintReview(projectRoot, blueprintId, {}, { requireTrustedSources: true });
+    if (rebuilt.status === 'failed') return notice(rebuilt.reason ?? '现行蓝图投影失败');
+  } catch (error) {
+    return notice((error as Error).message);
+  }
+}
+
 /** Both transports recover from the same returned native request originals. */
 export async function runWorkUnitConstruction(input: ConstructionOptions): Promise<Outcome> {
   let skippedDeviceReturn: { candidate: string; notes: string[] } | undefined;
+  let reviewRefresh: { invokeId: string; notice?: string } | undefined;
   const pause = (detail: string, noProgress?: boolean): Outcome => ({
-    status: 'wait', detail: [detail, ...skippedDeviceReturn?.notes ?? []].filter(Boolean).join('\n'), noProgress,
+    status: 'wait', detail: [detail, reviewRefresh?.notice, ...skippedDeviceReturn?.notes ?? []].filter(Boolean).join('\n'), noProgress,
   });
   const stopped = () => input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now();
   const capture = (plannedInputs?: readonly string[]) => captureWorkUnitCandidate(input.projectRoot, input.feature, input.runId, plannedInputs);
@@ -751,6 +813,15 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       if (!result.ok) return pause(result.detail);
       continue;
     }
+    if (ownerLed && ownerHasCurrentSources && lastAuthor && !authorProblem && 'root' in criteria && criteria.root && reviewRefresh?.invokeId !== lastAuthor.invokeId) {
+      reviewRefresh = { invokeId: lastAuthor.invokeId,
+        notice: refreshReturnedBlueprintReview(input, criteria.root.feature, authors, history) };
+    }
+    const reviewNotice = reviewRefresh?.notice;
+    const roundInput = reviewNotice && 'root' in criteria && criteria.root
+      ? { ...input, design: [input.design.replace(' 和八章稿 ' + blueprintReviewPath(input.projectRoot, criteria.root.feature), ''), reviewNotice]
+        .filter(Boolean).join('\n') }
+      : input;
     const readbackFacts = new Map<string, Map<string, readonly string[]>>();
     const current = readWorkUnitCompletion(input.projectRoot, input.feature, input.runId, (invokeId, issue, keys) => {
       const issues = readbackFacts.get(invokeId) ?? new Map<string, readonly string[]>();
@@ -873,7 +944,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       detail: [`独立核验已完成，${verificationSummary(feedback)}。`, resultText(feedback, missing, true), ...skippedDeviceReturn?.notes ?? []].filter(Boolean).join('\n') };
     if (!ownerLed && hasCurrentWholeJudgment && sameRequirements && !input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
       result.status === 'satisfied' && stableStringify(result.expectation) === stableStringify(expectation))))) {
-      return { status: 'complete', detail: '当前候选已按独立预期核验。' };
+      return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n') };
     }
     const hasNewRejection = input.verifyOnly && missingResults.length > 0 && newIssues.length > 0;
     const mayFillEvidenceGaps = !ownerLed && (!gapSelections.length || gapSelections[0].index > evidenceIndex || hasNewRejection);
@@ -1032,7 +1103,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     }
     const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
     if (ownerDelivering && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
-      return { status: 'complete', detail: '当前候选已按独立预期核验。' };
+      return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n') };
     let toolFeedback: WorkUnitToolObservation[] = [];
     if (input.direct && (prior || !input.allowAuthor)) {
       const selectedInputs = required.includes('ut') ? testTargets : [];
@@ -1169,7 +1240,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
             JSON.stringify(missedDevice.map(({ plan, source, step, numbers }) => ({ source, step, numbers, case: plan.id, previous: plan.steps })))
           : '');
       };
-      const pickPrompt = verifierPrompt(input, candidate, focusExpectations, verificationScope(), undefined,
+      const pickPrompt = verifierPrompt(roundInput, candidate, focusExpectations, verificationScope(), undefined,
         reselect ? correctionFocus : undefined,
         reusable, issuedReview, [], criteria.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
         ownerRequest?.challenges ?? fallbackChallenges) + selectionContext(reusable);
@@ -1237,7 +1308,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const askForCorrection = async (known: WorkUnitToolObservation[]): Promise<Outcome | undefined> => {
         const otherRejections = [...new Set(skipped)].filter(reason => !correctable.includes(reason));
         const scope = verificationScope(afterSelection.conditionProblems, selected.instruction, operations.map(operation => operation.operation), known, input.history());
-        const prompt = verifierPrompt(input, candidate, finalMaterial.expectations, scope, undefined, reselect ? correctionFocus : undefined,
+        const prompt = verifierPrompt(roundInput, candidate, finalMaterial.expectations, scope, undefined, reselect ? correctionFocus : undefined,
           known, issuedReview, [], afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
           ownerRequest?.challenges ?? fallbackChallenges) + selectionContext(known, skipped);
         const result = await input.invoke(CONSTRUCTION_VERIFIER, `${prompt}\n\n上次预检发现的可补正事项：\n${[...new Set(correctable)].join('\n')}`
@@ -1301,7 +1372,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           && stableStringify(call.material.expectation_numbers) === stableStringify(finalMaterial.expectation_numbers)
           && byInvocation(call.material.tools) === evaluatedTools);
         if (!finished().length && input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
-        const finalPrompt = verifierPrompt(input, candidate, finalMaterial.expectations,
+        const finalPrompt = verifierPrompt(roundInput, candidate, finalMaterial.expectations,
           verificationScope(afterSelection.conditionProblems, selected.instruction, [], tools, settledHistory), tools,
           reselect ? correctionFocus : undefined, undefined, issuedReview, skipped,
           afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
@@ -1504,7 +1575,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       .map(event => (event as unknown as Record<string, unknown>).write_evidence_rejected).filter((value): value is string => typeof value === 'string').at(-1);
     const noPostActionScreen = ownerLed && noPostActionScreenNotice(ownerRequest?.numbers ?? numbers,
       current?.candidateSha256 === candidate ? current.satisfiedWithoutPostActionScreen : undefined, priorDeliveries.map(call => call.instruction));
-    const prompt = [`继续负责原工作单元 ${input.feature}。当前候选 ${candidate}。`, source, input.design, input.writeScope,
+    const prompt = [`继续负责原工作单元 ${input.feature}。当前候选 ${candidate}。`, source, roundInput.design, input.writeScope,
       ...(previousAuthorRequest ? [`先前任务书及随附原件位置见 ${reportPath(previousAuthorRequest)}。以本次候选和下列反馈决定后续。`] : []),
       ...(!input.managedExecutionOnly ? [`即席自查的步骤文件和临时文件都放 ${path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path)}/，主步骤文件按即席工具给的路径写：${STEPS_FILE_CONTRACT.recommended_write_path}；其他自查临时文件放项目外的系统临时目录。`] : []),
       ...(refused ? [`上次交回未被采信：${refused}`] : []),

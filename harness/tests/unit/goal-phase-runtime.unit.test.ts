@@ -23,6 +23,7 @@ import { authorToolTargets, captureWorkUnitCandidate, readWorkUnitCompletion } f
 import { updateLocalConfig } from '../../scripts/utils/framework-local-config';
 import { workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
+import { loadBlueprintReviewSource, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { clearFrameworkConfigCache } from '../../config';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
 import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
@@ -363,6 +364,183 @@ const cases: Case[] = [                      {
           fs.rmSync(root, { recursive: true, force: true });
         }
       } } finally { Object.assign(observations, { readIndependentRequestExpectations: saved, readIndependentDesignComparison: savedComparison }); }
+    },
+  },
+  {
+    name: 'construction refreshes its derived blueprint review before the next independent consumer',
+    run: async () => {
+      for (const scenario of ['process', 'session', 'unchanged', 'review-only', 'manual-with-blueprint', 'direct-close', 'excluded', 'failed-author', 'rejected-write',
+        'invalid-blueprint', 'verify-only', 'manual-before-signing', 'json-resubmit', 'resubmit-newer-blueprint', 'session-resume-manual'] as const) {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'work-unit-review-projection-')));
+        const frameworkRoot = path.resolve(__dirname, '../../..');
+        const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+        const original = observations.readIndependentRequestExpectations;
+        const requirement = '直接读取 app/state.ts，确认有效状态为 ready。' + (scenario === 'excluded'
+          ? '不要修改 doc/features/design-sync/blueprint/component-blueprint.review.md。' : '');
+        const expected = { source_ref: 'doc/request.md', initial_state: '候选含状态声明', action: '读取 app/state.ts',
+          expected_result: '有效状态为 ready', close_condition: '定位当前有效状态声明' };
+        let owner: WorkUnitExecutionContext['owner'] | undefined;
+        let runDir: string | undefined;
+        try {
+          Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [expected], sources: [{
+            source_ref: 'doc/request.md', text: requirement, sha256: createHash('sha256').update(requirement).digest('hex'),
+          }], interpretations: [], invokeId: 'source-original', providerSessionId: 'independent-review' }) });
+          const manifest = buildInitialDesignGoalManifest({ feature: 'design-sync', run_id: 'unit-1', adapter: 'codex', requirement,
+            unattended: { write_mode: 'full-access', approval_mode: 'never' },
+            adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' },
+            initial_design: { completion_target: 'feature', requested_results: ['确认有效状态'], requested_phases: scenario === 'verify-only' ? ['review'] : [] },
+          }, { projectRoot: root });
+          const write = (file: string, bytes: string) => {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, bytes);
+          };
+          write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Static workspace',
+            project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'app', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+          write(path.join(root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './app' }] }));
+          write(path.join(root, 'doc/request.md'), requirement);
+          write(path.join(root, 'app/state.ts'), 'export const state = "ready";\n');
+          const blueprintFile = path.join(root, 'doc/features/design-sync/blueprint/component-blueprint.yaml');
+          const blueprint = { artifact: 'component-blueprint@1', blueprint_id: manifest.feature, component_id: manifest.feature, revision: 1,
+            review_summary: { summary: '旧设计取舍：从入口选择。' },
+            design_views: [{ view_id: 'development', nodes: [{ node_id: 'status', acceptance: { criteria: [] },
+              provenance: { source_ref: 'doc/request.md', evidence_strength: 'authoritative' } }] }] };
+          write(blueprintFile, JSON.stringify(blueprint));
+          const draft = materializeBlueprintReview(root, manifest.feature, {}, { requireTrustedSources: true });
+          assert(draft.status === 'refreshed', JSON.stringify(draft));
+          const beforeReview = fs.readFileSync(draft.path, 'utf8');
+          const manualReview = beforeReview + '\n人工备注，仅供人读。\n';
+          if (scenario === 'manual-before-signing') write(draft.path, manualReview);
+          runDir = path.resolve(root, manifest.report_dir);
+          createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
+          const ownerKind = scenario === 'session' || scenario === 'session-resume-manual' ? 'session' : 'process';
+          const control = ensureRunControl(runDir, manifest.run_id);
+          const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch,
+            { kind: ownerKind, owner_id: 'projection-runner', pid: process.pid, ...(ownerKind === 'session' ? { lease_ms: 60_000 } : {}) });
+          assert(acquired.ok, 'owner fence missing');
+          owner = { ...acquired.token, kind: ownerKind };
+          const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir!, 'events.jsonl'), JSON.stringify({
+            ts: new Date().toISOString(), run_id: manifest.run_id, ...event,
+          }) + '\n');
+          emit({ type: 'run_start' });
+          const candidate = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
+          const reads: Array<{ review: string; prompt: string }> = [];
+          let authorCalls = 0;
+          const editBlueprint = () => {
+            blueprint.review_summary.summary = scenario === 'resubmit-newer-blueprint' && authorCalls > 1
+              ? '较新设计取舍：延迟显示状态。' : '当前设计取舍：直接显示状态。';
+            write(blueprintFile, scenario === 'invalid-blueprint' ? '{invalid' : JSON.stringify(blueprint));
+          };
+          const read = (prompt?: string) => reads.push({ review: fs.readFileSync(draft.path, 'utf8'), prompt: prompt ?? '' });
+          const authorReply = () => {
+            authorCalls++;
+            if (scenario === 'review-only' || scenario === 'manual-with-blueprint' && authorCalls === 1) write(draft.path, manualReview);
+            if (scenario !== 'review-only' && scenario !== 'unchanged'
+              && (scenario !== 'direct-close' || authorCalls > 1)
+              && (scenario !== 'manual-with-blueprint' && scenario !== 'json-resubmit' || authorCalls === 1)) editBlueprint();
+            if ((scenario === 'json-resubmit' || scenario === 'resubmit-newer-blueprint') && authorCalls === 1) return '已保留施工改动。';
+            if (scenario === 'rejected-write') write(path.join(root, 'doc/request.md'), '未经授权改写的用户原件。');
+            return (scenario === 'direct-close' || scenario === 'manual-with-blueprint') && authorCalls === 1 ? { verify: 'all' } : {};
+          };
+          const verifierReply = { results: [{ expectation: 0, status: 'satisfied', actual: '有效状态为 ready',
+            evidence: ['app/state.ts#L1'] }] };
+          const nativeOutput = (session: string, reply: object | string) => [{ type: 'thread.started', thread_id: session },
+            { type: 'item.completed', item: { type: 'agent_message', text: typeof reply === 'string' ? reply : JSON.stringify(reply) } },
+            { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          if (scenario === 'verify-only') editBlueprint();
+
+          let result;
+          if (ownerKind === 'session') {
+            let issued: IssuedSessionExecution | undefined;
+            const step = () => new GoalPhaseRuntime({ sessionHandoff: { onRequest: value => { issued = value; } } })
+              .constructWorkUnit(manifest, root, frameworkRoot, owner!, emit);
+            const deliver = (reply: object, edit = false) => {
+              const signed = issued;
+              assert(signed, 'session execution request was not issued');
+              const phase = signed.request.context.phase;
+              const binding = capturePhaseBinding(runDir!, signed);
+              emit({ type: 'agent_process_bound', phase, invoke_id: signed.request.invoke_id,
+                owner_id: owner!.owner_id, owner_epoch: owner!.epoch, binding_snapshot: binding });
+              if (edit) {
+                editBlueprint();
+                if (scenario === 'session-resume-manual') write(draft.path, manualReview);
+              }
+              const independent = phase === 'work-unit-verifier';
+              const session = independent ? 'independent-review' : 'construction-writer';
+              write(path.join(runDir!, path.dirname(signed.reference.path), 'agent-events.jsonl'), nativeOutput(session, reply));
+              emit({ type: 'agent_process_settled', phase, invoke_id: signed.request.invoke_id,
+                completion_observed: true, exit_code: 0, ...(independent ? { readonly_enforced: true } : {}) });
+              acceptSessionExecution({ runDir: runDir!, issued: signed, report: { status: 'passed', phase, details: JSON.stringify(reply) }, emit });
+            };
+            assert((await step()).status === 'handoff', 'author was not issued');
+            assert((issued as IssuedSessionExecution | undefined)?.request.context.phase === 'work-unit-author', 'first call must be the author');
+            authorCalls++;
+            deliver(scenario === 'session-resume-manual' ? { verify: 'all' } : {}, true);
+            assert((await step()).status === 'handoff', 'verifier was not issued');
+            const verifier = issued as IssuedSessionExecution | undefined;
+            assert(verifier?.request.context.phase === 'work-unit-verifier', 'next call must be the independent verifier');
+            read(verifier.request.context.instruction);
+            deliver(verifierReply);
+            if (scenario === 'session-resume-manual') {
+              assert((await step()).status === 'handoff', 'the authorized verification reply did not reach its author');
+              assert((issued as IssuedSessionExecution | undefined)?.request.context.phase === 'work-unit-author', 'author did not resume after verification');
+              authorCalls++;
+              deliver({});
+            }
+            result = await step();
+          } else {
+            __testing_setInvokeAgent(async (plan, _cwd, opts) => {
+              opts?.beforeSpawn?.();
+              const independent = opts?.readonlyInvocation === true;
+              if (independent) read(plan.stdin);
+              const reply = independent ? verifierReply : authorReply();
+              const failed = !independent && scenario === 'failed-author';
+              return { exitCode: failed ? 1 : 0, stdout: nativeOutput(independent ? 'independent-review' : 'construction-writer', reply),
+                stderr: '', command: plan.label, completion_observed: !failed,
+                provider_session_id: independent ? 'independent-review' : 'construction-writer',
+                ...(independent ? { readonly_enforced: true } : {}) };
+            });
+            result = await new GoalPhaseRuntime().constructWorkUnit(manifest, root, frameworkRoot, owner, emit);
+          }
+          const failed = scenario === 'failed-author' || scenario === 'rejected-write';
+          assert(result.status === (failed ? 'wait' : scenario === 'verify-only' ? 'verified' : 'complete'),
+            scenario + ' outcome ' + JSON.stringify(result));
+          assert(reads.length === (failed ? 0 : 1), scenario + ' dispatched extra independent verification');
+          const secondAuthor = ['direct-close', 'manual-with-blueprint', 'session-resume-manual', 'json-resubmit', 'resubmit-newer-blueprint'].includes(scenario);
+          assert(authorCalls === (scenario === 'verify-only' ? 0 : secondAuthor ? 2 : 1),
+            scenario + ' dispatched extra author work');
+          const afterReview = fs.readFileSync(draft.path, 'utf8');
+          if (scenario === 'process' || scenario === 'session' || scenario === 'direct-close' || scenario === 'json-resubmit') {
+            const after = loadBlueprintReviewSource(root, manifest.feature);
+            assert(beforeReview !== after.markdown, 'the authorized source change must affect the human projection');
+            assert(afterReview === after.markdown, scenario + ' completion kept an obsolete review');
+            assert(reads[0].review === (scenario === 'direct-close' ? beforeReview : after.markdown),
+              scenario + ' the independent consumer read the wrong design revision');
+          } else {
+            const hasManualReview = ['review-only', 'manual-with-blueprint', 'manual-before-signing', 'session-resume-manual'].includes(scenario);
+            assert(afterReview === (hasManualReview ? manualReview : beforeReview),
+              scenario + ' rewrote an unrelated, failed or protected review');
+            if (['excluded', 'invalid-blueprint', 'manual-with-blueprint', 'manual-before-signing',
+              'session-resume-manual', 'resubmit-newer-blueprint'].includes(scenario)) {
+              assert(reads[0].prompt.includes('不作为当前设计依据') && result.detail.includes('不作为当前设计依据'),
+                scenario + ' hid the unchanged review from independent feedback or the completion outcome');
+              assert(!reads[0].prompt.includes(' 和八章稿 ' + draft.path),
+                scenario + ' still instructed the verifier to consult the stale review');
+            }
+          }
+          const records = fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8');
+          assert(!records.includes('"type":"harness_start"'), scenario + ' issued an extra tool operation');
+          if (scenario === 'rejected-write') {
+            assert(records.includes('"type":"phase_write_violation"'), 'the source write was not rejected by the real runtime');
+          }
+          assert(captureWorkUnitCandidate(root, manifest.feature, manifest.run_id) === candidate, scenario + ' changed the product candidate');
+        } finally {
+          if (owner && runDir) releaseRunOwner(runDir, owner);
+          Object.assign(observations, { readIndependentRequestExpectations: original });
+          __testing_setInvokeAgent(null);
+          clearFrameworkConfigCache();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      }
     },
   },
   {

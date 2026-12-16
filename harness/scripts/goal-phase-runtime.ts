@@ -62,7 +62,7 @@ import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerif
 import { loadCanonicalBlueprint,componentBlueprintPath } from './utils/component-blueprint-path';
 import { stableAddressIndex } from './utils/blueprint-addressing';
 import { asRecord } from './utils/component-blueprint-model';
-import { blueprintReviewPath,materializeBlueprintReview } from './utils/blueprint-review-materialization';
+import { blueprintReviewPath,materializeBlueprintReview,verifiedBlueprintReviewPreimage } from './utils/blueprint-review-materialization';
 import {
 REQUEST_EXPECTATIONS_PHASE,DESIGN_COMPARISON_PHASE,independentRequestSources,independentExpectationsInstruction,independentExpectationProblems,
 independentComparisonMaterial,independentNativeFinal,readIndependentRequestExpectations,readIndependentDesignComparison,requestImageInputs,requestSourceFiles,
@@ -3041,8 +3041,14 @@ ${handback}` : instruction,
             prepareDesignRequest(requestOptions);
             observed = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
           }
-          const review = materializeBlueprintReview(projectRoot, manifest.feature, {}, { requireTrustedSources: true });
-          if (review.status === 'failed') {
+          const previousAuthor = observed.kind === 'construction' && observed.request && [...history()].reverse().find(event =>
+            event.type === 'agent_invoke_start' && (event.phase === 'initial-design-author'
+              || event.phase === CONSTRUCTION_AUTHOR || event.phase === CONSTRUCTION_VERIFIER));
+          const resumedComparison = previousAuthor && previousAuthor.phase !== 'initial-design-author'
+            ? readIndependentDesignComparison(projectRoot, manifest) : undefined;
+          const review = resumedComparison && !resumedComparison.pendingUserSources?.length
+            ? undefined : materializeBlueprintReview(projectRoot, manifest.feature, {}, { requireTrustedSources: true });
+          if (review?.status === 'failed') {
             const detail = `重建八章稿 ${review.path} 失败：${review.reason}。请核对用于生成的原始材料与蓝图，修正可改的设计内容后交回。`;
             const records = history();
             const last = [...records].reverse().find(event => event.type === 'agent_invoke_end' && event.phase === 'initial-design-author' && event.invoke_id);
@@ -3053,8 +3059,9 @@ ${handback}` : instruction,
               request: observed.request && { ...observed.request, implementation: false } };
           } else if (observed.request?.frame === 'small') bindDesignRequestBlueprint({ projectRoot, frameworkRoot,
             requestFile: path.relative(projectRoot, observed.request.prepared.requestFile).split(path.sep).join('/'), blueprintId: manifest.feature });
-          const priorComparison = review.status === 'failed' ? undefined : readIndependentDesignComparison(projectRoot, manifest);
-          if (review.status !== 'failed' && (!priorComparison || priorComparison.pendingUserSources?.length)) {
+          const priorComparison = review?.status === 'failed' ? undefined
+            : review ? readIndependentDesignComparison(projectRoot, manifest) : resumedComparison;
+          if (review?.status !== 'failed' && (!priorComparison || priorComparison.pendingUserSources?.length)) {
             const expectations = readIndependentRequestExpectations(projectRoot, manifest);
             const comparison = expectations && independentComparisonMaterial(projectRoot, manifest, expectations, priorComparison?.corrections);
             if (comparison && expectations) {
@@ -4109,7 +4116,7 @@ ${handback}` : instruction,
           const extension = author ? prepareWorkUnitExtensions(projectRoot, authorMethods, extensionContext) : undefined;
           const instruction = [prompt, ...comparison?.findingProblems ?? [], ...unresolvedDesignCorrectionFeedback(scopedDesignProblems, comparisonFindings),
             ...extension?.instructions ?? []].join('\n\n');
-          const segments = [prompt, ...extension?.segments ?? [], material];
+          const segments: unknown[] = [prompt, ...extension?.segments ?? [], material];
           const resources = signedExtensionResourcePaths(label, segments);
           if (resources.length && !selection) {
             if (!captureExtensionAuthorSelection(projectRoot, frameworkRoot)) {
@@ -4131,6 +4138,10 @@ ${handback}` : instruction,
           const snapshotOptions = { wholeProject: true, runtimeExcluded, includeFiles: immutableInputPaths, strictRead: true };
           const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
           if (pre.failureReason) return { started: false, ok: false, detail: pre.failureReason };
+          if (author && blueprint && !unit && !direct && !verifyOnly) {
+            const review = verifiedBlueprintReviewPreimage(projectRoot, rootName, pre);
+            if (review) segments.splice(-1, 0, { blueprint_review_preimage: review });
+          }
           const outcome = await this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token, author ? 'author' : 'questioning',
             instruction, { resolution, options: snapshotOptions, pre, material: segments, imageInputs }, emit, true, undefined, label,
             session, undefined, selection ? { selection, changes } : undefined);

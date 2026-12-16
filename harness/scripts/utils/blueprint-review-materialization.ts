@@ -7,6 +7,8 @@ import { componentBlueprintPath, loadCanonicalBlueprint } from './component-blue
 import { collectBlueprintReviewInputs, reviewChangeUnitBindings } from './blueprint-review-inputs';
 import { BLUEPRINT_REVIEW_FORMAT, renderBlueprintReviewMarkdown } from './blueprint-review-projection';
 import { stableStringify } from './evidence-bytes';
+import { createHash } from 'node:crypto';
+import type { PhaseInvocationSnapshot } from './phase-write-boundary';
 import { enumerateCanonicalChangeUnitIds } from './change-unit-path';
 
 export interface BlueprintReviewResult {
@@ -74,6 +76,21 @@ export function materializeBlueprintReview(projectRoot: string, blueprintId: str
   } finally {
     try { fs.rmSync(temporary, { force: true }); } catch { /* 清理失败不遮盖实际生成结果。 */ }
   }
+}
+
+/** A signed snapshot can attest replacement only if both inputs match a trusted projection. */
+export function verifiedBlueprintReviewPreimage(projectRoot: string, blueprintId: string, snapshot: PhaseInvocationSnapshot) {
+  const relative = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
+  const review = snapshot.entries.find(item => item.path === relative(blueprintReviewPath(projectRoot, blueprintId)) && item.kind === 'file');
+  if (!review) return;
+  try {
+    const source = loadBlueprintReviewSource(projectRoot, blueprintId);
+    const blueprint = snapshot.entries.find(item => item.path === relative(source.loaded.canonicalPath) && item.kind === 'file');
+    if (!source.inputs.hasSourceErrors && source.loaded.artifactSha256 === 'sha256:' + blueprint?.sha256
+      && createHash('sha256').update(source.markdown).digest('hex') === review.sha256) {
+      return { path: review.path, sha256: review.sha256 };
+    }
+  } catch { /* Missing or untrusted design does not grant replacement. */ }
 }
 
 /** 可同时报告多个可重建原因；同来源正文差异不推断为新增事实。 */
