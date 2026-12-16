@@ -1249,7 +1249,7 @@ export function parseHypiumStdout(out: string): HypiumTestResult | undefined {
     } else {
       if (matchesFrame || statusCode < 0 && (test || frame.stack || frame.stream)) {
         lastFailure = { suite, test: test ?? '<unknown>', message: frame.stack ?? '', status_code: statusCode,
-          ...(matchesFrame ? { stream: frame.stream, kind: notice[1] === 'Error' ? 'error' : 'failure' } : {}) };
+          ...(matchesFrame ? { stream: frame.stream } : {}) };
         result.failures.push(lastFailure);
       } else if (statusCode === 0 && test) {
         (result.passed_tests ??= []).push({ suite, test });

@@ -133,13 +133,13 @@ schema、组合约束与 fallback 以 [`adapter-schema.yaml`](./adapter-schema.y
 
 ## Init Skill：`adapter.yaml` 字段处理示例（以 claude adapter 为代表）
 
-落地方式：**从选中 adapter 的 `templates/` 拷贝到实例根**，逐字段语义见 `adapter-schema.yaml`。下表仅用 **claude** 示意「模板相对路径 → 实例根路径」的常见形态；其它 adapter 以各自 `adapter.yaml` 为准。
+从选中 adapter 的 `templates/` 将产物物化到实例根，逐字段语义见 `adapter-schema.yaml`。下表仅用 **claude** 示意「模板相对路径 → 实例根路径」的常见形态；其它 adapter 以各自 `adapter.yaml` 为准。
 
 | adapter.yaml 字段 | 处理动作 | 示例（claude） |
 |---|---|---|
 | `agent_entry_file` | **占位符替换**后写入 `target_path` | `templates/AGENTS.md.template` → `CLAUDE.md` |
 | `commands` / `skill_bridge` / `rules` / `commands.subagents` | **整目录原样复制** `template_dir` → `target_dir` | `templates/commands/*.md` → `.claude/commands/*.md` |
-| `settings_file`（可选）| **原样复制**（模板内仅允许使用该客户端定义的 `${…}` 变量） | `templates/settings.json` → `.claude/settings.json` |
+| `settings_file`（可选）| 与 `hooks` 配套时结构化合并 Maison 自有注册，保留宿主其他设置及客户端原生变量。单独声明时原样复制 | `templates/settings.json` → `.claude/settings.json` |
 | `hooks`（可选）| **整目录原样复制** | `templates/hooks/*.mjs` → `.claude/hooks/*.mjs` |
 
 S1 探测任务表（`materialize-adapter-file:*` 驱动）必须 **逐文件** 覆盖上表涉及到的全部 `target_path` / `target_dir`（含 `settings_file` / `hooks`）；对 **claude** adapter 而言即 `.claude/commands/**`、`.claude/agents/**`、`.claude/settings.json`、`.claude/hooks/**` 等——**宁可对照本 adapter 的 `adapter.yaml` 列全路径，也不要凭印象漏扫**（planner 任务 `materialize-adapter-file:*` / `materialize-adapter:<name>` 驱动执行）。

@@ -507,7 +507,7 @@ export function runAll() {
       const testCase = (id: string, entry: string) => ({ id, acceptance: ['1'], expected: 'the save result is visible',
         steps: [{ touch: { by_id: entry } }, { touch: { by_id: 'save' } }, { wait_for: { by_id: 'save-result' } }] });
       const choose = (...device_plan: ReturnType<typeof testCase>[]) => ({ tools: [{ operation: 'testing', device_plan }] });
-      const reported = (layout: string, stepsOf: string, indices: number[], frame = 'screenshot.png', ownFrame = false) =>
+      const reported = (layout: string, stepsOf: string, indices: number[], frame = 'screenshot.png', ownFrame = false, badLocator?: string) =>
         (material: Record<string, unknown>) => {
           const originals = (material.tools as WorkUnitToolObservation[]).flatMap(tool => tool.observations ?? []);
           const locate = (id: string, name: string) => {
@@ -517,6 +517,7 @@ export function runAll() {
           };
           const evidence = [locate(layout, frame), ...indices.map(index => `${locate(stepsOf, 'case-result.json')}#/steps/${index}`)];
           if (ownFrame) evidence.push(locate(stepsOf, 'screenshot.png'));
+          if (badLocator) evidence.push(`${locate(stepsOf, 'screenshot.png')}#${badLocator}`);
           return { results: [{ ...satisfied(0), status: 'counterexample' }, { ...satisfied(1), evidence }] };
         };
       for (const pairSameCase of [true, false]) {
@@ -549,11 +550,52 @@ export function runAll() {
           { reply: choose(testCase('TC-1', 'open-list')) },
           { reply: reported('TC-1', 'TC-1', [1], 'before-screenshot.png') },
           { reply: choose(testCase('TC-2', 'select-row'), testCase('TC-3', 'open-details')) },
-          { reply: reported('TC-2', 'TC-3', [0, 1]) },
+          { reply: reported('TC-2', 'TC-3', [0, 1], undefined, false, 'L1') },
           { reply: reported('TC-2', 'TC-3', pairSameCase ? [0, 1, 2] : [2, 0],
-            pairSameCase ? 'screenshot.png' : 'reexport/screenshot.png', pairSameCase) },
+            pairSameCase ? 'screenshot.png' : 'reexport/screenshot.png', pairSameCase, pairSameCase ? undefined : 'L2') },
         ], false, true, false, true);
       }
+    },
+  }, {
+    name: 'an owner-requested local recheck gets one timing and PNG readback issue from the earlier judgment',
+    run: () => {
+      const locate = (material: Record<string, unknown>, file: string) => {
+        const found = (material.tools as WorkUnitToolObservation[]).flatMap(tool => tool.observations ?? [])
+          .find(item => item.path.endsWith(`/TC-1/${file}`));
+        assert(found, `missing signed original ${file}`);
+        return found.path;
+      };
+      const after = 'screenshot.png';
+      const verify = { verify: [1] };
+      return exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        const issue = current()?.judgmentIssues?.['work-unit-verifier-i3'] ?? [];
+        assert.equal(issue.length, 1, 'the timing gap and auxiliary location form one rejection');
+        assert.match(issue[0], /同例画面采于这些步骤之前[\s\S]*screenshot\.png#L1[\s\S]*直接引用图片路径，或在路径后加 #用例号/);
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier',
+          'work-unit-author', 'work-unit-verifier', 'work-unit-author']);
+        const recheck = calls[4];
+        assert.deepEqual(recheck.material.expectation_numbers, [1]);
+        const feedback = recheck.prompt.split('上次独立判词').at(-1) ?? '';
+        assert.match(feedback, /work-unit-verifier-i3\/construction-output\.txt[\s\S]*同例画面采于这些步骤之前[\s\S]*screenshot\.png#L1[\s\S]*#用例号/);
+        assert.doesNotMatch(feedback, /实际行号|逐字引用/);
+        assert.equal(recheck.prompt.match(/screenshot\.png#L1/g)?.length, 1);
+        assert.equal(current()?.workUnitResults[1].status, 'satisfied');
+        assert(current()?.workUnitResults[1].evidence.some(ref => ref.endsWith(`/TC-1/${after}#TC-1`)));
+        assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'testing').length, 1);
+      }, [
+        { reply: verify },
+        { reply: { tools: [{ operation: 'testing', device_plan: [{ id: 'TC-1', acceptance: ['1'], expected: '记录结果可见',
+          steps: [{ touch: { by_id: 'record' } }, { touch: { by_id: 'save' } }, { wait_for: { by_id: 'result' } }] }] }] } },
+        { reply: material => ({ results: [{ ...satisfied(1), evidence: [
+          locate(material, 'before-screenshot.png'), `${locate(material, 'case-result.json')}#/steps/1`, `${locate(material, after)}#L1`,
+        ] }] }) },
+        { reply: verify },
+        { reply: material => ({ results: [{ ...satisfied(1), evidence: [
+          `${locate(material, after)}#TC-1`, `${locate(material, 'case-result.json')}#/steps/1`,
+        ] }] }) },
+        { reply: { deliver: false }, handoff: true },
+      ], false, false, false, true);
     },
   }, {
     name: 'verification-only stops when repeated rejected corrections change only the unsupported quotation',
@@ -572,28 +614,29 @@ export function runAll() {
       }, ['未出现的引语', '「未出现的引语」', '未出现的另一段引语', '另一段误引'].map(anchor => ({ reply: reply(anchor) })), false, true);
     },
   }, {
-    name: 'verification and delivery return only the affected unread observation and retain whole coverage across handoff',
+    name: 'verification and delivery retain readable evidence without reopening an unread auxiliary reference',
     async run() {
       for (const verifyOnly of [true, false]) {
         const first = verifyOnly ? 0 : 1;
         await exercise(async ({ run, current, calls, events }) => {
-          assert.equal((await run()).status, 'handoff');
+          const outcome = await run();
+          assert.equal(outcome.status, verifyOnly ? 'verified' : 'complete');
           assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['satisfied', 'satisfied']);
-          assert.equal((await run()).status, verifyOnly ? 'verified' : 'complete');
-          assert.equal(calls.length, first + 3, 'a new spelling or number of unread citations adds no review');
-          const followup = calls[first + 2];
-          assert.equal(followup.previousSession, 'verifier-native-session');
-          assert.deepEqual(followup.material.expectation_numbers, [1]);
-          assert.match(followup.prompt, /construction-output\.txt[\s\S]*独立预期 1 的候选观察未读回[\s\S]*passed_tests\/4/);
-          assert.match(followup.prompt, /src\/main\/index.ts#L2/);
+          assert.equal(calls.length, first + 2);
+          const result = current()?.workUnitResults[1];
+          assert(result);
+          assert.match(result.actual, /引用位置读不回[\s\S]*passed_tests\/4[\s\S]*定位与原件不匹配/);
+          assert(result.evidence.includes('src/main/index.ts#L2'));
+          if (verifyOnly) {
+            assert(outcome.detail.includes(result.actual));
+            assert.match(outcome.detail, /原件 .*src\/main\/index.ts#L2/);
+          }
           assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 1);
           assert.equal(current()?.completionEligible, true);
         }, [...verifyOnly ? [] : [{ reply: {} }],
           { reply: utSelection() },
           { reply: material => ({ results: [satisfied(0), { ...satisfied(1), evidence: [...satisfied(1).evidence,
             `${utOriginal(material)}#/testResult/passed_tests/4`] }] }) },
-          { reply: material => ({ results: [{ ...satisfied(1), evidence: [...satisfied(1).evidence,
-            `${utOriginal(material)}#/testResult/passed_tests/5`, `${utOriginal(material)}#/testResult/passed_tests/6`] }] }), handoff: true },
         ], false, verifyOnly, true);
       }
     },
@@ -620,27 +663,29 @@ export function runAll() {
       { reply: { deliver: false }, handoff: true },
     ], false, false, true),
   }, {
-    name: 'a different formally observed case gets its own readback while the same case with changed citations does not',
-    run: () => {
-      const observed = (target: string, position: number, whole = false) => (material: Record<string, unknown>) => {
-        const original = utOriginal(material, target);
-        return { results: [...whole ? [satisfied(0)] : [], { ...satisfied(1),
-          evidence: [`${original}#/testResult/passed_tests/0`, `${original}#/testResult/passed_tests/${position}`] }] };
-      };
-      return exercise(async ({ run, current, calls, events }) => {
-        assert.equal((await run()).status, 'verified');
-        assert.equal(calls.length, 6);
-        assert.match(calls[2].prompt, /work-unit-verifier-i2\/construction-output\.txt[\s\S]*候选观察未读回/);
-        assert.match(calls[4].prompt, /work-unit-verifier-i4\/construction-output\.txt[\s\S]*候选观察未读回/);
-        assert.equal(calls[4].previousSession, 'verifier-native-session');
-        assert.deepEqual(calls[4].material.expectation_numbers, [1]);
-        assert.equal(current()?.workUnitResults[1].status, 'satisfied');
-        assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 3);
-      }, [
-        { reply: utSelection() }, { reply: observed(utFile, 4, true) }, { reply: utSelection(alternateUtFile) },
-        { reply: observed(alternateUtFile, 5) }, { reply: utSelection(alternateUtFile) }, { reply: observed(alternateUtFile, 6) },
-      ], false, true, true);
-    },
+    name: 'a requested verification returns the readback reason and main evidence to the owner in one round',
+    run: () => exercise(async ({ run, current, calls, events }) => {
+      assert.equal((await run()).status, 'handoff');
+      assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-author']);
+      const result = current()?.workUnitResults[1];
+      assert.equal(result?.status, 'satisfied');
+      assert(result.evidence.some(ref => ref.endsWith('/passed_tests/0')));
+      const feedback = calls[3].prompt;
+      assert.match(feedback, /独立预期 1 · 满足[\s\S]*引用位置读不回[\s\S]*passed_tests\/4[\s\S]*定位与原件不匹配/);
+      assert.match(feedback, /原件 .*passed_tests\/0/);
+      assert.equal(feedback.match(/passed_tests\/4/g)?.length, 1);
+      assert.equal(events().filter(event => event.type === 'harness_start' && event.phase === 'ut').length, 1);
+    }, [
+      { reply: { verify: 'all' } },
+      { reply: utSelection() },
+      { reply: material => {
+        const original = utOriginal(material);
+        return { results: [satisfied(0), { ...satisfied(1), evidence: [
+          `${original}#/testResult/passed_tests/0`, `${original}#/testResult/passed_tests/4`,
+        ] }] };
+      } },
+      { reply: { deliver: false }, handoff: true },
+    ], false, false, true),
   }, {
     name: 'verification-only passes the failed tool original back when every missing result was marked for the author',
     run: () => exercise(async ({ run, current, calls, events }) => {
@@ -766,6 +811,74 @@ export function runAll() {
         new_fact: 'The cited line exports a constant. It performs no open action.' }, satisfied(1)] } },
       { reply: { deliver: false }, handoff: true },
     ]),
+  }, {
+    name: 'a readable contradiction at the same location withdraws satisfaction without author repair or automatic completion',
+    async run() {
+      const actual = 'The original line exports open as a boolean. It contains no opening operation.';
+      for (const ref of [`${sourceFile}#L1`, `${sourceFile}#L1-L1`]) {
+        await exercise(async ({ run, current, calls }) => {
+          const outcome = await run();
+          const disposition = current();
+          assert.deepEqual(disposition?.workUnitResults.map(row => row.status), ['missing_evidence', 'satisfied'], outcome.detail);
+          assert.equal(disposition?.completionEligible, false);
+          assert.equal(disposition?.verificationComplete, false);
+          assert(!disposition?.completionBlocking.some(item => item.action === 'repair'));
+          assert(disposition?.workUnitResults[0].actual.includes(actual));
+          assert(disposition?.workUnitResults[0].evidence.includes(ref));
+          assert.match(calls[4].prompt, /独立预期 0 · 缺证[\s\S]*contains no opening operation/);
+          assert.match(calls[4].prompt, /缺少能推翻先前满足结论的新事实/);
+          assert.equal(calls[5].label, 'work-unit-verifier');
+          assert.equal(outcome.status, 'handoff');
+        }, [
+          { reply: { verify: 'all' } },
+          { reply: { results: [satisfied(0), satisfied(1)] } },
+          { reply: { verify: [0] } },
+          { reply: { results: [{ expectation: 0, status: 'counterexample', actual, evidence: [ref] }] } },
+          { reply: { deliver: true } },
+          { reply: {}, handoff: true },
+        ]);
+      }
+    },
+  }, {
+    name: 'the verifier can resolve a retained contradiction, and the same unsupported reversal stops without more checks',
+    async run() {
+      const reversal = { ...satisfied(0), status: 'counterexample', actual: 'The original line declares a flag and does not open the record.' };
+      for (const resolution of ['fact', 'satisfaction', 'repeated']) {
+        const row = resolution === 'fact' ? { ...reversal, new_fact: 'The only expression on this line is a constant initializer.' }
+          : resolution === 'satisfaction' ? { ...satisfied(0), actual: 'The independently checked opening path still supports the original finding.' } : reversal;
+        const repairing = resolution === 'fact';
+        const repeating = resolution === 'repeated';
+        await exercise(async ({ run, current, calls }) => {
+          const outcome = await run();
+          const disposition = current();
+          assert.deepEqual(disposition?.workUnitResults.map(item => item.status), [
+            repairing ? 'counterexample' : repeating ? 'missing_evidence' : 'satisfied', 'satisfied',
+          ], resolution);
+          assert.equal(disposition?.completionEligible, !repairing && !repeating, resolution);
+          assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers),
+            [[0, 1], [0], [0, 1]], resolution);
+          assert.match(calls[4].prompt, /独立预期 0 · 缺证/);
+          assert.equal(disposition?.pendingChallenges, undefined, 'a grounded reversal retained as missing evidence answers the challenge');
+          if (repairing) {
+            assert.equal(outcome.status, 'handoff');
+            assert.match(calls[6].prompt, /独立预期 0 · 反例[\s\S]*constant initializer/);
+          } else if (repeating) {
+            assert.equal(outcome.status, 'wait', outcome.detail);
+            assert.equal(outcome.noProgress, true, outcome.detail);
+          } else assert.equal(outcome.status, 'complete', outcome.detail);
+        }, [
+          { reply: { verify: 'all' } },
+          { reply: { results: [satisfied(0), satisfied(1)] } },
+          { reply: repeating ? { challenge: [{ expectation: 0, reason: 'The citation appears to be a constant.', evidence: reversal.evidence }] } : { verify: [0] } },
+          { reply: { results: [reversal] } },
+          { reply: { deliver: true } },
+          { reply: { results: [row, satisfied(1)] } },
+          { reply: { deliver: true }, handoff: repairing },
+          { reply: { deliver: true } },
+          { reply: { deliver: true } },
+        ]);
+      }
+    },
   }, {
     name: 'an ungrounded contradiction does not erase a satisfaction or answer an active challenge',
     run: () => exercise(async ({ run, current, calls }) => {

@@ -10,6 +10,7 @@ import { beginUnitCase } from '../../../../../harness/tests/utils/unit-cases';
 
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { resolveAttemptCredentialRef } from '../../../../../harness/scripts/utils/device-readiness-deps';
 import type { UnitCaseResult } from '../../../../../harness/tests/run-unit';
 
@@ -71,25 +72,33 @@ export function runAll(): UnitCaseResult[] {
     });
   });
 
-  run(results, 'P1：attempt 已冻结且**未授权** → 绝不回落读实时配置', () => {
-    withEnv(
-      { MAISON_DEVICE_ATTEMPT_FROZEN: '1', MAISON_DEVICE_CREDENTIAL_REF: undefined },
-      () => {
-        // 即便当前配置里写着 credential 模式，本 attempt 也必须保持未授权。
-        // 传一个真实存在的项目根即可——判定必须在读配置之前就短路。
-        assertEq(
-          resolveAttemptCredentialRef(process.cwd()),
-          null,
-          'manual 模式起跑的 attempt 不得因运行中改配置而获得自动解锁权',
-        );
-      },
-    );
+  run(results, 'P1：已冻结指定目标且无引用 → 即使项目后来授权也不回落', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-bound-manual-policy-fixture-'));
+    const local = path.join(root, 'framework.local.json');
+    const serial = 'PHONE-FIXTURE';
+    try {
+      fs.writeFileSync(local, JSON.stringify({ schema_version: '1.0', device: {
+        unlock: { mode: 'credential', credential_ref: 'maison/device/PHONE-FIXTURE/v7' },
+      } }), 'utf8');
+      withEnv({ MAISON_DEVICE_ATTEMPT_FROZEN: undefined, MAISON_DEVICE_CREDENTIAL_REF: undefined,
+        HARNESS_HDC_TARGET: serial, MAISON_DEVICE_SESSION_ID: 'frozen-manual-fixture' }, () => {
+        assertEq(resolveAttemptCredentialRef(root), 'maison/device/PHONE-FIXTURE/v7', '先确认合成配置确实可读');
+        withEnv({ MAISON_DEVICE_ATTEMPT_FROZEN: '1' }, () => {
+          assertEq(resolveAttemptCredentialRef(root), null, '冻结未授权不回落配置');
+        });
+      });
+    } finally {
+      if (fs.existsSync(local)) fs.unlinkSync(local);
+      fs.rmdirSync(root);
+    }
   });
+
 
   run(results, 'P1：attempt 已冻结且已授权 → 用冻结的那个 ref，不重读配置', () => {
     withEnv(
       {
         MAISON_DEVICE_ATTEMPT_FROZEN: '1',
+        HARNESS_HDC_TARGET: 'PHONE-X',
         MAISON_DEVICE_CREDENTIAL_REF: 'maison/device/PHONE-X/v7',
       },
       () => {
@@ -102,25 +111,27 @@ export function runAll(): UnitCaseResult[] {
     );
   });
 
-  run(results, '普通模式（未经 gate、无冻结标记）仍按配置解析——两模式能力拉齐', () => {
-    withEnv(
-      { MAISON_DEVICE_ATTEMPT_FROZEN: undefined, MAISON_DEVICE_CREDENTIAL_REF: undefined },
-      () => {
-        // 没有 gate 就没有冻结；此时读配置是唯一路径，不能一刀切返回 null，
-        // 否则普通模式永远拿不到解锁能力（goal 与普通模式须持续拉齐）。
-        const src = executableCode(
-          path.join(__dirname, '..', '..', '..', '..', '..', 'harness', 'scripts', 'utils', 'device-readiness-deps.ts'),
-        );
-        assert(
-          /if \(process\.env\.MAISON_DEVICE_ATTEMPT_FROZEN === '1'\) return null;/.test(src),
-          '冻结判据须显式',
-        );
-        assert(
-          /return resolveUnlockCredentialRef\(projectRoot\);/.test(src),
-          '未冻结时须回落配置（普通模式）',
-        );
-      },
-    );
+  run(results, '普通就绪读取当前项目策略，不能承接无绑定的旧引用', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-credential-policy-fixture-'));
+    const local = path.join(root, 'framework.local.json');
+    const current = 'maison/device/PHONE-X/v7';
+    const inherited = { HARNESS_HDC_TARGET: 'PHONE-X', MAISON_DEVICE_CREDENTIAL_REF: 'maison/device/PHONE-X/v3' };
+    const write = (unlock: { mode: 'manual' | 'credential'; credential_ref?: string }) =>
+      fs.writeFileSync(local, JSON.stringify({ schema_version: '1.0', device: { unlock } }), 'utf8');
+    try {
+      write({ mode: 'manual' });
+      assertEq(resolveAttemptCredentialRef(root, inherited), null, '未绑定引用不得覆盖 manual');
+      write({ mode: 'credential', credential_ref: current });
+      assertEq(resolveAttemptCredentialRef(root, inherited), current, '普通模式以当前策略为准');
+      assertEq(resolveAttemptCredentialRef(root, { ...inherited, MAISON_DEVICE_ATTEMPT_FROZEN: '0' }), null,
+        '缺会话的 select-only 不回落配置或旧引用');
+      assertEq(resolveAttemptCredentialRef(root, { MAISON_DEVICE_ATTEMPT_FROZEN: '0',
+        HARNESS_HDC_TARGET: 'PHONE-X', MAISON_DEVICE_SESSION_ID: 'testing-i1' }), null,
+        '已选 manual 不因配置变化提权');
+    } finally {
+      if (fs.existsSync(local)) fs.unlinkSync(local);
+      fs.rmdirSync(root);
+    }
   });
 
   run(results, '**四个边界都走同一个桥**：不得再各自复制一份恢复代码', () => {

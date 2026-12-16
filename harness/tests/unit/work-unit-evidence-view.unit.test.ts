@@ -147,7 +147,8 @@ export function runAll() {
         const fromB = view.slice(view.indexOf('PAIR-B 原件目录'), view.indexOf('STOP 原件目录'));
         const stopped = view.slice(view.indexOf('STOP 原件目录'), view.indexOf('EARLY 缺'));
         assert.match(fromA, /无原生断言，原生核验无结论\n#\/steps\/0 touch by_id=first_option 已执行\n#\/steps\/1 wait 计时结束\n#\/steps\/2 touch by_id=confirm 已执行/u);
-        assert.match(fromA, /步骤原件 case-result\.json \*、before-action\/request-steps\.json \*、request-steps\.json \*/u);
+        assert.match(fromA, /步骤原件 case-result\.json \*\n步骤输入 before-action\/request-steps\.json、request-steps\.json（可定位计划，不能证明已执行）/u);
+        assert.doesNotMatch(view, /request-steps\.json \*/u);
         assert.match(fromA, /前屏（第 3 步前） before-screenshot\.png \*、before-ui-dump\.json \*。末次计划操作 touch case-result\.json#\/steps\/2（已执行）\n末屏（该操作后结束） screenshot\.png \*、ui-dump\.json \*/u);
         assert.match(fromA, /原报告未区分页面路径不同与结构变化，无法可靠逐项对比/u);
         assert.match(fromB, /#\/steps\/0 input by_id=filter_field 已执行\n#\/steps\/1 touch by_text 已执行\n#\/steps\/2 wait_for by_id=option（条件 enabled=true、selected=false） 所写存在条件成立\n#\/steps\/3 读取控件属性 checked=true/u);
@@ -173,7 +174,7 @@ export function runAll() {
         const outline = pathsIn(view);
         const indexed = new Set([...a.affected_files, ...b.affected_files]);
         assert.deepEqual(outline, new Map([[report, false],
-          ...originals.filter(ref => !indexed.has(ref.path)).map(ref => [ref.path, true] as const)]));
+          ...originals.filter(ref => !indexed.has(ref.path)).map(ref => [ref.path, !ref.path.endsWith('/request-steps.json')] as const)]));
         assert.equal(outline.get(failed.path), true);
         assert.equal(outline.get(unknownScreen.path), true);
         assert.equal(outline.get(other.path), true);

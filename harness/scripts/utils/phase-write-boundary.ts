@@ -353,7 +353,8 @@ export function completedInvocationWritePaths(projectRoot: string, adapter: stri
   const call = (id: unknown, tool: unknown, input: any): void => {
     if (typeof id !== 'string') return;
     if (calls.has(id)) { calls.set(id, { result: false }); return; }
-    const edit = typeof tool === 'string' && /^(?:write|edit|multiedit|notebookedit|delete|write_file|edit_file|replace_file|delete_file)$/i.test(tool);
+    const edit = adapter === 'deepseek-harness' && tool === 'crop_image'
+      || typeof tool === 'string' && /^(?:write|edit|multiedit|notebookedit|delete|write_file|edit_file|replace_file|delete_file)$/i.test(tool);
     calls.set(id, { file: edit ? input?.file_path ?? input?.path ?? input?.notebook_path : undefined });
   };
   const result = (id: unknown, ok: boolean): void => {

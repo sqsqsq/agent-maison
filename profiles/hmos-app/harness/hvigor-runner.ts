@@ -169,7 +169,7 @@ export interface HypiumTestResult {
   failed: number;
   skipped: number;
   native_summary?: { total: number; failure: number; error: number; passed: number; skipped?: number };
-  failures: Array<{ suite: string; test: string; message: string; status_code?: number; stream?: string; kind?: 'failure' | 'error' }>;
+  failures: Array<{ suite: string; test: string; message: string; status_code?: number; stream?: string }>;
   passed_tests?: Array<{ suite: string; test: string }>;
 }
 

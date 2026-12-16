@@ -161,8 +161,9 @@ optional_fields:
       Adapter 自身的客户端配置文件（Claude Code 的 .claude/settings.json 是典型用例，
       用于注册 Stop / SubagentStop / PreToolUse 等 hooks）。
       若 agent 不需要此类配置文件，置为 null。
-      落地方式与 agent_entry_file 相同：原样复制，不做占位符替换
-      （因此模板内必须使用 `${CLAUDE_PROJECT_DIR}` 这类客户端原生变量，不用 `{{...}}`）。
+      与 hooks 脚本目录配套声明时，将模板中的 Maison 自有 Hook 结构化合并进目标。
+      保留宿主的其他注册及设置，目标不可安全解析时报错。单独声明时原样复制。
+      模板用 `${CLAUDE_PROJECT_DIR}` 等客户端原生变量，物化时保留其原文。
     fields:
       template_path:
         type: string
@@ -173,7 +174,7 @@ optional_fields:
       update_policy:
         type: string | optional
         enum: ["auto_overwrite", "prompt_if_changed"]
-        description: UPDATE 模式下 POPULATED 时是否备份后对齐 settings 模板（默认 prompt_if_changed）。
+        description: UPDATE 模式下 POPULATED 时的对齐策略。Hook 注册表自动对齐时仅合并自有注册（默认 prompt_if_changed）。
 
   hooks:
     type: object | null
@@ -201,8 +202,7 @@ optional_fields:
     type: object | null
     description: |
       结构化 hook 注册配置（Cursor 的 .cursor/hooks.json 是典型用例；plan e8f5a2c7 G1b）。
-      与 settings_file 的本质区别：**目标文件是宿主原生共享配置**（团队可能已有自己的
-      hooks），落地方式为**结构化 upsert 而非 verbatim 整文件覆盖**——仅增改 framework
+      注册发布件自带的 Hook 时使用，落地方式为**结构化 upsert**，仅增改 framework
       自有条目（ownership key = 条目的 command 路径；matcher 等为受管可变字段原位更新；
       同 command 去重保一；command 变更走 LEGACY_OWNED_COMMANDS 迁移），保留一切第三方
       条目/顶层/未知字段；目标 JSON 非法时阻断提示、**绝不整文件覆盖**；卸载只删自有条目。

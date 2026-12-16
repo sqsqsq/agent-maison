@@ -35,7 +35,7 @@ import { validateProjectRelativePath,isInsideProjectRoot } from './utils/project
 import type { GoalRunEvent } from './utils/goal-runner-phase';
 import { executionCompletionPhases, type ExecutionScope } from './utils/execution-scope';
 import { featureFilePath } from '../config';
-import { designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, isRequestVerificationPhase, prepareDesignDeliverySource } from './utils/design-delivery-entry';
+import { assertGoalDeliveryCliOptions, designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, isRequestVerificationPhase, prepareDesignDeliverySource } from './utils/design-delivery-entry';
 import { CompactBlueprintOwnershipConflict } from './check-component-blueprint';
 import { prepareDesignRequestWithSource,readDesignGoalOrigin } from './utils/automatic-request';
 // ============================================================================
@@ -148,7 +148,7 @@ import { readExecutionActivity, filterAuthoritativeEvents, loadAuthoritativeEven
 import { awaitGuardianGone, identifyWithRetry, pidExists, reconcileGuardianOwnership, terminateGuardianProcessOnly } from './utils/goal-containment-reconcile';
 import { isGoalHeadlessEnv, MAISON_GOAL_MODEL_PIN_ENV } from './utils/phase-state';
 import { REPAIR_DECLINE_GATE_PREFIX, type RepairCandidate } from './utils/repair-candidates';
-import { agentInstructionFiles, isAgentInstructionPath, resolveRepairResponsibility, repairResponsibilityContext, workUnitExtensionControlRoot } from './utils/repair-responsibility';
+import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, agentInstructionFiles, isAgentInstructionPath, resolveRepairResponsibility, repairResponsibilityContext, workUnitExtensionControlRoot } from './utils/repair-responsibility';
 import { loadGoalCapability } from './utils/goal-adapter-capability';
 import type { GoalExecutionAuthorization } from './utils/goal-phase-runtime';
 import { reconcileRunAdapter } from './utils/goal-preflight';
@@ -223,7 +223,7 @@ export function constructionAuthorDomains(projectRoot: string, owner: string, ta
   testWrites: ReadonlyArray<{ path: string; match: 'exact' | 'prefix' }>, requirementsRoot?: string): PhaseWriteBoundaryResolution['domains'] {
   return [...targets.map(file => ({ owner, kind: 'source' as const, path: file,
     match: layerDirs.includes(file) || fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory() ? 'prefix' as const : 'exact' as const,
-    source: 'current authorized work unit', ...(requirementsRoot ? { excludedPrefixes: [requirementsRoot] } : {}) })),
+    source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, ...(requirementsRoot ? { excludedPrefixes: [requirementsRoot] } : {}) })),
   ...testWrites.map(item => ({ owner, kind: 'source' as const, path: item.path, match: item.match, source: 'requested unit tests' })),
   // The ad-hoc device tool's staging directory holds the author's self-check steps and scratch: workspace, never a product change.
   { owner, kind: 'phase_workspace' as const, path: path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path), match: 'prefix' as const,
@@ -1893,6 +1893,7 @@ async function runDetachLauncher(argv: minimist.ParsedArgs, runProbe?: (probe: s
     return 1;
   }
   const feature = raw.feature;
+  assertGoalDeliveryCliOptions(argv);
   const designRequest = !raw.isResume ? resolveDesignDeliveryRequest(argv, projectRoot) : null;
   let originalDesign = !raw.dryRun ? findInitialDesignRun({ projectRoot, feature,
     ...(designRequest?.requirement ? { requirement: designRequest.requirement } : {}),
@@ -2434,6 +2435,7 @@ export class GoalPhaseRuntime {
     const launch = resolveRawRunInput(argv, projectRoot);
     const { feature } = launch;
     if (typeof priorRunId === 'string') {
+      assertGoalDeliveryCliOptions(argv);
       const located = loadGoalRunManifestFromRun(projectRoot, priorRunId, { feature });
       const original = originalDeliveryForManifest(projectRoot, located) ?? located;
       if (!isInitialDesignManifest(original)) {
@@ -2466,6 +2468,7 @@ export class GoalPhaseRuntime {
       }
       return runGoalRequestVerification(projectRoot, frameworkRoot, argv, phases, request.deadline, options.executionControls?.signal);
     }
+    assertGoalDeliveryCliOptions(argv);
     const existing = findInitialDesignRun({ projectRoot, feature, requirement: request.requirement });
     const supersede = normalizeSupersedeTargets(argv.supersede);
     if (existing && !supersede.length) assertOriginalDeliveryEndpoint(existing, request.verificationOnly ? phases : [],
@@ -2909,9 +2912,13 @@ ${handback}` : instruction,
               && supportsNativeReadonlyInvocation(manifest.adapter) && !loadFrameworkLocalConfig(projectRoot)?.independent_verifier
               && !prior.some(event => event.type === 'agent_invoke_start' && event.phase === REQUEST_EXPECTATIONS_PHASE);
             const userSources = continuationSourceBindings(sources);
+            const managedDsh = manifest.adapter === 'deepseek-harness'
+              && workUnitExecutionInputs(manifest, undefined, projectRoot).authority?.managed_execution_only;
+            const retryOriginal = rejected && path.join(runDir, 'phases', REQUEST_EXPECTATIONS_PHASE, rejected.invokeId,
+              managedDsh ? 'design-result.json' : 'agent-events.jsonl');
             const work = askIndependent(REQUEST_EXPECTATIONS_PHASE, independentExpectationsInstruction(sources), files,
               userSources.length ? [{ user_sources: userSources }] : [], rejected?.providerSessionId, parallel,
-              rejected && `上次交回不能读回：${rejected.problems.join('；')}。原提交 ${path.join(runDir, 'phases', REQUEST_EXPECTATIONS_PHASE, rejected.invokeId, 'agent-events.jsonl')}。请在本会话重交完整 JSON，source_ref 使用上方给定的来源。`, requestImageInputs(sources));
+              rejected && `上次交回不能读回：${rejected.problems.join('；')}。可见交回 ${retryOriginal}${managedDsh ? '#/outcome/output' : ''}。请在本会话重交完整 JSON，source_ref 使用上方给定的来源。`, requestImageInputs(sources));
             // A failed independent call is visible the moment it returns; parallel design work keeps going.
             if (parallel) expectationWork = work.then(result => {
               const failure = result && !result.ok ? independentCallFailure(history(), manifest.adapter) : undefined;
@@ -3055,6 +3062,7 @@ ${handback}` : instruction,
               const rejected = priorComparison?.correctionProblems;
               const handback = [
                 ...(rejected?.length ? ['上次裁决订正未采信。请按具体原因重交受影响编号的订正，保留其它已有效结论。', ...rejected] : []),
+                ...priorComparison?.findingProblems ?? [],
                 ...unresolvedDesignCorrectionFeedback(priorComparison?.imageCorrectionProblems, priorComparison?.findings),
               ].join('\n') || undefined;
               const result = await askIndependent(DESIGN_COMPARISON_PHASE, comparison.instruction,
@@ -3065,6 +3073,8 @@ ${handback}` : instruction,
               designComparisonReturned = result?.ok === true;
             }
           }
+          const comparisonForFeedback = designComparisonReturned ? readIndependentDesignComparison(projectRoot, manifest) : priorComparison;
+          for (const problem of comparisonForFeedback?.findingProblems ?? []) console.warn(`[initial-design] ${problem}`);
         }
         if (designOnly && (observed.kind === 'decompose' || observed.kind === 'construction') && !restoration.size) {
           const comparison = readIndependentDesignComparison(projectRoot, manifest);
@@ -4042,7 +4052,7 @@ ${handback}` : instruction,
     const selfCheck = !direct && !verifyOnly && allowedTools.length ? [
       '可选正式自查。在交回 JSON 的 tools 中列出仍需实跑的操作。框架在当时的候选上执行，带原件路径续回本会话供你查看，之后也供独立方核对。候选改动后需要按新候选验。无需自查时省略 tools。',
       ...(allowedTools.includes('compile') ? ['编译写 {"operation":"compile"}。'] : []),
-      ...(allowedTools.includes('ut') ? ['UT 写 {"operation":"ut","test_targets":["项目相对单测路径"]}。用户已限定用例时保持原目标。引用可定位、能分出对错的用例结果。'] : []),
+      ...(allowedTools.includes('ut') ? ['UT 写 {"operation":"ut","test_targets":["项目相对单测路径"]}。原请求限定目标时，从获准文件中选择本次实际执行的文件。引用可定位、能分出对错的用例结果。'] : []),
       ...(allowedTools.includes('testing') ? ['真机写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。框架取最后一个操作前后的画面；纯观察用例取末屏。', deviceStepGuide] : []),
     ].filter(Boolean).join('\n') : '';
     const authorityBasis = stableStringify({ roles: authorAuthority,
@@ -4081,13 +4091,23 @@ ${handback}` : instruction,
         const issuedNumbers = material.expectation_numbers ?? numbers;
         const scopedDesignProblems = disputedDesign?.length ? readWorkUnitExpectations(projectRoot, manifest.feature, manifest.run_id)
           .designCorrectionProblems.filter(problem => issuedNumbers.includes(problem.expectation)) : undefined;
-        const imageInputs = author ? [] : [...requestImageInputs(sources ?? []), ...('tools' in material ? material.tools.flatMap(tool =>
-          workUnitToolCurrent(projectRoot, frameworkRoot, tool, false) ? [...workUnitDeviceScreenshots(projectRoot, tool, true).values()].map(({ path, sha256 }) => ({ path, sha256 })) : []) : [])];
+        // Author resource inputs come only from the signed user material. Tool
+        // observations stay in the independent verification's evidence scope.
+        const managedDshAuthor = author && managedExecutionOnly && manifest.adapter === 'deepseek-harness';
+        let imageSources = sources;
+        if (!imageSources && managedDshAuthor && original) {
+          try { imageSources = independentRequestSources(projectRoot, original); }
+          catch { /* Keep the original construction path when an image source cannot be signed. */ }
+        }
+        const userImageInputs = requestImageInputs(imageSources ?? []);
+        const imageInputs = author ? (managedDshAuthor ? userImageInputs : [])
+          : [...userImageInputs, ...('tools' in material ? material.tools.flatMap(tool =>
+            workUnitToolCurrent(projectRoot, frameworkRoot, tool, false) ? [...workUnitDeviceScreenshots(projectRoot, tool, true).values()].map(({ path, sha256 }) => ({ path, sha256 })) : []) : [])];
         const runtimeExcluded = [manifest.report_dir, ...(author && authorReports ? [authorReports] : [])];
         for (let changes = 0; ; changes = Math.min(changes + 1, 4)) {
           const selection = author ? captureExtensionAuthorSelection(projectRoot, frameworkRoot) : undefined;
           const extension = author ? prepareWorkUnitExtensions(projectRoot, authorMethods, extensionContext) : undefined;
-          const instruction = [prompt, ...unresolvedDesignCorrectionFeedback(scopedDesignProblems, comparisonFindings),
+          const instruction = [prompt, ...comparison?.findingProblems ?? [], ...unresolvedDesignCorrectionFeedback(scopedDesignProblems, comparisonFindings),
             ...extension?.instructions ?? []].join('\n\n');
           const segments = [prompt, ...extension?.segments ?? [], material];
           const resources = signedExtensionResourcePaths(label, segments);

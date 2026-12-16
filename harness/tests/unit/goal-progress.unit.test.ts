@@ -1583,10 +1583,18 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         report_dir: oldRel,
         created_at: '2026-06-09T12:00:00.000Z',
       });
-      const manifest = mkManifest({ feature, run_id: runId, report_dir: reportRel });
-      createFixtureRun(cliRoot, oldManifest);
-      createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
+      const manifest = mkManifest({ feature, run_id: runId, report_dir: reportRel, created_at: '2026-06-10T12:00:00.000Z' });
       try {
+        createFixtureRun(cliRoot, oldManifest);
+        createFixtureRun(cliRoot, manifest, happyEvents().map(event => JSON.stringify(event)).join('\n') + '\n');
+        // Order the fixtures by their declared times while preserving the creator's identity proof.
+        for (const [dir, createdAt] of [[oldDir, oldManifest.created_at], [reportDir, manifest.created_at]]) {
+          const eventsFile = path.join(dir, 'events.jsonl');
+          const [first, ...remaining] = fs.readFileSync(eventsFile, 'utf8').split('\n');
+          const birth = JSON.parse(first) as GoalRunEvent;
+          assert(birth.type === 'run_created', 'expected the formal fixture birth event');
+          fs.writeFileSync(eventsFile, [JSON.stringify({ ...birth, ts: createdAt }), ...remaining].join('\n'), 'utf8');
+        }
         const r = runGoalMonitorCli([
           '--feature',
           feature,

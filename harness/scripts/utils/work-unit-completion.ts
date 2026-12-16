@@ -23,7 +23,7 @@ import { resolveArtifact, resolveToolScreenshot, SCREEN_ARTIFACT_KINDS } from '.
 import { reduceCase } from './hylyre-crossrow-verifier';
 import { loadHylyreOutputSchema } from './hylyre-contract-schema';
 import { validateLiteSchema } from './lite-json-schema';
-import { observedControlFlags, type ArtifactRefV1, type CaseResultV1, type StepResultV1 } from './hylyre-result-protocol';
+import type { ArtifactRefV1, CaseResultV1, StepResultV1 } from './hylyre-result-protocol';
 import { lastScreenAction } from '../../../profiles/hmos-app/harness/native-request-steps';
 import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, imageRequirementReplacement, sourcesForIssuedUserBindings,
@@ -37,13 +37,7 @@ export { rebuildableSource } from './request-execution-inputs';
 export type WorkUnitExpectation = IndependentRequestExpectation;
 export const UNOBSERVED_WORK_UNIT_EXPECTATION = '缺当前候选的独立验收原件';
 
-const candidateObservationIssueSuffix = ' 的候选观察未读回：';
-
-/** Identify a formal readback diagnostic in an existing judgmentIssues entry. */
-export function candidateObservationIssueNumber(issue: string): number | undefined {
-  const item = /^独立预期 (\d+)/u.exec(issue);
-  return item && issue.startsWith(candidateObservationIssueSuffix, item[0].length) ? Number(item[1]) : undefined;
-}
+export const TOOL_READBACK_NOTICE = '引用位置读不回：';
 
 type CollectReadbackFacts = (invokeId: string, issue: string, keys: readonly string[]) => void;
 
@@ -484,34 +478,6 @@ function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): St
 
 type DeviceEvidenceTiming = { ref: string; device?: DeviceCaseFile; step?: StepResultV1; index: number };
 
-function verifiedObservationFacts(observed: readonly (EvidenceObservation & DeviceEvidenceTiming & { operation?: WorkUnitToolObservation['operation'] })[]) {
-  return [...new Set(observed.flatMap(item => {
-    if (item.operation === 'ut' && item.utCase) return [stableStringify(['ut', ...item.utCase])];
-    if (item.operation !== 'testing') return [];
-    const timing = item.device?.timing;
-    const steps = item.step ? [item.step] : timing?.steps.filter(step => item.device?.screen !== 'before'
-      || timing.lastAction !== undefined && step.index + 1 < timing.lastAction) ?? [];
-    // Compare witnessed actions and assertion outcomes without clocks, frames or duplicate steps.
-    const reached = new Set(steps.filter(step => step.device_session === true && step.kind !== 'wait').map(step => {
-      const outcome = step.outcome;
-      const seen = outcome.status === 'passed' || outcome.status === 'failed' ? outcome.observation : undefined;
-      const selector = step.selector?.request;
-      const byId = selector?.kind === 'by_id' || selector?.kind === 'composite' && selector.constraints?.primary === 'by_id';
-      const constraints = observedControlFlags.flatMap(flag => {
-        const value = selector?.constraints?.[flag];
-        return typeof value === 'boolean' ? [[flag, value]] : [];
-      });
-      const { property, value } = seen?.facts ?? {};
-      const measured = step.kind === 'get_component_property' && seen?.kind === 'action' && seen.performed === true
-        && typeof property === 'string' && observedControlFlags.includes(property) && typeof value === 'boolean' ? [property, value] : undefined;
-      return stableStringify([step.kind, step.role, selector?.kind, byId ? selector?.value : undefined, constraints,
-        outcome.status, seen?.performed, seen?.assertion_type, seen?.matched, measured,
-        outcome.status === 'failed' ? outcome.failure.code : undefined]);
-    }));
-    return reached.size ? [stableStringify(['testing', [...reached]])] : [];
-  }))];
-}
-
 function isDeviceScreenAction(step?: StepResultV1): boolean {
   return step?.role === 'action' && !!lastScreenAction([{ [step.kind]: {} }]);
 }
@@ -525,6 +491,10 @@ const timingReasons = {
   'before-screen-without-action': '只引了动作之前那屏，缺同用例中与该时点对应的已执行较早操作定位',
 } as const;
 type TimingReason = keyof typeof timingReasons;
+
+function deviceStepInput(file: string, operation: WorkUnitToolObservation['operation']): boolean {
+  return operation === 'testing' && path.posix.basename(file) === 'request-steps.json';
+}
 
 function sameDeviceCase(screen: DeviceEvidenceTiming, item: DeviceEvidenceTiming): boolean {
   return screen.index === item.index && !!screen.device?.timing && item.device?.timing === screen.device.timing;
@@ -540,13 +510,31 @@ function screenCoversStep(screen: DeviceEvidenceTiming, item: DeviceEvidenceTimi
   return before !== undefined && (step < before || step === before && counterexample && item.step.outcome.status === 'failed');
 }
 
+function matchedDeviceAssertion(step?: StepResultV1): boolean {
+  return step?.device_session === true && step.role === 'assertion' && step.outcome.status === 'passed'
+    && step.outcome.observation?.kind === 'assertion' && step.outcome.observation.matched === true;
+}
+
 function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonly T[], counterexample: boolean) {
   const screens = observed.filter(item => item.device?.screen);
-  const usable = screens.filter(screen => screen.device?.screen === 'after'
-    || screen.device?.screen === 'before' && (counterexample || observed.some(item =>
+  const assertionAnchors = new Map<T, number>();
+  const usable = screens.filter(screen => {
+    if (screen.device?.screen !== 'before') return screen.device?.screen === 'after';
+    if (counterexample || observed.some(item =>
       isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed'
-        && screenCoversStep(screen, item, false))));
+        && screenCoversStep(screen, item, false))) return true;
+    const timing = screen.device.timing;
+    const lastAction = timing?.lastAction;
+    // The provider captured the front screen after the prefix, immediately before the last planned screen action.
+    if (!timing || lastAction === undefined || !observed.some(item => item.step && item.step.index + 2 === lastAction
+      && matchedDeviceAssertion(item.step) && sameDeviceCase(screen, item))) return false;
+    if (!timing.steps.some(step => step.index + 2 < lastAction && isDeviceScreenAction(step)
+      && step.device_session === true && step.outcome.status === 'passed')) return false;
+    assertionAnchors.set(screen, lastAction);
+    return true;
+  });
   const gaps = new Map<TimingReason, T[]>();
+  let separateAssertions = false;
   for (const item of observed) {
     const step = item.step;
     if (!step) continue;
@@ -555,6 +543,10 @@ function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonl
     else if (step.outcome.status === 'failed' && !counterexample) reason = 'step-failed';
     else {
       if (!screens.length || screens.some(screen => screenCoversStep(screen, item, counterexample))) continue;
+      if (matchedDeviceAssertion(step)) {
+        separateAssertions = true;
+        continue;
+      }
       const own = screens.filter(screen => sameDeviceCase(screen, item));
       reason = !own.length ? 'same-case-screen-not-cited'
         : own.every(screen => screen.device?.screen === 'before' && screen.device.timing?.lastAction !== undefined)
@@ -562,7 +554,7 @@ function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonl
     }
     gaps.set(reason, [...gaps.get(reason) ?? [], item]);
   }
-  return { usable, gaps };
+  return { usable, gaps, separateAssertions, assertionAnchors };
 }
 
 function readableToolObservations(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
@@ -584,6 +576,11 @@ function utCaseAt(value: unknown, locator: string): EvidenceObservation['utCase'
   if (typeof entry?.test === 'string' && entry.test.trim() && entry.test.trim() !== '<unknown>') {
     return [indexed[1], typeof entry.suite === 'string' ? entry.suite.trim() : undefined, entry.test.trim()];
   }
+}
+
+function observationLineRange(locator: string) {
+  const lines = /^L(\d+)(?:-L?(\d+))?(?![\w-])/.exec(locator);
+  if (lines) return { first: Number(lines[1]), last: Number(lines[2] ?? lines[1]), length: lines[0].length };
 }
 
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
@@ -612,12 +609,12 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
         const quote = squash(quoted);
         return quote && squash(within).includes(quote) ? { ref: `${file}#${locator}`, value: quote } : undefined;
       };
-      const lines = /^L(\d+)(?:-L?(\d+))?(?![\w-])/.exec(locator);
+      const lines = observationLineRange(locator);
       if (!lines) return found(/`([^`]*)`/.exec(locator)?.[1] ?? locator.trim().replace(/^["'“「]+|["'”」]+$/g, ''), content);
-      const [first, last] = [Number(lines[1]), Number(lines[2] ?? lines[1])];
+      const { first, last, length } = lines;
       const rows = content.split(/\r?\n/);
       const text = first >= 1 && last >= first && last <= rows.length ? rows.slice(first - 1, last).join('\n') : '';
-      const rest = locator.slice(lines[0].length);
+      const rest = locator.slice(length);
       const wrapped = /`([^`]*)`/.exec(rest) ?? /"([^"]*)"|“([^”]*)”|「([^」]*)」|'([^']*)'/.exec(rest);
       if (wrapped) return found(wrapped.slice(1).find(part => part !== undefined) ?? '', text);
       return text.trim() ? { ref: `${file}#${locator}`, value: text } : undefined;
@@ -1048,7 +1045,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const closedOn = new Map<string, string | undefined>();
   const suggestions = new Set<string>();
   const { sha256: candidate, files } = currentCandidate;
-  const results = new Map<number, { result: WorkUnitEvidenceResult; observations: EvidenceObservation[]; observedAt: number;
+  const results = new Map<number, { result: WorkUnitEvidenceResult; observations: ReadonlyMap<string, EvidenceObservation>; observedAt: number;
     judgedAt: number; superseded?: boolean; failedSource?: boolean; candidate?: string; provisionalSelection?: number; postActionScreen?: boolean;
     authorOriginal?: boolean; withdrawnSatisfaction?: true }>();
   const previousCandidate = criteria.judgments.filter(judgment => !judgment.awaitingFinal
@@ -1258,15 +1255,19 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
               ? deviceCaseOriginals(originals, cases, row.status === 'counterexample') : originals,
             screenshots: deviceScreenshots(fact.tool, cases) };
         });
+        const excludedCases = new Set<string>();
         const observationsByReference = references.map(reference => {
           if (typeof reference !== 'string') return [];
           const file = reference.split('#', 1)[0].replace(/\\/g, '/');
           const related = toolOriginals.flatMap(({ fact, cases, files, originals, screenshots }) => {
+            if (deviceStepInput(file, fact.tool.operation)) return [];
             const device = cases.get(file);
             const step = deviceStepAt(reference, device);
+            const readable = device?.screen || step ? originals : files;
+            if (device && originals.has(file) && !readable.has(file)) excludedCases.add(reference);
             // A later assertion can fail after the recorded action has already succeeded.
             const found = readsMixedUtPass(fact.tool) ? namedUtPassAt(projectRoot, reference, files)
-              : observationAt(projectRoot, reference, device?.screen || step ? originals : files, true, screenshots);
+              : observationAt(projectRoot, reference, readable, true, screenshots);
             return found ? [{ ...found, index: fact.index, operation: fact.tool.operation, device, step, author: fact.author }] : [];
           });
           if (related.length || !canUseSource || originalsByPath.has(file)) return related;
@@ -1275,7 +1276,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         });
         const observed = observationsByReference.flat();
         const counterexample = row.status === 'counterexample';
-        const { usable: postActionScreens, gaps } = actionRelativeScreens(observed, counterexample);
+        const { usable: postActionScreens, gaps, separateAssertions, assertionAnchors } = actionRelativeScreens(observed, counterexample);
         const ut = observed.some(item => item.operation === 'ut');
         const hasBefore = observed.some(item => item.device?.screen === 'before');
         const frontOnly = !gaps.size && row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut;
@@ -1298,10 +1299,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           imageSource && !postActionScreens.some(item => /\.png$/iu.test(item.ref.split('#', 1)[0])) ? '参考图来源缺之后截图'
           : postActionScreens.length || ut ? undefined
           : observed.some(item => item.device?.screen === 'failed_action') ? '所引用例的最后一个操作没有执行成功'
-          : unreadHints.length ? `引用位置读不回：${unreadHints.join('；')}`
+          : unreadHints.length ? `${TOOL_READBACK_NOTICE}${unreadHints.join('；')}`
           : observed.length && observed.every(item => item.index === -1) ? '只引了源码，缺当前候选上执行过的原件'
-          : '缺当前候选上的动作后画面或实跑断言原件');
-        return { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses: [...gaps.keys()] };
+          : '缺当前候选上的动作后画面或 UT 原件');
+        return { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses: [...gaps.keys()], separateAssertions, excludedCases, assertionAnchors };
       };
       const evidenceTools = needsDeviceFacts ? historicalTools : tools;
       const readback = readBack(evidenceTools);
@@ -1315,17 +1316,21 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             evidence: evidencePaths(historical.observed) });
         } else if (historical.observed.length || row.author_action) previousGaps.delete(number);
       }
-      const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses } = readback;
+      const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses, separateAssertions, excludedCases, assertionAnchors } = readback;
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
-      const observations = [...new Map(observed.map(({ ref, value }) => [ref, { ref, value }])).values()]
-        .sort((left, right) => left.ref.localeCompare(right.ref));
+      const observations = new Map(observed.map(({ ref, value }) => {
+        const separator = ref.indexOf('#');
+        const range = separator >= 0 ? observationLineRange(ref.slice(separator + 1)) : undefined;
+        // Compare the line span the reader used and keep the original reference for feedback.
+        const location = range ? [ref.slice(0, separator), range.first, range.last] : ref;
+        return [stableStringify([location, value]), { ref, value }];
+      }));
       const expiredReferences = unreadHints.filter(ref => {
         const fact = originalsByPath.get(ref.split('#', 1)[0].replace(/\\/g, '/'));
         return fact && fact.index < index && (judgingCurrentCandidate ? !matches(fact.candidate, fact.startedAt)
           : fact.candidate !== material.candidate_sha256 && !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id));
       });
       for (const ref of expiredReferences) expired.add(ref.split('#', 1)[0].replace(/\\/g, '/'));
-      const expiry = expiredReferences.length ? `所引原件在受测候选或工具输入变更后已过期：${expiredReferences.join('；')}` : '';
       const explicit = observed.length > 0 && !gapReason;
       if (!judgingCurrentCandidate && (deviceEvidence || needsDeviceFacts) && row.status !== 'counterexample') continue;
       // Only this candidate's verdict can settle its selected promise, even when another candidate's tool original still reads back.
@@ -1333,135 +1338,118 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const scopedAuthorDecision = typeof row.author_action === 'boolean' && material.author_unavailable?.some(note => note.expectation === number);
       const reinterpreted = prior?.superseded && !prior.failedSource && corrections.get(number)?.misread_condition
         && current.source_requirements?.length && Array.isArray(confirmed) && current.source_requirements.every(requirement => confirmed.includes(requirement));
-      const facts = (items: EvidenceObservation[]) => stableStringify([...new Set(items.map(item => stableStringify(item.value)))].sort());
-      const freshObservation = prior && observedAt > prior.observedAt && facts(observations) !== facts(prior.observations);
-      const unread = unreadHints.filter(ref => !expiredReferences.includes(ref));
-      const candidateUnread = finalCurrent && row.status === 'satisfied' && explicit ? unreadHints.flatMap(ref => {
+      const facts = (items: Iterable<EvidenceObservation>) => stableStringify([...new Set([...items].map(item => stableStringify(item.value)))].sort());
+      const freshObservation = prior && observedAt > prior.observedAt && facts(observations.values()) !== facts(prior.observations.values());
+      const guidance = new Map<string, Set<string>>();
+      let hasUnregistered = false;
+      let hasUnreadUt = false;
+      for (const ref of judgingCurrentCandidate ? unreadHints : expiredReferences) {
         const [file, locator] = ref.replace(/\\/g, '/').split('#', 2);
-        // A bare report path or legacy attachment descriptor can guide navigation.
-        // The existing screenshot citation protocol also accepts a bare image path.
-        if ((!locator?.trim() && !/\.png$/iu.test(file)) || /^\/artifacts(?:\/|$)/u.test(locator ?? '')) return [];
-        const fact = originalsByPath.get(file);
-        if (fact && fact.tool.operation !== 'compile') {
-          const reason = expiredReferences.includes(ref) ? '所指工具原件已过期'
-            : !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id) ? '未随本次核验签发'
-            : !tools.some(item => item.tool.invoke_id === fact.tool.invoke_id) ? '已签发的工具绑定或原件未能核实'
-            : !originalsOf(fact).has(file) ? '原件路径或摘要未核实' : '原件中的定位未能读回';
-          return [{ ref, reason }];
-        }
-        const inIssuedTool = tools.some(({ tool }) => tool.operation !== 'compile'
-          && file.startsWith(path.relative(projectRoot, workUnitToolDir(projectRoot, feature, runId, tool.operation, tool.invoke_id)).replace(/\\/g, '/') + '/')
-          // Signed report and index files can be offered for navigation without registering an observation.
-          && !tool.evidence.some(ref => ref.path === file));
-        const positioned = /\.png$/iu.test(file) || !!locator && /^(?:\/|L\d)/u.test(locator);
-        return inIssuedTool && positioned && !utReferences.has(file) && path.posix.normalize(file) === file
-          ? [{ ref, reason: '未登记为本次工具观察' }] : [];
-      }) : [];
-      let unexplained = unread;
-      let referenceHelp: string | undefined;
-      let countHint: string | undefined;
-      if (judgingCurrentCandidate && row.status !== 'missing_evidence') {
-        const utAvailable = tools.some(({ tool }) => tool.operation === 'ut')
-          || material.available_operations?.includes('ut') || material.required_operations?.includes('ut');
-        const guidance = new Map<string, Set<string>>();
-        const note = (ref: string, reason: string) => {
-          const refs = guidance.get(reason) ?? new Set<string>();
-          refs.add(ref);
-          guidance.set(reason, refs);
-        };
-        for (const ref of unreadHints) {
-          const [raw, locator] = ref.split('#', 2);
-          const file = raw.replace(/\\/g, '/');
-          const entry = utReferences.get(file);
-          if (!entry) {
-            if (utAvailable && !files.has(file) && !originalsByPath.has(file)) note(ref,
-              '未在本次登记为工具观测。正式判词可引用本次签发的观测，或按原授权请求受管执行。');
-            continue;
-          }
-          const { fact, observation } = entry;
-          if (fact.index >= index) note(ref, '未随本次判词的工具材料签发。');
-          else if (!actualTools.has(fact.tool.invoke_id) || observation && !fileMatches(projectRoot, observation)) {
-            note(ref, '已过期，当前候选的工具绑定或原件摘要已不匹配。');
-          } else if (!tools.some(item => item.tool.invoke_id === fact.tool.invoke_id)) note(ref, '当前候选已有登记，但该批工具原件未随本次核验签发。');
-          else if (!observation) note(ref, '这是工具报告汇总。请引用已登记的逐例观测。');
-          else if (!eligibleForClaim(fact.tool)) note(ref, '该批已登记的 UT 结果无法支持本次判词，请核对实际执行结果。');
-          else if (readsMixedUtPass(fact.tool)) note(ref, '该批 UT 有实际失败。请引用已登记逐例结果中具名的通过用例。');
+        const utRef = utReferences.get(file);
+        hasUnreadUt ||= !!utRef;
+        const fact = originalsByPath.get(file) ?? utRef?.fact;
+        const json = /\.json$/iu.test(file);
+        let reason: string;
+        if (!fact) {
+          if (files.has(file)) reason = '候选源码的定位未能读回。';
+          else if (evidenceTools.some(({ tool }) => tool.evidence.some(entry => entry.path === file))) reason = '此工具文件供导航，未登记为观测。';
           else {
-            const format = /\.json$/iu.test(file) ? '使用指向实际逐例记录的 JSON Pointer（#/...）。'
-              : '使用原文件中的实际行号（#L...）或逐字引用具名用例。';
-            note(ref, `${locator?.trim() ? '定位与原件不匹配' : '已登记的原件缺少定位'}。${format}`);
+            hasUnregistered = true;
+            reason = '未在本次登记为工具观测。正式判词可引用本次签发的观测，或按原授权请求受管执行。';
           }
         }
-        if (observed.some(item => item.operation === 'ut' && typeof item.value === 'number'
-          && /#\/testResult\/(?:total|passed|failed|skipped)$/u.test(item.ref))) {
-          countHint = '该定位可以读回汇总计数。核对业务时请选能对应承诺的逐例观测。';
+        else if (expiredReferences.includes(ref)) reason = '原件已过期，候选或工具输入已变更。';
+        else if (fact.index >= index || !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id)) {
+          reason = '该批工具原件未随本次核验签发。';
+        } else if (utRef && !utRef.observation) reason = '这是工具报告汇总。请引用已登记的逐例观测。';
+        else if (!originalsOf(fact).has(file)) reason = '原件路径或摘要与登记不匹配。';
+        else if (!evidenceTools.some(item => item.tool.invoke_id === fact.tool.invoke_id)) reason = '该批工具绑定无法由正式执行记录核实。';
+        else if (deviceStepInput(file, fact.tool.operation)) {
+          reason = '这是设备用例的步骤输入。核对实际执行请引用同例 case-result.json#/steps/N 或已登记的画面、控件树。';
+        } else if (excludedCases.has(ref)) reason = '该原件属未通过用例，不能支持本次判词。';
+        else if (!eligibleForClaim(fact.tool)) reason = '该批已登记的执行结果无法支持本次判词。';
+        else if (readsMixedUtPass(fact.tool)) reason = '该批 UT 有实际失败。请引用已登记逐例结果中具名的通过用例。';
+        else if (/\.png$/iu.test(file)) reason = '截图定位未能读回。请直接引用图片路径，或在路径后加 #用例号。';
+        else {
+          const format = json ? `请使用指向实际${utRef ? '逐例记录' : '观测'}的 JSON Pointer（#/...）。`
+            : '请使用原文件中的实际行号（#L...）或逐字引用。';
+          const problem = !locator?.trim() ? '已登记的原件缺少定位'
+            : json && !locator?.startsWith('/') ? 'JSON 定位格式不匹配' : '定位与原件不匹配';
+          reason = `${problem}。${format}`;
         }
-        if (guidance.size) {
-          const offered = new Set(tools.filter(({ tool }) => tool.operation === 'ut' && eligibleForClaim(tool))
-            .flatMap(fact => [...originalsOf(fact)]));
-          const preferred = references.filter((ref): ref is string => typeof ref === 'string')
-            .map(ref => ref.split('#', 1)[0].replace(/\\/g, '/')).filter(file => offered.has(file));
-          const json = [...new Set([...preferred, ...offered])].find(file => {
-            if (!utCollections.has(file)) utCollections.set(file, utCaseCollections(projectRoot, file));
-            return utCollections.get(file)!.length > 0;
-          });
-          const text = preferred.find(file => /\.(?:log|txt|out)$/iu.test(file));
-          const locators = [...json ? utCollections.get(json)! : [], ...text ? [`${text}#L<实际行号>`] : []];
-          const explained = new Set([...guidance.values()].flatMap(refs => [...refs]));
-          unexplained = unread.filter(ref => !explained.has(ref));
-          referenceHelp = [...guidance].map(([reason, refs]) => `${[...refs].join('、')}：${reason}`).join('\n')
-            + (locators.length ? `\n当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。` : '');
-        }
+        const refs = guidance.get(reason) ?? new Set<string>();
+        refs.add(ref);
+        guidance.set(reason, refs);
       }
-      const auxiliary = unread.filter(ref => !candidateUnread.some(item => item.ref === ref));
-      const actual = [row.actual, expiry, candidateUnread.length ? `未读回的候选观察：${candidateUnread.map(item => item.ref).join('；')}` : '',
-        auxiliary.length ? `（未读回的辅助引用，仅作提示：${auxiliary.join('；')}）` : '',
-        referenceHelp, countHint, oldImageReading ? '此反例原件来自同图订正前。保留仍有证据的事实，已撤的误读不再作为现行条件。' : ''].filter(Boolean).join('\n');
+      const referenceHelp = [...guidance].map(([reason, refs]) => `${TOOL_READBACK_NOTICE}${[...refs].join('、')}。${reason}`);
+      if (judgingCurrentCandidate && (hasUnreadUt || !needsDeviceFacts && hasUnregistered)) {
+        const offered = new Set(tools.filter(({ tool }) => tool.operation === 'ut' && eligibleForClaim(tool)).flatMap(fact => [...originalsOf(fact)]));
+        const preferred = references.filter((ref): ref is string => typeof ref === 'string')
+          .map(ref => ref.split('#', 1)[0].replace(/\\/g, '/')).filter(file => offered.has(file));
+        const json = [...new Set([...preferred, ...offered])].find(file => {
+          if (!utCollections.has(file)) utCollections.set(file, utCaseCollections(projectRoot, file));
+          return utCollections.get(file)!.length > 0;
+        });
+        const text = preferred.find(file => /\.(?:log|txt|out)$/iu.test(file));
+        const locators = [...json ? utCollections.get(json)! : [], ...text ? [`${text}#L<实际行号>`] : []];
+        if (locators.length) referenceHelp.push(`当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。`);
+      }
+      const observationNotes = [
+        ...referenceHelp,
+        separateAssertions ? '已读回成功的原生断言，其结果可单独核对，不能替代对应操作后的画面。' : '',
+        ...[...assertionAnchors].map(([screen, step]) => `${screen.ref} 采于第 ${step} 步操作前。第 ${step} 步及之后的结果需另核。`),
+      ].filter(Boolean);
+      const countHint = observed.some(item => item.operation === 'ut' && typeof item.value === 'number'
+        && /#\/testResult\/(?:total|passed|failed|skipped)$/u.test(item.ref))
+        ? '该定位可以读回汇总计数。核对业务时请选能对应承诺的逐例观测。' : '';
+      const actual = [row.actual, referenceHelp.length ? '未读回的辅助引用，仅作提示。' : '', ...observationNotes, countHint,
+        oldImageReading ? '此反例原件来自同图订正前。保留仍有证据的事实，已撤的误读不再作为现行条件。' : ''].filter(Boolean).join('\n');
       const currentPrior = !!prior && matches(prior.candidate, prior.judgedAt);
+      let keepEvidenceGap = row.status === 'missing_evidence';
       if (explicit && row.status === 'counterexample') {
         const priorSatisfaction = prior?.result.status === 'satisfied' || prior?.withdrawnSatisfaction;
         const reread = finalCurrent && currentPrior && priorSatisfaction && !!prior && typeof row.new_fact === 'string' && !!row.new_fact.trim()
-          && observations.some(item => prior.observations.some(old => old.ref.split('#', 1)[0] === item.ref.split('#', 1)[0]));
-        if (prior && !reread && !scopedAuthorDecision && stableStringify(prior.observations) === stableStringify(observations)) {
+          && [...prior.observations.values()].some(old => observed.some(item => old.ref.split('#', 1)[0] === item.ref.split('#', 1)[0]));
+        if (prior && !reread && !scopedAuthorDecision && (priorSatisfaction || prior.observations.size === observations.size)
+          && [...observations.keys()].every(key => prior.observations.has(key))) {
           if (priorSatisfaction) reject(`独立预期 ${number} 缺少能推翻先前满足结论的新事实。可在 new_fact 写出同一原件中未采用的具体事实。`);
-          continue;
-        }
-        if (prior && priorSatisfaction && observedAt < prior.observedAt && !reread) {
+          if (!finalCurrent || !currentPrior || prior.result.status !== 'satisfied') continue;
+          keepEvidenceGap = true;
+        } else if (prior && priorSatisfaction && observedAt < prior.observedAt && !reread) {
           reject(`独立预期 ${number} 引用了早于当前满足结论的观察，缺少能推翻该结论的新事实。`);
           continue;
         }
-      } else if (!(explicit && row.status === 'satisfied' && (prior?.result.status !== 'counterexample' || freshObservation || reinterpreted))) {
+      }
+      if (keepEvidenceGap || !explicit || row.status === 'satisfied' && prior?.result.status === 'counterexample' && !freshObservation && !reinterpreted) {
         // An unproven claim keeps its own readback problem as missing evidence.
         const claimed = row.status === 'counterexample';
-        const missingDetail = gapReason || '缺可定位且可复核的当前候选业务观察';
-        const withdrawsSatisfaction = row.status === 'missing_evidence' && finalCurrent && currentPrior && prior?.result.status === 'satisfied';
+        const missingDetail = gapReason && !gapReason.startsWith(TOOL_READBACK_NOTICE) ? gapReason : '缺可定位且可复核的当前候选业务观察';
+        const gap = keepEvidenceGap ? row.actual : claimed
+          ? [row.actual, temporalGap || (!referenceHelp.length && missingDetail)].filter(Boolean).join('\n') : missingDetail;
+        const withdrawsSatisfaction = keepEvidenceGap && finalCurrent && currentPrior && prior?.result.status === 'satisfied';
         const withdrawnBasis = prior && (withdrawsSatisfaction || currentPrior && prior.withdrawnSatisfaction) ? prior : undefined;
-        if (row.status === 'missing_evidence') {
+        if (keepEvidenceGap) {
           answerChallenges(number);
           if (wholeCurrent) wholeJudgment = true;
           if (coversUserBasis) answeredOnUserBasis.add(number);
         }
         else {
           const prefix = `独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：`;
-          const other = [expiry, referenceHelp, unexplained.length ? `引用位置读不回：${unexplained.join('；')}` : ''].filter(Boolean);
           if (finalCurrent && temporalGap && gapReason === temporalGap) {
-            const issue = prefix + temporalGap;
+            const issue = prefix + [temporalGap, ...referenceHelp].join('\n');
             reject(issue);
             collectReadbackFacts?.(id, issue, timingCauses.map(reason => stableStringify([number, 'device-timing', reason])));
-            if (other.length) reject(prefix + other.join('；'));
           } else {
             const reason = !claimed && prior?.result.status === 'counterexample' && explicit ? '未给出能关闭现有反例的新观察' : missingDetail;
-            reject(prefix + [reason, ...other].join('；'));
+            reject(prefix + [reason, ...referenceHelp].join('；'));
           }
         }
         if (!prior || prior.result.status === 'missing_evidence' || withdrawsSatisfaction) results.set(number, { candidate: material.candidate_sha256,
           judgedAt: index,
-          observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? [],
+          observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? new Map(),
           ...(withdrawnBasis ? { withdrawnSatisfaction: true as const } : {}), result: {
-          ...missingEvidence(current, [row.status === 'missing_evidence' ? row.actual
-            : claimed ? `${row.actual}\n${temporalGap || `原件定位未能读回：${unread.join('；') || '未给出原件'}`}`
-            : missingDetail, expiry].filter(Boolean).join('\n')),
-          ...((row.status === 'missing_evidence' || temporalGap || gapReason && postActionScreens.length) && judgingCurrentCandidate
+          ...missingEvidence(current, [gap, ...observationNotes].filter(Boolean).join('\n')),
+          ...(judgingCurrentCandidate && (keepEvidenceGap || observed.some(item => item.operation !== undefined))
             ? { evidence: evidencePaths(observed) } : {}),
           ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
@@ -1470,16 +1458,6 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       answerChallenges(number);
       if (wholeCurrent) wholeJudgment = true;
       if (coversUserBasis) answeredOnUserBasis.add(number);
-      if (candidateUnread.length) {
-        const attempted = [...new Set(candidateUnread.map(({ ref, reason }) => `${ref}（${reason}）`))];
-        const readable = [...new Set(observed.map(item => item.ref))];
-        const issue = `独立预期 ${number}${candidateObservationIssueSuffix}${attempted.join('、')}。本条仍保留满足。已读回的依据：${readable.join('、')}。`;
-        reject(issue);
-        if (collectReadbackFacts) {
-          const reason = stableStringify([number, [...new Set(candidateUnread.map(item => item.reason))].sort()]);
-          collectReadbackFacts(id, issue, [reason, ...verifiedObservationFacts(observed).map(fact => stableStringify([reason, fact]))]);
-        }
-      }
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations,
         candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,

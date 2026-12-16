@@ -128,7 +128,8 @@ export function workUnitExtensionControlRoot(projectRoot: string): string {
 }
 
 /** Write permission is a view of the unit's actual inputs/outputs, never its current method. */
-export const { agentInstructionFiles, isAgentInstructionPath, workUnitMayWritePath, workUnitWriteDisposition } = require('../../../agents/shared/work-unit-write-authority.cjs') as {
+export const { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, agentInstructionFiles, isAgentInstructionPath, workUnitMayWritePath, workUnitWriteDisposition } = require('../../../agents/shared/work-unit-write-authority.cjs') as {
+  CONSTRUCTION_PRODUCT_DOMAIN_SOURCE: string;
   agentInstructionFiles: readonly string[];
   isAgentInstructionPath(candidate: string): boolean;
   workUnitMayWritePath(resolution: PhaseWriteBoundaryResolution, candidate: string,

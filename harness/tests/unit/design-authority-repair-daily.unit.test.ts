@@ -28,7 +28,7 @@ import { blueprintReviewPath, loadBlueprintReviewSource } from '../../scripts/ut
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentComparisonMaterial, independentExpectationsInstruction,
   independentRequestSources, isRelatedUserContinuation, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
-import { initialDesignRequestOptions, projectInitialDesignDelivery, readInitialDesignSource, writeInitialDesignGoalReport } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignAuthorInstruction, initialDesignRequestOptions, projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource, writeInitialDesignGoalReport } from '../../scripts/utils/initial-design-delivery';
 import { readScopeUserControlSource } from '../../scripts/utils/execution-scope';
 
 type Json = Record<string, any>;
@@ -91,6 +91,54 @@ function independentRun(root: string, requirement: string, sourceFiles: string[]
 }
 
 const cases: Array<{ name: string; run: () => Promise<void> }> = [
+  {
+    name: 'one malformed comparison finding cannot hide its valid sibling and grounded correction',
+    run: () => withProject(root => {
+      const source = 'requirements/panel.png';
+      fs.writeFileSync(path.join(root, source), 'neutral image fixture');
+      const { manifest, record } = independentRun(root, '按随附图核对面板与对话框。', [source]);
+      const items = [
+        { source_ref: source, initial_state: '已打开面板', action: '观察面板', expected_result: '左框更宽',
+          close_condition: '左框比右框宽', source_requirements: ['左框比右框宽'] },
+        { source_ref: source, initial_state: '存在记录', action: '打开对话框', expected_result: '对话框内可关闭',
+          close_condition: '关闭按钮可见' },
+        { source_ref: source, initial_state: '已有标签', action: '打开详情', expected_result: '标签仍可见',
+          close_condition: '详情打开后标签仍可见' },
+      ];
+      record(REQUEST_EXPECTATIONS_PHASE, 'base', [independentExpectationsInstruction(independentRequestSources(root, manifest))],
+        { items, interpretations: [] });
+      const first = independentComparisonMaterial(root, manifest, readIndependentRequestExpectations(root, manifest)!)!;
+      const unit = first.units.find(row => row.change_unit_id === 'ledger-refresh')!;
+      const designRef = blueprintRefAddress(unit.design_refs.find(ref => ref.target.kind === 'node' && ref.target.id === 'ledger-domain')!);
+      const valid = { expectation: 1, design_ref: 'blueprint:' + BLUEPRINT, difference: '对话框设计缺关闭入口', close_condition: '打开后关闭按钮可见' };
+      const priorFinding = { expectation: 2, design_ref: designRef, difference: '详情方案遗漏已有标签', close_condition: items[2].close_condition };
+      const malformed = { expectation: 2, design_ref: designRef, difference: '缺签发关闭条件的坏行' };
+      const correction = { ...items[0], expectation: 0, source_anchor: '左框比右框窄', misread_condition: '左框比右框宽',
+        reason: '回读同一参考图', expected_result: '左框更窄', close_condition: '左框比右框窄', source_requirements: ['左框比右框窄'] };
+      record(DESIGN_COMPARISON_PHASE, 'earlier', [first.instruction, first.basis], { findings: [priorFinding], ownership: [] });
+      const owner = { change_unit_id: unit.change_unit_id };
+      const mixed = record(DESIGN_COMPARISON_PHASE, 'mixed', [first.instruction, first.basis], {
+        findings: [valid, malformed], ownership: [{ expectation: 2, design_ref: designRef, owner }], corrections: [correction],
+      });
+
+      const comparison = readIndependentDesignComparison(root, manifest);
+      const observation = readInitialDesignDelivery({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest });
+      const material: unknown[] = [];
+      const prompt = initialDesignAuthorInstruction({ projectRoot: root, frameworkRoot: FRAMEWORK, manifest, observation,
+        material, autonomyAuthorized: false, designOnly: true });
+      assert.deepEqual(comparison?.ownership.find(item => item.expectation === 2), { expectation: 2, owner });
+      assert.deepEqual(comparison?.findings.find(item => item.expectation === 2), priorFinding,
+        'ownership does not supersede a finding when the same return could not describe the gap');
+      assert.deepEqual({
+        findings: comparison?.findings.filter(item => item.expectation === valid.expectation), corrections: comparison?.corrections,
+        goodFindingVisible: prompt.includes(valid.difference), correctionVisible: prompt.includes(correction.source_anchor),
+        priorFindingVisible: prompt.includes(priorFinding.difference),
+        invalidRowExplained: /findings\[1\].*独立预期 2.*close_condition/u.test(prompt)
+          && prompt.includes(`${mixed}/design-result.json`),
+      }, { findings: [valid], corrections: [correction], goodFindingVisible: true, correctionVisible: true, priorFindingVisible: true, invalidRowExplained: true });
+      assert(!prompt.includes(malformed.difference), 'the malformed finding must have no authority in the task');
+    }),
+  },
   {
     name: 'same-image design correction preserves other facts and clears only its own rejection',
     run: () => withProject(root => {

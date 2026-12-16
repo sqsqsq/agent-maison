@@ -113,7 +113,7 @@ export function runAll() {
         assert(first.endsWith(JSON.stringify(sources)));
         assert.match(first, /其它结果都正确时某结果仍可出错[\s\S]*能一起证明的可合写/u);
         assert.match(first, /一个错误会遮住其它结果，就把可分别判断和返修的结果写清/u);
-        assert.match(first, /若来源要求几个结果彼此对应，设想各处单看都对、合起来却不对/u);
+        assert.match(first, /若来源要求几个结果彼此对应，证据要能认出这些结果来自同一次操作/u);
         assert.match(first, /证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对/u);
         assert.match(first, /不连续的原文分写为数组元素/u);
         assert(!first.includes(observations.expectationCorrectionInstruction));

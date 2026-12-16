@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   evaluateDeviceTestBuildReuse,
+  opaqueRequestBuildInputs,
   snapshotDeviceTestBuildInputs,
 } from '../../device-test-build-reuse';
 import { runDeviceTestAppBuild } from '../../providers/device-test-build';
@@ -58,6 +59,29 @@ function mkReuseFixture(): string {
 }
 
 const cases: Array<{ name: string; run: () => void }> = [
+  {
+    name: '受管读取沿构建输入口径保护口令配置和无后缀库，普通模块配置保持可读',
+    run: () => {
+      const root = mkReuseFixture();
+      try {
+        const file = path.join(root, 'build-profile.json5');
+        const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
+        profile.app = { signingConfigs: [{ material: { storeFile: 'local-store', storePassword: 'synthetic-only' } }] };
+        fs.writeFileSync(file, JSON.stringify(profile));
+        fs.writeFileSync(path.join(root, 'local-store'), 'synthetic store bytes');
+        const unsigned = path.join(root, '02-Feature', 'Demo', 'build-profile.json5');
+        fs.writeFileSync(unsigned, JSON.stringify({ mode: 'test' }));
+        const opaque = opaqueRequestBuildInputs(root);
+        assert.deepEqual(opaque.files, ['build-profile.json5', 'local-store']);
+        assert(opaque.patterns.includes('*.p12') && opaque.patterns.includes('local.properties'));
+        assert(!JSON.stringify(opaque).includes('synthetic-only'));
+        assert(!JSON.stringify(opaque).includes('synthetic store bytes'));
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
   {
     name: 'snapshotDeviceTestBuildInputs: 扫描 architecture 外层 ets',
     run: () => {

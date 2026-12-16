@@ -795,6 +795,7 @@ export async function runPhaseEntryDeviceGate(opts: {
     : // eslint-disable-next-line @typescript-eslint/no-require-imports
       (require('./device-readiness-deps') as typeof import('./device-readiness-deps')).buildDeviceReadinessInput(
         opts.projectRoot,
+        env,
       );
   const input: DeviceReadinessInput = opts.exactTarget ? { ...base, configuredSerial: opts.exactTarget, emulatorFallback: 'disabled' }
     : envTarget ? { ...base, configuredSerial: envTarget } : base;
@@ -838,9 +839,10 @@ export function selectDeviceExecutionTarget(opts: { projectRoot: string; session
   { target: DeviceTarget; env: Record<string, string> } | null {
   const status = (require('../device-policy') as typeof import('../device-policy')).collectPolicyStatus(opts.projectRoot);
   if (status.code !== 'ok') return null;
-  const input = (require('./device-readiness-deps') as typeof import('./device-readiness-deps')).buildDeviceReadinessInput(opts.projectRoot);
+  const env = opts.env ?? process.env;
+  const input = (require('./device-readiness-deps') as typeof import('./device-readiness-deps')).buildDeviceReadinessInput(opts.projectRoot, env);
   const targets = input.deps.listTargets().map(serial => serial.trim()).filter(Boolean);
-  const configured = (opts.env ?? process.env).HARNESS_HDC_TARGET?.trim() || input.configuredSerial?.trim();
+  const configured = env.HARNESS_HDC_TARGET?.trim() || input.configuredSerial?.trim();
   const serial = configured && targets.includes(configured) ? configured : !configured && targets.length === 1 ? targets[0] : null;
   if (!serial) return null;
   const target = { serial, targetKind: classifyKind(input, serial, null) };

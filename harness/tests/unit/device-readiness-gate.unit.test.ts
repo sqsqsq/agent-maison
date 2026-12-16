@@ -1,4 +1,7 @@
 import { beginUnitCase } from '../utils/unit-cases';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 // ============================================================================
 // device-readiness-gate.unit.test.ts — 设备就绪门三态/降级/死锁回归
 //                                      （openspec device-readiness-and-completion t3）
@@ -1010,6 +1013,77 @@ export async function runAll(): Promise<UnitCaseResult[]> {
   // c7d2a9e4 D1：共享 helper applyPhaseEntryDeviceGate（起门 → notes → 托管回收登记 →
   // 原子注入 env）。即席 CLI 与 device:ready 复用同一条接线，纪律不抄第二遍。
   // ==========================================================================
+
+  await run(results, 'manual 入口门拒绝继承的未绑定引用并从已就绪的注入结果清除它', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-manual-gate-fixture-'));
+    const config = path.join(root, 'framework.local.json');
+    const keys = ['MAISON_DEVICE_ATTEMPT_FROZEN', 'MAISON_DEVICE_SESSION_ID', 'MAISON_DEVICE_CREDENTIAL_REF',
+      'MAISON_DEVICE_TARGET_KIND', 'HARNESS_HDC_TARGET'] as const;
+    const previous = keys.map(key => process.env[key]);
+    const traces: Array<{ suppliedRef: boolean; suppliedAction: boolean; fakeUnlocks: number }> = [];
+    const decide = (lockedAtEntry: boolean) => runPhaseEntryDeviceGate({
+      projectRoot: root,
+      phase: 'testing',
+      exactTarget: 'fixture-phone',
+      policy: () => ({ code: 'ok', guidance: '' }),
+      ensureReady: async (input) => {
+        let locked = lockedAtEntry;
+        const trace = { suppliedRef: !!input.credentialRef, suppliedAction: !!input.deps.unlockWithCredential, fakeUnlocks: 0 };
+        traces.push(trace);
+        // Keep the production decision about whether an unlock is available, but record only a fake command.
+        const fake = bench({
+          listTargets: () => ['fixture-phone'],
+          isLocked: () => locked,
+          attestPhysical: () => true,
+          ...(trace.suppliedAction ? { unlockWithCredential: () => {
+            trace.fakeUnlocks++;
+            locked = false;
+            return { ok: true, note: 'synthetic command' };
+          } } : {}),
+        });
+        return ensureDeviceReady({ ...input, deps: fake.deps });
+      },
+    });
+    try {
+      fs.writeFileSync(config, JSON.stringify({ schema_version: '1.0', device: {
+        unlock: { mode: 'manual' }, target_serial: 'fixture-phone', emulator_fallback: 'disabled',
+      } }), 'utf8');
+      for (const key of keys) delete process.env[key];
+      const stale = 'maison/device/fixture-phone/v9';
+      process.env.MAISON_DEVICE_CREDENTIAL_REF = stale;
+
+      const blocked = await decide(true);
+      const ready = await decide(false);
+      assert(ready.ok && !!ready.env, '已人工就绪的目标可以注入');
+      const injected: NodeJS.ProcessEnv = { MAISON_DEVICE_CREDENTIAL_REF: stale };
+      applyFrozenDeviceEnv(injected, ready.env!);
+      assertEq(injected.MAISON_DEVICE_ATTEMPT_FROZEN, '1', '人工就绪同样写入冻结标记');
+      assertEq(injected.HARNESS_HDC_TARGET, 'fixture-phone', '保留同一目标');
+      assertEq(JSON.stringify({
+        blocked: !blocked.ok && blocked.code === 'blocked',
+        traces,
+        emittedReference: 'MAISON_DEVICE_CREDENTIAL_REF' in ready.env!,
+        inheritedAfterApply: 'MAISON_DEVICE_CREDENTIAL_REF' in injected,
+      }), JSON.stringify({
+        blocked: true,
+        traces: [
+          { suppliedRef: false, suppliedAction: false, fakeUnlocks: 0 },
+          { suppliedRef: false, suppliedAction: false, fakeUnlocks: 0 },
+        ],
+        emittedReference: false,
+        inheritedAfterApply: false,
+      }), 'manual 层、入口门和原子注入须一致拒绝未绑定的旧引用');
+    } finally {
+      keys.forEach((key, i) => {
+        const original = previous[i];
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      });
+      if (fs.existsSync(config)) fs.unlinkSync(config);
+      fs.rmdirSync(root);
+    }
+  });
+
 
   await run(results, 'V1 helper：ok+env → 整组原子注入；!ok → env 零改动；冻结放行原样返回', async () => {
     const env: NodeJS.ProcessEnv = {

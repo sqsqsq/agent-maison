@@ -22,6 +22,10 @@
 
 操作样例见 [Goal Mode 只核验命令](../../skills/reference/goal-mode-operations.md#只核验的启动命令)。只需运行具名专项时，使用 [request CLI](request-harness.md)。
 
+在 Goal 中，负责人自查和独立选证都沿已有获准范围核对本次明确选择的单测文件。越界文件会被拒收，可改选；合法子集照常运行。未指定文件时沿用适用的默认目标。终判前给独立方原文点名的文件及原句，并列本候选可核实跑和未确认实跑的文件。纯文字里的必跑或排除要求由独立方结合这些事实判断，Goal 完成读口不逐文件保证纯文字要求。需要精确执行一份具名清单时，用单阶段专项的 `--test-target`。
+
+文件目标、测试写入、设备用例、测试计划、阶段请求文件和专项报告目录的命令行参数只用于具名专项。Goal 新建及续跑不接受这组参数。续跑沿用原签发的范围和原件。
+
 ## 当前差额与反馈
 
 readCurrentDispositionInput 组装当前适用义务、真实工具结果和独立发现，resolveCurrentDisposition 是唯一处置。assess、NEXT、report、status、progress 与 Feature/CU/component/release 消费同一结果；瞬时 currentResults/disposition 可在本次调用透传，不另存第二完成状态。
@@ -67,6 +71,8 @@ Feature/CU 需要适用义务和正式完成原件；部件还需其装配及正
 Codex、Claude、DSH 只准确续接本单元原生ID；会话不存在或权限改变时重建专用上下文并披露。独核不继承作者SID。DSH使用真实headless profile/路由凭据，框架不复制秘密，不假定工具shell透传凭据。设备/PIN/安装/截图都沿原 device gate。
 
 本次请求明确只授权受管执行时，在原始 manifest 的 `unattended` 中设置 `managed_execution_only: true`。仅已验证的 DSH 后台组合支持这一授权。负责人仍可编辑、读取、检索和协作，项目检查通过现有受管工具提交。该会话不提供普通终端或即席命令。设备就绪和策略内恢复由受管入口处理。应用安装、设备 UT 和应用级真机检查各受原授权约束，检查失败不授予设备维护权限。未选择受管执行时，负责人可在原授权内沿用本地命令和即席自查。
+
+DSH 受管调用及其原生助手按本次授权读取工程、参考图、项目指引和已公开原件。普通搜索保留项目导航，私密配置、其它运行的控制资料和未经授权的根外路径不会随搜索或自动指引进入会话。读写模式、审批和会话续接沿原有配置。
 
 ## DeepSeek Harness（dsh）
 

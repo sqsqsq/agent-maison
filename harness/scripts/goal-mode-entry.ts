@@ -41,7 +41,7 @@ import { preparePhaseExtensionInputs } from './utils/extension-runtime';
 import { assembleKnowledge,renderKnowledge } from './utils/knowledge-context';
 import { readBoundInput } from './utils/capability-resolution';
 import { loadGoalCapability,routeGoalCapability } from './utils/goal-adapter-capability';
-import { designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, prepareDesignDeliverySource, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
+import { assertGoalDeliveryCliOptions, designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, prepareDesignDeliverySource, DesignDeliveryPreparationRequired } from './utils/design-delivery-entry';
 import { CompactBlueprintOwnershipConflict } from './check-component-blueprint';
 import { designPublicationSummary } from './utils/design-publication';
 import { findInitialDesignRun,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,InitialDesignBirthBusy,prepareInitialDesignRun,projectInitialDesignDelivery,readDeliveredInitialDesign,initialDesignRequestOptions,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery } from './utils/initial-design-delivery';
@@ -1002,6 +1002,7 @@ async function main(): Promise<void> {
   if (!prepareRun && argv['requested-phases'] !== undefined) {
     throw new Error('--requested-phases 只用于 --prepare-run。续跑沿原请求的授权，变更核验范围须更正请求。');
   }
+  if (!prepareRun && argv.next) assertGoalDeliveryCliOptions(argv);
   assertAttendedRunMode(runMode || undefined);
   const adapterSourceRaw = String(argv['adapter-source'] ?? '').trim();
   const adapterSources = new Set<string>(RUN_ADAPTER_PROVENANCES);
@@ -1040,6 +1041,7 @@ async function main(): Promise<void> {
       console.log(JSON.stringify({ type: 'request_verification_prepared', requests }, null, 2));
       return;
     }
+    assertGoalDeliveryCliOptions(argv);
     const model = resolveFinalModelPin({ cliPin: launchModelPin(argv, adapter, projectRoot, inputManifest?.adapter_model_pin),
       manifestPin: inputManifest?.adapter_model_pin, effectiveAdapter: adapter, originalAdapter: inputManifest?.adapter,
       isResume: false, hasManifestFlag: !!inputManifest, isSuccessor: Boolean(argv.supersede),

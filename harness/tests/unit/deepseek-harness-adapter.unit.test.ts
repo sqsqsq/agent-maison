@@ -6,6 +6,8 @@ import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 import YAML from 'yaml';
 
 import { clearFrameworkConfigCache } from '../../config';
@@ -87,6 +89,8 @@ if (process.argv.includes('--dump-config')) {
   if (process.argv.some(arg => ['--json','--session-id','--permission-mode','--approval-policy'].includes(arg))) process.exit(1);
   const readonly = process.argv.some(arg => arg.endsWith('visual-readonly-patch.yaml')) && process.env.DSH_TEST_BAD_READONLY !== '1';
   const managed = process.argv.some(arg => arg.endsWith('managed-author-patch.yaml'));
+  const scoped = process.argv.some(arg => arg.endsWith('managed-read-patch.yaml'));
+  const bundledScope = ${JSON.stringify(pathToFileURL(path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-scope.cjs')).href)};
   const mode = readonly ? 'read-only' : managed && process.env.DSH_TEST_BAD_MANAGED !== '1' ? 'workspace-write' : 'danger-full-access';
   const component = (id, plugin, config) => ({ id, name: '@deepseek-ai/dsh-' + plugin, config });
   const entries = [
@@ -106,6 +110,13 @@ if (process.argv.includes('--dump-config')) {
     component('tool-subagent-fork','tool-subagent',{provider:'fork'}),
     component('llm-pi-ai','llm-pi-ai',{providers:{fixture:{baseURL:'https://fixture.invalid/v1',apiKeyEnv:'FIXTURE_KEY',models:[{id:'fixture-model',contextWindow:1000,input:['text']}]}}}),
   ];
+  if (scoped) {
+    if (process.env.DSH_TEST_SCOPE_MISSING !== '1') entries.push({id:'maison-managed-read-scope',
+      name: process.env.DSH_TEST_SCOPE_FOREIGN === '1' ? 'file:///outside-scope.cjs' : bundledScope});
+    const inject = process.env.DSH_TEST_SCOPE_UNBOUND === '1'
+      ? ['headlessStartup'] : ['headlessStartup','maisonManagedReadScope'];
+    entries.push({...component('headless-runner','headless'), inject});
+  }
   if (process.env.DSH_TEST_EXTRA_TOOL === '1') entries.push({id:'extra-configured-connector',name:'@deepseek-ai/dsh-mcp-manager'});
   if (process.env.DSH_TEST_CHILD_ROUTE === '1') entries.push({id:'extra-spawn',name:'@deepseek-ai/dsh-tool-subagent',config:{provider:'spawn',modelSelection:true}});
   if (process.env.DSH_TEST_CHILD_PRESET === '1') entries.push(component('preset-spawn','tool-subagent',{provider:'spawn',allowedAgentPresets:['external']}));
@@ -128,6 +139,8 @@ process.stdin.on('end', () => {
     input, cwd: process.cwd(), args: process.argv.slice(2),
     permission: process.env.DSH_PERMISSION_MODE,
     permissionKeys: Object.keys(process.env).filter(k => k.toUpperCase() === 'DSH_PERMISSION_MODE'),
+    opaqueKeys: Object.keys(process.env).filter(k => k.toUpperCase() === 'MAISON_DSH_OPAQUE_INPUTS'),
+    opaqueInputs: process.env.MAISON_DSH_OPAQUE_INPUTS,
     headless: process.env.MAISON_GOAL_HEADLESS
   }));
   process.stderr.write(process.env.DSH_TEST_FAIL === '1'
@@ -387,13 +400,17 @@ cases.push({
     const authorization = { ...unattended, managed_execution_only: true as const };
     for (const providerSessionId of [undefined, 'session-fixture']) {
       const result = await invokeAgentHeadless(author, root, { authorization, providerSessionId,
-        extraEnv: { Dsh_Permission_Mode: 'danger-full-access' } });
+        extraEnv: { Dsh_Permission_Mode: 'danger-full-access',
+          MAISON_DSH_OPAQUE_INPUTS: 'caller placeholder', maison_dsh_opaque_inputs: 'caller alias' } });
       assert.strictEqual(result.exitCode, 0, result.stderr);
       const spawn = JSON.parse(result.stdout);
       assert.strictEqual(spawn.permission, 'workspace-write');
       assert.deepStrictEqual(spawn.permissionKeys, ['DSH_PERMISSION_MODE']);
-      assert.deepStrictEqual(spawn.args.slice(spawn.args.indexOf('--json') - 2), ['--patch',
-        path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-author-patch.yaml'), '--json',
+      assert.deepStrictEqual(spawn.opaqueKeys, ['MAISON_DSH_OPAQUE_INPUTS']);
+      assert(Array.isArray(JSON.parse(spawn.opaqueInputs).files));
+      assert.deepStrictEqual(spawn.args.slice(spawn.args.indexOf('--json') - 4), ['--patch',
+        path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-author-patch.yaml'), '--patch',
+        path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-patch.yaml'), '--json',
         '--permission-mode', 'workspace-write', '--approval-policy', 'never',
         ...(providerSessionId ? ['--session-id', providerSessionId] : [])]);
     }
@@ -403,9 +420,14 @@ cases.push({
     const verified = await invokeAgentHeadless(independent, root, { authorization, readonlyInvocation: true, providerSessionId: 'session-fixture' });
     assert.strictEqual(verified.exitCode, 0, verified.stderr);
     assert.strictEqual(verified.readonly_enforced, true);
-    assert.strictEqual(JSON.parse(verified.stdout).permission, 'read-only');
+    const readonlySpawn = JSON.parse(verified.stdout);
+    assert.strictEqual(readonlySpawn.permission, 'read-only');
+    assert.deepStrictEqual(readonlySpawn.args.slice(readonlySpawn.args.indexOf('--json') - 4, readonlySpawn.args.indexOf('--json')),
+      ['--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/visual-readonly-patch.yaml'),
+        '--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-patch.yaml')]);
     const started = fs.readFileSync(count, 'utf8');
-    for (const flag of ['BAD_MANAGED', 'EXTRA_TOOL', 'EXEC_ALIAS', 'EXTERNAL', 'CHILD_PRESET', 'CHILD_PROVIDER']) {
+    for (const flag of ['BAD_MANAGED', 'EXTRA_TOOL', 'EXEC_ALIAS', 'EXTERNAL', 'CHILD_PRESET', 'CHILD_PROVIDER',
+      'SCOPE_MISSING', 'SCOPE_FOREIGN', 'SCOPE_UNBOUND']) {
       const rejected = await invokeAgentHeadless(author, root, { authorization, extraEnv: { ['DSH_TEST_' + flag]: '1' } });
       assert(rejected.skipped && rejected.stderr.includes('provider_authorization_unsupported'), flag + ' ' + rejected.stderr);
     }
@@ -413,6 +435,57 @@ cases.push({
     assert.throws(() => withInvocationAuthorization({ ...author, adapterName: 'codex' }, { authorization }), /provider_authorization_unsupported/);
     assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: unattended }), 'provider_session_authorization_changed');
     assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: authorization }), undefined);
+  }),
+});
+
+cases.push({
+  name: '受管 DSH 区分工程、真实联接、可见报告和控制原件',
+  run: () => withRoot(root => {
+    const project = path.join(root, 'project'), outside = path.join(root, 'other');
+    const run = path.join(project, 'doc/features/demo/goal-runs/current');
+    const unpublished = path.join(root, 'spills');
+    write(path.join(project, 'deps/shared/source.ts'), 'export const sample = true;');
+    write(path.join(project, 'framework.local.json'), 'private marker');
+    write(path.join(run, 'phases/coding/one/request-e1.json'), 'control marker');
+    write(path.join(run, 'phases/coding/one/construction-output.txt'), 'visible original');
+    write(path.join(project, 'doc/features/demo/goal-runs/other/source.txt'), 'other run marker');
+    write(path.join(outside, 'data.txt'), 'outside marker');
+    fs.mkdirSync(unpublished, { recursive: true });
+    write(path.join(unpublished, 'result.txt'), 'unpublished marker');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(path.join(project, 'deps'), path.join(project, 'linked'), linkType);
+    fs.symlinkSync(outside, path.join(project, 'unapproved'), linkType);
+
+    const { createScope } = require(path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-scope.cjs'));
+    const image = path.join(project, '.cursor/plans/reference.jpg');
+    write(image, 'synthetic image payload');
+    const imageHash = createHash('sha256').update(fs.readFileSync(image)).digest('hex');
+    const scope = createScope(fs.realpathSync.native(project), fs.realpathSync.native(run), fs.realpathSync.native(unpublished),
+      {}, [{ path: '.cursor/plans/reference.jpg', sha256: imageHash }]);
+    assert(scope.image('.cursor/plans/reference.jpg'));
+    assert.equal(scope.resolve('.cursor/plans/reference.jpg'), undefined);
+    write(image, 'replacement image payload');
+    assert.equal(scope.image('.cursor/plans/reference.jpg'), undefined);
+    for (const file of ['linked/shared/source.ts', 'new-folder/source.ts', path.join(run, 'phases/coding/one/construction-output.txt')]) {
+      assert(scope.resolve(file), file);
+    }
+    for (const file of ['framework.local.json', 'unapproved/data.txt', '../other/data.txt',
+      'doc/features/demo/goal-runs/other/source.txt', path.join(run, 'phases/coding/one/request-e1.json')]) {
+      assert.equal(scope.resolve(file), undefined, file);
+    }
+    assert.equal(scope.resolve(path.join(unpublished, 'result.txt'), true), undefined);
+    const sid = 'session-owned';
+    const directory = 'session-' + createHash('sha256').update(sid).digest('hex').slice(0, 12);
+    const prior = path.join(root, 'dsh-spill-Fix001', directory, '010203040506-grep-results.txt');
+    write(prior, 'published earlier in the same session');
+    const priorFile = fs.realpathSync.native(prior);
+    const messages = [{ role: 'tool', content: [{ type: 'text', text: 'Full grep result stored at: ' + priorFile + '.' }] }];
+    scope.restoreSpill({ header: { id: 'session-other' }, deriveMessages: () => messages }, priorFile);
+    assert.equal(scope.resolve(priorFile, true), undefined);
+    scope.restoreSpill({ header: { id: sid }, deriveMessages: () => messages }, priorFile);
+    assert.equal(scope.resolve(priorFile, true), priorFile);
+    assert(scope.searchExclusions(project).includes('--iglob=!**/goal-runs/**'));
+    assert(scope.searchExclusions(run).includes('--iglob=!**/request-e*.json'));
   }),
 });
 

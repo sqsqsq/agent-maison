@@ -472,7 +472,7 @@ export function workUnitUtErrorFacts(projectRoot: string, tool: WorkUnitToolObse
       && tool.evidence.some(item => item.path === ref.path && item.sha256 === ref.sha256)).flatMap(ref => {
       const result = readUtOriginal(projectRoot, ref).testResult;
       return (Array.isArray(result?.failures) ? result.failures : []).map((item: Record<string, unknown>) =>
-        stableStringify([item.suite, item.test, item.kind, item.status_code]));
+        stableStringify([item.suite, item.test, item.status_code]));
     });
     return stableStringify([summaries.map(stableStringify).sort(), [...new Set(cases)].sort()]);
   } catch { return; }
@@ -483,6 +483,56 @@ export function workUnitUtScope(history: readonly GoalRunEvent[], invokeId: stri
   const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
   if (!subject) return;
   return stableStringify([subject.origin_request, subject.targets, subject.tests, subject.installed_target, subject.source_install_target]);
+}
+
+/** Read per-file UT execution facts from native results already accepted for the current candidate. */
+export function workUnitUtExecutedFiles(projectRoot: string, history: readonly GoalRunEvent[],
+  currentTools: readonly WorkUnitToolObservation[]): Map<string, string> {
+  const observed = new Map<string, string>();
+  for (const tool of currentTools) {
+    if (tool.operation !== 'ut' || !tool.executed || !tool.binding) continue;
+    const returned = history.find(event => event.type === 'harness_end' && event.phase === 'ut'
+      && event.invoke_id === tool.invoke_id && stableStringify(event.work_unit_tool_result) === stableStringify(tool));
+    if (!returned?.candidate_sha256) continue;
+    const start = history.find(event => event.type === 'harness_start' && event.phase === 'ut'
+      && event.invoke_id === tool.invoke_id && event.candidate_sha256 === returned.candidate_sha256);
+    const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
+    const tests = subject?.tests;
+    if (!tests?.length) continue;
+    const report = tool.evidence.find(ref => path.posix.basename(ref.path) === 'script-report.json');
+    if (!report) continue;
+    let checks: CheckResult[];
+    try { checks = (readUtOriginal(projectRoot, report) as ToolReport).checks ?? []; }
+    catch { continue; }
+    for (const check of checks) {
+      if (check.id !== 'request_ut_native' || !['PASS', 'FAIL'].includes(check.status)) continue;
+      const data = check.structured as { request_ut_sources?: { file: string; cases: string[] }[]; request_ut_native_summary?: UtNativeSummary } | undefined;
+      for (const file of check.affected_files ?? []) {
+        const ref = tool.observations?.find(item => item.path === file
+          && tool.evidence.some(signed => signed.path === file && signed.sha256 === item.sha256));
+        if (!ref || !/\.json$/iu.test(file)) continue;
+        try {
+          const result = readUtOriginal(projectRoot, ref);
+          const native = result.testResult;
+          const summary = native?.native_summary ?? data?.request_ut_native_summary;
+          if (result.executed !== true || result.timedOut || result.toolMissing || result.skippedByEnv || result.installBlocking
+            || !Number.isSafeInteger(native?.total) || native.total < 1) continue;
+          const passedCount = summary?.passed ?? native.passed;
+          const failedCount = summary?.failure ?? 0;
+          if (!Number.isSafeInteger(passedCount) || !Number.isSafeInteger(failedCount) || passedCount < 0 || failedCount < 0
+            || passedCount + failedCount < 1 || summary && (summary.error !== 0 || summary.total !== native.total)
+            || check.status === 'FAIL' && failedCount === 0) continue;
+          // A passing module binds its test files explicitly. For a failure without per-file attribution,
+          // only a single signed test target can be identified from the batch.
+          const files = check.status === 'PASS' && Array.isArray(data?.request_ut_sources)
+            ? data.request_ut_sources.filter(source => source && Array.isArray(source.cases) && source.cases.length).map(source => source.file)
+            : tests.length === 1 ? tests : [];
+          for (const target of files) if (tests.includes(target) && tool.binding.targets.includes(target)) observed.set(target, file);
+        } catch { /* An original that cannot be re-read supplies no execution fact. */ }
+      }
+    }
+  }
+  return observed;
 }
 
 /** A batch that preceded a same-scope execution error cannot supply the current aggregate pass. */

@@ -122,6 +122,26 @@ const cases: Case[] = [
     }),
   },
   {
+    name: 'init eol: 仅 settings Hook 注册表换行符不同 → 说明并保留原文件',
+    run: () => withTmpProject(root => {
+      const env = makeInspectorEnv(root);
+      const target = '.claude/settings.json';
+      for (const f of env.adapter.templateFiles) {
+        const template = fs.readFileSync(path.join(FRAMEWORK_ROOT, f.templateRel), 'utf-8');
+        writeFile(path.join(root, f.targetRel), f.targetRel === target ? withOppositeEol(template) : template);
+      }
+      const rows = __testing.inspect03(env);
+      assertEq(rows.length, 1, '仅 settings 的 EOL 差异应聚合为一行');
+      assertEq(rows[0]?.status, 'EMPTY', 'settings 的 EOL 差异不应触发更新');
+      assert(rows[0]?.diagnosis.includes('1 个仅换行符不同，已忽略') === true, '诊断应说明 settings 的 EOL-only 已忽略');
+      const file = path.join(root, target);
+      const before = fs.readFileSync(file);
+      const result = __testing.applyInitMechanismSync(root, env.adapter, { includeTargets: new Set([target]) });
+      assertEq(result.results, [{ targetRel: target, effect: 'unchanged' }], 'UPDATE 应保留已对齐的 settings');
+      assert(fs.readFileSync(file).equals(before), 'settings 应逐字节保留');
+    }),
+  },
+  {
     name: 'init eol: adapter templates 内容真实不同 → POPULATED',
     run: () => withTmpProject(root => {
       const adapter = __testing.loadAdapter('claude');

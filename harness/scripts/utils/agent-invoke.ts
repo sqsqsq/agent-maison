@@ -8,6 +8,7 @@ import { execFile, spawn, type ChildProcess } from 'child_process';
 import crossSpawn from 'cross-spawn';
 import { loadFrameworkConfig } from '../../config';
 import type { UnattendedContract } from './goal-manifest';
+import { readOpaqueRequestBuildInputs } from './request-execution-inputs';
 import type { GoalCapabilitySpec } from './goal-adapter-capability';
 import {
   formatHeadlessBinaryIssue,
@@ -519,7 +520,9 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
       if (argv[1] !== '--profile' || argv[2] !== 'headless' || json !== argv.length - 1) {
         throw new Error('provider_authorization_unsupported: 受管执行限定需要标准 DSH headless 启动参数');
       }
-      if (!readonly) argv.splice(json, 0, '--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml'));
+      argv.splice(json, 0,
+        ...(!readonly ? ['--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml')] : []),
+        '--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-patch.yaml'));
       argv.push('--permission-mode', readonly ? 'read-only' : 'workspace-write', '--approval-policy', 'never');
       return { ...plan, argv, managedExecutionOnly: true };
     }
@@ -1950,6 +1953,15 @@ export async function invokeAgentHeadless(
         opts.extraEnv!.DSH_HOME = dshModelHome(pin);
         const readonly = plan.readonlyInvocation === true;
         const managed = plan.managedExecutionOnly === true;
+        if (managed) {
+          try {
+            deleteEnvKeyCaseInsensitive(opts.extraEnv!, 'MAISON_DSH_OPAQUE_INPUTS');
+            opts.extraEnv!.MAISON_DSH_OPAQUE_INPUTS = JSON.stringify(
+              readOpaqueRequestBuildInputs(cwd, path.resolve(__dirname, '../../..')));
+          } catch {
+            throw new Error('provider_authorization_unsupported: 未能核对本项目的受管 DSH 私密输入范围；未启动模型请求');
+          }
+        }
         const failure = verifyDshModelConfig(plan.argv, pin,
           buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, readonly, managed), cwd, invokeDeadline, readonly, managed);
         if (failure) throw new Error(failure);

@@ -122,6 +122,7 @@ export interface IndependentDesignComparison {
   corrections?: ExpectationCorrection[];
   pendingUserSources?: string[];
   correctionProblems?: string[];
+  findingProblems?: string[];
   imageCorrectionProblems?: Array<{ expectation: number; source_ref: string; reason: string }>;
   continuationImpacts?: ContinuationImpact[];
 }
@@ -157,7 +158,7 @@ export function renderExpectationConditionProblems(problems: ReadonlyMap<number,
 
 export const interpretationGuidance: string = [
   '依据已签发的用户原文、参考图、有效裁决和用户明确要求遵守的规范。保留有出处的技术约束和用户要求的验证方式。产品技术约束写入判据，本次检查的验证方式由执行侧遵守。证据只能证明实际核到的事实。源码可证明实现，UT 可证明实跑断言。用户要求的是操作后的可见反馈时，须有该操作确已发生和界面实际响应的证据。仅凭已有状态、源码推断或逻辑 UT 仍缺证。关闭条件不能缩小用户要求的动作和结果。来源未限定的默认值、内部命名、实现形式和取证手段不能成为用户关闭条件。明确且能同时成立的条件都要保留，不能把附加条件当成例外。仅在来源支持不同结果时列替代读法，需要选择时采用来源依据更强的一支并说明依据。',
-  '核对动作后的实际变化和后续处理采用的状态。现有观察还可能放过什么错误？若来源要求几个结果彼此对应，设想各处单看都对、合起来却不对。什么观察能区分？证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对。一个观察可证多项，相关观察可合用。能区分的原件可复用，观察不足可另选方法。对照和取证假设不增设产品要求，不能拼接不同读法。',
+  '核对动作后的实际变化和后续处理采用的状态。若来源要求几个结果彼此对应，证据要能认出这些结果来自同一次操作。本应互不影响的结果仍按原约束核对。一个观察可证多项，相关观察可合用。能区分的原件可复用，观察不足可另选方法。对照和取证假设不增设产品要求，不能拼接不同读法。',
   '当前候选的有效证据须覆盖所有共同条件才判满足。有替代读法时，须证实共同条件和至少一支完整读法。共同条件有确证反例或所有有据读法均被排除即判反例。没有确证反例但仍缺必要观察时判缺证，例如只排除一支且其余仍缺证。actual 写已核事实和缺口。已有反例也要说清它违反的要求及同编号还未核到的独立结果。evidence 引原件。',
   '只用确属本请求的真实用户裁决订正受影响的原编号，引用裁决原件，保留其余共同条件。继续请求和转述不改变判据。',
 ].join('\n');
@@ -592,7 +593,9 @@ function* independentReturns(projectRoot: string, manifest: InitialDesignGoalMan
         if (typeof raw !== 'string') continue;
       }
       catch { continue; }
-      const record = { providerSessionId, invokeId: end.invoke_id, segments, context: request.context };
+      const originalPath = end.handoff_report?.path ?? path.join(path.dirname(issued.reference.path), 'design-result.json');
+      const record = { providerSessionId, invokeId: end.invoke_id, segments, context: request.context,
+        originalPath: relative(projectRoot, path.resolve(runDir, originalPath)) };
       try {
         const output = asRecord(JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/, '$1')));
         yield { ...record, output, ...(output ? {} : { problem: '顶层不是 JSON 对象' }) };
@@ -733,12 +736,27 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const result = originals[0];
     if (!result || !Array.isArray(result.output.findings) || !Array.isArray(result.output.ownership)) return;
     const inRange = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < expectations.items.length;
-    const parseFindings = (raw: unknown) => asRecords(raw).flatMap(row => {
-      if (!inRange(row.expectation) || !nonEmptyString(row.design_ref) || !nonEmptyString(row.difference) || !nonEmptyString(row.close_condition)) return [];
-      return [{ expectation: row.expectation, design_ref: row.design_ref, difference: row.difference, close_condition: row.close_condition }];
-    });
-    const findings = parseFindings(result.output.findings);
-    if (findings.length !== result.output.findings.length) return;
+    const parseFindings = (raw: unknown) => {
+      const problems: Array<{ index: number; expectation?: number; invalid: string[] }> = [];
+      const rows = Array.isArray(raw) ? raw.flatMap((value, index) => {
+        const row = asRecord(value);
+        const expectation = inRange(row?.expectation) ? row.expectation : undefined;
+        const design_ref = nonEmptyString(row?.design_ref) ? row.design_ref : undefined;
+        const difference = nonEmptyString(row?.difference) ? row.difference : undefined;
+        const close_condition = nonEmptyString(row?.close_condition) ? row.close_condition : undefined;
+        if (expectation !== undefined && design_ref && difference && close_condition) {
+          return [{ expectation, design_ref, difference, close_condition }];
+        }
+        const invalid = Object.entries({ expectation, design_ref, difference, close_condition })
+          .filter(([, field]) => field === undefined).map(([field]) => field);
+        problems.push({ index, expectation, invalid });
+        return [];
+      }) : [];
+      return { rows, problems };
+    };
+    const findingsByReturn = new Map(originals.map(original => [original.invokeId, parseFindings(original.output.findings)]));
+    const findingProblems = findingsByReturn.get(result.invokeId)!.problems.map(({ index, expectation, invalid }) =>
+      `设计对照 findings[${index}]${expectation === undefined ? '' : `（独立预期 ${expectation}）`} 未采信，缺失或无效字段 ${invalid.join('、')}。原件 ${result.originalPath}。`);
     const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
       originals.map(original => original.output.ownership));
     const numbers = expectations.items.map((_, index) => index);
@@ -786,7 +804,7 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
           || related.some(row => !inRange(row.expectation) || problems.has(row.expectation) || !affected.includes(row.expectation))) continue;
         acceptedImpacts.push({ source_ref: source.source_ref, affected_expectations: affected });
       }
-      const returnedFindings = parseFindings(original.output.findings);
+      const returnedFindings = findingsByReturn.get(original.invokeId)!.rows;
       const returnedOwnership = asRecords(original.output.ownership).filter(row => inRange(row.expectation));
       const ownerKey = (row: Record<string, unknown>) => stableStringify([row.owner, row.design_ref, row.provide_id]);
       const uncovered = [
@@ -803,14 +821,18 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
       for (const row of returnedFindings) earlierFindings.add(stableStringify(row));
       for (const row of returnedOwnership) earlierOwnership.set(row.expectation as number, ownerKey(row));
     }
-    const scanned = new Set([...findings, ...asRecords(result.output.ownership)].map(row => row.expectation));
-    for (const index of revisedBy.get(result.invokeId) ?? []) scanned.add(index);
-    for (const previous of originals.slice(1)) {
-      const preserved = parseFindings(previous.output.findings);
-      findings.push(...preserved.filter(row => !scanned.has(row.expectation)));
-      for (const row of [...preserved, ...asRecords(previous.output.ownership)]) scanned.add(row.expectation);
-      for (const index of revisedBy.get(previous.invokeId) ?? []) scanned.add(index);
-    }
+    const scanned = new Set<number>();
+    const findings = originals.flatMap(original => {
+      const { rows, problems } = findingsByReturn.get(original.invokeId)!;
+      const preserved = rows.filter(row => !scanned.has(row.expectation));
+      const unreviewed = new Set(problems.map(problem => problem.expectation));
+      for (const row of asRecords(original.output.ownership)) {
+        if (inRange(row.expectation) && !unreviewed.has(row.expectation)) scanned.add(row.expectation);
+      }
+      for (const row of rows) scanned.add(row.expectation);
+      for (const index of revisedBy.get(original.invokeId) ?? []) scanned.add(index);
+      return preserved;
+    });
     if (current.units.length) for (const { expectation, owner } of ownership) {
       if (owner !== 'unassigned' || findings.some(row => row.expectation === expectation)) continue;
       findings.push({ expectation, design_ref: 'blueprint:' + manifest.feature, difference: '原承诺未能归属到一个正式 CU 或父层组合。',
@@ -831,6 +853,7 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
       .map(({ expectation, source, reason }) => ({ expectation, source_ref: source.source_ref, reason }));
     return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
       ...(correctionProblems.length ? { correctionProblems } : {}),
+      ...(findingProblems.length ? { findingProblems } : {}),
       ...(imageCorrectionProblems.length ? { imageCorrectionProblems } : {}),
       ...(continuationImpacts.size ? { continuationImpacts: [...continuationImpacts.values()] } : {}),
       ...(pendingUserSources.length ? { pendingUserSources } : {}) };

@@ -53,6 +53,14 @@ export function isRequestVerificationPhase(phase: string): boolean {
   return phase === 'review' || phase === 'ut' || phase === 'testing';
 }
 
+export function assertGoalDeliveryCliOptions(args: Readonly<Record<string, unknown>>): void {
+  const unsupported = ['target', 'test-target', 'allow-test-write', 'cases', 'test-plan', 'request-file', 'report-dir']
+    .filter(option => args[option] !== undefined).map(option => `--${option}`);
+  if (unsupported.length) {
+    throw new Error(`${unsupported.join('、')} 只用于单阶段专项入口。请去掉 --completion-target verification，使用 goal-runner --requested-phases <review|ut|testing> 提交这些参数。`);
+  }
+}
+
 export function explicitRequestVerificationPhases(input: {
   projectRoot: string; frameworkRoot: string; requestedPhases?: string[]; startPhase?: string; endPhase?: string;
 }): string[] {

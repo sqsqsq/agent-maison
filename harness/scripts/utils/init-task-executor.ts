@@ -24,7 +24,7 @@ import type { FrameworkLocalConfig } from './framework-local-config';
 import type { InitTask, InitTaskPlan } from './init-task-planner';
 import type { TaskDecision } from '../init-orchestrate';
 import { applyLegacySkillBridgeCleanup, type BackupSession } from './legacy-skill-bridge-cleanup';
-import { computeHooksConfigUpsert } from './hooks-config-upsert';
+import { computeHooksConfigFileUpsert } from './hooks-config-upsert';
 import { resolveMaterializedAdaptersForCleanup } from './materialized-adapters-resolve';
 import type { CleanupEffects, CleanupResult } from './init-sync-telemetry';
 import { detectRepoLayout } from '../../repo-layout';
@@ -180,11 +180,7 @@ export function preflightValidateHooksConfigTargets(
         const targetRel = f.targetRel.replace(/\\/g, '/');
         if (seenTargets.has(targetRel)) continue;
         const tgAbs = path.join(projectRoot, f.targetRel);
-        const upsert = computeHooksConfigUpsert(
-          fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-          fs.readFileSync(tplAbs, 'utf-8'),
-          projectRoot,
-        );
+        const upsert = computeHooksConfigFileUpsert(tgAbs, fs.readFileSync(tplAbs, 'utf-8'), projectRoot);
         if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
           seenTargets.add(targetRel);
           problems.push({ adapterName, targetRel, note: upsert.note ?? upsert.status });
@@ -240,11 +236,7 @@ function assertStructuredUpsertTargetsMergeable(
     const tplAbs = path.join(fwRoot, f.templateRel);
     if (!fs.existsSync(tplAbs)) continue; // 模板缺失由 syncTemplateTarget 报错口径处理
     const tgAbs = path.join(ctx.projectRoot, f.targetRel);
-    const upsert = computeHooksConfigUpsert(
-      fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-      fs.readFileSync(tplAbs, 'utf-8'),
-      ctx.projectRoot,
-    );
+    const upsert = computeHooksConfigFileUpsert(tgAbs, fs.readFileSync(tplAbs, 'utf-8'), ctx.projectRoot);
     if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
       blocked.push({ targetRel: normalizeTargetRel(f.targetRel), effect: 'blocked' });
     }
@@ -307,11 +299,7 @@ function syncTemplateTarget(
   // 目标必须走结构化合并（与 applyInitMechanismSync 同语义），否则 secondary adapter
   // 物化时宿主共享 hooks.json 会被当普通字节整文件覆盖。
   if (file.kind === 'structured_upsert') {
-    const upsert = computeHooksConfigUpsert(
-      fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-      tplBuf.toString('utf-8'),
-      ctx.projectRoot,
-    );
+    const upsert = computeHooksConfigFileUpsert(tgAbs, tplBuf.toString('utf-8'), ctx.projectRoot);
     if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
       return { targetRel: norm, effect: 'blocked' };
     }

@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { clearFrameworkConfigCache } from '../../config';
-import { executeInitTask, type InitExecutionContext } from '../../scripts/utils/init-task-executor';
+import { executeInitTask, preflightValidateHooksConfigTargets, type InitExecutionContext } from '../../scripts/utils/init-task-executor';
 import { __testing_setDetectScanForEnsure } from '../../scripts/utils/personal-setup-gate';
 import type { InitTaskPlan } from '../../scripts/utils/init-task-planner';
 import type { CleanupResult } from '../../scripts/utils/init-sync-telemetry';
@@ -16,6 +16,7 @@ import { detectRepoLayout, harnessRootFromLayout } from '../../repo-layout';
 import { __testing as checkInitTesting } from '../../scripts/check-init';
 import { listAvailableAdapters } from '../../scripts/utils/adapter-catalog';
 import { executeInitPlan } from '../../scripts/init-orchestrate';
+import { resolveEnforcementTier } from '../../scripts/utils/runtime-policy';
 
 function minimalArchitecture(): Record<string, unknown> {
   return {
@@ -79,6 +80,102 @@ const ensureConfigTask = {
 };
 
 const cases: Array<{ name: string; run: () => void }> = [
+  {
+    name: 'Claude and CodeAgent reconcile managed settings hooks across materialize and UPDATE',
+    run: () => {
+      const root = mkTmp();
+      const layout = detectRepoLayout(path.join(__dirname, '../..'));
+      const adapters = ['claude', 'codeagent'];
+      try {
+        fs.writeFileSync(path.join(root, 'framework.config.json'),
+          JSON.stringify({ ...legalCursorConfigWritePayload(), materialized_adapters: adapters }));
+        const ctx: InitExecutionContext = { projectRoot: root, harnessRoot: harnessRootFromLayout(layout), materializedAdapters: adapters,
+          plan: { schema_version: '1.0', scope: 'project', mode: 'update', generated_at: '', tasks: [] } };
+        for (const [adapterName, dir] of [['claude', '.claude'], ['codeagent', '.cac']]) {
+          const adapter = checkInitTesting.loadAdapter(adapterName);
+          const target = `${dir}/settings.json`;
+          const file = path.join(root, target);
+          const materialize = `materialize-adapter-file:${target}`;
+          const update = adapterName === 'claude' ? `sync-auto-overwrite:${target}` : 'materialize-adapter:codeagent';
+          const execute = (id: string, mode: 'create' | 'update' = 'update') => executeInitTask(
+            { ...ensureConfigTask, id, target_path: target, params: { adapter: adapterName } }, 'run', { ...ctx, plan: { ...ctx.plan, mode } },
+          );
+          const inspect = () => checkInitTesting.runInitProbe({ projectRoot: root, adapterHint: adapterName })
+            .inspections.find(item => item.index === 3 && item.target_path === target)?.status;
+          const template = JSON.parse(fs.readFileSync(path.join(layout.frameworkRoot, 'agents', adapterName, 'templates/settings.json'), 'utf-8'));
+          assert.strictEqual(resolveEnforcementTier(adapter.rawConfig, { mode: 'interactive' }), 'hard_hook');
+          assert.strictEqual(execute(materialize, 'create').file_results?.find(result => result.targetRel === target)?.effect, 'created');
+          assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf-8')), template);
+
+          const otherBefore = { type: 'command', command: 'node scripts/team-before.mjs', timeout: 7 };
+          const otherAfter = { type: 'command', command: 'node scripts/guard-framework-write.mjs' };
+          const managed = template.hooks.PreToolUse[0];
+          const host = { model: 'host-model', permissions: { allow: ['Read'] }, env: { HOST_MODE: 'team' }, vendor: { preserved: true },
+            hooks: { PreToolUse: [{ matcher: 'Edit', timeoutHint: 7, hooks: [otherBefore, { ...managed.hooks[0], privateNote: 'keep' }, otherAfter] }],
+              Stop: [{ hooks: [{ type: 'command', command: 'node scripts/team-stop.mjs' }] }],
+              SessionStart: [{ hooks: [{ type: 'command', command: 'node scripts/team-start.mjs' }] }] } };
+          fs.writeFileSync(file, JSON.stringify(host));
+          assert.strictEqual(inspect(), 'POPULATED');
+          assert.deepStrictEqual(preflightValidateHooksConfigTargets(root, ctx), []);
+          assert.strictEqual(execute(update).file_results?.find(result => result.targetRel === target)?.effect, 'updated');
+          const merged = JSON.parse(fs.readFileSync(file, 'utf-8'));
+          const { hooks, ...settings } = host;
+          const { hooks: mergedHooks, ...mergedSettings } = merged;
+          assert.deepStrictEqual(mergedSettings, settings);
+          assert.deepStrictEqual(mergedHooks.PreToolUse, [
+            { ...hooks.PreToolUse[0], hooks: [otherBefore, otherAfter] },
+            { ...hooks.PreToolUse[0], ...managed, hooks: [{ ...managed.hooks[0], privateNote: 'keep' }] },
+          ]);
+          assert.deepStrictEqual(mergedHooks.Stop, [...hooks.Stop, ...template.hooks.Stop]);
+          assert.deepStrictEqual(mergedHooks.SessionStart, hooks.SessionStart);
+          assert.strictEqual(inspect(), undefined, `${target} 已对齐，应从待更新文件中移除`);
+          const saved = fs.readFileSync(file);
+          assert.strictEqual(execute(update).file_results?.find(result => result.targetRel === target)?.effect, 'unchanged');
+          assert.deepStrictEqual(fs.readFileSync(file), saved);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
+  {
+    name: 'preflight and settings materialization preserve incompatible primary and secondary settings',
+    run: () => {
+      const root = mkTmp();
+      const layout = detectRepoLayout(path.join(__dirname, '../..'));
+      const adapters = ['claude', 'codeagent'];
+      const targets = ['.claude/settings.json', '.cac/settings.json'];
+      const originals = [Buffer.from('{ invalid JSON'), Buffer.from('{"hooks":{"Stop":{}}}')];
+      try {
+        fs.writeFileSync(path.join(root, 'framework.config.json'),
+          JSON.stringify({ ...legalCursorConfigWritePayload(), materialized_adapters: adapters }));
+        for (const [i, target] of targets.entries()) {
+          const file = path.join(root, target);
+          fs.mkdirSync(path.dirname(file));
+          fs.writeFileSync(file, originals[i]);
+        }
+        const ctx: InitExecutionContext = { projectRoot: root, harnessRoot: harnessRootFromLayout(layout), materializedAdapters: adapters,
+          plan: { schema_version: '1.0', scope: 'project', mode: 'update', generated_at: '', tasks: [] } };
+        assert.deepStrictEqual(preflightValidateHooksConfigTargets(root, ctx).map(item => item.targetRel), targets);
+        for (const [i, id] of [`materialize-adapter-file:${targets[0]}`, `sync-auto-overwrite:${targets[0]}`, 'materialize-adapter:codeagent'].entries()) {
+          const adapter = i === 2 ? 'codeagent' : 'claude';
+          assert.throws(() => executeInitTask({ ...ensureConfigTask, id, params: { adapter } }, 'run', ctx), /不可安全合并/);
+        }
+        assert.deepStrictEqual(fs.readdirSync(path.join(root, '.cac')), ['settings.json']);
+        for (const [i, target] of targets.entries()) assert.deepStrictEqual(fs.readFileSync(path.join(root, target)), originals[i]);
+        const invalidUtf8 = Buffer.concat([Buffer.from('{"model":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+        const file = path.join(root, targets[0]);
+        fs.writeFileSync(file, invalidUtf8);
+        assert.match(preflightValidateHooksConfigTargets(root, ctx)[0].note, /UTF-8/);
+        assert.throws(() => executeInitTask({ ...ensureConfigTask, id: `sync-auto-overwrite:${targets[0]}` }, 'run', ctx), /不可安全合并/);
+        assert.deepStrictEqual(fs.readFileSync(file), invalidUtf8);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        clearFrameworkConfigCache();
+      }
+    },
+  },
   {
     name: 'cleanup 工程内未识别引用：保留该脚本记 blocked，其余 adapter/旧跳板继续，任务不 failed 且后继任务照常执行',
     run: () => {

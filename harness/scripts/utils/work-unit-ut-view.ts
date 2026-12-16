@@ -38,10 +38,9 @@ export function renderUtCaseLocations(projectRoot: string, tool: WorkUnitToolObs
           const locator = `#/testResult/${key}/${index}`;
           const title = `  ${locator} ${suite ? suite + ' / ' : ''}${named ? test : '未能定位用例名'}`;
           if (key === 'passed_tests') return [title];
-          const nativeKind = row.kind === 'error' ? '原生 Error' : row.kind === 'failure' ? '原生 Failure' : '原生类别未记录';
           const raw = caseText(row.stream);
           const short = raw.length > 180 ? raw.slice(0, 180) + '…' : raw;
-          const notes = [nativeKind, code, short ? `${short}（${locator}/stream）` : '',
+          const notes = [code, short ? `${short}（${locator}/stream）` : '',
             caseText(row.message) ? `栈见 ${locator}/message` : ''].filter(Boolean);
           return [`${title}。${notes.join('。')}`];
         });

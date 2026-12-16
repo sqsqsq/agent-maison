@@ -175,9 +175,9 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     const stepRef = (step: StepResultV1, file = '') => steps[step.index] === step
       ? `${file}#/steps/${step.index}` : `第 ${step.index + 1} 步（定位未核实）`;
     const last = steps.filter(step => step.device_session === true && ['passed', 'failed'].includes(step.outcome.status)).at(-1);
-    const relative = (file: string) => {
+    const relative = (file: string, observation = true) => {
       if (last && check.status === 'PASS') remaining.delete(file);
-      return `${path.relative(directory, file)} *`;
+      return path.relative(directory, file) + (observation ? ' *' : '');
     };
     const screen = details.request_device_screen_facts;
     const action = screen?.last_action;
@@ -191,9 +191,9 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     const before = screenFiles(screen?.before);
     const after = screenFiles(screen?.after);
     const picture = (label: string, files: string[]) =>
-      `${label} ${files.map(relative).join('、')}${files.some(file => file.endsWith('.png')) ? '' : '（无可读截图）'}`;
-    const nativeInputs = ['before-action/request-steps.json', 'request-steps.json']
-      .filter(file => affected.has(path.join(directory, file)) && boundFile(path.join(directory, file), registered));
+      `${label} ${files.map(file => relative(file)).join('、')}${files.some(file => file.endsWith('.png')) ? '' : '（无可读截图）'}`;
+    const nativeInputs = ['before-action/request-steps.json', 'request-steps.json'].map(file => path.join(directory, file))
+      .filter(file => affected.has(file) && boundFile(file, signed));
     const failureFiles = steps.flatMap(step => step.outcome.status !== 'failed' ? [] : (step.artifacts ?? []).flatMap(artifact => {
       const suffix = '/' + artifact.path.replace(/\\/g, '/');
       const matches = [...registered].filter(([file, sha]) => file.startsWith(directory + '/') && file.endsWith(suffix)
@@ -204,7 +204,8 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     const endsAfterAction = last === actionStep && last?.outcome.status === 'passed';
     return [
       `${id} 原件目录 ${directory}/`,
-      `步骤原件 ${[original, ...nativeInputs.map(file => path.join(directory, file))].map(relative).join('、')}`,
+      `步骤原件 ${relative(original)}`,
+      ...(nativeInputs.length ? [`步骤输入 ${nativeInputs.map(file => relative(file, false)).join('、')}（可定位计划，不能证明已执行）`] : []),
       ...(!steps.some(step => step.role === 'assertion') ? [native.verification === 'inconclusive' ? '无原生断言，原生核验无结论' : '无原生断言'] : []),
       ...steps.map(step => `${stepRef(step)} ${observationLabel(step)}`),
       ...(action ? [`${picture(`前屏（第 ${action.step} 步前）`, before)}。末次计划操作 ${action.operation}${actionStep ? ` ${stepRef(actionStep, filename)}` : ''}（${actionState}）`] : []),
@@ -221,8 +222,9 @@ export function renderToolEvidence(tools: readonly WorkUnitToolObservation[], pr
   const guide = tools.some(tool => tool.observations?.length) ? `${pathGuide} 文件名后的 * 表示登记的观察位置。引用使用路径本身。` : pathGuide;
   const shownTargets = new Map<string, string>();
   return [guide, ...tools.flatMap(tool => {
-    const observations = new Set(tool.observations?.map(ref => ref.path));
-    const paths = new Set([...tool.evidence.map(ref => ref.path), ...observations]);
+    const paths = new Set([...tool.evidence.map(ref => ref.path), ...(tool.observations ?? []).map(ref => ref.path)]);
+    const observations = new Set(tool.observations?.filter(ref =>
+      tool.operation !== 'testing' || path.basename(ref.path) !== 'request-steps.json').map(ref => ref.path));
     const cases = projectRoot && tool.operation === 'testing' ? renderDeviceCaseLocations(projectRoot, tool, paths) : [];
     const ut = projectRoot && tool.operation === 'ut' ? renderUtCaseLocations(projectRoot, tool) : '';
     const targets = tool.binding?.targets ?? [];

@@ -971,6 +971,7 @@ ${scope.command}`,
       : [...(observation.kind === 'author' ? designInstructions : []), ...(canSplit ? splitInstructions : [])]),
     ...(evidence ? [`独立方从原来源取得的现行预期与设计差距。interpretations 记录首次读法，按已订正的现行预期施工。
 ${JSON.stringify(evidence, null, 2)}`] : []),
+    ...comparison?.findingProblems ?? [],
     ...unresolvedDesignCorrectionFeedback(correctionProblems, comparison?.findings),
     ...(designPreparation && (participation || external?.externalSource || designPreparation.knowledge.entries.length || designPreparation.knowledge.notices.length)
       ? [renderDesignExtensionPreparation(designPreparation)] : []),

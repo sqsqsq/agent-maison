@@ -204,13 +204,13 @@ const cases: Array<{ name: string; run: () => void }> = [
       assertEq(r?.passed_tests, [{ suite: 'Neutral', test: 'keepsFirst' }], '具名通过仍可读');
       assertEq(r?.failures, [
         { suite: 'Neutral', test: 'readsSecond', message: 'at fixture boundary', status_code: -1,
-          stream: 'Error in readsSecond, setup did not complete', kind: 'error' },
+          stream: 'Error in readsSecond, setup did not complete' },
         { suite: 'Neutral', test: 'readsThird', message: 'at comparison', status_code: -1,
-          stream: 'Failure in readsThird, expected value differs', kind: 'failure' },
+          stream: 'Failure in readsThird, expected value differs' },
         { suite: 'Neutral', test: '<unknown>', message: 'at incomplete observation', status_code: -1 },
-      ], '相同终态码可以是 Error、Failure 或未知类别，未具名帧不继承上一项');
+      ], '保留同一终态码下的原文差异，未具名帧不继承上一项');
       const differentCode = parseHypiumStdout(sample.replace('test=readsSecond\nOHOS_REPORT_STATUS_CODE: -1', 'test=readsSecond\nOHOS_REPORT_STATUS_CODE: 2'));
-      assertEq(differentCode?.failures[0]?.kind, 'error', '已归属的原生类别不依赖码的正负');
+      assertEq(differentCode?.failures[0]?.stream, r?.failures[0]?.stream, '已归属的原文不依赖码的正负');
       assertEq(differentCode?.failures[0]?.status_code, 2, '仍保留原生终态码');
     },
   },
@@ -262,12 +262,27 @@ const cases: Array<{ name: string; run: () => void }> = [
         'OHOS_REPORT_STATUS_CODE: -2',
         'OHOS_REPORT_RESULT: stream=Tests run: 2, Failure: 1, Error: 1, Pass: 0',
       ].join('\n'));
-      assertEq(report?.failures.map(row => [row.test, row.message, row.kind]), [
-        ['firstCase', '', undefined], ['secondCase', 'at secondFixture', 'error'],
+      assertEq(report?.failures.map(row => [row.test, row.message, row.stream]), [
+        ['firstCase', '', undefined], ['secondCase', 'at secondFixture', 'Error in secondCase, fixture did not complete'],
       ], '同终态码下，当前已具名 stream 保留自己的前置栈');
       const diagnosis = classifyAaTestFailure('', 0, report);
       assertEq(diagnosis.kind, 'test_failed', '批次仍未通过');
       assertIncludes(diagnosis.suggestion, '核对原生 Error', '诊断资料指向已登记的错误原件');
+
+      const failureOnly = parseHypiumStdout([
+        'OHOS_REPORT_STATUS: class=Neutral',
+        'OHOS_REPORT_STATUS: test=readsOnly',
+        'OHOS_REPORT_STATUS_CODE: 1',
+        'OHOS_REPORT_STATUS: stack=at comparison',
+        'OHOS_REPORT_STATUS: stream=Error in readsOnly, expected value differs',
+        'OHOS_REPORT_STATUS_CODE: -2',
+        'OHOS_REPORT_RESULT: stream=Tests run: 1, Failure: 1, Error: 0, Pass: 0',
+      ].join('\n'));
+      assertEq(failureOnly?.native_summary, { total: 1, failure: 1, error: 0, passed: 0 }, '原生汇总记录一条 Failure');
+      assertEq(failureOnly?.failures, [
+        { suite: 'Neutral', test: 'readsOnly', message: 'at comparison', status_code: -2,
+          stream: 'Error in readsOnly, expected value differs' },
+      ], '按原样保留具名失败帧，不从流头推断逐例类别');
     },
   },
   {

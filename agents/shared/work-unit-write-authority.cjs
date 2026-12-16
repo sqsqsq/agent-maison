@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const agentInstructionFiles = ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.cursorrules'];
+const CONSTRUCTION_PRODUCT_DOMAIN_SOURCE = 'current authorized work unit';
 const comparable = value => process.platform === 'win32' ? value.toLowerCase() : value;
 
 function isAgentInstructionPath(file) {
@@ -41,4 +42,4 @@ function workUnitWriteDisposition(resolution, file, options, isNew = false) {
 
 const workUnitMayWritePath = (resolution, file, options) => workUnitWriteDisposition(resolution, file, options) === 'allowed';
 
-module.exports = { agentInstructionFiles, isAgentInstructionPath, workUnitMayWritePath, workUnitWriteDisposition };
+module.exports = { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, agentInstructionFiles, isAgentInstructionPath, workUnitMayWritePath, workUnitWriteDisposition };

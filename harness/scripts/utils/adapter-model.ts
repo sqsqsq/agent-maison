@@ -6,6 +6,7 @@ import * as YAML from 'yaml';
 import crossSpawn from 'cross-spawn';
 import { parseEnv } from 'node:util';
 import { createHash } from 'crypto';
+import { pathToFileURL } from 'node:url';
 import { resolveHeadlessBinary } from './headless-binary-resolve';
 import { normalizeAdapterModelPin, type AdapterModelPin } from './goal-manifest';
 
@@ -747,6 +748,9 @@ const DSH_MANAGED_NATIVE_TOOLS = new Set([
   'tool-agent-team', 'tool-todo', 'tool-skill', 'tool-call-timeout-policy',
 ]);
 
+const dshManagedReadScopeModule = (): string =>
+  pathToFileURL(path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-scope.cjs')).href;
+
 function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, cwd: string, readonly: boolean): string | undefined {
   const refuse = (reason: string) => `provider_authorization_unsupported: DSH 受管执行限定${reason}；未启动模型请求`;
   const native = '@deepseek-ai/dsh-';
@@ -773,7 +777,23 @@ function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, cwd: str
   const fsTools = entries.find(row => row.id === 'tool-fs')!.config;
   if (fsTools?.read !== true || fsTools?.readImage !== true
     || ['write', 'edit', 'applyPatch'].some(key => fsTools?.[key] !== !readonly)) return refuse('的原生文件工具与签发不符');
+  const scopes = entries.filter(row => row.id === 'maison-managed-read-scope');
+  const runner = entries.filter(row => row.id === 'headless-runner' || row.name === native + 'headless');
+  const module = dshManagedReadScopeModule();
+  const skills = entries.filter(row => row.id === 'skill-filesystem' || row.name === native + 'skill-filesystem');
+  if (scopes.length !== 1 || scopes[0].name !== module
+    || runner.length !== 1 || runner[0].name !== native + 'headless'
+    || JSON.stringify(runner[0].inject) !== '["headlessStartup","maisonManagedReadScope"]') {
+    return refuse('缺少发布件内已绑定的原生读取范围');
+  }
+  if (skills.length > 1 || skills.some(row => row.id !== 'skill-filesystem' || row.name !== native + 'skill-filesystem'
+    || row.config?.includeDefaultRoots !== false || row.config?.bundledSkillDir !== undefined
+    || JSON.stringify(row.config?.customSkillDirs) !== '[".dsh/skills",".agents/skills"]')
+    || entries.some(row => row.name === native + 'upstream-skills')) {
+    return refuse('的技能来源超出本次项目范围');
+  }
   const source = entries.find(row => {
+    if (row === scopes[0]) return false;
     if (row.group && Array.isArray(row.config) && row.name === undefined) return false;
     if (row.name === '@deepseek-ai/cordis-plugin-timer') return false;
     if (typeof row.name !== 'string' || !row.name.startsWith(native)) return true;

@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { listBuildProfileModules, discoverAppHapArtifacts, detectStaleSignedSuspect } from './hvigor-runner';
 import { ROOT_BUILD_INPUTS, snapshotDeviceTestBuildInputs } from './device-test-build-reuse';
+export { opaqueRequestBuildInputs } from './device-test-build-reuse';
 import { resolveProductSelection } from './product-selection';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
 import { computeHapSha256Full } from './build-fingerprint';

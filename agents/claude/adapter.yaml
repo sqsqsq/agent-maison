@@ -26,7 +26,7 @@ rules:
 
 
 # Claude Code 的 .claude/settings.json：注册 Stop / PreToolUse 等 hook，
-# 是「弱模型工作流强制门」Layer 3 物理拦截的入口。原样拷贝，不做占位符替换。
+# 结构化合并 Maison 自有注册，保留宿主其他配置及客户端原生变量。
 settings_file:
   template_path: templates/settings.json        # 相对于 adapter 目录
   target_path: .claude/settings.json            # 相对于实例工程根
@@ -141,7 +141,7 @@ notes: |
     `target_*` 为准，不因具体业务仓名而异。
   - settings.json 里的 `${CLAUDE_PROJECT_DIR}` 是 Claude Code CLI 注入的运行时变量，
     指向实例工程根；不要把它误当成 framework 的 `{{PROJECT_NAME}}` 占位符——本
-    adapter 的 settings_file / hooks 落地时**不做占位符替换**，原样拷贝。
+    adapter 的 settings_file / hooks 落地时保留该变量原文。settings_file 合并自有注册，hooks 脚本原样复制。
   - Stop hook 通过 `framework/harness/scripts/assess.ts` 读取已绑定原请求的当前完成结论；
     文件编辑守卫与 CodeAgent 共用保护逻辑。
   - `.claude/rules/interaction-renderer.md`：Claude 交互渲染 **BLOCKER**；与 CLAUDE.md 同优先级。

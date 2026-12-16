@@ -187,6 +187,113 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
     }, 'generic');
   },
 }, {
+  name: 'new Goal verification rejects standalone options before birth while standalone and normal verification keep their inputs',
+  async run() {
+    const { GoalPhaseRuntime } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+    await withProject(async project => {
+      const source = SOURCE_DIR + '/InboxStore.ets';
+      const test = MODULE + '/src/ohosTest/ets/test/InboxExisting.test.ets';
+      const launch = 'doc/request-input.yaml';
+      const manifestPath = path.join(project.root, launch);
+      const input = YAML.parse(fs.readFileSync(manifestPath, 'utf8'));
+      fs.writeFileSync(manifestPath, YAML.stringify({ ...input, requested_phases: ['ut'] }));
+      const inputBytes = fs.readFileSync(manifestPath);
+      const targetArgs = ['--target', source, '--test-target', test, '--allow-test-write', test, '--report-dir', 'doc/scope-probe'];
+      const standaloneOptions = [...targetArgs, '--cases', 'doc/cases.md', '--test-plan', 'doc/testing.md', '--request-file', 'doc/phase.json'];
+      const goalVerification = ['--completion-target', 'verification', '--manifest', launch];
+      const common = ['--project-root', project.root, '--framework-root', project.frameworkRoot, '--feature', project.feature];
+      const prepare = ['--prepare-run', '--run-mode', 'attended'];
+      for (const [entry, entryArgs] of [['goal-mode-entry', prepare], ['goal-runner', ['--dry-run']]] as const) {
+        const failed = spawnSync(process.execPath, [
+          ...testCliArgs(path.join(project.harnessDir, 'scripts', entry + '.ts')), ...common, ...entryArgs, ...goalVerification, ...standaloneOptions,
+        ], { cwd: project.harnessDir, encoding: 'utf8', timeout: 20_000 });
+        assert.equal(failed.status, 1, failed.stderr || failed.stdout);
+        for (const option of standaloneOptions.filter(value => value.startsWith('--'))) assert(failed.stderr.includes(option), failed.stderr);
+        assert.match(failed.stderr, /单阶段.*--requested-phases/u);
+      }
+      let dispatches = 0;
+      const runtime = new GoalPhaseRuntime({ args: [...common, ...goalVerification, '--test-target', test],
+        executor: { async execute(context) {
+          dispatches += 1;
+          return { phase: context.phase, status: 'waiting', exitCode: 1, stdout: '', stderr: '', command: 'disallowed fixture dispatch' };
+        } } });
+      await assert.rejects(runtime.run(), /--test-target.*单阶段/u);
+      assert.equal(dispatches, 0);
+      assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
+      assert.deepEqual(fs.readFileSync(manifestPath), inputBytes);
+
+      const standalone = publicCli(project, 'goal-mode-entry', [...prepare, '--requested-phases', 'ut', ...targetArgs]);
+      assert.equal(standalone.type, 'request_verification_prepared');
+      const request = JSON.parse(fs.readFileSync(standalone.requests[0].requestFile, 'utf8'));
+      assert.deepEqual(request.targets, { files: [source], tests: [test] });
+      assert.deepEqual(request.allowed_test_writes, [test]);
+      assert.equal(standalone.requests[0].reportDir, path.join(project.root, 'doc/scope-probe'));
+      assert.deepEqual(publicCli(project, 'goal-runner', ['--dry-run', '--requested-phases', 'ut', ...targetArgs]),
+        { type: 'request_verification_preview', phases: ['ut'] });
+      const requestPhase = require('../../scripts/utils/request-phase') as typeof import('../../scripts/utils/request-phase');
+      const originalRunExplicitRequest = requestPhase.runExplicitRequest;
+      let forwarded: Parameters<typeof requestPhase.runExplicitRequest>[0]['args'] | undefined;
+      try {
+        Object.assign(requestPhase, { runExplicitRequest: async (options: Parameters<typeof originalRunExplicitRequest>[0]) => {
+          forwarded = options.args;
+          return 0;
+        } });
+        assert.equal(await new GoalPhaseRuntime({ args: [...common, '--adapter', 'claude', '--requested-phases', 'ut', ...standaloneOptions] }).run(), 0);
+      } finally {
+        Object.assign(requestPhase, { runExplicitRequest: originalRunExplicitRequest });
+      }
+      for (let index = 0; index < standaloneOptions.length; index += 2) {
+        assert.equal(forwarded?.[standaloneOptions[index].slice(2)], standaloneOptions[index + 1]);
+      }
+
+      const accepted = publicCli(project, 'goal-mode-entry', [...prepare, ...goalVerification, '--verify-built-candidate-with-install']);
+      const manifest = JSON.parse(fs.readFileSync(accepted.manifest, 'utf8'));
+      assert.equal(accepted.type, 'goal_run_prepared');
+      assert.deepEqual(manifest.initial_design.requested_phases, ['ut']);
+      assert.equal(manifest.initial_design.verify_built_candidate_with_install, true);
+      assert.deepEqual(manifest.requirement_source_files, input.requirement_source_files);
+      assert.deepEqual(fs.readFileSync(manifestPath), inputBytes);
+    }, 'generic');
+  },
+}, {
+  name: 'product Goal birth and continuation reject the standalone file options instead of silently losing them',
+  async run() {
+    const { GoalPhaseRuntime } = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
+    await withProject(async project => {
+      const source = SOURCE_DIR + '/InboxStore.ets';
+      const test = MODULE + '/src/ohosTest/ets/test/InboxExisting.test.ets';
+      const targetOptions = ['--target', source, '--test-target', test];
+      const requirement = ['--requirement', '实现记录标题可见，完整完成本次交付。'];
+      const prepare = ['--prepare-run', '--run-mode', 'attended', '--adapter', 'claude'];
+      const common = ['--project-root', project.root, '--framework-root', project.frameworkRoot, '--feature', project.feature];
+      const runEntry = (entry: string, args: string[]) => spawnSync(process.execPath, [
+        ...testCliArgs(path.join(project.harnessDir, 'scripts', entry + '.ts')), ...common, ...args, ...targetOptions,
+      ], { cwd: project.harnessDir, encoding: 'utf8', timeout: 20_000 });
+      const assertUnsupported = (value: ReturnType<typeof runEntry>) => {
+        assert.equal(value.status, 1, value.stderr || value.stdout);
+        assert.match(value.stderr, /--target、--test-target.*单阶段/u);
+      };
+      assertUnsupported(runEntry('goal-mode-entry', [...prepare, ...requirement]));
+      assertUnsupported(runEntry('goal-runner', ['--dry-run', ...requirement]));
+      let calls = 0;
+      const runtime = (args: string[]) => new GoalPhaseRuntime({ args: [...common, ...args, ...targetOptions],
+        executor: { async execute(context) {
+          calls++;
+          return { phase: context.phase, status: 'waiting', exitCode: 1, stdout: '', stderr: '', command: 'inert product fixture' };
+        } } });
+      await assert.rejects(runtime(requirement).run(), /--test-target.*单阶段/u);
+      assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), []);
+
+      const prepared = publicCli(project, 'goal-mode-entry', [...prepare, ...requirement]);
+      assert.equal(prepared.type, 'goal_run_prepared');
+      const manifestBytes = fs.readFileSync(prepared.manifest);
+      assertUnsupported(runEntry('goal-mode-entry', ['--next', '--run-mode', 'attended', '--run-id', prepared.run_id]));
+      await assert.rejects(runtime(['--resume', prepared.run_id]).run(), /--test-target.*单阶段/u);
+      assert.deepEqual(fs.readFileSync(prepared.manifest), manifestBytes);
+      assert.equal(calls, 0);
+    }, 'generic');
+  },
+}, {
   name: 'public verify-existing uses only independent roles and preserves the same result on resume',
   async run() {
     const runtimeModule = require('../../scripts/goal-phase-runtime') as typeof import('../../scripts/goal-phase-runtime');
