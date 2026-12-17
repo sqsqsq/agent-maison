@@ -813,6 +813,15 @@ function deviceCaseOriginals(observed: ReadonlySet<string>, files: ReadonlyMap<s
   }));
 }
 
+function screenTextReference(projectRoot: string, file: string): string | undefined {
+  try {
+    const lines = fs.readFileSync(path.resolve(projectRoot, file), 'utf8').trimEnd().split(/\r?\n/u);
+    const first = lines.findIndex(line => !!line.trim()) + 1;
+    if (!first) return;
+    return `${file}#L${first}${lines.length > first ? `-L${lines.length}` : ''}`;
+  } catch { return undefined; }
+}
+
 function sameCaseScreenLocators(projectRoot: string, item: DeviceEvidenceTiming, counterexample: boolean, bound?: {
   cases: ReadonlyMap<string, DeviceCaseFile>; originals: ReadonlySet<string>; screenshots: ReadonlyMap<string, DeviceScreenshot>;
 }): string[] {
@@ -822,16 +831,8 @@ function sameCaseScreenLocators(projectRoot: string, item: DeviceEvidenceTiming,
     const screen = { ref: file, device, index: item.index };
     if (!device.screen || device.screen === 'failed_action' && !counterexample || !bound.originals.has(file)
       || !(item.step ? screenCoversStep(screen, item, counterexample) : device.screen === 'after' && sameDeviceCase(screen, item))) return [];
-    let ref = file;
-    if (/\.txt$/iu.test(file)) {
-      try {
-        const lines = fs.readFileSync(path.resolve(projectRoot, file), 'utf8').trimEnd().split(/\r?\n/u);
-        const first = lines.findIndex(line => !!line.trim()) + 1;
-        if (!first) return [];
-        ref += `#L${first}${lines.length > first ? `-L${lines.length}` : ''}`;
-      } catch { return []; }
-    } else if (!/\.png$/iu.test(file)) return [];
-    return observationAt(projectRoot, ref, bound.originals, true, bound.screenshots) ? [ref] : [];
+    const ref = /\.txt$/iu.test(file) ? screenTextReference(projectRoot, file) : /\.png$/iu.test(file) ? file : undefined;
+    return ref && observationAt(projectRoot, ref, bound.originals, true, bound.screenshots) ? [ref] : [];
   });
 }
 
@@ -1324,9 +1325,12 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             const step = deviceStepAt(reference, device);
             const readable = device?.screen || step ? originals : files;
             if (device && originals.has(file) && !readable.has(file)) excludedCases.add(reference);
+            const wholeScreenText = !reference.includes('#') && /\.txt$/iu.test(file) && readable.has(file)
+              && device?.caseId && device.timing && device.screen
+              && (device.screen === 'after' || device.timing.lastAction !== undefined) ? screenTextReference(projectRoot, file) : undefined;
             // A later assertion can fail after the recorded action has already succeeded.
             const found = readsMixedUtPass(fact.tool) ? namedUtPassAt(projectRoot, reference, files)
-              : observationAt(projectRoot, reference, readable, true, screenshots);
+              : observationAt(projectRoot, wholeScreenText ?? reference, readable, true, screenshots);
             return found ? [{ ...found, index: fact.index, operation: fact.tool.operation, device, step, author: fact.author }] : [];
           });
           if (related.length || !canUseSource || originalsByPath.has(file)) return related;
@@ -1367,15 +1371,81 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const readback = readBack(evidenceTools);
       const evidencePaths = (observations: readonly EvidenceObservation[]) =>
         [original.path, ...new Set(observations.flatMap(item => [item.ref, ...item.artifacts ?? []]))];
+      const expiredFor = (unreadHints: readonly string[]) => unreadHints.filter(ref => {
+        const fact = originalsByPath.get(ref.split('#', 1)[0].replace(/\\/g, '/'));
+        return fact && fact.index < index && (judgingCurrentCandidate ? !matches(fact.candidate, fact.startedAt)
+          : fact.candidate !== material.candidate_sha256 && !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id));
+      });
+      const referenceHelpFor = (read: ReturnType<typeof readBack>, boundTools: readonly ToolFact[], expiredReferences: readonly string[], historical = false) => {
+        const guidance = new Map<string, Set<string>>();
+        let hasUnregistered = false;
+        let hasUnreadUt = false;
+        const explainUnread = judgingCurrentCandidate || historical;
+        for (const ref of explainUnread ? read.unreadHints : expiredReferences) {
+          const [file, locator] = ref.replace(/\\/g, '/').split('#', 2);
+          const utRef = utReferences.get(file);
+          hasUnreadUt ||= !!utRef;
+          const fact = originalsByPath.get(file) ?? utRef?.fact;
+          const json = /\.json$/iu.test(file);
+          let reason: string;
+          if (!fact) {
+            if (files.has(file)) reason = historical ? '历史候选的源码位置不能仅凭当前候选字节复核。' : '候选源码的定位未能读回。';
+            else if (boundTools.some(({ tool }) => tool.evidence.some(entry => entry.path === file))) reason = '此工具文件供导航，未登记为观测。';
+            else {
+              hasUnregistered = true;
+              reason = '未在本次登记为工具观测。正式判词可引用本次签发的观测，或按原授权请求受管执行。';
+            }
+          }
+          else if (expiredReferences.includes(ref)) reason = '原件已过期，候选或工具输入已变更。';
+          else if (fact.index >= index || !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id)) {
+            reason = '该批工具原件未随本次核验签发。';
+          } else if (utRef && !utRef.observation) reason = '这是工具报告汇总。请引用已登记的逐例观测。';
+          else if (!originalsOf(fact).has(file)) reason = '原件路径或摘要与登记不匹配。';
+          else if (!boundTools.some(item => item.tool.invoke_id === fact.tool.invoke_id)) reason = '该批工具绑定无法由正式执行记录核实。';
+          else if (deviceStepInput(file, fact.tool.operation)) {
+            reason = '这是设备用例的步骤输入。核对实际执行请引用同例 case-result.json#/steps/N 或已登记的画面、控件树。';
+          } else if (read.excludedCases.has(ref)) reason = '该原件属未通过用例，不能支持本次判词。';
+          else if (!eligibleForClaim(fact.tool)) reason = '该批已登记的执行结果无法支持本次判词。';
+          else if (readsMixedUtPass(fact.tool)) reason = '该批 UT 有实际失败。请引用已登记逐例结果中具名的通过用例。';
+          else if (/\.png$/iu.test(file)) reason = '截图定位未能读回。请直接引用图片路径，或在路径后加 #用例号。';
+          else {
+            const format = json ? `请使用指向实际${utRef ? '逐例记录' : '观测'}的 JSON Pointer（#/...）。`
+              : '请使用原文件中的实际行号（#L...）或逐字引用。';
+            const problem = !locator?.trim() ? '已登记的原件缺少定位'
+              : json && !locator?.startsWith('/') ? 'JSON 定位格式不匹配' : '定位与原件不匹配';
+            reason = `${problem}。${format}`;
+          }
+          const refs = guidance.get(reason) ?? new Set<string>();
+          refs.add(ref);
+          guidance.set(reason, refs);
+        }
+        const help = [...guidance].map(([reason, refs]) => `${TOOL_READBACK_NOTICE}${[...refs].join('、')}。${reason}`);
+        if (explainUnread && (hasUnreadUt || !needsDeviceFacts && hasUnregistered)) {
+          const offered = new Set((historical ? boundTools : tools).filter(({ tool }) => tool.operation === 'ut' && eligibleForClaim(tool)).flatMap(fact => [...originalsOf(fact)]));
+          const preferred = references.filter((ref): ref is string => typeof ref === 'string')
+            .map(ref => ref.split('#', 1)[0].replace(/\\/g, '/')).filter(file => offered.has(file));
+          const json = [...new Set([...preferred, ...offered])].find(file => {
+            if (!utCollections.has(file)) utCollections.set(file, utCaseCollections(projectRoot, file));
+            return utCollections.get(file)!.length > 0;
+          });
+          const text = preferred.find(file => /\.(?:log|txt|out)$/iu.test(file));
+          const locators = [...json ? utCollections.get(json)! : [], ...text ? [`${text}#L<实际行号>`] : []];
+          if (locators.length) help.push(`${historical ? '当时' : '当前'}候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。`);
+        }
+        return help;
+      };
       if (trackingPreviousGaps) {
         // Retained originals explain the previous candidate even after its inputs or package have been replaced.
         const historical = evidenceTools === historicalTools ? readback : readBack(historicalTools);
         if (row.status === 'missing_evidence' && !row.author_action || historical.gapReason) {
-          previousGaps.set(number, { ...missingEvidence(current, historical.gapReason || row.actual), expectation_number: number,
+          const referenceHelp = referenceHelpFor(historical, historicalTools, expiredFor(historical.unreadHints), true);
+          const gap = referenceHelp.length && historical.gapReason && historical.gapReason.startsWith(TOOL_READBACK_NOTICE)
+            ? '' : historical.gapReason || row.actual;
+          previousGaps.set(number, { ...missingEvidence(current, [gap, ...referenceHelp].filter(Boolean).join('\n')), expectation_number: number,
             evidence: evidencePaths(historical.observed) });
         } else if (historical.observed.length || row.author_action) previousGaps.delete(number);
       }
-      const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses, separateAssertions, excludedCases, assertionAnchors } = readback;
+      const { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses, separateAssertions, assertionAnchors } = readback;
       const observedAt = Math.max(-1, ...observed.map(item => item.index));
       const observations = new Map<string, EvidenceObservation>(observed.map(({ ref, value, sourceRead }) => {
         const separator = ref.indexOf('#');
@@ -1384,11 +1454,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         const location = range ? [ref.slice(0, separator), range.first, range.last] : ref;
         return [stableStringify([location, value]), { ref, value, sourceRead }];
       }));
-      const expiredReferences = unreadHints.filter(ref => {
-        const fact = originalsByPath.get(ref.split('#', 1)[0].replace(/\\/g, '/'));
-        return fact && fact.index < index && (judgingCurrentCandidate ? !matches(fact.candidate, fact.startedAt)
-          : fact.candidate !== material.candidate_sha256 && !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id));
-      });
+      const expiredReferences = expiredFor(unreadHints);
       for (const ref of expiredReferences) expired.add(ref.split('#', 1)[0].replace(/\\/g, '/'));
       const explicit = observed.length > 0 && !gapReason;
       if (!judgingCurrentCandidate && (deviceEvidence || needsDeviceFacts) && row.status !== 'counterexample') continue;
@@ -1399,60 +1465,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         && current.source_requirements?.length && Array.isArray(confirmed) && current.source_requirements.every(requirement => confirmed.includes(requirement));
       const facts = (items: Iterable<EvidenceObservation>) => stableStringify([...new Set([...items].map(item => stableStringify(item.value)))].sort());
       const freshObservation = prior && observedAt > prior.observedAt && facts(observations.values()) !== facts(prior.observations.values());
-      const guidance = new Map<string, Set<string>>();
-      let hasUnregistered = false;
-      let hasUnreadUt = false;
-      for (const ref of judgingCurrentCandidate ? unreadHints : expiredReferences) {
-        const [file, locator] = ref.replace(/\\/g, '/').split('#', 2);
-        const utRef = utReferences.get(file);
-        hasUnreadUt ||= !!utRef;
-        const fact = originalsByPath.get(file) ?? utRef?.fact;
-        const json = /\.json$/iu.test(file);
-        let reason: string;
-        if (!fact) {
-          if (files.has(file)) reason = '候选源码的定位未能读回。';
-          else if (evidenceTools.some(({ tool }) => tool.evidence.some(entry => entry.path === file))) reason = '此工具文件供导航，未登记为观测。';
-          else {
-            hasUnregistered = true;
-            reason = '未在本次登记为工具观测。正式判词可引用本次签发的观测，或按原授权请求受管执行。';
-          }
-        }
-        else if (expiredReferences.includes(ref)) reason = '原件已过期，候选或工具输入已变更。';
-        else if (fact.index >= index || !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id)) {
-          reason = '该批工具原件未随本次核验签发。';
-        } else if (utRef && !utRef.observation) reason = '这是工具报告汇总。请引用已登记的逐例观测。';
-        else if (!originalsOf(fact).has(file)) reason = '原件路径或摘要与登记不匹配。';
-        else if (!evidenceTools.some(item => item.tool.invoke_id === fact.tool.invoke_id)) reason = '该批工具绑定无法由正式执行记录核实。';
-        else if (deviceStepInput(file, fact.tool.operation)) {
-          reason = '这是设备用例的步骤输入。核对实际执行请引用同例 case-result.json#/steps/N 或已登记的画面、控件树。';
-        } else if (excludedCases.has(ref)) reason = '该原件属未通过用例，不能支持本次判词。';
-        else if (!eligibleForClaim(fact.tool)) reason = '该批已登记的执行结果无法支持本次判词。';
-        else if (readsMixedUtPass(fact.tool)) reason = '该批 UT 有实际失败。请引用已登记逐例结果中具名的通过用例。';
-        else if (/\.png$/iu.test(file)) reason = '截图定位未能读回。请直接引用图片路径，或在路径后加 #用例号。';
-        else {
-          const format = json ? `请使用指向实际${utRef ? '逐例记录' : '观测'}的 JSON Pointer（#/...）。`
-            : '请使用原文件中的实际行号（#L...）或逐字引用。';
-          const problem = !locator?.trim() ? '已登记的原件缺少定位'
-            : json && !locator?.startsWith('/') ? 'JSON 定位格式不匹配' : '定位与原件不匹配';
-          reason = `${problem}。${format}`;
-        }
-        const refs = guidance.get(reason) ?? new Set<string>();
-        refs.add(ref);
-        guidance.set(reason, refs);
-      }
-      const referenceHelp = [...guidance].map(([reason, refs]) => `${TOOL_READBACK_NOTICE}${[...refs].join('、')}。${reason}`);
-      if (judgingCurrentCandidate && (hasUnreadUt || !needsDeviceFacts && hasUnregistered)) {
-        const offered = new Set(tools.filter(({ tool }) => tool.operation === 'ut' && eligibleForClaim(tool)).flatMap(fact => [...originalsOf(fact)]));
-        const preferred = references.filter((ref): ref is string => typeof ref === 'string')
-          .map(ref => ref.split('#', 1)[0].replace(/\\/g, '/')).filter(file => offered.has(file));
-        const json = [...new Set([...preferred, ...offered])].find(file => {
-          if (!utCollections.has(file)) utCollections.set(file, utCaseCollections(projectRoot, file));
-          return utCollections.get(file)!.length > 0;
-        });
-        const text = preferred.find(file => /\.(?:log|txt|out)$/iu.test(file));
-        const locators = [...json ? utCollections.get(json)! : [], ...text ? [`${text}#L<实际行号>`] : []];
-        if (locators.length) referenceHelp.push(`当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。`);
-      }
+      const referenceHelp = referenceHelpFor(readback, evidenceTools, expiredReferences);
       const observationNotes = [
         ...referenceHelp,
         separateAssertions ? '已读回成功的原生断言，其结果可单独核对，不能替代对应操作后的画面。' : '',
