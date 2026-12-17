@@ -1,5 +1,5 @@
 import { CASE_FACTS, captureCaseFacts, compareCaseScreens } from '../device-case-facts';
-import { lastScreenAction, matchesNativeCaseOriginal, matchesNativeRequestStep, nativeRequestUiTreeUnavailable } from '../native-request-steps';
+import { lastScreenAction, matchesNativeCaseOriginal, nativeRequestStepMatch, nativeRequestUiTreeUnavailable } from '../native-request-steps';
 import { effectiveForceDevice } from '../../../../harness/scripts/utils/managed-goal-invocation';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -131,6 +131,8 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   });
   const schema = loadHylyreOutputSchema(ctx.frameworkRoot);
   if (!schema.ok) reject(schema.detail, 'framework_bug');
+  const coreFailureCodes = (schema.schema.$defs as { failureCode?: { anyOf?: Array<{ enum?: unknown[] }> } } | undefined)
+    ?.failureCode?.anyOf?.find(branch => Array.isArray(branch.enum))?.enum ?? [];
   const sourceScope = ctx.request.managed_tool?.sourceInstallTarget;
   const scoped = observeInstalled ? authorized : sourceScope;
   const bundleName = resetIdentity?.bundle ?? (observeInstalled ? authorized!.bundle : loadAppBundleName(ctx.projectRoot, details => reject(details)));
@@ -338,11 +340,19 @@ export async function runRequestTests(ctx: RequestCheckContext) {
           if (run.exitCode === 0) reject(`${plan.row.tc_id}: native request exited successfully without a readable, complete v1 batch; inspect ${logFile}`, 'framework_bug', logFile);
           reject(`${plan.row.tc_id}: native request batch incomplete or failed (exit=${run.exitCode}); inspect ${logFile}`, executionGap, logFile);
         }
+        const attempted = batch.executed;
         const observed = batch.results.map((row, index) => {
           const step = readStep(row.step_result);
           if (step.index !== index || row.index !== index) reject('invalid native request step index', 'framework_bug');
-          if (!matchesNativeRequestStep(segment.steps[index], row.step, step)) {
-            reject(`${plan.row.tc_id}: native step ${segment.offset + index + 1} does not match the signed case step`, 'framework_bug', logFile);
+          const match = nativeRequestStepMatch(segment.steps[index], row.step, step);
+          if (match !== true) {
+            let diagnostic = '';
+            if (match === 'unbound-failed-target' && index < attempted && step.outcome.status === 'failed') {
+              const code = step.outcome.failure.code;
+              const failure = coreFailureCodes.includes(code) ? `（${code}）` : '';
+              diagnostic = `；原生批次报告本段尝试 ${attempted}/${segment.steps.length} 步，${step.kind} 在设备会话内失败${failure}，实际目标及动作效果尚未核实`;
+            }
+            reject(`${plan.row.tc_id}: native step ${segment.offset + index + 1} does not match the signed case step${diagnostic}`, 'framework_bug', logFile);
           }
           const outcome = step.outcome.status === 'blocked' && step.outcome.cause.type === 'prior_step' && step.outcome.cause.step_index !== undefined
             ? { ...step.outcome, cause: { ...step.outcome.cause, step_index: step.outcome.cause.step_index + segment.offset } } : step.outcome;

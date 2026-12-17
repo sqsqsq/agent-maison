@@ -32,7 +32,13 @@ import { matchesNativeRequestStep } from '../../native-request-steps';
 import { lintHylyrePlanMarkdown, renderRequestDevicePlan, requestDevicePlanProblems } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
 import { compareCaseScreens } from '../../device-case-facts';
 import { resolveRequestInputs } from '../../../../../harness/scripts/utils/capability-resolution';
-import { prepareWorkUnitSelection, workUnitSelectionProblems } from '../../../../../harness/scripts/utils/work-unit-tools';
+import { prepareWorkUnitSelection, runWorkUnitTool, workUnitSelectionProblems, workUnitToolDir } from '../../../../../harness/scripts/utils/work-unit-tools';
+import { renderToolEvidence } from '../../../../../harness/scripts/utils/work-unit-evidence-view';
+import { readRequestExecutionInputs } from '../../../../../harness/scripts/utils/request-execution-inputs';
+import { captureWorkUnitCandidate } from '../../../../../harness/scripts/utils/work-unit-completion';
+import { loadAuthoritativeEvents } from '../../../../../harness/scripts/utils/goal-runner-phase';
+import * as agentInvoke from '../../../../../harness/scripts/utils/agent-invoke';
+import { runWorkUnitFixture } from '../../../../../harness/tests/utils/work-unit-tool-fixture';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64');
 const repo = path.resolve(__dirname, '../../../../..');
@@ -995,6 +1001,153 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const nonzero = await run();
       assert(!nonzero.some(check => check.id === 'request_test_execution' && check.status === 'PASS'));
     } finally { restores.reverse().forEach(restore => restore()); if (old === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = old; for (const [key, value] of vlm) process.env[key] = value; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+  },
+}, {
+  name: 'native unbound failure returns actual diagnostic without upgrading the rejected case or losing a bound sibling',
+  async run() {
+    const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
+    const target = 'fixture-device', installedTarget = { bundle: 'com.example.request', device: target };
+    const source = 'entry/src/main/Fixture.ets', originRequest = 'doc/native-request.json';
+    const previousTarget = process.env.HARNESS_HDC_TARGET;
+    const privateText = 'fixture-private-target', privateDiagnostic = 'fixture-private-driver-message';
+    const scroll = { scroll_to: { by_text: privateText, match: 'exact' } };
+    const wait = { wait: { seconds: 0 } };
+    const assertion = { wait_for: { by_text: 'Result', match: 'exact' } };
+    const lastAction = { touch: { by_id: 'finish' } };
+    const prefixFailure = [wait, scroll, assertion, lastAction];
+    const splitFailure = [...Array.from({ length: 9 }, () => wait), scroll, assertion];
+    let mode = 'missing-target', attempts = 0, duration = 5;
+    const coreCode = 'internal.unexpected_exception';
+    const extensionCode = 'internal.x_fixture.private_detail';
+    try {
+      process.env.HARNESS_HDC_TARGET = target;
+      ctx.forceDevice = true;
+      fs.mkdirSync(path.dirname(path.join(f.root, source)), { recursive: true });
+      fs.writeFileSync(path.join(f.root, source), 'export const result = 1;');
+      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      fs.mkdirSync(path.dirname(path.join(f.root, originRequest)), { recursive: true });
+      fs.writeFileSync(path.join(f.root, originRequest), '{}');
+      ctx.request.origin_request = path.resolve(f.root, originRequest);
+      ctx.request.managed_tool = { compileReport: path.join(f.root, 'compile-report.json'), verifyExisting: true, installedTarget };
+      ctx.request.targets.files = [source];
+      ctx.request.bindings = [{ path: source, exists: true, sha256: createHash('sha256').update(fs.readFileSync(path.join(f.root, source))).digest('hex') }];
+      const unit = runWorkUnitFixture(f.root, 'native-feedback', 'run-1', undefined, true, ['testing']);
+      const history = () => loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl'));
+      patch(agentInvoke, 'spawnHeadlessChild', () => { throw new Error('fixture must consume its completed report, not start a process'); }, restores);
+      patch(readiness, 'selectDeviceExecutionTarget', () => ({ target: { serial: target }, env: { HARNESS_HDC_TARGET: target } }), restores);
+      patch(readiness, 'applyPhaseEntryDeviceGate', async () => ({ ok: true, notes: [] }), restores);
+      patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: target, display_env: '' }), restores);
+      patch(fingerprint, 'probeInstalledHaps', () => [{ name: 'entry', path: '/data/app/entry.hap', sha256: 'a'.repeat(64) }], restores);
+      patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2' }), restores);
+      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => deviceFacts(opts.hylyreArgv), restores);
+      patch(native, 'runHylyreDeviceTest', (opts: { stepsFilePath: string }) => {
+        attempts++;
+        const planned: Record<string, Record<string, unknown>>[] = JSON.parse(fs.readFileSync(opts.stepsFilePath, 'utf8'));
+        const failing = planned.findIndex(item => 'scroll_to' in item);
+        const rows = planned.map((item, index) => {
+          if (failing >= 0 && index > failing) return nativeRow(item, { ...step('blocked-prior-step', index),
+            role: 'wait_for' in item ? 'assertion' : 'action', device_session: false,
+            outcome: { status: 'blocked', cause: { type: 'prior_step', step_index: failing } } }, index);
+          if (index !== failing) return nativeRow(item, step('wait_for' in item ? 'passed-assertion-presence' : 'passed-action-no-selector-wait', index), index);
+          const failure = { ...step('failed-internal-unexpected-exception', index), duration_ms: duration, diagnostic: privateDiagnostic,
+            outcome: { status: 'failed', failure: { domain: 'internal', code: mode === 'extension-code' ? extensionCode
+              : mode === 'invalid-code' ? 'internal.invalid_fixture_failure' : coreCode, facts: { detail: privateDiagnostic } } } };
+          const row = nativeRow(item, failure, index);
+          if (mode === 'bound' || mode === 'wrong-target') row.step_result.selector = { ...step('passed-action-unique-selector').selector,
+            request: { kind: 'by_text', value: mode === 'bound' ? privateText : 'Different', match: 'exact', constraints: {} } };
+          if (mode === 'wrong-action') row.step_result.kind = 'touch';
+          if (mode === 'wrong-role') row.step_result.role = 'assertion';
+          if (mode === 'wrong-order') row.index += 1;
+          if (mode === 'wrong-echo') row.step = { scroll_to: { by_text: 'Different' } };
+          if (mode === 'no-session') row.step_result.device_session = false;
+          if (mode === 'unbound-pass') row.step_result.outcome = { status: 'passed', observation: { kind: 'action', operation: 'scroll_to', performed: true } };
+          return row;
+        });
+        const executed = failing < 0 ? rows.length : mode === 'not-attempted' ? failing : failing + 1;
+        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: rows.length, executed, results: rows });
+        const exitCode = Number(failing >= 0);
+        return { executed: mode !== 'not-dispatched', exitCode, stdout, logPath: writeNativeCaseFiles(opts.stepsFilePath, stdout, exitCode) };
+      }, restores);
+      const run = async (invokeId: string, steps: Record<string, unknown>[] = prefixFailure, mixed = false) => {
+        ctx.reportDir = workUnitToolDir(f.root, unit.feature, unit.runId, 'testing', invokeId);
+        ctx.request.reportDir = ctx.reportDir;
+        ctx.request.requestFile = path.join(ctx.reportDir, 'request.json');
+        fs.mkdirSync(ctx.reportDir, { recursive: true });
+        fs.writeFileSync(ctx.request.requestFile, JSON.stringify({ phase: 'testing', origin_request: originRequest }));
+        const selected = [{ id: 'TC-1', expected: 'Observe a result', steps, acceptance: [] },
+          ...(mixed ? [{ id: 'TC-2', expected: 'Observe another result', steps: [assertion], acceptance: [] }] : [])];
+        const plan = renderRequestDevicePlan(selected);
+        fs.writeFileSync(ctx.request.inputs.test_plan, plan);
+        ctx.resolvedInputs.values = { test_plan: { state: 'resolved', value: plan }, cases: { state: 'resolved', value: selected.map(item => ({ id: item.id })) } } as unknown as RequestCheckContext['resolvedInputs']['values'];
+        const executionInputs = readRequestExecutionInputs(f.root, repo, 'testing', [source]);
+        assert(executionInputs);
+        ctx.executionInputs = executionInputs;
+        const selection = { operation: 'testing' as const, test_plan: 'plan.md' };
+        const candidate = captureWorkUnitCandidate(f.root, unit.feature, unit.runId, ['plan.md']);
+        unit.emit({ type: 'harness_start', phase: 'testing', invoke_id: invokeId, candidate_sha256: candidate, work_unit_evidence_tool: 'testing',
+          work_unit_subject: { origin_request: originRequest, installed_target: installedTarget, targets: [source], tests: [], selection, execution_inputs: executionInputs } });
+        const checks = await checkRequestTests(ctx);
+        const report = generateRequestScriptReport(ctx, checks);
+        fs.writeFileSync(path.join(ctx.reportDir, 'invocation.log'), JSON.stringify({ subject: 'request', request_sha256: ctx.request.request_sha256, verdict: report.verdict, report: report.reportPath }));
+        const calls = attempts;
+        const actual = await runWorkUnitTool({ projectRoot: f.root, frameworkRoot: repo, runId: unit.runId, feature: unit.feature, runDir: unit.dir,
+          originRequest, installedTarget, targets: [source], allowed: ['testing'], candidate, invokeId, tool: selection, history, emit: unit.emit });
+        assert.equal(attempts, calls, 'readback consumes the same report without another device call');
+        assert.equal(actual.invoke_id, invokeId);
+        assert.deepEqual(history().filter(event => event.type === 'harness_end' && event.invoke_id === invokeId).map(event => event.work_unit_tool_result), [actual]);
+        const gap = checks.find(check => check.id === 'request_device_native');
+        assert(gap);
+        return { checks, gap, actual, view: renderToolEvidence([actual], f.root), verdict: report.verdict };
+      };
+      const single = await run('single');
+      assert.match(single.gap.details, /native step 2 does not match the signed case step.*本段尝试 2\/3 步.*scroll_to.*internal\.unexpected_exception.*目标.*效果.*未核实/u);
+      assert.equal(single.gap.status, 'SKIP');
+      assert.equal(single.gap.failure_kind, 'framework_bug');
+      assert.equal(single.gap.affected_files?.length, 1);
+      assert(single.gap.affected_files?.[0].endsWith('device-test-run.log') && fs.existsSync(path.join(f.root, single.gap.affected_files[0])));
+      assert.equal(single.verdict, 'INCOMPLETE');
+      assert.equal(single.actual.executed, false);
+      assert.equal(single.actual.conclusive_failure, false);
+      assert.equal(single.actual.observations?.length ?? 0, 0);
+      assert.match(single.actual.detail, /internal\.unexpected_exception/u);
+      assert.match(single.view, /internal\.unexpected_exception/u);
+      assert(!single.actual.evidence.some(ref => ref.path.endsWith('device-test-run.log')));
+      assert(!single.view.includes(privateText) && !single.view.includes(privateDiagnostic));
+
+      duration = 35;
+      const repeated = await run('repeated');
+      assert.equal(repeated.gap.details, single.gap.details, 'unrelated elapsed time is not a new failure reason');
+      const mixed = await run('mixed', splitFailure, true);
+      assert.match(mixed.gap.details, /native step 10 does not match the signed case step.*本段尝试 1\/2 步.*internal\.unexpected_exception/u);
+      assert.equal(mixed.actual.executed, true);
+      assert.equal(mixed.actual.successful, false);
+      assert.equal(mixed.actual.conclusive_failure, false);
+      assert.equal(mixed.verdict, 'INCOMPLETE');
+      assert(mixed.actual.observations?.some(ref => ref.path.endsWith('/case-2/case-result.json')));
+      assert(!mixed.actual.observations?.some(ref => ref.path.includes('/case-1/')));
+      assert.match(mixed.view, /internal\.unexpected_exception/u);
+      assert(mixed.checks.some(check => check.id === 'request_device_native' && check.status === 'PASS'));
+
+      for (const variant of ['wrong-target', 'wrong-action', 'wrong-role', 'wrong-order', 'wrong-echo', 'no-session', 'not-attempted', 'unbound-pass', 'not-dispatched', 'invalid-code']) {
+        mode = variant;
+        const result = await run(variant);
+        assert(!/本段尝试|internal\.unexpected_exception|internal\.invalid_fixture_failure/u.test(result.gap.details), variant + ': ' + result.gap.details);
+        assert.equal(result.actual.executed, false, variant);
+        assert.equal(result.actual.observations?.length ?? 0, 0, variant);
+      }
+      mode = 'extension-code';
+      const vendor = await run(mode);
+      assert.match(vendor.gap.details, /本段尝试 2\/3 步.*scroll_to/u);
+      assert(!vendor.view.includes(extensionCode) && !vendor.view.includes(privateDiagnostic));
+      mode = 'bound';
+      const bound = await run(mode);
+      assert(!bound.gap.details.includes('does not match the signed case step'));
+      assert(bound.actual.observations?.some(ref => ref.path.endsWith('/case-1/case-result.json')));
+    } finally {
+      restores.reverse().forEach(restore => restore());
+      if (previousTarget === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = previousTarget;
+      fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache();
+    }
   },
 }, {
   name: '1804 UT producer capability gaps are INCOMPLETE while unsupported targets stay input FAIL',

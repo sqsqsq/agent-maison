@@ -74,7 +74,7 @@ export function nativeRequestUiTreeUnavailable(step: StepResultV1): boolean {
     && !!step.diagnostic?.includes('Fail to pull uitree');
 }
 
-export function matchesNativeRequestStep(planned: Record<string, unknown>, echo: unknown, step: StepResultV1): boolean {
+export function nativeRequestStepMatch(planned: Record<string, unknown>, echo: unknown, step: StepResultV1): boolean | 'unbound-failed-target' {
   const { kind, body, role } = normalizePlannedStep(planned);
   if (!kind || step.kind !== kind || step.role !== role || stableStringify(redactStepEcho(planned)) !== stableStringify(echo)) return false;
   if (step.outcome.status === 'passed') {
@@ -97,7 +97,10 @@ export function matchesNativeRequestStep(planned: Record<string, unknown>, echo:
     // only if its predicate survived redaction. Hylyre's exception adapter may omit a nested predicate.
     if (step.device_session !== true && (step.outcome.status === 'blocked' || step.outcome.status === 'skipped')) return true;
     const plannedTarget = { ...constraints, ...Object.fromEntries([primary, ...additional].filter(Boolean).map(key => [key, predicate[key]])) };
-    return stableStringify(plannedTarget) === stableStringify(redactStepEcho(plannedTarget));
+    const bound = stableStringify(plannedTarget) === stableStringify(redactStepEcho(plannedTarget));
+    // A reported device failure is useful for diagnostics even when its target cannot be bound.
+    if (!bound && step.device_session === true && step.outcome.status === 'failed') return 'unbound-failed-target';
+    return bound;
   }
   const composite = !primary || additional.length > 0 || Object.keys(constraints).length > 0;
   if (composite && primary) Object.assign(constraints, Object.fromEntries(additional.map(key => [key, predicate[key]])), { primary });
@@ -106,6 +109,10 @@ export function matchesNativeRequestStep(planned: Record<string, unknown>, echo:
   const match = (item: unknown) => typeof item === 'string' ? item.trim().toLowerCase() : 'contains';
   return request.kind === (composite ? 'composite' : primary) && request.value === safeValue && match(request.match) === match(predicate.match)
     && stableStringify(request.constraints ?? {}) === stableStringify(redactStepEcho(constraints));
+}
+
+export function matchesNativeRequestStep(planned: Record<string, unknown>, echo: unknown, step: StepResultV1): boolean {
+  return nativeRequestStepMatch(planned, echo, step) === true;
 }
 
 /** A copied case still names its original run. Verify that run's command and frozen step input before reuse. */
