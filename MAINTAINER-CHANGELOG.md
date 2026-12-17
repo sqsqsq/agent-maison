@@ -2,7 +2,7 @@
 
 > 由 `npm run release:changelog` 从 `.cursor/plans/*.plan.md` 自动生成。消费者向变更见 `RELEASE-NOTES-v*.md` 与 `MIGRATION.md`。
 
-Generated: 2026-12-17 · current window: `3.1.0`
+Generated: 2026-12-17 · current window: `3.2.0`
 
 ## 3.2.0
 

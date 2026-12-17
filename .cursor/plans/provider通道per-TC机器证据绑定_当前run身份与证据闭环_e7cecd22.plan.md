@@ -1,7 +1,6 @@
 ---
 name: provider 通道 per-TC 机器证据绑定 — 当前 run 身份与证据闭环
 version: 3.2.0
-deferred_to: 3.2.0
 # 版本说明：原在 3.0.0 窗口 → 2026-09-03 用户裁决顺延 3.2.0。理由：capability 注册表当前只有 hylyre / hylyre_visual_diff 两个 testing provider，二者各有自己的 per-TC 绑定；hylyre 之外没有任何真实 provider producer，而本 plan T1 自身要求「无真实 producer 不得先建」。宿主自拟的 perf-probe / gesture-trace id 已由 b3d7e5a1 t2 在计划期拦下。顺延期间 provider 通道 TC 保持 fail-closed（unbound → FAIL/UNVERIFIED）。待性能/手势等 provider 真正立项后再启动。
 todos:
   - id: t1-select-first-real-provider-use-case

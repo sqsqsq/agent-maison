@@ -1,7 +1,6 @@
 ---
 name: Maison 自有宿主命令与 Skill 统一使用 maison- 前缀
 version: 3.2.0
-deferred_to: 3.2.0
 overview: >-
   3.2.0 起 Maison 自有的 17 个 slash 命令与 16 个 Skill 跳板统一改为 maison- 加原名；宿主、平台和插件提供的入口保留原名。只在公开名称映射处改，内部能力 ID、workflow 阶段 ID、插件 ID 与绑定、工程命令不变。升级只清理内容能证明是 Maison 原样产物的旧裸名入口，其余保留并在回执列出。插件入口用插件原名，旧裸名不再占位；与 Maison 内置公开名重名时不再自动改名，由用户选择改名或放弃这次注册。
 todos:
