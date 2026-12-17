@@ -1,42 +1,74 @@
-# Framework 3.1.0 发布说明
+# AgentMaison 3.1.0 发布说明
 
-**状态**：本地开发中，尚未对外发布。文末保留较早候选的终验记录。
-**早期候选验收日期**：2026-09-04
-**对比基线**：Framework 3.0.0
-**早期候选产物**：`dist/framework-3.1.0.zip` 与同名 `.manifest.json`。文末记录对应的包身份与终验结果。
+**对比版本**　3.0.0
 
-开发中的 3.1.0 使用一条施工循环。特别简单的需求直接修改并运行适用检查。需要设计的需求生成机器蓝图和同版八章稿。单结果沿原请求施工，有多个独立交付结果时才拆正式 CU。各 CU 消费同一完成判据，父层负责依赖及真实组合验收。文末早期候选的包和终验日期保留，当前新版的正式宿主、稳定自提判据及真实多 CU 业务组合仍待验证。
+**当前产物状态**　产品实现以主线 `1b3522ce` 为基线，本次正式包尚未生成、验收或发布。沿原 `release:all` 重新走发布链，产物为 `framework-3.1.0.zip` 与同批 `framework-3.1.0.manifest.json`。最终打包源码提交、文件数、ZIP SHA-256、包内 manifest SHA-256、全量回归及同包消费者冒烟结果待本次构建后填写。
 
-## 消费者可见变化
+本版已实现工程编译、局部审查、补测和实机验证入口。四类自然语言请求尚未在本次正式包的真实宿主中完整验收，各客户端能否自动选择正确入口仍需核对。本版尚未达成完整应用交付，也未完成多端和多 CU 的全面验证。
 
-- **统一请求入口与 `/component-design`**。正式请求从用户原话及真实授权进入，按实际影响确定是否需要设计和拆分。明确只要设计时可进入 `/component-design`，获得同版蓝图与八章稿。
-- **完整交付与专项入口**。`goal-mode` 从原始来源执行完整交付，也可选择独立核验现有对象。局部实现、审查、具名 UT 和真机分别由 `coding`、`code-review`、`business-ut`、`device-testing` 执行。Maison 的 `/spec`、`/plan` 和旧功能阶段 runner 退出。未提供专用 design lens 的 profile 使用通用蓝图与同一施工循环。
-- **独立只核验**。可核验当前源码候选或设备上的已装对象。两种都只交独立结论和原件，均不派作者或自动返修。已装对象保留当前安装。源码候选须有原用户的构建与覆盖安装授权，且绑定受权包和设备，才能通过首次签发的 `--verify-built-candidate-with-install` 安装。仅选择检查或点名包和设备不给予覆盖权限。UI 或设备 UT 无权换包时保留缺证。[只核验的授权与入口](docs/operations/goal-mode-runbook.md#只核验)
-- **DSH 受管执行选择**。在原请求 manifest 设 `unattended.managed_execution_only: true`，可让后台作者使用原生编辑、检索和同权限协作，通过已有受管入口选择获准的编译和检查。本次调用的通用终端与外部执行入口停用，续接沿原授权。该选择约束模型可调用的工具，受管编译和测试仍会执行项目代码。
-- **蓝图与验收**。机器蓝图保存设计、真实引用及外部契约。独立方从原始来源定可观察预期，对照同版设计一次，再在当前候选上核验。正式 CU 准入检查有效设计、写域和实际依赖。
-- **真机原件与界面核验**。每例交回可取得的截图、控件树、原生步骤与断言。完整请求由独立方对照原图和同状态截图，按有效来源区分布局、图位、资源取用和轻微样式差异。具名单跑交回工具结果，由发起方核实版式。旧视觉档位、金丝雀和视觉 provider 配置退出执行。
-- **进行中补充和交付后更正**。进行中按真实裁决重判受影响的承诺。只有独立方在设计对照时明确确认这条补充不影响任何承诺，才可沿用同一候选上的结论。原候选和原件仍须有效。影响未说明时沿原核验要求。交付后的更正按新请求只验改动处，原交付结果和当时有效裁决保留。
-- **演进工作区**：蓝图位于 `<features_dir>/<blueprint_id>/blueprint/`，CU 与施工产物位于 `<features_dir>/<blueprint_id>/<change_unit_id>/`。同部件多次演进互不覆盖，跨蓝图不能满足依赖或继承完成事实。
-- **连续推进与部件闭环**：CU 消费稳定 `design_refs`，ready set 从依赖、阻塞与真实完成事实派生；复用既有 Goal Mode 恢复。closure 核对需求、设计、实现、运行时边、组合证据及知识归位，单 CU 与多 CU 共用算法。
-- **宿主适配接缝**：需求物化、评审发布、评审反馈保持各自方向和权责。发布件内的 `docs/operations/component-design-host-adaptation.md` 提供适配契约、样例与校验命令。
-- **实例扩展**：通过 `/extension` 管理按插件组织的清单 2.0。宿主选择与提供方声明各自保存。知识和动作通过版本化时点投递，本地产物在实际使用前准备、就绪时复用，单包失败时其他插件仍可用。已删除包的受管本地残留可在下次管理或消费前清理。工程惯例、组件资产发现和选型继续进入蓝图、CU 和 review。
+## 已实现的入口和交付机制
 
-## 升级操作
+| 用户要做什么 | 可使用的入口 |
+| --- | --- |
+| 工程编译 | `coding` 或 `npm run compile` |
+| 局部审查 | `code-review`，需要正式报告时使用具名 review request |
+| 补写、补跑业务单测 | `business-ut`；具名 UT request 沿本次测试载体及写入授权执行 |
+| 实机验证 | `device-testing`，具名 testing request 按本次设备及操作授权执行 |
 
-1. 把校验后的 zip 解压到消费者工程，得到 `framework/`；仅在 `framework/harness/` 安装依赖。
-2. 运行 `framework-init` UPDATE，物化统一入口及四个专项。备份清理可识别的 Maison 旧跳板，包括 `app-component-blueprint`、`spec` 和 `plan`。
-3. 从统一入口发起新需求。升级后若要继续旧 Feature，由用户删除对应的旧 Feature 目录，再用原始需求在新版重新发起。旧 Feature 和 run 的迁移及续跑不在本版范围。
-4. 自定义 `paths.features_dir` 且未显式配置 receipt/reports pattern 时，默认落点随 features_dir 派生。需要保留旧落点时显式配置 pattern。
+从 `framework/harness` 使用 [专项执行手册](docs/operations/request-harness.md) 中的明确命令时，可核对返回的目标与原件。以下为已接入的配套执行机制及使用边界。
 
-旧版平铺扩展留在原处，运行时提示按需手工接入。维护者选择所需资源和包边界，再从干净的扩展根走正常安装流程。[实例扩展迁移说明](MIGRATION.md#310-实例扩展按插件组织与手工接入)
+- **按实际工作选择入口。** 特别简单的修改直接实施并运行适用检查。只做设计使用 `component-design`，`goal-mode` 是完整交付流程入口，本版未取得完整应用交付的通过结论。进入设计的需求产出机器蓝图和同版八章人读稿。单结果沿原请求施工，多个独立结果按正式 Change Unit（CU）、依赖及父层组合条件推进。
+- **同一负责人持续施工与取证。** 正式施工的专用作者可运用适配器提供的原生编辑、检索及协作能力，自选获准检查、请求整单或局部独立核验，并对已满足项作有据质疑。已有原件可在仍有效时复用。反例、缺失观察与拒收原因随原件定位回到同一负责人。
+- **独立结论以用户来源和当前候选为准。** 预期由原始文字、参考图与有效裁决形成。独立方对照同版设计，并在当前候选上区分满足、有可核对的反例和缺必需证据。同一候选的旧源码反例发现误读时，可由独立方引用此前未采用的具体事实纠正。用户要求操作后的可见反馈时，需要对应实际动作与界面观察。
+- **设计和人读稿。** 单结果施工中，已交回且可核实的蓝图修订可以同步由原蓝图生成的八章稿；原稿已被人工改写或无法安全同步时保留，并报告未更新。共享契约变更仍归相应设计责任方。
+- **只核验与专项执行。** 使用 `--completion-target verification` 可核验源码候选或设备上已装对象，仅交独立判词和原件。已装对象保留原安装。源码候选的构建并覆盖安装须有原用户明确授权及可核实的应用包、设备，并在首次签发选择 `--verify-built-candidate-with-install`。只选检查不授予安装权限。具名局部实现、代码审查、业务 UT 和真机分别走 `coding`、`code-review`、`business-ut`、`device-testing`。精确执行具名 UT 清单使用单阶段的 `--test-target`。
+- **DSH 受管执行及图片资源。** 明确选择受管模式的原请求可在 manifest 的 `unattended` 设置 `managed_execution_only: true`。DSH 后台调用仍可编辑获准文件、检索和协作，通过框架选择获准的编译与检查；普通终端及即席命令停用，已识别的私密配置、其它运行的受保护控制资料及未经授权的根外材料不进入原生文件读取范围。具有正式产品写域且签收用户原图的受管施工作者可使用 `crop_image`，按原始像素区域裁切 PNG/JPEG，可选缩放，输出 PNG 到获准产品路径；替换既有 PNG 需匹配当前文件摘要。独立核验保持只读。
+- **设备和反馈。** 应用安装、设备 UT 和应用级真机检查各按原授权。授权覆盖安装不授予卸载、清数据等操作，设备就绪与策略内恢复沿现有受管入口。完整请求核对原图和同状态实际原件；具名单跑交原生步骤、断言及可取得的屏幕原件，版式由发起方核实。旧视觉档位、专用视觉认证和视觉 provider 配置退出交付链。
+- **原请求及恢复。** 进行中，经核实关联的用户补充或裁决只调整受影响的预期。交付后提出的更正按新请求处理。可用的原生会话准确续接，必要时按有效授权和当前事实重建；恢复不重置用户明示截止；独立调用失败且无法继续时，需求报告保留第一手错误和当前未完成事项。
+- **实例扩展及设计接入。** `/extension` 管理以插件为单位的清单 2.0，宿主选择与提供方资料各自保存。蓝图位于 `<features_dir>/<blueprint_id>/blueprint/`，CU 使用本蓝图的稳定引用和真实依赖。外部设计接缝及其准入见 [设计接入契约](docs/operations/component-design-host-adaptation.md)。
 
-## 验收边界与后续
+## 安装与升级
 
-- 本次只验 Maison 仓内机制与临时消费者，未修改真实宿主；未执行 AI 记账、借款、保单业务验收、真实设备验收或 ClaudeCode + MiniMax 交互验收。
-- G8 真实宿主语义验收仍待按 M6 契约提供材料并执行；临时 fixture 的 PASS 不替代这些证据。
-- Service 透镜、跨部件自动交接和真实多 CU 并发不在本版；3.2.0 已登记的后续 plan 保持原状态。
+1. 比对同批 sidecar 中的 ZIP SHA-256，并核对包内 `RELEASE-MANIFEST.json` 的版本、`source_commit`。以正式发布件为准。
+2. 升级前备份并移出旧 `framework/`。把已核的 ZIP 解压到工程根（压缩包自带顶层 `framework/`），确认 `<工程根>/framework/harness/harness-runner.ts` 存在。保留宿主源码和个人配置。
+3. 从当前 adapter 触发 [framework-init](skills/project/framework-init/SKILL.md)。已有 `framework.config.json` 时走 UPDATE。由用户确认必要的工程配置与 adapter，程序物化现行入口，并备份清理可识别的旧 Maison 跳板。旧 `/spec`、`/plan` 和旧功能阶段执行入口已退役。
+4. 框架依赖安装在实例的 `framework/harness/`，正常初始化由 Skill 处理。若需手工安装或自查，在实例工程运行以下命令。
 
-## 早期候选终验记录
+```bash
+cd framework/harness
+npm install
+npx ts-node harness-runner.ts --phase catalog
+npx ts-node harness-runner.ts --phase glossary
+npx ts-node harness-runner.ts --phase docs
+```
+
+首次接入或升级也按所选 adapter 检查 init。即使旧开发包也标注 3.1.0，仍须核对本次来源提交、ZIP SHA-256 和包内 manifest SHA-256，并按 UPDATE 刷新所选 adapter 的入口。开发仓全量项目测试由发布方执行，消费者可检查自己的实际工程。[接入说明](README.md) · [同版本更新及身份核对](MIGRATION.md#同版本更新及身份核对)
+
+新版适用于升级后新建的需求。若需继续旧版需求，先由用户保留所需的旧记录、清理对应旧 Feature 目录，再使用原始需求、附件和有效裁决在新版重新发起。旧 run 不执行迁移或续跑。已配置的报告位置按当前配置读取；未显式配置 receipt/reports pattern 且自定义 `features_dir` 时，默认路径随之派生。旧版平铺扩展需要时按正常安装入口手工接入。[升级及扩展迁移](MIGRATION.md)
+
+## 使用后三处快速自查
+
+1. **包与入口。** 核对 ZIP、包内 manifest 的实际摘要以及来源提交。查看 framework-init 的 `framework_identity`、已物化 adapter 和 S4 摘要，确认本次入口已经刷新。版本号相同也做身份核对。
+2. **本次请求范围。** 从实际入口核对原始需求、目标及授权。四类自然语言请求若未自动命中，可使用上表对应的 Skill 或具名命令。编译、审查、UT 和真机的准备回执可用于核实实际输入及允许动作；Goal 可用 `--dry-run` 只读预览。
+3. **实际结果。** 具名专项查看该次返回的报告路径，核对实际编译、实际审查、UT 逐例或真机步骤与界面原件。Goal 查看需求首页及对应 run 中的 `goal-report.md`、`goal-report.json`，再核对所引工具原件及独立判词。反例、未测项、缺证及停机原因各按报告处理。
+
+有人在场的 Goal 请求使用 `goal-mode-entry --prepare-run --run-mode attended`，沿返回的 `--next`、`execute_command` 和 `next_command` 接续。已在外部实际执行并取得原结果时才用 `--report-result` 交回。明确无人值守时使用 `goal-runner --detach`。
+
+[统一入口](docs/operations/project-entry.md) · [Goal 手册](docs/operations/goal-mode-runbook.md) · [独立只核验与启动命令](skills/reference/goal-mode-operations.md#只核验的启动命令)
+
+## 使用与验收边界
+
+- 独立方的预期、取证选择及判词仍可能遗漏或误判，原始要求、报告中的未完项及可核实原件是用户判断是否接收交付的依据。
+- 现有 profile 为 `hmos-app` 和 `generic`。实际编译、测试、设备及原生会话能力依当前工程、适配器和用户授权而定。受管 DSH 文件守卫限制其原生工具读取和写入，已授权的项目构建及测试仍会执行项目代码。
+- 本次真实宿主业务回归及 consumer golden 尚无正式包的通过记录。正式包身份、全量和安装升级验证在取得本次同源结果后填写，历史候选的成绩单独记录。
+
+## 此前开发候选的证据
+
+此前已校验的开发候选由源码 `0ff1f9bb834605f96d9ee3c454cefd2b7bba8868` 构建，对应 ZIP SHA-256 `71d6bd16dad6c44ac4816d7710381866d107423b19f8d84a1b26f80c72504cb1`，包内 manifest SHA-256 `833f800efd9de5a3da810f2d1b85c259d04cdc5c1502d3b8c36240e2db10669a`。其仓内全量 4,136/4,136、包内 1,140 个文件校验及同包消费者安装升级冒烟通过。这些数据仅对应该开发候选，不能登记为本次正式包的全量、业务回归或 consumer golden 结论。
+
+## 历史记录：2026-09-04 的早期候选
+
+下列记录仅对应当时未对外发布的早期候选及其本地临时消费者。文件名与本次待发版本相同，包身份和验收结果属于早期候选。
 
 首轮已执行 `cd harness && npm test`：typecheck 通过、unit 4205/4205、fixtures 46/46；发布脚本测试当时为 29/29，计数修复后的最终结果为 30/30；default/release plan 门与独立 `npm run release:verify` 通过。
 
@@ -48,8 +80,8 @@ P1/P2/P3 已于 2026-09-04 同步规格并归档，各自的 release task 按上
 
 | 产物字段 | 实际结果 |
 |---|---|
-| zip | [framework-3.1.0.zip](dist/framework-3.1.0.zip) |
-| sidecar | [framework-3.1.0.manifest.json](dist/framework-3.1.0.manifest.json) |
+| zip | `dist/framework-3.1.0.zip`（历史文件名） |
+| sidecar | `dist/framework-3.1.0.manifest.json`（历史文件名） |
 | 大小 | 5,768,094 bytes |
 | zip SHA-256 | `26b037bedc87ecc2b82b89461970bbbed487dbb0ea739cae5d8d7a98a866295e` |
 | 包内 manifest SHA-256 | `6fa658810b8b087d177d4aa7343a7f9dd0cfef2667333ffe19269cd82660d494` |
@@ -57,12 +89,12 @@ P1/P2/P3 已于 2026-09-04 同步规格并归档，各自的 release task 按上
 | built_at | `2026-09-04T12:13:42.368Z` |
 | manifest 文件数 | 1210 |
 
-已重新计算 zip SHA-256 并与 sidecar 比对，读取包内 manifest 确认 source_commit 与构建时 HEAD 一致；`.release-all-staging` 已不存在。最终记录提交仅更新开发文档，不改动该 zip 的发布内容。
+当时已重新计算该 zip SHA-256 并与其 sidecar 比对，读取包内 manifest 确认 source_commit 与构建时 HEAD 一致；`.release-all-staging` 已不存在。最终记录提交仅更新开发文档，不改动该 zip 的发布内容。
 
-本地完整证据见 [最终发布链日志](dist/validation-3.1.0/release-all.log)、[首轮 harness](dist/validation-3.1.0/harness-baseline.log)、[独立 release:verify](dist/validation-3.1.0/release-verify.log)、[首次发布失败](dist/validation-3.1.0/release-all-attempt-1.log)、[第二次发布失败](dist/validation-3.1.0/release-all-attempt-2.log)。
+当时的本地证据路径为 最终发布链日志（dist/validation-3.1.0/release-all.log）、首轮 harness（dist/validation-3.1.0/harness-baseline.log）、独立 release:verify（dist/validation-3.1.0/release-verify.log）、首次发布失败（dist/validation-3.1.0/release-all-attempt-1.log）、第二次发布失败（dist/validation-3.1.0/release-all-attempt-2.log）。
 
 首次 `release:all` 在提交 `7105cffd` 上通过 typecheck、unit 4205/4205、fixtures 46/46，随后在打包规则测试失败：`collect: excludeRootDirs:temp count missing`。本轮移动日志后留下的空 `temp/m5/` 触发了错误的“目录存在即至少排除一个文件”断言。已将断言改为实际排除文件数一致性比较，保留 temp 排除规则与 zip 不得含 temp 的断言；新增空目录、非空目录和缺失排除规则回归，先红后绿，发布脚本测试 30/30。失败 staging 已清理，未进入消费者 smoke，也未产出正式 zip。修复后重跑完整发布链，不增加跳过门禁或续跑机制。
 
 第二次 `release:all` 在提交 `37239f3a` 上通过同样的全量回归和 zip 校验，临时消费者安装、提交与 clone 成功，但 UPDATE 的全局 docs phase 失败，后续阶段未执行，staging 已清理。仓内 `npm run check:docs` 复现为 `doc_missing_role`：`docs/DOC_INVENTORY.yaml` 的 component-assets 条目缺必填 `role`。仅补齐该字段后，目标检查 exit 0、零 BLOCKER；未放宽 inventory schema。第三次发布链已验证修复后的完整 zip。
 
-已观测的非阻断项：standalone docs 检查为 13 PASS、1 个 `doc_freshness` MAJOR/FAIL、零 BLOCKER、整体 PASS（exit 0），涉及 12 份文档的提交时间提示，未据此宣称文档语义已逐份核验，详见 [docs 报告](dist/validation-3.1.0/docs-report.json)；Node 输出 DEP0190 弃用告警。临时消费者第一次 npm install 的 audit 请求发生 registry 超时，npm 安装仍 exit 0，详见 [安装日志](dist/validation-3.1.0/npm-install-host.log)；本次不宣称依赖安全审计通过。
+已观测的非阻断项：standalone docs 检查为 13 PASS、1 个 `doc_freshness` MAJOR/FAIL、零 BLOCKER、整体 PASS（exit 0），涉及 12 份文档的提交时间提示，未据此宣称文档语义已逐份核验，详见 docs 报告（dist/validation-3.1.0/docs-report.json）；Node 输出 DEP0190 弃用告警。临时消费者第一次 npm install 的 audit 请求发生 registry 超时，npm 安装仍 exit 0，详见 安装日志（dist/validation-3.1.0/npm-install-host.log）；本次不宣称依赖安全审计通过。

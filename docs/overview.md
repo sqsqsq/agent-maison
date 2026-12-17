@@ -5,9 +5,9 @@
 >
 > **不是**：使用手册（使用手册见 [`../README.md`](../README.md) 与各 [`../skills/*/SKILL.md`](../skills/)）；
 >
-> **读完之后你会知道**：我们为什么要做这个 framework、它解决什么问题、怎么接入、常见坑怎么躲、未来还会往哪走。
+> **读完之后你会知道**：我们为什么要做这个 framework、它解决什么问题、怎么接入、常见问题与当前使用边界。
 >
-> **维护规则**：本文是跨 Skill 的综述材料，不承担字段级 changelog（版本发布摘要见 [`../RELEASE-NOTES-v2.0.md`](../RELEASE-NOTES-v2.0.md)、字段级迁移见 [`../MIGRATION.md`](../MIGRATION.md)）。文档新鲜度由 [`DOC_INVENTORY.yaml`](DOC_INVENTORY.yaml) + harness `--phase docs` 跟踪。
+> **维护规则**：本文是跨 Skill 的综述材料，不承担字段级 changelog（版本发布摘要随正式发布单独提供，迁移见 [`../MIGRATION.md`](../MIGRATION.md)）。文档新鲜度由 [`DOC_INVENTORY.yaml`](DOC_INVENTORY.yaml) + harness `--phase docs` 跟踪。
 
 ---
 
@@ -16,7 +16,7 @@
 - [一、为什么做这个 framework](#一为什么做这个-framework)
 - [二、framework 全貌与使用方式](#二framework-全貌与使用方式)
 - [三、常见问题与解决方案](#三常见问题与解决方案)
-- [四、未尽事宜与未来演进](#四未尽事宜与未来演进)
+- [四、使用边界与已知局限](#四使用边界与已知局限)
 - [附录 · 关键文件索引](#附录--关键文件索引)
 
 ---
@@ -44,8 +44,8 @@
 
 做 framework 时强行画了几条红线，这些红线**反过来决定了 framework 的形态**：
 
-1. **必须在 200K 上下文内可用** —— 所有辅助资源（规约、画像、样例）总 token 预算 ≤ 30K，给需求本体留足空间；任何"把整仓丢给 AI"的思路一开始就否决
-2. **必须可离线运行** —— 不依赖外部 API、不依赖向量检索服务
+1. **按需装配上下文** —— 最初以 200K 上下文中辅助资源不超过 30K 为设计目标。本版按实际模型和任务装配资源，为需求与证据留足空间。
+2. **框架资源本地可用** —— 规约、检索和执行协调器使用本地工程资源；模型调用及外部 provider 依当前配置和服务可用性。
 3. **必须显式可审** —— AI 的每一步决策过程都可以被人类快速复查，禁止"黑盒告诉你答案"
 4. **模型无关 / 厂商无关 / IDE 无关** —— Spec 是 YAML、Prompt 是 Markdown、脚本是 TypeScript，不绑定任何 agent / 任何 IDE / 任何模型；同一套资产可在任意已接入的宿主中运行（接入方式见 [`agents/README.md`](../agents/README.md)）
 5. **显式对抗字面相似 > 更强大的检索** —— 字面相似陷阱只能靠"显式枚举反例"对抗，不能靠相似度算掉（embedding 会把意思相反但字面相近的术语算得很近，反而助长误映射）
@@ -61,7 +61,7 @@
 
 四条原则在新建需求上的交付口径如下。用户原文、参考图和真实裁决决定承诺；单元作者可在已有授权内修订派生设计、实现和测试。范围、权限、用户明确承诺或其他单元、团队依赖的契约发生变化时，仍由有权方决定。独立方应先从用户来源写出可区分读法的观察，再在同一最终候选上核验。每项承诺按满足、有可核对的反例或缺必需证据处置。需要修正时，差距、证据和关闭条件一起交回能处理的作者。整单核验包含适用通读；通读发现的确定性错误、真实越权、硬预算失守或已承诺完成与自动恢复确定性失败，即使没有承诺编号也保持未完成并交回作者，其余只作建议。用户明示时限、取消及工具、设备和写入保护继续生效。
 
-两个单单元需求、一个模型的场外观察支持部分具体行为。独立方能否稳定自行提出足够具体的判据仍未证实；此前开卡盲测曾静默合并两个来源里的页面名称。新版交付链的正式宿主完成和多 CU 组合也均待验证。当前工具职责、已落接线和验证边界见[执行架构](architecture.md#2-总图与执行循环)。
+独立方可能遗漏要求、误读来源或选择不足以区分真实结果的证据。当前工具职责、完成规则与验证边界见[执行架构](architecture.md#2-总图与执行循环)。
 
 ### 1.3 交付如何推进
 
@@ -94,7 +94,7 @@ framework 默认 → project_profile → active_workflow YAML → doc/extensions
 
 ### 1.4 演进里程碑
 
-framework 经历了多波演进。本节只做「为什么这样走」的回溯（版本摘要见 [`../RELEASE-NOTES-v2.0.md`](../RELEASE-NOTES-v2.0.md)）：
+framework 经历了多波演进。本节只回溯历史设计和已出现的能力变化。
 
 | 波次                      | 核心主题            | 主要交付                                                                                                                                              |
 | ------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -227,7 +227,7 @@ framework 经历了多波演进。本节只做「为什么这样走」的回溯�
 
 Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。接入方在目标工程根解压，得到 `framework/`，然后执行 `/framework-init` 完成 `npm install`、S3 `run-global-phases` 与 harness 验证；DevEco 路径由 personal setup 写入 `framework.local.json`。详见 [`../MIGRATION.md`](../MIGRATION.md)。
 
-升级时用新的已验证发布件镜像覆盖 `framework/`，再运行 `/framework-init UPDATE`。宿主是否使用 Git、是否 add/stage/commit、HEAD 是否仍是旧版本均不是 Maison 前置；package version/source_commit/manifest SHA 用于非阻断身份呈现。framework 不是 Git submodule，也不支持第二种 Git 布局。
+升级时备份并移出旧 `framework/`，将新的已验证发布 ZIP 解压到工程根，再运行 `/framework-init UPDATE`。宿主是否使用 Git、是否 add/stage/commit、HEAD 是否仍是旧版本均不是 Maison 前置；package version/source_commit/manifest SHA 用于非阻断身份呈现。framework 不是 Git submodule，也不支持第二种 Git 布局。
 
 #### 日常需求
 
@@ -315,12 +315,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 **根因**：中文"不"字单字吞掉后语法仍然通顺，无法被语法校验发现；让 LLM "重写整段模板长文本"就会给它吞字机会。
 
-**解法（部分已落地，持续推进）**：
-
-1. **Data-driven over LLM-driven**：adapter 拷贝、`render-agents-md.mjs` 占位符渲染、`merge-framework-config.mjs` 等已脚本化；`check-init.ts` 10 项体检 + init-diff Hallucination Ban 已 BLOCKER
-2. **三分区纪律**：受管文档划分 `<!-- framework:skeleton/data/narrative -->` 三区（skeleton/data 区 sha256 / 重渲染比对 —— 推进中）
-3. **正向 over 负向**：能用白名单 / "仅 X" 表达的不用"不要 X"
-4. **negation-diff verifier**：独立核验上下文逐句比对极性词翻转（规划中）
+**现有做法**：adapter 拷贝、`render-agents-md.mjs` 占位符渲染、`merge-framework-config.mjs` 等由脚本完成，初始化按 `check-init.ts` 核对相关产物。交付时独立方读取原始来源及实际观察；对模型编写的内容仍须核对原始否定、限定及适用条件。
 
 ### 3.7 过度架构化（v2 UseCase 翻车）
 
@@ -349,48 +344,22 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 ---
 
-## 四、未尽事宜与未来演进
+## 四、使用边界与已知局限
 
-### 4.1 已知局限（当前版本）
+### 4.1 已知局限（3.1.0）
 
-| 类别                        | 局限                                                    | 影响                              | 缓解                                                            |
-| --------------------------- | ------------------------------------------------------- | --------------------------------- | --------------------------------------------------------------- |
-| **Glossary 覆盖**           | 默认沙盒只有 ~15 条术语，真实工程估计需要 50-200 条      | 首轮接入需集中扩充                | catalog-bootstrap `/glossary-bootstrap` 支持增量建档                      |
-| **弱模型吞字防护**          | init 渲染 / adapter 拷贝已脚本化；三分区哨兵与 negation-diff 仍在推进 | UPDATE 模式 narrative 区仍有反转风险 | `render-agents-md.mjs` 首选路径 + `check-init.ts`；三分区 + negation-diff 待落地 |
-| **plan 启发式误报**         | `file_structure_per_module` / `interface_signatures_complete` 用正则启发式 | 偶发误报需人工识别噪声            | 后续替换为 AST 精确分析                                         |
-| **diff 基线**               | 未设 `HARNESS_DIFF_BASE_REF` 时默认为 **working**（工作区 vs `HEAD`）；显式历史比较可以传入 `HARNESS_DIFF_BASE_REF` | CI 若要扫「区间内已提交」需显式传 `HARNESS_DIFF_BASE_REF`（如 merge-base）；UT 使用本次已审材料及实际执行输入 | 见 `coding-rules.yaml` / `git-diff.ts` / `closure-attestation.ts`                                  |
-| **acceptance→test-plan 分层** | SSOT 为 `acceptance.yaml` 的 `ut_layer` + `device_focus`；`device-testing-todo.md` 已废弃 | 存量 feature 若仍引用旧 todo 易误读 | 见 [acceptance-layering.md](concepts/acceptance-layering.md)；`device_ac_delegation` BLOCKER（`device_focus`） |
-| **架构漂移检测**            | 大仓长期 drift 缺 `check-architecture` 类门             | 架构违规靠 code review 兜底       | 纳入后续议题                                                     |
-| **测试执行通道**（3.0.0）   | 值域 `hylyre \| visual \| manual:<gap_class> \| provider:<capability-id>`；known manual gap 与 inactive/SKIP provider 为 `unsupported_gap`，留分母不算 PASS；裸/未知 manual、未登记或 active 无 producer 的 provider 为跑机前 `invalid_test` | 只让机器证明的工具缺口带 gap 完成；写法错误在任何设备动作前失败 | provider 接入真实 per-TC producer 后才转为 executable，不支持任意 active capability 代替执行结果 |
-| **写保护射程**（3.0.0）     | 无强隔离环境下只有**合作式编辑工具守卫**（Write/Edit/MultiEdit/NotebookEdit），shell、脚本与 `node -e` 不在射程 | 场外进程仍能改 framework 控制面 | 真正的写保护靠执行环境：task sandbox / 只读挂载 / 受限 token + ACL |
+| 类别 | 边界与使用建议 |
+| --- | --- |
+| 工程术语和架构 | 种子资料不足以覆盖真实工程，需在项目中维护术语、模块归属和真实依赖，并按统一入口明确本次范围。 |
+| 独立核验质量 | 模型可能遗漏来源、误读判据或选择不足的观察。对关键行为核对原承诺、实际证据与未完成项。 |
+| 检查范围 | 编译或 UT 仅证明实际运行的检查，界面效果按相应动作及观察确认。精确要求执行具名 UT 清单时用单阶段专项的 `--test-target`。 |
+| Profile 和设备能力 | 本版提供 `hmos-app` 和 `generic`；设备检查及安装取决于 profile 的实际能力、工程环境和真实用户授权。未提供的执行通道保留缺口。 |
+| 内容比较 | 普通内容影响按当前 HEAD 与工作区；历史区间可显式传 `HARNESS_DIFF_BASE_REF`。实际检查仍依本次候选及对应输入。 |
+| 写保护和协作 | 适配器的原生工具权限及守卫有实际覆盖范围。DSH 受管模式限制本次调用的文件范围与命令通道，受权构建、测试和外部普通进程仍按所在执行环境的权限运行。 |
+| 本版实证范围 | 工程编译、局部审查、补测及实机验证入口已实现。四类自然语言请求尚未经过本次正式包的完整真实宿主验收；完整应用交付、多端及多 CU 全面验证尚未达成。具体产品仍按本次请求的实际验收交回。 |
+| 旧需求升级 | 新版适用于新建需求。继续旧版 Feature 时，按用户选择保留记录、清理对应旧 Feature 并从原始需求重新发起。 |
 
-### 4.2 短期（1–2 个月）
-
-3.0.0 窗口已把「人签放行」与「运行时分叉」两条主线收口，下一窗口的在途项：
-
-- **provider 通道 per-TC 机器证据绑定**（顺延 3.2.0）：等出现 hylyre 之外的真实 provider producer 再启动，先冻结契约再实现
-- **Android 工程适配**（3.1.0）：`android-app` profile（Gradle/AGP/JUnit）+ 与 profile 正交的 workspace 维度
-- **goal 旧基线读取器清理**（3.1.0）：删除已由 `run_created` 时代边界隔离的 legacy 基线读取面，纯减法
-- **完整性与授权加固**（3.1.0）：反回滚独立锚、变更判真分类器、foreign-file 复扫
-- **完成弱模型吞字防护剩余项**：三分区哨兵 sha256 门禁 + negation-diff verifier
-- **验收分层存量迁移**：各存量 feature 补全 `device_focus`、清理遗留 `device-testing-todo.md`、按 acceptance 重派生 test-plan
-- **首次外部工程接入**：用完全不同架构的 HarmonyOS 工程验证架构 DSL 化是否真的解耦
-
-### 4.3 中期（3–6 个月）
-
-- **WP7 · 分层 Repo Map**（详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) `5）：当"术语归属已基本无错，但 contracts 签名错误偏多"时启动
-- **元服务差异化规则**：`project_type: atomic_service` 扩展位已预留
-- **DAG 可视化工具**：Mermaid 自动渲染 + 覆盖率热图
-- **`check-*.ts` 与 IDE 深度集成**：保存时跑门禁
-
-### 4.4 长期（6+ 个月，视真实收益决定）
-
-- **WP8 · 语义检索 / 符号图**（观望）：启动需同时满足多项硬条件，详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) `6
-- **明确的"不做"清单**：
-  - 完整的 Kythe / Glean 系统（成本与收益严重不匹配）
-  - 训练领域模型（数据不足）
-  - 替换现有三层 framework（增量演进优先）
-- **AI Harness 专用小模型微调**：降低对通用大模型的依赖
+可执行入口见 [Goal 手册](operations/goal-mode-runbook.md) 与 [统一入口](operations/project-entry.md)。
 
 ---
 
@@ -401,7 +370,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 - [`../README.md`](../README.md) · framework 静态使用说明
 - [`../skills/README.md`](../skills/README.md) · Skill 索引
 - [`../MIGRATION.md`](../MIGRATION.md) · 升级与迁移说明
-- [`../RELEASE-NOTES-v3.0.0.md`](../RELEASE-NOTES-v3.0.0.md) · **当前版本发布说明**（往期：[`v2.3.0`](../RELEASE-NOTES-v2.3.0.md) · [`v2.0`](../RELEASE-NOTES-v2.0.md) · [`v1.0`](../RELEASE-NOTES-v1.0.md)）
+- 正式发布说明随版本单独提供。
 
 ### 核心 SSOT（实例工程侧）
 
@@ -416,8 +385,8 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 - [`../skills/project/framework-init/SKILL.md`](../skills/project/framework-init/SKILL.md)
 - [`../skills/project/extension/SKILL.md`](../skills/project/extension/SKILL.md)
 - [`../skills/project/catalog-bootstrap/SKILL.md`](../skills/project/catalog-bootstrap/SKILL.md)
-- [`../skills/feature/spec/SKILL.md`](../skills/feature/spec/SKILL.md)
-- [`../skills/feature/plan/SKILL.md`](../skills/feature/plan/SKILL.md)
+- [`../skills/project/component-design/SKILL.md`](../skills/project/component-design/SKILL.md)
+- [`../skills/project/goal-mode/SKILL.md`](../skills/project/goal-mode/SKILL.md)
 - [`../skills/feature/coding/SKILL.md`](../skills/feature/coding/SKILL.md)
 - [`../skills/feature/code-review/SKILL.md`](../skills/feature/code-review/SKILL.md)
 - [`../skills/feature/business-ut/SKILL.md`](../skills/feature/business-ut/SKILL.md)
@@ -443,9 +412,11 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 ---
 
-## 维护同步（2026-09-03 · 对齐 3.0.0）
+## 历史维护记录（2026-09-03 · 3.0.0）
 
-**3.0.0 新增/变更（升级后先看这几条）**：
+以下为 3.0.0 当时的执行与升级口径。3.1.0 的入口、独立证据和迁移以本篇现行章节及 [MIGRATION](../MIGRATION.md) 为准。
+
+**3.0.0 当时新增/变更**：
 
 - **人签放行通道全部关闭**：`confirmed_by` / `human_confirmed` / `visual-confirm` 等 confirmation receipt 只读可审计，不再影响 verdict、phase 推进或完成判定；停等 run 恢复时按当前机器事实重投影为责任阶段 repair / capability defer / 明确诊断——补签与 resume 都不能把 FAIL 改成 PASS。
 - **Goal 单一运行时**：attended 与 detached 共用 `GoalPhaseRuntime`；新 run 须同时具备 `manifest.json` 与唯一 `run_created`，含 coding/ut 的链出生冻结 `manifest.run_base_sha`（write-once）；`run-control.json` 持有 epoch 与 owner，**不要删除或重置它来「解锁」**。
@@ -455,7 +426,7 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 - **运行时与宿主 Git/hash 解耦**：不再生产 `framework_integrity` / 逐文件漂移结论，`integrity.drift_allowlist` 读取即忽略；宿主是不是 Git 仓、是否 clean 均不影响任何裁决；包 hash 仍由 `release:pack` / `release:verify` 与显式 updater 守住。
 - **`docs/vendor/**` 不再进发布件**（vendor 交接材料，不参与运行）。
 
-**沿用**：
+**3.0.0 当时沿用**：
 
 - **Profile 解耦**：`project_profile` 下宿主实现包括 `harness/ut-host-impl.ts`、`harness/coding-host-rules.ts`、`hvigor-runner.ts`、`hdc-runner.ts` 等；根 `check-ut` / `check-coding` / `check-device-request` 经 **`capability-registry.ts`** 调度，generic profile 可 SKIP。
 - **Hylyre 真机**：device-testing `device_test.build` / `install` / `run`；标准 feature + 即席 `_adhoc`（`npm run adhoc-device-test`）；报告默认 `doc/features/<feature>/testing/reports/<ts>/hylyre/`。
@@ -470,12 +441,9 @@ Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。�
 
 ## 一句话总结
 
-> **短期靠"显式枚举术语与模块的反例与混淆项 + 人工逐条确认"对抗字面相似陷阱；
-> 中期靠"分层 Repo Map"让弱模型在不读完全仓的前提下看见真实接口；
-> 长期看收益再决定是否引入语义级检索。
-> 核心不变：任何时候模型的决策路径都必须是人类可审的显式对抗，而不是黑盒相似度。**
+Maison 通过统一入口、原始来源、适用检查和独立核验，让授权内的设计、施工、反馈与实际产品交付保持一致。
 
 <!--
-  last-synced: 2026-09-03 (3.0.0: 人签通行证退役、Goal 运行时归一、Skill 契约化 + assurance、execution_channel + StepResult v1、UI kit 撤销、运行时 Git/hash 解耦)
+  last-synced: 3.1.0 (统一请求、独立核验、升级与现行能力边界)
   Skill 与中台文档路径变更后同步维护同步段落（doc_freshness）。
 -->

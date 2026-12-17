@@ -88,10 +88,10 @@ npm run candidate:promote -- --source-root <受测隔离副本> --evaluator-repo
 }
 ```
 
-消费者在 `framework/` 目录运行下列命令。候选的 manifest SHA 取自构建时的 `in-zip manifest sha`。
+消费者在 `framework/harness/` 目录使用已安装的依赖运行下列命令。本次工程、契约和输出路径使用绝对路径。候选的 manifest SHA 取自构建时的 `in-zip manifest sha`。此评估与临时消费者冒烟分别记录，须核对与受测 ZIP 属同一身份。
 
 ```text
-npx ts-node harness/scripts/consumer-golden/evaluate.ts --project-root <宿主目录> --feature <需求标识> --run-id <运行标识> --contract <场外契约> --expected-manifest-sha <候选manifest摘要> --out <评估报告>
+npx ts-node scripts/consumer-golden/evaluate.ts --project-root "<宿主绝对路径>" --feature <需求标识> --run-id <运行标识> --contract "<场外契约绝对路径>" --expected-manifest-sha <候选manifest摘要> --out "<评估报告绝对路径>"
 ```
 
 每条观察须有独立满足结论和同一候选同一用例的可核事实。原生动作检查实际选中的控件与已执行的操作，原生出现/消失检查真实断言。可见文字检查用例结束时的控件树文字投影。每项至少用一个正向出现或可见事实识别状态。要求截图时，须由末态可见文字或最后一次操作之后的原生出现断言确认截图对应的状态，独立方也须引用该截图。中间断言可单独作为观察。晋升读取发布负责人选定的场外契约，核对评估报告的契约摘要与观察集合。
@@ -102,11 +102,11 @@ npx ts-node harness/scripts/consumer-golden/evaluate.ts --project-root <宿主�
 
 ## 人工（可选）
 
-在任意消费者工程（如 SimulatedWalletForHmos）：
+在获准的消费者工程：
 
-1. 备份或删除现有 `framework/`
-2. 将 `dist/framework-<version>.zip` 解压到工程根（应得到 `<工程根>/framework/`）
-3. 验证：
+1. 核对同批 sidecar 中的 ZIP 摘要和包内 manifest。升级先备份并移出旧 `framework/`。
+2. 将 `dist/framework-<version>.zip` 解压到实例工程根。解压后应有 `<工程根>/framework/harness/harness-runner.ts`，升级后运行 [framework-init UPDATE](../../skills/project/framework-init/SKILL.md)。
+3. 按项目需要安装及检查：
 
    ```bash
    cd framework/harness && npm install
@@ -169,17 +169,9 @@ npx ts-node framework/harness/scripts/smoke-interaction-renderer.ts --project-ro
 - UPDATE `deprecated_artifacts_cleaned` 清理旧产物（tmpdir 内模拟）
 - generic + 自定义 `paths.agent_bundle_root`（如 `.codex`）时 renderer 落在 `.codex/rules/`，非默认 `.agents/rules/`
 
-## ClaudeCode + MiniMax 2.7 人工验收（发版前建议）
+## 原生交互检查（可选）
 
-在真实消费者工程 + ClaudeCode CLI + MiniMax 2.7 下实测至少 6 类交互须渲染为**键盘选择**（非纯文本输入）：
-
-1. **init** — `init.materialized_adapters` + `init.task_plan`（**非** legacy Q1=y）
-2. **setup** — `setup.adapter`（personal，仅已物化项）
-3. **spec** — 术语映射 artifact gate（`spec.terminology`）
-4. **coding** — 逐模块交付（`coding.module_batch`）
-5. **UT** — DAG 确认（`ut.dag_confirm`）
-6. **phase.next_step** — 跨阶段动态 label
-7. **ad-hoc** — 未登记临时交互仍走 AskUserQuestion fallback
+在已获准的真实消费者工程中，按当前 adapter 运行与本次发布有关的初始化、个人配置、原始请求入口、必要的授权交互及请求继续或状态观察。按实际取得的原件分别记录这些能力。具体产品交付和 consumer golden 仍按对应受测候选与原始来源核验。
 
 ## 相关命令
 
