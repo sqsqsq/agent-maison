@@ -40,10 +40,12 @@ todos:
     status: completed
   - id: formal-delivery
     content: 用用户安排的新包在干净基线上重跑 bc-openCard-2，核对本次新根、CU、具名 UT 与当前 HAP 真机原件并签正式交付结论。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-multi-unit-composition；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。
   - id: questioning-efficiency
     content: 用原质询材料回放复问范围，按既有可比样本和干净宿主计时口径独立验收效率。
-    status: in_progress
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-joint-clean-delivery；原状态 in_progress，原有效关闭条件仍欠验；取消不表示通过。 已被取代的旧执行载体取消，现行等价闭环见后继来源表。
 ---
 
 # CU 验收重签、后继接回与干净宿主正式验收

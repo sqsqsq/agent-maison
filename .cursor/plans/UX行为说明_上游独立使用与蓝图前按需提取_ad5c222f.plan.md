@@ -32,7 +32,8 @@ todos:
     status: completed
   - id: acceptance-and-delivery
     content: 完成四个本机客户端各一次独立单屏短例、发布边界和仓库验收，交付 §5.1 逐行结果及样例对照口径。
-    status: in_progress
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-optional-extension-delivery；原状态 in_progress，原有效关闭条件仍欠验；取消不表示通过。
 ---
 
 # UX 行为说明的独立提取与蓝图前消费

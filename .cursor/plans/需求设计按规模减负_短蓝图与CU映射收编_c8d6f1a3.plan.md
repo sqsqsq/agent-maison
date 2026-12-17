@@ -47,7 +47,8 @@ todos:
     status: completed
   - id: b6-joint-host-and-efficiency
     content: 按§9在用户安排的真实宿主统一验收A/B四档、覆盖、专项及成本；保留同口径基线、实际时间和缺口，未测不关闭。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./日常工程请求与原生入口跨端验证承接_b8921071.plan.md#todo-native-entry-and-cross-adapter；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。 已被取代的旧执行载体取消，现行等价闭环见后继来源表。
 ---
 
 # B：短蓝图、中型映射与联合验收

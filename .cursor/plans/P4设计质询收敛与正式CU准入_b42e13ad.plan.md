@@ -38,7 +38,8 @@ todos:
     status: completed
   - id: joint-host
     content: 在干净发布件宿主完成开卡原请求，记录正式 CU 接受、施工出生及真实交付时刻，交回 P4 的联合验收。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-multi-unit-composition；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。
 ---
 
 # 设计质询收敛与正式 CU 准入

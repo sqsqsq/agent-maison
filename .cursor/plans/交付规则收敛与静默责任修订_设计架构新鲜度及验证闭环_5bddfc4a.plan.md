@@ -59,7 +59,8 @@ todos:
     status: completed
   - id: t9-joint-host-observation
     content: 按 §7 在用户安排的同一次干净宿主联合观察中验证无人值守修复后继续并完成真实验收；与既有 pending 待办共用，不另起长跑。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-joint-clean-delivery；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。 已被取代的旧执行载体取消，现行等价闭环见后继来源表。
 ---
 
 # 交付规则收敛与静默责任修订

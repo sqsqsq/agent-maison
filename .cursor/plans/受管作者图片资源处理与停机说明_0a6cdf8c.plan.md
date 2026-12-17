@@ -28,7 +28,8 @@ todos:
     status: completed
   - id: ordinary-replay
     content: 默认用独立检视事前封存的未调优普通需求，在同一冻结新包上独立验证两次，并按父目标复核影响交付的缺口。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./第一层_RSI_真实自主纠错与版本验收承接_e769581c.plan.md#todo-first-layer-version-acceptance；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。
 ---
 
 # 受管作者图片资源处理与停机说明

@@ -53,7 +53,8 @@ todos:
     status: completed
   - id: full-delivery-round
     content: 承接 6766f16d 同名待办和 f4b27d90 的干净副本完整交付验收。按 §6 关闭影响交付或自主纠正的框架缺陷、查清影响结论的未知项，并通过普通需求的两次运行后，再用单独保留的正式陌生需求验收一次。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./第一层_RSI_真实自主纠错与版本验收承接_e769581c.plan.md#todo-first-layer-version-acceptance；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。
 ---
 
 # 宿主 Agent 自主交付与 Maison 职责边界重构

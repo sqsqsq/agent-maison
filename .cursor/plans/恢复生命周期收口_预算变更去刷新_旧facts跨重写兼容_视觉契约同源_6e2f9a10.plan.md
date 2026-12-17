@@ -37,7 +37,8 @@ todos:
     content: >
       §5：用已验证发布件在确认的干净代码基线上重跑原需求，与 272acb5f 的 h1 共用一次宿主运行。
       逐项记录本批验收结果及总体指标；不要求保留旧 run，不继承其旧余额，不声称旧 run 恢复已验证。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-joint-clean-delivery；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。
 ---
 
 # 新运行可靠性收口

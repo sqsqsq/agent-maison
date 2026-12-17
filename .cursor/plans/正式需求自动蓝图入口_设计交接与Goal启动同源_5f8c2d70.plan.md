@@ -36,7 +36,8 @@ todos:
       用户安排候选与回灌后，用原开工短话术观察正式需求先走蓝图再进入 CU Goal；
       与 a47c9d62 R5、6e2f9a10 t6、272acb5f H1 及适用的 7c2e9a41 t5 共用宿主运行，逐项记录。
       未实测仍 pending；不自动停宿主、删现场、追加预算或发布。
-    status: pending
+    status: cancelled
+    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-joint-clean-delivery；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。 已被取代的旧执行载体取消，现行等价闭环见后继来源表。
 ---
 
 # 正式需求自动蓝图入口修复
