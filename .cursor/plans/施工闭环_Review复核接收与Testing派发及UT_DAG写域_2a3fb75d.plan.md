@@ -45,7 +45,7 @@ todos:
   - id: verify-new-feature
     content: 外部联合回归。记录同一修复包上新建开卡 Feature 的实际派发、Hylyre trace 和原请求终点；由用户另行安排。
     status: cancelled
-    # 3.1.0 窗口责任转交至 ./现行联合交付与生产组合验证承接_f4555ae9.plan.md#todo-joint-clean-delivery；原状态 pending，原有效关闭条件仍欠验；取消不表示通过。 已被取代的旧执行载体取消，现行等价闭环见后继来源表。
+    # 3.1.0 窗口按用户最新裁决取消专门追验（原状态 pending）；已有证据保留，未验不等于通过，不再单独安排旧测试，以后遇到实际问题再处理。
 ---
 
 # 施工闭环：Review 复核接收、Testing 准备派发与 UT DAG 写域

@@ -16,11 +16,7 @@ Generated: 2026-12-17 · current window: `3.1.0`
   - `provider通道per-TC机器证据绑定_当前run身份与证据闭环_e7cecd22.plan.md`
 - **完整性与授权加固 — 反回滚独立锚 / 变更判真分类器** — > [0/3 completed]
   - `完整性与授权加固_反回滚锚与变更判真与foreign-file复扫_b8d3c6a5.plan.md`
-- **日常工程请求与原生入口跨端验证承接** — >- [0/2 completed]
-  - `日常工程请求与原生入口跨端验证承接_b8921071.plan.md`
-- **现行联合交付与生产组合验证承接** — >- [0/5 completed]
-  - `现行联合交付与生产组合验证承接_f4555ae9.plan.md`
-- **第一层 RSI 真实自主纠错与版本验收承接** — >- [0/2 completed]
+- **第一层 RSI 真实自主纠错与版本验收承接** — 以 RSI 目标 §3.2 的三项必要条件验收第一层最终结果，保留已有实证及尚未满足的条件，不另建旧需求或联合回归待办。 [0/1 completed]
   - `第一层_RSI_真实自主纠错与版本验收承接_e769581c.plan.md`
 - **视觉证据链深化 — build fingerprint 链接入 / TC 执行器级联控制** — > [0/2 completed]
   - `视觉证据链深化_build指纹链与TC级联执行器_c2e9f4d7.plan.md`
