@@ -9,7 +9,7 @@ import { isBlockingCheck } from './check-disposition';
 import type { CheckResult } from './types';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn } from './session-execution-handoff';
 import type { GoalRunEvent } from './goal-runner-phase';
-import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, TOOL_READBACK_NOTICE, UNOBSERVED_WORK_UNIT_EXPECTATION,
+import { accountOffered, authorCandidateChanged, authorChanges, captureWorkUnitCandidate, HELD, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, TOOL_READBACK_NOTICE, UNOBSERVED_WORK_UNIT_EXPECTATION,
   type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import { currentWorkUnitVerificationTools, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
@@ -784,7 +784,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
     if (stopped()) return pause('原请求已取消或明示时限已到；保留当前候选及未完成事项。');
     const required = requestedTools(input);
-    let candidate = capture();
+    let candidate: string;
+    try { candidate = capture(); }
+    catch (error) { return pause(`当前候选不可核实：${String(error)}`); }
     if (skippedDeviceReturn?.candidate !== candidate) skippedDeviceReturn = undefined;
     const criteria = readWorkUnitExpectations(input.projectRoot, input.feature, input.runId);
     const { expectations, numbers, missing } = criteria;
@@ -913,7 +915,19 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         missing, tools: [...new Set(tools.map(tool => stableStringify(toolDecisionFacts(input.projectRoot, tool))))].sort(),
         authority: input.authorityBasis,
         ...(effectiveUserSources.length ? { user_sources: effectiveUserSources } : {}) });
-      if (mayRetry(lastAuthor?.at) || authorStaysInProgress && prior?.candidate_sha256 !== candidate) return { decisions, noProgress: 0 };
+      if (mayRetry(lastAuthor?.at)) return { decisions, noProgress: 0 };
+      if (authorStaysInProgress && lastAuthor && prior && prior.candidate_sha256 !== candidate) {
+        // A readback retry reuses the previous signed material. Compare bytes from the start of this
+        // retry sequence, stopping at the first readable return or different material.
+        let original = lastAuthor;
+        const material = stableStringify(prior);
+        for (let index = authors.length - 2; index >= 0; index--) {
+          const previous = authors[index];
+          if (previous.index <= verifierStart || !unreadable(previous.output) || stableStringify(previous.material) !== material) break;
+          original = previous;
+        }
+        if (authorCandidateChanged(input.projectRoot, input.feature, input.runId, original.invokeId, prior.candidate_sha256)) return { decisions, noProgress: 0 };
+      }
       const noProgress = (prior?.feedback.length || prior?.tool_feedback?.length || prior?.quality_feedback?.length)
         && prior?.decisions === decisions && sendable.length >= (prior?.quality_feedback?.length ?? 0) ? prior.no_progress + 1 : 0;
       return { decisions, noProgress };

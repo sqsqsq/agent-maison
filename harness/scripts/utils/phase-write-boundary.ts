@@ -120,6 +120,7 @@ export function capturePhaseInvocationSnapshot(
   resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'protectedRoots' | 'executionRole' | 'immutableInputPaths' | 'verifierResultPath'>
     & Partial<Pick<PhaseWriteBoundaryResolution, 'domains'>>,
   options: { ownedPrefixes?: readonly string[]; runtimeExcluded?: readonly string[]; includeFiles?: readonly string[];
+    exactRoots?: readonly string[]; onMissingExactRoot?: (relative: string) => void;
     wholeProject?: boolean; strictRead?: boolean; onObservedPath?: (relative: string) => void } = {},
 ): PhaseInvocationSnapshot {
   const entries: PhaseInvocationSnapshotEntry[] = [];
@@ -145,17 +146,21 @@ export function capturePhaseInvocationSnapshot(
     || (!explicitlyIncluded(rel) && !ownedPrefixes.some(prefix => prefixMatches(rel, prefix))
       && (resolution.executionRole === 'verifier' ? /(?:^|\/)(?:goal-runs|context)(?:\/|$)/.test(rel)
         : isRunnerOwnedOrSharedPath(rel) || rel === runnerPreflightPath));
-  const visit = (abs: string, requiredRoot: boolean): string | null => {
+  const visit = (abs: string, requiredRoot: boolean, exact = false): string | null => {
     const rel = normalizeRelative(resolution.projectRoot, abs);
+    const excluded = () => rel.split('/').some(segment => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment)) || excludedByRuntime(rel);
+    if (exact && excluded()) return null;
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(abs);
     } catch (error) {
-      if (!requiredRoot && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if (!requiredRoot && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (exact) options.onMissingExactRoot?.(rel);
+        return null;
+      }
       return readFailure(rel, 'lstat', error);
     }
-    if (rel.split('/').some((segment) => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment))) return null;
-    if (excludedByRuntime(rel)) return null;
+    if (excluded()) return null;
     options.onObservedPath?.(rel);
     if (stat.isSymbolicLink()) {
       try {
@@ -169,6 +174,10 @@ export function capturePhaseInvocationSnapshot(
       }
     }
     if (stat.isDirectory()) {
+      if (exact) {
+        options.onMissingExactRoot?.(rel);
+        return null;
+      }
       if (seen.has(rel)) return null;
       seen.add(rel);
       let children: string[];
@@ -202,6 +211,11 @@ export function capturePhaseInvocationSnapshot(
   }
   for (const root of roots) {
     const failure = visit(path.join(resolution.projectRoot, root), false);
+    if (failure) return snapshotFailure(failure);
+  }
+  // Exact product targets keep the normal exclusions even when their file is absent or has become a directory.
+  for (const root of normalizeAll(options.exactRoots)) {
+    const failure = visit(path.join(resolution.projectRoot, root), false, true);
     if (failure) return snapshotFailure(failure);
   }
   // 实际引用的输入：所在目录按通用规则不遍历时单独核（不存在 = 不记，前后都不存在即无变化）。

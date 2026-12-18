@@ -7,7 +7,7 @@ import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
 import type { ChangeUnitArtifact } from './change-unit-model';
-import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './change-unit-path';
+import { asChangeUnitArtifact, enumerateCanonicalChangeUnitIds, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './change-unit-path';
 import { originalDeliveryForManifest, readOriginalDeliveryRuns } from './delivery-origin';
 import { tryParseCuFeatureId } from './feature-identity';
 import { classifyGoalRunsDir } from './goal-runner-phase';
@@ -31,6 +31,7 @@ import { applicableContinuationSources, continuationSourceBindings, imageRequire
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
 import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
+import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath } from './repair-responsibility';
 
 export { rebuildableSource } from './request-execution-inputs';
 
@@ -245,8 +246,68 @@ function singleRequestProductRoots(projectRoot: string, roots: string[]): string
   return listed()?.filter(file => roots.includes(file) || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file));
 }
 
+function canonicalProductPath(root: string, file: string): string {
+  const actual = realProjectPath(root, file, 'issued product target');
+  // On Windows the ordinary realpath reader can retain the caller's casing, even for an existing file.
+  const canonical = process.platform === 'win32' && fs.existsSync(actual) ? fs.realpathSync.native(actual) : actual;
+  if (path.relative(path.resolve(root, file), canonical) !== '') throw new Error(`已签发产品路径已重定向：${file}`);
+  return path.relative(root, canonical).replace(/\\/g, '/');
+}
+
+/** The issued file targets accumulate within one run, independently of later repair write authority. */
+function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature: string, runId: string, runDir: string,
+  declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[], progressInvokeId?: string) {
+  const files = new Map<string, number>();
+  const seen = new Set<string>();
+  let progressRequest: NonNullable<ReturnType<typeof readExecutionRequestOriginal>>['request'] | undefined;
+  for (const [index, event] of events.entries()) {
+    if (event.type !== 'agent_invoke_start' || event.phase !== 'work-unit-author' || !event.invoke_id
+      || event.run_id && event.run_id !== runId || seen.has(event.invoke_id)) continue;
+    seen.add(event.invoke_id);
+    let issued: ReturnType<typeof readExecutionRequestOriginal>;
+    try { issued = readExecutionRequestOriginal(runDir, event.invoke_id, events); }
+    catch (error) { throw new Error(`无法核实本次运行的作者签发原件 ${event.invoke_id}：${String(error)}`); }
+    if (!issued) continue;
+    const { request } = issued;
+    const context = request.context;
+    const boundary = request.write_boundary;
+    if (request.invoke_id !== event.invoke_id || context?.phase !== event.phase || context.feature !== feature
+      || context.runId !== runId || typeof context.runDir !== 'string' || path.relative(runDir, context.runDir) !== ''
+      || typeof context.projectRoot !== 'string' || path.relative(projectRoot, context.projectRoot) !== ''
+      || boundary?.executionRole !== 'author' || boundary.feature !== feature || !Array.isArray(boundary.domains)
+      || typeof boundary.projectRoot !== 'string' || path.relative(projectRoot, boundary.projectRoot) !== '') continue;
+    if (event.invoke_id === progressInvokeId) progressRequest = request;
+    for (const domain of boundary.domains) {
+      if (domain?.source !== CONSTRUCTION_PRODUCT_DOMAIN_SOURCE || domain.owner !== event.phase
+        || domain.kind !== 'source' || domain.match !== 'exact' || typeof domain.path !== 'string') continue;
+      let file: string;
+      try {
+        file = normalizeResponsibilityPath(projectRoot, domain.path);
+        if (!workUnitMayWritePath({ ...boundary, domains: [{ ...domain, path: file }] }, file, request.snapshot_options)) continue;
+      } catch { continue; }
+      if (!files.has(file)) files.set(file, index);
+    }
+  }
+  for (const file of gitIgnored(projectRoot, [...files.keys()])) files.delete(file);
+  // A redirected ancestor must not let an exact root bypass the snapshot's ordinary link handling.
+  const canonicalFiles = new Map<string, number>();
+  const respelled: string[] = [];
+  const root = fs.realpathSync(projectRoot);
+  for (const [file, index] of files) {
+    const canonical = canonicalProductPath(root, file);
+    if (declaredProduct(canonical) && !fs.existsSync(path.resolve(root, canonical))) continue;
+    if (canonicalFiles.has(canonical) || !isProductTarget(projectRoot, frameworkRoot, canonical, [canonical])) continue;
+    canonicalFiles.set(canonical, index);
+    if (canonical !== file) respelled.push(canonical);
+  }
+  for (const file of gitIgnored(projectRoot, respelled)) canonicalFiles.delete(file);
+  return { files: canonicalFiles, progressRequest };
+}
+
 function readCandidate(projectRoot: string, feature: string, runId: string, plannedInputs: readonly string[] = [],
-  issuedThrough?: number) {
+  issuedThrough?: number, authorProgress?: { invokeId: string; candidate: string }) {
+  // Runtime signs against the physical project root; read-side callers can reach it through a directory alias.
+  projectRoot = fs.realpathSync(projectRoot);
   const unit = candidateInputs(projectRoot, feature);
   const featureDirectory = path.relative(projectRoot, featureFilePath(projectRoot, feature, '')).replace(/\\/g, '/');
   const featuresDirectory = relFeaturesDir(projectRoot).replace(/\\/g, '/');
@@ -264,8 +325,12 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   const declared = requestBuildInputRoots(projectRoot, framework);
   const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
     : singleRequestProductRoots(projectRoot, declared);
-  const product = (file: string) => declared.some(root => file === root || file.startsWith(root + '/')) || isProductTarget(projectRoot, framework, file);
+  const declaredProduct = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'));
+  const product = (file: string) => declaredProduct(file) || isProductTarget(projectRoot, framework, file);
   const events = eventsForRun(runDir);
+  const signed = !unit && events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author')
+    && !enumerateCanonicalChangeUnitIds(projectRoot, feature).length ? issuedProductFiles(projectRoot, framework, feature, runId, runDir, declaredProduct, events, authorProgress?.invokeId)
+    : undefined;
   const observedProduct = unit ? [] : authorChanges(projectRoot, events).map(write => write.path).filter(product);
   const tests = featureDeviceTestPaths(projectRoot, feature);
   const rel = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
@@ -285,16 +350,55 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   }));
   const actualInput = (file: string) => standardPlans.has(file) || selected.has(file)
     || testInputDirs.some(dir => file.startsWith(dir + '/') && /\.(?:test|spec)\.(?:[cm]?[jt]sx?|ets)$/iu.test(file));
-  const roots = [...productRoots ?? [], ...testInputDirs, ...standardPlans, ...observedProduct, ...selected];
-  const snapshot = capturePhaseInvocationSnapshot({ projectRoot, protectedRoots: roots, executionRole: 'author' }, {
+  const originalRoots = [...productRoots ?? [], ...testInputDirs, ...standardPlans, ...observedProduct, ...selected];
+  const signedRoots = [...signed?.files.keys() ?? []];
+  const absent: string[] = [];
+  const outsideFeatures = (file: string) => file !== featuresDirectory && !file.startsWith(featuresDirectory + '/');
+  const snapshot = capturePhaseInvocationSnapshot({ projectRoot, protectedRoots: originalRoots, executionRole: 'author' }, {
     wholeProject: !productRoots, runtimeExcluded, includeFiles: [...selected], strictRead: true,
+    exactRoots: signedRoots, onMissingExactRoot: file => {
+      // The declared product/build scope already detects creation and deletion at these paths.
+      // A missing marker is needed only for an exact target newly added to that scope.
+      if (!declaredProduct(file) && (outsideFeatures(file) || actualInput(file))) absent.push(file);
+    },
   });
   if (snapshot.failureReason) throw new Error(snapshot.failureReason);
   const rebuildable = rebuildableSource(projectRoot, framework);
   const entries = snapshot.entries.filter(entry => actualInput(entry.path)
-    || !(entry.path === featuresDirectory || entry.path.startsWith(featuresDirectory + '/')) && (!!productRoots || product(entry.path))
+    || outsideFeatures(entry.path)
+      && (!!productRoots || signed?.files.has(entry.path) || product(entry.path))
       && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
-  return { sha256: sha256(JSON.stringify([unit?.binding, entries])), files: new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path)) };
+  absent.sort();
+  const fingerprint = (candidateEntries: typeof entries, missing: string[]) =>
+    sha256(JSON.stringify(missing.length ? [unit?.binding, candidateEntries, missing] : [unit?.binding, candidateEntries]));
+  const currentSha = fingerprint(entries, absent);
+  let changedSinceAuthor = authorProgress ? currentSha !== authorProgress.candidate : undefined;
+  const original = signed?.progressRequest;
+  if (authorProgress && changedSinceAuthor && original?.pre_snapshot && !original.pre_snapshot.failureReason) {
+    // Only the author's progress comparison sees its undispatched scope. Historical judgments and tools always
+    // use the full current product set, even when their execution input set is read at an earlier time.
+    const at = events.findIndex(event => event.type === 'agent_invoke_start' && event.invoke_id === authorProgress.invokeId);
+    const baseRoots = new Set(originalRoots);
+    const inOriginalScope = (file: string): boolean => {
+      if (!productRoots) return actualInput(file) || product(file);
+      for (let prefix = file; prefix !== '.'; prefix = path.posix.dirname(prefix)) {
+        if (baseRoots.has(prefix)) return true;
+      }
+      return false;
+    };
+    const present = new Set([...entries.map(entry => entry.path), ...absent]);
+    const newTargets = new Set([...signed!.files].filter(([file, index]) => index >= at && present.has(file)
+      && (absent.includes(file) || !inOriginalScope(file))).map(([file]) => file));
+    if (newTargets.size && fingerprint(entries.filter(entry => !newTargets.has(entry.path)), absent.filter(file => !newTargets.has(file))) === authorProgress.candidate) {
+      const before = original.pre_snapshot.entries.filter(entry => newTargets.has(entry.path)
+        && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
+      const after = entries.filter(entry => newTargets.has(entry.path));
+      changedSinceAuthor = stableStringify(before) !== stableStringify(after);
+    }
+  }
+  return { sha256: currentSha, files: new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path)), changedSinceAuthor,
+    signedFiles: signed?.files,
+    lastInputIssue: events.map(event => event.type === 'harness_start' && !!event.work_unit_subject).lastIndexOf(true) };
 }
 
 function gitIgnored(projectRoot: string, files: readonly string[]): Set<string> {
@@ -348,6 +452,11 @@ export function releasedToolTargets(projectRoot: string, events: readonly GoalRu
 
 export function captureWorkUnitCandidate(projectRoot: string, feature: string, runId: string, plannedInputs?: readonly string[]): string {
   return readCandidate(projectRoot, feature, runId, plannedInputs).sha256;
+}
+
+/** Compare an author's issued and returned bytes without treating a newly registered unchanged target as a write. */
+export function authorCandidateChanged(projectRoot: string, feature: string, runId: string, invokeId: string, candidate: string): boolean {
+  return readCandidate(projectRoot, feature, runId, [], undefined, { invokeId, candidate }).changedSinceAuthor === true;
 }
 
 function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
@@ -437,11 +546,14 @@ function readActualTools(projectRoot: string, events: readonly WorkUnitRunEvent[
   return tools;
 }
 
-function sameCandidate(productRoot: string, feature: string, runId: string, candidate: string) {
+function sameCandidate(productRoot: string, feature: string, runId: string, candidate: string,
+  lastInputIssue?: number) {
   const fingerprints = new Map<number, string>();
+  // A completion read has no prospective tool inputs. With no later input issuance its current product
+  // and input sets are already the only applicable sets, so another snapshot cannot justify an old hash.
   return (sha: string | undefined, issuedAt: number) => {
     if (sha === candidate) return true;
-    if (!sha) return false;
+    if (!sha || lastInputIssue !== undefined && issuedAt >= lastInputIssue) return false;
     // Adding a separate test plan to later tool inputs changes the whole fingerprint. The earlier test still
     // covers the same product when the original input set, read from its issued start, hashes to the same bytes.
     if (!fingerprints.has(issuedAt)) fingerprints.set(issuedAt, readCandidate(productRoot, feature, runId, [], issuedAt).sha256);
@@ -1100,6 +1212,17 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const closedOn = new Map<string, string | undefined>();
   const suggestions = new Set<string>();
   const { sha256: candidate, files } = currentCandidate;
+  const sourceCandidatePath = (file: string): string | undefined => {
+    if (files.has(file)) return file;
+    const signedFiles = currentCandidate.signedFiles;
+    if (process.platform !== 'win32' || !signedFiles?.size) return;
+    const spelling = file.toLowerCase();
+    if (![...signedFiles.keys()].some(target => target.toLowerCase() === spelling)) return;
+    try {
+      const canonical = canonicalProductPath(fs.realpathSync(projectRoot), file);
+      if (signedFiles.has(canonical) && files.has(canonical)) return canonical;
+    } catch { /* The locator does not identify a readable, signed file. */ }
+  };
   const results = new Map<number, { result: WorkUnitEvidenceResult; observations: ReadonlyMap<string, EvidenceObservation>; observedAt: number;
     judgedAt: number; superseded?: boolean; failedSource?: boolean; candidate?: string; provisionalSelection?: number; postActionScreen?: boolean;
     authorOriginal?: boolean; withdrawnSatisfaction?: true; verifier?: string; sourceHistory?: ReadonlyMap<string, EvidenceObservation> }>();
@@ -1110,7 +1233,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const sourceFile = (reference: string) => path.posix.normalize(reference.split('#', 1)[0].replace(/\\/g, '/'));
   const sourceFiles = new Set([...criteria.sources, ...expectations].map(item => sourceFile(item.source_ref)));
   const corrections = new Map(criteria.corrections.map(item => [item.expectation, item]));
-  const matches = sameCandidate(projectRoot, feature, runId, candidate);
+  const matches = sameCandidate(projectRoot, feature, runId, candidate, currentCandidate.lastInputIssue);
   const liveTools = readActualTools(projectRoot, events);
   const actualTools = new Map([...liveTools].filter(([, fact]) => matches(fact.candidate, fact.startedAt)));
   // The existing reuse path can credit older judgment material whose execution inputs still match.
@@ -1334,7 +1457,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             return found ? [{ ...found, index: fact.index, operation: fact.tool.operation, device, step, author: fact.author }] : [];
           });
           if (related.length || !canUseSource || originalsByPath.has(file)) return related;
-          const source = observationAt(projectRoot, reference, files);
+          const sourcePath = sourceCandidatePath(file);
+          if (!sourcePath || originalsByPath.has(sourcePath)) return related;
+          const locator = reference.indexOf('#');
+          const source = observationAt(projectRoot, sourcePath + (locator < 0 ? '' : reference.slice(locator)), files);
           return source ? [{ ...source, index: -1, operation: undefined, device: undefined, step: undefined, author: false }] : [];
         });
         const observed = observationsByReference.flat();
@@ -1389,7 +1515,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           const json = /\.json$/iu.test(file);
           let reason: string;
           if (!fact) {
-            if (files.has(file)) reason = historical ? '历史候选的源码位置不能仅凭当前候选字节复核。' : '候选源码的定位未能读回。';
+            if (sourceCandidatePath(file)) reason = historical ? '历史候选的源码位置不能仅凭当前候选字节复核。' : '候选源码的定位未能读回。';
             else if (boundTools.some(({ tool }) => tool.evidence.some(entry => entry.path === file))) reason = '此工具文件供导航，未登记为观测。';
             else {
               hasUnregistered = true;

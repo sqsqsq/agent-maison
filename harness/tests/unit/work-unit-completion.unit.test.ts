@@ -26,12 +26,12 @@ import type { IndependentDesignComparison } from '../../scripts/utils/independen
 import { readRequestExecutionInputs } from '../../scripts/utils/request-execution-inputs';
 import { issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, workUnitUtExecutedFiles, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { captureWorkUnitCandidate, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { authorCandidateChanged, captureWorkUnitCandidate, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
 import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
 import { DSH_CONTEXT_WINDOW_REBUILD_REASON } from '../../scripts/utils/agent-invoke';
-import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, workUnitMayWritePath, type PhaseWriteBoundaryResolution } from '../../scripts/utils/repair-responsibility';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import type { CaseResultV1 } from '../../scripts/utils/hylyre-result-protocol';
 import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
@@ -56,6 +56,24 @@ function write(file: string, content: string | Buffer): void {
 
 function digest(text: string | Buffer): string {
   return createHash('sha256').update(text).digest('hex');
+}
+
+/** Process-transport request original and its existing event binding, as consumed by production readback. */
+function issuedAuthor(unit: ReturnType<typeof run>, id: string, targets: string[],
+  otherDomains: PhaseWriteBoundaryResolution['domains'] = [], runId = unit.runId,
+  extraContext: Record<string, unknown> = {}) {
+  const phase = 'work-unit-author';
+  const write_boundary: PhaseWriteBoundaryResolution = { projectRoot: unit.root, feature: unit.feature,
+    executionRole: 'author', protectedRoots: [], phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+    domains: [...targets.map(file => ({ owner: phase, path: file, kind: 'source' as const, match: 'exact' as const,
+      source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE })), ...otherDomains] };
+  const requestPath = `phases/${phase}/${id}/request-e1.json`;
+  const bytes = JSON.stringify({ invoke_id: id, context: { ...extraContext, phase, feature: unit.feature, runId, runDir: unit.dir,
+    projectRoot: unit.root }, write_boundary, pre_snapshot: capturePhaseInvocationSnapshot(write_boundary, { wholeProject: true }) });
+  const file = path.join(unit.dir, requestPath);
+  write(file, bytes);
+  unit.emit({ type: 'agent_invoke_start', phase, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(bytes) } });
+  return { file, write_boundary, bytes };
 }
 
 function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvidenceResult[], operations: string[] = ['testing'], options?: {
@@ -213,6 +231,228 @@ function typedAssembly(root: string) {
 }
 
 const cases = [{
+  name: 'signing already declared build inputs does not change a candidate while a new missing product target does',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'signed-defaults', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.equal(fs.existsSync(path.join(root, 'package.json')), false);
+      assert.equal(fs.existsSync(path.join(root, 'tsconfig.json')), false);
+      const before = candidate();
+      verified(unit, 'previous-judgment', [proven(EXPECTED, ['src/index.ets#L1'])], []);
+      assert.equal(read().completionEligible, true);
+      issuedAuthor(unit, 'author-1', ['package.json', 'tsconfig.json']);
+      assert.equal(candidate(), before, 'signing absent paths already covered by the build scope does not replace the product');
+      assert.equal(read().completionEligible, true);
+      write(path.join(root, 'package.json'), '{"name":"fixture"}\n');
+      const created = candidate();
+      assert.notEqual(created, before);
+      assert.equal(read().completionEligible, false);
+      issuedAuthor(unit, 'author-existing-default', ['package.json']);
+      assert.equal(candidate(), created);
+      verified(unit, 'created-judgment', [proven(EXPECTED, ['src/index.ets#L1'])], []);
+      assert.equal(read().completionEligible, true);
+      write(path.join(root, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
+      assert.notEqual(candidate(), created);
+      assert.equal(read().completionEligible, false);
+      fs.unlinkSync(path.join(root, 'package.json'));
+      assert.equal(candidate(), before);
+      assert.equal(read().completionEligible, true);
+      assert(read().workUnitResults[0].evidence.some(ref => ref.includes('previous-judgment/')));
+      assert(!read().workUnitResults[0].evidence.some(ref => ref.includes('created-judgment/')));
+      issuedAuthor(unit, 'author-2', ['new.py']);
+      const missing = candidate();
+      assert.notEqual(missing, before, 'a new missing product target changes the original scope');
+      assert.equal(read().completionEligible, false);
+      write(path.join(root, 'new.py'), 'ready\n');
+      assert.notEqual(candidate(), missing);
+      fs.unlinkSync(path.join(root, 'new.py'));
+      assert.equal(candidate(), missing);
+    });
+  },
+}, {
+  name: 'a signed exact file uses its existing disk spelling without merging unrelated source paths',
+  body() {
+    room([EXPECTED, SEARCH], root => {
+      const unit = run(root, 'signed-spelling', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      write(path.join(root, 'main.py'), 'ready\n');
+      const equivalent = fs.existsSync(path.join(root, 'Main.py'));
+      if (equivalent && process.platform !== 'win32') return;
+      if (!equivalent) write(path.join(root, 'Main.py'), 'different file\n');
+      const product = equivalent ? 'main.py' : 'Main.py';
+      const bytes = fs.readFileSync(path.join(root, product), 'utf8');
+      const before = candidate();
+      issuedAuthor(unit, 'author-1', ['Main.py']);
+      const first = candidate();
+      assert.notEqual(first, before);
+      write(path.join(root, 'unowned.py'), 'ready\n');
+      verified(unit, 'unowned-citations', [proven(EXPECTED, [equivalent ? 'unowned.py#L1' : 'main.py#L1']),
+        proven(SEARCH, ['SRC/INDEX.ETS#L1'])], []);
+      assert.deepEqual(read().workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
+      verified(unit, 'signed-citations', [proven(EXPECTED, [product + '#L1']), proven(SEARCH, ['Main.py#L1'])], []);
+      assert.deepEqual(read().workUnitResults.map(row => row.status), ['satisfied', 'satisfied']);
+      assert(read().workUnitResults.every(row => row.evidence.includes(product + '#L1')));
+      assert.equal(read().completionEligible, true);
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'author-1', before), false);
+      if (equivalent) {
+        issuedAuthor(unit, 'author-2', ['main.py', 'Main.py']);
+        assert.equal(candidate(), first);
+      } else {
+        write(path.join(root, 'main.py'), 'unrelated change\n');
+        assert.equal(candidate(), first);
+      }
+      write(path.join(root, product), 'changed\n');
+      assert.notEqual(candidate(), first);
+      assert.equal(read().completionEligible, false);
+      fs.unlinkSync(path.join(root, product));
+      assert.notEqual(candidate(), first);
+      assert.equal(read().completionEligible, false);
+      write(path.join(root, product), bytes);
+      assert.equal(candidate(), first);
+      assert.equal(read().completionEligible, true);
+    });
+  },
+}, {
+  name: 'the same project through a directory alias reads its signed root file candidate and invalidates stale completion',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'signed-alias', 'root-1');
+      write(path.join(root, 'first.py'), 'ready\n');
+      issuedAuthor(unit, 'author-1', ['first.py']);
+      verified(unit, 'first-judgment', [proven(EXPECTED, ['first.py#L1'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature, unit.runId)?.completionEligible, true);
+      const aliasParent = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-signed-alias-'));
+      const alias = path.join(aliasParent, 'project');
+      try {
+        fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+        const physical = captureWorkUnitCandidate(root, unit.feature, unit.runId);
+        const read = () => readWorkUnitCompletion(alias, unit.feature, unit.runId);
+        assert.equal(captureWorkUnitCandidate(alias, unit.feature, unit.runId), physical);
+        assert.equal(read()?.completionEligible, true);
+        write(path.join(alias, 'first.py'), 'changed\n');
+        assert.notEqual(captureWorkUnitCandidate(alias, unit.feature, unit.runId), physical);
+        assert.equal(read()?.completionEligible, false);
+        write(path.join(alias, 'first.py'), 'ready\n');
+        assert.equal(read()?.completionEligible, true);
+      } finally {
+        fs.rmSync(aliasParent, { recursive: true, force: true });
+      }
+    });
+  },
+}, {
+  name: 'signed single request files accumulate across narrowed rounds, preserve exclusions, and do not invent author progress',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'signed-scope', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const files = ['first.py', 'next.test.py', 'scratch.py', 'unowned/out.py', 'other.py', 'AGENTS.md',
+        'build/output.py', '.excluded.py', 'ignored.py'];
+      for (const file of files) write(path.join(root, file), 'ready\n');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      write(path.join(root, '.gitignore'), 'ignored.py\n');
+      const before = candidate();
+      const phase = 'work-unit-author';
+      issuedAuthor(unit, 'author-1', [files[0], 'build/output.py', 'AGENTS.md', 'ignored.py'], [
+        { owner: phase, kind: 'source', source: 'requested unit tests', match: 'exact', path: 'scratch.py' },
+        { owner: phase, kind: 'source', source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, match: 'prefix', path: 'unowned' },
+        { owner: phase, kind: 'source', source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, match: 'exact', path: '.excluded.py', excludedPrefixes: ['.excluded.py'] },
+      ]);
+      const first = candidate();
+      assert.notEqual(first, before);
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'author-1', before), false, 'unchanged signed file is not an author edit');
+      write(path.join(root, files[0]), 'changed\n');
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'author-1', before), true);
+      write(path.join(root, files[0]), 'ready\n');
+      issuedAuthor(unit, 'other-run', ['other.py'], [], 'root-2');
+      for (const file of files.slice(2)) write(path.join(root, file), 'unrelated\n');
+      assert.equal(candidate(), first);
+      verified(unit, 'first-judgment', [proven(EXPECTED, [files[0] + '#L1'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+      const second = issuedAuthor(unit, 'author-2', [files[1]]);
+      assert.equal(workUnitMayWritePath(second.write_boundary, files[0]), false);
+      const expanded = candidate();
+      assert.notEqual(expanded, first);
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'author-2', first), false);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false, 'old judgment lacks the newly signed file');
+      write(path.join(root, files[0]), 'changed after a narrowed repair\n');
+      assert.notEqual(candidate(), expanded, 'the earlier authorized file is still product');
+      assert.equal(workUnitMayWritePath(second.write_boundary, files[0]), false, 'candidate membership cannot restore earlier write permission');
+      write(path.join(root, files[0]), 'ready\n');
+      assert.equal(candidate(), expanded);
+      issuedAuthor(unit, 'author-3', [files[1], files[0], files[1]]);
+      assert.equal(candidate(), expanded);
+      verified(unit, 'expanded-judgment', [proven(EXPECTED, [files[0] + '#L1', files[1] + '#L1'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+      const absent = issuedAuthor(unit, 'author-4', ['new.py']);
+      const missing = candidate();
+      assert.notEqual(missing, expanded);
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'author-4', expanded), false);
+      write(path.join(root, 'new.py'), 'ready\n');
+      assert.notEqual(candidate(), missing);
+      fs.unlinkSync(path.join(root, 'new.py'));
+      assert.equal(candidate(), missing);
+      write(absent.file, 'damaged original');
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
+      assert.match(readWorkUnitCompletion(root, unit.feature)?.workUnitResults[0]?.actual ?? '', /作者签发原件/);
+    });
+  },
+}, {
+  name: 'historical tool inputs are time scoped while all current signed product files remain in the candidate',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'signed-operations', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const tools = () => readCurrentWorkUnitTools(root, unit.feature, unit.runId, loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')), candidate());
+      write(path.join(root, 'first.py'), 'ready\n');
+      write(path.join(root, 'contract.test.ts'), 'export const check = true;\n');
+      issuedAuthor(unit, 'author-1', ['first.py', 'contract.test.ts']);
+      verified(unit, 'static-test-only', [proven(EXPECTED, ['contract.test.ts#L1'])], ['ut']);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false, 'a signed delivered test file is not evidence of a UT execution');
+      counterpart(unit, 'first-check', 'compile', 'compiled');
+      write(path.join(root, 'scratch-check.txt'), 'separate plan\n');
+      counterpart(unit, 'another-check', 'ut', 'UT observed', true, ['src/index.ets'], undefined,
+        { plan: 'scratch-check.txt', checks: () => [] });
+      assert.deepEqual(tools().map(tool => tool.invoke_id), ['first-check', 'another-check']);
+      write(path.join(root, 'scratch-check.txt'), 'changed plan\n');
+      assert.deepEqual(tools().map(tool => tool.invoke_id), ['first-check']);
+      write(path.join(root, 'scratch-check.txt'), 'separate plan\n');
+      assert.equal(tools().length, 2);
+      write(path.join(root, 'later.py'), 'ready\n');
+      issuedAuthor(unit, 'author-2', ['later.py']);
+      assert.deepEqual(tools(), [], 'earlier input time is not an earlier product scope');
+      counterpart(unit, 'current-check', 'compile', 'now compiled');
+      assert.deepEqual(tools().map(tool => tool.invoke_id), ['current-check']);
+      write(path.join(root, 'first.py'), 'changed\n');
+      assert.deepEqual(tools(), []);
+    });
+  },
+}, {
+  name: 'restoring signed bytes retains later counterexamples on those same bytes and never promotes partial evidence',
+  body() {
+    room([EXPECTED, SEARCH], root => {
+      const unit = run(root, 'signed-verdict', 'root-1');
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      write(path.join(root, 'first.py'), 'ready\n');
+      write(path.join(root, 'another.py'), 'bad\n');
+      write(path.join(root, 'unowned.py'), 'ready\n');
+      issuedAuthor(unit, 'author-1', ['first.py', 'another.py']);
+      verified(unit, 'partial', [proven(EXPECTED, ['first.py#L99']), proven(SEARCH, ['unowned.py#L1'])], []);
+      assert.deepEqual(read().workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
+      verified(unit, 'first-read', [proven(EXPECTED, ['first.py#L1']), proven(SEARCH, ['first.py#L1'])], []);
+      assert.equal(read().completionEligible, true, 'the simulated verifier missed the bad second file');
+      verified(unit, 'later-on-a', [{ ...proven(SEARCH, ['another.py#L1']), status: 'counterexample' }], [], { session: 'independent-later' });
+      assert.equal(read().workUnitResults[1].status, 'counterexample');
+      write(path.join(root, 'first.py'), 'changed\n');
+      verified(unit, 'on-b', [proven(EXPECTED, ['first.py#L1'])], []);
+      write(path.join(root, 'first.py'), 'ready\n');
+      assert.equal(read().workUnitResults[1].status, 'counterexample');
+      assert.equal(read().completionEligible, false);
+    });
+  },
+}, {
   name: 'accepted without stage receipts only if all required current originals really ran',
   body() {
     room([EXPECTED], root => {
@@ -1000,6 +1240,8 @@ const cases = [{
     room([], root => {
       const unit = run(root, 'small-edit', 'root-1', undefined, false);
       unit.emit({ type: 'work_unit_start', phase: 'work-unit-author', completion_target: 'direct', required_operations: ['compile', 'ut'] });
+      write(path.join(root, 'main.py'), 'ready\n');
+      issuedAuthor(unit, 'direct-author', ['main.py']);
       counterpart(unit, 'compile', 'compile', 'build passed');
       assert.match(readWorkUnitCompletion(root, unit.feature)!.reasons.join('\n'), /当前候选的 ut/);
       counterpart(unit, 'ut', 'ut', 'required specific test passed');
@@ -1009,6 +1251,10 @@ const cases = [{
       const summary = () => fs.readFileSync(home, 'utf8').split('## 独立结论')[0];
       assert.match(summary(), /当前候选 [a-f0-9]{12} · 未经独立核验（按实际检查判定） · 交付已满足完成条件/);
       assert(!summary().includes('独立核验满足') && !summary().includes('核验已完整'), summary());
+      write(path.join(root, 'main.py'), 'changed\n');
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
+      write(path.join(root, 'main.py'), 'ready\n');
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
       write(path.join(root, 'src/index.ets'), 'export const target = "different candidate";\n');
       assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
       refreshRequirementHome(root, unit.feature);
@@ -1246,6 +1492,7 @@ async function verifierRound(replies: string[], author = false, files: Record<st
   construction?: Partial<Parameters<typeof runWorkUnitConstruction>[0]>;
   /** Files the n-th author call (1-based) writes before it returns. */
   authorWrites?: Record<number, Record<string, string>>;
+  authorTargets?: Record<number, string[]>;
   /** The n-th author call's (1-based) return refused for its writes, with the refusal text. */
   authorRefused?: Record<number, string>;
   firstAuthorMaterial?: (material: object) => object;
@@ -1281,12 +1528,17 @@ async function verifierRound(replies: string[], author = false, files: Record<st
       const id = `${label}-i${calls.length}`;
       const written = author ? options.authorWrites?.[author] : undefined;
       const refused = author ? options.authorRefused?.[author] : undefined;
-      for (const [file, content] of Object.entries(written ?? {})) write(path.join(root, file), content);
       const requestPath = `phases/${label}/${id}/request-e1.json`;
-      const request = JSON.stringify({ invoke_id: id, context: { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex', instruction: prompt,
-        workInput: { material: { segments: [material] } } }, write_boundary: { executionRole: label === 'work-unit-author' ? 'author' : 'verifier' } });
-      write(path.join(unit.dir, requestPath), request);
-      unit.emit({ type: 'agent_invoke_start', phase: label, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(request) } });
+      const context = { feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase: label, adapter: 'codex', instruction: prompt,
+        workInput: { material: { segments: [material] } } };
+      const targets = options.authorTargets?.[author];
+      if (targets) issuedAuthor(unit, id, targets, [], unit.runId, context);
+      else {
+        const request = JSON.stringify({ invoke_id: id, context, write_boundary: { executionRole: label === 'work-unit-author' ? 'author' : 'verifier' } });
+        write(path.join(unit.dir, requestPath), request);
+        unit.emit({ type: 'agent_invoke_start', phase: label, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(request) } });
+      }
+      for (const [file, content] of Object.entries(written ?? {})) write(path.join(root, file), content);
       const rows = Object.keys(written ?? {}).map(file => ({ path: file, how: 'modified' }));
       if (written) unit.emit({ type: 'phase_write_observed', phase: label, invoke_id: id, ...refused
         ? { owned: [], observations: rows.map(row => ({ ...row, owner: label, roles: [{ kind: 'source', owner: label }], disposition: 'unattributed' })) }
@@ -1374,6 +1626,47 @@ function authorReceiptRound(replies: string[], mode: 'pass' | 'failure' | 'error
 }
 
 const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
+  name: 'a malformed author return reissued with the original material counts actual edits across both calls',
+  async body() {
+    const investigating = JSON.stringify({ deliver: false });
+    for (const changedAt of [undefined, 1, 2]) {
+      const result = await verifierRound(['not JSON', ...Array(5).fill(investigating)], true, { 'first.py': 'ready\n' }, {
+        promises: { items: [EXPECTED], sourceText: '核对静态产品。' },
+        construction: { allowedTools: [], requestedTools: [] },
+        authorTargets: { 1: ['first.py'], 2: ['first.py'], 3: ['first.py'], 4: ['first.py'] },
+        ...(changedAt ? { authorWrites: { [changedAt]: { 'first.py': 'changed\n' } } } : {}),
+      });
+      const calls = result.calls.filter(call => call.label === 'work-unit-author');
+      const materials = calls.map(call => call.material as { candidate_sha256: string; no_progress: number });
+      assert.match(calls[1].prompt, /上次交回不能读回/);
+      assert.deepEqual(materials[1], JSON.parse(JSON.stringify(materials[0])));
+      assert.equal(calls[1].session, 'native-work-unit-author-i1');
+      assert.equal(result.outcome.status, 'wait', result.outcome.detail);
+      assert.equal(result.outcome.noProgress, true);
+      assert.deepEqual(materials.map(item => item.no_progress), changedAt ? [0, 0, 0, 1] : [0, 0, 1], String(changedAt));
+    }
+  },
+}, {
+  name: 'an initial or repeated product signature with unchanged bytes counts no author progress',
+  async body() {
+    const investigating = JSON.stringify({ deliver: false });
+    for (const changed of [false, true]) {
+      const result = await verifierRound(Array(5).fill(investigating), true, { 'first.py': 'ready\n', 'another.py': 'ready\n' }, {
+        promises: { items: [EXPECTED], sourceText: '核对静态产品。' },
+        construction: { allowedTools: [], requestedTools: [] },
+        authorTargets: { 1: ['first.py'], 2: ['another.py'], 3: ['another.py'] },
+        ...(changed ? { authorWrites: { 1: { 'first.py': 'changed\n' } } } : {}),
+      });
+      const calls = result.calls.filter(call => call.label === 'work-unit-author').map(call => call.material as {
+        candidate_sha256: string; no_progress: number;
+      });
+      assert.equal(result.outcome.status, 'wait', result.outcome.detail);
+      assert.equal(result.outcome.noProgress, true);
+      assert.deepEqual(calls.map(call => call.no_progress), changed ? [0, 0, 1] : [0, 1]);
+      assert.notEqual(calls[1].candidate_sha256, calls[0].candidate_sha256);
+    }
+  },
+}, {
   name: 'second self-check receipts with equal summaries reach the requesting author before independent verification',
   async body() {
     for (const [deliver, kind] of [[undefined, 'pass'], [false, 'pass'], [true, 'pass'], [false, 'failure']] as const) {

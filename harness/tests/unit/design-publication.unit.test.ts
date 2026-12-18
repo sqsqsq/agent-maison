@@ -18,6 +18,7 @@ import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { workUnitExecutionInputs } from '../../scripts/utils/goal-phase-executor';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { authorChanges, captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
@@ -26,6 +27,7 @@ import { isInitialDesignManifest, type InitialDesignGoalManifest } from '../../s
 import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { prepareGoalModeRun, runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
+import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -46,16 +48,19 @@ function write(root: string, file: string, bytes: string) {
   fs.writeFileSync(target, bytes);
 }
 
-function writeCompactDesign(root: string, request: PreparedDesignRequest, feature = blueprintId) {
+function writeCompactDesign(root: string, request: PreparedDesignRequest, feature = blueprintId, targets?: string[]) {
   const items = request.currentScopeItems;
   const provenance = items[0]!.provenance;
+  const expected = targets ? '各目标标题均为 OriginValue' : '最近使用状态可见';
   const blueprint = { artifact: 'component-blueprint@1', blueprint_id: feature, component_id: feature, revision: 1,
     discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },
-    design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner', current_state: '现有钱包入口',
-      target_state: '钱包入口展示最近使用', provenance, verification_refs: ['AC-1'],
-      acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '显示最近使用状态', testable: true,
-        verification_steps: ['打开钱包入口'], expected_result: '最近使用状态可见', ut_layer: 'unit', ut_focus: '入口状态' }] },
-      contracts: { files: ['src/title.ts'] } }] }] };
+    design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner',
+      current_state: targets ? '现有或待建指定文件' : '现有钱包入口',
+      target_state: targets ? expected : '钱包入口展示最近使用', provenance, verification_refs: ['AC-1'],
+      acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: targets ? expected : '显示最近使用状态', testable: true,
+        verification_steps: [targets ? '读取指定文件' : '打开钱包入口'], expected_result: expected,
+        ut_layer: 'unit', ut_focus: targets ? '文件标题' : '入口状态' }] },
+      contracts: { files: targets ?? ['src/title.ts'] } }] }] };
   const canonical = relative(root, componentBlueprintPath(root, feature));
   const update = () => { refreshBlueprintFingerprints(blueprint); write(root, canonical, YAML.stringify(blueprint)); };
   update();
@@ -97,7 +102,8 @@ const developmentRequests = [
 async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
-}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true } = {}) {
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.execute ? 'codeagent' : 'claude';
   const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -107,13 +113,15 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
   try {
     fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
     write(root, 'src/title.ts', 'export const title = "";\n');
+    delivery.setupCandidate?.(root);
     if (delivery.scopedSource) {
       write(root, 'src/value.js', 'exports.value = 0;\n');
       write(root, 'build-profile.json5', JSON.stringify({ app: { products: [{ name: 'fixture' }] }, modules: [{ name: 'fixture', srcPath: './src' }] }));
     }
     const nativeFile = `${store}/projects/test/${sessionId}.jsonl`;
     const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
-      message: { role: 'user', content: requirement + (delivery.withoutIntent ? '。' : '。按小型处理。') + (delivery.scopedSource ? '' : '目标文件 src/title.ts。') } };
+      message: { role: 'user', content: requirement + (delivery.withoutIntent ? '。' : '。按小型处理。')
+        + (delivery.scopedSource ? '' : delivery.candidateTargets ? '只修改 ' + delivery.candidateTargets.join(' 和 ') + '。' : '目标文件 src/title.ts。') } };
     write(root, nativeFile, JSON.stringify(record) + '\n');
     const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
     const external = requirement.includes(locator);
@@ -134,7 +142,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     else assert(externalRequest && !externalRequest.originGap, externalRequest?.originGap);
     const formalRequirement = requirement + '。按既有交付范围完成。';
     const normalizedOutcome = '目标文件才是实现范围，保留其它入口。';
-    const explicitOutcome = '目标文件 src/title.ts';
+    const explicitOutcome = '目标文件 ' + (delivery.candidateTargets?.join(' 和 ') ?? 'src/title.ts');
     const prepared = prepareGoalModeRun({ ...options, adapterModelPin, requirement: formalRequirement, externalRequest,
       requestedResults: [explicitOutcome, normalizedOutcome] });
     const { manifest } = prepared;
@@ -154,7 +162,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     }
     const original = prepareDesignRequest({ ...requestOptions, readonly: true });
     if (delivery.withoutIntent) assert.equal(original.intake?.design_intent, undefined);
-    writeCompactDesign(root, original);
+    writeCompactDesign(root, original, blueprintId, delivery.candidateTargets);
     prepareCanonicalBlueprintSource(root, blueprintId, { requestIntake: original.intake,
       requestSourceItems: original.currentScopeItems, requestExternalSource: external }, { requestFile: original.requestFile });
     assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId, requestFile }));
@@ -365,8 +373,13 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
           '--project-root', root, '--framework-root', frameworkRoot, '--feature', manifest.feature, '--adapter', 'codeagent',
           '--prepare-run', '--run-mode', 'attended', '--run-id', sameName.runId, '--requirement', change, '--session-ref', sessionRef],
         { cwd: root, encoding: 'utf8', timeout: 30000, env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
-        assert.equal(cli.status, 1, cli.error?.message ?? cli.stderr + cli.stdout);
-        const refusal = JSON.parse(cli.stdout);
+        const parseRefusal = (result: typeof cli) => {
+          const detail = `CLI exit=${result.status}, signal=${result.signal ?? ''}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}\n${result.error?.message ?? ''}`;
+          assert.equal(result.status, 1, detail);
+          try { return JSON.parse(result.stdout); }
+          catch (error) { assert.fail(`${String(error)}\n${detail}`); }
+        };
+        const refusal = parseRefusal(cli);
         assert.equal(refusal.type, 'design_source_waiting');
         assert.match(refusal.reason, reason);
         assert.equal(refusal.next_command, undefined);
@@ -395,8 +408,7 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
           path.join(frameworkRoot, 'harness/scripts/goal-runner.ts'), '--project-root', root, '--framework-root', frameworkRoot,
           '--feature', manifest.feature, '--resume', compatible.runId, '--session-ref', lateScale, '--foreground-ok'],
         { cwd: root, encoding: 'utf8', timeout: 30000, env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
-        assert.equal(runnerCli.status, 1, runnerCli.error?.message ?? runnerCli.stderr + runnerCli.stdout);
-        assert.deepEqual(JSON.parse(runnerCli.stdout), refusal);
+        assert.deepEqual(parseRefusal(runnerCli), refusal);
         assert(fs.readFileSync(path.join(earlierBirth.runDir, 'events.jsonl')).equals(beforeNext));
 
         // A fresh design has its own identity. Exercise source preparation and the actual first signed check.
@@ -426,7 +438,180 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
   }, { execute: true });
 }
 
+async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'negative' | 'query', git = false,
+  target = 'main.py', pair = mode === 'restore' || mode === 'new' || mode === 'query') {
+  const targets = pair ? [target, 'src/title.ts'] : [target];
+  const good = 'title = "OriginValue"\n', bad = 'title = "BadValue"\n', repaired = good + '# confirmed\n';
+  const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+  const original = native.invokeAgentHeadless;
+  await withManagedCompact('完成设计和开发，指定文件标题均为 OriginValue。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, run, events }) => {
+    const runDir = path.resolve(root, manifest.report_dir);
+    const capture = () => captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
+    const completion = () => readWorkUnitCompletion(root, manifest.feature, manifest.run_id);
+    const requireTarget = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
+    const check = (next: Awaited<ReturnType<SessionStep>>, phase: string) => {
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const issued = readSessionExecution(runDir, (next.request as { path: string }).path)!;
+      assert.equal(issued.request.context.phase, phase, issued.request.context.instruction);
+      return issued;
+    };
+    const requestPath = (next: Awaited<ReturnType<SessionStep>>) => (next.request as { path: string }).path;
+    const assertCounterexampleDelivered = (next: Awaited<ReturnType<SessionStep>>) => {
+      assert.equal(completion()?.workUnitResults[0]?.status, 'counterexample');
+      const author = check(next, 'work-unit-author').request;
+      const material = author.context.workInput?.material.segments.at(-1) as { feedback: WorkUnitEvidenceResult[] };
+      const feedback = material.feedback[0];
+      assert.equal(feedback.status, 'counterexample');
+      assert.match(feedback.actual, /BadValue/);
+      assert(feedback.evidence.includes(target + '#L1'), JSON.stringify(feedback));
+      assert.match(author.context.instruction ?? '', /BadValue/);
+      assert((author.context.instruction ?? '').includes(target + '#L1'));
+    };
+    const checks: string[] = [];
+    let authors = 0;
+    const answer = (issued: NonNullable<ReturnType<typeof readExecutionRequestOriginal>>) => {
+      const { phase } = issued.request.context;
+      let reply: object;
+      if (phase === 'work-unit-author') {
+        assert(targets.every(file => issued.request.write_boundary?.domains.some(domain => domain.path === file && domain.match === 'exact')));
+        authors++;
+        if (authors === 1) {
+          if (mode === 'negative') write(root, target, bad);
+          if (!fs.existsSync(path.join(root, target))) write(root, target, good);
+        } else write(root, target, mode === 'new' ? repaired : good);
+        reply = {};
+      } else {
+        assert.equal(phase, 'work-unit-verifier');
+        const actual = requireTarget(target);
+        const valid = actual.includes('OriginValue');
+        if (pair) assert.equal(requireTarget('src/title.ts'), good);
+        const signed = issued.request.context.workInput?.material.segments.at(-1) as { candidate_sha256: string };
+        checks.push(signed.candidate_sha256);
+        const evidence = pair && checks.length === 1 ? ['src/title.ts#L1'] : [target + '#L1', ...(pair ? ['src/title.ts#L1'] : [])];
+        reply = { results: [{ expectation: 0, status: valid ? 'satisfied' : 'counterexample',
+          actual: valid ? '各指定文件标题为 OriginValue' : '指定文件实为 BadValue，所需 OriginValue', evidence,
+          ...(!valid ? { author_action: true } : {}) }] };
+      }
+      const id = 'fixture-' + issued.request.invoke_id;
+      const details = JSON.stringify(reply);
+      const raw = JSON.stringify({ type: 'result', subtype: 'success', result: details, session_id: id }) + '\n';
+      fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+      return { id, raw, details };
+    };
+    native.invokeAgentHeadless = async (plan, _cwd, options) => {
+      const issued = readExecutionRequestOriginal(runDir)!;
+      options?.beforeSpawn?.();
+      const { raw, id } = answer(issued);
+      return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: id, completion_observed: true };
+    };
+    try {
+      let next = await run({});
+      const execute = async (phase: string) => {
+        check(next, phase);
+        const handback = await run({ action: 'execute', requestPath: requestPath(next), adapter: 'codeagent' });
+        assert.equal(handback.status, 'passed', JSON.stringify(handback));
+      };
+      const reportAuthor = async () => {
+        const issued = check(next, 'work-unit-author');
+        const { details } = answer(issued);
+        fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase: 'work-unit-author',
+          invoke_id: issued.request.invoke_id, completion_observed: true, exit_code: 0 }) + '\n');
+        const handback = await run({ requestPath: requestPath(next), report: { status: 'passed', phase: 'work-unit-author', details } });
+        next = handback.type === 'phase_execute_request' || handback.type === 'goal_session_result' ? handback : await run({});
+      };
+      for (const phase of [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE]) {
+        const issued = check(next, phase);
+        const details = JSON.stringify(phase === REQUEST_EXPECTATIONS_PHASE ? { interpretations: [],
+          items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref, initial_state: '读取文件前',
+            action: '读取指定文件', expected_result: '标题均为 OriginValue', close_condition: '各目标标题均为 OriginValue' }] }
+          : { ownership: [], findings: [] });
+        const id = 'fixture-independent-design';
+        write(runDir, path.posix.join(path.posix.dirname(issued.reference.path), 'agent-events.jsonl'),
+          JSON.stringify({ type: 'result', subtype: 'success', session_id: id, result: details }) + '\n');
+        fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase,
+          invoke_id: issued.request.invoke_id, completion_observed: true, readonly_enforced: true, exit_code: 0 }) + '\n');
+        const handback = await run({ requestPath: requestPath(next), report: { status: 'passed', phase, details } });
+        next = handback.type === 'phase_execute_request' ? handback : await run({});
+      }
+      await reportAuthor();
+      await execute('work-unit-verifier');
+      const first = capture();
+      if (mode === 'restore' || mode === 'new') {
+        write(root, target, bad);
+        const changed = capture();
+        next = await run({});
+        assert.notEqual(changed, first, JSON.stringify({ first, changed, next, contents: requireTarget(target) }));
+        await execute('work-unit-verifier');
+        next = await run({});
+        assertCounterexampleDelivered(next);
+        await reportAuthor();
+        if (mode === 'new') {
+          assert.notEqual(capture(), first);
+          await execute('work-unit-verifier');
+          next = await run({});
+          assert.deepEqual(checks, [first, changed, capture()]);
+        } else {
+          assert.equal(capture(), first);
+          assert.deepEqual(checks, [first, changed], 'restored bytes reuse the original valid judgment');
+        }
+      } else if (mode === 'negative') {
+        next = await run({});
+        assertCounterexampleDelivered(next);
+        return;
+      } else next = await run({});
+      assert.equal(next.type, 'goal_session_result', JSON.stringify(next));
+      assert.equal((next.result as { status: string }).status, 'completed');
+      const final = completion();
+      assert.equal(final?.completionEligible, true);
+      const delivered = capture();
+      assert.equal(final?.candidateSha256, delivered);
+      assert.equal(requireTarget(target), mode === 'new' ? repaired : good);
+      if (mode === 'positive' && target !== 'collect_docs.py') assert.deepEqual(authorChanges(root, events() as GoalRunEvent[]), []);
+      assert(!events().some(event => event.type === 'harness_start'), 'static source evidence is not a tool execution');
+      assert(events().some(event => event.type === 'work_unit_evidence' && event.candidate_sha256 === delivered
+        && final?.workUnitResults[0].evidence.includes(event.original.path)), 'current completion cites a published verdict on the delivered bytes');
+      if (mode === 'restore' || mode === 'new') return;
+      const originalLedger = fs.readFileSync(path.join(runDir, 'events.jsonl'));
+      const materials = [path.resolve(root, initialDesignRequestOptions(root, frameworkRoot, manifest).requestFile),
+        componentBlueprintPath(root, manifest.feature)].map(file => ({ file, bytes: fs.readFileSync(file) }));
+      write(root, target, bad);
+      const stale = projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest });
+      const queried = await run({});
+      assert.equal(stale.complete, false, JSON.stringify({ stale, delivered, now: capture(), queried }));
+      assert.equal(completion()?.completionEligible, false);
+      assert.equal((queried.result as { status: string }).status, 'fused');
+      assert(fs.readFileSync(path.join(runDir, 'events.jsonl')).equals(originalLedger));
+      for (const { file, bytes } of materials) assert(fs.readFileSync(file).equals(bytes), file);
+      fs.unlinkSync(path.join(root, target));
+      assert.notEqual(capture(), delivered);
+      write(root, target, good);
+      assert.equal(capture(), delivered);
+      assert.equal(completion()?.completionEligible, true);
+    } finally { native.invokeAgentHeadless = original; }
+  }, { execute: true, candidateTargets: targets, setupCandidate: root => {
+    write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'CandidateFixture',
+      project_profile: { name: 'generic' }, features_dir: 'doc/features', architecture: {
+        outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'forbid' }],
+        module_inner_layers: ['shared', 'data', 'domain', 'presentation'], inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
+      } }));
+    if (!pair) fs.rmSync(path.join(root, 'src'), { recursive: true });
+    else write(root, 'src/title.ts', good);
+    if (target !== 'collect_docs.py') write(root, target, good);
+    if (git) {
+      const initialized = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
+      assert.equal(initialized.status, 0, initialized.stderr);
+    }
+  } });
+}
+
 const cases = [
+  { name: '已签发根文件在交回后变化，新反例回原作者，恢复原字节复用有效旧判', run: () => signedProductDelivery('restore') },
+  { name: '已签发根文件在交回后变化，返修产生不同字节必须复验', run: () => signedProductDelivery('new', true) },
+  { name: '已签发根文件首版静态满足与交付后查询、删除及恢复', run: () => signedProductDelivery('positive') },
+  { name: '已签发根文件首版反例须正式送达原作者', run: () => signedProductDelivery('negative') },
+  { name: '交付判词只引用产品目录文件，查询时根文件换版仍须报告失效', run: () => signedProductDelivery('query') },
+  { name: '已签发新建根文件在普通 Git 工程可引用', run: () => signedProductDelivery('positive', true, 'collect_docs.py') },
+  { name: '明确交付的根测试文件按产品判定，跳过实际测试', run: () => signedProductDelivery('positive', false, 'contract.test.ts') },
   { name: 'CodeAgent-shaped attended short delivery completes from independent expectations to current candidate', run: () => codeAgentCompactDelivery('session') },
   { name: 'CodeAgent-shaped attended verifier write rejects its handback and supplies no completion evidence', run: () => codeAgentCompactDelivery('session', true) },
   { name: 'CodeAgent-shaped detached short delivery reuses the signed invocation and archived clean snapshots', run: () => codeAgentCompactDelivery('process') },
