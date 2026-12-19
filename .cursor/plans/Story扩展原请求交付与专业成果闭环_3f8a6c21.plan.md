@@ -24,13 +24,13 @@ todos:
     status: completed
   - id: b3-review-and-handback
     content: 第三批（反馈3）接通整稿独立审读、原作者复验及 N1 依据问题交回，直接和 Goal 入口恢复原任务与有效授权，验证13–18和首次外写顺序。
-    status: in_progress
+    status: completed
   - id: public-contract
     content: 按实际接线更新公开接入文档、OpenSpec现行规格、官方样例与相关测试，保留既有插件管理及原生工程结果消费。
-    status: in_progress
+    status: completed
   - id: maison-candidate
     content: 完成Maison正式全量、同ZIP校验和consumer lifecycle smoke，提供可安装候选、样例及模拟联验依据。
-    status: pending
+    status: in_progress
   - id: paired-validation
     content: 配套DevOps使用同一受验ZIP在隔离宿主联验，记录实际模型、真实平台及独立golden结论、缺口，并在正式晋升前核实发布说明和计划完成条件。
     status: pending
