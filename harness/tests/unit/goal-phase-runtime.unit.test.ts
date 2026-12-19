@@ -91,8 +91,25 @@ const cases: Case[] = [                      {
         'executor or supervisor can construct management rebaseline');
     },
   },
-  {
-    name: 'saved feedback resumes both drivers once and stops under the original control conditions',
+  ...([
+    { name: 'attended repair resumes the original author', ownerKind: 'session', action: 'repair', limit: 1 },
+    { name: 'process repair preserves previous tool evidence and incidental writes', ownerKind: 'process', action: 'repair', limit: 1, refreshTools: true },
+    { name: 'process repair respects the excluded historical defect', ownerKind: 'process', action: 'repair', limit: 1, requirement: '本次不要修复历史遗留的埋点问题，只做银行搜索' },
+    { name: 'attended repair respects the original constrained request', ownerKind: 'session', action: 'repair', limit: 1, requirement: '搜索框只检查输入长度不超过20位' },
+    { name: 'unchanged evidence stops after bounded repair', ownerKind: 'process', action: 'no-progress', limit: 2 },
+    { name: 'authorization gap reaches the original owner', ownerKind: 'process', action: 'cannot', limit: 1 },
+    { name: 'authorization gap and attempted repair stop without progress', ownerKind: 'process', action: 'authorization-with-repair', limit: 3 },
+    { name: 'cancellation preserves the original work', ownerKind: 'process', action: 'cancel', limit: 0 },
+    { name: 'verification-only records the observed counterexample without construction', ownerKind: 'process', action: 'observe-only', limit: 0 },
+    { name: 'verification-only retains missing evidence without construction', ownerKind: 'process', action: 'observe-missing', limit: 0 },
+    // plan 0dad87e7 §5: a reworded or changed counterexample with the same promise status is not progress.
+    { name: 'changed observations do not reset the no-progress boundary', ownerKind: 'process', action: 'changed-observations', limit: 2 },
+    { name: 'declined authorization preserves the other repaired expectation', ownerKind: 'process', action: 'authorization-declined', limit: 1 },
+    { name: 'local derived design feedback remains with the original single-result author', ownerKind: 'process', action: 'local-design', limit: 2 },
+    { name: 'suffixed design reference retains the same authority boundary', ownerKind: 'process', action: 'suffixed-design', limit: 2 },
+    { name: 'changed design reference retains the original no-progress boundary', ownerKind: 'process', action: 'changed-design', limit: 2 },
+  ] as const).map(scenario => ({
+    name: `saved feedback: ${scenario.name}`,
     run: async () => {
       const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
       const saved = observations.readIndependentRequestExpectations;
@@ -106,25 +123,7 @@ const cases: Case[] = [                      {
       const frameworkRoot = path.resolve(__dirname, '../../..');
       const fakeNative = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
       const normalInvoke = fakeNative.invokeAgentHeadless;
-      const scenarios = [
-        { ownerKind: 'session', action: 'repair', limit: 1 },
-        { ownerKind: 'process', action: 'repair', limit: 1, refreshTools: true },
-        { ownerKind: 'process', action: 'repair', limit: 1, requirement: '本次不要修复历史遗留的埋点问题，只做银行搜索' },
-        { ownerKind: 'session', action: 'repair', limit: 1, requirement: '搜索框只检查输入长度不超过20位' },
-        { ownerKind: 'process', action: 'no-progress', limit: 2 },
-        { ownerKind: 'process', action: 'cannot', limit: 1 },
-        { ownerKind: 'process', action: 'authorization-with-repair', limit: 3 },
-        { ownerKind: 'process', action: 'cancel', limit: 0 },
-        { ownerKind: 'process', action: 'observe-only', limit: 0 },
-        { ownerKind: 'process', action: 'observe-missing', limit: 0 },
-        // plan 0dad87e7 §5: a reworded or changed counterexample with the same promise status is not progress.
-        { ownerKind: 'process', action: 'changed-observations', limit: 2 },
-        { ownerKind: 'process', action: 'authorization-declined', limit: 1 },
-        { ownerKind: 'process', action: 'local-design', limit: 2 },
-        { ownerKind: 'process', action: 'suffixed-design', limit: 2 },
-        { ownerKind: 'process', action: 'changed-design', limit: 2 },
-      ] as const;
-      try { for (const scenario of scenarios) {
+      try {
         const { ownerKind, action, limit } = scenario;
         const verifyOnly = action === 'observe-only' || action === 'observe-missing';
         scoped = action === 'authorization-declined' ? [expected, other] : [expected];
@@ -363,9 +362,9 @@ const cases: Case[] = [                      {
           clearFrameworkConfigCache();
           fs.rmSync(root, { recursive: true, force: true });
         }
-      } } finally { Object.assign(observations, { readIndependentRequestExpectations: saved, readIndependentDesignComparison: savedComparison }); }
+      } finally { Object.assign(observations, { readIndependentRequestExpectations: saved, readIndependentDesignComparison: savedComparison }); }
     },
-  },
+  })),
   {
     name: 'construction refreshes its derived blueprint review before the next independent consumer',
     run: async () => {
