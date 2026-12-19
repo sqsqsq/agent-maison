@@ -1035,7 +1035,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             return feedbackResult(input, next, 'needs_owner');
           }
           const ready = storyReadyReply(outcome.output);
-          if (!ready) return waiting(input, '本单作者尚未交回明确的成稿结果。', '按当前原请求继续完成正文并交回 ready。');
+          if (!ready) return waiting(input, '本单作者尚未交回明确的成稿结果。', '保留已完成实物，沿原请求补交唯一完整 ready 或 needs_owner JSON 对象；可在末尾唯一 JSON 围栏前附说明。');
           let draft: StoryDraft;
           try { draft = collectStoryDraft(scope, basis, ready, outcome.invokeId, publicationScratch(guard, outcome)); }
           catch (error) { return waiting(input, (error as Error).message, '按当前原请求补足实际正文、资源及引用后继续。'); }
@@ -1082,7 +1082,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             if (violation) return waiting(input, violation, '恢复被改动的当前受验原件并接回独立读者。', 'human');
             const verdict = parsePublicationVerdict(outcome.output, 'verifier');
             const evidence = publicationInvocationEvidence(root, DESIGN_PUBLICATION_VERIFIER, outcome, runtimeDir, true);
-            if (!verdict || !evidence) return waiting(input, '本单独立审读的实际身份、报告或业务结论不可核实。', '恢复准确独立调用和完整业务结论。');
+            if (!verdict || !evidence) return waiting(input, '本单独立审读的实际身份、报告或业务结论不可核实。', '保留现稿，恢复准确独立调用并交回唯一完整 status/findings JSON；可在末尾唯一 JSON 围栏前附说明。');
             const selectedReview = reviewKnowledge(input, knowledge.ability);
             if (currentBasis() !== basis || !currentStoryDraft(scope, basis, draft) || !selectedReview
               || storyReviewScope(root, draft, selectedReview, state.feedback).scope_sha256 !== material.scope_sha256) {

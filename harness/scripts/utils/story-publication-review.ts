@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { asRecord } from './component-blueprint-model';
+import { parseStoryReplyObject } from './story-publication-reply';
 import { realProjectPath } from './project-relative-path';
 import { stableStringify } from './evidence-bytes';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
@@ -58,8 +59,8 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 
 export function parsePublicationVerdict(output: string | undefined, role: 'author' | 'verifier'): PublicationVerdict | undefined {
   try {
-    const raw = asRecord(JSON.parse((output ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '')));
-    if (!raw || !['ready', 'needs_owner', 'waiting'].includes(String(raw.status))) return undefined;
+    const raw = parseStoryReplyObject(output);
+    if (!raw || (raw.status !== 'ready' && raw.status !== 'needs_owner' && raw.status !== 'waiting')) return undefined;
     // Only the independent reader can publish a pass or a pure evidence gap.
     if (role === 'author' && raw.status !== 'needs_owner') return undefined;
     if (!Array.isArray(raw.findings)) return undefined;
@@ -74,7 +75,7 @@ export function parsePublicationVerdict(output: string | undefined, role: 'autho
     if (raw.status === 'ready' && findings.length || raw.status !== 'ready' && !findings.length) return undefined;
     if (role === 'verifier' && raw.status === 'waiting' && findings.some(finding => finding.kind !== 'missing_evidence')) return undefined;
     if (role === 'verifier' && raw.status === 'needs_owner' && !findings.some(finding => finding.kind === 'counterexample')) return undefined;
-    return { status: raw.status as PublicationVerdict['status'], findings };
+    return { status: raw.status, findings };
   } catch { return undefined; }
 }
 
