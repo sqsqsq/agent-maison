@@ -545,7 +545,7 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   const { initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const { workUnitToolDir, workUnitToolCurrent } = require('./work-unit-tools') as typeof import('./work-unit-tools');
   const { loadAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
-  const { captureWorkUnitCandidate } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+  const { captureWorkUnitCandidate, readCurrentWorkUnitTools } = require('./work-unit-completion') as typeof import('./work-unit-completion');
   const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
   const origin = originalDeliveryForManifest(projectRoot, manifest);
   if (!origin || path.resolve(projectRoot, initialDesignRequestOptions(projectRoot, frameworkRoot, origin).requestFile) !== path.resolve(projectRoot, originFile)
@@ -571,16 +571,28 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
     : subject.selection?.test_plan && path.resolve(projectRoot, subject.selection.test_plan));
   const devicePlan = selectedPlan ? subject.inputs?.find(file => /^[a-f0-9]{64}$/.test(file.sha256)
     && path.relative(selectedPlan, path.resolve(projectRoot, file.path)) === '') : undefined;
+  const observation = subject.selection?.observe;
+  if (observation !== undefined) {
+    const { initialDesignVerificationOnly } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    const { workUnitSelectionProblems } = require('./work-unit-tools') as typeof import('./work-unit-tools');
+    const authorId = invokeId.replace(/-self-\d+$/u, '');
+    if (operation !== 'testing' || manifest.delivery_origin || initialDesignVerificationOnly(origin) || subject.installed_target || subject.source_install_target
+      || authorId === invokeId || !events.some(event => event.type === 'agent_invoke_end' && event.phase === 'work-unit-author' && event.invoke_id === authorId)
+      || workUnitSelectionProblems(projectRoot, subject.selection!, frameworkRoot).length) throw new Error('缺少普通交付负责人受管观察签发。');
+  }
   const normalize = (files: string[]) => [...new Set(files.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, '受管专项文件')).split(path.sep).join('/')))].sort();
   const testingInputs = operation === 'testing' ? subject.execution_inputs?.sha256 : undefined;
-  const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
+  const currentTools = observation ? readCurrentWorkUnitTools(projectRoot, feature, runId, events, candidate) : undefined;
+  const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && (event.candidate_sha256 === candidate
+    || currentTools?.some(tool => tool.invoke_id === event.invoke_id))
     && event.work_unit_tool_result?.operation === 'compile' && event.work_unit_tool_result.successful
     && event.work_unit_tool_result.binding?.artifacts?.length
     && (!testingInputs || event.work_unit_tool_result.binding.execution_sha256 === testingInputs)
     && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
   const compile = currentCompile?.work_unit_tool_result?.evidence.find(file => path.basename(file.path) === 'compile-report.json');
+  const priorTesting = currentTools?.filter(tool => tool.operation === 'testing');
   return { feature, origin, changeUnitFeature: manifest.delivery_origin ? manifest.feature : undefined, targets: normalize(subject.targets), installedTarget: subject.installed_target,
-    tests: normalize(subject.tests), devicePlan, sourceInstallTarget: subject.source_install_target,
+    tests: normalize(subject.tests), devicePlan, observation, priorTesting, sourceInstallTarget: subject.source_install_target,
     ...(compile ? { compileReport: path.resolve(projectRoot, compile.path) } : {}) };
 }
 

@@ -3,6 +3,7 @@ import * as path from 'path';
 import {
   BlueprintIssue,
   BlueprintRecord,
+  BLUEPRINT_SCHEMA,
   asRecord,
   asRecords,
   asStrings,
@@ -14,14 +15,7 @@ import {
 import { validateLiteSchema } from './lite-json-schema';
 import { isChangedView } from './blueprint-views';
 
-const TRIGGER_CONDITIONS = [
-  'persistent_or_remote_ui',
-  'multiple_consumers',
-  'background_system_external_scheduled_write',
-  'cold_start_resume_mount_account_switch',
-  'user_mutation_refreshes_other_consumers',
-  'cache_sync_freshness_consistency_process_recreation',
-] as const;
+const TRIGGER_CONDITIONS = BLUEPRINT_SCHEMA.$defs.runtimeFlowTriggerAssessment.required as readonly string[];
 
 const LIFECYCLE_EVENTS = [
   'cold_start',

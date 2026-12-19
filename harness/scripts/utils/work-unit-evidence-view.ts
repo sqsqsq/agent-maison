@@ -57,6 +57,7 @@ const pathGuide = '路径以项目根为起点，缩进按上级目录拼接。'
 
 function executionState(tool: WorkUnitToolObservation): string {
   if (tool.pending) return '待工具交回';
+  if (tool.observation_only) return tool.observation_complete ? '观察已取得' : '观察部分执行或受阻';
   if (!tool.executed) return '无可采信的执行';
   if (tool.successful) return tool.operation === 'testing' ? '执行原件已交回' : '执行通过';
   return tool.conclusive_failure ? '实跑失败' : '已执行，结论不完整';
@@ -65,11 +66,14 @@ function executionState(tool: WorkUnitToolObservation): string {
 interface DeviceCaseDetails {
   request_device_case?: { tc_id: string };
   request_device_case_source?: { original?: string };
+  request_device_observation_segment?: { id: string; from: string; original: string; unknown_step?: number; unexecuted?: number[] };
   request_device_screen_facts?: {
     last_action?: { step: number; operation: string };
     before?: string[];
     after?: string[];
     comparison?: { changes: string[]; screenshot_identical?: boolean | null };
+    before_preview?: string[];
+    after_preview?: string[];
   };
 }
 
@@ -157,11 +161,12 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
   if (!reportPath) return [];
   const report = read<{ checks: CheckResult[] }>(boundFile(reportPath, signed));
   const cases = (report?.checks ?? []).flatMap((check, checkIndex) => {
-    if (check.id !== 'request_device_native') return [];
+    const observing = tool.observation_only && check.id === 'request_device_observation_segment';
+    if (!observing && check.id !== 'request_device_native') return [];
     const details = check.structured as DeviceCaseDetails | undefined;
-    const id = details?.request_device_case?.tc_id;
+    const id = observing ? details?.request_device_observation_segment?.id : details?.request_device_case?.tc_id;
     if (!id) return [];
-    const original = details.request_device_case_source?.original;
+    const original = observing ? details?.request_device_observation_segment?.original : details?.request_device_case_source?.original;
     const affected = new Set(check.affected_files ?? []);
     const native = original && affected.has(original) ? read<CaseResultV1>(boundFile(original, registered)) : undefined;
     if (!original || native?.id !== id || !Array.isArray(native.steps)) {
@@ -176,10 +181,10 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
       ? `${file}#/steps/${step.index}` : `第 ${step.index + 1} 步（定位未核实）`;
     const last = steps.filter(step => step.device_session === true && ['passed', 'failed'].includes(step.outcome.status)).at(-1);
     const relative = (file: string, observation = true) => {
-      if (last && check.status === 'PASS') remaining.delete(file);
+      if (observing || last && check.status === 'PASS') remaining.delete(file);
       return path.relative(directory, file) + (observation ? ' *' : '');
     };
-    const screen = details.request_device_screen_facts;
+    const screen = details?.request_device_screen_facts;
     const action = screen?.last_action;
     const actionStep = action && steps.find(step => step.index + 1 === action.step);
     const actionState = actionStep?.outcome.status === 'failed' ? '失败'
@@ -202,6 +207,21 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
     }));
     const comparison = deviceComparison(screen?.comparison, before, after);
     const endsAfterAction = last === actionStep && last?.outcome.status === 'passed';
+    if (observing) {
+      const segment = details?.request_device_observation_segment;
+      const preview = after.some(file => file.endsWith('ui-dump.json')) ? screen?.after_preview ?? [] : [];
+      const beforePreview = !preview.length && before.some(file => file.endsWith('ui-dump.json')) ? screen?.before_preview ?? [] : [];
+      // The segment index and report identify the full raw inventory on demand.
+      for (const file of affected) remaining.delete(file);
+      return [`现场观察 ${segment?.from} 原件目录 ${directory}/`, `实际步骤 ${relative(original)}`,
+        ...steps.map(step => `${stepRef(step)} ${observationLabel(step)}`),
+        ...(segment?.unknown_step ? [`第 ${segment.unknown_step} 步动作效果未知`] : []),
+        ...(segment?.unexecuted?.length ? [`未执行 ${segment.unexecuted.join('、')}`] : []),
+        ...(before.length ? [picture('本段操作前', before)] : []), picture('实际末屏', after),
+        ...(beforePreview.length ? [`前屏可见文字（短摘） ${beforePreview.join('；')}`] : []),
+        ...(preview.length ? [`末屏可见文字（短摘） ${preview.join('；')}`] : []),
+        ...(comparison ? [`前后对照 ${comparison}`] : []), '观察位置仅证明实际采集时点；跨调用不能拼成一次动作的因果证据。'];
+    }
     return [
       `${id} 原件目录 ${directory}/`,
       `步骤原件 ${relative(original)}`,
@@ -215,7 +235,8 @@ function renderDeviceCaseLocations(projectRoot: string, tool: WorkUnitToolObserv
       ...(comparison ? [`两屏对照 ${comparison}。详见 #/checks/${checkIndex}`] : []),
     ];
   });
-  return cases.length ? [`设备用例索引 ${reportPath}。文件名相对于各例目录，#/checks 指设备报告，完整对照见对应检查下 /structured/request_device_screen_facts/comparison。每个 #/steps/… 分别接到同例 case-result.json 路径后引用。用前屏判满足时，同时引用同用例画面和对应实跑步骤（case-result.json#/steps/N），前屏也可直接报告可见反例。画面只证明采集时的状态，判断变化需能区分前后。未执行动作或未采集时点仍需另证。`, ...cases] : [];
+  return cases.length ? [tool.observation_only ? `现场观察索引 ${reportPath}。文件名相对于本段目录。引用 observation-result.json#/steps/N 或同段已登记图、树和文字。观察不计测试成绩。`
+    : `设备用例索引 ${reportPath}。文件名相对于各例目录，#/checks 指设备报告，完整对照见对应检查下 /structured/request_device_screen_facts/comparison。每个 #/steps/… 分别接到同例 case-result.json 路径后引用。用前屏判满足时，同时引用同用例画面和对应实跑步骤（case-result.json#/steps/N），前屏也可直接报告可见反例。画面只证明采集时的状态，判断变化需能区分前后。未执行动作或未采集时点仍需另证。`, ...cases] : [];
 }
 
 export function renderToolEvidence(tools: readonly WorkUnitToolObservation[], projectRoot?: string): string {

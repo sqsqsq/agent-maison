@@ -7,6 +7,29 @@ import * as crypto from 'crypto';
 import { inflateRawSync } from 'node:zlib';
 import { resolveHdcExecutableSync, runHdcRaw } from './hdc-runner';
 
+/** Native installation generation includes both timestamps and the full module inventory. */
+export function installedDeploymentGeneration(output: string, bundle: string, expectedModule?: string): string | undefined {
+  try {
+    const data = JSON.parse(output.slice(output.indexOf('{'), output.lastIndexOf('}') + 1));
+    if ((data.name ?? data.bundleName) !== bundle) return;
+    const install = data.installTime ?? data.firstInstallTime, update = data.updateTime ?? data.lastUpdateTime;
+    const time = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+      || typeof value === 'string' && /^\d{10,16}$/u.test(value);
+    const modules = data.hapModuleInfos as Array<{ name: string; hapPath: string }>;
+    if (!time(install) || !time(update) || !Array.isArray(modules) || !modules.length
+      || !modules.every(module => typeof module.name === 'string' && !!module.name && typeof module.hapPath === 'string'
+        && /^\/(?:data|system|vendor|product)\/[A-Za-z0-9_./-]+\.hap$/.test(module.hapPath) && !module.hapPath.split('/').includes('..'))
+      || new Set(modules.map(module => module.name)).size !== modules.length
+      || expectedModule && !modules.some(module => module.name === expectedModule)) return;
+    return crypto.createHash('sha256').update(JSON.stringify([bundle, String(install), String(update), data.versionCode ?? null,
+      modules.map(module => [module.name, module.hapPath]).sort()])).digest('hex');
+  } catch { return; }
+}
+
+export interface InstalledDeploymentProof {
+  device: string; bundle: string; module: string; hap_sha256: string; before: string; after: string;
+}
+
 /** Read the package/module from the HAP itself. AppScope alone does not identify the bytes being installed. */
 export function readHapModuleIdentity(file: string): { bundle: string; module: string } | undefined {
   try {
@@ -47,26 +70,52 @@ export function readHapModuleIdentity(file: string): { bundle: string; module: s
   } catch { return undefined; }
 }
 
-/** Read the installed HAP bytes; bundle version or a local build is insufficient for reuse. */
-export function probeInstalledHaps(bundleName: string, device: string | null): Array<{ name: string; path: string; sha256: string }> | null {
-  if (!device || !/^[A-Za-z0-9_.]+$/.test(bundleName)) return null;
+type InstalledHap = { name: string; path: string; sha256: string };
+export interface InstalledObservationSample {
+  haps: InstalledHap[] | null;
+  generation?: string;
+  /** A denied exact-read identity in this invocation only, scoped to the current generation and module path. */
+  denied?: string;
+}
+
+function sampleInstalledHaps(bundleName: string, device: string | null, expectedModule?: string,
+  observation = false, previousDenial?: string): InstalledObservationSample {
+  if (!device || !/^[A-Za-z0-9_.]+$/.test(bundleName)) return { haps: null };
   try {
     const exe = resolveHdcExecutableSync();
     const dump = runHdcRaw(exe, ['-t', device, 'shell', 'bm', 'dump', '-n', bundleName], { timeout: 5000 });
-    if (dump.status !== 0) return null;
+    if (dump.status !== 0) return { haps: null };
     const output = String(dump.stdout ?? '').trim();
-    const data = JSON.parse(output.slice(output.indexOf('{'))) as { name?: string; bundleName?: string; hapModuleInfos?: Array<{ name?: string; hapPath?: string }> };
-    if ((data.name ?? data.bundleName) !== bundleName || !data.hapModuleInfos?.length) return null;
-    const inputs: Array<{ name: string; path: string; sha256: string }> = [];
-    for (const module of data.hapModuleInfos) {
-      if (!module.name || !module.hapPath || !/^\/(?:data|system|vendor|product)\/[A-Za-z0-9_./-]+\.hap$/.test(module.hapPath) || module.hapPath.split('/').includes('..')) return null;
+    const data = JSON.parse(output.slice(output.indexOf('{'), observation ? output.lastIndexOf('}') + 1 : undefined)) as { name?: string; bundleName?: string; hapModuleInfos?: Array<{ name?: string; hapPath?: string }> };
+    if ((data.name ?? data.bundleName) !== bundleName || !data.hapModuleInfos?.length) return { haps: null };
+    const inputs: InstalledHap[] = [];
+    const modules = expectedModule === undefined ? data.hapModuleInfos : data.hapModuleInfos.filter(module => module.name === expectedModule);
+    if (expectedModule !== undefined && modules.length !== 1) return { haps: null };
+    const generation = observation ? installedDeploymentGeneration(output, bundleName, expectedModule) : undefined;
+    for (const module of modules) {
+      if (!module.name || !module.hapPath || !/^\/(?:data|system|vendor|product)\/[A-Za-z0-9_./-]+\.hap$/.test(module.hapPath) || module.hapPath.split('/').includes('..')) return { haps: null };
+      const denial = generation && JSON.stringify([device, bundleName, module.name, module.hapPath, generation]);
+      if (denial && denial === previousDenial) return { haps: null, generation, denied: denial };
       const read = runHdcRaw(exe, ['-t', device, 'shell', 'sha256sum', module.hapPath], { timeout: 5000 });
       const hash = /^([a-fA-F0-9]{64})\s+/.exec(String(read.stdout ?? ''))?.[1];
-      if (read.status !== 0 || !hash) return null;
+      if (read.status !== 0 || !hash) {
+        const permissionDenied = denial && /permission denied|operation not permitted/i.test(`${read.stdout ?? ''}\n${read.stderr ?? ''}`);
+        return { haps: null, generation, ...(permissionDenied ? { denied: denial } : {}) };
+      }
       inputs.push({ name: module.name, path: module.hapPath, sha256: hash.toLowerCase() });
     }
-    return inputs;
-  } catch { return null; }
+    return { haps: inputs, generation };
+  } catch { return { haps: null }; }
+}
+
+/** Read the installed HAP bytes; bundle version or a local build is insufficient for reuse. */
+export function probeInstalledHaps(bundleName: string, device: string | null, expectedModule?: string): InstalledHap[] | null {
+  return sampleInstalledHaps(bundleName, device, expectedModule).haps;
+}
+
+/** One current metadata query supplies both the exact module and the deployment generation. */
+export function probeObservationInstallation(bundleName: string, device: string | null, module: string, previousDenial?: string): InstalledObservationSample {
+  return sampleInstalledHaps(bundleName, device, module, true, previousDenial);
 }
 
 export function installedHapDigest(inputs: ReturnType<typeof probeInstalledHaps>): string | null {

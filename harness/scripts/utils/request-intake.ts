@@ -241,9 +241,10 @@ export function isProductTarget(root: string, frameworkRoot: string, file: strin
     || isInsideProjectRoot(featuresDirPath(root), abs) || /^(?:\.cursor|\.codex|\.claude|\.cac|\.opencode)\//.test(rel)) return false;
   if (/^doc\/(?:reports|runs)\//.test(rel)) return false;
   const config = loadFrameworkConfig(root);
+  if (explicit.includes(rel)) return native.productTarget(root, frameworkRoot, file, [], true);
   const roots = config.architecture.outer_layers.map(layer => layer.id);
   for (const card of projectImplementationModules(root)) if (card.package_path) roots.push(card.package_path);
-  return native.productTarget(root, frameworkRoot, file, roots, explicit.includes(rel));
+  return native.productTarget(root, frameworkRoot, file, roots, false);
 }
 
 /** Reconstruct only from this worktree's complete raw HEAD reflog. */

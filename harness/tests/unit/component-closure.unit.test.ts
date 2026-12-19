@@ -33,6 +33,7 @@ import { deriveComponentClosureObligations } from '../../scripts/utils/component
 import { reconcileChangeUnitBlueprintRefs, acceptChangeUnitDecomposition, deriveDesignPreparationReadiness } from '../../scripts/utils/change-unit-design-preparation';
 import { readChangeUnitDesignOwnership, validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
 import { deriveBlueprintDesignObligations } from '../../scripts/utils/component-blueprint-obligations';
+import { APP_LENS_QUESTIONS } from '../../scripts/utils/blueprint-views';
 import { assembleKnowledge, renderKnowledge } from '../../scripts/utils/knowledge-context';
 import { blueprintRefAddress, type ChangeUnitArtifact } from '../../scripts/utils/change-unit-model';
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
@@ -413,6 +414,11 @@ export function runAll(): UnitCaseResult[] {
       const details = issues.map(issue => issue.message).join('\n');
       assert(details.includes('contract:unreachable-contract') && details.includes('view:logical/node:new-dependency') && details.includes('source:requirement:new-source'), details);
       const rows = deriveBlueprintDesignObligations({ blueprint: { ...loaded, blueprint }, currentUnits: units.map(changeUnit => ({ changeUnit })) });
+      const lens = asRecord(blueprint.app_lens)!;
+      const questions = rows.filter(row => row.kind === 'app_lens_current_fact');
+      assert(questions.map(row => row.obligation_id).join() === APP_LENS_QUESTIONS.map(key => `obligation:app-lens:${key}`).join(), 'App lens fact identities or order changed');
+      assert(questions.every(row => row.mapping_kind === 'fact' && row.evidence_level === 'fact' && row.mapping_id
+        && row.source_refs.join() === asStrings(asRecord(lens[row.mapping_id])?.evidence_refs).join()), 'App lens facts lost their original source references');
       assert(rows.some(row => row.kind === 'blueprint_target_node' && row.blueprint_refs.includes('view:logical/node:new-dependency') && !row.owner_hint_change_unit_ids.length),
         'a changed dependency needs an explicit owner even when no CU selects it yet');
       dependency.target_state = dependency.current_state;

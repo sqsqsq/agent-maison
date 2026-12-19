@@ -19,13 +19,9 @@ export const BLUEPRINT_ARTIFACT = 'component-blueprint@1' as const;
 export const VIEW_IDS = ['logical', 'runtime', 'development', 'deployment', 'scenarios'] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
-export const DISPOSITIONS = [
-  'answered_with_evidence',
-  'decided_with_authority',
-  'open_decision',
-  'blocker',
-  'not_applicable',
-] as const;
+export const DISPOSITIONS = BLUEPRINT_SCHEMA.$defs.designDisposition.enum as readonly [
+  'answered_with_evidence', 'decided_with_authority', 'open_decision', 'blocker', 'not_applicable',
+];
 
 export const BLUEPRINT_TARGET_KINDS = [
   'blueprint',

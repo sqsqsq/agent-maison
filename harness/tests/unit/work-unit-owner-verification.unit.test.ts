@@ -60,6 +60,24 @@ function recordDeviceCases(fixture: ReturnType<typeof runWorkUnitFixture>, opera
   return fixture.tools.get(invokeId)!;
 }
 
+function recordObservation(fixture: ReturnType<typeof runWorkUnitFixture>, operation: WorkUnitToolOperation, invokeId: string, visibleState = 'Visible state') {
+  const id = 'observation';
+  const native = { id, from: operation.observe!.from, steps: [] };
+  const state = createHash('sha256').update(visibleState).digest('hex');
+  recordFixtureTool(fixture, invokeId, 'testing', native, false, [sourceFile], undefined, {
+    selection: operation,
+    checks: file => {
+      const text = path.posix.join(path.posix.dirname(file), 'ui-texts.txt');
+      const tree = path.posix.join(path.posix.dirname(file), 'ui-dump.json');
+      return [{ id: 'request_device_observation_segment', status: 'WARN', affected_files: [file, text, tree],
+        structured: { request_device_observation_segment: { id, from: native.from, original: file,
+          comparable: true, before: state, after: state, selected_steps: operation.observe!.steps, steps: [] },
+          request_device_screen_facts: { before_step: 1, after: [text, tree], after_preview: ['title ' + visibleState] } } }];
+    },
+  }, { 'ui-texts.txt': `Text\t[0,0][100,100]\t${visibleState}\n`, 'ui-dump.json': JSON.stringify({ tree: { attributes: { text: visibleState } } }) });
+  return fixture.tools.get(invokeId)!;
+}
+
 function write(file: string, contents: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, contents);
@@ -75,7 +93,8 @@ async function exercise(body: (room: {
   acceptContinuation(source: RequestSource, impact?: number[] | 'unclassified'): void;
 }) => Promise<void>, answers: Array<{ reply: object | ((material: Record<string, unknown>) => object); handoff?: boolean; sourceAfter?: string }>,
 allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false,
-requestedTools: WorkUnitToolOperation['operation'][] = []) {
+requestedTools: WorkUnitToolOperation['operation'][] = [], allowObservation = false, observationStates?: string[],
+construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-owner-verification-')));
   const original = observations.readIndependentRequestExpectations;
   const originalComparison = observations.readIndependentDesignComparison;
@@ -90,17 +109,18 @@ requestedTools: WorkUnitToolOperation['operation'][] = []) {
     pendingUserSources: pending(), continuationImpacts: impacts } : undefined });
   try {
     write(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Owner fixture',
-      project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
-    write(path.join(projectRoot, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './src/main' }] }));
+      project_profile: { name: allowObservation ? 'hmos-app' : 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+    write(path.join(projectRoot, 'build-profile.json5'), JSON.stringify({ ...(allowObservation ? { app: { products: [{ name: 'phone' }] } } : {}), modules: [{ name: 'main', srcPath: './src/main' }] }));
     write(path.join(projectRoot, 'doc/request.md'), source);
     write(path.join(projectRoot, sourceFile), 'export const open = true;\nexport const save = true;\n');
     if (allowUt) for (const file of [utFile, blockedUtFile, alternateUtFile, mixedUtFile]) write(path.join(projectRoot, file), 'export const checksRecords = true;\n');
     const fixture = runWorkUnitFixture(projectRoot, 'owner-fixture', 'root-1');
     const events = () => loadAuthoritativeEvents(path.join(fixture.dir, 'events.jsonl'));
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
+    let observationsExecuted = 0;
     const run = () => runWorkUnitConstruction({
       projectRoot, frameworkRoot: resolveProbeFrameworkRoot(projectRoot), runDir: fixture.dir, feature: fixture.feature, runId: fixture.runId,
-      source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools,
+      source, design: '', writeScope: 'src', allowAuthor: !verifyOnly, allowRepair: !verifyOnly, verifyOnly, requestedTools, allowObservation,
       allowedTools: [...allowCompile ? ['compile' as const] : [], ...allowUt ? ['ut' as const] : [], ...allowTesting ? ['testing' as const] : []], history: events,
       emit: fixture.emit,
       invoke: async (label, prompt, material, previousSession) => {
@@ -146,13 +166,15 @@ requestedTools: WorkUnitToolOperation['operation'][] = []) {
           recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
           return fixture.tools.get(invokeId)!;
         }
-        if (allowTesting && tool.operation === 'testing') return recordDeviceCases(fixture, tool, invokeId);
+        if (allowTesting && tool.operation === 'testing') return tool.observe !== undefined
+          ? recordObservation(fixture, tool, invokeId, observationStates?.[observationsExecuted++]) : recordDeviceCases(fixture, tool, invokeId);
         assert(allowCompile && tool.operation === 'compile', 'the supplied source originals require no managed execution');
         const previous = [...fixture.tools.values()].find(item => item.operation === 'compile');
         if (previous) return previous;
         recordFixtureTool(fixture, invokeId, 'compile', 'compilation completed', true, [sourceFile]);
         return fixture.tools.get(invokeId)!;
       },
+      ...construction,
     });
     const current = () => readWorkUnitCompletion(projectRoot, fixture.feature, fixture.runId);
     const recordOldUt = (withFailure = false) => recordFixtureTool(fixture, 'older-ut', 'ut', {
@@ -173,6 +195,108 @@ requestedTools: WorkUnitToolOperation['operation'][] = []) {
 
 export function runAll() {
   return runUnitCasesAsync([{
+    name: 'three identical new observation requests return twice and pause without implicit delivery',
+    run: () => {
+      const selection = { tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }] };
+      return exercise(async ({ run, calls, events, current }) => {
+        const result = await run();
+        assert.equal(result.status, 'wait'); assert(result.noProgress, result.detail);
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-author', 'work-unit-author']);
+        assert(calls.slice(1).every(call => call.prompt.includes('Visible state') && call.prompt.includes('不计测试成绩')));
+        assert.equal(new Set(events().filter(event => event.type === 'harness_end' && event.work_unit_tool_result?.observation_only).map(event => event.invoke_id)).size, 3);
+        assert(!current()?.completionEligible);
+      }, [{ reply: selection }, { reply: selection }, { reply: selection }], false, false, false, true, [], true);
+    },
+  }, {
+    name: 'alternating previously seen observation combinations stops on the existing no-progress boundary',
+    run: () => {
+      const select = (seconds: number) => ({ tools: [{ operation: 'testing', observe: { from: 'current', steps: [{ wait: { seconds } }] } }] });
+      return exercise(async ({ run, calls, events }) => {
+        const result = await run();
+        assert.equal(result.status, 'wait'); assert(result.noProgress, result.detail);
+        assert.equal(calls.length, 4);
+        assert.equal(events().filter(event => event.type === 'harness_end' && event.work_unit_tool_result?.observation_only).length, 4);
+      }, [0, 1, 0, 1].map(seconds => ({ reply: select(seconds) })), false, false, false, true, [], true);
+    },
+  }, {
+    name: 'repeated combined observation and partial verification pauses only when actual observations and decisions stay unchanged',
+    async run() {
+      const selection = { tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }], verify: [0] };
+      for (const change of ['none', 'observation', 'decision', 'rejected-locator'] as const) {
+        const shouldPause = change === 'none' || change === 'rejected-locator';
+        const latestObservation = (material: Record<string, unknown>) => {
+          const selected = (material.owner_self_checks as WorkUnitToolObservation[]).find(tool => tool.observation_only)!;
+          const tree = selected.observations?.find(ref => ref.path.endsWith('ui-dump.json'));
+          assert(tree, 'each new observation reaches this verification');
+          return tree.path + '#/tree/attributes/text';
+        };
+        const verify = (changeDecision = false) => (material: Record<string, unknown>) => {
+          const reference = latestObservation(material);
+          const result = { ...satisfied(0), evidence: [change === 'rejected-locator' ? reference.replace('#/tree/attributes/text', '#/tree/attributes/missing') : reference] };
+          return { results: [changeDecision ? { ...result, status: 'missing_evidence', actual: '现在仍缺打开操作的实际依据。' } : result] };
+        };
+        const answers: Parameters<typeof exercise>[1] = [
+          { reply: selection }, { reply: verify() }, { reply: selection }, { reply: verify() }, { reply: selection }, { reply: verify(change === 'decision') },
+          ...(shouldPause ? [] : [{ reply: { deliver: false }, handoff: true }]),
+        ];
+        await exercise(async ({ run, calls, events, current }) => {
+          const outcome = await run();
+          assert.equal(outcome.status, shouldPause ? 'wait' : 'handoff', outcome.detail);
+          if (shouldPause) assert(outcome.noProgress, outcome.detail);
+          const observations = events().filter(event => event.type === 'harness_end' && event.work_unit_tool_result?.observation_only);
+          const judgments = events().filter(event => event.type === 'work_unit_evidence');
+          assert.equal(observations.length, 3, change);
+          assert.equal(judgments.length, 3, change);
+          const verifierCalls = calls.filter(call => call.label === 'work-unit-verifier');
+          assert.equal(verifierCalls.length, 3, change);
+          const refs = verifierCalls.map(call => latestObservation(call.material));
+          assert.equal(new Set(refs).size, 3, 'different original locations still go to independent verification');
+          const authorCalls = calls.filter(call => call.label === 'work-unit-author');
+          assert.deepEqual(authorCalls.map(call => call.material.no_progress), shouldPause ? [0, 0, 1] : [0, 0, 1, 0]);
+          const result = current()?.workUnitResults.find(item => item.expectation_number === 0);
+          assert.equal(result?.status, change === 'decision' || change === 'rejected-locator' ? 'missing_evidence' : 'satisfied');
+          if (change === 'rejected-locator') assert(Object.values(current()?.judgmentIssues ?? {}).flat().some(issue => issue.includes(refs.at(-1)!.split('#')[0])));
+          else assert(result?.evidence.includes(refs.at(-1)!), 'the last independent verdict keeps the actual third observation');
+        }, answers, false, false, false, true, [], true,
+        change === 'observation' ? ['Visible state', 'Visible state', 'New visible state'] : undefined);
+      }
+    },
+  }, {
+    name: 'observation combined with compile returns both to the owner before an explicit independent request',
+    run: () => {
+      const selection = { tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }, { operation: 'compile' }] };
+      return exercise(async ({ run, calls, events, current }) => {
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-author', 'work-unit-verifier']);
+        const handback = calls[1].material.self_checks as WorkUnitToolObservation[];
+        assert.deepEqual(handback.map(tool => tool.operation), ['testing', 'compile']);
+        assert.equal(handback[0].observation_only, true); assert.equal(handback[0].successful, false);
+        assert.match(calls[1].prompt, /Visible state/);
+        assert.equal(events().filter(event => event.type === 'harness_end' && event.work_unit_tool_result?.observation_only).length, 1);
+        assert.match(calls[2].prompt, /Visible state/);
+        assert.equal((await run()).status, 'handoff');
+        const verdict = current()?.workUnitResults?.find(result => result.expectation_number === 0);
+        assert.equal(verdict?.status, 'satisfied', JSON.stringify(verdict));
+        assert(verdict?.evidence.some(file => file.includes('ui-dump.json#/tree/attributes/text')));
+        assert(!current()?.completionEligible);
+      }, [{ reply: selection }, { reply: { verify: [0] } }, { reply: material => {
+        const tree = (material.tools as WorkUnitToolObservation[]).find(tool => tool.observation_only)?.observations?.find(ref => ref.path.endsWith('ui-dump.json'));
+        assert(tree);
+        return { results: [{ ...satisfied(0), evidence: [tree.path + '#/tree/attributes/text'] }] };
+      }, handoff: true }, { reply: { deliver: false }, handoff: true }], true, false, false, true, [], true);
+    },
+  }, {
+    name: 'explicit observation delivery routes its new originals to whole independent verification immediately',
+    run: () => exercise(async ({ run, calls }) => {
+      assert.equal((await run()).status, 'handoff');
+      assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier']);
+      const offered = calls[1].material.tools as WorkUnitToolObservation[];
+      assert(offered.some(tool => tool.observation_only));
+      assert.match(calls[1].prompt, /Visible state/);
+      assert.match(calls[1].prompt, /当前候选尚缺必需实际检查：testing/);
+    }, [{ reply: { deliver: true, tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }] } },
+      { reply: { results: [satisfied(0), satisfied(1)] }, handoff: true }], false, false, false, true, ['testing'], true),
+  }, {
     name: 'a resumed partial check returns a grounded satisfaction and rejects cross-scope rows before final coverage',
     run: () => exercise(async ({ run, current, calls, events }) => {
       assert.equal((await run()).status, 'handoff');
@@ -466,6 +590,40 @@ export function runAll() {
       const [ut] = choice.material.tools as WorkUnitToolObservation[];
       assert(ut.executed && !ut.successful && ut.conclusive_failure);
     }, [{ reply: { tools: [] }, handoff: true }], false, true, true, true, ['ut', 'testing']),
+  }, {
+    name: 'an unavailable required UT remains a gap at the normal no-progress pause without offering impossible inputs',
+    run: () => {
+      const reason = '当前 profile 未提供可执行的请求级 UT 能力。';
+      return exercise(async ({ run, current, calls, events }) => {
+        const outcome = await run();
+        assert.equal(outcome.status, 'wait', outcome.detail);
+        assert.equal(outcome.noProgress, true, outcome.detail);
+        assert(outcome.detail.includes(reason), outcome.detail);
+        assert.equal(current()?.completionEligible, false);
+        assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['satisfied', 'satisfied']);
+        assert(calls.some(call => call.label === 'work-unit-verifier' && call.prompt.includes(reason)));
+        assert(calls.some(call => call.label === 'work-unit-author' && call.prompt.includes(reason)));
+        assert(calls.every(call => !/UT 尚缺 test_targets|最终 JSON 可用 test_targets|"operation":"ut"/.test(call.prompt)));
+        assert(!events().some(event => event.type === 'harness_start'));
+      }, Array.from({ length: 8 }, () => ({ reply: (material: Record<string, unknown>) => 'required_operations' in material
+        ? { results: [satisfied(0), satisfied(1)] } : { deliver: true } })),
+      false, false, false, false, ['ut'], false, undefined, { unavailableTools: { ut: reason } });
+    },
+  }, {
+    name: 'an unavailable UT preserves an already recorded conclusive failure on the same candidate',
+    run: () => exercise(async ({ run, calls, recordOldUt }) => {
+      recordOldUt(true);
+      assert.equal((await run()).status, 'handoff');
+      const [choice] = calls;
+      assert.deepEqual(choice.material.required_operations, ['ut', 'testing']);
+      assert.deepEqual(choice.material.available_operations, ['testing']);
+      assert.match(choice.prompt, /必需检查已实跑并有失败：ut/);
+      assert.match(choice.prompt, /older-ut[\s\S]*rejectsInvalidValue/);
+      assert.doesNotMatch(choice.prompt, /UT 尚缺 test_targets|"operation":"ut"/);
+      const [ut] = choice.material.tools as WorkUnitToolObservation[];
+      assert(ut.executed && !ut.successful && ut.conclusive_failure);
+    }, [{ reply: { tools: [] }, handoff: true }], false, true, true, true, ['ut', 'testing'], false, undefined,
+    { allowedTools: ['testing'], unavailableTools: { ut: '当前 profile 未提供可执行的请求级 UT 能力。' } }),
   }, {
     name: 'verification-only returns a newly rejected original and ends with the preserved counterexample when it is corrected',
     run: () => exercise(async ({ run, current, calls }) => {

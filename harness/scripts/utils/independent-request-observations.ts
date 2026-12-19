@@ -725,8 +725,9 @@ export function resolveIndependentDesignOwnership(count: number, blueprint: Blue
   });
 }
 
-export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentDesignComparison | undefined {
-  const expectations = readIndependentRequestExpectations(projectRoot, manifest);
+export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest,
+  currentExpectations?: IndependentRequestExpectations): IndependentDesignComparison | undefined {
+  const expectations = currentExpectations ?? readIndependentRequestExpectations(projectRoot, manifest);
   if (!expectations) return;
   try {
     const current = independentComparisonMaterial(projectRoot, manifest, expectations);

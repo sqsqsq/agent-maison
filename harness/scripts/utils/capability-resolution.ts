@@ -842,11 +842,12 @@ export function resolveRequestInputs(projectRoot: string, frameworkRoot: string,
   const phase = phaseContractIndex(loadFeatureContracts(frameworkRoot)).get(request.phase)!.phase;
   const inputContext = requestPhaseInputContext(request.request_sha256);
   const resolved: ResolvedPhaseInputs = { phase: request.phase, context: inputContext, values: {}, artifacts: {} };
-  const selected = phase.inputs.filter(input => request.inputs[input.id] !== undefined
+  const selected = phase.inputs.filter(input => !(request.managed_tool?.observation && ['cases', 'test_plan'].includes(input.id)) && (request.inputs[input.id] !== undefined
     || (request.phase === 'testing' && input.id === 'cases' && request.managed_tool?.devicePlan)
-    || (request.blueprint && input.sources.some(source => source.kind === 'derive' && ['derive.blueprint-acceptance', 'derive.blueprint-contracts'].includes(source.provider_id)))
+    || (request.blueprint && !(request.managed_tool?.observation && input.id === 'contracts')
+      && input.sources.some(source => source.kind === 'derive' && ['derive.blueprint-acceptance', 'derive.blueprint-contracts'].includes(source.provider_id)))
     || (request.targets.files.length > 0 && input.sources.some(source => source.kind === 'derive' && source.provider_id === 'derive.codebase'))
-    || (request.targets.tests.length > 0 && input.sources.some(source => source.kind === 'derive' && source.provider_id === 'derive.test-targets')));
+    || (request.targets.tests.length > 0 && input.sources.some(source => source.kind === 'derive' && source.provider_id === 'derive.test-targets'))));
   if (request.phase === 'review') selected.push({ id: 'review_report', sources: [{ kind: 'artifact', artifact: 'review-report@1' }] });
   for (const item of selected) {
     let input = item;

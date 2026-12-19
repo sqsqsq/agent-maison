@@ -55,6 +55,7 @@ function units(projectRoot: string, root: string): Array<{ feature: string; labe
 function caseLines(step: string, checks: CheckResult[]): string[] {
   return checks.flatMap(check => {
     const structured = check.structured as Row | undefined;
+    if (step === 'testing' && check.id === 'request_device_observation_segment') return [`现场观察：${cell(check.details)}`];
     if (step === 'testing' && check.id === 'request_device_native') {
       const tc = (structured?.request_device_case as Row | undefined)?.tc_id;
       return [`用例 ${cell(tc ?? check.id)}：${check.status}${check.details ? ` — ${cell(check.details).slice(0, 160)}` : ''}`];
@@ -105,14 +106,15 @@ function readExecution(projectRoot: string, home: string, step: string, dir: str
   const identity = [started?.candidate_sha256 ? `候选 ${String(started.candidate_sha256).slice(0, 12)}` : '',
     ...new Set(packages.map(sha => `包 ${sha.slice(0, 12)}`))].filter(Boolean).join('；') || '未定位';
   const assertion = checks.find(check => check.id === 'request_test_execution');
+  const observation = checks.find(check => check.id === 'request_device_observation');
   let executed = '未知', result = '见原件';
   if (compile) {
     const execution = compile.execution as Row | undefined;
     executed = execution?.executed === true ? '是' : '否';
     result = execution?.executed === true ? (execution.exitCode === 0 && !checks.some(check => check.status === 'FAIL') ? '构建成功' : '构建失败') : '未执行';
   } else if (script) {
-    executed = assertion ? '是' : checks.some(check => check.id === 'request_test_not_executed') ? '否' : '未知';
-    result = assertion ? `${assertion.status}（${cell(assertion.details)}）` : String((script.summary as Row | undefined)?.verdict ?? '见原件');
+    executed = assertion || observation ? '是' : checks.some(check => check.id === 'request_test_not_executed') ? '否' : '未知';
+    result = observation ? '已记录现场观察，不计测试成绩' : assertion ? `${assertion.status}（${cell(assertion.details)}）` : String((script.summary as Row | undefined)?.verdict ?? '见原件');
   } else if (fs.existsSync(path.join(dir, 'review.md'))) {
     executed = '是'; result = '见检视报告';
   } else if (fs.existsSync(path.join(dir, 'hylyre', 'test-report.md'))) {
@@ -126,7 +128,7 @@ function readExecution(projectRoot: string, home: string, step: string, dir: str
     const id = (check.structured as { request_device_case?: { tc_id?: string } } | undefined)?.request_device_case?.tc_id;
     return check.id === 'request_device_native' && check.status === 'FAIL' && id ? [id] : [];
   }) : [];
-  const brief = tool && !fromOriginal ? (tool.successful ? '通过' : '未通过')
+  const brief = tool?.observation_only ? (tool.observation_complete ? '观察已取得' : '观察部分执行或受阻') : tool && !fromOriginal ? (tool.successful ? '通过' : '未通过')
     : counts ? `${Number(counts[1]) - Number(counts[2])}/${counts[1]} 通过${tool?.successful === false && Number(counts[2]) === 0 ? '（专项未通过）' : ''}` : result;
   const cases = caseLines(step, checks);
   if (tool && !tool.successful && tool.detail.includes('。续点 ')) cases.push(cell(tool.detail));

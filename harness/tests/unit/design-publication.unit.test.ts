@@ -439,7 +439,8 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
 }
 
 async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'negative' | 'query', git = false,
-  target = 'main.py', pair = mode === 'restore' || mode === 'new' || mode === 'query') {
+  target = 'main.py', pair = mode === 'restore' || mode === 'new' || mode === 'query',
+  ignored?: { initialWrite?: boolean }) {
   const targets = pair ? [target, 'src/title.ts'] : [target];
   const good = 'title = "OriginValue"\n', bad = 'title = "BadValue"\n', repaired = good + '# confirmed\n';
   const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
@@ -476,6 +477,8 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
         assert(targets.every(file => issued.request.write_boundary?.domains.some(domain => domain.path === file && domain.match === 'exact')));
         authors++;
         if (authors === 1) {
+          if (ignored) assert(issued.request.write_boundary?.domains.some(domain => domain.path === target && domain.userOnly === true));
+          if (ignored?.initialWrite) write(root, target, good);
           if (mode === 'negative') write(root, target, bad);
           if (!fs.existsSync(path.join(root, target))) write(root, target, good);
         } else write(root, target, mode === 'new' ? repaired : good);
@@ -485,7 +488,10 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
         const actual = requireTarget(target);
         const valid = actual.includes('OriginValue');
         if (pair) assert.equal(requireTarget('src/title.ts'), good);
-        const signed = issued.request.context.workInput?.material.segments.at(-1) as { candidate_sha256: string };
+        const signed = issued.request.context.workInput?.material.segments.at(-1) as { candidate_sha256: string; review_files?: Array<{ path: string; how: string }> };
+        if (ignored && checks.length === 0) {
+          assert.deepEqual(signed.review_files, ignored.initialWrite ? [{ path: target, how: 'modified' }] : []);
+        }
         checks.push(signed.candidate_sha256);
         const evidence = pair && checks.length === 1 ? ['src/title.ts#L1'] : [target + '#L1', ...(pair ? ['src/title.ts#L1'] : [])];
         reply = { results: [{ expectation: 0, status: valid ? 'satisfied' : 'counterexample',
@@ -596,15 +602,22 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       } }));
     if (!pair) fs.rmSync(path.join(root, 'src'), { recursive: true });
     else write(root, 'src/title.ts', good);
-    if (target !== 'collect_docs.py') write(root, target, good);
+    if (target !== 'collect_docs.py') write(root, target, ignored?.initialWrite ? bad : good);
     if (git) {
       const initialized = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
       assert.equal(initialized.status, 0, initialized.stderr);
+      if (ignored) {
+        write(root, '.gitignore', '/' + target + '\n/unrelated.py\n');
+        write(root, 'unrelated.py', 'scratch\n');
+        assert.equal(spawnSync('git', ['check-ignore', '--', target], { cwd: root }).status, 0);
+      }
     }
   } });
 }
 
 const cases = [
+  { name: '明确交付的忽略根文件实际改写进入通读，交回后换版须重新独立判断', run: () => signedProductDelivery('new', true, 'main.py', true, { initialWrite: true }) },
+  { name: '明确交付的忽略根文件本来正确且未改写，静态引用有效且无需伪报修改', run: () => signedProductDelivery('positive', true, 'main.py', false, {}) },
   { name: '已签发根文件在交回后变化，新反例回原作者，恢复原字节复用有效旧判', run: () => signedProductDelivery('restore') },
   { name: '已签发根文件在交回后变化，返修产生不同字节必须复验', run: () => signedProductDelivery('new', true) },
   { name: '已签发根文件首版静态满足与交付后查询、删除及恢复', run: () => signedProductDelivery('positive') },

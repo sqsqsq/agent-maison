@@ -16,6 +16,15 @@ import type { WorkflowSpec } from '../../workflow-loader';
 import type { UnitCaseResult } from '../run-unit';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
+function pairedFactPaths(opts: { pythonScriptPath?: string; hylyreArgv: string[] }) {
+  assert.equal(path.basename(opts.pythonScriptPath ?? ''), 'capture-case-facts.py');
+  const [dumpFlag, dump, shotFlag, shot, ...target] = opts.hylyreArgv;
+  assert.deepStrictEqual([dumpFlag, shotFlag], ['--dump-out', '--screenshot-out']);
+  assert(dump && shot && (target.length === 0 || target.length === 2 && target[0] === '--device-sn' && target[1]));
+  assert(['ui-dump.json', 'before-ui-dump.json'].includes(path.basename(dump)));
+  assert.equal(shot, path.join(path.dirname(dump), path.basename(dump).replace('ui-dump.json', 'screenshot.png')));
+  return { dump, shot };
+}
 const workflow: WorkflowSpec = { schema_version: '1.2', name: 'p5', auto_chain: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], artifacts: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'].map(id => ({ id, scope: 'feature', requires: [], obligation_provider_id: `obligations.${id}` })) };
 const acceptance = (): AcceptanceSpec => ({ feature: 'live', source: 'approved', version: '1', criteria: [{ id: 'AC-1', prd_function: null, description: 'value is correct', priority: 'P1', testable: true, verification_steps: ['read value'], expected_result: '42', ut_layer: 'unit', ut_focus: 'value' }], boundaries: [] });
 const binding = { input_id: 'acceptance', source: { kind: 'artifact' as const, artifact: 'acceptance@1' }, dependencies: [], source_refs: [], content_fingerprint: 'a'.repeat(64) };
@@ -125,11 +134,12 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
       const planFile = path.join(f.root, 'doc/requests/plan.md'); fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('详情可见', '详情显示余额 0 元'));
       // plan 0dad87e7: only device facts, never a Hylyre model command; 'missing_expected' now means the facts could not be kept.
       hylyre.spawnHylyre = (opts: any) => {
-        assert(['dump-ui', 'screenshot'].includes(opts.hylyreArgv[0]), 'never ai: ' + opts.hylyreArgv.join(' '));
-        if (opts.hylyreArgv[0] === 'dump-ui' && path.basename(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1]) === 'ui-dump.json'
-          && (expectedCalls++, mode === 'missing_expected')) return { status: 1, stdout: '', stderr: 'no tree' };
-        fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
-          : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,0][100,100]', type: 'Text', text: '余额 0 元' }, children: [] }] }] } }));
+        const { dump, shot } = pairedFactPaths(opts);
+        fs.writeFileSync(shot, 'png');
+        if (path.basename(dump) === 'ui-dump.json' && (expectedCalls++, mode === 'missing_expected')) {
+          return { status: 1, stdout: '', stderr: 'case facts tree error: no tree' };
+        }
+        fs.writeFileSync(dump, JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,0][100,100]', type: 'Text', text: '余额 0 元' }, children: [] }] }] } }));
         return { status: 0, stdout: '', stderr: '' };
       };
       const before = tree(path.join(f.root, 'doc/features'));
@@ -171,8 +181,9 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [
         return { executed: true, exitCode: 0, logPath, stdout };
       };
       hylyre.spawnHylyre = (opts: any) => {
-        fs.writeFileSync(opts.hylyreArgv[opts.hylyreArgv.indexOf('--out') + 1], opts.hylyreArgv[0] === 'screenshot' ? 'png'
-          : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [] }] } }));
+        const { dump, shot } = pairedFactPaths(opts);
+        fs.writeFileSync(dump, JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [{ attributes: { bounds: '[0,0][1080,2400]', type: 'root' }, children: [] }] } }));
+        fs.writeFileSync(shot, 'png');
         return { status: 0, stdout: '', stderr: '' };
       };
       const plan = '# Plan\n## 测试用例\n| 用例编号 | 用例名称 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 关联 AC |\n|---|---|---|---|---|---|---|\n'

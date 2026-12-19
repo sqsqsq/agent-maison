@@ -45,12 +45,12 @@
       {
         "path": "harness/scripts/utils/device-readiness-deps.ts",
         "verified_sha256": "4a26d263fec16ac300349daed1de128bef3ed196636c6e1a11827b1387c69c82",
-        "current_sha256": "5cfe206c4c0094ad18eda6727211cdb6552afb4800cbebcecd597d7586e8d6de"
+        "current_sha256": "7f260a0b64804549a9ba58f7ecdc07ddd6d05803d1be1d84a3d2dea97dace4f1"
       },
       {
         "path": "harness/scripts/utils/device-unlock-helper.ts",
         "verified_sha256": "9543fd5ca64212b4f57e052e7ab86c93e4ac17ced692dd39540ae05e01d8584c",
-        "current_sha256": "28aec9e0381d9ea8f5331ad8f6fff2df48b295378d5943aaf98b8135989421cc"
+        "current_sha256": "0c21696168b1e12dc4425a0061242ea3d9be6248607518041334759e3bbddfb3"
       }
     ],
     "interim_reverification": {

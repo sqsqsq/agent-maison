@@ -77,6 +77,9 @@ export function rebuildableSource(projectRoot: string, frameworkRoot = resolvePr
 
 const generatedDir = /^(?:build|dist|node_modules|oh_modules|coverage|\.git)$/;
 const opaqueInput = /(?:^\.(?:env(?:\.|$)|npmrc$|ohpmrc$|netrc$)|(?:^|[_.-])(?:secrets?|credentials?|private[-_.]?key)(?:[_.-]|$)|\.(?:key|pem|pfx|p12|jks|keystore)$)/i;
+export function isOpaqueRequestInput(file: string): boolean {
+  return opaqueInput.test(path.basename(file));
+}
 const sourceExtensions = ['.ets', '.ts', '.mts', '.cts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
 const importExtensions = [...sourceExtensions, '.json'];
 
@@ -91,7 +94,7 @@ function withRelativeSourceInputs(root: string, known: string[], inputs: Request
     seen.add(file);
     const absolute = realProjectPath(root, file, 'request source import');
     if (!fs.statSync(absolute).isFile()) return;
-    if (opaqueInput.test(path.basename(file))) {
+    if (isOpaqueRequestInput(file)) {
       const stat = fs.lstatSync(absolute, { bigint: true });
       if (!covered(file)) outside.set(file, `metadata:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`);
       return;
@@ -148,7 +151,7 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
       if (stat?.isDirectory()) {
         for (const name of fs.readdirSync(absolute)) if (!generatedDir.test(name)) read(file + '/' + name);
       } else {
-        files.set(file, !stat?.isFile() ? null : opaqueInput.test(path.basename(file))
+        files.set(file, !stat?.isFile() ? null : isOpaqueRequestInput(file)
           ? `metadata:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
           : createHash('sha256').update(fs.readFileSync(resolve(file))).digest('hex'));
       }

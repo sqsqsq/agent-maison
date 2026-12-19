@@ -69,7 +69,8 @@ export interface PreparedRequestInput {
   blueprint?: { ref: import('./component-blueprint-model').ComponentBlueprintRef; acceptance_ids: string[] };
   managed_tool?: { changeUnitFeature?: string; compileReport?: string; verifyExisting?: true; verificationOnly?: true;
     installedTarget?: import('./request-intake').InstalledVerificationTarget; sourceInstallTarget?: import('./request-intake').SourceInstallTarget;
-    devicePlan?: { path: string; sha256: string } };
+    devicePlan?: { path: string; sha256: string }; observation?: import('./derived-hylyre-plan').RequestDeviceObservation;
+    priorTesting?: import('./work-unit-tools').WorkUnitToolObservation[] };
   /** The current construction author's own UT run (plan 0dad87e7 §6.1); never independent evidence. */
   author_check?: true;
 }
@@ -304,8 +305,10 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     inputs[id] = realRequestPath(root, value, `inputs.${id}`);
   }
   const devicePlan = options.phase === 'testing' ? signedTool?.devicePlan : undefined;
+  const observation = options.phase === 'testing' ? signedTool?.observation : undefined;
   const preparingPlan = !!blueprint && options.allowPlannedTargets && !devicePlan;
-  if (options.phase === 'testing' && signedTool && !preparingPlan && (!devicePlan || !inputs.test_plan
+  if (observation && (inputs.test_plan || inputs.cases)) throw new Error('受管观察与测试计划及用例互斥。');
+  if (options.phase === 'testing' && signedTool && !observation && !preparingPlan && (!devicePlan || !inputs.test_plan
     || path.relative(path.resolve(root, devicePlan.path), inputs.test_plan) !== '')) {
     throw new Error('受管真机测试计划须匹配同次签发的输入原件。');
   }
@@ -371,7 +374,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}),
     ...(externalSource ? { external_source: externalSource } : {}),
     ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
-    ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
+    ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}),
+    ...(observation ? { observation } : {}) };
   const hash = (request: object, paths: string[]) => crypto.createHash('sha256').update(stableStringify({
     request, bindings: bindings.filter(binding => paths.includes(binding.path) && !allowed.includes(binding.path)), inputBindings,
   })).digest('hex');
@@ -411,12 +415,13 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const gaps = [...[...(!design ? [factsPath] : []), ...Object.values(inputs)].filter(file => !fs.existsSync(file)).map(file => path.relative(root, file).replace(/\\/g, '/')), ...bindings.filter(binding => !binding.exists && !design).map(binding => binding.path)];
   gaps.push(...(probe?.gaps ?? []));
   if (options.phase === 'ut' && !targets.tests.length) gaps.push('targets.tests');
-  if (options.phase === 'testing' && !blueprint && !inputs.cases && !devicePlan) gaps.push('inputs.cases');
-  if (options.phase === 'testing' && blueprint && !inputs.test_plan) gaps.push('inputs.test_plan');
+  if (options.phase === 'testing' && !blueprint && !inputs.cases && !devicePlan && !observation) gaps.push('inputs.cases');
+  if (options.phase === 'testing' && blueprint && !inputs.test_plan && !observation) gaps.push('inputs.test_plan');
   if (fs.existsSync(factsPath) && (parseContextExploration(fs.readFileSync(factsPath, 'utf8')).fm as Record<string, unknown>).request_sha256 !== request_sha256) gaps.push(path.relative(root, factsPath).replace(/\\/g, '/'));
   return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, ...(legacy_request_sha256 ? { legacy_request_sha256 } : {}), ...(comparisonGap ? { comparison_gap: comparisonGap } : {}), requestFile, reportDir, factsPath, targets, ...(registrations.length ? { test_registrations: registrations } : {}), baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(originGap ? { origin_gap: originGap } : {}),
     ...(signedTool ? { managed_tool: { changeUnitFeature: signedTool.changeUnitFeature, compileReport: signedTool.compileReport,
       ...(devicePlan ? { devicePlan } : {}),
+      ...(observation ? { observation, priorTesting: signedTool.priorTesting } : {}),
       ...(verificationOnly ? { verificationOnly: true as const,
         ...(signedTool.sourceInstallTarget ? { sourceInstallTarget: signedTool.sourceInstallTarget }
           : { verifyExisting: true as const, installedTarget: signedTool.installedTarget }) } : {}) } } : {}),

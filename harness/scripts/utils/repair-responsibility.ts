@@ -65,6 +65,8 @@ export interface PhaseWriteDomain {
   path: string;
   /** Existing SSOT/resolver that supplied this domain. */
   source: string;
+  /** This exact product target was explicitly limited by the original user's write=only declaration; no extra write grant. */
+  userOnly?: true;
   /** Prefix domains may exclude a more specific producer (coding excludes UT). */
   excludedPrefixes?: string[];
 }

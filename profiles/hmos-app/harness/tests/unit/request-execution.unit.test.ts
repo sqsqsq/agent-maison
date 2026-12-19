@@ -28,9 +28,9 @@ import { clearFrameworkConfigCache } from '../../../../../harness/config';
 import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
-import { matchesNativeRequestStep } from '../../native-request-steps';
+import { matchesNativeRequestStep, observationStepDecisionFacts } from '../../native-request-steps';
 import { lintHylyrePlanMarkdown, renderRequestDevicePlan, requestDevicePlanProblems } from '../../../../../harness/scripts/utils/derived-hylyre-plan';
-import { compareCaseScreens } from '../../device-case-facts';
+import { captureCaseFacts, compareCaseScreens, comparableCaseScreen, observationScreenPreview } from '../../device-case-facts';
 import { resolveRequestInputs } from '../../../../../harness/scripts/utils/capability-resolution';
 import { prepareWorkUnitSelection, runWorkUnitTool, workUnitSelectionProblems, workUnitToolDir } from '../../../../../harness/scripts/utils/work-unit-tools';
 import { renderToolEvidence } from '../../../../../harness/scripts/utils/work-unit-evidence-view';
@@ -63,14 +63,20 @@ function writeNativeCaseFiles(stepsFile: string, stdout: string, exitCode: numbe
     steps_file_path: stepsFile, log_path: logPath }));
   return logPath;
 }
-/** The device commands a request case may use after its steps: the control tree or a screenshot, never a Hylyre model command. */
-function deviceFacts(argv: string[]) {
-  assert(argv[0] === 'dump-ui' || argv[0] === 'screenshot', 'no other Hylyre command, and never ai: ' + argv.join(' '));
-  const out = argv[argv.indexOf('--out') + 1];
-  fs.writeFileSync(out, argv[0] === 'screenshot' ? png : JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [
+/** The request case uses one model-free paired capture at each observation boundary. */
+function deviceFacts(opts: Parameters<typeof spawn.spawnHylyre>[0], treeOk = true, shotOk = true, title = 'Title') {
+  const argv = opts.hylyreArgv;
+  assert.equal(opts.pythonScriptPath, path.resolve(__dirname, '../../capture-case-facts.py'));
+  assert.equal(argv[0], '--dump-out');
+  assert.equal(argv[2], '--screenshot-out');
+  assert(argv.length === 4 || argv.length === 6 && argv[4] === '--device-sn');
+  assert.equal(opts.maxBuffer, 24 * 1024 * 1024);
+  if (treeOk) fs.writeFileSync(argv[1], JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { bounds: '[0,0][1080,2400]', type: 'screen' }, children: [
     { attributes: { bounds: '[0,0][1080,80]', type: 'Text', text: '12:00' }, children: [] },
-    { attributes: { bounds: '[0,80][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,100][1080,200]', type: 'Text', text: 'Title' }, children: [] }] }] } }));
-  return { status: 0, stdout: '' };
+    { attributes: { bounds: '[0,80][1080,2400]', type: 'root' }, children: [{ attributes: { bounds: '[0,100][1080,200]', type: 'Text', text: title }, children: [] }] }] } }));
+  if (shotOk) fs.writeFileSync(argv[3], png);
+  return { status: (treeOk ? 0 : 1) + (shotOk ? 0 : 2), stdout: '',
+    stderr: [!treeOk && 'case facts tree error: device disconnected', !shotOk && 'case facts screenshot error: fixture capture failed'].filter(Boolean).join('\n') };
 }
 function fixture(phase: 'ut' | 'testing') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'request-execution-'));
@@ -117,6 +123,31 @@ function mockInstallDevice(restores: Array<() => void>, target: string, install:
   }, restores);
 }
 const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
+  name: 'owner observation decision facts ignore resolved selector geometry and preserve actual targets and queried values',
+  run() {
+    const touch = step('passed-action-unique-selector');
+    const moved = JSON.parse(JSON.stringify(touch));
+    moved.duration_ms += 140;
+    moved.selector.resolution.selected.bounds = '[481,1142][603,1223]';
+    moved.selector.resolution.candidates[0].bounds = moved.selector.resolution.selected.bounds;
+    moved.outcome.observation.facts.center = [542,1182];
+    moved.outcome.observation.facts.elapsed_ms = 500;
+    assert.deepEqual(observationStepDecisionFacts(moved), observationStepDecisionFacts(touch));
+    moved.selector.resolution.selected.id = 'another-row';
+    assert.notDeepEqual(observationStepDecisionFacts(moved), observationStepDecisionFacts(touch));
+    const wait = step('passed-assertion-presence');
+    const movedWait = JSON.parse(JSON.stringify(wait));
+    movedWait.selector.resolution.selected.bounds = '[4,130][1080,228]';
+    movedWait.selector.resolution.candidates[0].bounds = movedWait.selector.resolution.selected.bounds;
+    assert.deepEqual(observationStepDecisionFacts(movedWait), observationStepDecisionFacts(wait));
+    movedWait.outcome.observation.facts.observed_present = false;
+    assert.notDeepEqual(observationStepDecisionFacts(movedWait), observationStepDecisionFacts(wait));
+    const queried = { ...touch, kind: 'get_component_property', outcome: { status: 'passed', observation: { kind: 'action', operation: 'get_component_property', performed: true,
+      facts: { target: { id: 'entry', bounds: '[0,0][10,10]' }, property: 'checked', value: false } } } };
+    const changed = JSON.parse(JSON.stringify(queried)); changed.outcome.observation.facts.value = true;
+    assert.notDeepEqual(observationStepDecisionFacts(changed), observationStepDecisionFacts(queried));
+  },
+}, {
   name: 'native step echoes preserve private values while binding the visible text and nested device destination',
   run() {
     const wait = { wait_for: { by_text: 'Receipt 123456', match: 'exact' } };
@@ -609,7 +640,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         ? { status: 0, stdout: JSON.stringify({ name: 'com.example.request', hapModuleInfos: [{ name: 'entry', hapPath: '/data/app/entry.hap' }] }) }
         : { status: 0, stdout: 'a'.repeat(64) + '  /data/app/entry.hap' }, restores);
       patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2' }), restores);
-      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => deviceFacts(opts.hylyreArgv), restores);
+      patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => deviceFacts(opts), restores);
       patch(native, 'runHylyreDeviceTest', (opts: { reportDir: string; stepsFilePath: string; hypiumWorkDir: string; coldRestart: boolean }) => {
         if (opts.coldRestart) executions++;
         const planned = JSON.parse(fs.readFileSync(opts.stepsFilePath, 'utf8'));
@@ -788,10 +819,10 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         return { executed: true, exitCode: failed ? 1 : 0, logPath, stdout };
       }, restores);
       patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
-      // Only model-free device commands: the control tree and a screenshot at the end of each case.
-      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => {
-        if (opts.hylyreArgv[0] === 'dump-ui' && (dumps++, factsUnavailable)) return { status: 1, stdout: '', stderr: 'device disconnected' };
-        return deviceFacts(opts.hylyreArgv);
+      // Only the model-free paired capture at the end of each case.
+      patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => {
+        dumps++;
+        return deviceFacts(opts, !factsUnavailable);
       }, restores);
       const run = () => checkRequestTests(f.ctx);
       const first = await run(); assert(first.some(check => check.id === 'request_test_execution' && check.status === 'PASS'), JSON.stringify(first));
@@ -1039,7 +1070,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: target, display_env: '' }), restores);
       patch(fingerprint, 'probeInstalledHaps', () => [{ name: 'entry', path: '/data/app/entry.hap', sha256: 'a'.repeat(64) }], restores);
       patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2' }), restores);
-      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => deviceFacts(opts.hylyreArgv), restores);
+      patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => deviceFacts(opts), restores);
       patch(native, 'runHylyreDeviceTest', (opts: { stepsFilePath: string }) => {
         attempts++;
         const planned: Record<string, Record<string, unknown>>[] = JSON.parse(fs.readFileSync(opts.stepsFilePath, 'utf8'));
@@ -1179,6 +1210,143 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     } finally { if (old === undefined) delete process.env.HARNESS_SKIP_HVIGOR_TEST; else process.env.HARNESS_SKIP_HVIGOR_TEST = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }, {
+  name: 'owner current segment is read only without actions, executes new repeated segments, and refuses an unbound foreground',
+  async run() {
+    const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
+    const target = 'observing-device', prior = process.env.HARNESS_HDC_TARGET;
+    process.env.HARNESS_HDC_TARGET = target;
+    try {
+      const look = { operation: 'testing' as const, observe: { from: 'current' as const, steps: [] } };
+      assert.deepEqual(workUnitSelectionProblems(f.root, look, repo), []);
+      assert.match(workUnitSelectionProblems(f.root, { ...look, device_plan: [] }, repo).join(' '), /互斥/);
+      assert.match(workUnitSelectionProblems(f.root, { ...look, observe: { from: 'current', steps: [{ shell: {} }] } }, repo).join(' '), /步骤/);
+      assert.match(workUnitSelectionProblems(f.root, { operation: 'testing', device_plan: [{ id: 'TC-1', expected: 'visible', acceptance: [], steps: [{ touch: { by_id: 'x' } }] }] }, repo).join(' '), /native assertion/);
+      const sourceFile = 'entry/src/main/Observation.ets', hap = 'entry/build/app-signed.hap';
+      for (const file of [sourceFile, hap]) fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
+      fs.writeFileSync(path.join(f.root, sourceFile), 'export const observation = true;');
+      fs.writeFileSync(path.join(f.root, 'entry/src/main/module.json5'), '{"module":{"name":"entry","type":"entry","mainElement":"EntryAbility"}}');
+      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      fs.writeFileSync(path.join(f.root, hap), 'current package');
+      const digest = computeHapSha256Full(path.join(f.root, hap))!;
+      const compileReport = path.join(f.root, 'compile-report.json');
+      fs.writeFileSync(compileReport, JSON.stringify({ request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
+        execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]), execution_artifact: { path: hap, sha256: digest, module: 'entry' } }));
+      ctx.request.phase = 'testing'; ctx.request.origin_request = path.join(f.root, 'request.json');
+      ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
+      ctx.request.inputs = {};
+      ctx.request.managed_tool = { compileReport, observation: { from: 'current', steps: [] } };
+      patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: target, display_env: 'fixture' }), restores);
+      patch(readiness, 'selectDeviceExecutionTarget', () => ({ target: { serial: target }, env: { HARNESS_HDC_TARGET: target } }), restores);
+      patch(readiness, 'applyPhaseEntryDeviceGate', () => { throw new Error('current must not start the readiness/installation gate'); }, restores);
+      patch(fingerprint, 'readHapModuleIdentity', () => ({ bundle: 'com.example.request', module: 'entry' }), restores);
+      let installed: string | null = digest, focus = 'com.example.request', actions = 0, captures = 0, disappearAfterAction = false;
+      const captureActions: number[] = [];
+      let generation = 1700000000000, installs = 0, starts = 0, stops = 0, metadataReads = 0, hashReads = 0;
+      const metadata = () => JSON.stringify({ name: 'com.example.request', installTime: 1699999999999, updateTime: generation, versionCode: 1,
+        hapModuleInfos: ['entry', 'common', 'feature'].map(name => ({ name, hapPath: `/data/app/${name}.hap` })) });
+      patch(hdc, 'resolveHdcExecutableSync', () => 'fixture-hdc', restores);
+      patch(hdc, 'runHdcRaw', (_exe: string, args: string[]) => {
+        assert.deepEqual(args.slice(0, 3), ['-t', target, 'shell']);
+        if (args[3] === 'bm') { metadataReads++; return { status: 0, stdout: metadata() }; }
+        assert.deepEqual(args.slice(3), ['sha256sum', '/data/app/entry.hap']);
+        hashReads++;
+        return installed === null ? { status: 0, stdout: '', stderr: 'sha256sum: Permission denied' } : { status: 0, stdout: `${installed}  /data/app/entry.hap\n` };
+      }, restores);
+      patch(deviceRecovery, 'observeDeviceSnapshot', () => ({ locked: false, focusedBundle: focus }), restores);
+      patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'fixture-python', hylyreVersion: '1', manifestVersion: '1' }), restores);
+      patch(native, 'validateNativeObservationSteps', () => undefined, restores);
+      patch(native, 'runHylyreDeviceTest', (opts: Parameters<typeof native.runHylyreDeviceTest>[0]) => {
+        assert.equal(opts.preserveForeground, true); assert.equal(opts.coldRestart, false);
+        const chosen = JSON.parse(fs.readFileSync(opts.stepsFilePath!, 'utf8'));
+        actions++;
+        const stdout = JSON.stringify({ result_protocol: native.NATIVE_RESULT_PROTOCOL, total: 1, executed: 1,
+          results: [nativeRow(chosen[0], step('passed-action-no-selector-wait'), 0)] });
+        if (disappearAfterAction) focus = 'other.bundle';
+        return { executed: true, exitCode: 0, stdout, logPath: writeNativeCaseFiles(opts.stepsFilePath!, stdout, 0) };
+      }, restores);
+      patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
+      patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => {
+        assert.equal(focus, 'com.example.request');
+        captures++;
+        captureActions.push(actions);
+        return deviceFacts(opts, true, true, `Title ${actions}`);
+      }, restores);
+      const run = () => checkRequestTests(ctx);
+      const read = async (complete: boolean) => {
+        const checks = await run();
+        assert(!checks.some(check => check.id === 'request_test_execution' || check.id === 'request_device_native'), JSON.stringify(checks));
+        const aggregate = checks.find(check => check.id === 'request_device_observation');
+        assert(aggregate, JSON.stringify(checks));
+        assert.equal((aggregate.structured as { observation_complete: boolean }).observation_complete, complete);
+        assert.notEqual(generateRequestScriptReport(ctx, checks).verdict, 'PASS');
+        return checks.find(check => check.id === 'request_device_observation_segment')!;
+      };
+      const first = await read(true); assert.equal(actions, 0); assert.equal(captures, 1);
+      assert(first.affected_files?.some(file => file.endsWith('/observation-result.json')));
+      ctx.request.managed_tool.observation!.steps = [{ wait: { seconds: 0 } }];
+      const selected = await read(true);
+      const selectedFacts = (selected.structured as { request_device_screen_facts: { before_preview: string[]; after_preview: string[] } }).request_device_screen_facts;
+      assert(selectedFacts.before_preview.some(text => text.includes('Title 0')));
+      assert(selectedFacts.after_preview.some(text => text.includes('Title 1')));
+      await read(true); assert.equal(actions, 2, 'new identical segments both execute');
+      assert.deepEqual(captureActions, [0, 0, 1, 1, 2], 'each selected action has its own before and after paired capture');
+      focus = 'other.bundle'; const captured = captures;
+      await read(false); assert.equal(actions, 2); assert.equal(captures, captured);
+      focus = 'com.example.request'; installed = 'f'.repeat(64);
+      assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'));
+      assert.equal(actions, 2); assert.equal(captures, captured);
+      installed = digest; disappearAfterAction = true;
+      ctx.request.managed_tool.observation!.steps = [{ wait: { seconds: 0 } }, { wait: { seconds: 0 } }];
+      const partial = await read(false);
+      const actual = (partial.structured as { request_device_observation_segment: { unexecuted: number[]; steps: unknown[] } }).request_device_observation_segment;
+      assert.deepEqual(actual.unexecuted, [2]); assert.equal(actual.steps.length, 1); assert.equal(actions, 3);
+      // Real-device counterexample: sha256sum cannot read the installed module. The actual
+      // managed installer must establish a new deployment generation before the current path can use it.
+      focus = 'com.example.request'; disappearAfterAction = false; installed = null;
+      patch(readiness, 'applyPhaseEntryDeviceGate', async () => ({ ok: true, notes: [] }), restores);
+      mockInstallDevice(restores, target, () => { installs++; generation++; });
+      patch(hdc, 'runHdcShellBmDump', () => ({ exitCode: 0, output: metadata() }), restores);
+      patch(native, 'runAaForceStop', () => ({ ok: true, attempted: true, output: '' + ++stops }), restores);
+      patch(native, 'runAaStartPreflight', () => ({ ok: true, output: '' + ++starts }), restores);
+      ctx.request.managed_tool.observation = { from: 'baseline', steps: [] };
+      const beforeBaselineReads = hashReads;
+      const baseline = await run();
+      const aggregate = baseline.find(check => check.id === 'request_device_observation');
+      assert(aggregate, JSON.stringify(baseline));
+      const { request_evidence: evidence } = aggregate.structured as { request_evidence: Array<{ path: string; sha256: string }> };
+      const meta = evidence.find(ref => ref.path.endsWith('/device-test-install.meta.json'))!;
+      const proof = JSON.parse(fs.readFileSync(path.join(f.root, meta.path), 'utf8')).deployment;
+      assert(proof && proof.after !== proof.before && proof.hap_sha256 === digest);
+      assert.deepEqual([installs, starts, stops], [1, 1, 1]);
+      assert.equal(hashReads - beforeBaselineReads, 2, 'the old and newly installed generation each attempt its exact read once');
+      ctx.request.managed_tool.priorTesting = [{ operation: 'testing', invoke_id: 'baseline', executed: true, successful: false,
+        observation_only: true, observation_complete: true, detail: '', evidence, binding: { targets: [sourceFile], execution_sha256: ctx.executionInputs!.sha256,
+          artifacts: [{ path: hap, sha256: digest }] } }];
+      ctx.request.managed_tool.observation = { from: 'current', steps: [] };
+      patch(readiness, 'applyPhaseEntryDeviceGate', () => { throw new Error('no current reinstallation'); }, restores);
+      const previousHashReads = hashReads, previousMetadataReads = metadataReads;
+      await read(true); assert.deepEqual([installs, starts, stops], [1, 1, 1]);
+      assert.equal(hashReads - previousHashReads, 1, 'an explicit permission denial is re-used only within this invocation and generation');
+      assert.equal(metadataReads - previousMetadataReads, 3, 'one fresh BM sample each at admission and pre/post capture; no duplicate end sample');
+      ctx.request.managed_tool.observation = { from: 'current', steps: [{ wait: { seconds: 0 } }, { wait: { seconds: 0 } }] };
+      const priorHash = hashReads, priorMetadata = metadataReads;
+      await read(true);
+      assert.equal(hashReads - priorHash, 1, 'a new invocation checks the read again, then skips its repeated explicit denial');
+      assert.equal(metadataReads - priorMetadata, 7, 'every newly selected step still receives a fresh package sample');
+      ctx.request.managed_tool.observation = { from: 'current', steps: [] };
+      generation++;
+      assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'));
+      generation--; installed = 'f'.repeat(64);
+      assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'), 'known different bytes cannot fall back to the old receipt');
+      installed = null; fs.appendFileSync(path.join(f.root, meta.path), '\n');
+      assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'), 'changed installation original cannot establish current identity');
+    } finally {
+      restores.reverse().forEach(restore => restore());
+      if (prior === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = prior;
+      fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache();
+    }
+  },
+}, {
   name: '1804 request inputs, native product failures, environment gaps and legacy SKIP retain distinct conclusions',
   async run() {
     const f = fixture('testing');
@@ -1307,18 +1475,14 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         return { executed: true, exitCode: 0, logPath, stdout };
       }, restores);
       patch(spawn, 'resolveHylyreRuntimeWorkDir', () => ({ hypiumWorkDir: f.root }), restores);
-      patch(spawn, 'spawnHylyre', (opts: { hylyreArgv: string[] }) => {
+      patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => {
         assert.deepEqual(opts.hylyreArgv.slice(-2), ['--device-sn', target]);
-        if (opts.hylyreArgv[0] === 'screenshot') {
-          const [, , output] = opts.hylyreArgv;
-          assert.equal(path.basename(output), 'screenshot.png');
-          const caseDir = path.basename(path.dirname(output));
-          assert.equal(path.dirname(output), runningCaseDir);
-          captures.push(caseDir);
-          if (scenario === 'managed screenshot unavailable' && tests === 2) return { status: 1, stderr: 'fixture capture failed' };
-          if (scenario === 'managed package switches during capture' && tests === 2) switched = true;
-        }
-        return deviceFacts(opts.hylyreArgv);
+        const output = opts.hylyreArgv[3];
+        assert.equal(path.basename(output), 'screenshot.png');
+        assert.equal(path.dirname(output), runningCaseDir);
+        captures.push(path.basename(path.dirname(output)));
+        if (scenario === 'managed package switches during capture' && tests === 2) switched = true;
+        return deviceFacts(opts, true, !(scenario === 'managed screenshot unavailable' && tests === 2));
       }, restores);
       const checks = await checkRequestTests(ctx);
       if (sourceScoped && scenario !== 'managed scoped install without readback') {
@@ -1503,6 +1667,69 @@ cases.push({ name: 'a18cb35b short reports isolate shared input drift and the 11
     assert.equal(styleUnit().summary.verdict, 'PASS');
   } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
 } });
+cases.push({ name: 'a83b34f1 paired capture keeps only confirmed fresh facts across partial and abnormal exits', run() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-paired-facts-'));
+  const restores: Array<() => void> = [];
+  const dump = path.join(dir, 'before-ui-dump.json'), texts = path.join(dir, 'before-ui-texts.txt'), shot = path.join(dir, 'before-screenshot.png');
+  const bundle = 'com.example.request';
+  let response: { status: number | null; signal?: NodeJS.Signals | null; error?: Error; stderr?: string } = { status: 0 };
+  let invalidTree = false, invalidShot = false, calls = 0;
+  try {
+    patch(spawn, 'spawnHylyre', (opts: Parameters<typeof spawn.spawnHylyre>[0]) => {
+      calls++;
+      assert.deepEqual(opts.hylyreArgv, ['--dump-out', dump, '--screenshot-out', shot, '--device-sn', 'fixture-target']);
+      assert.equal(opts.hypiumWorkDir, dir);
+      assert.equal(opts.pythonPath, 'fixture-python');
+      assert.equal(opts.logPath, path.join(dir, 'before-facts.log'));
+      assert.equal(opts.echoToStdout, false);
+      assert.equal(fs.readFileSync(opts.logPath!, 'utf8'), '');
+      assert([dump, texts, shot].every(file => !fs.existsSync(file)), 'previous capture must not contaminate this attempt');
+      const result = deviceFacts(opts);
+      if (invalidTree) fs.writeFileSync(dump, '{}');
+      if (invalidShot) fs.writeFileSync(shot, 'not an image');
+      return { ...result, ...response };
+    }, restores);
+    const capture = (reuse = false) => captureCaseFacts(dir, dir, 'fixture-python', 'fixture-target', reuse, 'before-');
+    const outcomes = [
+      { response: { status: 0 }, tree: true, image: true },
+      { response: { status: 1, stderr: 'case facts screenshot error: unrelated\ncase facts tree error: actual tree failure' }, tree: false, image: true },
+      { response: { status: 2 }, tree: true, image: false },
+      { response: { status: 3, stderr: 'case facts tree error: native close failed' }, tree: false, image: false },
+      { response: { status: null }, tree: false, image: false },
+      { response: { status: 0, signal: 'SIGTERM' as const }, tree: false, image: false },
+      { response: { status: 0, error: new Error('ENOBUFS') }, tree: false, image: false },
+      { response: { status: 9 }, tree: false, image: false },
+    ];
+    for (const outcome of outcomes) {
+      for (const file of [dump, texts, shot]) fs.writeFileSync(file, 'old facts');
+      response = outcome.response;
+      const gap = capture();
+      assert.equal(gap === undefined, outcome.tree);
+      if (response.status === 1) assert.equal(gap, 'actual tree failure');
+      assert.equal(fs.existsSync(dump), outcome.tree);
+      assert.equal(fs.existsSync(texts), outcome.tree);
+      assert.equal(fs.existsSync(shot), outcome.image);
+      assert.equal(observationScreenPreview(dir, bundle, 'before-').length > 0, outcome.tree);
+      assert.equal(comparableCaseScreen(dir, bundle, 'before-') !== undefined, outcome.tree);
+    }
+    response = { status: 1, stderr: 'case facts tree error: actual tree failure\ncase facts screenshot error: other error\nImportError: unrelated' };
+    assert.equal(capture(), 'actual tree failure', 'prefer the explicit tree diagnostic');
+    response = { status: 1, stderr: 'Traceback\nImportError: cannot import name from D:/fixture/private/source.py' };
+    assert.equal(capture(), 'ImportError');
+    response = { status: 0, error: Object.assign(new Error('D:/fixture/private/python.exe'), { code: 'ENOENT' }) };
+    assert.equal(capture(), '采集进程错误：ENOENT');
+    response = { status: 0 }; invalidTree = true;
+    assert(capture()); assert(!fs.existsSync(dump)); assert(!fs.existsSync(texts)); assert(fs.existsSync(shot));
+    assert.deepEqual(observationScreenPreview(dir, bundle, 'before-'), []);
+    invalidTree = false; invalidShot = true;
+    assert.equal(capture(), undefined); assert(fs.existsSync(dump)); assert(fs.existsSync(texts)); assert(!fs.existsSync(shot));
+    invalidShot = false;
+    assert.equal(capture(), undefined);
+    const callsBeforeReuse = calls;
+    assert.equal(capture(true), undefined);
+    assert.equal(calls, callsBeforeReuse, 'frozen facts are read without invoking Python');
+  } finally { restores.reverse().forEach(restore => restore()); fs.rmSync(dir, { recursive: true, force: true }); }
+} });
 cases.push({ name: '6766f16d compares checked controls and page changes in the unlabelled Hypium UiTree app window', run() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-case-screen-'));
   const bundle = 'com.example.request';
@@ -1527,7 +1754,10 @@ cases.push({ name: '6766f16d compares checked controls and page changes in the u
     const after = path.join(dir, 'ui-dump.json');
     fs.writeFileSync(after, tree('10:01'));
     assert.deepEqual(compareCaseScreens(dir, bundle), { changes: ['已比较的控件树属性无变化'], screenshot_identical: true });
+    const initial = comparableCaseScreen(dir, bundle, 'before-');
+    assert(initial); assert.equal(comparableCaseScreen(dir, bundle), initial, 'system-bar clock is excluded from comparable state');
     fs.writeFileSync(after, tree('10:01', true));
+    assert.notEqual(comparableCaseScreen(dir, bundle), initial, 'an application control state is a new observation');
     const changed = compareCaseScreens(dir, bundle);
     assert.match(changed.changes.join('\n'), /"second".*checked "false" → "true"/);
     assert(!changed.changes.join('\n').includes('clock'));
@@ -1540,6 +1770,8 @@ cases.push({ name: '6766f16d compares checked controls and page changes in the u
     fs.writeFileSync(after, tree('10:01', false, false, true));
     assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['已比较的控件树属性无变化']);
     assert.deepEqual(compareCaseScreens(dir, 'com.example.missing').changes, ['缺可比较的控件树原件']);
+    fs.writeFileSync(after, JSON.stringify({ schema_version: 'hylyre-hypium-ui-dump-v1', tree: { attributes: { type: 'root', bundleName: bundle, id: 'app' }, children: [node('XComponent', 'canvas')] } }));
+    assert.equal(comparableCaseScreen(dir, bundle), undefined, 'an opaque drawing surface does not prove a static business state');
     fs.writeFileSync(after, '{invalid');
     assert.deepEqual(compareCaseScreens(dir, bundle).changes, ['缺可比较的控件树原件']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

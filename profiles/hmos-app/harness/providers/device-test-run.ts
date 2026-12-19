@@ -66,11 +66,12 @@ export const provider: CapabilityProvider = {
     'evaluateHylyreNativeEvidenceGate',
     'runRequestTests',
     'readRequestDeviceCaseStart',
+    'validateRequestObservation',
     'readRequestDeviceResetIdentity',
   ],
 };
 
-export { readRequestDeviceCaseStart, runRequestTests } from './device-test-request';
+export { readRequestDeviceCaseStart, runRequestTests, validateRequestObservation } from './device-test-request';
 export { readRequestDeviceResetIdentity } from '../resolve-main-ability';
 
 // plan a6c4e9f2 T7a/T7b（inventory §一 G10）：最低版本/trace 门随 Step Outcome v1 一并提升。
@@ -250,7 +251,7 @@ export interface HylyreRunOptions {
   hypiumWorkDir?: string;
   phase: 'testing';
   pythonPath: string;
-  derivedPlanPath: string;
+  derivedPlanPath?: string;
   /** Top-level plan path captured for same-run identity binding. */
   topPlanPath?: string | null;
   /** When set, use `hylyre run --steps-file` instead of --plan (adhoc fallback). */
@@ -266,6 +267,8 @@ export interface HylyreRunOptions {
   skipPageSave?: boolean;
   /** When true, hdc aa force-stop before aa start (adhoc Nav reset). */
   coldRestart?: boolean;
+  /** A caller already verified the foreground and will not start/reset it. */
+  preserveForeground?: boolean;
   appSnapshotCacheAbs: string;
   timeoutMs?: number;
 }
@@ -760,7 +763,7 @@ export function runAaForceStop(
   return { ok: r.status === 0, output: out, attempted: true };
 }
 
-function runAaStartPreflight(
+export function runAaStartPreflight(
   bundle: string,
   pageName: string,
   deviceSn: string | undefined,
@@ -773,6 +776,21 @@ function runAaStartPreflight(
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   appendLogSync(logPath, out);
   return { ok: r.status === 0, output: out };
+}
+
+/** Validate the whole chosen array using the installed native contract before touching the device. */
+export function validateNativeObservationSteps(pythonPath: string, hypiumWorkDir: string, steps: readonly unknown[]): string | undefined {
+  if (!steps.length) return;
+  const script = [
+    'import json, sys',
+    'from hylyre.scenario.plan_contract import validate_steps_contract',
+    'failure = validate_steps_contract(json.load(sys.stdin))',
+    'if failure is not None: print(failure.summary); sys.exit(2)',
+  ].join('\n');
+  const result = spawnSync(pythonPath, ['-c', script], { input: JSON.stringify(steps), cwd: hypiumWorkDir,
+    windowsHide: true, encoding: 'utf8', env: pythonSpawnEnv(), timeout: 10_000 });
+  if (result.status === 0) return;
+  return result.status === 2 ? String(result.stdout ?? '').trim().slice(0, 500) || '原生选择校验拒绝' : '原生步骤校验入口不可用';
 }
 
 /**
@@ -1680,9 +1698,9 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
   const pollutionBefore = beginHylyrePhasePollutionGuard(opts.projectRoot);
   const logPath = path.join(reportsBase, 'device-test-run.log');
   const metaPath = path.join(reportsBase, 'device-test-run.meta.json');
-  const runDerivedPlanPath = path.resolve(opts.derivedPlanPath);
+  const runDerivedPlanPath = opts.derivedPlanPath ? path.resolve(opts.derivedPlanPath) : null;
   const runTopPlanPath = opts.topPlanPath ? path.resolve(opts.topPlanPath) : null;
-  const runDerivedPlanSha256 = safeFileSha256(runDerivedPlanPath);
+  const runDerivedPlanSha256 = runDerivedPlanPath ? safeFileSha256(runDerivedPlanPath) : null;
   const runTopPlanSha256 = runTopPlanPath ? safeFileSha256(runTopPlanPath) : null;
 
   ensureDirForFile(opts.reportOutPath);
@@ -1697,14 +1715,14 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
     `hypium 工作目录（cwd）: ${hypiumWorkDir}（tmp_hypium 将落在其下，不写入工程根）\n`,
   );
 
-  const abilityResolved = resolveHypiumPageNameForRun(
+  const abilityResolved = opts.preserveForeground ? { pageName: null, source: 'current_foreground', appMetaPath: null } : resolveHypiumPageNameForRun(
     opts.projectRoot,
     opts.bundleName,
     opts.hypiumPageName,
     opts.deviceSn,
   );
   const pageName = abilityResolved.pageName;
-  let omitBundleForHylyre = false;
+  let omitBundleForHylyre = opts.preserveForeground === true;
   let coldRestartAttempted = false;
   let coldRestartOk: boolean | null = null;
 
@@ -1845,7 +1863,7 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
   } else {
     hylyreArgv.push(
       '--plan',
-      path.resolve(opts.derivedPlanPath),
+      path.resolve(opts.derivedPlanPath!),
       '--feature',
       opts.feature!,
       '--report-out',

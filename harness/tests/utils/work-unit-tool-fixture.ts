@@ -41,7 +41,7 @@ export function runWorkUnitFixture(root: string, feature: string, runId: string,
 
 export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, invokeId: string, operation: 'compile' | 'ut' | 'testing', actual: string | object,
   successful = true, targets = ['src/index.ets'], packageFile?: string, authority?: {
-    plan?: string; tests?: string[]; selection?: WorkUnitToolOperation; conclusiveFailure?: boolean; checks(original: string): object[];
+    plan?: string; tests?: string[]; selection?: WorkUnitToolOperation; conclusiveFailure?: boolean; observationComplete?: boolean; checks(original: string): object[];
   }, texts?: Record<string, string | Buffer>) {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId, authority?.plan ? [authority.plan] : authority?.tests);
   const filename = operation === 'testing' && successful && typeof actual === 'string' ? 'ui-dump.json' : 'actual.json';
@@ -55,7 +55,9 @@ export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, i
   unit.emit({ type: 'harness_start', ...common, ...(authority ? { work_unit_subject: {
     inputs, tests: authority.tests ?? [], selection: authority.selection ?? { test_plan: authority.plan },
   } } : {}) });
-  const tool = { operation, invoke_id: invokeId, executed: true, successful, conclusive_failure: authority?.conclusiveFailure ?? !successful, detail: bytes,
+  const observing = authority?.selection?.observe !== undefined;
+  const tool = { operation, invoke_id: invokeId, executed: true, successful, conclusive_failure: authority?.conclusiveFailure ?? (!observing && !successful), detail: bytes,
+    ...(observing ? { observation_only: true as const, observation_complete: authority?.observationComplete ?? true } : {}),
     evidence: [{ path: locator, sha256: digest(bytes) }, ...inputs], observations: [{ path: locator, sha256: digest(bytes) }], binding: { targets, execution_sha256: binding.sha256,
       ...(packageFile ? { artifacts: [{ path: packageFile, sha256: digest(fs.readFileSync(path.join(unit.root, packageFile))) }] } : {}) },
   };

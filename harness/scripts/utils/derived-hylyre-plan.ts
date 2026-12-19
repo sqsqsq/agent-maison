@@ -1038,6 +1038,30 @@ export interface RequestDeviceCase {
   acceptance: string[];
 }
 
+/** An owner's chosen segment. The platform validates and records its actual steps. */
+export interface RequestDeviceObservation {
+  from: 'current' | 'baseline';
+  steps: Record<string, unknown>[];
+}
+
+// Use the native step validators directly: a segment has no case id or expected result.
+export function requestDeviceObservationProblems(value: unknown, allowed: ReadonlySet<string>): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return ['observe 须为对象'];
+  const { from, steps } = value as RequestDeviceObservation;
+  if (!['current', 'baseline'].includes(from) || !Array.isArray(steps)
+    || Object.keys(value).some(key => !['from', 'steps'].includes(key))) return ['observe 须明确 from: current|baseline 和 steps 数组'];
+  return steps.flatMap((step, index) => {
+    const issues = validatePlannedStepObject(step, index).map(issue => issue.message);
+    if (!step || typeof step !== 'object' || Array.isArray(step)) return issues;
+    const root = Object.keys(step)[0];
+    if (!allowed.has(root)) issues.push('不属于受管应用观察的步骤：' + root);
+    if (Object.values(step).some(body => !body || typeof body !== 'object' || Array.isArray(body))) issues.push('步骤参数须为对象');
+    if (isFullscreenHorizontalSwipeStep(step)) issues.push('全屏横向 swipe 不能代替返回，请使用 back');
+    issues.push(...validateFormalByTextSelectors(step).map(issue => `${issue.path}：${issue.message}`));
+    return issues.map(issue => `第 ${index + 1} 步：${issue}`);
+  });
+}
+
 /** The framework owns the plan's header, section and escaping; the verifier only writes cases. */
 export function renderRequestDevicePlan(cases: readonly RequestDeviceCase[]): string {
   const cell = (value: string) => value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();

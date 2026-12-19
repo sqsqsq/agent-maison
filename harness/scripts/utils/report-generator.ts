@@ -166,10 +166,12 @@ export function generateRequestScriptReport(ctx: RequestCheckContext, checks: Ch
   const disposition = resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'request', projectRoot: ctx.projectRoot,
     request: ctx.request, checks: finalized, summary }));
   if (!disposition.completionEligible) summary.verdict = summary.verdict === 'INCOMPLETE' ? 'INCOMPLETE' : 'FAIL';
+  // A completed observation can contribute originals, but it never concludes a testing request.
+  if (ctx.request.managed_tool?.observation && summary.verdict === 'PASS') summary.verdict = 'INCOMPLETE';
   const reviewFile = ctx.request.inputs.review_report;
   const reviewCoverage = ctx.phase === 'review' ? reviewCoverageDisclosure(ctx.projectRoot, [],
     fs.existsSync(reviewFile) ? fs.readFileSync(reviewFile, 'utf8') : undefined) : undefined;
-  const common = { subject: 'request', completion_target: 'request', request_sha256: ctx.request.request_sha256, phase: ctx.phase,
+  const common = { subject: 'request', completion_target: ctx.request.managed_tool?.observation ? 'observation' : 'request', request_sha256: ctx.request.request_sha256, phase: ctx.phase,
     request_file: path.relative(ctx.projectRoot, ctx.request.requestFile).replace(/\\/g, '/'),
     gate_fingerprint: computeGateFingerprint(ctx.frameworkRoot, ctx.phase),
     ...(ctx.executionInputs ? { execution_inputs: ctx.executionInputs } : {}),

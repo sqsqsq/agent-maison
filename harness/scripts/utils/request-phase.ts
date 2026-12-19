@@ -27,11 +27,12 @@ import { readRequestExecutionInputs } from './request-execution-inputs';
 
 export async function checkRequestTests(ctx: RequestCheckContext): Promise<CheckResult[]> {
   // R2：预期来源登记与 provider 执行**并列产出**，每条 return 路径都带上它（失败、未执行、provider 异常同样要呈现）。
-  const expectation = scanRequestExpectations(ctx);
+  const observing = !!ctx.request.managed_tool?.observation;
+  const expectation = observing ? undefined : scanRequestExpectations(ctx);
   const withExpectation = (checks: CheckResult[], result?: RequestProviderResult): CheckResult[] =>
     (expectation ? [...checks, finalizeExpectationCheck(expectation, result)] : checks);
   if (ctx.phase === 'ut' && !ctx.request.targets.tests.length) return withExpectation([requestFailure('request_tests_missing', 'UT test targets are not yet prepared')]);
-  if (ctx.phase === 'testing' && ctx.resolvedInputs.values.cases?.state !== 'resolved') return [requestFailure('request_cases_missing', 'device cases must resolve through the existing cases provider')];
+  if (ctx.phase === 'testing' && !observing && ctx.resolvedInputs.values.cases?.state !== 'resolved') return [requestFailure('request_cases_missing', 'device cases must resolve through the existing cases provider')];
   return executeCheckAsync(ctx, async () => {
     const capability = ctx.phase === 'ut' ? 'ut.run' : 'device_test.run';
     const requiredPrerequisites = new Set(ctx.resolvedProfile.personalPrerequisites?.[capability] ?? []);
@@ -49,8 +50,8 @@ export async function checkRequestTests(ctx: RequestCheckContext): Promise<Check
     const result = await dispatchRequestTests(ctx) as RequestProviderResult;
     if (Array.isArray(result?.checks) && result.checks.some(check => !check || !['PASS', 'FAIL', 'WARN', 'SKIP'].includes(check.status) || !['BLOCKER', 'MAJOR', 'MINOR'].includes(check.severity) || typeof check.id !== 'string' || typeof check.details !== 'string')) throw new TypeError('provider returned malformed checks');
     if (result?.executed !== true && result?.checks?.some(check => isRequiredCheckGap(check))) return withExpectation(result.checks);
-    if (!result || result.executed !== true || !Number.isInteger(result.total) || result.total! < 1 || !Number.isInteger(result.failed) || result.failed! < 0 || result.failed! > result.total!
-      || !Array.isArray(result.checks) || !result.evidence_paths?.length) return withExpectation([...(Array.isArray(result?.checks) ? result.checks : []), requestFailure('request_test_not_executed', 'provider did not return actual case results and evidence')]);
+    if (!result || result.executed !== true || (observing ? !result.observation : !Number.isInteger(result.total) || result.total! < 1 || !Number.isInteger(result.failed) || result.failed! < 0 || result.failed! > result.total!)
+      || !Array.isArray(result.checks) || !result.evidence_paths?.length) return withExpectation([...(Array.isArray(result?.checks) ? result.checks : []), requestFailure('request_test_not_executed', 'provider did not return actual execution and evidence')]);
     const protectedPaths = requestProtectedPaths(ctx.projectRoot, ctx.frameworkRoot);
     const evidence: Array<{ path: string; sha256: string }> = [];
     for (const file of result.evidence_paths) {
@@ -67,13 +68,18 @@ export async function checkRequestTests(ctx: RequestCheckContext): Promise<Check
       ? [requestFailure('request_execution_inputs_changed', ctx.executionInputs
         ? `实际执行期间所用模块或构建输入发生变化：${ctx.executionInputs.scope.join('、')}`
         : '本次实际测试已记录，模块或构建输入尚未核实')] : [];
+    if (observing && result.observation) return [...result.checks, ...executionGap, { id: 'request_device_observation', category: 'structure', severity: 'MINOR', status: 'WARN',
+      description: '受管现场观察', details: result.observation.detail, affected_files: evidence.map(item => item.path),
+      structured: { request_evidence: evidence, observation_complete: result.observation.complete,
+        ...(result.observation.dependencies?.length ? { observation_dependencies: result.observation.dependencies } : {}) } }];
     return withExpectation([...result.checks, ...executionGap, { id: 'request_test_execution', category: 'structure', severity: 'BLOCKER', status: result.failed === 0 ? 'PASS' : gap ? 'SKIP' : 'FAIL',
       ...(gap ? { failure_kind: gap.failure_kind, blocking_class: gap.blocking_class, actionability: gap.actionability } : {}),
       description: '专项测试实际执行结果', details: `total=${result.total}, failed=${result.failed}`, affected_files: evidence.map(item => item.path), structured: { request_evidence: evidence }, suggestion: result.failed ? gap?.suggestion ?? '修复本次失败后重新执行，不复用旧报告宣称通过。' : undefined }], result);
   }, 'request_provider_unavailable').then(checks => expectation && !checks.some(check => check.id === 'request_expectation_source') ? withExpectation(checks) : checks);
 }
 
-interface RequestProviderResult { executed?: boolean; total?: number; failed?: number; checks?: CheckResult[]; evidence_paths?: string[] }
+interface RequestProviderResult { executed?: boolean; total?: number; failed?: number; checks?: CheckResult[]; evidence_paths?: string[];
+  observation?: { complete: boolean; detail: string; dependencies?: Array<{ path: string; sha256: string }> } }
 
 function requestDeviceAcceptanceChecks(items: ReturnType<typeof requestTestingScope>['items'], checks: CheckResult[]): CheckResult[] {
   const evidence = new Set(checks.find(check => check.id === 'request_test_execution')?.affected_files);
@@ -342,7 +348,7 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     const acceptance = prepared.blueprint ? resolvedInputs?.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined : undefined;
     const device = acceptance && requestTestingScope(options.projectRoot, prepared.intake_context && { ...prepared.intake_context, targets: prepared.targets.files }, acceptance, prepared.blueprint!.acceptance_ids, prepared.baseline);
     const testingExcluded = prepared.phase === 'testing' && (prepared.intake_context?.control.exempt || prepared.intake_context?.control.excluded.includes('testing'));
-    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required && !prepared.managed_tool?.devicePlan;
+    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required && !prepared.managed_tool?.devicePlan && !prepared.managed_tool?.observation;
     if (args['prepare-request']) {
       const { sourceContents: _contents, ...output } = prepared;
       const knowledge = assembleKnowledge({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot,
@@ -412,7 +418,7 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
       checks.push(requestFailure('request_input_unresolved', current.intake_context.gaps.join('；')));
     }
     retainRequestFailures(ctx.reportDir, prepared.request_sha256);
-    if (prepared.phase === 'testing' && device) checks.push(...requestDeviceAcceptanceChecks(device.items, checks));
+    if (prepared.phase === 'testing' && device && !prepared.managed_tool?.observation) checks.push(...requestDeviceAcceptanceChecks(device.items, checks));
     const result = generateRequestScriptReport(ctx, checks);
     (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(ctx.projectRoot,
       prepared.managed_tool?.changeUnitFeature ?? prepared.blueprint?.ref.blueprint_id);

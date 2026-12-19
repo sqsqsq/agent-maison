@@ -17,6 +17,8 @@ import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-r
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readExecutionRequestOriginal } from '../../scripts/utils/session-execution-handoff';
 import { initialDesignRequestOptions, prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
+import { resolveRequestInputs } from '../../scripts/utils/capability-resolution';
+import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
 import { checkRequestInputs, runExplicitRequest } from '../../scripts/utils/request-phase';
 import { renderRequestDevicePlan } from '../../scripts/utils/derived-hylyre-plan';
 import { readBuiltCandidateInstallationGrant } from '../../scripts/utils/request-intake';
@@ -92,8 +94,23 @@ exports.readRequestBuildInputs = (root, _framework, _operation, files) =>
     if (provider === 'observed') write(profile + '/harness/providers/native-request.js', `
 const {createHash} = require('crypto'), fs = require('fs'), path = require('path');
 const artifact = ${JSON.stringify(packagePath)};
-exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests', 'validateRequestObservation']};
+exports.validateRequestObservation = value => value && ['current','baseline'].includes(value.from) && Array.isArray(value.steps) ? [] : ['invalid observation'];
 exports.runRequestTests = ctx => {
+  if (ctx.request.managed_tool?.observation) {
+    const observation = ctx.request.managed_tool.observation;
+    if (ctx.request.inputs.test_plan || ctx.request.inputs.cases || ctx.resolvedInputs.values.test_plan || ctx.resolvedInputs.values.cases)
+      throw new Error('observation must not require a test carrier');
+    const digest = createHash('sha256').update(fs.readFileSync(path.join(ctx.projectRoot, artifact))).digest('hex');
+    ctx.executionArtifacts = [{path: artifact, module: 'ledger', sha256: digest}];
+    const original = path.join(ctx.reportDir, 'observation-result.json');
+    fs.writeFileSync(original, JSON.stringify({id: 'observation', from: observation.from, steps: [], observation: 'visible ledger'}));
+    const relative = path.relative(ctx.projectRoot, original).split(path.sep).join('/');
+    return {executed: true, observation: {complete: true, detail: 'observed current ledger'}, evidence_paths: [original], checks: [{
+      id: 'request_device_observation_segment', category: 'structure', severity: 'MINOR', status: 'WARN', description: 'observation', details: 'observed current ledger',
+      structured: { request_device_observation_segment: {id: 'observation', original: relative, from: observation.from} }, affected_files: [relative]
+    }]};
+  }
   const assertion = ctx.resolvedInputs.values.test_plan;
   if (assertion.state !== 'resolved' || !assertion.value.includes('balance_42')) throw new Error('Missing independent device assertion');
   if (ctx.request.managed_tool?.verificationOnly) {
@@ -269,6 +286,94 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'the signed owner observation reaches the normal request provider without test inputs, and only a new invocation executes again',
+      run: () => withDeviceTool(async f => {
+        for (const file of f.cuFiles) fs.rmSync(path.dirname(file), { recursive: true, force: true });
+        const { runId, runDir, feature } = f.initial;
+        const ledger = path.join(runDir, 'events.jsonl');
+        const control = ensureRunControl(runDir, runId);
+        const acquired = casAcquireRunOwner(runDir, runId, control.current_epoch, { kind: 'process', owner_id: 'observe-runner', pid: process.pid });
+        assert(acquired.ok);
+        const owner = acquired.token;
+        const events = loadAuthoritativeEvents(ledger);
+        const emit = (event: object) => {
+          fs.appendFileSync(ledger, JSON.stringify({ ...event, owner_id: owner.owner_id, owner_epoch: owner.epoch }) + '\n');
+          events.splice(0, events.length, ...loadAuthoritativeEvents(ledger));
+        };
+        const tool: WorkUnitToolOperation = { operation: 'testing', observe: { from: 'current', steps: [] } };
+        const candidate = () => captureWorkUnitCandidate(f.root, feature, runId);
+        const execute = (id: string, allowObservation = true) => runWorkUnitTool({ projectRoot: f.root, frameworkRoot: f.framework,
+          runId, runDir, feature, originRequest: f.designRequest, targets: [target], allowed: ['testing'], candidate: candidate(),
+          invokeId: id, tool, allowObservation, history: () => events, emit });
+        for (const id of ['owner-observe-a', 'owner-observe-b', 'owner-observe-interrupted']) {
+          emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: id, status: 'passed' });
+        }
+        assert.match((await execute('not-authorized-self-1', false)).detail, /仅获准施工/);
+        const first = await execute('owner-observe-a-self-1');
+        assert(first.executed && first.observation_only && first.observation_complete && !first.successful, first.detail);
+        assert(!reportChecks(f.root, first).some(check => check.id === 'request_test_execution'));
+        const request = JSON.parse(fs.readFileSync(path.join(workUnitToolDir(f.root, feature, runId, 'testing', first.invoke_id), 'request.json'), 'utf8'));
+        assert.deepEqual(request.inputs, {});
+        assert.deepEqual(await execute('owner-observe-a-self-1'), first);
+        const second = await execute('owner-observe-b-self-1');
+        assert(second.executed && second.invoke_id !== first.invoke_id);
+        const previous = events.find(event => event.type === 'harness_start' && event.invoke_id === first.invoke_id)!;
+        const interruptedId = 'owner-observe-interrupted-self-1';
+        emit({ ...previous, invoke_id: interruptedId });
+        emit({ type: 'agent_process_settled', phase: 'testing', invoke_id: interruptedId });
+        const interrupted = await execute(interruptedId);
+        assert(!interrupted.executed && interrupted.observation_only && /后果未知/.test(interrupted.detail));
+        assert.equal(events.filter(event => event.type === 'harness_start' && event.phase === 'testing').length, 3);
+        assert(!fs.existsSync(workUnitToolDir(f.root, feature, runId, 'testing', interruptedId)));
+      }) },
+    { name: 'signed observations need no implicit business contracts while fixed testing and explicit inputs still validate them',
+      run: () => withDeviceTool(async f => {
+        for (const file of f.cuFiles) fs.rmSync(path.dirname(file), { recursive: true, force: true });
+        const raw = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+        const flow = raw.design_views.flatMap((view: any) => view.runtime_data_flows ?? [])
+          .find((item: any) => item.contracts?.state_management?.[0]?.mutations?.length);
+        assert(flow);
+        const mutations = flow.contracts.state_management[0].mutations;
+        assert.equal(typeof mutations[0], 'object');
+        mutations[0] = JSON.stringify(mutations[0]);
+        fs.writeFileSync(f.blueprintFile, YAML.stringify(raw));
+
+        const { runId, runDir, feature } = f.initial;
+        const ledger = path.join(runDir, 'events.jsonl');
+        const acquired = casAcquireRunOwner(runDir, runId, ensureRunControl(runDir, runId).current_epoch,
+          { kind: 'process', owner_id: 'observe-contract-runner', pid: process.pid });
+        assert(acquired.ok);
+        const owner = acquired.token;
+        const events = () => loadAuthoritativeEvents(ledger);
+        const emit = (event: object) => fs.appendFileSync(ledger, JSON.stringify({ ...event, owner_id: owner.owner_id, owner_epoch: owner.epoch }) + '\n');
+        const execute = (id: string, tool: WorkUnitToolOperation) => {
+          emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: id, status: 'passed' });
+          return runWorkUnitTool({ projectRoot: f.root, frameworkRoot: f.framework, runId, runDir, feature,
+            originRequest: f.designRequest, targets: [target], allowed: ['testing'], candidate: captureWorkUnitCandidate(f.root, feature, runId),
+            invokeId: `${id}-self-1`, tool, allowObservation: true, history: events, emit });
+        };
+        for (const from of ['baseline', 'current'] as const) {
+          const observation = await execute(`observe-${from}`, { operation: 'testing', observe: { from, steps: [] } });
+          assert(observation.executed && observation.observation_complete && !observation.successful, observation.detail);
+          assert(!reportChecks(f.root, observation).some(check => check.id === 'request_input_unresolved' || check.id === 'request_test_execution'));
+        }
+        const fixed = await execute('fixed-contract-check', { operation: 'testing', device_plan: plan });
+        assert(!fixed.executed, fixed.detail);
+        assert(reportChecks(f.root, fixed).some(check => check.id === 'request_input_unresolved'
+          && /^contracts: .*state_management.*mutations/.test(check.details ?? '')), fixed.detail);
+
+        // Exercise explicit selection at the resolver boundary, without granting an ad hoc request authority to observe.
+        f.write('doc/explicit-contracts.yaml', 'state_management: invalid\n');
+        f.write('doc/explicit-contract-request.json', JSON.stringify({ schema_version: '1.0', phase: 'testing', requested_result: 'check explicit input',
+          targets: { files: [target], tests: [] }, inputs: { contracts: 'doc/explicit-contracts.yaml' }, allowed_test_writes: [] }));
+        const prepared = prepareExplicitRequest({ projectRoot: f.root, frameworkRoot: f.framework, phase: 'testing',
+          requestFile: 'doc/explicit-contract-request.json', reportDir: 'doc/explicit-contract-report' });
+        const request = { ...prepared, managed_tool: { observation: { from: 'current' as const, steps: [] } } };
+        const resolvedInputs = resolveRequestInputs(f.root, f.framework, request);
+        assert.equal(resolvedInputs.values.contracts?.state, 'invalid');
+        assert(checkRequestInputs({ phase: 'testing', frameworkRoot: f.framework, request, resolvedInputs } as unknown as Parameters<typeof checkRequestInputs>[0])
+          .some(check => check.id === 'request_input_unresolved' && check.details?.startsWith('contracts:')));
+      }) },
     ...(['built', 'failed', 'build-excluded', 'install-denied'] as const).map(scenario => ({
       name: '6766f16d author self-check through the managed compile and testing entry: ' + scenario,
       run: () => withDeviceTool(async f => {
@@ -467,6 +572,8 @@ exports.runRequestTests = ctx => {
       ['unit-only', '原请求要求提交账目。仅授权 UT。', 'observed', false],
       ['device-excluded', '原请求要求提交账目。明确排除真机。', 'observed', false],
       ['no-device-provider', '原请求要求提交账目，重启后账页显示新余额。', 'unavailable', false],
+      ['generic-no-ut-provider', '原请求要求提交账目，核对当前实现中的数值。', 'unavailable', false],
+      ['generic-broken-ut-provider', '原请求要求提交账目，核对当前实现中的数值。', 'unavailable', false],
     ] as const).map(([variant, original, provider, deviceAllowed]) => ({
       name: '6766f16d normal delivery chooses testing by original authority and signs from current design: ' + variant,
       run: () => withDeviceTool(async f => {
@@ -493,10 +600,13 @@ exports.runRequestTests = ctx => {
         };
         writeDesign();
         const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
-        f.write('framework.config.json', JSON.stringify({ ...config, architecture: {
+        f.write('framework.config.json', JSON.stringify({ ...config,
+          ...(variant.startsWith('generic-') ? { project_profile: { name: 'generic' } } : {}), architecture: {
           outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }], module_inner_layers: ['shared'],
           inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
         } }));
+        if (variant === 'generic-broken-ut-provider') f.write('framework/profiles/generic/profile.yaml',
+          'name: generic\nphases_disabled: []\ncapabilities:\n  ut.run: {provider: missing-provider, severity: BLOCKER}\npersonal_prerequisites: {}\n');
         clearFrameworkConfigCache();
         const { feature, runId, runDir } = f.initial;
         const manifest = loadGoalRunManifestFromRun(f.root, runId, { feature });
@@ -521,6 +631,16 @@ exports.runRequestTests = ctx => {
           assert.equal(typeof required, 'function');
           if (typeof required !== 'function') throw new Error('Expected live tool requirements');
           assert(!required().includes('testing'), 'there is no device acceptance in the original design');
+          if (variant.startsWith('generic-')) {
+            assert(required().includes('ut'), 'the original unit acceptance keeps its actual check obligation');
+            assert(!options.allowedTools?.includes('ut'), 'a profile with no UT provider must not offer UT');
+            assert.doesNotMatch(options.writeScope, /UT 写|即席自查 UT/);
+            const unavailable = await options.runTool({ operation: 'ut' }, captureWorkUnitCandidate(f.root, feature, runId), 'unavailable-ut', []);
+            assert.equal(unavailable.executed, false);
+            assert.equal(unavailable.successful, false);
+            assert.match(unavailable.detail, variant === 'generic-broken-ut-provider' ? /已配置.*加载或校验失败/ : /UT.*能力/);
+            assert(!events().some(event => event.type === 'harness_start' && event.phase === 'ut'));
+          }
           if (deviceAllowed) {
             const optional = await options.runTool({ operation: 'testing', device_plan: plan }, captureWorkUnitCandidate(f.root, feature, runId), 'optional-device', []);
             assert(optional.executed && optional.successful, optional.detail);
@@ -792,10 +912,16 @@ exports.runRequestTests = context => {
     return {executed: true, exitCode, logPath, stdout};
   };
   spawn.resolveHylyreRuntimeWorkDir = () => ({hypiumWorkDir: context.reportDir});
-  spawn.spawnHylyre = ({hylyreArgv}) => {
-    const out = hylyreArgv[hylyreArgv.indexOf('--out') + 1];
-    if (hylyreArgv[0] === 'screenshot') fs.writeFileSync(out, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64'));
-    else fs.writeFileSync(out, JSON.stringify({schema_version: 'hylyre-hypium-ui-dump-v1', tree: {attributes: {text: '42'}}}));
+  spawn.spawnHylyre = ({hylyreArgv, pythonScriptPath}) => {
+    const assert = require('node:assert/strict');
+    assert.equal(path.basename(pythonScriptPath), 'capture-case-facts.py');
+    const [dumpFlag, dump, shotFlag, shot, ...target] = hylyreArgv;
+    assert.deepEqual([dumpFlag, shotFlag], ['--dump-out', '--screenshot-out']);
+    assert.deepEqual(target, ['--device-sn', serial]);
+    assert(['ui-dump.json', 'before-ui-dump.json'].includes(path.basename(dump)));
+    assert.equal(shot, path.join(path.dirname(dump), path.basename(dump).replace('ui-dump.json', 'screenshot.png')));
+    fs.writeFileSync(dump, JSON.stringify({schema_version: 'hylyre-hypium-ui-dump-v1', tree: {attributes: {text: '42'}}}));
+    fs.writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7d8AAAAASUVORK5CYII=', 'base64'));
     return {status: 0, stdout: '', stderr: ''};
   };
   return profile.runRequestTests(context);

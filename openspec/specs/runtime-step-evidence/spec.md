@@ -28,3 +28,22 @@ Enforcement: `harness/scripts/utils/request-phase.ts`, `profiles/hmos-app/harnes
 - **WHEN** the named device tool reports completed steps and the screenshot is unavailable
 - **THEN** the caller can inspect the steps and remaining originals
 - **AND** the applicable layout observation remains without image evidence
+
+### Requirement: A managed owner may choose a native observation segment
+
+An authorized ordinary single-request construction owner SHALL be able to choose an observation through the existing testing selection when its profile supports it. The selection SHALL declare the current or baseline start and an ordered step array, including an empty array. It SHALL be mutually exclusive with a test plan or case list and SHALL retain the original authorization. The current start SHALL use only a verified current installation and unlocked foreground; the baseline start SHALL prepare the authorized candidate through the existing installation and startup path. If installed bytes are inaccessible, the profile SHALL require a bound real installation receipt with verifiable deployment generation change and matching current generation on the same device and module. New selected segments SHALL execute; recovery of an already issued segment SHALL read its original process and evidence without replaying uncertain effects.
+
+The provider SHALL preserve the executed prefix, unknown or unexecuted steps, actual capture times and applicable originals. The runtime SHALL return these to the original owner and offer bound originals to independent verification. An observation SHALL NOT count as a required test execution or pass. A return that contains an observation without explicit delivery or an independent verification request SHALL continue as a self-check. Repeated comparable observations without material decision change SHALL use the existing recoverable no-progress pause.
+
+Enforcement: `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-tools.ts`, `profiles/hmos-app/harness/providers/device-test-request.ts`, `harness/scripts/utils/work-unit-completion.ts`
+
+#### Scenario: The owner looks at the current application with no assertion
+
+- **WHEN** an authorized owner selects an empty current observation
+- **THEN** the provider SHALL read the verified current foreground without preparing another installation or starting the application
+- **AND** the native originals SHALL reach the same owner with no test credit
+
+#### Scenario: An interrupted observation may have performed an action
+
+- **WHEN** recovery cannot establish the outcome of the original observation invocation
+- **THEN** the runtime SHALL retain that uncertainty and SHALL NOT replay its actions automatically

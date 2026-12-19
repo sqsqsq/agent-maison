@@ -13,6 +13,8 @@ import {
   asRecord,
   asRecords,
   asStrings,
+  BLUEPRINT_SCHEMA,
+  DISPOSITIONS,
   blueprintAuthorContent,
   renderBlueprintFieldResponsibilities,
 } from '../../scripts/utils/component-blueprint-model';
@@ -39,7 +41,8 @@ import { downstreamRefNeedsRecompute } from '../../scripts/utils/derived-conclus
 import { archiveIndependentQuestioningOutput, independentQuestioningBlockers, mergeIndependentQuestioningResult, parseIndependentQuestioningOutput,
   questioningOriginalRef, publishedQuestioningRef, requiredQuestioningScopes,
   unchangedViewQuestioningScopes, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
-import { isApplicableView, isChangedView } from '../../scripts/utils/blueprint-views';
+import { APP_LENS_QUESTIONS, isApplicableView, isChangedView, validateBlueprintViews } from '../../scripts/utils/blueprint-views';
+import { validateLiteSchema } from '../../scripts/utils/lite-json-schema';
 import { validateRuntimeDataFlows } from '../../scripts/utils/runtime-data-flow-check';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { publishInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
@@ -996,6 +999,8 @@ export function runAll(): UnitCaseResult[] {
     assert(!issues.some(item => item.severity === 'BLOCKER'), JSON.stringify(issues));
     assert(validateComponentBlueprint(blueprint, { projectRoot: root }).some(item => item.severity === 'BLOCKER'), '仅删除完整字段就被自动判小型');
     assert(!blueprint.review_summary && !blueprint.providers && !blueprint.app_lens, '小型补了完整空章节');
+    const previousLens = { ...blueprint, app_lens: { module_boundaries: '已有说明', runtime_flow_trigger_assessment: {} } };
+    assert(!validateComponentBlueprint(previousLens, context).some(item => item.severity === 'BLOCKER'), '短蓝图的可选历史 lens 不应被完整 App 契约阻断');
     const unknown = { ...context, requestIntake: { ...context.requestIntake!, policy: { ...context.requestIntake!.policy, selected: 'unknown' as const, blueprint: 'full' as const } } };
     assert(validateComponentBlueprint(blueprint, unknown).some(item => item.severity === 'BLOCKER'), 'unknown自动填为小型');
   })));
@@ -1601,6 +1606,78 @@ export function runAll(): UnitCaseResult[] {
       '时序在运行章的呈现须与图诊断一致');
   }));
 
+  results.push(test('the published App lens contract exposes existing keys and preserves scoped rejection', () => {
+    const roots = [
+      'module_boundaries', 'capability_seams', 'feature_flags', 'data_producers_consumers', 'lifecycle_triggers',
+      'state_owners', 'initialization', 'publication_subscription', 'ui_refresh', 'process_recovery',
+    ];
+    const triggers = [
+      'persistent_or_remote_ui', 'multiple_consumers', 'background_system_external_scheduled_write',
+      'cold_start_resume_mount_account_switch', 'user_mutation_refreshes_other_consumers', 'cache_sync_freshness_consistency_process_recreation',
+    ];
+    const defs = BLUEPRINT_SCHEMA.$defs;
+    assert(JSON.stringify(APP_LENS_QUESTIONS) === JSON.stringify(roots), 'App root keys and order changed');
+    assert(JSON.stringify(Object.keys(defs.appLensQuestions.properties)) === JSON.stringify(roots), 'root key definitions are incomplete');
+    assert(JSON.stringify(defs.runtimeFlowTriggerAssessment.required) === JSON.stringify(triggers)
+      && JSON.stringify(Object.keys(defs.runtimeFlowTriggerAssessment.properties)) === JSON.stringify(triggers), 'trigger keys or order changed');
+    assert(DISPOSITIONS.join(',') === 'answered_with_evidence,decided_with_authority,open_decision,blocker,not_applicable', 'disposition set changed');
+    assert(BLUEPRINT_SCHEMA.properties.app_lens.description.includes('#/$defs/appLensQuestions')
+      && BLUEPRINT_SCHEMA.properties.app_lens.description.includes('#/$defs/runtimeFlowTriggerAssessment'), 'the prescribed schema does not lead the author to the contract');
+
+    const blueprint = validBlueprint(), lens = asRecord(blueprint.app_lens)!;
+    const assessment = asRecord(lens.runtime_flow_trigger_assessment)!;
+    assert(!validateLiteSchema(lens, { $ref: '#/$defs/appLensQuestions' }, BLUEPRINT_SCHEMA).length, 'the published root-answer shape rejects the valid sample');
+    assert(!validateLiteSchema(assessment, { $ref: '#/$defs/runtimeFlowTriggerAssessment' }, BLUEPRINT_SCHEMA).length, 'the published trigger shape rejects the valid sample');
+    const mixedEvidence = [null, ' ', 'evidence:fixture', false];
+    const mixedRoot = { disposition: 'answered_with_evidence', evidence_refs: mixedEvidence };
+    const mixedTrigger = { applies: true, evidence_refs: mixedEvidence };
+    const optionalEvidence = { disposition: 'not_applicable', evidence_refs: '已有说明' };
+    const documentedRoot = { $ref: '#/$defs/appLensAnswer' }, documentedTrigger = { $ref: '#/$defs/runtimeFlowTriggerAnswer' };
+    assert(!validateLiteSchema(mixedRoot, documentedRoot, BLUEPRINT_SCHEMA).length
+      && !validateLiteSchema(mixedTrigger, documentedTrigger, BLUEPRINT_SCHEMA).length
+      && !validateLiteSchema(optionalEvidence, documentedRoot, BLUEPRINT_SCHEMA).length, 'the published shape must not narrow the original evidence predicate');
+    assert(validateLiteSchema({ ...mixedTrigger, evidence_refs: [null, ' '] }, documentedTrigger, BLUEPRINT_SCHEMA).length > 0
+      && validateLiteSchema({ ...mixedRoot, evidence_refs: [null, ' '] }, documentedRoot, BLUEPRINT_SCHEMA).length > 0, 'at least one nonempty source reference is required');
+    const mixedBlueprint = clone(blueprint), mixedLens = asRecord(mixedBlueprint.app_lens)!;
+    mixedLens[roots[0]] = mixedRoot;
+    mixedLens[roots[1]] = optionalEvidence;
+    asRecord(mixedLens.runtime_flow_trigger_assessment)![triggers[0]] = mixedTrigger;
+    assert(!validateBlueprintViews(mixedBlueprint).some(item => item.id.startsWith('app_lens_'))
+      && !validateRuntimeDataFlows(mixedBlueprint).some(item => item.id === 'runtime_flow_trigger_assessment_missing'), 'original consumers must retain mixed and optional evidence');
+    const scopes = [...requiredQuestioningScopes(blueprint).keys()].filter(ref => ref.startsWith('app_lens:'));
+    assert(JSON.stringify(scopes) === JSON.stringify(roots.map(key => `app_lens:${key}`)), 'trigger assessment must not become an extra root question');
+
+    const commonSchemaAccepts = (value: BlueprintRecord) => !validateLiteSchema(value, BLUEPRINT_SCHEMA).length
+      && !validateLiteSchema(value, { $ref: '#/$defs/fullContent' }, BLUEPRINT_SCHEMA).length;
+    delete lens[roots[0]];
+    assert(commonSchemaAccepts(blueprint), 'the shared root/full schema unexpectedly requires App-only data');
+    const missingRoot = validateBlueprintViews(blueprint).filter(item => item.id.startsWith('app_lens_'));
+    assert(missingRoot.length === 1 && missingRoot[0].id === 'app_lens_question_unanswered' && missingRoot[0].path === `$.app_lens.${roots[0]}`, JSON.stringify(missingRoot));
+    assert(!validateBlueprintViews(blueprint, false).some(item => item.id.startsWith('app_lens_')), 'generic inherits an App root obligation');
+    const triggerIssues = () => validateRuntimeDataFlows(blueprint).filter(item => item.id === 'runtime_flow_trigger_assessment_missing');
+    delete assessment[triggers[0]];
+    assert(commonSchemaAccepts(blueprint), 'missing trigger is rejected before the existing scoped check');
+    assert(triggerIssues().map(item => item.path).join() === `$.app_lens.runtime_flow_trigger_assessment.${triggers[0]}`, JSON.stringify(triggerIssues()));
+    delete lens.runtime_flow_trigger_assessment;
+    assert(commonSchemaAccepts(blueprint), 'missing assessment is rejected before the existing scoped check');
+    assert(triggerIssues().map(item => item.path).join() === triggers.map(key => `$.app_lens.runtime_flow_trigger_assessment.${key}`).join(), JSON.stringify(triggerIssues()));
+    assert(!validateRuntimeDataFlows(blueprint, false).some(item => item.id === 'runtime_flow_trigger_assessment_missing'), 'generic inherits the App trigger obligations');
+
+    lens.runtime_flow_trigger_assessment = Object.fromEntries(triggers.map(key => [key, { applies: false, evidence_refs: ['evidence:fixture'] }]));
+    const runtime = findView(blueprint, 'runtime');
+    runtime.runtime_data_flows = [];
+    delete runtime.runtime_data_flow_disposition;
+    assert(validateRuntimeDataFlows(blueprint).some(item => item.id === 'runtime_flow_na_evidence_missing'), 'all false without evidence-backed disposition passes');
+    runtime.runtime_data_flow_disposition = { status: 'not_applicable', evidence_refs: ['evidence:fixture'], retrigger_condition: '新增消费者时重核' };
+    assert(!validateLiteSchema(runtime.runtime_data_flow_disposition, { $ref: '#/$defs/runtimeFlowNotApplicable' }, BLUEPRINT_SCHEMA).length, 'the disclosed not-applicable shape differs from the accepted one');
+    assert(validateRuntimeDataFlows(blueprint).length === 0, 'evidence-backed not applicable is blocked');
+    const entries = asRecord(lens.runtime_flow_trigger_assessment)!;
+    entries[triggers[0]] = { applies: false };
+    assert(triggerIssues().map(item => item.path).join() === `$.app_lens.runtime_flow_trigger_assessment.${triggers[0]}`, 'false without evidence must still be rejected');
+    entries[triggers[0]] = { applies: true, evidence_refs: ['evidence:fixture'] };
+    assert(validateRuntimeDataFlows(blueprint).some(item => item.id === 'runtime_flow_required'), 'a positive assessment without flow passes');
+  }));
+
   results.push(test('runtime lifecycle checks follow exact flow commitments without requiring generic rows', () => {
     const blueprint = validBlueprint();
     const flow = runtimeFlow(blueprint);
@@ -1921,6 +1998,9 @@ export function runAll(): UnitCaseResult[] {
       const result = checkCanonicalComponentBlueprint(projectRoot, 'ledger-app-blueprint');
       assert(!result.issues.some(issue => issue.path.includes('app_lens') || issue.message.includes('app-design-lens')), JSON.stringify(result.issues));
       assert(result.blueprint.app_lens === undefined, '通用蓝图保留真实适用的视角');
+      const previousLens = { ...result.blueprint, app_lens: { module_boundaries: '已有说明', runtime_flow_trigger_assessment: {} } };
+      const previousIssues = validateComponentBlueprint(previousLens, { projectRoot, canonicalPath: filePath });
+      assert(!previousIssues.some(issue => issue.path.includes('app_lens') || issue.message.includes('app-design-lens')), JSON.stringify(previousIssues));
     });
   }));
 

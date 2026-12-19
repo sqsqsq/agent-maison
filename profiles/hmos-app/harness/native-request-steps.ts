@@ -66,6 +66,34 @@ export function lastScreenAction(steps: ReadonlyArray<Record<string, unknown>>) 
   }
 }
 
+/** Decision facts omit transport detail and geometry redundant with a resolved stable target. */
+export function observationStepDecisionFacts(step: StepResultV1) {
+  const identity = (value: unknown) => {
+    if (!isRecord(value)) return value;
+    const { id, key, type, text, bounds, point } = value;
+    return { id, key, type, text, ...(!id && !key ? { bounds, point } : {}) };
+  };
+  const { selector, outcome } = step;
+  const observed = 'observation' in outcome ? outcome.observation : undefined;
+  const raw = observed?.facts ?? {};
+  const facts = Object.fromEntries(['property', 'value', 'before', 'after', 'checked', 'changed', 'expected_present', 'observed_present',
+    'observed', 'trigger_window_covered', 'candidate_count', 'text_supplied', 'tap', 'idle_reached'].filter(key => key in raw)
+    .map(key => [key, raw[key]]));
+  if (raw.target) facts.target = identity(raw.target);
+  // Multi-endpoint primitives expose positions as their actual resolved targets.
+  for (const key of ['targets', 'points', 'fingers']) if (key in raw) facts[key] = raw[key];
+  return { index: step.index, kind: step.kind, device_session: step.device_session,
+    selector: selector ? { request: selector.request, state: selector.resolution.state, candidate_count: selector.resolution.candidate_count,
+      selected: identity(selector.resolution.selected), candidates: selector.resolution.candidates.map(identity), reason_code: selector.resolution.reason_code } : null,
+    outcome: { status: outcome.status,
+      ...(observed ? { kind: observed.kind, operation: observed.operation, performed: observed.performed,
+        assertion_type: observed.assertion_type, matched: observed.matched, facts } : {}),
+      ...(outcome.status === 'failed' ? { failure: { domain: outcome.failure.domain, code: outcome.failure.code } } : {}),
+      ...(outcome.status === 'blocked' ? { cause: { type: outcome.cause.type, code: outcome.cause.code, step_index: outcome.cause.step_index,
+        capability_id: outcome.cause.capability_id, provider_id: outcome.cause.provider_id } } : {}),
+      ...(outcome.status === 'skipped' ? { reason: { type: outcome.reason.type, code: outcome.reason.code } } : {}) } };
+}
+
 export function nativeRequestUiTreeUnavailable(step: StepResultV1): boolean {
   const { outcome } = step;
   return step.device_session === true && step.selector === null && outcome.status === 'failed' && !outcome.observation

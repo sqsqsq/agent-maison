@@ -4,7 +4,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { featurePhaseReportsDir } from '../../../../harness/config';
-import { computeHapBuildFingerprint, computeHapSha256Full } from '../build-fingerprint';
+import { computeHapBuildFingerprint, computeHapSha256Full, installedDeploymentGeneration, readHapModuleIdentity, type InstalledDeploymentProof } from '../build-fingerprint';
 import type { CapabilityProvider } from './types';
 import {
   installHap,
@@ -47,6 +47,8 @@ export type DeviceTestInstallOptions = {
   buildReused?: boolean;
   /** Covering the selected HAP does not grant uninstall or data removal. */
   forbidUninstall?: true;
+  /** Ordinary managed delivery may reuse this install's actual generation for a later observation. */
+  captureDeployment?: true;
 } & ({ feature: string; reportDir?: never; expectedHapSha256Full?: never } | { reportDir: string; feature?: never; expectedHapSha256Full: string });
 
 function installReportDir(opts: DeviceTestInstallOptions): string {
@@ -114,6 +116,7 @@ function writeInstallArtifacts(
     reused?: boolean;
     hapMtimeMs?: number | null;
     hapSizeBytes?: number | null;
+    deployment?: InstalledDeploymentProof;
   },
 ): string | undefined {
   try {
@@ -148,6 +151,7 @@ function writeInstallArtifacts(
           hapMtimeMs: payload.hapMtimeMs ?? null,
           hapSizeBytes: payload.hapSizeBytes ?? null,
           hapSha256: computeHapBuildFingerprint(opts.hapPath),
+          ...(payload.deployment ? { deployment: payload.deployment } : {}),
           timestamp: new Date().toISOString(),
         },
         null,
@@ -375,6 +379,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   let ok = false;
   let downgradeBlocked = false;
   let hapSha256Full: string | null = null;
+  let deployment: InstalledDeploymentProof | undefined;
   const installCandidate = (uninstallFirst = false): HdcInstallResult => {
     hapSha256Full = computeHapSha256Full(opts.hapPath);
     logLines.push(`[hap_sha256_full_pre_install] ${hapSha256Full ?? '(不可读)'}`);
@@ -463,6 +468,23 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     }
   }
 
+  const device = process.env.HARNESS_HDC_TARGET?.trim();
+  const installedDigest = hapSha256Full as string | null;
+  if (opts.captureDeployment && opts.reportDir && device && ok && install?.exitCode === 0 && !uninstallAttempted && installedDigest === opts.expectedHapSha256Full
+    && installedDigest && computeHapSha256Full(opts.hapPath) === installedDigest) {
+    const identity = readHapModuleIdentity(opts.hapPath);
+    const before = bmDump.exitCode === 0 ? installedDeploymentGeneration(bmDump.output, candidate.bundleName) : undefined;
+    // Only a positive generation sample or an explicit missing bundle is a known prior state.
+    const prior = before ?? (/bundle\s*(?:name\s*)?does\s*not\s*exist|bundle\s*not\s*installed/i.test(bmDump.output) ? 'absent' : undefined);
+    if (prior && identity?.bundle === candidate.bundleName) {
+      const afterDump = runHdcShellBmDump(candidate.bundleName, 5000, device);
+      const after = afterDump.exitCode === 0 ? installedDeploymentGeneration(afterDump.output, candidate.bundleName, identity.module) : undefined;
+      if (after && prior !== after) {
+        deployment = { device, bundle: candidate.bundleName, module: identity.module, hap_sha256: installedDigest, before: prior, after };
+        logLines.push('[bm_dump_after_install]', afterDump.output.slice(0, 50_000));
+      }
+    }
+  }
   const logPath = writeInstallArtifacts(opts, {
     logLines,
     ok,
@@ -481,6 +503,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     reused: false,
     hapMtimeMs: hapFp?.mtimeMs ?? null,
     hapSizeBytes: hapFp?.size ?? null,
+    deployment,
   });
 
   return {

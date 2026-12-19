@@ -81,7 +81,7 @@ import { featureRelativePath,tryParseCuFeatureId } from './utils/feature-identit
 import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER, runWorkUnitConstruction, type WorkUnitDesignFeedback } from './utils/work-unit-construction';
 import { currentWorkUnitFiles, issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitToolCurrent, type WorkUnitToolOperation } from './utils/work-unit-tools';
 import { namedStepReportDir } from './utils/standalone-report-dir';
-import { releasedToolTargets, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots } from './utils/work-unit-completion';
+import { fixedWorkUnitToolTargets, ignoredWorkUnitProducts, releasedToolTargets, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots } from './utils/work-unit-completion';
 import { STEPS_FILE_CONTRACT } from './utils/adhoc-derive-helpers';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
@@ -220,10 +220,15 @@ export function releasesProductLayer(input: { unit: boolean; original: boolean; 
 
 /** The construction author's write domains; a declared product layer is a directory before its first file exists. */
 export function constructionAuthorDomains(projectRoot: string, owner: string, targets: readonly string[], layerDirs: readonly string[],
-  testWrites: ReadonlyArray<{ path: string; match: 'exact' | 'prefix' }>, requirementsRoot?: string): PhaseWriteBoundaryResolution['domains'] {
-  return [...targets.map(file => ({ owner, kind: 'source' as const, path: file,
-    match: layerDirs.includes(file) || fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory() ? 'prefix' as const : 'exact' as const,
-    source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, ...(requirementsRoot ? { excludedPrefixes: [requirementsRoot] } : {}) })),
+  testWrites: ReadonlyArray<{ path: string; match: 'exact' | 'prefix' }>, requirementsRoot?: string,
+  userOnly: readonly string[] = []): PhaseWriteBoundaryResolution['domains'] {
+  return [...targets.map(file => {
+    const match = layerDirs.includes(file) || fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory() ? 'prefix' as const : 'exact' as const;
+    return { owner, kind: 'source' as const, path: file, match,
+      source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, ...(requirementsRoot ? { excludedPrefixes: [requirementsRoot] } : {}),
+      ...(match === 'exact' && userOnly.includes(file)
+        ? { userOnly: true as const } : {}) };
+  }),
   ...testWrites.map(item => ({ owner, kind: 'source' as const, path: item.path, match: item.match, source: 'requested unit tests' })),
   // The ad-hoc device tool's staging directory holds the author's self-check steps and scratch: workspace, never a product change.
   { owner, kind: 'phase_workspace' as const, path: path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path), match: 'prefix' as const,
@@ -3962,7 +3967,7 @@ ${handback}` : instruction,
         : selectBlueprintRequestContent(current.blueprint));
     };
     const { loadResolvedProfile, isPhaseDisabledByProfile } = require('../profile-loader') as typeof import('../profile-loader');
-    const { isCapabilitySkipped, requestDeviceCaseStartGuidance, supportsRequestDeviceTests } = require('../capability-registry') as typeof import('../capability-registry');
+    const { isCapabilitySkipped, requestDeviceCaseStartGuidance, supportsRequestDeviceTests, requestDeviceObservationValidator, requestUtUnavailableReason } = require('../capability-registry') as typeof import('../capability-registry');
     const profile = () => loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
     const requiresDeviceUt = originalVerification && phases.includes('ut') && phaseRequiresDevice('ut', profile());
     const buildsForDeviceUt = requiresDeviceUt && buildGrant?.testModulesAuthorized;
@@ -3970,14 +3975,17 @@ ${handback}` : instruction,
       && !isCapabilitySkipped(profile(), 'coding.compile');
     const resolvedProfile = profile();
     const deviceAvailable = !isPhaseDisabledByProfile('testing', resolvedProfile) && supportsRequestDeviceTests(resolvedProfile);
-    const allowedTools: WorkUnitToolOperation['operation'][] = (['compile', 'ut', 'testing'] as const).filter(tool => !restricted.has(tool)
+    const scopedTools: WorkUnitToolOperation['operation'][] = (['compile', 'ut', 'testing'] as const).filter(tool => !restricted.has(tool)
       && (!verifyOnly || combination || phases.includes(tool) || tool === 'compile' && (phases.includes('testing') || buildsForDeviceUt))
       && (tool !== 'compile' || hasCompiler || phases.includes('compile'))
       && (tool !== 'testing' || deviceAvailable && (phases.includes('testing') || !direct && !!original && !!request?.requestFile)));
+    const unavailableUt = !unit && !direct && !verifyOnly && !combination && scopedTools.includes('ut')
+      ? requestUtUnavailableReason(resolvedProfile) : undefined;
+    const allowedTools = scopedTools.filter(tool => tool !== 'ut' || !unavailableUt);
     const requiredTools = () => {
       const acceptance = currentProjection()?.acceptance as AcceptanceSpec | undefined;
       return (['compile', 'ut', 'testing'] as const).filter(tool => !restricted.has(tool) && (phases.includes(tool)
-        || allowedTools.includes(tool) && (tool === 'compile' && (!verifyOnly || buildGrant?.permitsBuild)
+        || scopedTools.includes(tool) && (tool === 'compile' && (!verifyOnly || buildGrant?.permitsBuild)
           || tool === 'ut' && !!acceptance && collectUnitScopeIds(acceptance).length > 0
           || tool === 'testing' && !!acceptance && collectDeviceScopeIds(acceptance).length > 0)));
     };
@@ -4030,14 +4038,18 @@ ${handback}` : instruction,
     ].filter(isTest))];
     const namedTests = fixedTests.length ? fixedTests : (intake?.targets ?? []).filter(isTest);
     // Tools check what this candidate actually changed, or the released layer when its author changed nothing.
-    const toolTargets = (tool: WorkUnitToolOperation) => releasedToolTargets(projectRoot, history(), tool, writeTargets);
+    const toolTargets = (tool: WorkUnitToolOperation) => {
+      const events = history();
+      return releasedToolTargets(projectRoot, events, tool, writeTargets,
+        () => ignoredWorkUnitProducts(projectRoot, manifest.feature, manifest.run_id));
+    };
     const authorAuthority = workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority;
     const managedExecutionOnly = authorAuthority?.managed_execution_only === true;
     // The author may run UT on its own tests through the same request entry the tools use; those reports only serve the
     // author's iteration, sit outside the candidate and are not observed as its writes (plan 0dad87e7 §6.1).
     const authorReports = mandatory.includes('ut') && request?.requestFile
       ? rel(path.join(namedStepReportDir(projectRoot, request.requestFile, 'ut'), `author-${manifest.run_id}`)) : undefined;
-    const authorUtCommand = !managedExecutionOnly && authorReports ? `需要即席自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。该即席输出用于迭代。` : undefined;
+    const authorUtCommand = !unavailableUt && !managedExecutionOnly && authorReports ? `需要即席自查 UT 时，在本会话进入 ${JSON.stringify(path.join(frameworkRoot, 'harness'))} 目录后运行：npx ts-node harness-runner.ts --project-root ${JSON.stringify(projectRoot)} --request-file ${JSON.stringify(rel(request!.requestFile))} --phase ut --target <本次改动的源文件> --test-target <单测文件> --report-dir ${authorReports}/<序号>。该即席输出用于迭代。` : undefined;
     let deviceStepGuide = allowedTools.includes('testing') ? requestDeviceCaseStartGuidance(resolvedProfile) : undefined;
     if (allowedTools.includes('testing')) try {
       // The profile's device-testing references reach the verifier through the same skill knowledge channel as authors.
@@ -4055,12 +4067,15 @@ ${handback}` : instruction,
     const installProvider = resolvedProfile.capabilities['device_test.install']?.provider;
     const authorTestingNeedsCompile = !originalVerification && !!installProvider && installProvider !== 'none'
       && !isCapabilitySkipped(resolvedProfile, 'device_test.install');
+    const allowObservation = !unit && !direct && !verifyOnly && !combination && !!writeTargets.length
+      && allowedTools.includes('testing') && !!requestDeviceObservationValidator(resolvedProfile);
     const hasDeviceCheck = allowedTools.includes('testing') || allowedTools.includes('ut') && phaseRequiresDevice('ut', resolvedProfile);
     const selfCheck = !direct && !verifyOnly && allowedTools.length ? [
       '可选正式自查。在交回 JSON 的 tools 中列出仍需实跑的操作。框架在当时的候选上执行，带原件路径续回本会话供你查看，之后也供独立方核对。候选改动后需要按新候选验。无需自查时省略 tools。',
       ...(allowedTools.includes('compile') ? ['编译写 {"operation":"compile"}。'] : []),
       ...(allowedTools.includes('ut') ? ['UT 写 {"operation":"ut","test_targets":["项目相对单测路径"]}。原请求限定目标时，从获准文件中选择本次实际执行的文件。引用可定位、能分出对错的用例结果。'] : []),
-      ...(allowedTools.includes('testing') ? ['真机写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。框架取最后一个操作前后的画面；纯观察用例取末屏。', deviceStepGuide] : []),
+      ...(allowedTools.includes('testing') ? ['真机测试写 {"operation":"testing","device_plan":[{"id":"TC-1","name":"用例名","precondition":"前置条件","steps":[{"一步":"一个对象"}],"expected":"可判定的预期"}]}。也可用 test_plan 指定现有计划，无蓝图时可附 cases 指定原用例。框架取最后一个操作前后的画面。', deviceStepGuide] : []),
+      ...(allowObservation ? ['也可在 testing 项选择 observe: {"from":"current","steps":[]} 查看当前授权应用。用 from:"current" 在可核现场执行选定步骤，或用 from:"baseline" 按原授权准备并冷启当前候选。steps 可以为空或多步，不要求预期或断言，与计划/用例互斥。观察只交回事实，不计测试通过；含观察且未明确 deliver:true 或请求独立核验时按自查交回。'] : []),
     ].filter(Boolean).join('\n') : '';
     const authorityBasis = stableStringify({ roles: authorAuthority,
       targets: [...writeTargets].sort(), excluded: [...restricted, ...userPaths.excluded].sort(), verifyOnly, repairAuthorized });
@@ -4088,7 +4103,8 @@ ${handback}` : instruction,
       managedExecutionOnly,
       authorityBasis, designRefs, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: fixedTests.length > 0,
       testTargets: namedTests,
-      requestedTools: requiredTools, allowedTools, authorTestingNeedsCompile, installedTestingBundle: verifyInstalled ? installedTarget?.bundle ?? null : undefined,
+      requestedTools: requiredTools, allowedTools, ...(unavailableUt ? { unavailableTools: { ut: unavailableUt } } : {}),
+      authorTestingNeedsCompile, allowObservation, installedTestingBundle: verifyInstalled ? installedTarget?.bundle ?? null : undefined,
       deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal,
       history, emit, yieldAtBoundary: () => yieldRuntimeHandoff(runDir, token, frameworkRoot, manifest.adapter ?? 'generic', emit),
       invoke: async (label, prompt, material, session) => {
@@ -4133,7 +4149,8 @@ ${handback}` : instruction,
             ...(author ? { observeNewPaths: !limits.length, observedWritePaths: derivedWrites,
               excludedWritePaths: [manifest.report_dir, relFeatureFile(projectRoot, manifest.feature, 'goal-runs')],
               unrestrictedDelivery } : {}),
-            domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, layerDirs, testWrites, unrestrictedDelivery?.requirementsRoot) : [],
+            domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, layerDirs, testWrites,
+              unrestrictedDelivery?.requirementsRoot, !unit && !combination ? userPaths.only : []) : [],
           };
           const snapshotOptions = { wholeProject: true, runtimeExcluded, includeFiles: immutableInputPaths, strictRead: true };
           const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
@@ -4151,6 +4168,7 @@ ${handback}` : instruction,
       runTool: (tool, candidate, invokeId, candidateInputs, compileForTesting, explicitSelection) => {
         assertFencedOwner(runDir, token, 'current_work_tool');
         const gap = (detail: string) => Promise.resolve({ operation: tool.operation, invoke_id: invokeId, successful: false, executed: false, evidence: [], detail });
+        if (tool.operation === 'ut' && unavailableUt) return gap(unavailableUt);
         if (!allowedTools.includes(tool.operation)) return gap(tool.operation === 'testing' && !deviceAvailable && !restricted.has('testing') && phases.includes('testing')
           ? '当前 profile 未提供可执行的真机能力，原请求的设备核验仍缺证。' : '该操作不在本次核验范围。');
         const deviceUt = tool.operation === 'ut' && requiresDeviceUt;
@@ -4186,7 +4204,9 @@ ${handback}` : instruction,
         return runWorkUnitTool({ projectRoot, frameworkRoot, runDir, runId: manifest.run_id, feature: manifest.feature,
           installedTarget: pinnedInstalled, sourceInstallTarget,
           originRequest: request?.requestFile && !direct ? rel(request.requestFile) : undefined,
-          targets: released ? toolTargets(tool) : writeTargets, allowed: allowedTools, tool, candidate, candidateInputs, invokeId, compileForTesting, explicitSelection,
+          targets: released ? toolTargets(tool) : fixedWorkUnitToolTargets(projectRoot, writeTargets,
+            () => ignoredWorkUnitProducts(projectRoot, manifest.feature, manifest.run_id)), allowed: allowedTools, tool, candidate, candidateInputs, invokeId, compileForTesting, explicitSelection,
+          allowObservation: allowObservation && /-self-\d+$/u.test(invokeId),
           deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal, retryAfter, history,
           emit: event => emit({ ...event, owner_id: token.owner_id, owner_epoch: token.epoch }) });
       },

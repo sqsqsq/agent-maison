@@ -36,6 +36,7 @@ import {
   evaluateHylyreNativeEvidenceGate,
   parseHylyreTrace,
 } from '../../../profiles/hmos-app/harness/providers/device-test-run';
+import { captureCaseFacts } from '../../../profiles/hmos-app/harness/device-case-facts';
 import type { UnitCaseResult } from '../run-unit';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -297,6 +298,40 @@ test('0.5.1 §八-1：__version__ / pyproject / release.manifest 三方版本一
   });
   assert.strictEqual(imported.status, 0, imported.stderr);
   assert.strictEqual(imported.stdout.trim(), VENDORED_HYLYRE_VERSION, '运行时 import 的版本须等于 manifest');
+});
+
+test('a83b34f1: actual paired Python capture preserves native format, independent partials and connection lifecycle', () => {
+  const script = path.join(REPO_ROOT, 'profiles/hmos-app/harness/tests/unit/capture-case-facts.test.py');
+  const run = spawnSync(process.env.MAISON_PYTHON || 'python', ['-B', script], {
+    env: { ...process.env, PYTHONPATH: SRC_ROOT, PYTHONDONTWRITEBYTECODE: '1' },
+    encoding: 'utf-8', windowsHide: true, timeout: 60000,
+  });
+  assert.strictEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stderr, /\bRan [1-9]\d* tests? in\b/u);
+  assert.match(run.stderr, /^OK\s*$/mu);
+});
+
+test('a83b34f1: missing native imports are reported without the Python traceback or private path', () => {
+  const script = path.join(REPO_ROOT, 'profiles/hmos-app/harness/capture-case-facts.py');
+  // Disable import paths without changing the real installed environment. --help cannot connect a device.
+  const run = spawnSync(process.env.MAISON_PYTHON || 'python', ['-I', '-S', '-B', script, '--help'], {
+    encoding: 'utf-8', windowsHide: true, timeout: 60000,
+  });
+  assert.strictEqual(run.status, 1, run.stderr);
+  assert.match(run.stderr, /ModuleNotFoundError: No module named 'hylyre'/u);
+  assert.ok(!run.stderr.includes('case facts tree error:'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hylyre-capture-import-failure-'));
+  const nativeSpawn = require('../../../profiles/hmos-app/harness/hylyre-spawn') as Record<string, unknown>;
+  const original = nativeSpawn.spawnHylyre;
+  try {
+    nativeSpawn.spawnHylyre = () => run;
+    const gap = captureCaseFacts(root, root, 'fixture-python', 'fixture-device', false);
+    assert.strictEqual(gap, "ModuleNotFoundError: No module named 'hylyre'");
+    assert.ok(!fs.existsSync(path.join(root, 'ui-dump.json')) && !fs.existsSync(path.join(root, 'screenshot.png')));
+  } finally {
+    nativeSpawn.spawnHylyre = original;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('0.5.1 §八-3：plan 路径 --on-fail skip|bogus → exit 2、stdout 空、stderr 单行点名冲突、零 report/trace/设备', () => {

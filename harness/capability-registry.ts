@@ -13,7 +13,7 @@ import { normalizeCapabilityKey } from './scripts/utils/capability-alias';
 import * as path from 'path';
 import { CheckExecutionError } from './scripts/utils/check-execution';
 import { loadFrameworkConfig } from './config';
-import { loadResolvedProfile } from './profile-loader';
+import { isPhaseDisabledByProfile, loadResolvedProfile } from './profile-loader';
 import type { HylyreResetIdentity } from './scripts/utils/derived-hylyre-plan';
 
 export function getCapability(
@@ -209,6 +209,21 @@ export function supportsRequestDeviceTests(resolved: HarnessResolvedProfile): bo
   try { return !!requestTestProvider(resolved, 'device_test.run'); } catch { return false; }
 }
 
+/** A declared but unavailable provider is different from a request whose profile cannot execute UT. */
+export function requestUtUnavailableReason(resolved: HarnessResolvedProfile): string | undefined {
+  const provider = getCapability(resolved, 'ut.run')?.provider?.trim();
+  if (isPhaseDisabledByProfile('ut', resolved) || isCapabilitySkipped(resolved, 'ut.run')) {
+    return '当前 profile 明确禁用或跳过 UT，未提供可执行的请求级 UT 能力。';
+  }
+  if (!provider || provider === 'none') return '当前 profile 未提供可执行的请求级 UT 能力。';
+  try {
+    if (!requestTestProvider(resolved, 'ut.run')) return `当前已配置的 UT 提供方 ${provider} 未接通请求级执行能力。`;
+  } catch {
+    return `当前已配置的 UT 提供方 ${provider} 加载或校验失败，无法提供请求级执行能力。`;
+  }
+  return undefined;
+}
+
 /** Optional request execution detail from the selected provider, never from the test plan. */
 function requestDeviceCaseStart(resolved: HarnessResolvedProfile): { separateCases: boolean; guidance: string } | undefined {
   try {
@@ -221,6 +236,14 @@ function requestDeviceCaseStart(resolved: HarnessResolvedProfile): { separateCas
 
 export function requestDeviceCaseStartGuidance(resolved: HarnessResolvedProfile): string | undefined {
   return requestDeviceCaseStart(resolved)?.guidance;
+}
+
+/** Optional observation selection on the same request provider. */
+export function requestDeviceObservationValidator(resolved: HarnessResolvedProfile): ((value: unknown) => string[]) | undefined {
+  try {
+    if (!supportsRequestDeviceTests(resolved)) return;
+    return requireProviderFunction<(value: unknown) => string[]>(resolved, 'device_test.run', 'validateRequestObservation');
+  } catch { return; }
 }
 
 export function runsRequestCasesSeparately(projectRoot: string, frameworkRoot?: string): boolean {

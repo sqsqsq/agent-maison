@@ -29,7 +29,7 @@ import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, imageRequirementReplacement, sourcesForIssuedUserBindings,
   type ContinuationImpact, type ExpectationCorrection, type IndependentDesignComparison, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
-import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
+import { isOpaqueRequestInput, readOpaqueRequestBuildInputs, rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
 import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath } from './repair-responsibility';
 
@@ -175,7 +175,7 @@ type WorkUnitRunEvent = GoalRunEvent & {
   original?: HandoffReference;
   work_unit_evidence_tool?: string;
   work_unit_tool_result?: WorkUnitToolObservation;
-  work_unit_subject?: { tests?: string[]; origin_request?: string; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: unknown[] } };
+  work_unit_subject?: { tests?: string[]; origin_request?: string; inputs?: HandoffReference[]; selection?: { test_plan?: string; device_plan?: unknown[]; observe?: unknown } };
   completion_target?: string;
   required_operations?: string[];
 };
@@ -232,18 +232,35 @@ function candidateInputs(projectRoot: string, feature: string): { paths: string[
   return { paths: [...paths], binding };
 }
 
+/** A missing Git marker is only conclusive after checking every physical ancestor. */
+function gitMayHaveRepository(projectRoot: string): boolean {
+  if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_IMPLICIT_WORK_TREE',
+    'GIT_PREFIX'].some(name => process.env[name] !== undefined)) return true;
+  try {
+    for (let dir = fs.realpathSync(projectRoot);; dir = path.dirname(dir)) {
+      // A worktree uses a .git file; a bare repository can use HEAD without a .git directory.
+      if (fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false })
+        || fs.lstatSync(path.join(dir, 'HEAD'), { throwIfNoEntry: false })) return true;
+      if (path.dirname(dir) === dir) return false;
+    }
+  } catch { return true; } // Unreadable ancestry is not evidence of a non-Git project.
+}
+
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
-function singleRequestProductRoots(projectRoot: string, roots: string[]): string[] | undefined {
+function singleRequestProductRoots(projectRoot: string, roots: string[], mayHaveGit: boolean) {
   // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
-  const listed = (...roots: string[]) => {
-    const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots], {
+  const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
+  let listed: string[] | undefined;
+  if (mayHaveGit) {
+    const pathspecs = productDirs ? roots : [];
+    const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspecs], {
       cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
     });
-    return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : undefined;
-  };
-  const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
-  if (productDirs) return listed(...roots) ?? roots;
-  return listed()?.filter(file => roots.includes(file) || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file));
+    if (git.status === 0) listed = git.stdout.split('\0').filter(Boolean);
+  }
+  return { roots: productDirs ? listed ?? roots : listed?.filter(file => roots.includes(file)
+    || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file)), knownNonIgnored: listed && new Set(listed) };
 }
 
 function canonicalProductPath(root: string, file: string): string {
@@ -256,8 +273,9 @@ function canonicalProductPath(root: string, file: string): string {
 
 /** The issued file targets accumulate within one run, independently of later repair write authority. */
 function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature: string, runId: string, runDir: string,
-  declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[], progressInvokeId?: string) {
-  const files = new Map<string, number>();
+  declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[],
+  ignore: (files: readonly string[]) => Set<string>, observedPaths: readonly string[], progressInvokeId?: string) {
+  const files = new Map<string, { first: number; userOnly?: number }>();
   const seen = new Set<string>();
   let progressRequest: NonNullable<ReturnType<typeof readExecutionRequestOriginal>>['request'] | undefined;
   for (const [index, event] of events.entries()) {
@@ -285,23 +303,58 @@ function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature:
         file = normalizeResponsibilityPath(projectRoot, domain.path);
         if (!workUnitMayWritePath({ ...boundary, domains: [{ ...domain, path: file }] }, file, request.snapshot_options)) continue;
       } catch { continue; }
-      if (!files.has(file)) files.set(file, index);
+      const first = files.get(file) ?? { first: index };
+      if (domain.userOnly === true && first.userOnly === undefined) first.userOnly = index;
+      files.set(file, first);
     }
   }
-  for (const file of gitIgnored(projectRoot, [...files.keys()])) files.delete(file);
+  const root = fs.realpathSync(projectRoot);
+  const ignored = ignore([...files.keys(), ...observedPaths]);
+  // Only a signed explicit product can bypass Git filtering, and it must still satisfy the existing read scope.
+  let readScope: { resolve(file: string): string | undefined } | undefined;
+  const readable = (file: string): boolean => {
+    if (isOpaqueRequestInput(file)) return false;
+    if (!readScope) {
+      const { createScope } = require('../../../agents/deepseek-harness/managed-read-scope.cjs') as {
+        createScope(root: string, run: string, spillRoot: string, opaque: ReturnType<typeof readOpaqueRequestBuildInputs>): typeof readScope;
+      };
+      readScope = createScope(root, runDir, runDir, readOpaqueRequestBuildInputs(root, frameworkRoot));
+    }
+    try { return !!readScope?.resolve(file); } catch { return false; }
+  };
   // A redirected ancestor must not let an exact root bypass the snapshot's ordinary link handling.
   const canonicalFiles = new Map<string, number>();
+  const explicitFiles = new Map<string, number>();
+  const ignoredProducts = new Set<string>();
   const respelled: string[] = [];
-  const root = fs.realpathSync(projectRoot);
-  for (const [file, index] of files) {
+  for (const [file, { first, userOnly }] of files) {
+    const isIgnored = ignored.has(file);
+    if (isIgnored && (userOnly === undefined || !readable(file))) continue;
     const canonical = canonicalProductPath(root, file);
-    if (declaredProduct(canonical) && !fs.existsSync(path.resolve(root, canonical))) continue;
-    if (canonicalFiles.has(canonical) || !isProductTarget(projectRoot, frameworkRoot, canonical, [canonical])) continue;
-    canonicalFiles.set(canonical, index);
+    if (!isIgnored && declaredProduct(canonical) && !fs.existsSync(path.resolve(root, canonical))) continue;
+    if (!canonicalFiles.has(canonical) && !isProductTarget(projectRoot, frameworkRoot, canonical, [canonical])) continue;
+    if (!canonicalFiles.has(canonical)) canonicalFiles.set(canonical, first);
+    if (userOnly !== undefined) explicitFiles.set(canonical, Math.min(explicitFiles.get(canonical) ?? userOnly, userOnly));
+    if (isIgnored) ignoredProducts.add(canonical);
     if (canonical !== file) respelled.push(canonical);
   }
-  for (const file of gitIgnored(projectRoot, respelled)) canonicalFiles.delete(file);
-  return { files: canonicalFiles, progressRequest };
+  for (const file of ignore(respelled)) ignoredProducts.add(file);
+  if (ignoredProducts.size) {
+    const rebuildable = rebuildableSource(projectRoot, frameworkRoot);
+    for (const file of ignoredProducts) {
+      const index = explicitFiles.get(file);
+      if (index === undefined || !readable(file) || rebuildable(file)) {
+        canonicalFiles.delete(file);
+        ignoredProducts.delete(file);
+      } else canonicalFiles.set(file, index);
+    }
+  }
+  return { files: canonicalFiles, ignoredProducts, ignored, progressRequest };
+}
+
+/** The same signed, readable exception applies to actual changes, independent review and tool selection. */
+export function ignoredWorkUnitProducts(projectRoot: string, feature: string, runId: string): ReadonlySet<string> {
+  return readCandidate(projectRoot, feature, runId).ignoredProducts;
 }
 
 function readCandidate(projectRoot: string, feature: string, runId: string, plannedInputs: readonly string[] = [],
@@ -323,15 +376,22 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
   const framework = resolveProbeFrameworkRoot(projectRoot);
   const declared = requestBuildInputRoots(projectRoot, framework);
+  const mayHaveGit = !unit && gitMayHaveRepository(projectRoot);
+  const listing = unit ? undefined : singleRequestProductRoots(projectRoot, declared, mayHaveGit);
   const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
-    : singleRequestProductRoots(projectRoot, declared);
+    : listing?.roots;
+  const ignore = (paths: readonly string[]) => gitIgnored(projectRoot, paths, mayHaveGit, listing?.knownNonIgnored);
   const declaredProduct = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'));
   const product = (file: string) => declaredProduct(file) || isProductTarget(projectRoot, framework, file);
   const events = eventsForRun(runDir);
+  const observedRows = unit ? [] : authorChangeRows(projectRoot, events);
+  const observedPaths = observedRows.map(write => write.path);
   const signed = !unit && events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author')
-    && !enumerateCanonicalChangeUnitIds(projectRoot, feature).length ? issuedProductFiles(projectRoot, framework, feature, runId, runDir, declaredProduct, events, authorProgress?.invokeId)
+    && !enumerateCanonicalChangeUnitIds(projectRoot, feature).length ? issuedProductFiles(projectRoot, framework, feature, runId, runDir,
+      declaredProduct, events, ignore, observedPaths, authorProgress?.invokeId)
     : undefined;
-  const observedProduct = unit ? [] : authorChanges(projectRoot, events).map(write => write.path).filter(product);
+  // Ignored exact products enter only through signedRoots; an observed file must not become a recursive ignored directory.
+  const observedProduct = filterAuthorChanges(projectRoot, observedRows, signed?.ignored ?? ignore(observedPaths)).map(write => write.path).filter(product);
   const tests = featureDeviceTestPaths(projectRoot, feature);
   const rel = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
   const standardPlans = new Set([rel(tests.topPlan.actualPath), rel(tests.topPlan.canonicalPath), rel(tests.stableDerivedPlan)]);
@@ -359,7 +419,7 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
     exactRoots: signedRoots, onMissingExactRoot: file => {
       // The declared product/build scope already detects creation and deletion at these paths.
       // A missing marker is needed only for an exact target newly added to that scope.
-      if (!declaredProduct(file) && (outsideFeatures(file) || actualInput(file))) absent.push(file);
+      if ((!declaredProduct(file) || signed?.ignoredProducts.has(file)) && (outsideFeatures(file) || actualInput(file))) absent.push(file);
     },
   });
   if (snapshot.failureReason) throw new Error(snapshot.failureReason);
@@ -396,25 +456,29 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
       changedSinceAuthor = stableStringify(before) !== stableStringify(after);
     }
   }
-  return { sha256: currentSha, files: new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path)), changedSinceAuthor,
-    signedFiles: signed?.files,
+  const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path));
+  const ignoredProducts = new Set([...signed?.ignoredProducts ?? []].filter(file => files.has(file) || absent.includes(file)));
+  return { sha256: currentSha, files, changedSinceAuthor,
+    signedFiles: signed?.files, ignoredProducts,
     lastInputIssue: events.map(event => event.type === 'harness_start' && !!event.work_unit_subject).lastIndexOf(true) };
 }
 
-function gitIgnored(projectRoot: string, files: readonly string[]): Set<string> {
-  if (!files.length) return new Set();
-  const git = spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: projectRoot, input: files.join('\0'), windowsHide: true,
+function gitIgnored(projectRoot: string, files: readonly string[], mayHaveGit?: boolean, knownNonIgnored?: ReadonlySet<string>): Set<string> {
+  // Git's own ls-files --cached --others --exclude-standard already established these paths.
+  const remaining = [...new Set(files)].filter(file => !knownNonIgnored?.has(file));
+  if (!remaining.length || !(mayHaveGit ?? gitMayHaveRepository(projectRoot))) return new Set();
+  const git = spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: projectRoot, input: remaining.join('\0'), windowsHide: true,
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return new Set(git.status === 0 ? git.stdout.split('\0').filter(Boolean) : []);
 }
 
 /**
  * The files this unit's author changed in its own windows after `since`: its owned writes, and the writes a refused return
- * made inside the author's own domains, which stay on disk and in the candidate (real run dev3). Git-ignored paths and files
- * the profile regenerates on every build are build state, not changes. The one reading behind the candidate, tool targets,
+ * made inside the author's own domains, which stay on disk and in the candidate (real run dev3). Ordinary Git-ignored
+ * paths and files the profile regenerates on every build are excluded. The one reading behind the candidate, tool targets,
  * the verifier's read-through list and default UT targets.
  */
-export function authorChanges(projectRoot: string, events: readonly GoalRunEvent[], since = 0): Array<{ path: string; how: string }> {
+function authorChangeRows(projectRoot: string, events: readonly GoalRunEvent[], since = 0): Array<{ path: string; how: string }> {
   const rows = events.slice(since).flatMap(event => {
     if (event.type !== 'phase_write_observed' || event.phase !== 'work-unit-author') return [];
     const { owned, observations } = event as { owned?: unknown; observations?: unknown };
@@ -423,15 +487,43 @@ export function authorChanges(projectRoot: string, events: readonly GoalRunEvent
     return [...Array.isArray(owned) ? owned : [], ...own].flatMap(row => typeof row?.path === 'string'
       && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, row.path)) ? [{ path: String(row.path), how: String(row.how ?? 'modified') }] : []);
   });
-  const latest = [...new Map(rows.map(row => [row.path, row])).values()];
-  const ignored = gitIgnored(projectRoot, latest.map(row => row.path));
+  return [...new Map(rows.map(row => [row.path, row])).values()];
+}
+
+function filterAuthorChanges(projectRoot: string, latest: Array<{ path: string; how: string }>, ignored: ReadonlySet<string>,
+  ignoredProducts?: () => ReadonlySet<string>): Array<{ path: string; how: string }> {
+  if (!latest.length) return latest;
   const rebuildable = rebuildableSource(projectRoot);
-  return latest.filter(row => !ignored.has(row.path) && !rebuildable(row.path));
+  const eligible = ignored.size ? ignoredProducts?.() : undefined;
+  return latest.filter(row => (!ignored.has(row.path) || eligible?.has(row.path)) && !rebuildable(row.path));
+}
+
+export function authorChanges(projectRoot: string, events: readonly GoalRunEvent[], since = 0,
+  ignoredProducts?: () => ReadonlySet<string>): Array<{ path: string; how: string }> {
+  const latest = authorChangeRows(projectRoot, events, since);
+  return filterAuthorChanges(projectRoot, latest, gitIgnored(projectRoot, latest.map(row => row.path)), ignoredProducts);
 }
 
 /** A released author's tool targets: the files it changed that still exist. */
-export function authorToolTargets(projectRoot: string, events: readonly GoalRunEvent[]): string[] {
-  return authorChanges(projectRoot, events).map(write => write.path).filter(file => fs.existsSync(path.resolve(projectRoot, file))).sort();
+export function authorToolTargets(projectRoot: string, events: readonly GoalRunEvent[], ignoredProducts?: () => ReadonlySet<string>): string[] {
+  let exact: ReadonlySet<string> | undefined;
+  const ignored = ignoredProducts && (() => exact ??= ignoredProducts());
+  const changed = authorChanges(projectRoot, events, 0, ignored).map(write => write.path)
+    .filter(file => fs.existsSync(path.resolve(projectRoot, file)));
+  return (ignored ? fixedWorkUnitToolTargets(projectRoot, changed, ignored) : changed).sort();
+}
+
+/** A fixed ignored exact file that became a directory is missing, not a tree the tool may enumerate. */
+export function fixedWorkUnitToolTargets(projectRoot: string, targets: readonly string[], ignoredProducts: () => ReadonlySet<string>): string[] {
+  let exact: ReadonlySet<string> | undefined;
+  return targets.filter(file => {
+    if (!fs.lstatSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory()) return true;
+    exact ??= ignoredProducts();
+    if (exact.has(file)) return false;
+    if (!exact.size) return true;
+    try { return !exact.has(canonicalProductPath(fs.realpathSync(projectRoot), file)); }
+    catch { return true; }
+  });
 }
 
 /**
@@ -441,8 +533,8 @@ export function authorToolTargets(projectRoot: string, events: readonly GoalRunE
  * nobody changed, and reports a missing target when it selected none there.
  */
 export function releasedToolTargets(projectRoot: string, events: readonly GoalRunEvent[],
-  tool: { operation: string; test_targets?: readonly string[] }, layer: readonly string[]): string[] {
-  const changed = authorToolTargets(projectRoot, events);
+  tool: { operation: string; test_targets?: readonly string[] }, layer: readonly string[], ignoredProducts?: () => ReadonlySet<string>): string[] {
+  const changed = authorToolTargets(projectRoot, events, ignoredProducts);
   if (changed.length) return changed;
   // ponytail: the whole-layer fallback lists every layer file in the tool subject; record directories instead if a huge layer makes events heavy.
   if (tool.operation !== 'ut') return [...layer];
@@ -454,6 +546,11 @@ export function captureWorkUnitCandidate(projectRoot: string, feature: string, r
   return readCandidate(projectRoot, feature, runId, plannedInputs).sha256;
 }
 
+export function captureWorkUnitCandidateFacts(projectRoot: string, feature: string, runId: string) {
+  const { sha256, ignoredProducts } = readCandidate(projectRoot, feature, runId);
+  return { sha256, ignoredProducts };
+}
+
 /** Compare an author's issued and returned bytes without treating a newly registered unchanged target as a write. */
 export function authorCandidateChanged(projectRoot: string, feature: string, runId: string, invokeId: string, candidate: string): boolean {
   return readCandidate(projectRoot, feature, runId, [], undefined, { invokeId, candidate }).changedSinceAuthor === true;
@@ -462,7 +559,7 @@ export function authorCandidateChanged(projectRoot: string, feature: string, run
 function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
   const { readIndependentRequestExpectations, readIndependentDesignComparison, applyExpectationCorrections } = require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expected = readIndependentRequestExpectations(projectRoot, manifest);
-  const comparison = expected && readIndependentDesignComparison(projectRoot, manifest);
+  const comparison = expected && readIndependentDesignComparison(projectRoot, manifest, expected);
   const expectations = [...expected?.items ?? []];
   const corrections = comparison?.corrections ?? [];
   const applied = new Set<string>();
@@ -536,6 +633,7 @@ function readActualTools(projectRoot: string, events: readonly WorkUnitRunEvent[
     if (start.work_unit_evidence_tool !== operation || start.candidate_sha256 !== candidate) continue;
     const tool = event.work_unit_tool_result;
     if (tool?.operation !== operation || tool.invoke_id !== id || !tool.executed || !Array.isArray(tool.evidence) || !tool.evidence.length) continue;
+    if ((start.work_unit_subject?.selection?.observe !== undefined) !== (tool.observation_only === true)) continue;
     if (tool.observations?.some(observation => !tool.evidence.some(ref => ref.path === observation.path && ref.sha256 === observation.sha256))) continue;
     if (former || (start.work_unit_subject?.inputs ?? []).every(ref => fileMatches(projectRoot, ref))
       && workUnitToolCurrent(projectRoot, frameworkRoot, tool, false)) {
@@ -574,19 +672,24 @@ type SourceRead = { lines: Array<{ line: number; text: string }> } | { pointer: 
 interface EvidenceObservation { ref: string; value: unknown; artifacts?: string[]; nativeCase?: CaseResultV1;
   utCase?: readonly [outcome: string, suite: string | undefined, test: string]; sourceRead?: SourceRead }
 type DeviceScreenshot = HandoffReference & { caseId: string };
-type DeviceCaseTiming = { steps: readonly StepResultV1[]; lastAction?: number };
+type DeviceCaseTiming = { steps: readonly StepResultV1[]; lastAction?: number; observation?: { unknownStep?: number; unreachedSteps: number[] } };
 type DeviceCaseFile = { caseId?: string; status: CheckResult['status']; original?: true;
   screen?: 'before' | 'after' | 'failed_action'; timing?: DeviceCaseTiming };
 
-/** The locator names the exact recorded step, using the original JSON Pointer syntax. */
-function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): StepResultV1 | undefined {
-  if (!record?.original || !record.timing) return;
+function deviceStepIndex(reference: string): number | undefined {
   const pointer = reference.slice(reference.indexOf('#') + 1);
   // An attachment locator reads the attachment, not a claim that the enclosing step executed.
   if (/^\/steps\/\d+\/artifacts(?:\/|$)/u.test(pointer)) return;
   const index = /^\/steps\/(0|[1-9]\d*)(?:\/|$)/u.exec(pointer)?.[1];
-  const step = index === undefined ? undefined : record.timing.steps[Number(index)];
-  return step?.index === Number(index) ? step : undefined;
+  return index === undefined ? undefined : Number(index);
+}
+
+/** The locator names the exact recorded step, using the original JSON Pointer syntax. */
+function deviceStepAt(reference: string, record: DeviceCaseFile | undefined): StepResultV1 | undefined {
+  if (!record?.original || !record.timing) return;
+  const index = deviceStepIndex(reference);
+  const step = index === undefined ? undefined : record.timing.steps[index];
+  return step?.index === index ? step : undefined;
 }
 
 type DeviceEvidenceTiming = { ref: string; device?: DeviceCaseFile; step?: StepResultV1; index: number };
@@ -616,7 +719,8 @@ function sameDeviceCase(screen: DeviceEvidenceTiming, item: DeviceEvidenceTiming
 function screenCoversStep(screen: DeviceEvidenceTiming, item: DeviceEvidenceTiming, counterexample: boolean): boolean {
   if (!sameDeviceCase(screen, item) || !item.step) return false;
   // The end screen was captured after the reached steps of this case.
-  if (screen.device?.screen !== 'before') return true;
+  if (screen.device?.screen !== 'before') return counterexample || screen.device?.screen !== 'failed_action'
+    || screen.device?.timing?.observation?.unknownStep === undefined;
   const before = screen.device.timing?.lastAction;
   const step = item.step.index + 1;
   // A front screen at the attempted operation can show why the action failed.
@@ -632,6 +736,13 @@ function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonl
   const screens = observed.filter(item => item.device?.screen);
   const assertionAnchors = new Map<T, number>();
   const usable = screens.filter(screen => {
+    if (screen.device?.screen === 'failed_action' && screen.device.timing?.observation) {
+      // An incomplete segment's screen can support an explicitly cited successful prefix action.
+      // A later uncertain action cannot establish that the screen represents the prefix's consequence.
+      return screen.device.timing.observation.unknownStep === undefined && observed.some(item =>
+        isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed'
+        && item.step.outcome.observation.performed === true && sameDeviceCase(screen, item));
+    }
     if (screen.device?.screen !== 'before') return screen.device?.screen === 'after';
     if (counterexample || observed.some(item =>
       isDeviceScreenAction(item.step) && item.step?.device_session === true && item.step.outcome.status === 'passed'
@@ -873,32 +984,38 @@ function deviceCaseFiles(projectRoot: string, tool: WorkUnitToolObservation): Ma
   try {
     const { checks } = JSON.parse(fs.readFileSync(path.resolve(projectRoot, report.path), 'utf8')) as { checks?: CheckResult[] };
     return new Map((checks ?? []).flatMap(check => {
-      if (check.id !== 'request_device_native') return [];
+      const observing = tool.observation_only === true && check.id === 'request_device_observation_segment';
+      if (!observing && check.id !== 'request_device_native') return [];
       const structured = check.structured as { request_device_case?: { tc_id?: string }; request_device_case_source?: { original?: string };
-        request_device_screen_facts?: { before?: string[]; after?: string[]; last_action?: { step: number } } } | undefined;
-      const caseId = structured?.request_device_case?.tc_id;
+        request_device_observation_segment?: { id: string; original: string };
+        request_device_screen_facts?: { before?: string[]; after?: string[]; before_step?: number; last_action?: { step: number } } } | undefined;
+      const caseId = observing ? structured?.request_device_observation_segment?.id : structured?.request_device_case?.tc_id;
       const facts = structured?.request_device_screen_facts;
-      const caseFile = structured?.request_device_case_source?.original;
+      const caseFile = observing ? structured?.request_device_observation_segment?.original : structured?.request_device_case_source?.original;
       const caseRef = caseFile && check.affected_files?.includes(caseFile) ? observations.get(caseFile) : undefined;
       const raw = caseRef && fileMatches(projectRoot, caseRef)
-        ? JSON.parse(fs.readFileSync(path.resolve(projectRoot, caseRef.path), 'utf8')) as CaseResultV1 : undefined;
+        ? JSON.parse(fs.readFileSync(path.resolve(projectRoot, caseRef.path), 'utf8')) as CaseResultV1 & { unknown_step?: number; unexecuted?: number[] } : undefined;
       const actual = raw && raw.id === caseId && Array.isArray(raw.steps) ? raw : undefined;
       const lastAction = facts?.last_action?.step;
       const lastStep = lastAction === undefined ? undefined : actual?.steps[lastAction - 1];
       const lastActionPassed = lastAction === undefined || lastStep?.index === lastAction - 1
         && lastStep.device_session === true && lastStep.outcome.status === 'passed';
-      const captures = caseRef && actual ? nativeStepCaptureFiles(projectRoot, check, caseRef.path, actual, observations, lastAction) : [];
-      const files = [...check.affected_files ?? [], ...captures];
+      const captures = !observing && caseRef && actual ? nativeStepCaptureFiles(projectRoot, check, caseRef.path, actual, observations, lastAction) : [];
+      const files = observing ? [caseFile!, ...facts?.before ?? [], ...facts?.after ?? []].filter(file => check.affected_files?.includes(file))
+        : [...check.affected_files ?? [], ...captures];
       const timing = caseRef && actual ? { steps: actual.steps,
-        lastAction: lastAction !== undefined && lastStep?.index === lastAction - 1 ? lastAction : undefined } : undefined;
+        lastAction: observing ? facts?.before_step : lastAction !== undefined && lastStep?.index === lastAction - 1 ? lastAction : undefined,
+        ...(observing ? { observation: { unknownStep: actual.unknown_step, unreachedSteps: [...actual.unexecuted ?? [], ...(actual.unknown_step ? [actual.unknown_step] : [])] } } : {}) } : undefined;
+      const afterAction = lastActionPassed && (!observing || tool.observation_complete === true);
       return files.map(file => [file, { caseId, status: check.status, ...(actual && file === caseFile ? { original: true as const } : {}),
         timing, screen: facts?.before?.includes(file) ? 'before'
-        : actual && facts?.after?.includes(file) ? lastActionPassed ? 'after' : 'failed_action' : undefined }] as const);
+        : actual && facts?.after?.includes(file) ? afterAction ? 'after' : 'failed_action' : undefined }] as const);
     }));
   } catch { return new Map(); }
 }
 
 export function observedWorkUnitDeviceCases(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
+  if (tool.observation_only) return new Set();
   return new Set([...deviceCaseFiles(projectRoot, tool).values()].flatMap(file =>
     file.original && file.caseId && (file.status === 'PASS' || file.status === 'FAIL') ? [file.caseId] : []));
 }
@@ -921,7 +1038,7 @@ export function workUnitDeviceScreenshots(projectRoot: string, tool: WorkUnitToo
 function deviceCaseOriginals(observed: ReadonlySet<string>, files: ReadonlyMap<string, DeviceCaseFile>, includeFailure: boolean): Set<string> {
   return new Set([...observed].filter(file => {
     const status = files.get(file)?.status;
-    return status === 'PASS' || includeFailure && status === 'FAIL';
+    return status === 'PASS' || status === 'WARN' || includeFailure && status === 'FAIL';
   }));
 }
 
@@ -1358,7 +1475,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     const historicalTools = !judgingCurrentCandidate && (deviceEvidence || trackingPreviousGaps) ? matchingTools(priorTools) : tools;
     if (judgingCurrentCandidate || !deviceEvidence && !selectedNumbers.size) for (const { tool } of tools) {
       // Whole-operation credit follows current execution. Original case references remain available below.
-      if (!currentVerificationIds.has(tool.invoke_id)) continue;
+      if (!currentVerificationIds.has(tool.invoke_id) || tool.observation_only) continue;
       if (tool.successful) successfulOperations.add(tool.operation);
       if (tool.successful || tool.conclusive_failure && !workUnitUtErrorsWithoutAssertionFailure(projectRoot, tool)) observedOperations.add(tool.operation);
     }
@@ -1439,6 +1556,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             screenshots: deviceScreenshots(fact.tool, cases) };
         });
         const excludedCases = new Set<string>();
+        const unreachedObservationSteps = new Set<string>();
         const observationsByReference = references.map(reference => {
           if (typeof reference !== 'string') return [];
           const file = reference.split('#', 1)[0].replace(/\\/g, '/');
@@ -1446,6 +1564,13 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
             if (deviceStepInput(file, fact.tool.operation)) return [];
             const device = cases.get(file);
             const step = deviceStepAt(reference, device);
+            // Segment headers, an unknown result and unexecuted tail are diagnostics. Only the
+            // actually recorded native step (or an admitted screen) supplies a product observation.
+            if (fact.tool.observation_only && device?.original && !step) {
+              const stepIndex = deviceStepIndex(reference);
+              if (stepIndex !== undefined && device.timing?.observation?.unreachedSteps.includes(stepIndex + 1)) unreachedObservationSteps.add(reference);
+              return [];
+            }
             const readable = device?.screen || step ? originals : files;
             if (device && originals.has(file) && !readable.has(file)) excludedCases.add(reference);
             const wholeScreenText = !reference.includes('#') && /\.txt$/iu.test(file) && readable.has(file)
@@ -1468,10 +1593,10 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         const { usable: postActionScreens, gaps, separateAssertions, assertionAnchors } = actionRelativeScreens(observed, counterexample);
         const ut = observed.some(item => item.operation === 'ut');
         const hasBefore = observed.some(item => item.device?.screen === 'before');
-        const frontOnly = !gaps.size && row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut;
+        const frontOnly = !gaps.size && !unreachedObservationSteps.size && row.status === 'satisfied' && hasBefore && !postActionScreens.length && !ut;
         if (frontOnly) gaps.set('before-screen-without-action', observed.filter(item => item.device?.screen === 'before'));
         const temporalGap = row.status === 'missing_evidence' ? undefined
-          : gaps.size ? `${frontOnly ? '' : '所引画面时点不能核对这些步骤。'}${[...gaps].map(([reason, steps]) => {
+          : gaps.size || unreachedObservationSteps.size ? `${frontOnly ? '' : '所引画面时点不能核对这些步骤。'}${[...gaps].map(([reason, steps]) => {
             const locators = [...new Set(steps.flatMap(item => sameCaseScreenLocators(projectRoot, item, counterexample,
               toolOriginals.find(({ fact }) => fact.index === item.index))))];
             const positions = [...new Set(steps.map(item => item.ref))].join('、');
@@ -1479,7 +1604,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
               : locators.length ? `同例已登记可核位置：${locators.join('、')}。`
                 : '在本次已签发原件中未找到时点相符的同例截图或可定位文本。';
             return `${timingReasons[reason]}：${positions}。${available}`;
-          }).join('')}` : undefined;
+          }).join('')}${unreachedObservationSteps.size ? `所引观察步骤尚未执行或实际后果未核实：${[...unreachedObservationSteps].join('、')}。` : ''}` : undefined;
         const unreadHints = references.filter((_reference, at) => !observationsByReference[at].length).map(String);
         const onlyUtSource = row.status === 'satisfied' && (citesUtResult || material.required_operations?.includes('ut'))
           && observed.length > 0 && observed.every(item => item.operation === undefined
@@ -1491,7 +1616,8 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           : unreadHints.length ? `${TOOL_READBACK_NOTICE}${unreadHints.join('；')}`
           : observed.length && observed.every(item => item.index === -1) ? '只引了源码，缺当前候选上执行过的原件'
           : '缺当前候选上的动作后画面或 UT 原件');
-        return { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses: [...gaps.keys()], separateAssertions, excludedCases, assertionAnchors };
+        const timingCauses = [...new Set([...gaps.keys(), ...(unreachedObservationSteps.size ? ['step-not-executed' as const] : [])])];
+        return { observed, postActionScreens, unreadHints, gapReason, temporalGap, timingCauses, separateAssertions, excludedCases, assertionAnchors };
       };
       const evidenceTools = needsDeviceFacts ? historicalTools : tools;
       const readback = readBack(evidenceTools);

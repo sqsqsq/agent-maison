@@ -1,7 +1,7 @@
 import { BlueprintRecord, asRecord, asRecords, asStrings, getId, nonEmptyString } from './component-blueprint-model';
 import type { ChangeUnitArtifact } from './change-unit-model';
 import { ownersForAddress } from './change-unit-addressing';
-import { isApplicableView, isChangedView, nodeDeclaresChange } from './blueprint-views';
+import { APP_LENS_QUESTIONS, isApplicableView, isChangedView, nodeDeclaresChange } from './blueprint-views';
 import { currentScopeItems, requirementTraceability } from './blueprint-requirement-traceability';
 import { blueprintSourceRefs } from './blueprint-provenance';
 import { ClosureEvidenceLevel, ClosureRequirementInput, compareCodePoint, stableSortStrings } from './component-closure-model';
@@ -301,18 +301,7 @@ function addBlueprintObligations(
     }
   }
   const appLens = asRecord(blueprint.app_lens);
-  for (const lensId of [
-    'module_boundaries',
-    'capability_seams',
-    'feature_flags',
-    'data_producers_consumers',
-    'lifecycle_triggers',
-    'state_owners',
-    'initialization',
-    'publication_subscription',
-    'ui_refresh',
-    'process_recovery',
-  ]) {
+  for (const lensId of APP_LENS_QUESTIONS) {
     const lens = asRecord(appLens?.[lensId]);
     if (!lens) continue;
     out.push(obligation(`app-lens:${lensId}`, 'app_lens_current_fact', {

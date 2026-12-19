@@ -23,10 +23,12 @@ import { namedStepReportDir } from '../../scripts/utils/standalone-report-dir';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest, isInitialDesignManifest, loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import type { IndependentDesignComparison } from '../../scripts/utils/independent-request-observations';
-import { readRequestExecutionInputs } from '../../scripts/utils/request-execution-inputs';
-import { issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, workUnitUtExecutedFiles, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
+import { readRequestExecutionInputs, rebuildableSource } from '../../scripts/utils/request-execution-inputs';
+import { constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
+import { namedRequestPaths } from '../../scripts/utils/request-intake';
+import { currentWorkUnitFiles, issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, workUnitUtExecutedFiles, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { authorCandidateChanged, captureWorkUnitCandidate, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { authorCandidateChanged, authorChanges, authorToolTargets, captureWorkUnitCandidate, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
 import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
@@ -231,6 +233,191 @@ function typedAssembly(root: string) {
 }
 
 const cases = [{
+  name: 'candidate Git discovery preserves ancestor, gitfile, overrides and unreadable metadata',
+  body() {
+    room([EXPECTED], root => {
+      const fixture = (projectRoot: string) => {
+        write(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
+          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        write(path.join(projectRoot, 'src/visible.ts'), 'ready\n');
+        write(path.join(projectRoot, 'src/ignored.ts'), 'ready\n');
+        write(path.join(projectRoot, '.gitignore'), '/src/ignored.ts\n');
+        const unit = run(projectRoot, 'git-discovery', 'root-1');
+        return () => captureWorkUnitCandidate(projectRoot, unit.feature, unit.runId);
+      };
+      const checkIgnored = (projectRoot: string, candidate: () => string) => {
+        const before = candidate();
+        write(path.join(projectRoot, 'src/ignored.ts'), 'ignored change\n');
+        assert.equal(candidate(), before);
+        write(path.join(projectRoot, 'src/visible.ts'), 'visible change\n');
+        assert.notEqual(candidate(), before);
+      };
+      const parent = path.join(root, 'parent');
+      fs.mkdirSync(parent);
+      execFileSync('git', ['init', '-q'], { cwd: parent });
+      const nested = path.join(parent, 'host');
+      const nestedCandidate = fixture(nested);
+      const nodeFs = require('node:fs') as { lstatSync: typeof fs.lstatSync };
+      const originalLstat = nodeFs.lstatSync;
+      nodeFs.lstatSync = ((file: fs.PathLike, ...args: unknown[]) => {
+        if (file === path.join(nested, '.git')) throw Object.assign(new Error('unreadable Git marker'), { code: 'EACCES' });
+        return (originalLstat as (...input: unknown[]) => unknown)(file, ...args);
+      }) as typeof originalLstat;
+      try { checkIgnored(nested, nestedCandidate); }
+      finally { nodeFs.lstatSync = originalLstat; }
+      write(path.join(nested, 'src/ignored.ts'), 'ready\n');
+      write(path.join(nested, 'src/visible.ts'), 'ready\n');
+      checkIgnored(nested, nestedCandidate);
+      execFileSync('git', ['add', '-f', 'src/ignored.ts'], { cwd: nested });
+      const tracked = nestedCandidate();
+      write(path.join(nested, 'src/ignored.ts'), 'tracked change\n');
+      assert.notEqual(nestedCandidate(), tracked, 'a tracked file matching an ignore rule is still a candidate input');
+
+      const gitfile = path.join(root, 'gitfile-host');
+      fs.mkdirSync(gitfile);
+      execFileSync('git', ['init', '-q', '--separate-git-dir', path.join(root, 'external-git-dir')], { cwd: gitfile });
+      assert(fs.lstatSync(path.join(gitfile, '.git')).isFile());
+      checkIgnored(gitfile, fixture(gitfile));
+
+      const override = path.join(root, 'override-host');
+      const overrideCandidate = fixture(override);
+      const oldDir = process.env.GIT_DIR, oldTree = process.env.GIT_WORK_TREE;
+      process.env.GIT_DIR = path.join(parent, '.git');
+      process.env.GIT_WORK_TREE = override;
+      try { checkIgnored(override, overrideCandidate); }
+      finally {
+        if (oldDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = oldDir;
+        if (oldTree === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = oldTree;
+      }
+    });
+  },
+}, {
+  name: 'ignored explicit product scope is shared by candidate, actual changes, source evidence and module input binding',
+  body() {
+    room([EXPECTED, SEARCH], root => {
+      write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
+        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+      clearFrameworkConfigCache();
+      const unit = run(root, 'ignored-scope', 'root-1');
+      const target = 'src/module/title.ts';
+      const ordinary = ['package.json', 'src/example.ts', 'src/other.ts', 'scratch.test.ts'];
+      const restricted = ['.env', 'AGENTS.md', 'build/output.ts'];
+      const files = [target, ...ordinary, ...restricted];
+      for (const file of files) write(path.join(root, file), file === 'package.json' ? '{}' : 'ready\n');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      write(path.join(root, '.gitignore'), files.map(file => '/' + file).join('\n') + '\n');
+      const userText = '只修改 src/module/title.ts 和 .env 和 AGENTS.md 和 build/output.ts。src/example.ts 只是示例。';
+      const userOnly = [...namedRequestPaths(root, userText)].filter(([, row]) => row.write === 'only').map(([file]) => file);
+      const phase = 'work-unit-author';
+      const domains = constructionAuthorDomains(root, phase, [target, ...ordinary.slice(0, 2), ...restricted, 'src'],
+        ['src'], [{ path: 'scratch.test.ts', match: 'exact' }], undefined, userOnly);
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const changes = () => {
+        const events = loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl'));
+        const scope = () => ignoredWorkUnitProducts(root, unit.feature, unit.runId);
+        return { files: [...scope()], writes: authorChanges(root, events, 0, scope), targets: authorToolTargets(root, events, scope) };
+      };
+      const before = candidate();
+      issuedAuthor(unit, 'author-1', [], domains);
+      const first = candidate();
+      assert.notEqual(first, before);
+      assert.deepEqual(changes(), { files: [target], writes: [], targets: [] });
+      for (const file of [...ordinary, ...restricted]) write(path.join(root, file), file === 'package.json' ? '{"name":"other"}' : 'unrelated\n');
+      assert.equal(candidate(), first, 'ignored defaults, examples, test-only writes, protected and unselected files stay excluded');
+      verified(unit, 'unreadable', [proven(EXPECTED, ['.env#L1']), proven(SEARCH, ['src/example.ts#L1'])], []);
+      assert.deepEqual(readWorkUnitCompletion(root, unit.feature)?.workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
+      verified(unit, 'current', [proven(EXPECTED, [target + '#L1']), proven(SEARCH, [target + '#L1'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+      const currentInputs = readRequestExecutionInputs(root, resolveProbeFrameworkRoot(root), 'ut', [target])!;
+      assert(currentInputs?.sha256);
+      const narrower = issuedAuthor(unit, 'author-2', ['src/index.ets']);
+      assert.equal(workUnitMayWritePath(narrower.write_boundary, target), false);
+      assert.equal(candidate(), first);
+      write(path.join(root, target), 'changed\n');
+      unit.emit({ type: 'phase_write_observed', phase, invoke_id: 'author-1',
+        owned: files.map(file => ({ path: file, how: 'modified' })) });
+      assert.deepEqual(changes(), { files: [target], writes: [{ path: target, how: 'modified' }], targets: [target] });
+      assert.notEqual(candidate(), first);
+      assert.notEqual(readRequestExecutionInputs(root, resolveProbeFrameworkRoot(root), 'ut', [target])?.sha256, currentInputs.sha256);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
+      const written = candidate();
+      verified(unit, 'modified-current', [proven(EXPECTED, [target + '#L1']), proven(SEARCH, [target + '#L1'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+      fs.unlinkSync(path.join(root, target));
+      const missing = candidate();
+      assert.notEqual(missing, written);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
+      assert.deepEqual(changes().targets, []);
+      write(path.join(root, target, 'other.ts'), 'unselected source\n');
+      write(path.join(root, target, '.env'), 'NEUTRAL_FIXTURE=sample\n');
+      assert.equal(candidate(), missing, 'an exact ignored file replaced by a directory is still missing');
+      write(path.join(root, target, 'other.ts'), 'different unselected source\n');
+      write(path.join(root, target, '.env'), 'NEUTRAL_FIXTURE=other\n');
+      assert.equal(candidate(), missing);
+      assert.deepEqual(changes().targets, [], 'a changed file is not a directory tool target');
+      const fixedTargets = () => fixedWorkUnitToolTargets(root, [target], () => ignoredWorkUnitProducts(root, unit.feature, unit.runId));
+      assert.deepEqual(currentWorkUnitFiles(root, fixedTargets()), [], 'the actual fixed tool scope cannot recurse a replaced ignored product file');
+      verified(unit, 'unselected-descendants', [proven(EXPECTED, [target + '/other.ts#L1']),
+        proven(SEARCH, [target + '/.env#L1'])], []);
+      assert.deepEqual(readWorkUnitCompletion(root, unit.feature)?.workUnitResults.map(row => row.status), ['missing_evidence', 'missing_evidence']);
+      fs.unlinkSync(path.join(root, target, 'other.ts'));
+      fs.unlinkSync(path.join(root, target, '.env'));
+      fs.rmdirSync(path.join(root, target));
+      write(path.join(root, target), 'changed\n');
+      assert.equal(candidate(), written);
+      assert.deepEqual(currentWorkUnitFiles(root, fixedTargets()), [target]);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, true);
+    });
+  },
+}, {
+  name: 'ignored explicitly named rebuildable source and opaque profile input remain outside the candidate exception',
+  body() {
+    room([EXPECTED], root => {
+      write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
+        project_profile: { name: 'hmos-app' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+      clearFrameworkConfigCache();
+      const module = 'src/module';
+      const generated = module + '/BuildProfile.ets';
+      const opaque = 'build-profile.json5';
+      write(path.join(root, opaque), JSON.stringify({ app: { products: [{ name: 'default' }],
+        signingConfigs: [{ name: 'fixture', type: 'HarmonyOS', material: { storeFile: 'fixture-only.p12', storePassword: 'neutral-fixture' } }] },
+        modules: [{ name: 'module', srcPath: './' + module }] }));
+      write(path.join(root, 'hvigorfile.ts'), "import { appTasks } from '@ohos/hvigor-ohos-plugin';\nexport default { system: appTasks, plugins: [] }\n");
+      write(path.join(root, module, 'hvigorfile.ts'), "import { harTasks } from '@ohos/hvigor-ohos-plugin';\nexport default { system: harTasks, plugins: [] }\n");
+      write(path.join(root, module, 'src/main/module.json5'), '{"module":{"type":"har"}}');
+      write(path.join(root, module, 'oh-package.json5'), '{"version":"1.0.0"}');
+      const template = [
+        "export const HAR_VERSION = '1.0.0';", "export const BUILD_MODE_NAME = 'debug';", 'export const DEBUG = true;',
+        "export const TARGET_NAME = 'default';", 'export default class BuildProfile {',
+        '  static readonly HAR_VERSION = HAR_VERSION;', '  static readonly BUILD_MODE_NAME = BUILD_MODE_NAME;',
+        '  static readonly DEBUG = DEBUG;', '  static readonly TARGET_NAME = TARGET_NAME;', '}',
+      ].join('\n');
+      write(path.join(root, generated), template);
+      assert(rebuildableSource(root)(generated));
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      write(path.join(root, '.gitignore'), '/' + generated + '\n/' + opaque + '\n');
+      const unit = run(root, 'ignored-generated', 'root-1');
+      const candidate = () => captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const before = candidate();
+      issuedAuthor(unit, 'author-1', [], constructionAuthorDomains(root, 'work-unit-author',
+        [generated, opaque], ['src'], [], undefined, [generated, opaque]));
+      const eligible = () => ignoredWorkUnitProducts(root, unit.feature, unit.runId);
+      assert.deepEqual([...eligible()], []);
+      assert.equal(candidate(), before);
+      verified(unit, 'prohibited-sources', [proven(EXPECTED, [generated + '#L1', opaque + '#/app/products/0/name'])], []);
+      assert.equal(readWorkUnitCompletion(root, unit.feature)?.completionEligible, false);
+      unit.emit({ type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'author-1',
+        owned: [generated, opaque].map(file => ({ path: file, how: 'modified' })) });
+      assert.deepEqual(authorChanges(root, loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')), 0, eligible), []);
+      write(path.join(root, generated), template + "\nexport const CUSTOM = 1;\n");
+      assert.equal(rebuildableSource(root)(generated), false);
+      assert.deepEqual([...eligible()], [generated]);
+      assert.notEqual(candidate(), before);
+      assert.deepEqual(authorChanges(root, loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')), 0, eligible),
+        [{ path: generated, how: 'modified' }]);
+    });
+  },
+}, {
   name: 'signing already declared build inputs does not change a candidate while a new missing product target does',
   body() {
     room([EXPECTED], root => {
@@ -2857,6 +3044,51 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       verified(unit, 'readable', [{ expectation: EXPECTED, status: 'counterexample', actual: '完成后仍到入口页', evidence: ['src/index.ets#export const target'] }], ['compile']);
       assert.equal(read()[0].status, 'counterexample', 'a readable counterexample keeps today\'s verified handling');
       assert.equal(read()[0].actual, '完成后仍到入口页');
+    });
+  },
+}, {
+  name: 'an incomplete owner observation screen only supports its actual prefix, never the unreached selected action',
+  body() {
+    const expectations = ['未命中动作声称成功', '已发生的前缀动作', '引用实际失败动作', '引用还未运行的尾步', '一次动作也未派发', '首步失败反例', '动作后果未知', '前缀与尚未运行的尾步一起引用']
+      .map(action => ({ ...EXPECTED, action }));
+    room(expectations, root => {
+      const unit = run(root, 'owner-observation-timing', 'root-1');
+      const planned = [{ touch: { by_id: 'open' } }, { touch: { by_id: 'save' } }];
+      const success = { index: 0, kind: 'touch', role: 'action', device_session: true,
+        outcome: { status: 'passed', observation: { kind: 'action', performed: true } } };
+      const failed = { index: 1, kind: 'touch', role: 'action', device_session: true,
+        outcome: { status: 'failed', failure: { domain: 'selector', code: 'selector.not_found' } } };
+      const observation = (name: string, steps: object[], unexecuted: number[], unknown_step?: number) => {
+        const original = counterpart(unit, name, 'testing', { id: 'observation', from: 'current', steps, unexecuted, ...(unknown_step ? { unknown_step } : {}) },
+          false, ['src/index.ets'], undefined, {
+            selection: { operation: 'testing', observe: { from: 'current', steps: planned } }, observationComplete: false,
+            checks: file => {
+              const after = path.posix.join(path.posix.dirname(file), 'ui-texts.txt');
+              return [{ id: 'request_device_observation_segment', status: 'WARN', affected_files: [file, after],
+                structured: { request_device_observation_segment: { id: 'observation', from: 'current', original: file, selected_steps: planned, unexecuted, unknown_step },
+                  request_device_screen_facts: { last_action: { step: 2, operation: 'touch' }, after: [after], before_step: 1 } } }];
+            },
+          }, { 'ui-texts.txt': '记录页可见' });
+        return { original, after: path.posix.join(path.posix.dirname(original), 'ui-texts.txt') + '#L1', step: (index: number) => `${original}#/steps/${index}` };
+      };
+      const failedTail = observation('failed-tail', [success, failed], []);
+      const stopped = observation('stopped-tail', [success], [2]);
+      const blocked = observation('blocked-first', [], [1, 2]);
+      const uncertain = observation('unknown-tail', [success], [], 2);
+      verified(unit, 'owner-partial-read', [
+        proven(expectations[0], [failedTail.after]),
+        proven(expectations[1], [stopped.after, stopped.step(0)]),
+        proven(expectations[2], [failedTail.after, failedTail.step(1)]),
+        proven(expectations[3], [stopped.after, stopped.step(1)]),
+        proven(expectations[4], [blocked.after]),
+        { ...proven(expectations[5], [failedTail.after, failedTail.step(1)]), status: 'counterexample' },
+        proven(expectations[6], [uncertain.after]),
+        proven(expectations[7], [stopped.after, stopped.step(0), stopped.step(1)]),
+      ], ['testing']);
+      const rows = readWorkUnitCompletion(root, unit.feature)!.workUnitResults;
+      assert.deepEqual(rows.map(row => row.status), ['missing_evidence', 'satisfied', 'missing_evidence', 'missing_evidence', 'missing_evidence', 'counterexample', 'missing_evidence', 'missing_evidence'], JSON.stringify(rows));
+      assert(rows[1].evidence.includes(stopped.step(0)));
+      assert(rows[5].evidence.includes(failedTail.step(1)));
     });
   },
 }, {

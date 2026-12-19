@@ -115,11 +115,17 @@ prepare 不运行 checker；显式 request-file 路径不创建目录或控制�
 
 hmos 原生 UT 已接入请求入口：targets.tests 指向配置模块中的 ohosTest 文件，按真实 Hypium 类筛选，复用 hvigor→安装→aa test，并核对实际数量与失败/跳过。它只证明所选断言，不自动证明完整 CU 验收。
 
+普通单请求交付中，实际 profile 明确禁用 UT、未提供请求级 UT 执行入口或配置的提供方不可用时，负责人和独立方不会收到该项可选执行或补充测试文件的指引。原有必需检查仍须实证，已有适用结果保留，缺少执行能力按实际原因报告。
+
 **落点与载体缺口在准备期就报**：`--prepare-request` 的 `gaps` 除既有缺失路径外，还会给出 `capability:` 前缀的能力缺口——目标不在任何已配置模块的 `src/ohosTest/` 下、目标模块缺 `src/ohosTest/module.json5`（无测试载体）、该 phase 被 profile 关闭、对应 capability 声明为 SKIP。准备期探测只判**模块归属与载体在场**，源码与 describe/it 数量校验仍在执行期（授权写入的测试文件此刻可以还不存在）。新增测试载体或改模块构建配置先核对本次授权：已覆盖就继续，未覆盖才说明改动及原因并取得认可；缺口未解决不执行或宣称通过，不改投其它目录或用其它模块的通过代替。未适配该探测的 provider 不产生此类 gap，现状不变。
 
 **编译与测试经框架执行器**：任何需要编译或跑测试的校验都走纯编译 CLI 或具名专项 CLI，不裸调 hvigor 或宿主自带脚本——执行器会从 `framework.local.json` 的 DevEco 安装路径派生工具链环境（`DEVECO_SDK_HOME` / JBR），裸调不会执行框架的环境补齐逻辑。确认工具链本身用 `check-personal-setup.ts --json --ensure`。失败诊断按三层证据：① 同次 `hvigor-*.meta.json` 的 `envProbe`（`DEVECO_SDK_HOME` **是否设置**、`DEVECO_SDK_HOME_PATH` 本次实际取值、`JAVA_HOME`；布尔为 true 只说明变量非空——可能来自用户已设的值，不等于框架派生成功）与 `command`/`exitCode`；② 同次构建日志正文（日志头只有命令，不含环境快照）；③ 重新解析出来的值只作辅助且须标为「当前值」，安装目录扫描是第三顺位。**`DEVECO_SDK_HOME_PATH` 是本机绝对路径，仅用于本机诊断，报告对外共享前须脱敏。**
 
 hmos 设备专项须额外提供 `inputs.test_plan`，内容采用既有 Hylyre 派生计划格式，TC 与 cases 一致，每条有明确预期，能写成原生断言的写进步骤。每个用例执行 steps-file，结束时用 Hylyre `dump-ui`、`screenshot` 把当时的控件树、文字清单（`ui-texts.txt`，每行一个有文字控件的类型、位置、原文）和截图留在该用例目录，作为证据原件。Hylyre 只交真机事实，这条路径不调用任何 `hylyre ai *`，也不需要 `HYLYRE_VLM_*`。用例 PASS 只表示步骤与原生断言跑完、事实已留下，不表示预期已核对；该行预期由调用方读这些事实判定：Goal 内由独立方在终判里逐条写满足/反例/缺证并引用原文，具名入口由发起方判定。控件树留不下时记缺证据（`verification_evidence_gap`），manual、skipped 也都不能签发成功。request 仍不支持 report-reconcile-only；零设备对账属于真实 Feature 冻结范围入口。
+
+普通单请求中获准施工及真机检查的 hmos-app 负责人，可在原会话交回 JSON 的 `tools` 使用 `{"operation":"testing","observe":{"from":"current","steps":[]}}`。由受管签发携带选择，空步骤查看获准应用当前可见状态，非空步骤执行自选的一段。`baseline` 按既有授权准备并冷启当前候选。`current` 不装机、不启动或解锁，先核实际安装物及未锁屏前台；当前对象不可核时交回原因。读回安装 HAP 完整摘要不可用时，只有当前受管装机的完整原件绑定同设备、模块、候选 HAP，且装机前后真实代次变化、当前代次仍相符时才能继续。观察与同项 `device_plan`/`test_plan`/`cases` 互斥；普通具名 request、即席命令和独立方的测试仍沿其原有入口。
+
+每段观察结束交回事实，留下 `observation-result.json`、实际前后画面和原件位置。新选择实跑，中断恢复只核原调用。没有明确交验或独立核验的含观察交回属于自查。已取得的观察可以供独立方按来源核对，观察对必做测试和交验不记成绩。需验证明确预期时使用原正式用例及断言。
 
 公共 checker 边界接受 `CheckContext<'feature' | 'request'>`；request 分支没有 feature/FeatureSpec，旧 Feature helper 保持 Feature 默认类型。
 

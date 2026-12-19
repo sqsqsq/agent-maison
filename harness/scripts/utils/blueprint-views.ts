@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from 'util';
 import {
   BlueprintIssue,
   BlueprintRecord,
+  BLUEPRINT_SCHEMA,
+  DISPOSITIONS,
   VIEW_IDS,
   asRecord,
   asRecords,
@@ -69,18 +71,8 @@ export function viewDeclaresChange(view: BlueprintRecord): boolean {
   return declaresChange(view);
 }
 
-export const APP_LENS_QUESTIONS = [
-  'module_boundaries',
-  'capability_seams',
-  'feature_flags',
-  'data_producers_consumers',
-  'lifecycle_triggers',
-  'state_owners',
-  'initialization',
-  'publication_subscription',
-  'ui_refresh',
-  'process_recovery',
-] as const;
+type AppLensQuestion = keyof typeof import('../../schemas/app-component-blueprint.schema.json').$defs.appLensQuestions.properties;
+export const APP_LENS_QUESTIONS = BLUEPRINT_SCHEMA.$defs.appLensQuestions.required as readonly AppLensQuestion[];
 
 export function createAppViewInstances(
   seeds: Partial<Record<(typeof VIEW_IDS)[number], BlueprintRecord>>,
@@ -228,7 +220,7 @@ export function validateBlueprintViews(blueprint: BlueprintRecord, requireAppLen
   const appLens = asRecord(blueprint.app_lens);
   for (const question of APP_LENS_QUESTIONS) {
     const answer = asRecord(appLens?.[question]);
-    if (!answer || !['answered_with_evidence', 'decided_with_authority', 'open_decision', 'blocker', 'not_applicable'].includes(String(answer.disposition))) {
+    if (!answer || !(DISPOSITIONS as readonly string[]).includes(String(answer.disposition))) {
       out.push(issue('app_lens_question_unanswered', `$.app_lens.${question}`, `App lens 根问题 ${question} 必须有合法 disposition。`));
       continue;
     }

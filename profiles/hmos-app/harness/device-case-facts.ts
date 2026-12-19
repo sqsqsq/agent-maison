@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { readImageDimensions } from '../../../harness/scripts/utils/read-image-evidence';
 import { spawnHylyre } from './hylyre-spawn';
 
@@ -30,25 +31,44 @@ function visibleTexts(root: DeviceNode): string[] {
   return rows;
 }
 
+function treeCaptureGap(run: ReturnType<typeof spawnHylyre>): string {
+  const reported = run.stderr?.match(/^case facts tree error: (.*)$/mu)?.[1]?.trim();
+  if (reported) return reported.slice(0, 500);
+  const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && /^[A-Z0-9_]+$/u.test(code)) return `采集进程错误：${code}`;
+  // A Python import/startup failure may precede the wrapper's own tree diagnostic.
+  // Keep only the actual exception type or missing module, never the raw traceback.
+  const last = run.stderr?.trimEnd().split(/\r?\n/u).at(-1) ?? '';
+  const missing = /^ModuleNotFoundError: No module named ['"]([A-Za-z_][A-Za-z0-9_.]{0,99})['"]$/u.exec(last)?.[1];
+  if (missing) return `ModuleNotFoundError: No module named '${missing}'`;
+  const exception = /^((?:[A-Za-z_][A-Za-z0-9_.]*)?(?:Error|Exception))(?::|$)/u.exec(last)?.[1];
+  return exception?.slice(0, 500) || '控件树不可读';
+}
+
 /** Keep whole-screen originals. Comparison below scopes the tree to the app. */
 export function captureCaseFacts(hypiumWorkDir: string, reportDir: string, pythonPath: string, device: string | undefined, reused: boolean,
   prefix = ''): string | undefined {
   const [dump, texts, shot, logPath] = CASE_FACTS.map(name => path.join(reportDir, prefix + name));
   if (!reused) {
-    const options = { pythonPath, hypiumWorkDir, logPath, echoToStdout: false };
-    const capture = (command: string, file: string, maxBuffer: number) => {
-      const hylyreArgv = [command, '--out', file, ...(device ? ['--device-sn', device] : [])];
-      return spawnHylyre({ ...options, hylyreArgv, maxBuffer });
-    };
+    for (const file of [dump, texts, shot]) fs.rmSync(file, { force: true });
     fs.writeFileSync(logPath, '');
-    const tree = capture('dump-ui', dump, 16 * 1024 * 1024);
-    const screenshot = capture('screenshot', shot, 8 * 1024 * 1024);
-    const image = screenshot.status === 0 ? readImageDimensions(shot) : null;
+    const run = spawnHylyre({ pythonPath, hypiumWorkDir, logPath, echoToStdout: false,
+      pythonScriptPath: path.join(__dirname, 'capture-case-facts.py'), maxBuffer: 24 * 1024 * 1024,
+      hylyreArgv: ['--dump-out', dump, '--screenshot-out', shot, ...(device ? ['--device-sn', device] : [])] });
+    const status = run.error || run.signal ? null : run.status;
+    const image = status === 0 || status === 1 ? readImageDimensions(shot) : null;
     if (image?.format !== 'png' || !image.w || !image.h) fs.rmSync(shot, { force: true });
-    if (tree.status !== 0) return `${tree.stderr ?? ''}${tree.stdout ?? ''}`.trim().slice(0, 500) || '控件树不可读';
+    if (status !== 0 && status !== 2) {
+      fs.rmSync(dump, { force: true });
+      return treeCaptureGap(run);
+    }
     try {
       fs.writeFileSync(texts, visibleTexts(readTree(dump)).join('\n') + '\n');
-    } catch { return '控件树不可读'; }
+    } catch {
+      fs.rmSync(dump, { force: true });
+      fs.rmSync(texts, { force: true });
+      return '控件树不可读';
+    }
   }
   return fs.existsSync(dump) && fs.existsSync(texts) ? undefined : '缺本次屏幕的控件树原件';
 }
@@ -87,6 +107,28 @@ function appNodes(tree: DeviceNode, bundle: string) {
     ? tree.children.filter(node => node.attributes?.type === 'root') : [tree];
   for (const [index, root] of roots.entries()) visit(root, labelled ? '' : bundle, `/${index}`);
   return { nodes, pages };
+}
+
+/** A comparable application tree, excluding platform bars and timestamps. No visual equality is inferred. */
+export function comparableCaseScreen(reportDir: string, bundle: string, prefix = ''): string | undefined {
+  try {
+    const { nodes, pages } = appNodes(readTree(path.join(reportDir, prefix + 'ui-dump.json')), bundle);
+    // A window/root alone (e.g. a canvas) exposes no reliable application controls.
+    const opaque = /^(?:root|screen|WindowScene|Canvas|XComponent|Web(?:View)?|Column|Row|Stack|Flex)$/iu;
+    if (![...nodes.values()].some(node => node.text || node.description
+      || !opaque.test(node.type ?? '') && !!(node.id || node.key || ['checked', 'selected', 'clickable', 'checkable'].some(key => node[key] === 'true')))) return;
+    return createHash('sha256').update(JSON.stringify([[...pages], [...nodes].map(([key, node]) =>
+      [key, comparedAttributes.map(field => node[field] ?? null)])])).digest('hex');
+  } catch { return; }
+}
+
+export function observationScreenPreview(reportDir: string, bundle: string, prefix = ''): string[] {
+  try {
+    const { nodes } = appNodes(readTree(path.join(reportDir, prefix + 'ui-dump.json')), bundle);
+    const visible = [...nodes.values()].filter(node => node.visible !== 'false' && !!(node.text || node.description));
+    return [...visible.slice(0, 16).map(node => `${(node.id || node.key || node.type || '').slice(0, 80)} ${String(node.text || node.description).slice(0, 100)}`),
+      ...(visible.length > 16 ? ['其余可见文字见控件树'] : [])];
+  } catch { return []; }
 }
 
 export function compareCaseScreens(reportDir: string, bundle: string) {

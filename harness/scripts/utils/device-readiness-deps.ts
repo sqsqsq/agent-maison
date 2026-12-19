@@ -438,7 +438,8 @@ export function parseLockScreenTree(tree: unknown): LockScreenSnapshot {
     const focused = childrenOf(tree).map(nodeAttrs).find(attrs => attrs?.focused === true || attrs?.focused === 'true');
     const systemSetup = focused?.bundleName === 'com.huawei.hmos.hwstartupguide'
       ? { bundleName: focused.bundleName } : undefined;
-    return { locked: false, keypad: [], cooldown: { state: 'not_cooldown', ruleId: 'not_locked' }, ...(systemSetup ? { systemSetup } : {}) };
+    return { locked: false, keypad: [], cooldown: { state: 'not_cooldown', ruleId: 'not_locked' }, ...(systemSetup ? { systemSetup } : {}),
+      ...(typeof focused?.bundleName === 'string' && focused.bundleName ? { focusedBundle: focused.bundleName } : {}) };
   }
   const lockBounds = boundsOf(lockRoot);
   const kp = collectDigitKeysWithDiag(lockRoot);

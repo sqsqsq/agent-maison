@@ -67,11 +67,83 @@
         }
       }
     },
-    "app_lens": { "type": "object" },
+    "app_lens": {
+      "type": "object",
+      "description": "完整 hmos-app 蓝图回答 #/$defs/appLensQuestions 的十个根问题；仅 runtime 视图 applicable + changed 时另填 runtime_flow_trigger_assessment（#/$defs/runtimeFlowTriggerAssessment）。短蓝图和非 App 不要求这些内容。"
+    },
     "derived_results": { "type": "array", "readOnly": true, "items": { "type": "object", "required": ["result_id", "status"] } },
     "generated_graphs": { "type": "array", "items": { "type": "object" } }
   },
   "$defs": {
+    "appLensQuestions": {
+      "type": "object",
+      "description": "完整 App 蓝图 app_lens 中的十个现有根问题，每项按实际依据独立作答。",
+      "required": ["module_boundaries", "capability_seams", "feature_flags", "data_producers_consumers", "lifecycle_triggers", "state_owners", "initialization", "publication_subscription", "ui_refresh", "process_recovery"],
+      "properties": {
+        "module_boundaries": { "$ref": "#/$defs/appLensAnswer" },
+        "capability_seams": { "$ref": "#/$defs/appLensAnswer" },
+        "feature_flags": { "$ref": "#/$defs/appLensAnswer" },
+        "data_producers_consumers": { "$ref": "#/$defs/appLensAnswer" },
+        "lifecycle_triggers": { "$ref": "#/$defs/appLensAnswer" },
+        "state_owners": { "$ref": "#/$defs/appLensAnswer" },
+        "initialization": { "$ref": "#/$defs/appLensAnswer" },
+        "publication_subscription": { "$ref": "#/$defs/appLensAnswer" },
+        "ui_refresh": { "$ref": "#/$defs/appLensAnswer" },
+        "process_recovery": { "$ref": "#/$defs/appLensAnswer" }
+      }
+    },
+    "designDisposition": {
+      "enum": ["answered_with_evidence", "decided_with_authority", "open_decision", "blocker", "not_applicable"]
+    },
+    "appLensAnswer": {
+      "type": "object",
+      "required": ["disposition"],
+      "properties": {
+        "disposition": { "$ref": "#/$defs/designDisposition" },
+        "answer": { "description": "实际答案或适用性说明。" },
+        "evidence_refs": { "description": "answered_with_evidence 时要求实际可核的原件位置。" }
+      },
+      "if": { "required": ["disposition"], "properties": { "disposition": { "const": "answered_with_evidence" } } },
+      "then": {
+        "required": ["evidence_refs"],
+        "properties": { "evidence_refs": { "$ref": "#/$defs/appLensEvidenceRefs" } }
+      }
+    },
+    "appLensEvidenceRefs": {
+      "type": "array",
+      "contains": { "type": "string", "pattern": "\\S" },
+      "description": "至少一个去除首尾空白后非空的实际原件位置字符串。"
+    },
+    "runtimeFlowTriggerAssessment": {
+      "type": "object",
+      "description": "完整 App 的 runtime 视图 applicable + changed 时逐项判断六类触发，true 和 false 都有实际依据。任一成立则提供真实 runtime_data_flows；六项均不成立且未列流时，runtime 视图按 #/$defs/runtimeFlowNotApplicable 写 runtime_data_flow_disposition。",
+      "required": ["persistent_or_remote_ui", "multiple_consumers", "background_system_external_scheduled_write", "cold_start_resume_mount_account_switch", "user_mutation_refreshes_other_consumers", "cache_sync_freshness_consistency_process_recreation"],
+      "properties": {
+        "persistent_or_remote_ui": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "持久化或远端数据会被 UI 展示。" },
+        "multiple_consumers": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "同一数据被多个页面、组件或聚合投影消费。" },
+        "background_system_external_scheduled_write": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "存在后台、系统、外部或定时写入。" },
+        "cold_start_resume_mount_account_switch": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "冷启动、恢复前台、页面挂载或账号切换需加载、刷新或调和。" },
+        "user_mutation_refreshes_other_consumers": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "一处用户修改需要刷新其它消费者。" },
+        "cache_sync_freshness_consistency_process_recreation": { "$ref": "#/$defs/runtimeFlowTriggerAnswer", "description": "存在缓存、云同步、数据新鲜度、一致性或进程重建要求。" }
+      }
+    },
+    "runtimeFlowTriggerAnswer": {
+      "type": "object",
+      "required": ["applies", "evidence_refs"],
+      "properties": {
+        "applies": { "type": "boolean" },
+        "evidence_refs": { "$ref": "#/$defs/appLensEvidenceRefs" }
+      }
+    },
+    "runtimeFlowNotApplicable": {
+      "type": "object",
+      "required": ["status", "evidence_refs", "retrigger_condition"],
+      "properties": {
+        "status": { "const": "not_applicable" },
+        "evidence_refs": { "$ref": "#/$defs/appLensEvidenceRefs" },
+        "retrigger_condition": { "type": "string", "pattern": "\\S" }
+      }
+    },
     "fullContent": {
       "type": "object",
       "required": ["review_summary", "decisions_and_gaps", "relations", "contracts", "providers", "derived_results"],
@@ -168,7 +240,8 @@
         "decisions_and_gaps": { "type": "array" },
         "verification_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
-        "runtime_data_flows": { "type": "array" }
+        "runtime_data_flows": { "type": "array", "description": "每项真实运行数据流沿同目录 runtime-data-flow.schema.json。" },
+        "runtime_data_flow_disposition": { "description": "仅在上述六项均不触发且未列流时按 #/$defs/runtimeFlowNotApplicable 声明。" }
       }
     },
     "unchangedEvidence": {
