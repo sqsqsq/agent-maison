@@ -7,8 +7,11 @@ import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
 import type { ChangeUnitArtifact } from './change-unit-model';
-import { asChangeUnitArtifact, enumerateCanonicalChangeUnitIds, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './change-unit-path';
+import { asChangeUnitArtifact, enumerateCanonicalChangeUnitIds, enumerateCanonicalChangeUnits, inspectDerivedFeatureBinding, loadCanonicalChangeUnit } from './change-unit-path';
+import type { ChangeUnitReadySet } from './change-unit-ready-set';
+import type { ChangeUnitCompletionObservation } from './change-unit-completion';
 import { originalDeliveryForManifest, readOriginalDeliveryRuns } from './delivery-origin';
+import { readRunControl } from './goal-run-control';
 import { tryParseCuFeatureId } from './feature-identity';
 import { classifyGoalRunsDir } from './goal-runner-phase';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun, type GoalRunManifest, type InitialDesignGoalManifest } from './goal-manifest';
@@ -169,6 +172,7 @@ export function accountOffered(offered: readonly QualityDefect[], quality: Quali
 interface WorkUnitConstructionEvidence extends WorkUnitCompletion {
   childRuns?: ReadonlyMap<string, string>;
   combinationResults?: WorkUnitEvidenceResult[];
+  readySet?: ChangeUnitReadySet;
 }
 
 type WorkUnitRunEvent = GoalRunEvent & {
@@ -2051,6 +2055,36 @@ export function readWorkUnitOwnedRuns(projectRoot: string, original: InitialDesi
   return new Map(scoped.map(({ manifest }) => [manifest.feature, manifest.run_id]));
 }
 
+/** Reuse only a VALID observation of the very same canonical CU, owned run and current candidate. */
+function currentReadyUnit(projectRoot: string, unit: ChangeUnitArtifact, ownedRuns: ReadonlyMap<string, string>, readySet: ChangeUnitReadySet): ChangeUnitCompletionObservation | undefined {
+  const observed = readySet.units.find(item => item.changeUnit.change_unit_id === unit.change_unit_id);
+  const completion = observed?.completion;
+  const work = completion?.workUnit;
+  if (completion?.state !== 'VALID' || !work?.completionEligible || !work.candidateSha256
+    || ownedRuns.get(completion.featureId) !== work.runId || !observed
+    || stableStringify(observed.changeUnit) !== stableStringify(unit)) return undefined;
+  try {
+    const runDir = featureFilePath(projectRoot, completion.featureId, `goal-runs/${work.runId}`);
+    const owner = readRunControl(runDir, work.runId)?.owner;
+    if (owner?.state === 'active' || owner?.state === 'orphaned_session') return undefined;
+    const binding = inspectDerivedFeatureBinding(projectRoot, unit.blueprint_id, unit.change_unit_id, unit.component_id);
+    if (binding.status !== 'conflict' && captureWorkUnitCandidate(projectRoot, completion.featureId, work.runId) === work.candidateSha256) return completion;
+  } catch { /* The normal path handles unobservable current inputs. */ }
+}
+
+/** Only used by the progress projection after the authoritative construction read in the same call. */
+export function currentReadySetForProjection(projectRoot: string, units: ChangeUnitArtifact[], ownedRuns: ReadonlyMap<string, string>, readySet: ChangeUnitReadySet): ChangeUnitReadySet | undefined {
+  if (readySet.allCompleted && readySet.units.length === units.length && units.every(unit => currentReadyUnit(projectRoot, unit, ownedRuns, readySet))) return readySet;
+}
+
+/** Used only for closure assembly immediately following this function's actual construction read. */
+export function observeCurrentClosureCompletion(evidence: WorkUnitConstructionEvidence | undefined) {
+  if (!evidence?.readySet || !evidence.childRuns) return undefined;
+  const { readySet, childRuns } = evidence;
+  return (root: string, unit: ChangeUnitArtifact) => currentReadyUnit(root, unit, childRuns, readySet)
+    ?? (require('./change-unit-completion') as typeof import('./change-unit-completion')).observeChangeUnitCompletion(root, unit, { ownedRuns: childRuns });
+}
+
 export function readCurrentWorkUnitOwnedRuns(projectRoot: string, feature: string): ReadonlyMap<string, string> | undefined {
   const runId = currentRunId(projectRoot, feature);
   if (!runId) return;
@@ -2114,6 +2148,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   let verificationComplete = false;
   let parent = false;
   let childRuns: ReadonlyMap<string, string> | undefined;
+  let readySet: ChangeUnitReadySet | undefined;
   let combinationResults: WorkUnitEvidenceResult[] | undefined;
   let quality: Pick<WorkUnitCompletion, 'qualityDefects' | 'qualitySuggestions'> = {};
   let satisfiedWithoutPostActionScreen: NonNullable<WorkUnitCompletion['satisfiedWithoutPostActionScreen']> = [];
@@ -2128,7 +2163,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       parent = true;
       const { deriveChangeUnitReadySet } = require('./change-unit-ready-set') as typeof import('./change-unit-ready-set');
       childRuns = readWorkUnitOwnedRuns(projectRoot, origin);
-      const ready = deriveChangeUnitReadySet(projectRoot, feature, { completion: { ownedRuns: childRuns } });
+      const ready = readySet = deriveChangeUnitReadySet(projectRoot, feature, { completion: { ownedRuns: childRuns } });
       const children = new Map(ready.units.map(unit => [unit.changeUnit.change_unit_id, unit.completion.workUnit]));
       if (!expectations.length) problems.push(missingProblem('缺原始用户来源的独立可观察预期', 'component-design'));
       if (pendingUserSources.length) problems.push(missingProblem(`独立设计对照尚缺原请求用户补充的判断：${pendingUserSources.join('、')}`, 'component-design'));
@@ -2242,7 +2277,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   const writeConflicts = phaseWriteConflictProblems(projectRoot, events, { feature, runId });
   return { ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [],
     additionalProblems: [...evidenceProblems, ...writeConflicts] }), runId,
-    ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns } : {}),
+    ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns, readySet } : {}),
     ...(combinationResults ? { combinationResults } : {}), ...quality, workUnitResults: results,
     ...(satisfiedWithoutPostActionScreen?.length ? { satisfiedWithoutPostActionScreen } : {}),
     ...(previousCandidateEvidenceGaps.length ? { previousCandidateEvidenceGaps } : {}),
@@ -2254,18 +2289,23 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */
 export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>, collectCurrentTools?: CollectCurrentTools): WorkUnitCompletion | undefined {
+  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>, collectCurrentTools?: CollectCurrentTools,
+  onReadySet?: (readySet: ChangeUnitReadySet) => void): WorkUnitCompletion | undefined {
   const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts, candidateFacts, collectCurrentTools);
   if (!evidence) return;
-  const { childRuns, combinationResults: _combinationResults, ...current } = evidence;
-  if (!childRuns || !current.completionEligible) return current;
-  const { evaluateComponentClosure } = require('./component-closure-validator') as typeof import('./component-closure-validator');
-  try {
-    const closure = evaluateComponentClosure(projectRoot, feature, { constructionEvidence: evidence });
-    return { ...current, ...closure.currentDisposition };
-  } catch (error) {
-    return { ...current, ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: [
-      ...current.problems, missingProblem(`正式组装无法核验：${String(error)}`, 'component-closure'),
-    ] }) };
+  const { childRuns, combinationResults: _combinationResults, readySet: _readySet, ...current } = evidence;
+  let result: WorkUnitCompletion = current;
+  if (childRuns && current.completionEligible) {
+    const { evaluateComponentClosure } = require('./component-closure-validator') as typeof import('./component-closure-validator');
+    try {
+      const closure = evaluateComponentClosure(projectRoot, feature, { constructionEvidence: evidence, observeCompletion: observeCurrentClosureCompletion(evidence) });
+      result = { ...current, ...closure.currentDisposition };
+    } catch (error) {
+      result = { ...current, ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: [
+        ...current.problems, missingProblem(`正式组装无法核验：${String(error)}`, 'component-closure'),
+      ] }) };
+    }
   }
+  if (_readySet) onReadySet?.(_readySet);
+  return result;
 }

@@ -26,7 +26,7 @@ import { requestContentMergeIssues, validateComponentBlueprint } from './compone
 import { enumerateCanonicalChangeUnits, asChangeUnitArtifact, deriveChangeUnitFeatureId, changeUnitPath } from './change-unit-path';
 import { blueprintDeclaredAcceptanceIssues, diagnoseBlueprintSkillAuthority, diagnoseDesignAuthority } from './blueprint-skill-projection';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
-import { deriveChangeUnitReadySet } from './change-unit-ready-set';
+import { deriveChangeUnitReadySet, type ChangeUnitReadySet } from './change-unit-ready-set';
 import { readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { deriveChangeUnitProgressionDecision, inspectActiveChangeUnitRuns } from './change-unit-progress-loop';
 import { profileHasDesignLens } from './blueprint-provider-boundary';
@@ -40,7 +40,7 @@ import { invocationCompleted } from './invocation-completion';
 import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { readCurrentDispositionInput } from './current-disposition-input';
-import { captureWorkUnitCandidateFacts, ordinaryRequestProduct, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, type WorkUnitCompletion } from './work-unit-completion';
+import { captureWorkUnitCandidateFacts, currentReadySetForProjection, ordinaryRequestProduct, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, type WorkUnitCompletion } from './work-unit-completion';
 import type { IndependentDesignComparison } from './independent-request-observations';
 import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
@@ -702,9 +702,15 @@ export function initialDesignCandidateRejection(observed: InitialDesignObservati
         candidateFeedback: (error as Error).message } } } : {}) };
 }
 
-export function readInitialDesignDelivery(input: { projectRoot: string; frameworkRoot?: string; manifest: InitialDesignGoalManifest;
+type InitialDesignDeliveryReadInput = { projectRoot: string; frameworkRoot?: string; manifest: InitialDesignGoalManifest;
   providerState?: 'available' | 'unavailable' | 'unknown'; questioningCurrent?: boolean; questioningResult?: BlueprintRecord | null;
-  questioning?: InitialDesignQuestioning }): InitialDesignObservation {
+  questioning?: InitialDesignQuestioning };
+
+export function readInitialDesignDelivery(input: InitialDesignDeliveryReadInput): InitialDesignObservation {
+  return readInitialDesignDeliveryFromRead(input);
+}
+
+function readInitialDesignDeliveryFromRead(input: InitialDesignDeliveryReadInput, projectedReadySet?: ChangeUnitReadySet): InitialDesignObservation {
   const blueprintPath = componentBlueprintPath(input.projectRoot, input.manifest.feature);
   const candidatesPath = path.join(path.dirname(blueprintPath), 'change-unit-candidates.json');
   const base = { blueprintPath, candidatesPath };
@@ -753,9 +759,12 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
     const feedback = blueprintIssues.filter(issue => issue.severity === 'BLOCKER').map(issue => `${issue.id} ${issue.path}: ${issue.message}`);
     if (designOnly) return { ...state, kind: disposition.completionEligible ? 'decompose' : 'author', issues: feedback };
     const ownedRuns = runAvailable ? readWorkUnitOwnedRuns(input.projectRoot, input.manifest) : undefined;
-    const inspection = inspectActiveChangeUnitRuns(input.projectRoot, units.map(item => asChangeUnitArtifact(item.changeUnit)), ownedRuns);
+    const artifacts = units.map(item => asChangeUnitArtifact(item.changeUnit));
+    const readReadySet = () => projectedReadySet && ownedRuns && currentReadySetForProjection(input.projectRoot, artifacts, ownedRuns, projectedReadySet)
+      || deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature, { completion: { ownedRuns } });
+    const inspection = inspectActiveChangeUnitRuns(input.projectRoot, artifacts, ownedRuns);
     if (!designOnly && inspection.active.length) {
-      const readySet = deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature, { completion: { ownedRuns } });
+      const readySet = readReadySet();
       const progression = deriveChangeUnitProgressionDecision(readySet, inspection);
       return { ...state, kind: 'construction', progression, issues: [...feedback, ...progression.reasons] };
     }
@@ -773,7 +782,7 @@ export function readInitialDesignDelivery(input: { projectRoot: string; framewor
       const prepared = external ?? prepareDesignRequest({ ...initialDesignRequestOptions(input.projectRoot, frameworkRoot, input.manifest), readonly: true });
       return { ...state, kind: 'construction', request: { frame: prepared.intake?.policy.selected === 'medium' ? 'medium' : 'single', prepared, implementation: true }, issues: [] };
     }
-    const readySet = deriveChangeUnitReadySet(input.projectRoot, input.manifest.feature, { completion: { ownedRuns } });
+    const readySet = readReadySet();
     const progression = deriveChangeUnitProgressionDecision(readySet, inspection);
     const ownershipIssues = readChangeUnitDesignOwnership(input.projectRoot, input.manifest.feature);
     const ownershipFindings = ownershipIssues.map(issue => ({
@@ -1265,10 +1274,15 @@ function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesign
 }
 
 /** Root completion consumes the same design, CU and formal assembly facts as their own endpoints. */
-export function readInitialDesignCompletionDisposition(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest;
-  observation?: InitialDesignObservation; currentCompletion?: WorkUnitCompletion }): CurrentDisposition {
+type InitialDesignCompletionInput = { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation?: InitialDesignObservation; currentCompletion?: WorkUnitCompletion };
+
+export function readInitialDesignCompletionDisposition(input: InitialDesignCompletionInput): CurrentDisposition {
   const writes = initialDesignWriteProblems(input.projectRoot, input.manifest);
-  const current = input.currentCompletion ?? readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id);
+  return initialDesignDispositionFromRead(input, writes, input.currentCompletion ?? readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id));
+}
+
+function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, writes: CurrentDispositionProblem[],
+  current: ReturnType<typeof readWorkUnitCompletion>): CurrentDisposition {
   if (current) return writes.length ? { ...current, ...resolveCurrentDisposition({ endpoint: 'request', phases: [],
     additionalProblems: [...writes, ...current.problems] }) } : current;
   const observed = input.observation ?? readInitialDesignDelivery(input);
@@ -1318,19 +1332,24 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const runDir = path.resolve(projectRoot, manifest.report_dir);
   const events = loadEventsJsonlStrict(path.join(runDir, 'events.jsonl'));
   if (events.corruptLines.length) throw new Error('[initial-design] corrupt original request events');
-  const observed = readInitialDesignDelivery({ projectRoot, frameworkRoot: input.frameworkRoot, manifest });
   const sealedEnd = completedDesignRunEnd(filterAuthoritativeEvents(events.events));
   const end = sealedEnd ?? resolveEffectiveRunEnd(events.events);
   const designEnd = asRecord(end)?.completion_target === 'design';
   const source = designEnd ? readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) : undefined;
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
+  // Derive the authoritative engineering facts first. Reuse its current readiness only for this progress projection.
+  let projectedReadySet: ChangeUnitReadySet | undefined;
+  const current = designOnly ? undefined : input.currentCompletion ?? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined, undefined, undefined,
+    readySet => { projectedReadySet = readySet; });
+  const observed = readInitialDesignDeliveryFromRead({ projectRoot, frameworkRoot: input.frameworkRoot, manifest }, projectedReadySet);
   const designReady = designOnly && (observed.kind === 'decompose' && observed.disposition?.completionEligible
     || observed.kind === 'construction' && observed.request?.frame === 'small'
       && compactPublicationBound(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest)));
   const currentDisposition = designReady
     ? resolveCurrentDisposition({ endpoint: 'request', phases: [],
       additionalProblems: [...initialDesignWriteProblems(projectRoot, manifest), ...(!observed.request ? observed.disposition?.problems ?? [] : [])] })
-    : readInitialDesignCompletionDisposition({ ...input, manifest, observation: observed });
+    : designOnly ? readInitialDesignCompletionDisposition({ ...input, manifest, observation: observed })
+      : initialDesignDispositionFromRead({ ...input, manifest, observation: observed }, initialDesignWriteProblems(projectRoot, manifest), current);
   const disposition = end && 'run_disposition' in end && typeof end.run_disposition === 'string' ? end.run_disposition : undefined;
   const waitKind = end && 'run_wait_kind' in end && typeof end.run_wait_kind === 'string' ? end.run_wait_kind : undefined;
   const activity = readOriginalDeliveryActivity(projectRoot, manifest)!;
