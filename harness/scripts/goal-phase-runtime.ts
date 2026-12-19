@@ -52,7 +52,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
 import { findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,unresolvedDesignCorrectionFeedback,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
-import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,publicationArchivePending,publicationConstructionReleased } from './utils/design-publication';
+import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,prepareDesignPublication,publicationArchivePending,publicationConstructionReleased,reusablePublicationHandback,type DesignPublicationResult } from './utils/design-publication';
 import {
 currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOriginalDeliveryRuns,originalDeliveryForManifest,resolveOriginalDeliveryExecution,
 type DeliveryExternalWait
@@ -896,8 +896,8 @@ export function resolveLastHaltReason(outcomes: GoalPhaseOutcome[]): string | un
  * A delivery closes out an archive only when its accepted user asked to publish. A request without a native intake (such as
  * a Goal started from its manifest requirement) carries no publication intent and completes without it (plan 0dad87e7).
  */
-export function closeoutPublication<T>(plan: { mode: string } | undefined, publish: () => T): (() => T) | undefined {
-  return plan && plan.mode !== 'none' ? publish : undefined;
+export function closeoutPublication<T>(plan: { mode: string; reason?: string } | undefined, publish: () => T): (() => T) | undefined {
+  return plan && (plan.mode !== 'none' || plan.reason) ? publish : undefined;
 }
 
 /** agent 调用注入（测试用；null=走真实 invokeAgentHeadless） */
@@ -2517,7 +2517,7 @@ export class GoalPhaseRuntime {
     const prepared = prepareInitialDesignRun({ projectRoot, frameworkRoot, feature, adapter, requirement,
       sessionRef: (next?.materials.session_ref ?? request.sessionRef?.trim()) || undefined,
       requirementSourceFiles: request.requirementSourceFiles, userDeadlineAt: externalRequest?.userDeadlineAt ?? request.deadline,
-      ...(externalRequest?.intake?.design_intent ? { sourceRequestFile: path.relative(projectRoot, externalRequest.requestFile).replace(/\\/g, '/'),
+      ...(externalRequest?.intake ? { sourceRequestFile: path.relative(projectRoot, externalRequest.requestFile).replace(/\\/g, '/'),
         sessionRef: externalRequest.intake.session_ref } : {}),
       runId: launch.runId && (!supersede.includes(launch.runId) || argv['run-id'] !== undefined) ? launch.runId : undefined, supersede,
       startPhase: request.startPhase, endPhase: request.endPhase, requestedPhases: request.verificationOnly ? phases : request.requestedPhases,
@@ -2798,6 +2798,7 @@ ${handback}` : instruction,
       if (sourceWait) return conclude('executor_waiting', sourceWait.reason, { run_disposition: 'WAITING',
         run_wait_kind: external?.originGap ? 'external' : 'human' });
       assertExistingCompactRequestBlueprint(projectRoot, frameworkRoot, manifest, external);
+      await prepareDesignPublication(publicationRequest);
       const publicationPlan = describeDesignPublication(publicationRequest);
       const designOnly = publicationPlan?.design_only === true;
       if (publicationPlan && !publicationPlan.bindings_ready) {
@@ -3120,7 +3121,7 @@ ${handback}` : instruction,
           }
         }
         const archiveMayWait = publicationPlan?.construction_independent_of_publication === true && !publicationPlan.construction_waits_for_approval;
-        const runPublication = async (stage: 'construction' | 'closeout' | 'direct'): Promise<number | undefined> => {
+        const runPublication = async (stage: 'construction' | 'closeout' | 'direct'): Promise<number | DesignPublicationResult | undefined> => {
           assertFencedOwner(runDir, token!, 'design_publication');
             const cancellation = new AbortController();
             const signal = publicationRequest.signal ? AbortSignal.any([publicationRequest.signal, cancellation.signal]) : cancellation.signal;
@@ -3128,21 +3129,22 @@ ${handback}` : instruction,
               async (instruction, guard) => {
                 const events = history();
                 const last = [...events].reverse().find(event => event.type === 'agent_invoke_end' && event.phase === DESIGN_PUBLICATION_AUTHOR);
+                 let previousProviderSession: string | undefined;
                 if (last?.invoke_id && invocationCompleted({ ...last, exitCode: last.exit_code })) {
                   const written = readExecutionRequestOriginal(runDir, last.invoke_id, events);
                   if (written?.request.context.workInput?.material.segments[0] === instruction) {
+                     if (written.request.context.adapter === manifest.adapter && written.request.context.adapterModel === adapterModelBinding(manifest.adapter_model_pin)) {
+                       previousProviderSession = last.provider_session_id;
+                     }
                     const resultFile = path.join(runDir, path.dirname(written.reference.path), 'design-result.json');
                     if (fs.existsSync(resultFile)) {
                       const { outcome } = JSON.parse(fs.readFileSync(resultFile, 'utf8')) as { outcome: DesignRepairInvokeOutcome };
-                      const document = guard.options?.ownedPrefixes?.[0];
-                      const before = guard.pre.entries.find(entry => entry.path === document);
-                      const after = outcome.postSnapshot?.entries.find(entry => entry.path === document);
-                      if (outcome.ok && before?.sha256 === after?.sha256) return outcome;
+                       if (reusablePublicationHandback(outcome, guard)) return outcome;
                     }
                   }
                 }
                 return this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token!, 'author', instruction, guard, emit, true,
-                  current?.request.context.phase === DESIGN_PUBLICATION_AUTHOR ? this.acceptedSessionInvokeId : undefined, DESIGN_PUBLICATION_AUTHOR);
+                   current?.request.context.phase === DESIGN_PUBLICATION_AUTHOR ? this.acceptedSessionInvokeId : undefined, DESIGN_PUBLICATION_AUTHOR, previousProviderSession);
               }, runDir);
             const cancel = async () => { cancellation.abort(); await work; };
             activeHarnessKill = cancel;
@@ -3165,11 +3167,12 @@ ${handback}` : instruction,
                 return 0;
               }
             }
+            return publication;
         };
         if (!restoration.size && publicationPlan && (observed.kind === 'construction' || observed.kind === 'decompose' && designOnly)) {
           const publishes = publicationPlan.mode !== 'none';
-          if (observed.request?.frame === 'trivial' && (designOnly || publishes)) return conclude('execution_scope_unresolved',
-            '原请求固定为特别简单，同时要求正式设计或 Story。请在原请求确认改用小型设计，或明确撤回设计及 Story 交付后继续。',
+          if (observed.request?.frame === 'trivial' && designOnly) return conclude('execution_scope_unresolved',
+            '原请求固定为特别简单，同时明确要求正式设计。请在原请求确认适用正式设计或撤回正式设计要求。',
             { run_disposition: 'WAITING', run_wait_kind: 'human' });
           if (!designOnly && publicationPlan.construction_waits_for_approval) {
             const result = await runPublication('construction');
@@ -3180,7 +3183,7 @@ ${handback}` : instruction,
           if (short && (designOnly || publishes && !constructionReleased) && !compactPublicationBound(publicationRequest)) {
             observed = { ...observed, kind: 'author', request: { ...observed.request!, implementation: false },
               issues: [...observed.issues, '先完成本单短蓝图与正式验收条目绑定。'] };
-          } else if (designOnly || publishes && observed.progression?.action !== 'ready_for_component_closure') {
+          } else if (designOnly || publicationPlan.mode === 'archive' && !archiveMayWait && observed.progression?.action !== 'ready_for_component_closure') {
             const shortComplete = !designOnly && short && readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest, observation: observed }).completionEligible;
             if (designOnly || shortComplete || !constructionReleased && !(archiveMayWait && publicationArchivePending(publicationRequest))) {
               const result = await runPublication(designOnly ? 'direct' : shortComplete ? 'closeout' : 'construction');
@@ -3843,8 +3846,9 @@ ${handback}` : instruction,
     const hardCli = resolveInvokeHardCliFailure(result);
     const outcome: DesignRepairInvokeOutcome = { started: true, invokeId,
       ok: invocationCompleted(result) && !containmentError && !hardCli && (!independentDesign || !!nativeAnswer), status: result.status,
-      ...(purpose === 'questioning' || construction ? { output: independentDesign ? nativeAnswer ?? undefined
-        : result.details ?? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? '' } : {}),
+      ...(purpose === 'questioning' || construction || label === DESIGN_PUBLICATION_AUTHOR ? { output: independentDesign ? nativeAnswer ?? undefined
+        : label === DESIGN_PUBLICATION_AUTHOR ? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? result.details ?? ''
+          : result.details ?? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? '' } : {}),
       detail: containmentError ?? hardCli ?? result.details ?? `exit=${result.exitCode}`, preSnapshot: guard?.pre, postSnapshot: post,
       bindingSnapshot: original ? readPhaseBinding(runDir, original, loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'))) ?? undefined : undefined };
     let writeWindowRejected = false;
@@ -4266,7 +4270,7 @@ ${handback}` : instruction,
     argv: minimist.ParsedArgs, observation: InitialDesignObservation, token: RunFenceToken,
     emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
-    finalizePublication?: () => Promise<number | undefined>): Promise<number | InitialDesignObservation> {
+    finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>): Promise<number | InitialDesignObservation> {
     const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, Boolean(argv['force-resume']))
       .catch(error => {
         if (!(error instanceof BlueprintContentError) || error.code !== 'authority_content_conflict') throw error;
@@ -4285,7 +4289,8 @@ ${handback}` : instruction,
     if (result.status === 'verified' ? !current?.verificationComplete : !current?.completionEligible) {
       return readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
     }
-    const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail }, current);
+    const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail,
+      ...(pendingPublication ? { publication: pendingPublication } : {}) }, current);
     if (view) writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), view);
     return 0;
   }
@@ -4357,7 +4362,7 @@ ${handback}` : instruction,
   private async continueInitialDesignConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs, observation: InitialDesignObservation, originalToken: RunFenceToken,
     emit: (event: Record<string, unknown>) => InitialDesignDeliveryProjection | undefined, stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     releaseOriginal: () => void, releaseController: () => void, externalChildWait?: DeliveryExternalWait,
-    finalizePublication?: () => Promise<number | undefined>): Promise<number | InitialDesignObservation> {
+    finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>): Promise<number | InitialDesignObservation> {
     const decision = observation.progression;
     if (!decision) return observation;
     if (decision.action === 'ready_for_component_closure') {
@@ -4390,7 +4395,8 @@ ${handback}` : instruction,
       }
       const pendingPublication = await finalizePublication?.();
       if (typeof pendingPublication === 'number') return pendingPublication;
-      const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。' });
+      const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。',
+        ...(pendingPublication ? { publication: pendingPublication } : {}) });
       const report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), report);
       return 0;

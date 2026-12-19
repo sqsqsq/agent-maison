@@ -7,6 +7,18 @@ export const waiting = (reason, unlock_condition) => ({ status: 'waiting', reaso
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 
+// The extension is distributed independently of the framework, with the same
+// canonical JSON representation as harness/scripts/utils/evidence-bytes.ts.
+function sortValue(value) {
+  if (Array.isArray(value)) return value.map(sortValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortValue(value[key])]));
+  }
+  return value;
+}
+
+export const stableStringify = value => JSON.stringify(sortValue(value));
+
 export function projectFile(projectRoot, relativePath) {
   if (typeof relativePath !== 'string' || relativePath.split(/[\\/]/).includes('..') || /[:]/.test(relativePath) ||
     path.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath)) throw new Error('需要宿主相对路径');
@@ -29,7 +41,7 @@ export function writeJson(file, value) {
 }
 
 export function demoCase(locator) {
-  if (locator !== 'DEMO-42' && locator !== 'DEMO-7') return undefined;
+  if (!['DEMO-7', 'DEMO-8', 'DEMO-42'].includes(locator)) return undefined;
   const original = readFileSync(new URL(`../fixtures/${locator}.md`, import.meta.url));
   const full = locator === 'DEMO-42';
   return {
@@ -91,9 +103,33 @@ export function claimRemoteTicket(lock) {
 
 export function remoteTicket(file, example) {
   return existsSync(file) ? readJson(file) : {
-    revision: 'v1', body: example.original.toString('utf8'), write_count: 0,
+    revision: 'v1', body: example.original.toString('utf8'), attachments: [], write_count: 0,
   };
 }
 
-export const versionOf = ticket => ({ revision: ticket.revision, sha256: sha256(ticket.body) });
+function attachmentIdentities(attachments) {
+  if (!Array.isArray(attachments)) throw new Error('演示平台附件集合无效');
+  const names = new Set();
+  const identities = attachments.map(({ remote_name, content_base64 }) => {
+    if (typeof remote_name !== 'string' || !remote_name.trim() || names.has(remote_name)
+      || typeof content_base64 !== 'string') throw new Error('演示平台附件身份无效');
+    const bytes = Buffer.from(content_base64, 'base64');
+    if (bytes.toString('base64') !== content_base64) throw new Error('演示平台附件原件无效');
+    names.add(remote_name);
+    return { remote_name, sha256: sha256(bytes) };
+  });
+  return identities.sort((a, b) => a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0);
+}
+
+export function readbackOf(ticket) {
+  const document = { sha256: sha256(ticket.body) };
+  const attachments = attachmentIdentities(ticket.attachments);
+  return { revision: ticket.revision, sha256: sha256(stableStringify([document.sha256, attachments])), document, attachments };
+}
+
+export function versionOf(ticket) {
+  const { revision, sha256 } = readbackOf(ticket);
+  return { revision, sha256 };
+}
+
 export const sameVersion = (a, b) => a.revision === b.revision && a.sha256 === b.sha256;

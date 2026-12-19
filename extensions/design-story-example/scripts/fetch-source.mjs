@@ -7,7 +7,7 @@ export default async function fetchSource({
   project_root: projectRoot, plugin_id: pluginId, locator, blueprint_id: blueprintId, component_id: componentId, material_dir: materialDir,
 }) {
   const example = demoCase(locator);
-  if (!example) return waiting('demo_ticket_missing', '请核对本次请求中的演示单号 DEMO-7 或 DEMO-42。');
+  if (!example) return waiting('demo_ticket_missing', '请核对本次请求中的演示单号 DEMO-7、DEMO-8 或 DEMO-42。');
   const { controls, ticket } = simulator(projectRoot, locator);
   if (controls.read_credential === false) return waiting('demo_read_credential_missing', '请通过宿主替身启用取材访问，再续办原请求。');
   await simulatedLatency(controls, 'fetch_delay_ms');

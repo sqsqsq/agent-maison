@@ -309,7 +309,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     s.flush();
     const sourceOnly = await prepareDesignRequestWithSource({ ...source, blueprintId: 'example-source-only',
       sessionRef: s.file + '#external-source-only',
-      designIntent: { user_id: 'external-source-only', source: { plugin_id: plugin, locator }, publication: 'none', source_only: true } });
+      designIntent: { user_id: 'external-source-only', source: { plugin_id: plugin, locator }, publication: 'unspecified', source_only: true } });
     assert.equal(sourceOnly.intake?.design_intent?.source_only, true);
     assert(sourceOnly.externalSource?.materialization);
     assert.equal(designSourceFrontDoorResult(f.root, sourceOnly)?.type, 'design_source_prepared');
@@ -347,6 +347,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     addUser('mixed-target', '用 DEMO-42 做设计，归档 DEMO-7');
     addUser('unselected', 'DEMO-42 这张单做个设计');
     addUser('local-blueprint', '请做一个本地设计。');
+    addUser('no-upload', '开发 DEMO-42，本单不归档、不上传。');
+    addUser('reviewed-local', '开发本地需求，交付本地 Story 并独立审读。');
     s.flush();
     const run = (id: string, args: string[], env: NodeJS.ProcessEnv = process.env) => spawnSync(process.execPath,
       [...testCliArgs(path.join(repo, 'harness/scripts/check-component-blueprint.ts')), '--project-root', f.root, '--framework-root', repo,
@@ -384,6 +386,14 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
       await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: archive(id) }), /缺少未引用/);
     }
     await assert.rejects(() => prepareDesignRequestWithSource({ ...input('mixed-target'), designIntent: { ...archive('mixed-target'), archive_locator: 'DEMO-7' } }), /归档指认与本请求/);
+    await assert.rejects(() => prepareDesignRequestWithSource({ ...input('no-upload'), designIntent: archive('no-upload') }), /归档指认缺少/);
+    const noUpload = await prepareDesignRequestWithSource({ ...input('no-upload'), designIntent: proposal('no-upload') });
+    assert.equal(noUpload.intake?.design_intent?.publication, 'unspecified');
+    assert.equal(noUpload.intake?.design_intent?.archive_override, undefined);
+    const reviewed = { user_id: 'reviewed-local', publication: 'local' as const, review_required: true as const };
+    const review = await prepareDesignRequestWithSource({ ...input('reviewed-local'), designIntent: reviewed });
+    assert.equal(review.intake?.design_intent?.review_required, true);
+    assert.deepEqual((await prepareDesignRequestWithSource({ ...input('reviewed-local'), designIntent: reviewed })).intake?.design_intent, review.intake?.design_intent);
     const providerContext = { projectRoot: f.root, frameworkRoot: repo };
     const otherProvider = { plugin_id: 'other-provider', locator };
     assert.throws(() => resolveDesignSourceSelection(providerContext, otherProvider, '取单 `DEMO-42`（示例提供方“other-provider”）'), /已核提供方不一致/);
@@ -404,7 +414,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     addUser('refuse-override', `DEMO-42 继续归档，不同意覆盖远端 v3 SHA-256 ${sha256}。`);
     s.flush();
     await assert.rejects(() => prepareDesignRequestWithSource({ ...overrideInput, designIntent: overwrite('refuse-override') }), /覆盖冲突须/);
-    assert.equal(prepareDesignRequest({ ...overrideInput, readonly: true }).intake?.design_intent?.publication, 'none');
+    assert.equal(prepareDesignRequest({ ...overrideInput, readonly: true }).intake?.design_intent?.publication, 'unspecified');
     addUser('quoted-override', `DEMO-42 继续归档，基线为 v3 和 ${sha256}。引用“我同意覆盖远端正文”。`);
     s.flush();
     await assert.rejects(() => prepareDesignRequestWithSource({ ...overrideInput, designIntent: overwrite('quoted-override') }), /覆盖冲突须/);
@@ -421,6 +431,14 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const resumed = await prepareDesignRequestWithSource({ ...overrideInput, designIntent: archive('resume-archive') });
     assert.deepEqual(resumed.sourceRefs, readyToOverride.sourceRefs, 'previous publication controls do not return as business material');
     assert.deepEqual(prepareDesignRequest({ ...overrideInput, readonly: true }).sourceRefs, readyToOverride.sourceRefs);
+    const businessCorrection = '继续 complete-direct 的原请求。DEMO-42 超时后仅查询原交易。';
+    addUser('business-correction', businessCorrection);
+    s.flush();
+    const supplemented = await prepareDesignRequestWithSource({ ...overrideInput, designIntent: { ...proposal('business-correction'), publication: 'unspecified' } });
+    assert.equal(supplemented.intake?.design_intent?.publication, 'archive');
+    assert.equal(supplemented.intake?.design_intent?.archive_evidence?.user_id, 'resume-archive');
+    assert(supplemented.publicationSourceRefs?.some(file => fs.readFileSync(path.resolve(f.root, file), 'utf8') === businessCorrection));
+    assert.equal(prepareDesignRequest({ ...overrideInput, readonly: true }).intake?.design_intent?.publication, 'archive');
     const laterFile = path.join(path.dirname(s.file), 'intake-correction.jsonl');
     const withdrawal = 'DEMO-42 请撤回本单归档。';
     fs.writeFileSync(laterFile, JSON.stringify({ type: 'user', uuid: 'withdrawal', sessionId: 'intake-correction', cwd: f.root,
@@ -429,16 +447,16 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const correction = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile,
       designIntent: { user_id: 'withdrawal', session_ref: `${laterFile}#withdrawal`, publication: 'none' } });
     assert.equal(correction.intake?.design_intent?.evidence.quote, withdrawal);
-    assert.equal(correction.intake?.design_intent?.publication, 'none');
+    assert.equal(correction.intake?.design_intent?.publication, 'unspecified');
     assert.equal(correction.externalSource?.materialization, original.externalSource?.materialization);
-    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'none');
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'unspecified');
     const acceptedRequest = fs.readFileSync(original.requestFile);
     fs.renameSync(laterFile, laterFile + '.unavailable');
     const unavailable = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile });
     assert.match(unavailable.originGap ?? '', /已受理意图的原生用户原件暂不可核/);
     assert(fs.readFileSync(original.requestFile).equals(acceptedRequest));
     fs.renameSync(laterFile + '.unavailable', laterFile);
-    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'none');
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'unspecified');
     const localInput = input('local-blueprint');
     const local = await prepareDesignRequestWithSource({ ...localInput, designIntent: { user_id: 'local-blueprint', publication: 'none' } });
     addUser('quoted-blueprint', '请给“local-blueprint”写本地 Story。');

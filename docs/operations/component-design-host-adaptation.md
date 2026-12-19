@@ -26,8 +26,8 @@ Maison 的 `spec/plan` 阶段执行、视觉分档与 provider 金丝雀、三�
 
 ## 1. Maison 与宿主的责任边界
 
-AgentMaison 从 3.1 起把**部件演进蓝图**定位为"每项正式需求在当前架构部件内的设计权威"
-（组织侧常把这个活动称为 **Story Design**）。它不是"复杂需求才启用的可选路线"。
+AgentMaison 从 3.1 起把**部件演进蓝图**定位为需要设计的请求在当前架构部件内的设计权威
+（组织侧常把这个活动称为 **Story Design**）。微型直接改动保留原请求和实际预期。各档都可以按企业规则交付业务 Story。
 
 创建、继续、查看、质询与调和设计都从
 [`/component-design`](../../skills/project/component-design/SKILL.md) 进入，宿主无需调用内部 P1。
@@ -41,8 +41,8 @@ checker 不自动升 revision；只有被接受的新事实、权威裁决或冲
 
 | 谁 | 负责什么 |
 |---|---|
-| **宿主** | 从你们自己的需求系统**获取**原始材料、按你们的规定**脱敏**、把结果**物化**成项目内的文件；接收 Maison 输出的评审投影并装配成你们的评审 / 归档件；把评审结论按结构化格式送回 |
-| **Maison** | 按请求创建或继续设计；完整交接时使蓝图 admitted、首次分解或复用 1..N canonical Change Unit 并派生 readiness；输出确定性的评审投影，被接受的新事实或授权裁决按既有调和规则生成新 revision |
+| **宿主** | 从需求系统获取、脱敏和物化原始材料；维护项目已采纳的成文规则、业务文体、平台备份与读回脚本；把正式设计的评审结论按结构化格式送回 |
+| **Maison** | 按请求和实际规模决定交付路径；核定本单 Story 义务及原始授权，协调本地成文和获准归档；需设计时沿原设计准入、实际 CU 与 readiness，输出确定性评审投影，被采纳的新事实或授权裁决沿既有规则调和 |
 
 ### 1.1 设计期内容与下游分工
 
@@ -94,12 +94,13 @@ Maison 从真实用户请求运输不透明单据定位符，决定本请求何�
 | # | 接缝 | 方向 | 触发时点 | 生产者 | 消费者 | required/optional |
 |---|---|---|---|---|---|---|
 | 1 | `requirement-source-materialization` | **宿主 → Maison** | 本请求首次选路和绑定来源前 | 宿主取材脚本 | Maison 统一前门和蓝图 builder | 外部来源 **required**（见 §3.0） |
-| 2 | `blueprint-review-publication` | **Maison → 宿主** | 完整设计准入后交付同版 review，短设计正式绑定或完整设计准入后按请求交付 Story | Maison 确定性 renderer、受限 Story 作者与归档协调器 | 设计读者、宿主归档适配器 | 外部归档按请求选择 |
+| 2 | `blueprint-review-publication` | **Maison → 宿主** | 设计交付同版 review；原请求需要 Story 时按真实依据及交付依赖办理，含微型请求 | Maison 确定性 renderer、受限 Story 作者与归档协调器 | 设计读者、宿主归档适配器 | 本地 Story 按本单决定，外部归档按明确授权 |
 | 3 | `blueprint-review-feedback` | **宿主 → Maison** | 评审产生结论**之后** | 宿主评审系统 / 评审人 adapter | Maison 既有 reconciliation | **optional** |
 
 ```text
-原用户请求 → ① 取材物化 → 统一前门判档 → 短设计正式绑定／完整设计准入
-  → ② 本地设计交付；按请求成文和归档读回 → 按原终点结束或开始施工
+原用户请求 → ① 需要时取材物化 → 统一前门判档与 Story 决定
+  → 微型直接办理 / 短设计正式绑定 / 完整设计准入
+  → ② 按原请求施工及交付；适用设计稿、Story 与获准归档读回满足实际先后依赖
   → ③ 宿主评审反馈 → Maison 原设计责任方调和
 ```
 
@@ -109,7 +110,7 @@ Maison 从真实用户请求运输不透明单据定位符，决定本请求何�
 
 ### 3.0 什么时候必须用这条接缝
 
-先由统一前门按真实用户原话定位请求和外部单据，再执行本请求的取材绑定。验证材料后才依据七项事实决定短设计或完整设计。小型保留已绑定的原 request 与验收来源；完整设计沿原质询和准入处理。特别简单的本地请求依既有入口保留原用户来源。[统一前门](project-entry.md)
+先由统一前门按真实用户原话定位请求和外部单据，再执行本请求的取材绑定。验证材料后依据七项事实确定特别简单、短设计或完整设计路径，并取得适用的 Story 成文决定。小型保留已绑定的原 request 与验收来源；完整设计沿原质询和准入处理。特别简单的本地或外部请求保留原用户来源和可核改动依据。[统一前门](project-entry.md)
 
 **单一判据**：每项进入蓝图的当前需求最终必须形成**至少一个合法 `currentScopeItem`**（项目内可解析
 `source_ref` + 原始字节 hash + provenance + authority）。达成方式有两条，**都合法、产出同一
@@ -264,12 +265,12 @@ designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectio
 
 ### 4.4 铁律：投影相对蓝图与 CU 零新事实
 
-- 投影由 canonical 蓝图和 CU 单向确定性派生。Story 采用业务文体，交付时核对本次设计依据、文稿和读回，保留原设计权威。
+- 投影由 canonical 蓝图和 CU 单向确定性派生。Story 采用业务文体，依据按实际规模分别核定，交付时核对文稿及适用的归档读回，保留原请求及相应设计权威。
 - 宿主仍可附 spec 等附件；部件设计权威继续在蓝图，CU 保持施工契约职责。
 - 同一收集/renderer 全文比对，蓝图变化为 `publication_derived_from_mismatch`，CU 集合/内容变化为 `publication_change_units_mismatch`，旧格式为 `publication_projection_format_stale`；可同时报告。相同来源/格式正文不同为 `publication_projection_content_mismatch`，不推断新增事实或格式升级。来源缺口为 `publication_change_units_unresolved`，不能声称来源完整。
 - 上述差异从当前 canonical 重建即可；旧 @1 格式不用修改 canonical revision。归档适配不可用时，本地文档仍默认交付；用户明确要求归档时保留本单待办与续办条件。
 
-Maison 在短设计正式绑定或完整设计准入后按原请求派发 Story 交付。宿主负责目标系统的备份、条件写及读回。[Story 类扩展的职责映射](#7-story-类扩展的职责映射)
+Maison 在真实微型依据核定、短设计正式绑定或完整设计准入后，按本单决定办理 Story。宿主负责目标系统的备份、条件写及读回。[Story 类扩展的职责映射](#7-story-类扩展的职责映射)
 
 ### 4.5 随包样例
 
@@ -362,8 +363,8 @@ revision N（被评审）
        （按真实影响展开必要细节；未触发的义务是空集，不用空章节凑）
      · 设计准备子流程：0 CU 入口 → 1 个候选 → validator 原子写 1 个 canonical CU
      · 默认只读 readiness 完整校验 → 返回当前人读文档链接与独立交接结论
-5. 按原请求交付，同版评审稿默认本地生成；明确归档时先成文、回传和核读回   ← 接缝 2
-6. 本单还有施工授权时，按实际义务范围施工并核对闭环
+5. 按原请求交付，同版评审稿默认本地生成；按实际决定成文，获准归档时回传和核读回   ← 接缝 2
+6. 本单还有施工授权时，按实际先决条件推进施工并核对闭环
 7. 本单另有评审结论时由宿主反馈，已采纳的权威修改产生新 revision     ← 接缝 3
 ```
 
@@ -388,27 +389,70 @@ revision N（被评审）
 |---|---|
 | 需求系统、管理台、接口平台取材和脱敏 | `component-design.before_source_binding@1` 的包内 action。原用户点名单据后由统一前门调用 |
 | 通用设计、配置和指标语义、验收、施工 | `/component-design` 的正式蓝图和有权决定，施工沿短设计或正式 CU 投影 |
-| 归档文体、模板与外网回传 | `component-design.after_design_completion@1` 的 knowledge 和 action，由既有协调器分别派发 |
+| 项目成文规则及出处 | `story.publication_requirement@1` 的本地只读 action，由前门依据原请求和实际规模调用。宿主明确采纳后启用，插件安装默认不触发规则 |
+| 业务文体、模板与正文位置 | `component-design.after_design_completion@1` 的 knowledge，`document` 声明本单正文位置，协调器签发受限作者 |
+| 获准外部归档与读回 | `component-design.after_design_completion@1` 的 action，由协调器核授权及基线后调用 |
 | 独立评审反馈 | `blueprint-review-feedback@1` 经 `--feedback` 交回同版设计调和 |
 
 ### 7.1 从原生入口带单
 
-在隔离宿主用 `/extension install <design-story-example 包目录>` 从本地安装独立分发样例。宿主真实用户可以发 `/component-design wallet-entry 用 design-story-example 的单号 DEMO-42 做设计并归档`，也可用原 Goal 入口要求有人在场或无人值守完成同一请求。WalletMain 卡包空态的短设计使用 `DEMO-7`，本地对照直接提供需求原件。主 Agent 在原请求入口用 `--design-intent` 运输单据指认和出版选择，机器从原生用户消息核对同单原话。[统一入口](project-entry.md)
+在隔离宿主用 `/extension install <design-story-example 包目录>` 从本地安装独立分发样例。项目维护者采纳样例规则后，用 `/extension enable design-story-example story-policy` 启用；纯本地联验可独立停用归档动作（`/extension disable design-story-example archive-story`），归档联验时再启用该绑定。宿主真实用户可发 `/component-design wallet-entry 用 design-story-example 的单号 DEMO-42 做设计并归档`，也可用原 Goal 入口要求有人在场或无人值守完成同一请求。样例还提供 WalletMain 卡包空态的短设计 `DEMO-7` 与仅改提示文字的微型 `DEMO-8`，均可用同一前门办理。后者要求把 `src/title.ts` 的“已扣款，请稍侯”改成“已扣款，请稍候”，保留现有提示条件及扣款处理。主 Agent 在原请求入口用 `--design-intent` 运输单据指认和稿件原意，机器从原生用户消息核对同单原话。[统一入口](project-entry.md)
 
-| 原请求终点 | 正常执行 |
+| 原请求与项目规则 | 正常执行 |
 |---|---|
-| 只设计或直接实现 | 交付原生设计，有施工授权时按原链推进 |
-| 只要本地 Story | 短设计绑定或完整设计准入后，由受限作者写正文并本地交回 |
-| 要求归档 | 成文后协调器复核目标与基线，调用宿主回传并核验项目内读回回执。只要求设计和归档时到此结束；还要求施工时首次读回后方派发施工 |
+| “开发 DEMO-8”，样例规则已启用 | 真实判为微型后直接修改或沿受管 Goal 修改，完成适用检查并交本地 Story，不上传 |
+| “修复本地提示错字”，样例规则已启用且本单为微型 | 即使无成文意图或外部单，也判断项目规则；样例免交，正常工程收尾 |
+| “修复本地问题”，实际为中型，样例规则已启用 | 本地稿必交，使用正式设计依据，无外部写入 |
+| “开发 DEMO-8，不上传” | 原意为 `unspecified`，按已采纳规则本地交稿；无归档 action 调用 |
+| “开发 DEMO-8 并交本地 Story” | 明确成文，即使规则免交也按本单真实依据写本地正文 |
+| “开发 DEMO-8 并归档” | 使用真实微型依据，协调器核同单授权、目标、基线和读回；采用归档先行约定时首次读回后派发施工 |
+| “只取 DEMO-8 的材料” | 只调用取材；到取件即止 |
 
-完整设计的写作输入包括准入 YAML 与整份同版 `component-blueprint.review.md`，短设计读源请求绑定的 YAML 和验收。业务稿按正文文体讲清条件、场景、责任、异常恢复与验收编号，可单篇阅读。施工从原设计与正式 CU 的 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml` 取事实。配置、指标、数据存续与专项设计的落点见 [P1 作者与质询指引](../../skills/reference/app-component-blueprint-workflow.md#2-写入同一蓝图)。
+已启用规则返回 `required`、`review_required`、理由及真实 `rule_refs`。样例的 `story-policy` 对三张 DEMO 单均判为必交，对普通本地微型/小型免交，中型/复杂必交；未知规模须先补事实。规则和文稿配置保持同一提供方。本单若明确不要稿且规则必交，出示真实规则出处并澄清。规则不可用时保留实际续办条件，用户原话和既有施工授权继续生效。
+
+微型写作使用已核原话、有效业务补充、实际取材、改动对象、可观察预期和已有实际结果；既不创建蓝图也不编造验收编号。短设计读原请求绑定的 YAML 和真实验收，完整设计读准入 YAML 与整份同版 `component-blueprint.review.md`。业务稿按正文文体讲清适用条件、场景、责任、异常恢复以及可核预期或结果，能单篇阅读。施工从原请求或相应正式设计及 CU 的 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml` 取事实。
+
+直接微型的原请求与 `publication.json` 同处原请求报告目录。没有正式 Feature 时，样例的正文路径为该 `component-design/` 目录下的 `AR/story.md`，实际以准备结果的 `publication.output_root` 和 `publication.document` 为准。已有正式 Feature 或受管请求沿其原输出根。多 CU 使用整单父请求和一份 Story。直接入口按前门的 `steps` 接续；已有 Goal 由原 Goal 协调接续。以“开发 DEMO-8，先归档再施工”为例，前门给出 `publication.construction_command`，使用同一原 `request_file` 调用 `--deliver-publication --publication-before-construction`。此时成文以已核事实和待实现的预期为依据，返回 `archived` 或仍有效的 `released` 后可依现有授权施工。施工和适用检查完成后用普通 `publication.command`（仅 `--deliver-publication`）核对最终实物。若原请求要求先批准施工，先走返回的批准接续步骤，再核前置依赖。[完整命令示例](project-entry.md#前台调用取材与归档)
+
+**纯本地插件最小例。** 随包提供 `story-writing.md` 即可供明确要求的纯正文 Story 使用。若项目还有必交规则，同时提供规则文件与本地规则脚本，绑定可如下声明。该包无需归档 action，也无需平台注册或凭据。
+
+```yaml
+schema_version: "2.0"
+kind: plugin
+name: local-story
+version: "1.0.0"
+bindings:
+  story-policy:
+    at: story.publication_requirement@1
+    kind: action
+    ref: scripts/story-policy.mjs
+    enabled_by_default: false
+  story-writing:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: story-writing.md
+    document: AR/story.md
+    enabled_by_default: true
+```
+
+规则脚本读取本包已采纳的 `rules/story-policy.md`，依据请求中的 `scale` 等真实输入决定。比如项目规定中型必须交稿，可以返回下列 JSON。宿主维护者安装后明确启用 `local-story story-policy`。同一真实业务请求中的多次推进共享其决定。完整规则输入及失败处理见[接入协议](../evolution/extension-protocol-v1.md#设计单据与-story-的脚本接口)。
+
+```json
+{
+  "status": "success",
+  "required": true,
+  "review_required": false,
+  "reason": "本项目已采用的中型需求成文规则",
+  "rule_refs": ["rules/story-policy.md"]
+}
+```
 
 ### 7.2 授权、回传与恢复
 
-- 配置启用只决定有哪些可用绑定。用户在原请求或已受理更正中指明本单并要求归档，才授权覆盖该单据正文。首次以取材记录的版本为基线，之后以本请求最近一次成功读回的版本为基线。第三方修改触发有权人处理，重新取材不自动授予覆盖权。
+- 项目启用成文规则可以使本地稿成为本单义务；用户在原请求或已受理更正中指明本单并要求归档，才授权外部写入。首次以取材记录的版本和内容摘要为基线，之后以本请求最近一次成功读回的版本和内容摘要为基线。第三方修改触发有权人处理，重新取材不自动授予覆盖权。
 - 插件凭据从宿主已有安全设施提供给平台适配进程。脚本应按授权条件写，先保全旧正文再写、逐件读回。凭据、原始异常和端点信息留在宿主安全边界，写作输入与回执只含脱敏信息。若平台无法提供可核验的条件写与恢复查询，保留本地稿和归档待办。
-- 受理时绑定缺失或禁用，报告具体原因和续办入口，有材料支持的设计继续。首次回传失败、凭据缺失或平台只给未知结果时，等待解除条件。恢复先读回，确认未写且仍获授权时才重传。脚本交回后释放本次执行；由原请求保留交付意图。
-- 已受理的归档可沿 `/component-design <id> 继续本单归档` 接回，受管执行沿原 Goal 续接。机器入口为 `check:component-blueprint --blueprint <id> --request-file <原请求路径> --deliver-publication`。用户新增批准、更正或撤回时，前门先沿同一 request 受理带单号的真实用户原话。首次放行后并行的设计修订和施工按原流程，收口只比较最终正文。需要更新时补传一次，补传失败时保留已完成的设计与施工并报告未完成的归档。
+- 纯本地 Story 只需要成文声明和作者知识，可以没有归档 action 或凭据。实际必需的绑定缺失或禁用时，报告具体原因和续办入口；与稿件无前置依赖的获准工程动作可继续。实际归档失败或平台只给未知结果时，保存原操作并先核读回，确认未写且仍获授权时才重传。
+- 已受理的交付可沿 `/component-design <id> 继续本单 Story` 接回，受管执行沿原 Goal 续接。直接普通交付入口为 `check:component-blueprint --blueprint <本单ID> --request-file <原请求路径> --deliver-publication`，施工前归档沿同一入口加 `--publication-before-construction`，按实际前置依赖选择。用户新增批准、更正或撤回时，前门先沿同一 request 受理真实较新用户原话。撤回后不发起新外写。首次放行后的正常设计修订和施工遵从原授权，收口核当前依据、正文及适用归档。补传失败时保留仍有效的设计、本地稿和施工结果，并报告未完成的归档。
 
 `/extension inspect` 只说明声明、配置与准备状态；成功的物化由本次来源校验证明，成功的归档由本次目标读回证明。安装、脚本及回执字段见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
 
@@ -430,7 +474,9 @@ revision N（被评审）
 - [ ] readiness 的默认完整检查与文档声明集合分别报告；后续 spec/plan 实际消费同源 typed 内容，来源戳与规范化物化内容可核对
 - [ ] 适用的 P0 真机 UI 关联来自真实 ui-spec，只补缺键且保留原验收预期；表达夹具不代替这项真实宿主证据
 - [ ] 在投影里加一句 canonical 中不存在的设计结论 → 校验 FAIL
-- [ ] 未要求归档时无成文和回传，明确归档并施工时有首个读回后才开工，收口只更新最终有变化的正文
+- [ ] 无插件或规则未启用且无明确稿件要求时，普通请求零成文和回传；启用规则后，纯本地和外部请求按实际规模及已采纳规则判断，重复查询与多 CU 不重复规则决定
+- [ ] 微型直接、微型受管都能保持真实规模并交付必需稿件；纯本地稿可不配归档 action；明确归档的微型使用无蓝图真实依据，只有获准外写场景调用回传
+- [ ] 仅本地稿不阻挡已获准、与稿件独立的施工；直接微型有归档先行要求时前门先给 `construction_command`，首次读回后才开工，最终普通交付命令核当前成果；待施工批准时前门先给批准接续；撤回归档后不发起新外写
 - [ ] Story 可独立阅读；后续设计和施工从正式蓝图、验收与 CU 投影读取依据
 - [ ] 反馈清单通过 `--feedback` 校验（正例 PASS）
 - [ ] 去掉 `authority` 后仍标 `authoritative_ruling` → 校验 FAIL

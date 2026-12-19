@@ -10,6 +10,8 @@
 
 新完整正式请求先按原始需求进入受管设计；canonical CU 尚不存在时不造平面 Feature/scope。初始设计、真实独立质询、正式发布、CU readiness、所有适用 CU 与原部件终点由同一 root 协调器持续处理。设计 ready、select_one 或子 run 出生均不是交付。
 
+原请求需要 Story 时，受管流程使用前门按真实规模、宿主选择和用户原话准备的同一交付决定。微型请求保持微型，以实际改动依据成文；真实多 CU 请求按父层统一交付。纯本地稿和归档并行要求通常在实际工程收尾核对，只有原请求确有施工先决条件时才等待首次归档读回或批准。已有 Goal 的稿件及归档等待均沿原 Goal 续接。[本单 Story 交付](project-entry.md#本单-story-交付决定)
+
 从宿主 `framework/harness` 调用 `npx ts-node scripts/goal-runner.ts --project-root <宿主根> --feature <原请求id> --requirement-file doc/requirements/request.md --adapter <当前adapter> --dry-run` 可先看同一入口的下一步、范围与已知缺口。需求路径相对宿主根；fresh 完整交付不要求先有 feature.yaml。dry-run 不签发设计、不创建真实 run、不启动模型或子进程；确认入口后沿原授权去掉 `--dry-run` 进入同一 runtime。
 
 ### 只核验

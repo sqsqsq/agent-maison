@@ -84,7 +84,7 @@ Each mcp action MUST declare a tool id, required flag, one or more project-relat
 
 ### Requirement: M7 seam outputs reuse component blueprint validators
 
-When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. The host adaptation guide and independently installable sample MUST show the native design request selecting the source provider, the request-bound materialization, the optional Story delivery, and the distinct feedback seam.
+When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. The host adaptation guide and independently installable sample MUST show the native design request selecting the source provider, the request-bound materialization, the original request's Story obligation and delivery, and the distinct feedback seam.
 
 #### Scenario: source hash mutation fails the existing seam
 - **WHEN** a declared materialization output passes and its `source_sha256` is then changed
@@ -125,15 +125,34 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the entry MUST validate the returned materialization against the current request and validate all project paths before granting source trust
 - **AND** install, inspect, or a repeated read-only design check MUST NOT trigger platform I/O or establish a business result
 
-#### Scenario: A requested host delivery is dispatched at either valid design endpoint
+#### Scenario: Host policy supplies a local Story obligation
 
-- **WHEN** the original request asks for a Story and its compact design is formally bound or its full design is admitted
-- **THEN** `component-design.after_design_completion@1` MUST deliver the selected package's writing guide to the Story writer within the signed scope for the single declared `document` path
+- **WHEN** the host has explicitly adopted a package's `story.publication_requirement@1` script binding and the original request has verified sources and engineering scale
+- **THEN** the direct and managed entry MUST obtain the requirement from that provider before deciding to skip or dispatch Story writing, including local requests with no explicit design intent
+- **AND** the rule MUST report the applicable requirement, review requirement, reason and resolvable rule references; it MUST NOT decide engineering scale, grant construction or grant external writes
+- **AND** external tickets use their verified source provider; local requests use the applicable enabled selection, resolving any genuine ambiguity
+- **AND** unchanged decision inputs MUST reuse the original request's `publication.json` decision, including across multiple CU and recovery; read-only inspection MUST NOT invoke the rule
+
+#### Scenario: User intent and host requirements are separately retained
+
+- **WHEN** the authenticated user has omitted a Story requirement, explicitly declined a Story, explicitly requested a local Story, or authorized archiving to the same ticket
+- **THEN** the accepted intent MUST retain `unspecified`, `none`, `local` or `archive` respectively
+- **AND** an adopted rule MAY require a local Story for `unspecified`, including an explicit instruction against upload
+- **AND** a conflict with `none` MUST return the actual rule reference and continuation condition; an explicitly requested Story remains required even when the rule permits omission
+- **AND** source-only requests MUST stop after materialization, while an ordinary request with neither an adopted rule nor an explicit Story obligation follows the default path
+- **AND** an actual withdrawal of archival authorization MUST prevent new external writes and retain the identity of any earlier operation needed for recovery
+
+#### Scenario: The selected package supplies a local document independently of archive
+
+- **WHEN** the effective original-request decision requires a Story and its actual trivial, compact or full basis is available
+- **THEN** `component-design.after_design_completion@1` knowledge MUST provide the Story writing guide and declare the `document` path relative to the request's resolved output root
+- **AND** the local document MUST be deliverable with the selected writing knowledge alone, without an archive action or platform credentials
 - **AND** only the coordinator MAY invoke the selected package's `.mjs` action for authorized archival after verifying the handoff, original request and target baseline
-- **AND** the framework MUST verify a project-local receipt proving readback before reporting archival success; activation and script exit alone MUST NOT count as delivery
+- **AND** the archive action and receipt MUST carry the actual request and basis, using `trivial`, `compact` or `full`. A trivial basis has no fabricated design revision or acceptance identifier
+- **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting archival success; activation and script exit alone MUST NOT count as delivery
 - **AND** when a dependency is missing the script MUST return sanitized disposition and exit so the original request may resume separately
 
-> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
+> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/scripts/utils/design-publication.ts`, `harness/scripts/utils/design-delivery-entry.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
 
 ### Requirement: Local installation is scoped, repeatable, and safe to remove
 
