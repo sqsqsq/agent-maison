@@ -11,7 +11,7 @@ import { dispatchRequestTargetProbe, readRequestDeviceResetIdentity, runsRequest
 import { createChildSettleWaiter, killProcessTree, spawnHeadlessChild } from './agent-invoke';
 import { defaultProcessProbe } from './device-session';
 import { classifyGuardianBinding, identifyWithRetry, pidExists, type GuardianBoundRecord } from './goal-containment-reconcile';
-import { readRequestExecutionInputs, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
+import { readRequestExecutionInputs, requestExecutionTargetGroups, readableRequestExecutionSources, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 import { extractDerivedPlanCases, lintDerivedHylyrePlanSteps, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type HylyreResetIdentity, type RequestDeviceCase, type RequestDeviceObservation } from './derived-hylyre-plan';
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
@@ -54,6 +54,7 @@ interface Input {
   installedTarget?: InstalledVerificationTarget;
   sourceInstallTarget?: SourceInstallTarget;
   targets: string[];
+  additionalChanges?: readonly string[];
   allowed: readonly WorkUnitToolOperation['operation'][];
   candidate: string;
   /** The explicitly selected inputs of the whole candidate, already chosen before any tool starts. */
@@ -72,6 +73,7 @@ interface Input {
 
 /** Work-unit report phases; their output trees are results, never candidate input. */
 export const WORK_UNIT_REPORT_PHASES = ['compile', 'ut', 'testing', 'review'] as const;
+export const WORK_UNIT_PRODUCT_DRIFT = '实际检查前后候选不一致';
 
 /** A result lives with the request or CU it verifies, whatever transport ran it. Run and invocation ids keep executions apart. */
 export function workUnitToolDir(projectRoot: string, feature: string, runId: string, operation: string, invokeId: string): string {
@@ -102,6 +104,35 @@ export function currentWorkUnitFiles(root: string, authorized: readonly string[]
   }
   for (const file of authorized) visit(file);
   return [...targets].sort();
+}
+
+/** Launch a recognized consumer while preserving separately compared, layer-external product changes. */
+export function ordinaryWorkUnitToolTargets(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolOperation,
+  changed: string[], launchRoots: readonly string[]): string[] {
+  const tests = tool.test_targets ?? [];
+  const canLaunch = (targets: string[]) => !!readRequestExecutionInputs(projectRoot, frameworkRoot, tool.operation, [...targets, ...tests]);
+  const launchableGroups = (files: string[]) => {
+    if (!files.length) return [];
+    try {
+      const groups: string[][] = [];
+      for (const [root, group] of requestExecutionTargetGroups(projectRoot, frameworkRoot, files)) {
+        if (canLaunch(group)) { groups.push(group); continue; }
+        if (root === undefined || group.length < 2) continue;
+        // Isolate invalid direct source references without hashing the whole module for every file.
+        const readable = readableRequestExecutionSources(projectRoot, group);
+        if (readable.length > 0 && readable.length < group.length && canLaunch(readable)) groups.push(readable);
+      }
+      const selected = groups.flat().sort();
+      return groups.length === 1 || selected.length > 0 && canLaunch(selected) ? selected : [];
+    } catch { return []; }
+  };
+  if (changed.length && canLaunch(changed)) return changed;
+  if (tool.operation === 'ut' && tests.length && canLaunch(tests)) return tests;
+  const direct = launchableGroups(changed);
+  if (direct.length) return direct;
+  if (tool.operation === 'ut') return [];
+  const roots = currentWorkUnitFiles(projectRoot, launchRoots);
+  return roots.length && canLaunch(roots) ? roots : launchableGroups(roots);
 }
 
 /** UT modules of the authorized work. A planned file not yet written belongs to its module already: modules are path prefixes. */
@@ -292,7 +323,8 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const present = (ref: WorkUnitToolObservation['evidence'][number], files = evidence) =>
     files.some(item => item.path === ref.path && item.sha256 === ref.sha256);
   const stableInputs = [...subject.inputs ?? [], ...dependencies].every(ref => present(ref));
-  const stable = scoped && stableInputs && checked && checked.sha256 === (report.execution_inputs?.sha256 ?? subject.execution_inputs?.sha256);
+  const stable = scoped && stableInputs && checked && checked.sha256 === subject.execution_inputs?.sha256
+    && (!report.execution_inputs || checked.sha256 === report.execution_inputs.sha256);
   const observedDevice = operation !== 'testing' || (subject.source_install_target
     ? packages.length === 1 && hasInstalledVerificationEvidence(projectRoot, dir, subject.source_install_target, originals, evidence, packages[0].sha256)
     : isInstalledVerificationRun(input)
@@ -743,7 +775,10 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
             return matchesSelection(pending) && (!recovered.executed || workUnitToolCurrent(projectRoot, frameworkRoot, recovered)) ? recovered
               : { ...recovered, executed: false, observation_complete: false, binding: undefined, detail: '原观察已交回，但当前候选或原件失配；不重放。' };
           }
-          return matchesSelection(pending) && workUnitToolCurrent(projectRoot, frameworkRoot, recovered) ? recovered : runWorkUnitTool(input);
+          if (matchesSelection(pending) && workUnitToolCurrent(projectRoot, frameworkRoot, recovered)) return recovered;
+          if (pendingId === input.invokeId && (require('./work-unit-completion') as typeof import('./work-unit-completion')).ordinaryRequestProduct(projectRoot, input.feature, input.runId)) return { ...recovered, executed: false, successful: false, conclusive_failure: false, binding: undefined,
+            detail: `${recovered.detail}；原工具已交回，当前选择或输入已失配。请按实际原件重新决定检查。` };
+          return runWorkUnitTool(input);
         }
       }
       if (gone) {
@@ -798,6 +833,22 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
     outcome.detail = [(error as Error).message, said && `工具输出最后一行：${said.slice(0, 300)}`].filter(Boolean).join('；');
     outcome.evidence = toolPaths(projectRoot, [relative(path.join(dir, 'invocation.log'))]);
   }
+  if (emitted) {
+    try {
+      const { captureWorkUnitCandidateFacts, ordinaryRequestProduct } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+      const current = ordinaryRequestProduct(projectRoot, input.feature, input.runId)
+        ? captureWorkUnitCandidateFacts(projectRoot, input.feature, input.runId, input.candidateInputs) : undefined;
+      if (current && current.toolFingerprint?.(input.candidateInputs ?? []) !== input.candidate) {
+        const paths = current.changesSince?.(history.length).map(change => change.path) ?? [];
+        Object.assign(outcome, { executed: false, successful: false, conclusive_failure: false, binding: undefined,
+          detail: `${outcome.detail}；${WORK_UNIT_PRODUCT_DRIFT}，原件不能证明落盘版本${paths.length ? `。涉及 ${paths.join('、')}` : ''}` });
+      }
+    } catch (error) {
+      Object.assign(outcome, { executed: false, successful: false, conclusive_failure: false, binding: undefined,
+        detail: `${outcome.detail}；实际检查后的候选不可核实：${String(error)}` });
+    }
+  }
+  if (input.additionalChanges?.length) outcome.detail += `；另有未作为直接启动目标的产品变化 ${input.additionalChanges.join('、')}，须按实际消费和可观察结果核实`;
   if (emitted) input.emit({ type: 'harness_end', ...facts, work_unit_tool_result: outcome });
   (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(projectRoot, input.feature);
   return outcome;

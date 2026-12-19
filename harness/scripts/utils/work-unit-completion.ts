@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureDeviceTestPaths, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
+import { componentIndexPath, featureDeviceTestPaths, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
@@ -13,9 +13,9 @@ import { tryParseCuFeatureId } from './feature-identity';
 import { classifyGoalRunsDir } from './goal-runner-phase';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun, type GoalRunManifest, type InitialDesignGoalManifest } from './goal-manifest';
 import { filterAuthoritativeEvents, loadEventsJsonlStrict, type GoalRunEvent } from './goal-runner-phase';
-import { capturePhaseInvocationSnapshot, phaseWriteConflictProblems } from './phase-write-boundary';
+import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, phaseWriteConflictProblems, readInvocationWritePaths, type PhaseInvocationSnapshotEntry } from './phase-write-boundary';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
-import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn, type HandoffReference } from './session-execution-handoff';
+import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, sessionToolEventsLogPath, verifiedReadonlyReturn, type HandoffReference } from './session-execution-handoff';
 import { stableStringify } from './evidence-bytes';
 import { currentWorkUnitVerificationTools, WORK_UNIT_REPORT_PHASES, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorsWithoutAssertionFailure, type WorkUnitToolObservation, type WorkUnitToolOperation } from './work-unit-tools';
 import { requirementHomePath } from './requirement-home';
@@ -31,7 +31,7 @@ import { applicableContinuationSources, continuationSourceBindings, imageRequire
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
 import { isOpaqueRequestInput, readOpaqueRequestBuildInputs, rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
-import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath } from './repair-responsibility';
+import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath, workUnitWriteDisposition, isAgentInstructionPath } from './repair-responsibility';
 
 export { rebuildableSource } from './request-execution-inputs';
 
@@ -248,18 +248,18 @@ function gitMayHaveRepository(projectRoot: string): boolean {
 }
 
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
-function singleRequestProductRoots(projectRoot: string, roots: string[], mayHaveGit: boolean) {
+function singleRequestProductRoots(projectRoot: string, roots: string[], mayHaveGit: boolean, wholeProduct = false) {
   // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
   const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
   let listed: string[] | undefined;
   if (mayHaveGit) {
-    const pathspecs = productDirs ? roots : [];
+    const pathspecs = productDirs && !wholeProduct ? roots : [];
     const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspecs], {
       cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
     });
     if (git.status === 0) listed = git.stdout.split('\0').filter(Boolean);
   }
-  return { roots: productDirs ? listed ?? roots : listed?.filter(file => roots.includes(file)
+  return { roots: wholeProduct ? listed : productDirs ? listed ?? roots : listed?.filter(file => roots.includes(file)
     || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file)), knownNonIgnored: listed && new Set(listed) };
 }
 
@@ -274,7 +274,8 @@ function canonicalProductPath(root: string, file: string): string {
 /** The issued file targets accumulate within one run, independently of later repair write authority. */
 function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature: string, runId: string, runDir: string,
   declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[],
-  ignore: (files: readonly string[]) => Set<string>, observedPaths: readonly string[], progressInvokeId?: string) {
+  ignore: (files: readonly string[]) => Set<string>, observedPaths: readonly string[], progressInvokeId?: string,
+  readIssued = (id: string) => readExecutionRequestOriginal(runDir, id, events)) {
   const files = new Map<string, { first: number; userOnly?: number }>();
   const seen = new Set<string>();
   let progressRequest: NonNullable<ReturnType<typeof readExecutionRequestOriginal>>['request'] | undefined;
@@ -283,7 +284,7 @@ function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature:
       || event.run_id && event.run_id !== runId || seen.has(event.invoke_id)) continue;
     seen.add(event.invoke_id);
     let issued: ReturnType<typeof readExecutionRequestOriginal>;
-    try { issued = readExecutionRequestOriginal(runDir, event.invoke_id, events); }
+    try { issued = readIssued(event.invoke_id); }
     catch (error) { throw new Error(`无法核实本次运行的作者签发原件 ${event.invoke_id}：${String(error)}`); }
     if (!issued) continue;
     const { request } = issued;
@@ -357,6 +358,45 @@ export function ignoredWorkUnitProducts(projectRoot: string, feature: string, ru
   return readCandidate(projectRoot, feature, runId).ignoredProducts;
 }
 
+/** The ordinary request owns one result even when its write authority is later restricted. */
+export function ordinaryRequestProduct(projectRoot: string, feature: string, runId: string): boolean {
+  const file = featureFilePath(projectRoot, feature, `goal-runs/${runId}/manifest.json`);
+  if (!fs.existsSync(file) || enumerateCanonicalChangeUnitIds(projectRoot, feature).length) return false;
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8')) as GoalRunManifest;
+  if (!isInitialDesignManifest(manifest)) return false;
+  const { initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+  if (manifest.initial_design.requested_phases.length && !manifest.initial_design.requested_phases.includes('coding')) return false;
+  if (manifest.initial_design.request_file || fs.existsSync(path.resolve(projectRoot,
+    initialDesignRequestOptions(projectRoot, resolveProbeFrameworkRoot(projectRoot), manifest).requestFile))) return true;
+  // An original Goal can authorize construction directly from its own frozen requirement without an
+  // external request carrier. Its actual runtime start and work-unit start supply the same run context.
+  const events = eventsForRun(path.dirname(file));
+  return events.some(event => event.type === 'run_start' && 'manifest_identity_fields' in event && !!event.manifest_identity_fields)
+    && events.some(event => event.type === 'work_unit_start');
+}
+
+/** Existing invocation preimages supply the comparison range for otherwise unidentified product changes. */
+function constructionPreimages(events: readonly WorkUnitRunEvent[], readIssued: (id: string) => ReturnType<typeof readExecutionRequestOriginal>) {
+  const starts = events.flatMap((event, index) => event.type === 'agent_invoke_start' && event.invoke_id
+    && ['work-unit-author', 'work-unit-verifier'].includes(event.phase ?? '') ? [{ index, id: event.invoke_id }] : []);
+  const firstAvailable = (items: typeof starts) => {
+    for (const item of items) {
+      const request = readIssued(item.id)?.request;
+      const snapshot = request?.pre_snapshot;
+      if (snapshot && !snapshot.failureReason && request.snapshot_options?.wholeProject) return { index: item.index, snapshot };
+    }
+  };
+  return { first: firstAvailable(starts), before: (index: number) => firstAvailable(starts.filter(item => item.index < index).reverse()) };
+}
+
+function toolCandidateInputs(projectRoot: string, feature: string, runId: string, event: WorkUnitRunEvent): string[] {
+  const subject = event.work_unit_subject;
+  if (event.type !== 'harness_start' || !subject) return [];
+  const generatedPlan = event.phase === 'testing' && event.invoke_id && subject.selection?.device_plan?.length
+    ? path.relative(projectRoot, path.join(workUnitToolDir(projectRoot, feature, runId, 'testing', event.invoke_id), 'independent-test-plan.md')).replace(/\\/g, '/') : undefined;
+  return [...subject.tests ?? [], ...subject.inputs?.filter(ref => ref.path !== subject.origin_request && ref.path !== generatedPlan).map(ref => ref.path) ?? []];
+}
+
 function readCandidate(projectRoot: string, feature: string, runId: string, plannedInputs: readonly string[] = [],
   issuedThrough?: number, authorProgress?: { invokeId: string; candidate: string }) {
   // Runtime signs against the physical project root; read-side callers can reach it through a directory alias.
@@ -377,45 +417,83 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   const framework = resolveProbeFrameworkRoot(projectRoot);
   const declared = requestBuildInputRoots(projectRoot, framework);
   const mayHaveGit = !unit && gitMayHaveRepository(projectRoot);
-  const listing = unit ? undefined : singleRequestProductRoots(projectRoot, declared, mayHaveGit);
+  const ordinary = !unit && ordinaryRequestProduct(projectRoot, feature, runId);
+  const listing = unit ? undefined : singleRequestProductRoots(projectRoot, declared, mayHaveGit, ordinary);
+  if (ordinary) {
+    runtimeExcluded.push('doc/reports', 'doc/runs', '.dsh', '.agents', '.cac', '.opencode',
+      path.relative(projectRoot, componentIndexPath(projectRoot)).replace(/\\/g, '/'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(runDir, 'manifest.json'), 'utf8')) as InitialDesignGoalManifest;
+    const { initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    const requestFile = initialDesignRequestOptions(projectRoot, framework, manifest).requestFile;
+    const absoluteRequest = path.resolve(projectRoot, requestFile);
+    const request = (fs.existsSync(absoluteRequest) ? JSON.parse(fs.readFileSync(absoluteRequest, 'utf8')) : {}) as { intake_context?: { session_ref?: string }; requirement_sources?: string[] };
+    for (const file of [...manifest.requirement_source_files ?? [], ...request.requirement_sources ?? []]) {
+      const relative = path.relative(projectRoot, path.resolve(projectRoot, file.split('#')[0])).replace(/\\/g, '/');
+      if (relative && !relative.startsWith('../') && !path.isAbsolute(relative)) runtimeExcluded.push(relative);
+    }
+    const nativeFile = request.intake_context?.session_ref?.split('#')[0];
+    if (nativeFile && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, nativeFile))) {
+      const relative = path.relative(projectRoot, nativeFile).replace(/\\/g, '/');
+      const home = relative.split('/')[0];
+      runtimeExcluded.push(home.startsWith('.') ? home : relative);
+    }
+  }
   const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
     : listing?.roots;
   const ignore = (paths: readonly string[]) => gitIgnored(projectRoot, paths, mayHaveGit, listing?.knownNonIgnored);
   const declaredProduct = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'));
   const product = (file: string) => declaredProduct(file) || isProductTarget(projectRoot, framework, file);
   const events = eventsForRun(runDir);
-  const observedRows = unit ? [] : authorChangeRows(projectRoot, events);
+  const observedRows = unit ? [] : authorChangeRows(projectRoot, events, 0, ordinary);
+  const originals = new Map<string, ReturnType<typeof readExecutionRequestOriginal>>();
+  const readIssued = (id: string) => {
+    if (!originals.has(id)) originals.set(id, readExecutionRequestOriginal(runDir, id, events));
+    return originals.get(id) ?? null;
+  };
+  const preimages = ordinary ? constructionPreimages(events, readIssued) : undefined;
   const observedPaths = observedRows.map(write => write.path);
   const signed = !unit && events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author')
     && !enumerateCanonicalChangeUnitIds(projectRoot, feature).length ? issuedProductFiles(projectRoot, framework, feature, runId, runDir,
-      declaredProduct, events, ignore, observedPaths, authorProgress?.invokeId)
+      declaredProduct, events, ignore, observedPaths, authorProgress?.invokeId, readIssued)
     : undefined;
   // Ignored exact products enter only through signedRoots; an observed file must not become a recursive ignored directory.
-  const observedProduct = filterAuthorChanges(projectRoot, observedRows, signed?.ignored ?? ignore(observedPaths)).map(write => write.path).filter(product);
+  const observedProduct = filterAuthorChanges(projectRoot, observedRows, signed?.ignored ?? ignore(observedPaths)).map(write => write.path)
+    .filter(file => ordinary || product(file));
   const tests = featureDeviceTestPaths(projectRoot, feature);
   const rel = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
   const standardPlans = new Set([rel(tests.topPlan.actualPath), rel(tests.topPlan.canonicalPath), rel(tests.stableDerivedPlan)]);
-  const issuedInputs = (issuedThrough === undefined ? events : events.slice(0, issuedThrough + 1)).flatMap(event => {
-    const subject = event.work_unit_subject;
-    if (event.type !== 'harness_start' || !subject) return [];
-    const generatedPlan = event.phase === 'testing' && event.invoke_id && subject.selection?.device_plan?.length
-      ? rel(path.join(workUnitToolDir(projectRoot, feature, runId, 'testing', event.invoke_id), 'independent-test-plan.md')) : undefined;
-    return [...subject.tests ?? [], ...subject.inputs?.filter(ref => ref.path !== subject.origin_request && ref.path !== generatedPlan).map(ref => ref.path) ?? []];
-  });
-  const selected = new Set([...plannedInputs, ...issuedInputs].flatMap(file => {
+  const issuedInputRows = events.map(event => toolCandidateInputs(projectRoot, feature, runId, event));
+  const selectedFiles = (paths: readonly string[]) => new Set(paths.flatMap(file => {
     try {
       const located = rel(realProjectPath(projectRoot, file, 'candidate test input'));
       return located.startsWith('framework/') ? [] : [located];
     } catch { return []; }
   }));
-  const actualInput = (file: string) => standardPlans.has(file) || selected.has(file)
+  const inputsThrough = (through?: number) => [...(through === undefined ? plannedInputs : []), ...issuedInputRows.slice(0, through === undefined ? undefined : through + 1).flat()];
+  const selected = selectedFiles(inputsThrough(issuedThrough));
+  const standardInput = (file: string) => standardPlans.has(file)
     || testInputDirs.some(dir => file.startsWith(dir + '/') && /\.(?:test|spec)\.(?:[cm]?[jt]sx?|ets)$/iu.test(file));
-  const originalRoots = [...productRoots ?? [], ...testInputDirs, ...standardPlans, ...observedProduct, ...selected];
+  const actualInput = (file: string) => standardInput(file) || selected.has(file);
+  const originalRoots = [...productRoots ?? [], ...testInputDirs, ...standardPlans, ...ordinary ? [] : observedProduct, ...selected];
   const signedRoots = [...signed?.files.keys() ?? []];
   const absent: string[] = [];
   const outsideFeatures = (file: string) => file !== featuresDirectory && !file.startsWith(featuresDirectory + '/');
+  // Known protected controls, reports and feature documentation retain their own purpose. The snapshot
+  // does not recurse into installed/build directories or through links.
+  const ordinaryExcluded = (file: string) => file.split('/').some(segment => isOpaqueRequestInput(segment))
+    || isAgentInstructionPath(file) || runtimeExcluded.some(prefix => file === prefix || file.startsWith(prefix + '/'))
+    || !outsideFeatures(file);
+  const opaque = ordinary ? readOpaqueRequestBuildInputs(projectRoot, framework) : undefined;
+  const readable = ordinary ? (require('../../../agents/deepseek-harness/managed-read-scope.cjs') as {
+    createScope(root: string, run: string, spill: string, opaque: ReturnType<typeof readOpaqueRequestBuildInputs>): { resolve(file: string): string | undefined };
+  }).createScope(projectRoot, runDir, runDir, opaque!) : undefined;
+  const eligible = (entry: PhaseInvocationSnapshotEntry) => !ordinaryExcluded(entry.path)
+    && (entry.kind === 'symlink' || !!readable?.resolve(entry.path));
   const snapshot = capturePhaseInvocationSnapshot({ projectRoot, protectedRoots: originalRoots, executionRole: 'author' }, {
-    wholeProject: !productRoots, runtimeExcluded, includeFiles: [...selected], strictRead: true,
+    wholeProject: !productRoots, runtimeExcluded, includeFiles: [...selected, ...ordinary ? [...testInputDirs, ...standardPlans] : []], strictRead: true,
+    ...(ordinary ? { excludePath: (file: string) => !actualInput(file) && !testInputDirs.some(dir => file === dir || file.startsWith(dir + '/'))
+      && !signed?.files.has(file) && (ordinaryExcluded(file) || !readable?.resolve(file)
+        && !fs.lstatSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isSymbolicLink()) } : {}),
     exactRoots: signedRoots, onMissingExactRoot: file => {
       // The declared product/build scope already detects creation and deletion at these paths.
       // A missing marker is needed only for an exact target newly added to that scope.
@@ -424,17 +502,92 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   });
   if (snapshot.failureReason) throw new Error(snapshot.failureReason);
   const rebuildable = rebuildableSource(projectRoot, framework);
-  const entries = snapshot.entries.filter(entry => actualInput(entry.path)
+  const knownProducts = new Map<string, boolean>();
+  const knownProduct = (file: string) => {
+    if (!knownProducts.has(file)) {
+      try { knownProducts.set(file, product(file)); } catch { knownProducts.set(file, false); }
+    }
+    return knownProducts.get(file)!;
+  };
+  const comparable = ordinary ? snapshot.entries.filter(entry => eligible(entry) || signed?.ignoredProducts.has(entry.path)) : [];
+  const observed = new Set(observedProduct);
+  const initial = preimages?.first?.snapshot;
+  const initialEntries = initial?.entries.filter(eligible) ?? [];
+  const ignoredPaths = ignore([...initialEntries.map(entry => entry.path), ...observed]);
+  const initialByPath = new Map(initialEntries.filter(entry => !ignoredPaths.has(entry.path) || signed?.ignoredProducts.has(entry.path))
+    .map(entry => [entry.path, entry]));
+  const nowByPath = new Map(comparable.map(entry => [entry.path, entry]));
+  // An otherwise unidentified file is compared against the original window's bytes. A return to those
+  // bytes is the original version, while the file remains available in the comparison/read-through scope.
+  const additional = new Set<string>();
+  if (ordinary && initial) {
+    for (const file of [...initialByPath.keys(), ...nowByPath.keys(), ...observed]) {
+      if (ordinaryExcluded(file) || ignoredPaths.has(file) && !signed?.ignoredProducts.has(file)) continue;
+      if (stableStringify(initialByPath.get(file)) !== stableStringify(nowByPath.get(file)) || observed.has(file)) additional.add(file);
+    }
+  }
+  const originalAuthorIndex = preimages?.first?.index ?? Infinity;
+  const originalSigned = (file: string) => {
+    const index = signed?.files.get(file);
+    return index !== undefined && index <= originalAuthorIndex || signed?.ignoredProducts.has(file);
+  };
+  const ordinaryEntries = ordinary ? comparable.filter(entry => knownProduct(entry.path) || originalSigned(entry.path)
+    || additional.has(entry.path) && stableStringify(initialByPath.get(entry.path)) !== stableStringify(entry)) : [];
+  const entries = ordinary ? [...new Map([...ordinaryEntries, ...snapshot.entries.filter(entry => actualInput(entry.path))]
+    .filter(entry => entry.kind !== 'file' || !rebuildable(entry.path, entry.sha256)).map(entry => [entry.path, entry])).values()]
+    .sort((a, b) => a.path.localeCompare(b.path)) : snapshot.entries.filter(entry => actualInput(entry.path)
     || outsideFeatures(entry.path)
       && (!!productRoots || signed?.files.has(entry.path) || product(entry.path))
       && !(entry.kind === 'file' && rebuildable(entry.path, entry.sha256)));
+  if (ordinary && initial) for (const file of additional) {
+    if (!knownProduct(file) && initialByPath.has(file) && !nowByPath.has(file) && !rebuildable(file, initialByPath.get(file)?.sha256)) absent.push(file);
+  }
+  absent.splice(0, absent.length, ...new Set(absent));
   absent.sort();
   const fingerprint = (candidateEntries: typeof entries, missing: string[]) =>
     sha256(JSON.stringify(missing.length ? [unit?.binding, candidateEntries, missing] : [unit?.binding, candidateEntries]));
   const currentSha = fingerprint(entries, absent);
+  const ordinaryPaths = ordinary ? new Set(ordinaryEntries.map(entry => entry.path)) : undefined;
+  const toolFingerprint = ordinary ? (paths: readonly string[]) => {
+    const at = selectedFiles(paths);
+    return fingerprint(entries.filter(entry => ordinaryPaths!.has(entry.path) || standardInput(entry.path) || at.has(entry.path)), absent);
+  } : undefined;
+  const fingerprintAt = toolFingerprint && ((index: number) => toolFingerprint(inputsThrough(index)));
+  const matchesToolEvent = toolFingerprint && ((event: WorkUnitRunEvent) => {
+    const start = event.type === 'harness_start' ? event : events.find(item => item.type === 'harness_start' && item.invoke_id === event.invoke_id);
+    return !!start?.work_unit_subject && event.candidate_sha256 === toolFingerprint(toolCandidateInputs(projectRoot, feature, runId, start));
+  });
+  const matchesToolAt = matchesToolEvent && ((index: number) => {
+    const event = events[index];
+    return event && (event.type === 'harness_start' || event.type === 'harness_end') ? matchesToolEvent(event) : undefined;
+  });
   let changedSinceAuthor = authorProgress ? currentSha !== authorProgress.candidate : undefined;
   const original = signed?.progressRequest;
-  if (authorProgress && changedSinceAuthor && original?.pre_snapshot && !original.pre_snapshot.failureReason) {
+  if (ordinary && authorProgress && original?.pre_snapshot) {
+    const rows = events.filter(event => event.type === 'phase_write_observed' && event.invoke_id === authorProgress.invokeId);
+    const owned = authorChangeRows(projectRoot, rows.map(row => ({ ...row, observations: [] })));
+    const comparable = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
+    const known = new Set(owned.map(row => comparable(row.path)));
+    const observed = authorChangeRows(projectRoot, rows, 0, true);
+    // An unbound window establishes changed bytes, but not their writer. A completed native edit
+    // of the very same observed path supplies the missing attribution without rewriting the ledger.
+    if (observed.some(row => !known.has(comparable(row.path)))) {
+      const issued = readIssued(authorProgress.invokeId);
+      const end = events.find(event => event.type === 'agent_invoke_end' && event.invoke_id === authorProgress.invokeId);
+      if (issued && end && handbackInvocationCompleted(runDir, issued, end, events)) {
+        try {
+          const stream = end.handoff_report ? sessionToolEventsLogPath(runDir, issued)
+            : path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl');
+          const native = stream && new Set([...readInvocationWritePaths(projectRoot, original.context.adapter, stream)].map(comparable));
+          for (const row of observed) if (native && native.has(comparable(row.path)) && original.write_boundary
+            && workUnitWriteDisposition(original.write_boundary, row.path, original.snapshot_options, row.how === 'added') !== 'denied') known.add(comparable(row.path));
+        } catch { /* Changed product bytes remain comparable even when their writer cannot be established. */ }
+      }
+    }
+    changedSinceAuthor = observed.some(row => known.has(comparable(row.path)) && !ordinaryExcluded(row.path)
+      && (!ignoredPaths.has(row.path) || signed?.ignoredProducts.has(row.path)) && !rebuildable(row.path));
+  }
+  if (!ordinary && authorProgress && changedSinceAuthor && original?.pre_snapshot && !original.pre_snapshot.failureReason) {
     // Only the author's progress comparison sees its undispatched scope. Historical judgments and tools always
     // use the full current product set, even when their execution input set is read at an earlier time.
     const at = events.findIndex(event => event.type === 'agent_invoke_start' && event.invoke_id === authorProgress.invokeId);
@@ -456,10 +609,25 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
       changedSinceAuthor = stableStringify(before) !== stableStringify(after);
     }
   }
-  const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.path));
+  const files = new Set([...entries, ...ordinary ? comparable : []]
+    .filter(entry => entry.kind === 'file' && !rebuildable(entry.path, entry.sha256)).map(entry => entry.path));
+  const changesSince = ordinary ? (since: number) => {
+    const previous = since ? preimages?.before(since)?.snapshot : initial;
+    const observedRows = filterAuthorChanges(projectRoot, authorChangeRows(projectRoot, events, since, true), ignoredPaths,
+      () => signed?.ignoredProducts ?? new Set());
+    const rows = new Map(observedRows.filter(row => files.has(row.path) || additional.has(row.path)
+      || knownProduct(row.path) && !ordinaryExcluded(row.path)).map(row => [row.path, row]));
+    const delta = previous && diffPhaseInvocationSnapshots(previous, snapshot);
+    if (delta?.kind === 'changed') for (const change of delta.changes) {
+      if (ordinaryExcluded(change.path) || ignoredPaths.has(change.path) && !signed?.ignoredProducts.has(change.path) || !(files.has(change.path) || additional.has(change.path) || knownProduct(change.path))
+        || rebuildable(change.path) || (!nowByPath.has(change.path) && !initialByPath.has(change.path))) continue;
+      rows.set(change.path, { path: change.path, how: change.how });
+    }
+    return [...rows.values()].sort((left, right) => left.path.localeCompare(right.path));
+  } : undefined;
   const ignoredProducts = new Set([...signed?.ignoredProducts ?? []].filter(file => files.has(file) || absent.includes(file)));
   return { sha256: currentSha, files, changedSinceAuthor,
-    signedFiles: signed?.files, ignoredProducts,
+    signedFiles: signed?.files, ignoredProducts, changesSince, ordinary, fingerprintAt, toolFingerprint, matchesToolEvent, matchesToolAt,
     lastInputIssue: events.map(event => event.type === 'harness_start' && !!event.work_unit_subject).lastIndexOf(true) };
 }
 
@@ -478,11 +646,11 @@ function gitIgnored(projectRoot: string, files: readonly string[], mayHaveGit?: 
  * paths and files the profile regenerates on every build are excluded. The one reading behind the candidate, tool targets,
  * the verifier's read-through list and default UT targets.
  */
-function authorChangeRows(projectRoot: string, events: readonly GoalRunEvent[], since = 0): Array<{ path: string; how: string }> {
+function authorChangeRows(projectRoot: string, events: readonly GoalRunEvent[], since = 0, includeUnattributed = false): Array<{ path: string; how: string }> {
   const rows = events.slice(since).flatMap(event => {
     if (event.type !== 'phase_write_observed' || event.phase !== 'work-unit-author') return [];
     const { owned, observations } = event as { owned?: unknown; observations?: unknown };
-    const own = (Array.isArray(observations) ? observations : []).filter(row => row?.owner === event.phase
+    const own = (Array.isArray(observations) ? observations : []).filter(row => includeUnattributed || row?.owner === event.phase
       && Array.isArray(row.roles) && row.roles.some((role: { kind?: unknown }) => role?.kind === 'source' || role?.kind === 'artifact'));
     return [...Array.isArray(owned) ? owned : [], ...own].flatMap(row => typeof row?.path === 'string'
       && isInsideProjectRoot(projectRoot, path.resolve(projectRoot, row.path)) ? [{ path: String(row.path), how: String(row.how ?? 'modified') }] : []);
@@ -546,9 +714,8 @@ export function captureWorkUnitCandidate(projectRoot: string, feature: string, r
   return readCandidate(projectRoot, feature, runId, plannedInputs).sha256;
 }
 
-export function captureWorkUnitCandidateFacts(projectRoot: string, feature: string, runId: string) {
-  const { sha256, ignoredProducts } = readCandidate(projectRoot, feature, runId);
-  return { sha256, ignoredProducts };
+export function captureWorkUnitCandidateFacts(projectRoot: string, feature: string, runId: string, plannedInputs?: readonly string[]) {
+  return readCandidate(projectRoot, feature, runId, plannedInputs);
 }
 
 /** Compare an author's issued and returned bytes without treating a newly registered unchanged target as a write. */
@@ -645,27 +812,31 @@ function readActualTools(projectRoot: string, events: readonly WorkUnitRunEvent[
 }
 
 function sameCandidate(productRoot: string, feature: string, runId: string, candidate: string,
-  lastInputIssue?: number) {
+  lastInputIssue?: number, current?: ReturnType<typeof readCandidate>) {
   const fingerprints = new Map<number, string>();
   // A completion read has no prospective tool inputs. With no later input issuance its current product
   // and input sets are already the only applicable sets, so another snapshot cannot justify an old hash.
-  return (sha: string | undefined, issuedAt: number) => {
+  return (sha: string | undefined, issuedAt: number, event?: WorkUnitRunEvent) => {
+    if (event && current?.matchesToolEvent) return current.matchesToolEvent(event);
+    const toolMatch = current?.matchesToolAt?.(issuedAt);
+    if (toolMatch !== undefined) return toolMatch;
     if (sha === candidate) return true;
     if (!sha || lastInputIssue !== undefined && issuedAt >= lastInputIssue) return false;
     // Adding a separate test plan to later tool inputs changes the whole fingerprint. The earlier test still
     // covers the same product when the original input set, read from its issued start, hashes to the same bytes.
-    if (!fingerprints.has(issuedAt)) fingerprints.set(issuedAt, readCandidate(productRoot, feature, runId, [], issuedAt).sha256);
+    if (!fingerprints.has(issuedAt)) fingerprints.set(issuedAt, current?.fingerprintAt?.(issuedAt) ?? readCandidate(productRoot, feature, runId, [], issuedAt).sha256);
     return sha === fingerprints.get(issuedAt);
   };
 }
 
 function currentToolFacts(projectRoot: string, events: readonly WorkUnitRunEvent[], matches: ReturnType<typeof sameCandidate>) {
-  return new Map([...readActualTools(projectRoot, events)].filter(([, fact]) => matches(fact.candidate, fact.startedAt)));
+  return new Map([...readActualTools(projectRoot, events)].filter(([, fact]) => matches(fact.candidate, fact.startedAt, events[fact.startedAt])));
 }
 
 export function readCurrentWorkUnitTools(projectRoot: string, feature: string, runId: string,
-  events: readonly GoalRunEvent[], candidate: string): WorkUnitToolObservation[] {
-  return [...currentToolFacts(projectRoot, events, sameCandidate(projectRoot, feature, runId, candidate)).values()].map(fact => fact.tool);
+  events: readonly GoalRunEvent[], candidate: string, current?: ReturnType<typeof readCandidate>): WorkUnitToolObservation[] {
+  const facts = current ?? (ordinaryRequestProduct(projectRoot, feature, runId) ? readCandidate(projectRoot, feature, runId) : undefined);
+  return [...currentToolFacts(projectRoot, events, sameCandidate(projectRoot, feature, runId, candidate, facts?.lastInputIssue, facts)).values()].map(fact => fact.tool);
 }
 
 type SourceRead = { lines: Array<{ line: number; text: string }> } | { pointer: string[] };
@@ -1332,12 +1503,14 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const sourceCandidatePath = (file: string): string | undefined => {
     if (files.has(file)) return file;
     const signedFiles = currentCandidate.signedFiles;
-    if (process.platform !== 'win32' || !signedFiles?.size) return;
+    if (process.platform !== 'win32') return;
     const spelling = file.toLowerCase();
-    if (![...signedFiles.keys()].some(target => target.toLowerCase() === spelling)) return;
+    const matching = currentCandidate.ordinary ? [...files].find(target => target.toLowerCase() === spelling) : undefined;
+    if (!matching && ![...signedFiles?.keys() ?? []].some(target => target.toLowerCase() === spelling)) return;
     try {
       const canonical = canonicalProductPath(fs.realpathSync(projectRoot), file);
-      if (signedFiles.has(canonical) && files.has(canonical)) return canonical;
+      if (files.has(canonical) && (matching || signedFiles?.has(canonical))) return canonical;
+      if (matching && canonical.toLowerCase() === matching.toLowerCase()) return matching;
     } catch { /* The locator does not identify a readable, signed file. */ }
   };
   const results = new Map<number, { result: WorkUnitEvidenceResult; observations: ReadonlyMap<string, EvidenceObservation>; observedAt: number;
@@ -1350,9 +1523,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const sourceFile = (reference: string) => path.posix.normalize(reference.split('#', 1)[0].replace(/\\/g, '/'));
   const sourceFiles = new Set([...criteria.sources, ...expectations].map(item => sourceFile(item.source_ref)));
   const corrections = new Map(criteria.corrections.map(item => [item.expectation, item]));
-  const matches = sameCandidate(projectRoot, feature, runId, candidate, currentCandidate.lastInputIssue);
+  const matches = sameCandidate(projectRoot, feature, runId, candidate, currentCandidate.lastInputIssue, currentCandidate);
   const liveTools = readActualTools(projectRoot, events);
-  const actualTools = new Map([...liveTools].filter(([, fact]) => matches(fact.candidate, fact.startedAt)));
+  const actualTools = new Map([...liveTools].filter(([, fact]) => matches(fact.candidate, fact.startedAt, events[fact.startedAt])));
   // The existing reuse path can credit older judgment material whose execution inputs still match.
   const currentVerificationIds = new Set(currentWorkUnitVerificationTools(projectRoot, events,
     [...liveTools.values()].map(fact => fact.tool)).map(tool => tool.invoke_id));
@@ -1473,7 +1646,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     });
     const tools = matchingTools(judgingCurrentCandidate ? actualTools : liveTools);
     const historicalTools = !judgingCurrentCandidate && (deviceEvidence || trackingPreviousGaps) ? matchingTools(priorTools) : tools;
-    if (judgingCurrentCandidate || !deviceEvidence && !selectedNumbers.size) for (const { tool } of tools) {
+    if (judgingCurrentCandidate || !currentCandidate.ordinary && !deviceEvidence && !selectedNumbers.size) for (const { tool } of tools) {
       // Whole-operation credit follows current execution. Original case references remain available below.
       if (!currentVerificationIds.has(tool.invoke_id) || tool.observation_only) continue;
       if (tool.successful) successfulOperations.add(tool.operation);
@@ -1625,7 +1798,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         [original.path, ...new Set(observations.flatMap(item => [item.ref, ...item.artifacts ?? []]))];
       const expiredFor = (unreadHints: readonly string[]) => unreadHints.filter(ref => {
         const fact = originalsByPath.get(ref.split('#', 1)[0].replace(/\\/g, '/'));
-        return fact && fact.index < index && (judgingCurrentCandidate ? !matches(fact.candidate, fact.startedAt)
+        return fact && fact.index < index && (judgingCurrentCandidate ? !matches(fact.candidate, fact.startedAt, events[fact.startedAt])
           : fact.candidate !== material.candidate_sha256 && !material.tools?.some(tool => tool.invoke_id === fact.tool.invoke_id));
       });
       const referenceHelpFor = (read: ReturnType<typeof readBack>, boundTools: readonly ToolFact[], expiredReferences: readonly string[], historical = false) => {
@@ -1891,7 +2064,7 @@ function currentRunId(projectRoot: string, feature: string): string | undefined 
 
 /** Evidence input for the formal assembly evaluator, which contributes the remaining root conditions. */
 export function readWorkUnitConstructionEvidence(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts): WorkUnitConstructionEvidence | undefined {
+  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>): WorkUnitConstructionEvidence | undefined {
   runId ??= currentRunId(projectRoot, feature);
   if (!runId) return undefined;
   const runDirectory = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
@@ -1949,7 +2122,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       const rootExpectations = expectations.filter((_item, index) => owners.get(index) === 'combination');
       if (started && rootExpectations.length) {
         try {
-        const current = readCandidate(projectRoot, feature, runId);
+        const current = candidateFacts ?? readCandidate(projectRoot, feature, runId);
         candidate = current.sha256;
           const observed = readActualResults(projectRoot, feature, runId, events, readWorkUnitExpectations(projectRoot, feature, runId), current, collectReadbackFacts);
           results = observed.results;
@@ -1989,8 +2162,10 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 
   if (start?.completion_target === 'direct') {
     try {
-      candidate = captureWorkUnitCandidate(projectRoot, feature, runId);
-      const tools = [...readActualTools(projectRoot, events).values()].filter(fact => fact.candidate === candidate).map(fact => fact.tool);
+      const current = candidateFacts ?? readCandidate(projectRoot, feature, runId);
+      candidate = current.sha256;
+      const tools = [...currentToolFacts(projectRoot, events, sameCandidate(projectRoot, feature, runId, candidate, current.lastInputIssue, current)).values()]
+        .map(fact => fact.tool);
       const applicable = start.required_operations?.length ? start.required_operations : ['compile'];
       verificationComplete = true;
       for (const operation of applicable) {
@@ -2005,7 +2180,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     const inputs = readWorkUnitExpectations(projectRoot, feature, runId);
     for (const detail of inputs.missing) problems.push(missingProblem(detail));
     try {
-      const current = readCandidate(projectRoot, feature, runId);
+      const current = candidateFacts ?? readCandidate(projectRoot, feature, runId);
       candidate = current.sha256;
       const observed = readActualResults(projectRoot, feature, runId, events, inputs, current, collectReadbackFacts);
       results = observed.results;
@@ -2055,8 +2230,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */
 export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts): WorkUnitCompletion | undefined {
-  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts);
+  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>): WorkUnitCompletion | undefined {
+  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts, candidateFacts);
   if (!evidence) return;
   const { childRuns, combinationResults: _combinationResults, ...current } = evidence;
   if (!childRuns || !current.completionEligible) return current;

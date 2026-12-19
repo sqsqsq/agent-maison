@@ -121,7 +121,7 @@ export function capturePhaseInvocationSnapshot(
     & Partial<Pick<PhaseWriteBoundaryResolution, 'domains'>>,
   options: { ownedPrefixes?: readonly string[]; runtimeExcluded?: readonly string[]; includeFiles?: readonly string[];
     exactRoots?: readonly string[]; onMissingExactRoot?: (relative: string) => void;
-    wholeProject?: boolean; strictRead?: boolean; onObservedPath?: (relative: string) => void } = {},
+    wholeProject?: boolean; strictRead?: boolean; onObservedPath?: (relative: string) => void; excludePath?: (relative: string) => boolean } = {},
 ): PhaseInvocationSnapshot {
   const entries: PhaseInvocationSnapshotEntry[] = [];
   const seen = new Set<string>();
@@ -148,7 +148,7 @@ export function capturePhaseInvocationSnapshot(
         : isRunnerOwnedOrSharedPath(rel) || rel === runnerPreflightPath));
   const visit = (abs: string, requiredRoot: boolean, exact = false): string | null => {
     const rel = normalizeRelative(resolution.projectRoot, abs);
-    const excluded = () => rel.split('/').some(segment => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment)) || excludedByRuntime(rel);
+    const excluded = () => options.excludePath?.(rel) || rel.split('/').some(segment => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment)) || excludedByRuntime(rel);
     if (exact && excluded()) return null;
     let stat: fs.Stats;
     try {

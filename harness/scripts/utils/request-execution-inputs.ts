@@ -117,6 +117,43 @@ function withRelativeSourceInputs(root: string, known: string[], inputs: Request
   return { ...inputs, sha256: createHash('sha256').update(JSON.stringify([inputs.sha256, files])).digest('hex') };
 }
 
+function genericRequestModules(root: string) {
+  const catalog = loadCatalog(root);
+  const named = catalog.ok ? catalog.catalog.modules.map(module => module.name) : [];
+  const catalogRoots = resolveModulePathPrefixes(root, named).prefixByModule;
+  return projectImplementationModules(root, [...catalogRoots].map(([name, prefix]) => ({ name, package_path: prefix.replace(/\/$/, '') })));
+}
+
+/** Group launch candidates by their existing build input roots before asking for byte bindings. */
+export function requestExecutionTargetGroups(projectRoot: string, frameworkRoot: string, targets: readonly string[]): Map<string | undefined, string[]> {
+  const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+  const host = profileRequestInputs(profile.profileDir);
+  const roots = [...new Set(host?.requestBuildInputRoots?.(projectRoot)
+    ?? [...genericRequestModules(projectRoot).map(module => module.package_path), ...projectInputs])]
+    .sort((left, right) => right.length - left.length);
+  const groups = new Map<string | undefined, string[]>();
+  for (const file of targets) {
+    const root = roots.find(prefix => file === prefix || file.startsWith(prefix + '/'));
+    // Exact build files are a single set of root inputs. Directory inputs stay grouped with their module.
+    const key = root === file ? '' : root;
+    const group = groups.get(key);
+    if (group) group.push(file);
+    else groups.set(key, [file]);
+  }
+  return groups;
+}
+
+/** A failed group may contain a bad direct reference without invalidating every other launch file in its module. */
+export function readableRequestExecutionSources(projectRoot: string, targets: readonly string[]): string[] {
+  const root = fs.realpathSync(projectRoot);
+  return targets.filter(file => {
+    try {
+      const resolved = realProjectPath(root, file, 'request source input');
+      return fs.statSync(resolved).isFile() && !!withRelativeSourceInputs(root, [file], { scope: [], sha256: '' });
+    } catch { return false; }
+  });
+}
+
 /** Bounded current input bytes for an existing request execution. Scope never grants writes. */
 export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: string, phase: RequestExecutionPhase,
   targets: readonly string[]): RequestExecutionInputs | null {
@@ -130,10 +167,7 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
     const host = profileRequestInputs(profile.profileDir);
     if (host?.readRequestBuildInputs) return withRelativeSourceInputs(root, known, host.readRequestBuildInputs(root, frameworkRoot, phase, known));
     if (host === null) return null;
-    const catalog = loadCatalog(root);
-    const named = catalog.ok ? catalog.catalog.modules.map(module => module.name) : [];
-    const catalogRoots = resolveModulePathPrefixes(root, named).prefixByModule;
-    const modules = projectImplementationModules(root, [...catalogRoots].map(([name, prefix]) => ({ name, package_path: prefix.replace(/\/$/, '') })));
+    const modules = genericRequestModules(root);
     const scope = new Set<string>();
     for (const file of known) {
       const module = modules.filter(item => file.startsWith(item.package_path + '/')).sort((left, right) => right.package_path.length - left.package_path.length)[0];

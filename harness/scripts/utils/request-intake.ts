@@ -724,7 +724,7 @@ export function namedRequestPaths(projectRoot: string, text: string) {
         const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : exact;
         const ref = path.relative(projectRoot, file).split(path.sep).join('/');
         const prior = paths.get(ref);
-        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: write ?? prior?.write } : {}) });
+        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: prior?.write === 'excluded' || write === 'excluded' ? 'excluded' : write ?? prior?.write } : {}) });
       } catch { /* This is not a safe project path. */ }
     }
   }

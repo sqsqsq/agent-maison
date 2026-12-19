@@ -17,7 +17,7 @@ import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { workUnitExecutionInputs } from '../../scripts/utils/goal-phase-executor';
-import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { workUnitMayWritePath, workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import { authorChanges, captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
@@ -103,7 +103,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
-  candidateTargets?: string[]; setupCandidate?: (root: string) => void } = {}) {
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.execute ? 'codeagent' : 'claude';
   const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -121,7 +121,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
     const nativeFile = `${store}/projects/test/${sessionId}.jsonl`;
     const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
       message: { role: 'user', content: requirement + (delivery.withoutIntent ? '。' : '。按小型处理。')
-        + (delivery.scopedSource ? '' : delivery.candidateTargets ? '只修改 ' + delivery.candidateTargets.join(' 和 ') + '。' : '目标文件 src/title.ts。') } };
+        + (delivery.scopedSource || delivery.ordinary ? '' : delivery.candidateTargets ? '只修改 ' + delivery.candidateTargets.join(' 和 ') + '。' : '目标文件 src/title.ts。') } };
     write(root, nativeFile, JSON.stringify(record) + '\n');
     const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
     const external = requirement.includes(locator);
@@ -440,12 +440,14 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
 
 async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'negative' | 'query', git = false,
   target = 'main.py', pair = mode === 'restore' || mode === 'new' || mode === 'query',
-  ignored?: { initialWrite?: boolean }) {
+  ignored?: { initialWrite?: boolean }, ordinary?: { hint?: boolean; declared?: boolean; directRepair?: boolean; initialGood?: boolean; note?: boolean; authorExecute?: boolean; evidence?: 'target' | 'both' }, executeAuthor = false) {
   const targets = pair ? [target, 'src/title.ts'] : [target];
-  const good = 'title = "OriginValue"\n', bad = 'title = "BadValue"\n', repaired = good + '# confirmed\n';
+  const good = ordinary ? '{"result":2}\n' : 'title = "OriginValue"\n', bad = ordinary ? '{"result":1}\n' : 'title = "BadValue"\n', repaired = good + '# confirmed\n';
+  const badValue = ordinary ? /result=1/ : /BadValue/;
+  const displayGood = ordinary ? 'export const display = 2;\n' : good;
   const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
   const original = native.invokeAgentHeadless;
-  await withManagedCompact('完成设计和开发，指定文件标题均为 OriginValue。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, run, events }) => {
+  await withManagedCompact('完成设计和开发，' + (ordinary ? '沿入口读取到的 result 必须为 2。' + (ordinary.hint ? '线索见 src/title.ts。' : '') : '指定文件标题均为 OriginValue。') + '跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, run, events }) => {
     const runDir = path.resolve(root, manifest.report_dir);
     const capture = () => captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
     const completion = () => readWorkUnitCompletion(root, manifest.feature, manifest.run_id);
@@ -463,9 +465,9 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       const material = author.context.workInput?.material.segments.at(-1) as { feedback: WorkUnitEvidenceResult[] };
       const feedback = material.feedback[0];
       assert.equal(feedback.status, 'counterexample');
-      assert.match(feedback.actual, /BadValue/);
+      assert.match(feedback.actual, badValue);
       assert(feedback.evidence.includes(target + '#L1'), JSON.stringify(feedback));
-      assert.match(author.context.instruction ?? '', /BadValue/);
+      assert.match(author.context.instruction ?? '', badValue);
       assert((author.context.instruction ?? '').includes(target + '#L1'));
     };
     const checks: string[] = [];
@@ -474,28 +476,31 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       const { phase } = issued.request.context;
       let reply: object;
       if (phase === 'work-unit-author') {
-        assert(targets.every(file => issued.request.write_boundary?.domains.some(domain => domain.path === file && domain.match === 'exact')));
+        if (!ordinary) assert(targets.every(file => issued.request.write_boundary?.domains.some(domain => domain.path === file && domain.match === 'exact')));
         authors++;
         if (authors === 1) {
           if (ignored) assert(issued.request.write_boundary?.domains.some(domain => domain.path === target && domain.userOnly === true));
           if (ignored?.initialWrite) write(root, target, good);
-          if (mode === 'negative') write(root, target, bad);
+          if (ordinary && (!ordinary.directRepair || ordinary.initialGood)) write(root, 'src/title.ts', displayGood);
+          if (ordinary?.directRepair && !ordinary.initialGood) write(root, target, good);
+          if (!ordinary && mode === 'negative') write(root, target, bad);
           if (!fs.existsSync(path.join(root, target))) write(root, target, good);
         } else write(root, target, mode === 'new' ? repaired : good);
         reply = {};
       } else {
         assert.equal(phase, 'work-unit-verifier');
-        const actual = requireTarget(target);
-        const valid = actual.includes('OriginValue');
-        if (pair) assert.equal(requireTarget('src/title.ts'), good);
+        const actual = ordinary ? requireTarget(JSON.parse(requireTarget('src/entry.json')).use) : requireTarget(target);
+        const valid = ordinary ? JSON.parse(actual).result === 2 : actual.includes('OriginValue');
+        if (pair) assert.equal(requireTarget('src/title.ts'), displayGood);
         const signed = issued.request.context.workInput?.material.segments.at(-1) as { candidate_sha256: string; review_files?: Array<{ path: string; how: string }> };
         if (ignored && checks.length === 0) {
           assert.deepEqual(signed.review_files, ignored.initialWrite ? [{ path: target, how: 'modified' }] : []);
         }
         checks.push(signed.candidate_sha256);
-        const evidence = pair && checks.length === 1 ? ['src/title.ts#L1'] : [target + '#L1', ...(pair ? ['src/title.ts#L1'] : [])];
+        if (ordinary && valid && ordinary.directRepair && !ordinary.initialGood && checks.length === 1) assert(signed.review_files?.some(file => file.path === target), JSON.stringify(signed.review_files));
+        const evidence = pair && checks.length === 1 && (!ordinary || !ordinary.evidence) ? [ordinary ? 'src/entry.json#/use' : 'src/title.ts#L1'] : [target + '#L1', ...(pair && ordinary?.evidence !== 'target' ? [ordinary ? 'src/entry.json#/use' : 'src/title.ts#L1'] : [])];
         reply = { results: [{ expectation: 0, status: valid ? 'satisfied' : 'counterexample',
-          actual: valid ? '各指定文件标题为 OriginValue' : '指定文件实为 BadValue，所需 OriginValue', evidence,
+          actual: ordinary ? `沿入口实际读取 result=${JSON.parse(actual).result}，要求 result=2` : valid ? '各指定文件标题为 OriginValue' : '指定文件实为 BadValue，所需 OriginValue', evidence,
           ...(!valid ? { author_action: true } : {}) }] };
       }
       const id = 'fixture-' + issued.request.invoke_id;
@@ -518,6 +523,7 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
         assert.equal(handback.status, 'passed', JSON.stringify(handback));
       };
       const reportAuthor = async () => {
+        if (ordinary?.authorExecute || executeAuthor) { await execute('work-unit-author'); next = await run({}); return; }
         const issued = check(next, 'work-unit-author');
         const { details } = answer(issued);
         fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase: 'work-unit-author',
@@ -529,7 +535,7 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
         const issued = check(next, phase);
         const details = JSON.stringify(phase === REQUEST_EXPECTATIONS_PHASE ? { interpretations: [],
           items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref, initial_state: '读取文件前',
-            action: '读取指定文件', expected_result: '标题均为 OriginValue', close_condition: '各目标标题均为 OriginValue' }] }
+            action: ordinary ? '沿入口 use 字段读取值文件' : '读取指定文件', expected_result: ordinary ? '实际 result=2' : '标题均为 OriginValue', close_condition: ordinary ? '沿入口读取结果等于 2' : '各目标标题均为 OriginValue' }] }
           : { ownership: [], findings: [] });
         const id = 'fixture-independent-design';
         write(runDir, path.posix.join(path.posix.dirname(issued.reference.path), 'agent-events.jsonl'),
@@ -541,14 +547,27 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       }
       await reportAuthor();
       await execute('work-unit-verifier');
+      if (ordinary && !ordinary.directRepair) {
+        next = await run({});
+        assertCounterexampleDelivered(next);
+        await reportAuthor();
+        await execute('work-unit-verifier');
+      }
       const first = capture();
+      if (ordinary?.note) {
+        write(root, `doc/features/${manifest.feature}/notes.md`, 'work note only\n');
+        assert.equal(capture(), first);
+      }
       if (mode === 'restore' || mode === 'new') {
         write(root, target, bad);
         const changed = capture();
         next = await run({});
+        assert(!events().some(event => event.type === 'run_end'), 'late change must be before run_end');
         assert.notEqual(changed, first, JSON.stringify({ first, changed, next, contents: requireTarget(target) }));
-        await execute('work-unit-verifier');
-        next = await run({});
+        if (!ordinary || ordinary.directRepair) {
+          await execute('work-unit-verifier');
+          next = await run({});
+        }
         assertCounterexampleDelivered(next);
         await reportAuthor();
         if (mode === 'new') {
@@ -558,7 +577,7 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
           assert.deepEqual(checks, [first, changed, capture()]);
         } else {
           assert.equal(capture(), first);
-          assert.deepEqual(checks, [first, changed], 'restored bytes reuse the original valid judgment');
+          assert.deepEqual(checks, ordinary && !ordinary.directRepair ? [changed, first] : [first, changed], 'restored bytes reuse the original valid judgment and the prior same-version counterexample');
         }
       } else if (mode === 'negative') {
         next = await run({});
@@ -572,7 +591,7 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       const delivered = capture();
       assert.equal(final?.candidateSha256, delivered);
       assert.equal(requireTarget(target), mode === 'new' ? repaired : good);
-      if (mode === 'positive' && target !== 'collect_docs.py') assert.deepEqual(authorChanges(root, events() as GoalRunEvent[]), []);
+      if (!ordinary && mode === 'positive' && target !== 'collect_docs.py') assert.deepEqual(authorChanges(root, events() as GoalRunEvent[]), []);
       assert(!events().some(event => event.type === 'harness_start'), 'static source evidence is not a tool execution');
       assert(events().some(event => event.type === 'work_unit_evidence' && event.candidate_sha256 === delivered
         && final?.workUnitResults[0].evidence.includes(event.original.path)), 'current completion cites a published verdict on the delivered bytes');
@@ -594,15 +613,16 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
       assert.equal(capture(), delivered);
       assert.equal(completion()?.completionEligible, true);
     } finally { native.invokeAgentHeadless = original; }
-  }, { execute: true, candidateTargets: targets, setupCandidate: root => {
+  }, { execute: true, candidateTargets: ordinary ? undefined : targets, ordinary: ordinary ? true : undefined, setupCandidate: root => {
     write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'CandidateFixture',
       project_profile: { name: 'generic' }, features_dir: 'doc/features', architecture: {
-        outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'forbid' }],
+        outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'forbid' }, ...(ordinary?.declared ? [{ id: 'shared', can_depend_on: [], intra_layer_deps: 'forbid' }] : [])],
         module_inner_layers: ['shared', 'data', 'domain', 'presentation'], inner_dependency_direction: 'upward', cross_module_exports_file: 'index.ets',
       } }));
     if (!pair) fs.rmSync(path.join(root, 'src'), { recursive: true });
-    else write(root, 'src/title.ts', good);
-    if (target !== 'collect_docs.py') write(root, target, ignored?.initialWrite ? bad : good);
+    else write(root, 'src/title.ts', ordinary && (!ordinary.directRepair || ordinary.initialGood) ? 'export const display = 1;\n' : displayGood);
+    if (ordinary) write(root, 'src/entry.json', JSON.stringify({ use: target }));
+    if (target !== 'collect_docs.py') write(root, target, ignored?.initialWrite || ordinary && !ordinary.initialGood ? bad : good);
     if (git) {
       const initialized = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
       assert.equal(initialized.status, 0, initialized.stderr);
@@ -616,6 +636,11 @@ async function signedProductDelivery(mode: 'restore' | 'new' | 'positive' | 'neg
 }
 
 const cases = [
+  { name: '普通请求只给线索，依据真实值反例跨层修复且核验后退回必须接回', run: () => signedProductDelivery('restore', false, 'shared/catalog/value.data', true, undefined, { hint: true, evidence: 'target' }) },
+  { name: '普通请求未登记改动进入当前候选和交付后查询', run: () => signedProductDelivery('query', true, 'shared/catalog/value.data', true, undefined, { directRepair: true }) },
+  { name: '普通请求未改过的层外值退回时在完成前重新独立核验', run: () => signedProductDelivery('restore', false, 'shared/catalog/value.data', true, undefined, { directRepair: true, initialGood: true, note: true, authorExecute: true }) },
+  { name: '普通请求登记共享层的对照', run: () => signedProductDelivery('restore', false, 'shared/catalog/value.data', true, undefined, { declared: true, directRepair: true, evidence: 'both' }) },
+  { name: '明确授权的根文件实际修改经 execute 交回与 report 相同', run: () => signedProductDelivery('restore', false, 'main.py', true, undefined, undefined, true) },
   { name: '明确交付的忽略根文件实际改写进入通读，交回后换版须重新独立判断', run: () => signedProductDelivery('new', true, 'main.py', true, { initialWrite: true }) },
   { name: '明确交付的忽略根文件本来正确且未改写，静态引用有效且无需伪报修改', run: () => signedProductDelivery('positive', true, 'main.py', false, {}) },
   { name: '已签发根文件在交回后变化，新反例回原作者，恢复原字节复用有效旧判', run: () => signedProductDelivery('restore') },
@@ -803,6 +828,58 @@ const cases = [
         assert.match(String(end?.error), /找不到锚点 "面板只放在左侧"/u);
       } finally { __testing_setInvokeAgent(null); }
     }, { designOnly: true, execute: true }) },
+  { name: '已发签普通请求写入后按原前像接回，关联只改与禁止修改收窄下次签发但保留产品比较', run: async () => {
+    for (const only of [true, false]) await withManagedCompact('完成设计和开发。跳过编译。单测只跑 src/a.test.js 和 src/b.test.js。明确排除真机。', async ({ root, manifest, run }) => {
+      const file = 'shared/catalog/value.data';
+      const runDir = path.resolve(root, manifest.report_dir);
+      write(root, 'src/a.test.js', 'exports.checkA = true;\n');
+      write(root, 'src/b.test.js', 'exports.checkB = true;\n');
+      const construction = require('../../scripts/utils/work-unit-construction') as typeof import('../../scripts/utils/work-unit-construction');
+      const real = construction.runWorkUnitConstruction;
+      const selections: Array<{ fixed: boolean | undefined; targets: readonly string[] | undefined }> = [];
+      Object.assign(construction, { runWorkUnitConstruction: (input: Parameters<typeof real>[0]) => {
+        selections.push({ fixed: input.testTargetsFixed, targets: input.testTargets });
+        return real(input);
+      } });
+      try {
+        const first = await run();
+        assert.deepEqual(selections.at(-1), { fixed: true, targets: ['src/a.test.js', 'src/b.test.js'] });
+        assert.equal(first.type, 'phase_execute_request');
+        const requestPath = (first.request as { path: string }).path;
+        const issued = readSessionExecution(runDir, requestPath)!;
+        assert.equal(issued.request.context.phase, 'work-unit-author');
+        assert.equal(workUnitWriteDisposition(issued.request.write_boundary!, file), 'observed');
+        write(root, file, '{"result":2}\n');
+        const native = path.join(root, '.claude-fixture', 'projects', 'test', `${sessionId}.jsonl`);
+        const origin = JSON.parse(fs.readFileSync(native, 'utf8'));
+        const userId = 'later-write-scope';
+        const text = `更正原请求 ${origin.uuid}。${only ? '只改 src/title.ts。' : `不要改 ${file}。`}单测只跑 src/b.test.js。`;
+        fs.appendFileSync(native, JSON.stringify({ ...origin, uuid: userId, message: { role: 'user', content: text } }) + '\n');
+        const details = JSON.stringify({ deliver: false });
+        write(runDir, path.posix.join(path.posix.dirname(issued.reference.path), 'agent-events.jsonl'),
+          JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fixture-scope-author' }) + '\n'
+          + JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fixture-scope-author', result: details }) + '\n');
+        fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase: 'work-unit-author',
+          invoke_id: issued.request.invoke_id, completion_observed: true, exit_code: 0 }) + '\n');
+        const handback = await run({ requestPath, report: { status: 'passed', phase: 'work-unit-author', details }, sessionRef: `${native}#${userId}` });
+        let next = handback.type === 'phase_execute_request' ? handback : await run({ sessionRef: `${native}#${userId}` });
+        if (next.type === 'phase_execute_request' && readSessionExecution(runDir, (next.request as { path: string }).path)?.request.context.phase === DESIGN_COMPARISON_PHASE) next = await run();
+        assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+        const narrowed = readSessionExecution(runDir, (next.request as { path: string }).path)!.request;
+        assert.equal(narrowed.context.phase, 'work-unit-author');
+        assert.deepEqual(selections.at(-1), { fixed: true, targets: ['src/b.test.js'] });
+        assert.equal(workUnitWriteDisposition(narrowed.write_boundary!, file), 'denied');
+        assert.equal(workUnitWriteDisposition(narrowed.write_boundary!, 'src/title.ts'), 'allowed');
+        assert.equal(workUnitWriteDisposition(narrowed.write_boundary!, 'src/other.ts'), only ? 'denied' : 'allowed');
+        assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), '{"result":2}\n');
+        const current = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
+        write(root, file, '{"result":1}\n');
+        assert.notEqual(captureWorkUnitCandidate(root, manifest.feature, manifest.run_id), current);
+        write(root, file, '{"result":2}\n');
+        assert.equal(captureWorkUnitCandidate(root, manifest.feature, manifest.run_id), current);
+      } finally { Object.assign(construction, { runWorkUnitConstruction: real }); }
+    }, { scopedSource: true });
+  } },
   { name: 'negative paths in a native request leave other product files writable and positive only paths still limit the author', run: async () => {
     for (const limited of [false, true]) await withManagedCompact(`完成设计和开发。不要改 src/value.js。${limited ? '只改 src/title.ts。' : ''}`,
       async ({ root, manifest, run }) => {
@@ -1206,6 +1283,9 @@ const cases = [
       const signed = JSON.parse(fs.readFileSync((next.request as { path: string }).path, 'utf8'));
       assert.equal(signed.context.phase, 'work-unit-author');
       assert(signed.write_boundary.domains.some((domain: { path: string; kind: string }) => domain.path === 'src/title.ts' && domain.kind === 'source'));
+      assert(workUnitMayWritePath(signed.write_boundary, 'src/title.ts'));
+      assert.notEqual(workUnitWriteDisposition(signed.write_boundary, 'shared/catalog/value.data'), 'denied');
+      assert(!signed.write_boundary.domains.some((domain: { path: string; userOnly?: boolean }) => domain.path === 'src/title.ts' && domain.userOnly));
       assert(events().every(event => event.type !== 'run_end' || event.status !== 'COMPLETED'));
       assert.equal(fs.existsSync(ticket), false);
     }, index === 0 ? { withoutIntent: true } : {}),

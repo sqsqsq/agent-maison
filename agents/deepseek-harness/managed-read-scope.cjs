@@ -207,8 +207,9 @@ async function apply(ctx) {
     if (!file) return false;
     const actual = physical(file);
     if (within(framework, actual)) return false;
-    if (!run || !within(run, actual)) return true;
     const boundary = authority?.boundary;
+    if (!run || !within(run, actual)) return !boundary?.executionRole ||
+      workUnitWriteDisposition(boundary, actual, authority.writeOptions, !fs.existsSync(actual)) !== 'denied';
     return boundary?.executionRole === 'author' &&
       boundary.domains?.some(domain => domain.match === 'exact' && path.relative(path.resolve(root, domain.path), actual) === '') &&
       workUnitMayWritePath(boundary, actual, authority.writeOptions, !fs.existsSync(actual));

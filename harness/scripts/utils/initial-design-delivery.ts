@@ -40,7 +40,7 @@ import { invocationCompleted } from './invocation-completion';
 import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { readCurrentDispositionInput } from './current-disposition-input';
-import { readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns } from './work-unit-completion';
+import { captureWorkUnitCandidateFacts, ordinaryRequestProduct, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, type WorkUnitCompletion } from './work-unit-completion';
 import type { IndependentDesignComparison } from './independent-request-observations';
 import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
@@ -1064,7 +1064,7 @@ function waitingToolCause(projectRoot: string, tool: WorkUnitToolObservation): W
 
 /** Human-readable view of the same terminal and tool records. The detailed answer stays in the original report. */
 export function readInitialDesignPresentation(projectRoot: string, feature: string, runId: string,
-  candidate?: string, runEvents?: readonly GoalRunEvent[]): InitialDesignPresentation | undefined {
+  candidate?: string, runEvents?: readonly GoalRunEvent[], candidateFacts?: ReturnType<typeof captureWorkUnitCandidateFacts>): InitialDesignPresentation | undefined {
   try {
     const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
     if (!isInitialDesignManifest(manifest)) return;
@@ -1101,8 +1101,11 @@ export function readInitialDesignPresentation(projectRoot: string, feature: stri
     // A tool refused before spawn still appears in the verifier's signed inputs. Reached tools use their own end facts.
     const tools = new Map<WorkUnitToolObservation['operation'], { tool: WorkUnitToolObservation; at: number }>();
     const ends = new Map<string, number>();
+    const facts = candidateFacts ?? (candidate && ordinaryRequestProduct(projectRoot, feature, runId)
+      && events.some(event => event.type === 'harness_end' && event.work_unit_tool_result)
+      ? captureWorkUnitCandidateFacts(projectRoot, feature, runId) : undefined);
     for (const [at, event] of events.entries()) {
-      if (candidate && event.type === 'harness_end' && event.candidate_sha256 === candidate && event.work_unit_tool_result) {
+      if (candidate && event.type === 'harness_end' && (event.candidate_sha256 === candidate || facts?.matchesToolEvent?.(event)) && event.work_unit_tool_result) {
         tools.set(event.work_unit_tool_result.operation, { tool: event.work_unit_tool_result, at });
         ends.set(event.work_unit_tool_result.invoke_id, at);
       }
@@ -1205,7 +1208,8 @@ export function writeInitialDesignGoalReport(projectRoot: string, runDir: string
     `# Goal 报告\n\n${lines.map(line => `- ${line.replace(/\n/g, ' ')}`).join('\n')}\n\n原始数据：[goal-report.json](goal-report.json)\n`);
   if (typeof record?.feature === 'string') {
     const { refreshRequirementHome } = require('./requirement-home') as typeof import('./requirement-home');
-    refreshRequirementHome(projectRoot, record.feature);
+    const disposition = (report as InitialDesignDeliveryProjection).current_disposition;
+    refreshRequirementHome(projectRoot, record.feature, disposition && 'workUnitResults' in disposition ? disposition as WorkUnitCompletion : undefined);
   }
 }
 
@@ -1262,9 +1266,9 @@ function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesign
 
 /** Root completion consumes the same design, CU and formal assembly facts as their own endpoints. */
 export function readInitialDesignCompletionDisposition(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest;
-  observation?: InitialDesignObservation }): CurrentDisposition {
+  observation?: InitialDesignObservation; currentCompletion?: WorkUnitCompletion }): CurrentDisposition {
   const writes = initialDesignWriteProblems(input.projectRoot, input.manifest);
-  const current = readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id);
+  const current = input.currentCompletion ?? readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id);
   if (current) return writes.length ? { ...current, ...resolveCurrentDisposition({ endpoint: 'request', phases: [],
     additionalProblems: [...writes, ...current.problems] }) } : current;
   const observed = input.observation ?? readInitialDesignDelivery(input);
@@ -1308,7 +1312,7 @@ export function readInitialDesignCompletionDisposition(input: { projectRoot: str
 }
 
 /** One original-request projection for status/monitor/assess; none of those consumers schedule work. */
-export function projectInitialDesignDelivery(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest }): InitialDesignDeliveryProjection {
+export function projectInitialDesignDelivery(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; currentCompletion?: WorkUnitCompletion }): InitialDesignDeliveryProjection {
   const { projectRoot } = input;
   const manifest = currentOriginalDelivery(projectRoot, input.manifest);
   const runDir = path.resolve(projectRoot, manifest.report_dir);

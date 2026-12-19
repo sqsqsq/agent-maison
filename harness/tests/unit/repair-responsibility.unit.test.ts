@@ -85,6 +85,14 @@ export function runAll(): UnitCaseResult[] {
       executionRole: 'verifier', currentPhase: 'review', target: { files: ['app/src/A.ts'] } });
     assert.equal(verifier.action, 'current');
     assert(verifier.reason.includes('当前工作单元作者'), 'diagnostic responsibility cannot give the observing verifier a product write grant');
+    const ordinary = { ...contracts, unrestrictedDelivery: { requirementsRoot: 'doc/features', currentRequirement: 'doc/features/f' },
+      immutableInputPaths: ['reference/original.json', 'shared/verified.json'] };
+    for (const [file, expected] of [['shared/value.data', 'current'], ['shared/verified.json', 'unavailable'],
+      ['reference/original.json', 'unavailable'], ['framework/runtime.ts', 'unavailable'], ['doc/features/other/note.md', 'unavailable']]) {
+      const recovery = resolveRepairResponsibility({ frameworkRoot: root, projectRoot: root, feature: 'f', workflow,
+        contracts: ordinary, executionScope: scope, currentPhase: 'review', target: { files: [file] } });
+      assert.equal(recovery.action, expected, file);
+    }
   });
   check('4c8 review recheck uses artifact responsibility while retaining its real independent findings', () => {
     const fixture = require('../utils/existing-goal-delivery-fixture') as typeof import('../utils/existing-goal-delivery-fixture');

@@ -545,7 +545,7 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   const { initialDesignRequestOptions } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const { workUnitToolDir, workUnitToolCurrent } = require('./work-unit-tools') as typeof import('./work-unit-tools');
   const { loadAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
-  const { captureWorkUnitCandidate, readCurrentWorkUnitTools } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+  const { captureWorkUnitCandidateFacts, readCurrentWorkUnitTools } = require('./work-unit-completion') as typeof import('./work-unit-completion');
   const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
   const origin = originalDeliveryForManifest(projectRoot, manifest);
   if (!origin || path.resolve(projectRoot, initialDesignRequestOptions(projectRoot, frameworkRoot, origin).requestFile) !== path.resolve(projectRoot, originFile)
@@ -558,9 +558,10 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
     && event.work_unit_evidence_tool === operation);
   const candidate = started?.candidate_sha256;
   const subject = started && 'work_unit_subject' in started ? started.work_unit_subject as ToolSubject : undefined;
+  const currentCandidate = captureWorkUnitCandidateFacts(projectRoot, feature, runId);
   if (!candidate || !subject?.origin_request || path.resolve(projectRoot, subject.origin_request) !== path.resolve(projectRoot, originFile)
     || events.some(event => event.type === 'harness_end' && event.invoke_id === invokeId)
-    || candidate !== captureWorkUnitCandidate(projectRoot, feature, runId)) {
+    || (currentCandidate.matchesToolEvent ? !currentCandidate.matchesToolEvent(started!) : candidate !== currentCandidate.sha256)) {
     throw new Error('本次专项工具启动原件、原请求或候选已失配。');
   }
   const { assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
@@ -582,7 +583,7 @@ export function readManagedVerificationTool(projectRoot: string, frameworkRoot: 
   }
   const normalize = (files: string[]) => [...new Set(files.map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, '受管专项文件')).split(path.sep).join('/')))].sort();
   const testingInputs = operation === 'testing' ? subject.execution_inputs?.sha256 : undefined;
-  const currentTools = observation ? readCurrentWorkUnitTools(projectRoot, feature, runId, events, candidate) : undefined;
+  const currentTools = observation || currentCandidate.ordinary ? readCurrentWorkUnitTools(projectRoot, feature, runId, events, currentCandidate.sha256, currentCandidate) : undefined;
   const currentCompile = [...events].reverse().find(event => event.type === 'harness_end' && (event.candidate_sha256 === candidate
     || currentTools?.some(tool => tool.invoke_id === event.invoke_id))
     && event.work_unit_tool_result?.operation === 'compile' && event.work_unit_tool_result.successful

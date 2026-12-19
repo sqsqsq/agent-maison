@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, enumerateFeatures } from '../../config';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
-import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
+import { GoalPhaseRuntime, __testing_setInvokeAgent, constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { blockerIssues, validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
@@ -15,6 +15,7 @@ import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-
 import { loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
 import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-run-control';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
+import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { readExecutionRequestOriginal } from '../../scripts/utils/session-execution-handoff';
 import { initialDesignRequestOptions, prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
 import { resolveRequestInputs } from '../../scripts/utils/capability-resolution';
@@ -23,7 +24,7 @@ import { checkRequestInputs, runExplicitRequest } from '../../scripts/utils/requ
 import { renderRequestDevicePlan } from '../../scripts/utils/derived-hylyre-plan';
 import { readBuiltCandidateInstallationGrant } from '../../scripts/utils/request-intake';
 import { namedStepReportDir } from '../../scripts/utils/standalone-report-dir';
-import { authorChanges, authorToolTargets, captureWorkUnitCandidate, releasedToolTargets } from '../../scripts/utils/work-unit-completion';
+import { authorChanges, authorToolTargets, captureWorkUnitCandidate, captureWorkUnitCandidateFacts, readCurrentWorkUnitTools, releasedToolTargets } from '../../scripts/utils/work-unit-completion';
 import { prepareWorkUnitSelection, runWorkUnitTool, workUnitToolCurrent, workUnitToolDir, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import type * as Construction from '../../scripts/utils/work-unit-construction';
 import { createBlueprintReviewDesignFixture } from '../fixtures/blueprint-review-design';
@@ -281,7 +282,7 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
     assert(report, result.detail);
     return JSON.parse(fs.readFileSync(path.join(f.root, report.path), 'utf8')).checks;
   };
-  return { generated, intermediate, debug, testFile, events, append, digest, candidate, tool, compileChecks };
+  return { generated, intermediate, debug, testFile, events, append, digest, candidate, tool, compileChecks, owner };
 }
 
 export function runAll() {
@@ -1167,6 +1168,172 @@ exports.runRequestTests = ctx => {
       append({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: invokeId, exit_code: 0 });
       await assert.rejects(asAuthor(() => command(reportDir.replace(/1$/, '2'))), /已交回/, 'a returned author cannot start its check');
     }, 'observed', native) })),
+    { name: '普通实现实际启动使用合法消费测试，层外改动保留并保护框架配置，末端按真实模块成组绑定', run: () => withDeviceTool(async f => {
+      const room = harAuthorRoom(f);
+      const design = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
+      for (const view of design.design_views) for (const node of [...view.nodes ?? [], ...view.runtime_data_flows ?? []]) {
+        delete node.use_cases;
+        const criterion = node.acceptance?.criteria?.find((item: { id: string }) => item.id === 'AC-2');
+        if (!criterion) delete node.contracts;
+        if (criterion) { criterion.ut_layer = 'unit'; criterion.ut_focus = '读取共享值'; delete criterion.device_focus; }
+        node.acceptance = criterion ? { criteria: [criterion] } : undefined;
+      }
+      refreshBlueprintFingerprints(design);
+      fs.writeFileSync(f.blueprintFile, YAML.stringify(design));
+      const { runDir, runId, feature } = f.initial;
+      const manifest = loadGoalRunManifestFromRun(f.root, runId, { feature });
+      const value = 'shared/catalog/value.data';
+      const reader = path.join(f.framework, 'profiles/hmos-app/harness/request-build-inputs.js');
+      f.write(path.relative(f.root, reader), "module.exports = require('./request-build-inputs.ts');\n");
+      delete require.cache[require.resolve(reader)];
+      f.write(value, '{"result":1}\n');
+      f.write(room.generated, room.debug);
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const read = observations.readIndependentRequestExpectations;
+      Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
+        initial_state: '读取前', action: '读取共享值', expected_result: '结果为2', close_condition: '实际读取结果为2' }],
+        sources: [{ source_ref: 'native:native#source-user', text: manifest.requirement!, sha256: 'sha256:' + createHash('sha256').update(manifest.requirement!).digest('hex') }],
+        interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }) });
+      const { workUnitWriteDisposition } = require('../../scripts/utils/repair-responsibility') as typeof import('../../scripts/utils/repair-responsibility');
+      const inputReader = require('../../scripts/utils/request-execution-inputs') as typeof import('../../scripts/utils/request-execution-inputs');
+      const { ordinaryWorkUnitToolTargets } = require('../../scripts/utils/work-unit-tools') as typeof import('../../scripts/utils/work-unit-tools');
+      const controller = new AbortController();
+      let authors = 0;
+      try {
+        assert.equal(inputReader.readRequestExecutionInputs(f.root, f.framework, 'ut', [value]), null);
+        assert(inputReader.readRequestExecutionInputs(f.root, f.framework, 'ut', [room.testFile]), 'registered consumer is a real execution input');
+        __testing_setInvokeAgent(async (launch, _cwd, options) => {
+          assert(!options?.readonlyInvocation);
+          const id = options?.extraEnv?.MAISON_GOAL_ATTEMPT;
+          assert(id);
+          options?.beforeSpawn?.();
+          const issued = readExecutionRequestOriginal(runDir, id)!;
+          const boundary = issued.request.write_boundary!;
+          assert.equal(workUnitWriteDisposition(boundary, 'framework.config.json'), 'denied');
+          assert.notEqual(workUnitWriteDisposition(boundary, 'build-profile.json5'), 'denied');
+          const reply = ++authors === 1 ? { tools: [{ operation: 'ut', test_targets: [room.testFile] }], deliver: false } : { deliver: false };
+          if (authors === 1) {
+            assert.notEqual(workUnitWriteDisposition(boundary, value), 'denied');
+            f.write(value, '{"result":2}\n');
+            const buildProfile = fs.readFileSync(path.join(f.root, 'build-profile.json5'), 'utf8');
+            f.write('build-profile.json5', buildProfile + '\n// ordinary build configuration change\n');
+          } else {
+            assert.match(launch.stdin ?? '', /共享|产品变化/);
+            assert((launch.stdin ?? '').includes(value), launch.stdin);
+            controller.abort();
+          }
+          const raw = [{ type: 'thread.started', thread_id: 'ordinary-launch-author' }, { type: 'item.completed', item: {
+            type: 'agent_message', text: JSON.stringify(reply) } }, { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          fs.writeFileSync(path.join(runDir, 'phases', 'work-unit-author', id, 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: launch.label, completion_observed: true, provider_session_id: 'ordinary-launch-author' };
+        });
+        const outcome = await new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(24_000)]) } })
+          .constructWorkUnit(manifest, f.root, f.framework, room.owner, room.append);
+        const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+        const start = events.find(event => event.type === 'harness_start' && event.phase === 'ut');
+        const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as import('../../scripts/utils/work-unit-tools').ToolSubject : undefined;
+        assert(subject, outcome.detail);
+        assert.deepEqual(subject.targets, [room.testFile]);
+        assert.deepEqual(subject.tests, [room.testFile]);
+        assert.equal(authors, 2);
+        assert(!events.some(event => event.type === 'phase_write_violation'));
+        assert(fs.readFileSync(path.join(f.root, 'build-profile.json5'), 'utf8').includes('ordinary build configuration change'));
+        const result = events.find(event => event.type === 'harness_end' && event.invoke_id === start?.invoke_id)?.work_unit_tool_result;
+        assert(result?.executed && result.successful, outcome.detail + '\n' + JSON.stringify(result));
+        assert(result.detail.includes(value));
+        const current = captureWorkUnitCandidate(f.root, feature, runId);
+        const config = fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8');
+        const binding = inputReader.readRequestExecutionInputs(f.root, f.framework, 'ut', [room.testFile])!.sha256;
+        f.write('framework.config.json', JSON.stringify({ ...JSON.parse(config), project_name: 'different control bytes' }));
+        clearFrameworkConfigCache();
+        assert.notEqual(captureWorkUnitCandidate(f.root, feature, runId), current);
+        assert.notEqual(inputReader.readRequestExecutionInputs(f.root, f.framework, 'ut', [room.testFile])?.sha256, binding);
+        f.write('framework.config.json', config);
+        clearFrameworkConfigCache();
+        assert.equal(captureWorkUnitCandidate(f.root, feature, runId), current);
+        // Force the fallback to include an unregistered path alongside many files in one real module.
+        f.write('src/unregistered/scratch.ets', 'export const scratch = true;\n');
+        for (let i = 0; i < 16; i++) f.write(`src/ledger/Launch${i}.ets`, `export const x${i} = ${i};\n`);
+        f.write('src/ledger/BadLaunch.ets', "import { outside } from '../../../../outside';\n");
+        const calls: string[][] = [];
+        const realRead = inputReader.readRequestExecutionInputs;
+        Object.assign(inputReader, { readRequestExecutionInputs: (...args: Parameters<typeof realRead>) => {
+          calls.push([...args[3]]); return realRead(...args);
+        } });
+        try {
+          const launch = ordinaryWorkUnitToolTargets(f.root, f.framework, { operation: 'compile' }, [value], ['src', 'build-profile.json5']);
+          assert(launch.includes('src/ledger/Launch15.ets'), JSON.stringify(launch));
+          assert(!launch.includes(value) && !launch.includes('src/unregistered/scratch.ets') && !launch.includes('src/ledger/BadLaunch.ets'));
+          assert(calls.length <= 9, `模块绑定读取 ${calls.length} 次`);
+        } finally { Object.assign(inputReader, { readRequestExecutionInputs: realRead }); }
+      } finally {
+        __testing_setInvokeAgent(null);
+        Object.assign(observations, { readIndependentRequestExpectations: read });
+      }
+    }, 'observed', '实现账目共享值。单测只跑 src/ledger/test/Ledger.test.ets。跳过编译。明确排除真机。') },
+    { name: '普通候选实际工具独立输入保留适用原件，未知产品改写使真实执行失效而报告刷新不重跑', run: () => withDeviceTool(async f => {
+      const room = harAuthorRoom(f);
+      const { runId, runDir, feature } = f.initial;
+      const value = 'shared/catalog/value.data';
+      const compileInput = `doc/features/${feature}/compile-input.txt`;
+      const utInput = `doc/features/${feature}/ut-input.txt`;
+      const note = `doc/features/${feature}/notes.md`;
+      f.write(value, '{"result":2}\n');
+      f.write(compileInput, 'compile scope\n');
+      f.write(utInput, 'ut scope\n');
+      f.write(note, 'work notes\n');
+      f.write(room.generated, room.debug);
+      const boundary = { projectRoot: f.root, feature, protectedRoots: [], phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+        executionRole: 'author' as const, domains: constructionAuthorDomains(f.root, 'work-unit-author', ['src/ledger'], ['src/ledger'], []) };
+      const snapshotOptions = { wholeProject: true, strictRead: true };
+      const pre = capturePhaseInvocationSnapshot(boundary, snapshotOptions);
+      const phase = 'work-unit-author', invokeId = 'ordinary-author';
+      const requestFile = `phases/${phase}/${invokeId}/request-e1.json`;
+      const bytes = JSON.stringify({ invoke_id: invokeId, context: { phase, feature, runId, runDir, projectRoot: f.root },
+        write_boundary: boundary, snapshot_options: snapshotOptions, pre_snapshot: pre });
+      f.write(path.relative(f.root, path.join(runDir, requestFile)), bytes);
+      room.append({ type: 'agent_invoke_start', phase, invoke_id: invokeId, handoff_request: { path: requestFile, sha256: createHash('sha256').update(bytes).digest('hex') } });
+      const candidate = () => captureWorkUnitCandidateFacts(f.root, feature, runId);
+      assert(candidate().ordinary);
+      const tool = (operation: 'compile' | 'ut', invokeId: string, inputs: string[]) => {
+        const facts = captureWorkUnitCandidateFacts(f.root, feature, runId, inputs);
+        return runWorkUnitTool({ projectRoot: f.root, frameworkRoot: f.framework, runId, feature, runDir, originRequest: f.designRequest,
+          targets: [target], allowed: [operation], candidate: facts.toolFingerprint!(inputs), candidateInputs: inputs, invokeId,
+          tool: operation === 'ut' ? { operation, test_targets: [room.testFile] } : { operation }, history: () => room.events, emit: room.append });
+      };
+      const current = () => { const facts = candidate(); return readCurrentWorkUnitTools(f.root, feature, runId, room.events, facts.sha256, facts).map(item => item.invoke_id); };
+      const calls = () => room.events.filter(event => event.type === 'harness_start').length;
+      const compiled = await tool('compile', 'compile-stable', [compileInput]);
+      assert(compiled.executed && compiled.successful, compiled.detail);
+      const utInputs = [utInput, room.testFile];
+      const oldEdits = process.env.MAISON_FIXTURE_UT_EDITS;
+      try {
+        process.env.MAISON_FIXTURE_UT_EDITS = note;
+        const checked = await tool('ut', 'ut-stable', utInputs);
+        assert(checked.executed && checked.successful, checked.detail);
+        const valid = candidate().sha256;
+        const before = calls();
+        assert.equal((await tool('ut', 'ut-stable', utInputs)).invoke_id, checked.invoke_id);
+        assert.equal(calls(), before);
+        assert.equal(candidate().sha256, valid);
+        assert.deepEqual(current(), [compiled.invoke_id, checked.invoke_id]);
+        f.write(utInput, 'new ut scope\n');
+        assert.deepEqual(current(), [compiled.invoke_id]);
+        f.write(utInput, 'ut scope\n');
+        assert.deepEqual(current(), [compiled.invoke_id, checked.invoke_id]);
+        f.write(utInput, 'another explicitly selected input version\n');
+        process.env.MAISON_FIXTURE_UT_EDITS = value;
+        const changed = await tool('ut', 'ut-modifies-input', utInputs);
+        assert.equal(changed.successful, false, changed.detail);
+        assert.match(changed.detail, /实际检查前后候选不一致/);
+        assert.equal(changed.binding, undefined);
+        assert.notEqual(candidate().sha256, valid);
+        assert.deepEqual(current(), []);
+      } finally {
+        if (oldEdits === undefined) delete process.env.MAISON_FIXTURE_UT_EDITS;
+        else process.env.MAISON_FIXTURE_UT_EDITS = oldEdits;
+      }
+    }, 'observed', undefined, false, ['coding', 'ut']) },
     { name: '0dad87e7 build state the author left behind is neither a candidate byte nor a tool target; the UT build that rewrites it still reports', run: () => withDeviceTool(async f => {
       // Real shape: the author's debug build generated the module's build profile (run e28ffd) and its self-check UT left the
       // ignored UT intermediates (next real run's first accepted return); both were owned writes of an accepted return.

@@ -10,7 +10,7 @@ import { tryParseCuFeatureId } from './feature-identity';
 import { deriveChangeUnitFeatureId } from './change-unit-path';
 import { findLastRunEnd, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import type { CheckResult } from './types';
-import type { WorkUnitCompletion } from './work-unit-completion';
+import type { WorkUnitCompletion, captureWorkUnitCandidateFacts } from './work-unit-completion';
 import type { WorkUnitToolObservation } from './work-unit-tools';
 
 const STEPS = ['compile', 'ut', 'testing', 'review'] as const;
@@ -208,16 +208,21 @@ function describeRun(home: string, run: RunFacts) {
     failure: failure?.summary ? `${cell(failure.summary)}${original}` : '', link };
 }
 
-function toolSummary(projectRoot: string, executions: Execution[], completion?: WorkUnitCompletion, detailedGaps = true): string[] {
+function toolSummary(projectRoot: string, feature: string, executions: Execution[], completion?: WorkUnitCompletion, detailedGaps = true,
+  run?: RunFacts, candidateFacts?: ReturnType<typeof captureWorkUnitCandidateFacts>): string[] {
   const { workUnitToolCurrent } = require('./work-unit-tools') as typeof import('./work-unit-tools');
   const frameworkRoot = resolveProbeFrameworkRoot(projectRoot);
+  const { readCurrentWorkUnitTools, ordinaryRequestProduct } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+  const currentIds = completion?.candidateSha256 && run?.id === completion.runId && executions.some(item => item.tool)
+    && ordinaryRequestProduct(projectRoot, feature, completion.runId)
+    ? new Set(readCurrentWorkUnitTools(projectRoot, feature, completion.runId, run.events, completion.candidateSha256, candidateFacts).map(item => item.invoke_id)) : undefined;
   const names: Record<string, string> = { compile: '编译', ut: 'UT', testing: '真机' };
   return Object.entries(names).flatMap(([step, label]) => {
     const records = executions.filter(item => item.step === step)
       .sort((left, right) => (right.issuedAt ?? '').localeCompare(left.issuedAt ?? '') || right.name.localeCompare(left.name));
-    const sameCandidate = records.filter(item => !!completion?.candidateSha256 && item.candidate === completion.candidateSha256
+    const sameCandidate = records.filter(item => !!completion?.candidateSha256 && (item.candidate === completion.candidateSha256 || !!item.tool && currentIds?.has(item.tool.invoke_id))
       && item.runId === completion.runId);
-    const current = sameCandidate.find(item => !!item.tool?.executed && workUnitToolCurrent(projectRoot, frameworkRoot, item.tool));
+    const current = sameCandidate.find(item => !!item.tool?.executed && (currentIds ? currentIds.has(item.tool.invoke_id) : workUnitToolCurrent(projectRoot, frameworkRoot, item.tool)));
     const recent = current ?? records.find(item => item.tool?.executed || item.mode === '具名' && item.executed === '是');
     const lastAttempt = sameCandidate[0];
     if (!recent && !lastAttempt && !completion?.candidateSha256) return [];
@@ -228,7 +233,8 @@ function toolSummary(projectRoot: string, executions: Execution[], completion?: 
   });
 }
 
-export function renderRequirementHome(projectRoot: string, feature: string): string {
+export function renderRequirementHome(projectRoot: string, feature: string, currentCompletion?: WorkUnitCompletion,
+  candidateFacts?: ReturnType<typeof captureWorkUnitCandidateFacts>): string {
   const root = tryParseCuFeatureId(feature)?.blueprintId ?? feature;
   const home = requirementHomePath(projectRoot, root);
   const runs = goalRuns(projectRoot, root);
@@ -242,7 +248,7 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
   });
   const views = units(projectRoot, root).map(unit => {
     const unitRuns = unit.feature === root ? runs : goalRuns(projectRoot, unit.feature);
-    const conclusion = readConclusion(projectRoot, unit.feature);
+    const conclusion = currentCompletion && unit.feature === feature ? { completion: currentCompletion } : readConclusion(projectRoot, unit.feature);
     const current = unitRuns.find(run => run.id === conclusion.completion?.runId) ?? unitRuns.at(-1);
     const executions = STEPS.flatMap(step => {
       const base = featurePhaseReportsDir(projectRoot, unit.feature, step);
@@ -254,7 +260,7 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
   const status = overall.current && describeRun(home, overall.current);
   const completion = overall.conclusion.completion;
   const { readInitialDesignPresentation } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
-  const presentation = overall.current && readInitialDesignPresentation(projectRoot, root, overall.current.id, completion?.candidateSha256, overall.current.events);
+  const presentation = overall.current && readInitialDesignPresentation(projectRoot, root, overall.current.id, completion?.candidateSha256, overall.current.events, candidateFacts);
   const verification = presentation?.verification === true;
   const wait = presentation?.wait;
   const operations = homeLink(home, path.join(resolveProbeFrameworkRoot(projectRoot), 'skills/reference/goal-mode-operations.md')) + '#停机后继续';
@@ -283,7 +289,7 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
     ...(conflict ? [`- ${cell(conflict.detail)}`] : []),
     ...(defect ? [`- 原施工作者可补通读发现的问题 · ${cell(defect.location)} [关闭条件](#独立结论)`] : []),
     ...(repair ? [`- 原施工作者可补「${cell(repair.expectation.expected_result).slice(0, 120)}」 [当前反例与关闭条件](#独立结论)`] : []),
-    ...toolSummary(projectRoot, overall.executions, completion, !wait),
+    ...toolSummary(projectRoot, root, overall.executions, completion, !wait, overall.current, candidateFacts),
     ...(children.length ? [`- 变更单元 · ${children.map(unit => `[${unit.label}](#${unit.label.toLowerCase().replace(/\s+/g, '-')})`).join(' · ')}`] : []),
     ...(design ? ['', design] : []), '',
     ...(independent.length ? ['## 独立结论', '', ...independent, ''] : []),
@@ -292,7 +298,8 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
 }
 
 /** Rebuild after a result lands. A failed projection never stops the caller. */
-export function refreshRequirementHome(projectRoot: string, feature: string | undefined): string | undefined {
+export function refreshRequirementHome(projectRoot: string, feature: string | undefined, currentCompletion?: WorkUnitCompletion,
+  candidateFacts?: ReturnType<typeof captureWorkUnitCandidateFacts>): string | undefined {
   if (!feature || feature === '_adhoc' || feature.startsWith('_')) return;
   try {
     const root = tryParseCuFeatureId(feature)?.blueprintId ?? feature;
@@ -300,7 +307,7 @@ export function refreshRequirementHome(projectRoot: string, feature: string | un
     const home = requirementHomePath(projectRoot, root);
     // A projection, not candidate input or a signed original; a stray edit is simply rebuilt over.
     const temporary = `${home}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, renderRequirementHome(projectRoot, root), 'utf8');
+    fs.writeFileSync(temporary, renderRequirementHome(projectRoot, root, feature === root ? currentCompletion : undefined, feature === root ? candidateFacts : undefined), 'utf8');
     fs.renameSync(temporary, home);
     return home;
   } catch { return undefined; }

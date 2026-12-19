@@ -28,7 +28,7 @@ import { constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
 import { namedRequestPaths } from '../../scripts/utils/request-intake';
 import { currentWorkUnitFiles, issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, workUnitUtExecutedFiles, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { authorCandidateChanged, authorChanges, authorToolTargets, captureWorkUnitCandidate, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { authorCandidateChanged, authorChanges, authorToolTargets, captureWorkUnitCandidate, captureWorkUnitCandidateFacts, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
 import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
@@ -71,7 +71,7 @@ function issuedAuthor(unit: ReturnType<typeof run>, id: string, targets: string[
       source: CONSTRUCTION_PRODUCT_DOMAIN_SOURCE })), ...otherDomains] };
   const requestPath = `phases/${phase}/${id}/request-e1.json`;
   const bytes = JSON.stringify({ invoke_id: id, context: { ...extraContext, phase, feature: unit.feature, runId, runDir: unit.dir,
-    projectRoot: unit.root }, write_boundary, pre_snapshot: capturePhaseInvocationSnapshot(write_boundary, { wholeProject: true }) });
+    projectRoot: unit.root }, write_boundary, snapshot_options: { wholeProject: true }, pre_snapshot: capturePhaseInvocationSnapshot(write_boundary, { wholeProject: true }) });
   const file = path.join(unit.dir, requestPath);
   write(file, bytes);
   unit.emit({ type: 'agent_invoke_start', phase, invoke_id: id, handoff_request: { path: requestPath, sha256: digest(bytes) } });
@@ -456,6 +456,40 @@ const cases = [{
       assert.notEqual(candidate(), missing);
       fs.unlinkSync(path.join(root, 'new.py'));
       assert.equal(candidate(), missing);
+    });
+  },
+}, {
+  name: '普通施工未绑定窗口仍比较真实文件，只有同次完成的原生写操作证明作者修正',
+  body() {
+    room([EXPECTED], root => {
+      const unit = run(root, 'ordinary-unbound', 'root-1');
+      const { initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+      const { prepareDesignRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
+      const manifest = loadGoalRunManifestFromRun(root, unit.runId, { feature: unit.feature }) as import('../../scripts/utils/goal-manifest').InitialDesignGoalManifest;
+      prepareDesignRequest(initialDesignRequestOptions(root, resolveProbeFrameworkRoot(root), manifest));
+      const file = 'src/index.ets';
+      const before = captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      issuedAuthor(unit, 'unbound-author', [file], [], unit.runId, { adapter: 'codex' });
+      write(path.join(root, file), 'export const changed = true;\n');
+      unit.emit({ type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'unbound-author', owned: [], observations: [
+        { path: file, how: 'modified', owner: 'work-unit-author', roles: [{ kind: 'source' }], window: 'unverified', disposition: 'unattributed' },
+      ] });
+      unit.emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'unbound-author', status: 'passed', exit_code: 0, completion_observed: true });
+      const facts = captureWorkUnitCandidateFacts(root, unit.feature, unit.runId);
+      assert.notEqual(facts.sha256, before);
+      assert(facts.changesSince?.(0).some(change => change.path === file));
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'unbound-author', before), false);
+      const issued = issuedAuthor(unit, 'unbound-native-author', [file], [], unit.runId, { adapter: 'codex' });
+      write(path.join(root, file), 'export const changed = 2;\n');
+      const stream = path.join(path.dirname(issued.file), 'agent-events.jsonl');
+      write(stream, JSON.stringify({ type: 'item.completed', item: { type: 'file_change', status: 'completed', changes: [{ path: file }] } }) + '\n');
+      unit.emit({ type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'unbound-native-author', owned: [], observations: [
+        { path: file, how: 'modified', owner: 'work-unit-author', roles: [{ kind: 'source' }], window: 'unverified', disposition: 'unattributed' },
+      ] });
+      unit.emit({ type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'unbound-native-author', status: 'passed', exit_code: 0, completion_observed: true });
+      assert.equal(authorCandidateChanged(root, unit.feature, unit.runId, 'unbound-native-author', facts.sha256), true);
+      assert.notEqual(captureWorkUnitCandidate(root, unit.feature, unit.runId), facts.sha256);
+      assert.deepEqual(loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')).filter(event => event.type === 'phase_write_observed').map(event => 'owned' in event ? event.owned : undefined), [[], []]);
     });
   },
 }, {
@@ -1689,6 +1723,7 @@ async function verifierRound(replies: string[], author = false, files: Record<st
   toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string, candidate: string,
     explicitSelection?: boolean) => WorkUnitToolObservation | undefined;
   promises?: { items: WorkUnitExpectation[]; sourceText: string };
+  ordinaryCandidate?: boolean;
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-work-unit-verifier-')));
   const reader = OBSERVATIONS.readIndependentRequestExpectations;
@@ -1704,6 +1739,12 @@ async function verifierRound(replies: string[], author = false, files: Record<st
     write(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'module', srcPath: './src' }] }));
     for (const [file, content] of Object.entries(files)) write(path.join(root, file), content);
     const unit = run(root, 'demo-feature', 'root-1');
+    if (options.ordinaryCandidate) {
+      const { initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+      const { prepareDesignRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
+      const manifest = loadGoalRunManifestFromRun(root, unit.runId, { feature: unit.feature }) as import('../../scripts/utils/goal-manifest').InitialDesignGoalManifest;
+      prepareDesignRequest(initialDesignRequestOptions(root, resolveProbeFrameworkRoot(root), manifest));
+    }
     const ledger = path.join(unit.dir, 'events.jsonl');
     const calls: Array<{ label: string; prompt: string; session?: string; material?: unknown }> = [];
     const ran: WorkUnitToolOperation[] = [];
@@ -1934,6 +1975,109 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const received = round.calls[2].material as { candidate_sha256: string; self_checks: WorkUnitToolObservation[] };
     assert.notEqual(received.candidate_sha256, previous.candidate_sha256);
     assert.deepEqual(received.self_checks.map(tool => tool.invoke_id), [round.executions[1]]);
+  },
+}, {
+  name: '反复由工具改写未知产品输入时保留真实反馈并沿既有无进展出口停止',
+  async body() {
+    const value = 'shared/catalog/value.data';
+    const test = 'src/example/record.test.ts';
+    const selected = JSON.stringify({ tools: [{ operation: 'ut', test_targets: [test] }], deliver: false });
+    let executions = 0;
+    const round = await verifierRound(Array(6).fill(selected), true, { [value]: '0\n', [test]: 'export const check = true;\n' }, {
+      ordinaryCandidate: true, promises: { items: [EXPECTED], sourceText: '核对实际结果。' },
+      construction: { requestedTools: [], allowedTools: ['ut'], managedExecutionOnly: true },
+      authorTargets: { 1: ['src/index.ets'], 2: ['src/index.ets'], 3: ['src/index.ets'], 4: ['src/index.ets'] },
+      toolResult(unit, _tool, id) {
+        write(path.join(unit.root, value), `${++executions}\n`);
+        const file = `doc/features/${unit.feature}/ut/reports/${unit.runId}-${id}/script-report.json`;
+        const bytes = JSON.stringify({ checks: [{ id: 'request_ut_native', status: 'PASS', details: 'same execution' }] });
+        write(path.join(unit.root, file), bytes);
+        return { operation: 'ut', invoke_id: id, successful: false, executed: false, evidence: [{ path: file, sha256: digest(bytes) }],
+          detail: `原件 ${file}；实际检查前后候选不一致，原件不能证明落盘版本。涉及 ${value}` };
+      },
+    });
+    assert.equal(round.outcome.status, 'wait', round.outcome.detail);
+    assert.equal(round.outcome.noProgress, true, round.outcome.detail);
+    assert.equal(executions, 3);
+    const authors = round.calls.filter(call => call.label === 'work-unit-author');
+    assert(authors[1].prompt.includes(value));
+    assert.deepEqual(authors.map(call => (call.material as { no_progress: number }).no_progress), [0, 0, 1]);
+  },
+}, {
+  name: '同批多工具及自动编译前置漂移不会重复清零无进展，真实新执行和作者修复仍可继续',
+  async body() {
+    const value = 'shared/catalog/value.data';
+    const test = 'src/example/record.test.ts';
+    for (const scenario of ['last', 'compile-prerequisite', 'two-tools', 'once', 'resolved-after-repeat', 'author-repair'] as const) {
+      const automatic = scenario === 'compile-prerequisite';
+      const selection = automatic ? [{ operation: 'testing', device_plan: [deviceCase('TC-1')] }]
+        : [{ operation: 'compile' }, { operation: 'ut', test_targets: [test] }];
+      const selected = JSON.stringify({ tools: selection, deliver: false });
+      let compiles = 0, actualUt = 0, blocked = 0, lastDrift = false;
+      const stableAfter = scenario === 'once' ? 1 : scenario === 'resolved-after-repeat' ? 2 : undefined;
+      const replies = stableAfter !== undefined ? [...Array(stableAfter + 1).fill(selected), ...Array(3).fill('{"deliver":false}')] : Array(8).fill(selected);
+      const round = await verifierRound(replies, true, { [value]: '0\n', [test]: 'export const check = true;\n' }, {
+        ordinaryCandidate: true, promises: { items: [EXPECTED], sourceText: '核对实际结果。' },
+        construction: { requestedTools: [], allowedTools: automatic ? ['compile', 'testing'] : ['compile', 'ut'],
+          authorTestingNeedsCompile: automatic, managedExecutionOnly: true },
+        authorTargets: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [i + 1, ['src/index.ets']])),
+        ...(scenario === 'author-repair' ? { authorWrites: { 3: { 'src/index.ets': 'export const target = "Repair";\n' } } } : {}),
+        toolResult(unit, tool, id) {
+          if (tool.operation === 'compile') {
+            compiles++;
+            assert(compiles <= (scenario === 'author-repair' ? 6 : 4), `${scenario}: 无新事实仍派发第 ${compiles} 批`);
+            lastDrift = scenario !== 'last' && (stableAfter === undefined || compiles <= stableAfter);
+            if (lastDrift) {
+              write(path.join(unit.root, value), `${compiles}\n`);
+              const file = `doc/features/${unit.feature}/compile/reports/${unit.runId}-${id}/compile-report.json`;
+              const bytes = JSON.stringify({ checks: [] });
+              write(path.join(unit.root, file), bytes);
+              return { operation: 'compile', invoke_id: id, successful: false, executed: false, evidence: [{ path: file, sha256: digest(bytes) }],
+                detail: `原件 ${file}；实际检查前后候选不一致，原件不能证明落盘版本。涉及 ${value}` };
+            }
+            return { operation: 'compile', invoke_id: id, successful: true, executed: true, evidence: [], detail: '实际编译通过' };
+          }
+          assert.equal(tool.operation, 'ut');
+          if (scenario === 'last') {
+            actualUt++;
+            write(path.join(unit.root, value), `${actualUt}\n`);
+            const file = `doc/features/${unit.feature}/ut/reports/${unit.runId}-${id}/script-report.json`;
+            const bytes = JSON.stringify({ checks: [{ id: 'request_ut_native', status: 'PASS', details: 'same execution' }] });
+            write(path.join(unit.root, file), bytes);
+            return { operation: 'ut', invoke_id: id, successful: false, executed: false, evidence: [{ path: file, sha256: digest(bytes) }],
+              detail: `原件 ${file}；实际检查前后候选不一致，原件不能证明落盘版本。涉及 ${value}` };
+          }
+          if (lastDrift) {
+            blocked++;
+            return { operation: 'ut', invoke_id: id, successful: false, executed: false, evidence: [],
+              detail: '前一操作改动了当前候选，请依据实际变化重新选择尚需核验的操作。' };
+          }
+          actualUt++;
+          return { operation: 'ut', invoke_id: id, successful: true, executed: true, evidence: [], detail: '真实执行选中单测通过' };
+        },
+      });
+      assert.equal(round.outcome.status, 'wait', scenario);
+      assert.equal(round.outcome.noProgress, true, `${scenario}: ${round.outcome.detail}`);
+      const authors = round.calls.filter(call => call.label === 'work-unit-author');
+      assert(authors[1].prompt.includes(value), scenario);
+      const progress = authors.map(call => (call.material as { no_progress: number }).no_progress);
+      if (stableAfter !== undefined) {
+        assert.equal(actualUt, 1);
+        assert.equal(compiles, stableAfter + 1);
+        assert.equal(progress[stableAfter + 1], 0);
+        assert(authors[stableAfter + 1].prompt.includes('真实执行选中单测通过'));
+      } else if (scenario === 'author-repair') {
+        assert.equal(progress[2], 1);
+        assert.equal(progress[3], 0);
+        assert.equal(compiles, 5);
+      } else {
+        assert.equal(compiles, 3, scenario);
+        assert.deepEqual(progress, [0, 0, 1], scenario);
+        if (scenario === 'last') assert.equal(actualUt, 3);
+        else if (!automatic) assert.equal(blocked, 3);
+        else assert.deepEqual(round.ran.map(tool => tool.operation), ['compile', 'compile', 'compile']);
+      }
+    }
   },
 }, {
   name: 'an explicit UT retry returns its own observation and repeated errors use the normal author no-progress exit',

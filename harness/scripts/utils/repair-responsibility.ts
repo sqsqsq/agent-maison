@@ -25,6 +25,7 @@ import {
 import type { FeatureTrack } from './runtime-policy';
 import { resolveModulePathPrefixes, resolveImplementationScope, projectImplementationModules } from './diff-scope';
 import { parseScope } from './scope-parser';
+import { isInsideProjectRoot } from './project-relative-path';
 import {
   loadArtifactInventory,
   loadFeatureContracts,
@@ -711,9 +712,11 @@ export function resolveRepairResponsibility(input: RepairResponsibilityContext &
       domains: workUnitWriteDomains(context.contracts.domains, context.executionScope) };
     const unitWritable = !!boundary && !!context.projectRoot && !!context.feature
       && path.resolve(boundary.projectRoot) === path.resolve(context.projectRoot) && boundary.feature === context.feature
-      && boundary.domains.some(domain => workUnitMayWritePath(boundary, domain.path));
+      && (!!boundary.unrestrictedDelivery || boundary.domains.some(domain => workUnitMayWritePath(boundary, domain.path)));
     const verifiedObject = !target.files?.length && currentObject?.action === 'repair' && unitWritable;
-    if (!boundary || !(target.files?.length ? target.files.every(file => workUnitMayWritePath(boundary, file)) : verifiedObject)) {
+    if (!boundary || !(target.files?.length ? target.files.every(file => workUnitMayWritePath(boundary, file) || (!!boundary.unrestrictedDelivery
+        && !isInsideProjectRoot(path.resolve(boundary.projectRoot, boundary.unrestrictedDelivery.requirementsRoot), path.resolve(boundary.projectRoot, file))
+        && workUnitWriteDisposition(boundary, file) === 'observed')) : verifiedObject)) {
       return result('unavailable', '修复对象不在当前工作单元写权内，或属于原输入、共享发布、框架或正式核验结果');
     }
     if (verifiedObject) return result('current', '当前工作单元作者按同一当前处置调查已核实业务对象；源码定位后仍须遵守原写界，证据路径不授予写权');

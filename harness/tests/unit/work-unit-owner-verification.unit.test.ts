@@ -310,7 +310,8 @@ export function runAll() {
       assert.match(calls[3].prompt, /本次签发范围为整单，原承诺编号 0、1。最终判词按本次签发编号逐项交回/);
       assert.match(calls[3].prompt, /待补证或复核的原编号 1。/);
       assert.match(calls[3].prompt, /已有当前候选判词 0（满足）。结论仍成立时可沿用有效原件，仍按原编号交回结论。有异议或新事实时按本次依据复核。/);
-      assert.match(calls[3].prompt, /代码通读.*本轮没有新的作者改动/);
+      assert.match(calls[3].prompt, /代码通读.*本轮没有新的产品变化/);
+      assert.deepEqual(calls[3].material.review_files, []);
       assert([calls[1], calls[2], calls[3]].every(call => call.prompt.includes(observations.interpretationGuidance)));
       const returned = calls[2].material.feedback as WorkUnitEvidenceResult[];
       assert.deepEqual(returned.map(row => row.status), ['satisfied', 'missing_evidence']);

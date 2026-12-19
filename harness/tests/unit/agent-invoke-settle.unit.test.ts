@@ -291,7 +291,7 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
       const { prepareInitialDesignRun, initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
       const { prepareDesignRequest, prepareAutomaticRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
       const { loadAuthoritativeEvents } = require('../../scripts/utils/goal-runner-phase') as typeof import('../../scripts/utils/goal-runner-phase');
-      const { readExecutionRequestOriginal } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
+      const { capturePhaseBinding, readExecutionRequestOriginal } = require('../../scripts/utils/session-execution-handoff') as typeof import('../../scripts/utils/session-execution-handoff');
       const { workUnitMayWritePath } = require('../../scripts/utils/repair-responsibility') as typeof import('../../scripts/utils/repair-responsibility');
       const f = settlementProject();
       const priorNativeHome = process.env.CLAUDE_CONFIG_DIR;
@@ -345,6 +345,14 @@ process.exit(v==='empty-zero'||v==='authentication'||v==='quota'?0:1);`);
           options!.beforeSpawn?.();
           const issued = readExecutionRequestOriginal(runDir, invokeId, history());
           const boundary = issued?.request.write_boundary;
+          // The substituted native launch has no child PID callback. Commit its actual pre-write binding
+          // exactly as the process adapter does, so ownership is proved by the fixture's real window.
+          assert(!!issued, 'the original signed request is available at bind time');
+          const binding = capturePhaseBinding(runDir, issued!);
+          const owner = issued!.request.context.owner;
+          assert(!!binding, 'binding captures the original pre-write bytes');
+          fs.appendFileSync(ledger, JSON.stringify({ type: 'agent_process_bound', run_id: manifest.run_id, phase: 'work-unit-author',
+            invoke_id: invokeId, owner_id: owner.owner_id, owner_epoch: owner.epoch, binding_snapshot: binding, ts: new Date().toISOString() }) + '\n');
           assert(!!boundary && workUnitMayWritePath(boundary, testFile) && workUnitMayWritePath(boundary, source),
             'the active author owns only the explicitly granted construction and test files: ' + JSON.stringify(boundary?.domains));
           assert(!workUnitMayWritePath(boundary!, readOnlyTest) && !workUnitMayWritePath(boundary!, requirementSource), 'an existing test target and original source stay read-only');

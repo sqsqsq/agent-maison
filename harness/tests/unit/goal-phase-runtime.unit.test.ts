@@ -1211,6 +1211,7 @@ const cases: Case[] = [                      {
     run: () => {
       const base = { unit: false, original: true, verifyOnly: false, phases: [] as string[], intake: { control: {} } };
       assert(releasesProductLayer(base), 'an unnamed single result writes the product layer');
+      assert(releasesProductLayer({ ...base, intake: { control: {}, targets: ['src/a.ets'] } }), 'a product location mentioned in the request does not limit ordinary writes');
       assert(releasesProductLayer({ ...base, phases: ['coding', 'ut'] }), 'requested coding with its checks still writes the product layer');
       const kept: Array<[string, Parameters<typeof releasesProductLayer>[0]]> = [
         ['a CU', { ...base, unit: true }],
@@ -1220,7 +1221,6 @@ const cases: Case[] = [                      {
         ['design only', { ...base, intake: { control: {}, design_intent: { design_only: true } } }],
         ['an exempt request', { ...base, intake: { control: { exempt: true } } }],
         ['named files', { ...base, intake: { control: {}, explicit_targets: ['src/a.ets'] } }],
-        ['named targets', { ...base, intake: { control: {}, targets: ['src/a.ets'] } }],
       ];
       for (const [why, input] of kept) assert(!releasesProductLayer(input), `${why} keeps the original boundary`);
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'released-write-')));
@@ -1252,27 +1252,50 @@ const cases: Case[] = [                      {
     // publication plan; its verified single result used to stop for a human at the archive closeout.
     name: '0dad87e7 a verified single result completes without an archive closeout unless the accepted user asked to publish',
     run: async () => {
-      const manifest = { feature: 'demo', run_id: 'run-1', report_dir: 'doc/features/demo/goal-runs/run-1' } as InitialDesignGoalManifest;
-      const deliver = async (plan: { mode: string } | undefined) => {
-        const runtime = new GoalPhaseRuntime({}) as unknown as {
-          constructWorkUnit: () => Promise<{ status: string; detail: string }>;
-          continueRequestConstruction: (...args: unknown[]) => Promise<unknown>;
-        };
-        runtime.constructWorkUnit = async () => ({ status: 'complete', detail: 'every expectation satisfied on the current candidate' });
-        const events: Array<Record<string, unknown>> = [];
-        let archives = 0;
-        const result = await runtime.continueRequestConstruction(manifest, '/project', '/project/framework', {}, {}, undefined,
-          (event: Record<string, unknown>) => { events.push(event); return undefined; }, () => 9,
-          closeoutPublication(plan, async () => { archives++; return 2; }));
-        return { result, archives, end: events.find(event => event.type === 'run_end') };
+      const { runWorkUnitFixture, recordFixtureTool } = require('../utils/work-unit-tool-fixture') as typeof import('../utils/work-unit-tool-fixture');
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const deliver = async (plan: { mode: string } | undefined, changeBeforeFinish = false) => {
+        const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'verified-archive-closeout-')));
+        try {
+          const file = 'src/demo/value.ts';
+          fs.mkdirSync(path.dirname(path.join(projectRoot, file)), { recursive: true });
+          fs.writeFileSync(path.join(projectRoot, file), 'export const value = 2;\n');
+          fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Archive closeout',
+            project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+          clearFrameworkConfigCache();
+          const unit = runWorkUnitFixture(projectRoot, 'demo', 'run-1', undefined, false);
+          unit.emit({ type: 'work_unit_start', phase: 'work-unit-author', completion_target: 'direct', required_operations: ['compile'] });
+          recordFixtureTool(unit, 'verified-compile', 'compile', 'current compile passed', true, [file]);
+          const manifest = JSON.parse(fs.readFileSync(path.join(unit.dir, 'manifest.json'), 'utf8')) as InitialDesignGoalManifest;
+          const verified = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id);
+          assert(verified?.completionEligible, 'the original candidate has current bound execution evidence');
+          const runtime = new GoalPhaseRuntime({}) as unknown as {
+            constructWorkUnit: () => Promise<{ status: string; detail: string }>;
+            continueRequestConstruction: (...args: unknown[]) => Promise<unknown>;
+          };
+          runtime.constructWorkUnit = async () => {
+            if (changeBeforeFinish) fs.writeFileSync(path.join(projectRoot, file), 'export const value = 1;\n');
+            return { status: 'complete', detail: 'the original candidate satisfies its required actual check' };
+          };
+          const events: Array<Record<string, unknown>> = [];
+          let archives = 0;
+          const result = await runtime.continueRequestConstruction(manifest, projectRoot, frameworkRoot, {}, {}, undefined,
+            (event: Record<string, unknown>) => { events.push(event); return undefined; }, () => 9,
+            closeoutPublication(plan, async () => { archives++; return 2; }));
+          const current = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id);
+          return { result, archives, end: events.find(event => event.type === 'run_end'), current };
+        } finally { clearFrameworkConfigCache(); fs.rmSync(projectRoot, { recursive: true, force: true }); }
       };
       for (const plan of [undefined, { mode: 'none' }]) {
-        const { result, archives, end } = await deliver(plan);
-        assert(result === 0 && archives === 0 && end?.status === 'COMPLETED' && end.completion_target === 'request',
+        const { result, archives, end, current } = await deliver(plan);
+        assert(current?.completionEligible && result === 0 && archives === 0 && end?.status === 'COMPLETED' && end.completion_target === 'request',
           `no requested archive completes the run: ${JSON.stringify({ plan, result, archives, end })}`);
       }
       const archived = await deliver({ mode: 'archive' });
       assert(archived.archives === 1 && archived.result === 2 && !archived.end, `a requested archive still closes out first: ${JSON.stringify(archived)}`);
+      const changed = await deliver(undefined, true);
+      assert(changed.archives === 0 && changed.result !== 0 && !changed.end && changed.current?.completionEligible === false,
+        `a change before the final read cannot complete on the earlier candidate: ${JSON.stringify(changed)}`);
     },
   },
 ];

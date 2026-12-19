@@ -114,7 +114,7 @@ harness-runner MUST 将 policy 快照（含 `policy_schema_version`、evidence �
 
 ### Requirement: Completion status reflects actual checked commitments
 
-Each required outcome SHALL distinguish verified satisfaction, a current counterexample, or insufficient evidence. A candidate change SHALL require applicable current evidence before an earlier result can be reused.
+Each required outcome SHALL distinguish verified satisfaction, a current counterexample, or insufficient evidence. A candidate change SHALL require applicable current evidence before an earlier result can be reused. Ordinary delivery SHALL compare its current known product and exact targets with actual changes visible to the existing invocation snapshots. The completion decision and delivered read-only query SHALL evaluate current bytes. Tool applicability SHALL include the actual executable selection, its input bindings, product version and required originals. Distinct tool inputs MAY be reused independently when their applicable product and execution facts still match. Changes confined to known runner outputs SHALL preserve applicable product evidence.
 
 Enforcement: `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/feature-assessment.ts`
 

@@ -79,9 +79,9 @@ import { detectRepoLayout,type RepoLayout } from '../repo-layout';
 // M5A §4.3：逻辑 featureId → 物理相对路径唯一 SSOT（goal-runs 等路径必须经它展开）
 import { featureRelativePath,tryParseCuFeatureId } from './utils/feature-identity';
 import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER, runWorkUnitConstruction, type WorkUnitDesignFeedback } from './utils/work-unit-construction';
-import { currentWorkUnitFiles, issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitToolCurrent, type WorkUnitToolOperation } from './utils/work-unit-tools';
+import { issuedToolOutputs, ordinaryWorkUnitToolTargets, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitToolCurrent, WORK_UNIT_PRODUCT_DRIFT, type WorkUnitToolOperation } from './utils/work-unit-tools';
 import { namedStepReportDir } from './utils/standalone-report-dir';
-import { fixedWorkUnitToolTargets, ignoredWorkUnitProducts, releasedToolTargets, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots } from './utils/work-unit-completion';
+import { captureWorkUnitCandidateFacts, ordinaryRequestProduct, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, releasedToolTargets, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type WorkUnitCompletion } from './utils/work-unit-completion';
 import { STEPS_FILE_CONTRACT } from './utils/adhoc-derive-helpers';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
@@ -106,7 +106,7 @@ import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChan
 import { deliveryToolExclusions, isProductTarget, namedRequestPaths, readInstalledVerificationTarget, readBuiltCandidateInstallationGrant } from './utils/request-intake';
 import { phaseRequiresDevice } from './utils/phase-device-requirement';
 import type { ToolSubject } from './utils/work-unit-tools';
-import { requestBuildInputRoots } from './utils/request-execution-inputs';
+import { readRequestExecutionInputs, requestBuildInputRoots } from './utils/request-execution-inputs';
 import { collectDeviceScopeIds, collectUnitScopeIds } from './utils/acceptance-layering';
 import { BlueprintContentError, selectBlueprintRequestContent, selectBlueprintSkillContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
@@ -215,7 +215,7 @@ export function releasesProductLayer(input: { unit: boolean; original: boolean; 
   intake?: { design_intent?: { design_only?: boolean }; control?: { exempt?: boolean }; explicit_targets?: readonly unknown[]; targets?: readonly unknown[] } }): boolean {
   const { intake } = input;
   return !input.unit && input.original && !input.verifyOnly && !intake?.design_intent?.design_only && !intake?.control?.exempt
-    && (!input.phases.length || input.phases.includes('coding')) && !intake?.explicit_targets?.length && !intake?.targets?.length;
+    && (!input.phases.length || input.phases.includes('coding')) && !intake?.explicit_targets?.length;
 }
 
 /** The construction author's write domains; a declared product layer is a directory before its first file exists. */
@@ -2360,8 +2360,9 @@ export function observeReclaimedConstructionWrites(projectRoot: string, manifest
     })) });
     const owned = writes.allowed.map(write => ({ path: write.path, how: write.how, owner: write.owner,
       pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles }));
-    if (owned.length) recovered.push({ type: 'phase_write_observed', ...snapshot,
-      owned: conflicts.length ? [] : owned, observations: conflicts.length ? owned : [], observed_count: owned.length });
+    const observations = writes.observed.map(write => ({ ...write, pre_sha256: write.preSha256, post_sha256: write.postSha256 }));
+    if (owned.length || observations.length) recovered.push({ type: 'phase_write_observed', ...snapshot,
+      owned: conflicts.length ? [] : owned, observations: [...observations, ...conflicts.length ? owned : []], observed_count: owned.length + observations.length });
   } catch { /* Unknown request or snapshot evidence leaves the ordinary dependency comparison in charge. */ }
   for (const event of recovered) emit(event);
 }
@@ -2564,18 +2565,26 @@ export class GoalPhaseRuntime {
       eventLineRecorder?.(eventsPath, line);
       if (event.type === 'run_end') runConcluded = true;
     };
-    const refreshDesignProgress = (): InitialDesignDeliveryProjection | undefined => {
+    const refreshDesignProgress = (currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
       let snapshot: InitialDesignDeliveryProjection | undefined;
       try {
-        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
+        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest, currentCompletion });
         writeProgressSnapshotAtomic(projectRoot, manifest.report_dir, snapshot);
       }
       catch { /* A progress projection never replaces authoritative events or blocks recovery. */ }
       return snapshot;
     };
-    const emit = (event: Record<string, unknown>): InitialDesignDeliveryProjection | undefined => {
+    const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
       appendDesignEvent(event);
-      const snapshot = refreshDesignProgress();
+      // Construction's ledger is still written at every event. The display projection is rebuilt at
+      // the actual dispatch/return boundaries, instead of reading the whole candidate for bookkeeping.
+      const constructionEvent = event.phase === CONSTRUCTION_AUTHOR || event.phase === CONSTRUCTION_VERIFIER || !!event.work_unit_evidence_tool
+        || event.type === 'run_start' && history().some(item => item.type === 'work_unit_start');
+      if (constructionEvent && ordinaryRequestProduct(projectRoot, manifest.feature, manifest.run_id)
+        && event.type !== 'run_end' && event.type !== 'harness_start' && event.type !== 'harness_end'
+        && !(transport === 'session' && event.type === 'phase_start')
+        && !(transport === 'process' && event.type === 'agent_invoke_start')) return undefined;
+      const snapshot = refreshDesignProgress(currentCompletion);
       if (event.type === 'run_end') completedProjection = event.status === 'COMPLETED' && snapshot?.status === 'COMPLETED' ? snapshot : undefined;
       return snapshot;
     };
@@ -2644,6 +2653,7 @@ export class GoalPhaseRuntime {
     const automaticDesignRepair = resolveTaskAutomationPolicy({ fullDelivery: true,
       autonomyAuthorized: resolveEntryAuthorization(this.options, argv)?.autonomyAuthorized }).automaticDesignRepair;
     const exposeRequest = (issued: IssuedSessionExecution): number => {
+      if ([CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER].includes(issued.request.context.phase)) refreshDesignProgress();
       preserveOwner = true; this.options.sessionHandoff?.onRequest(issued); runConcluded = true; return 3;
     };
     const rootAwaitsItsReport = (): boolean => {
@@ -2671,13 +2681,6 @@ export class GoalPhaseRuntime {
         if (!already && (scopeControl || isRelatedUserContinuation(readInitialDesignSource(projectRoot, frameworkRoot, manifest)?.intake, source))) {
           emit({ type: 'run_start', session_started_at: new Date().toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [], user_control: source });
         }
-      }
-      const existingIntake = fs.existsSync(requestFile) && asRecord(JSON.parse(fs.readFileSync(requestFile, 'utf8')))?.intake_context;
-      const hasIssuedExpectations = history().some(event => event.type === 'agent_invoke_start' && event.phase === REQUEST_EXPECTATIONS_PHASE);
-      const initialSessionRef = !existingIntake && !hasIssuedExpectations ? explicitSessionRef : undefined;
-      if (existingIntake || initialSessionRef || initialDesignVerificationOnly(manifest)) {
-        const { prepareDesignRequest } = require('./utils/automatic-request') as typeof import('./utils/automatic-request');
-        prepareDesignRequest({ ...requestOptions, ...(initialSessionRef ? { sessionRef: initialSessionRef } : {}) });
       }
       const supplied = this.options.sessionHandoff?.requestPath;
       const ownRequest = supplied && !path.relative(runDir, path.resolve(supplied)).startsWith('..') && !path.isAbsolute(path.relative(runDir, path.resolve(supplied)));
@@ -2722,6 +2725,13 @@ export class GoalPhaseRuntime {
         token = acquired.token;
       }
       if (!acceptRuntimeHandoff(runDir, token, transport, emit)) { runConcluded = true; return 3; }
+      const existingIntake = fs.existsSync(requestFile) && asRecord(JSON.parse(fs.readFileSync(requestFile, 'utf8')))?.intake_context;
+      const hasIssuedExpectations = history().some(event => event.type === 'agent_invoke_start' && event.phase === REQUEST_EXPECTATIONS_PHASE);
+      const initialSessionRef = !existingIntake && !hasIssuedExpectations ? explicitSessionRef : undefined;
+      if (existingIntake || initialSessionRef || initialDesignVerificationOnly(manifest)) {
+        const { prepareDesignRequest } = require('./utils/automatic-request') as typeof import('./utils/automatic-request');
+        prepareDesignRequest({ ...requestOptions, ...(initialSessionRef ? { sessionRef: initialSessionRef } : {}) });
+      }
       const sessionStart = Date.now();
       if (requestedDeadline !== undefined) manifest.user_deadline_at = requestedDeadline;
       const baseline = resolveManifestIdentityBaseline(history());
@@ -3862,10 +3872,12 @@ ${handback}` : instruction,
       }
       if (constructionAuthor && windows.kind === 'checked') {
         const writes = classifyPhaseInvocationChanges(boundary, label, windows.returned, { events, invokeId });
+        const ordinary = ordinaryRequestProduct(projectRoot, manifest.feature, manifest.run_id);
+        const owned = !violations.length && (!ordinary || windows.window === 'execution_window') ? writes.allowed : [];
         emit({ type: 'phase_write_observed', phase: label, invoke_id: invokeId,
           pre_snapshot: guard.pre.sha256, post_snapshot: post.sha256, observed_count: writes.allowed.length,
-          owned: violations.length ? [] : writes.allowed.map(write => ({ ...write, pre_sha256: write.preSha256, post_sha256: write.postSha256 })),
-          observations: [...writes.observed, ...violations.length ? writes.allowed : []]
+          owned: owned.map(write => ({ ...write, pre_sha256: write.preSha256, post_sha256: write.postSha256 })),
+          observations: [...writes.observed, ...owned.length ? [] : writes.allowed]
             .map(write => ({ ...write, pre_sha256: write.preSha256, post_sha256: write.postSha256 })) });
       }
       const resultBytes = JSON.stringify({ outcome }) + '\n';
@@ -3921,8 +3933,10 @@ ${handback}` : instruction,
     const userTexts = sources?.flatMap(source => !source.continuation && source.text ? [source.text] : []);
     const userText = userTexts?.join('\n') ?? (original ?? manifest).requirement ?? '';
     const userPaths = authorRequestPaths(projectRoot, userText);
-    const continuationText = sources?.flatMap(source => source.continuation && source.text ? [source.text] : []).join('\n');
-    if (continuationText) userPaths.excluded.push(...authorRequestPaths(projectRoot, continuationText).excluded);
+    const subsequentTexts = [...new Set([...(sources ?? []).flatMap(item => item.continuation && item.text ? [item.text] : []),
+      ...(request?.intake?.user_control_verified !== false ? request?.intake?.user_messages?.filter(message => message.id !== request?.intake?.user.id).map(message => message.text) ?? [] : [])])];
+    const subsequentPaths = subsequentTexts.map(text => authorRequestPaths(projectRoot, text));
+    userPaths.excluded.push(...subsequentPaths.flatMap(item => item.excluded));
     // A verification-only queue can belong to a delivery whose implementation is already satisfied or temporarily blocked.
     const completionPhases = scope ? executionCompletionPhases(scope) : phases;
     const verifyOnly = combination || (completionPhases.length > 0
@@ -3944,8 +3958,21 @@ ${handback}` : instruction,
     const pathWithin = (file: string, parent: string) => comparable(file) === comparable(parent) || comparable(file).startsWith(comparable(parent) + '/');
     const positiveTargets = (intake?.targets ?? []).map(rel).filter(file => !userPaths.excluded.some(excluded => pathWithin(file, excluded)));
     const explicitlyNamed = [...new Set([...intake?.explicit_targets ?? [], ...positiveTargets, ...userPaths.only].map(rel))];
-    const released = releasesProductLayer({ unit: !!unit, original: !!original, verifyOnly, phases,
-      intake: { ...intake, targets: explicitlyNamed } });
+    const intersections = (left: string[], right: string[]) => [...new Set(left.flatMap(file => right.flatMap(limit => pathWithin(file, limit) ? [file]
+      : pathWithin(limit, file) ? [limit] : [])))];
+    const entryTargets = [...new Set((intake?.explicit_targets ?? []).map(rel))];
+    let userOnly: string[] = [];
+    let userHasLimit = false;
+    for (const next of [userPaths, ...subsequentPaths]) {
+      if (!next.only.length) continue;
+      userOnly = userHasLimit ? intersections(userOnly, next.only) : next.only;
+      userHasLimit = true;
+    }
+    const hasLimit = entryTargets.length > 0 || userHasLimit;
+    const only = userHasLimit ? entryTargets.length ? intersections(entryTargets, userOnly) : userOnly : entryTargets;
+    const ordinary = releasesProductLayer({ unit: !!unit, original: !!original, verifyOnly, phases,
+      intake: { ...intake, explicit_targets: [] } });
+    const released = ordinary && !hasLimit;
     const unrestrictedDelivery = released ? { requirementsRoot: relFeaturesDir(projectRoot), currentRequirement: rel(featureDir(projectRoot, manifest.feature)) } : undefined;
     const previous = unit && history().find(event => event.type === 'agent_invoke_start' && event.phase === CONSTRUCTION_AUTHOR && !!event.invoke_id);
     const allocated = previous && readExecutionRequestOriginal(runDir, previous.invoke_id)?.request.write_boundary?.domains
@@ -3954,9 +3981,9 @@ ${handback}` : instruction,
       || isProductTarget(projectRoot, frameworkRoot, file, explicitlyNamed));
     const explicitTestWrites = !unit && !verifyOnly && request ? initialRequestTestWrites(projectRoot, frameworkRoot, request).map(rel) : [];
     const requested = unit ? scopedUnit : verifyOnly ? explicitlyNamed.length ? explicitlyNamed : layerDirs
-      : released ? [...layerDirs, ...productRoots] : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation, explicitTestWrites) : [...positiveTargets, ...layerDirs];
-    const limits = userPaths.only.length ? userPaths.only : explicitlyNamed;
-    const targetFiles = [...new Set([...requested.map(rel), ...unit ? [] : userPaths.only].flatMap(file => !limits.length ? [file]
+      : ordinary ? released ? [...layerDirs, ...productRoots, ...positiveTargets] : only : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation, explicitTestWrites) : [...positiveTargets, ...layerDirs];
+    const limits = ordinary ? only : userPaths.only.length ? userPaths.only : explicitlyNamed;
+    const targetFiles = ordinary && hasLimit && !limits.length ? [] : [...new Set([...requested.map(rel), ...unit ? [] : limits].flatMap(file => !limits.length ? [file]
       : limits.flatMap(limit => pathWithin(file, limit) ? [file] : pathWithin(limit, file) ? [limit] : [])))];
     const direct = !verifyOnly && observation?.request?.frame === 'trivial';
     const execution = workUnitExecutionInputs(manifest, undefined, projectRoot);
@@ -4003,7 +4030,7 @@ ${handback}` : instruction,
     const otherRunOriginals = released ? deliveryCycleView(projectRoot, manifest.feature, manifest.run_id).siblings.flatMap(run =>
       issuedToolOutputs(projectRoot, manifest.feature, run.runId, filterAuthoritativeEvents(run.events))) : [];
     const protectedPaths = [path.relative(projectRoot, frameworkRoot).replace(/\\/g, '/'), ...sourcePaths.map(file => rel(file.split('#')[0])),
-      ...workUnitControlPaths(projectRoot), ...userPaths.excluded, ...otherRunOriginals, ...(released ? [rel(componentIndexPath(projectRoot))] : []),
+      ...workUnitControlPaths(projectRoot), ...(ordinary ? ['framework.config.json'] : []), ...userPaths.excluded, ...otherRunOriginals, ...(released ? [rel(componentIndexPath(projectRoot))] : []),
       ...(request?.requestFile ? [rel(request.requestFile)] : [])].filter(value => value && value !== '.' && value !== '..' && !value.startsWith('../') && !path.isAbsolute(value));
     const writeTargets = targetFiles.filter(file => file && !file.startsWith('../') && !isAgentInstructionPath(file)
       && ![...protectedPaths, ...derivedWrites].some(protectedPath => pathWithin(file, protectedPath)));
@@ -4016,32 +4043,47 @@ ${handback}` : instruction,
         const normalized = validateProjectRelativePath(projectRoot, file, 'unit test target');
         if (!isTest(normalized) || !fs.statSync(path.resolve(projectRoot, normalized), { throwIfNoEntry: false })?.isFile()) return false;
         if (writeTargets.some(target => pathWithin(normalized, target))) return true;
+        if (ordinary && !isAgentInstructionPath(normalized) && !normalized.split('/').some(segment => segment.startsWith('.'))
+          && !pathWithin(normalized, rel(frameworkRoot))) {
+          return !!readRequestExecutionInputs(projectRoot, frameworkRoot, 'ut', [normalized]);
+        }
         return unitModules().some(module => pathWithin(normalized, module));
       } catch { return false; }
     };
     // A request that asks for UT gives the author its test files (user ruling 2026-12-08); derived per launch, outside the authority basis.
     // A released single result already holds its test locations inside the product layer.
     const mandatory = requiredTools();
-    const testWrites = released || verifyOnly || !mandatory.includes('ut') ? [] : explicitTestWrites.length
+    const testWrites = verifyOnly || !mandatory.includes('ut') ? [] : explicitTestWrites.length
       ? explicitTestWrites.filter(file => !protectedPaths.some(protectedPath => pathWithin(file, protectedPath))
-        && (!userPaths.only.length || userPaths.only.some(limit => pathWithin(file, limit)))).map(file => ({ path: file, match: 'exact' as const }))
-      : userPaths.only.length ? [] : requestedUnitTestWrites(projectRoot, frameworkRoot, unitModules(), isTest, mandatory);
+        // A prepared, original-request test-write grant is separate from the entry's product targets.
+        // Actual user write-only restrictions still govern all files, including separately granted tests.
+        && (ordinary ? !userHasLimit || userOnly.some(limit => pathWithin(file, limit))
+          : !hasLimit || only.some(limit => pathWithin(file, limit)))).map(file => ({ path: file, match: 'exact' as const }))
+      : released || hasLimit ? [] : requestedUnitTestWrites(projectRoot, frameworkRoot, unitModules(), isTest, mandatory);
     const testOnly = /(?:只|仅)(?:需|允许)?\s*(?:运行|执行|跑|测试|核验|验证)|\b(?:only\s+(?:run|execute|test|verify)|(?:run|execute|test|verify)\s+only)\b/iu;
-    const testOnlyClauses = userText.split(/[。！？；;!?\r\n]/u).flatMap(clause => {
+    const selectedTestLimits = (text: string) => text.split(/[。！？；;!?\r\n]/u).flatMap(clause => {
       const limit = testOnly.exec(clause);
-      return limit ? [clause.slice(limit.index + limit[0].length)] : [];
+      return limit ? [...namedRequestPaths(projectRoot, clause.slice(limit.index + limit[0].length))]
+        .filter(([, item]) => item.role === 'mentioned' && !item.write).map(([file]) => file) : [];
     });
-    const fixedTests = [...new Set([
-      ...testOnlyClauses.flatMap(clause => [...namedRequestPaths(projectRoot, clause)]
-        .filter(([, item]) => item.role === 'mentioned' && !item.write).map(([file]) => file)),
-      ...originalVerification ? intake?.explicit_targets ?? [] : [],
-    ].filter(isTest))];
-    const namedTests = fixedTests.length ? fixedTests : (intake?.targets ?? []).filter(isTest);
+    let fixedTests = [...new Set([...selectedTestLimits(userText), ...originalVerification ? intake?.explicit_targets ?? [] : []].filter(isTest))];
+    let fixedTestSelection = fixedTests.length > 0;
+    for (const text of subsequentTexts) {
+      const next = selectedTestLimits(text);
+      if (!next.length) continue;
+      const tests = next.filter(isTest);
+      fixedTests = fixedTestSelection ? fixedTests.filter(file => tests.includes(file)) : [...new Set(tests)];
+      fixedTestSelection = true;
+    }
+    const namedTests = fixedTestSelection ? fixedTests : (intake?.targets ?? []).filter(isTest);
     // Tools check what this candidate actually changed, or the released layer when its author changed nothing.
-    const toolTargets = (tool: WorkUnitToolOperation) => {
+    const toolTargets = (tool: WorkUnitToolOperation, facts: ReturnType<typeof captureWorkUnitCandidateFacts>) => {
       const events = history();
-      return releasedToolTargets(projectRoot, events, tool, writeTargets,
-        () => ignoredWorkUnitProducts(projectRoot, manifest.feature, manifest.run_id));
+      const changed = facts.changesSince?.(0).map(item => item.path).filter(file => fs.lstatSync(path.resolve(projectRoot, file),
+        { throwIfNoEntry: false })?.isFile())
+        ?? releasedToolTargets(projectRoot, events, tool, writeTargets, () => facts.ignoredProducts);
+      const candidates = changed.filter(file => !protectedPaths.some(protectedPath => pathWithin(file, protectedPath)));
+      return ordinaryWorkUnitToolTargets(projectRoot, frameworkRoot, tool, candidates, [...new Set([...layerDirs, ...productRoots])]);
     };
     const authorAuthority = workUnitExecutionInputs(manifest, CONSTRUCTION_AUTHOR, projectRoot).authority;
     const managedExecutionOnly = authorAuthority?.managed_execution_only === true;
@@ -4067,7 +4109,7 @@ ${handback}` : instruction,
     const installProvider = resolvedProfile.capabilities['device_test.install']?.provider;
     const authorTestingNeedsCompile = !originalVerification && !!installProvider && installProvider !== 'none'
       && !isCapabilitySkipped(resolvedProfile, 'device_test.install');
-    const allowObservation = !unit && !direct && !verifyOnly && !combination && !!writeTargets.length
+    const allowObservation = !unit && !direct && !verifyOnly && !combination && (released || !!writeTargets.length)
       && allowedTools.includes('testing') && !!requestDeviceObservationValidator(resolvedProfile);
     const hasDeviceCheck = allowedTools.includes('testing') || allowedTools.includes('ut') && phaseRequiresDevice('ut', resolvedProfile);
     const selfCheck = !direct && !verifyOnly && allowedTools.length ? [
@@ -4078,7 +4120,7 @@ ${handback}` : instruction,
       ...(allowObservation ? ['也可在 testing 项选择 observe: {"from":"current","steps":[]} 查看当前授权应用。用 from:"current" 在可核现场执行选定步骤，或用 from:"baseline" 按原授权准备并冷启当前候选。steps 可以为空或多步，不要求预期或断言，与计划/用例互斥。观察只交回事实，不计测试通过；含观察且未明确 deliver:true 或请求独立核验时按自查交回。'] : []),
     ].filter(Boolean).join('\n') : '';
     const authorityBasis = stableStringify({ roles: authorAuthority,
-      targets: [...writeTargets].sort(), excluded: [...restricted, ...userPaths.excluded].sort(), verifyOnly, repairAuthorized });
+      targets: (ordinary ? hasLimit ? [...only] : [] : [...writeTargets]).sort(), excluded: [...restricted, ...userPaths.excluded].sort(), verifyOnly, repairAuthorized });
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
     const events = history();
@@ -4090,7 +4132,7 @@ ${handback}` : instruction,
     return runWorkUnitConstruction({
       projectRoot, frameworkRoot, runDir, feature: manifest.feature, runId: manifest.run_id, source, design,
       writeScope: [released
-        ? `按原始需求改交付所需页面、路由、资源、测试和工程配置。当前授权范围 ${writeTargets.join('、')}。原始来源、框架、权限配置与正式记录受保护。`
+        ? `按原始需求改交付所需页面、路由、资源、测试和工程配置。可先从工程位置 ${writeTargets.join('、') || '当前工程'} 调查，按实际需要跨层修正。用户排除位置 ${userPaths.excluded.join('、') || '无'}；原始来源、框架、权限配置与正式记录受保护。`
         : `当前授权范围 ${writeTargets.join('、')}。${testWrites.length ? `本请求的单测可写 ${testWrites.map(item => item.match === 'prefix' ? `${item.path}/ 下的文件` : item.path).join('、')}。` : ''}原始来源、用户排除路径、权限配置和正式记录受保护。`,
         ...(derivedWrites.length ? ['可在原授权内修改蓝图和 CU 的派生文字。八章稿沿现有投影从蓝图再生。文稿变动只作记录。按原授权和独立判据交付产品，CU 文稿不扩大写权。'] : []),
         ...(managedExecutionOnly ? ['本请求只通过受管能力执行命令。当前会话不提供普通终端或即席命令。'] : []),
@@ -4099,9 +4141,9 @@ ${handback}` : instruction,
         ...(selfCheck ? [selfCheck] : []),
         ...(designFeedback.length ? [unit ? '独立设计对照中的本单事项及其关闭条件随施工核对。'
           : '独立设计对照中的本单事项按最终候选上的可观察行为关闭。涉及派生设计文字的调整可在授权内修订并在实现里落实。需要说明调整及原因时，沿现有 local_design 交回。', ...designFeedback] : [])].join('\n'),
-      allowAuthor: !verifyOnly && !!writeTargets.length, allowRepair: repairAuthorized && !!writeTargets.length, verifyOnly: verifyOnly && !combination, direct, combination,
+      allowAuthor: !verifyOnly && (released || !!writeTargets.length), allowRepair: repairAuthorized && (released || !!writeTargets.length), verifyOnly: verifyOnly && !combination, direct, combination,
       managedExecutionOnly,
-      authorityBasis, designRefs, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: fixedTests.length > 0,
+      authorityBasis, designRefs, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: fixedTestSelection,
       testTargets: namedTests,
       requestedTools: requiredTools, allowedTools, ...(unavailableUt ? { unavailableTools: { ut: unavailableUt } } : {}),
       authorTestingNeedsCompile, allowObservation, installedTestingBundle: verifyInstalled ? installedTarget?.bundle ?? null : undefined,
@@ -4146,11 +4188,11 @@ ${handback}` : instruction,
             projectRoot, feature: manifest.feature, phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
             executionRole: author ? 'author' as const : 'verifier' as const,
             protectedRoots: fs.readdirSync(projectRoot).filter(name => name !== '.git'), immutableInputPaths,
-            ...(author ? { observeNewPaths: !limits.length, observedWritePaths: derivedWrites,
+            ...(author ? { observeNewPaths: !hasLimit && !limits.length, observedWritePaths: derivedWrites,
               excludedWritePaths: [manifest.report_dir, relFeatureFile(projectRoot, manifest.feature, 'goal-runs')],
               unrestrictedDelivery } : {}),
             domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, layerDirs, testWrites,
-              unrestrictedDelivery?.requirementsRoot, !unit && !combination ? userPaths.only : []) : [],
+              unrestrictedDelivery?.requirementsRoot, !unit && !combination ? only : []) : [],
           };
           const snapshotOptions = { wholeProject: true, runtimeExcluded, includeFiles: immutableInputPaths, strictRead: true };
           const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);
@@ -4201,11 +4243,18 @@ ${handback}` : instruction,
         const outsideTests = tool.test_targets?.filter(file => !canTest(file));
         if (tool.operation === 'ut' && outsideTests?.length) return Promise.resolve({ operation: tool.operation, invoke_id: invokeId,
           successful: false, executed: false, evidence: [], detail: `本单元无法启动范围外或不可读的单测 ${outsideTests.join('、')}。` });
+        const candidateFacts = ordinary ? captureWorkUnitCandidateFacts(projectRoot, manifest.feature, manifest.run_id, candidateInputs) : undefined;
+        const ownInputs = candidateFacts?.toolFingerprint ? tool.operation === 'ut' ? tool.test_targets ?? []
+          : [tool.test_plan, tool.cases].filter((value): value is string => !!value) : candidateInputs;
+        if (candidateFacts && candidateFacts.sha256 !== candidate) return gap(`${WORK_UNIT_PRODUCT_DRIFT}，到本项启动时当前候选已变化，本项未执行。请依据实际变化重新选择尚需核验的操作。`);
+        const executionCandidate = candidateFacts?.toolFingerprint?.(ownInputs) ?? candidate;
+        const targets = ordinary && candidateFacts ? toolTargets(tool, candidateFacts) : fixedWorkUnitToolTargets(projectRoot, writeTargets,
+          () => ignoredWorkUnitProducts(projectRoot, manifest.feature, manifest.run_id));
+        const additionalChanges = candidateFacts?.changesSince?.(0).map(change => change.path).filter(file => !targets.includes(file));
         return runWorkUnitTool({ projectRoot, frameworkRoot, runDir, runId: manifest.run_id, feature: manifest.feature,
           installedTarget: pinnedInstalled, sourceInstallTarget,
           originRequest: request?.requestFile && !direct ? rel(request.requestFile) : undefined,
-          targets: released ? toolTargets(tool) : fixedWorkUnitToolTargets(projectRoot, writeTargets,
-            () => ignoredWorkUnitProducts(projectRoot, manifest.feature, manifest.run_id)), allowed: allowedTools, tool, candidate, candidateInputs, invokeId, compileForTesting, explicitSelection,
+          targets, additionalChanges, allowed: allowedTools, tool, candidate: executionCandidate, candidateInputs: ownInputs, invokeId, compileForTesting, explicitSelection,
           allowObservation: allowObservation && /-self-\d+$/u.test(invokeId),
           deadline: execution.user_deadline_at, signal: this.options.executionControls?.signal, retryAfter, history,
           emit: event => emit({ ...event, owner_id: token.owner_id, owner_epoch: token.epoch }) });
@@ -4215,7 +4264,7 @@ ${handback}` : instruction,
 
   private async continueRequestConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string,
     argv: minimist.ParsedArgs, observation: InitialDesignObservation, token: RunFenceToken,
-    emit: (event: Record<string, unknown>) => InitialDesignDeliveryProjection | undefined,
+    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     finalizePublication?: () => Promise<number | undefined>): Promise<number | InitialDesignObservation> {
     const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, Boolean(argv['force-resume']))
@@ -4232,7 +4281,11 @@ ${handback}` : instruction,
       { run_disposition: 'WAITING', run_wait_kind: result.waitKind ?? 'external' });
     const pendingPublication = result.status === 'verified' ? undefined : await finalizePublication?.();
     if (typeof pendingPublication === 'number') return pendingPublication;
-    const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail });
+    const current = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id);
+    if (result.status === 'verified' ? !current?.verificationComplete : !current?.completionEligible) {
+      return readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
+    }
+    const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail }, current);
     if (view) writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), view);
     return 0;
   }
