@@ -512,6 +512,11 @@ async function completedComponentFeedback() {
       } else if (phase === constructionAuthor) {
         assert.equal(caller.runId, consumer.runId, 'feedback left the original CU run');
         assert(feedbackId);
+        const progress = JSON.parse(read(root, path.join(parentUnit.dir, 'progress.json')));
+        assert.equal(progress.run_id, rootRun);
+        assert.equal(progress.publication?.status, 'needs_owner', 'the original root progress must show the pending Story before the CU handles it');
+        assert.equal(progress.publication?.feedback_invoke_id, feedbackId);
+        assert.deepEqual(progress.publication?.findings, [localFinding]);
         assert.match(instruction ?? '', new RegExp(localFinding.problem));
         const material = workInput?.material.segments.at(-1) as { publication_feedback?: { feedback_invoke_id: string; findings: unknown[] } } | undefined;
         assert.equal(material?.publication_feedback?.feedback_invoke_id, feedbackId);

@@ -3156,6 +3156,11 @@ ${handback}` : instruction,
           }
         }
         const archiveMayWait = publicationPlan?.construction_independent_of_publication === true && !publicationPlan.construction_waits_for_approval;
+        // The native return is recorded immediately, but Story readiness is decided only after the coordinator persists its handback.
+        const publicationEmit = (event: Record<string, unknown>) => {
+          if (isPublicationPhase(event.phase) && (event.type === 'agent_invoke_end' || event.type === 'agent_process_settled')) appendDesignEvent(event);
+          else emit(event);
+        };
         const publicationExecutor = (label: typeof DESIGN_PUBLICATION_AUTHOR | typeof DESIGN_PUBLICATION_VERIFIER): PublicationExecutor => async (instruction, guard) => {
           const events = history();
           const independent = label === DESIGN_PUBLICATION_VERIFIER;
@@ -3189,7 +3194,7 @@ ${handback}` : instruction,
             if (returned && reusablePublicationHandback(returned, guard)) return returned;
           }
           const outcome = await this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token!, independent ? 'questioning' : 'author',
-            instruction, guard, emit, true, current?.request.context.phase === label ? this.acceptedSessionInvokeId : undefined, label, previousProviderSession);
+            instruction, guard, publicationEmit, true, current?.request.context.phase === label ? this.acceptedSessionInvokeId : undefined, label, previousProviderSession);
           return withReport(outcome);
         };
         const runPublication = async (stage: 'construction' | 'closeout' | 'direct'): Promise<number | DesignPublicationResult | undefined> => {
@@ -3204,6 +3209,7 @@ ${handback}` : instruction,
             if (publication.status === 'handoff') { preserveOwner = true; runConcluded = true; return 3; }
             if (publication.status === 'waiting' && stage === 'construction' && archiveMayWait && !signal.aborted
               && !(manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now())) {
+              refreshDesignProgress();
               console.log('[initial-design] 归档待核，继续原用户已授权施工。 ' + JSON.stringify(publication));
               return;
             }
@@ -3219,6 +3225,8 @@ ${handback}` : instruction,
                 return 0;
               }
             }
+            // Nonterminal handback is now real and may dispatch an out-of-process original owner next. Terminal callers refresh on run_end.
+            if (publication.status === 'needs_owner' || stage === 'construction') refreshDesignProgress();
             return publication;
         };
         const publicationFeedback = !restoration.size ? readPublicationFeedback(publicationRequest, { includeAnswered: true }) : undefined;

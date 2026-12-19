@@ -990,11 +990,14 @@ const cases = [{
       const tool = counterpart(unit, 'same-name-ut', 'ut', { executed: true, testResult: { total: 1, failed: 0, skipped: 0 } }, true,
         [authoritative, sameName], undefined, { tests: [sameName], checks: original => [{ id: 'request_ut_native', status: 'PASS',
           structured: { request_ut_sources: [{ file: sameName, cases: ['verifyConsumerRefresh'] }] }, affected_files: [original] }] });
-      verified(unit, 'ut-proof', [proven(EXPECTED, [fact(tool, '/testResult/total')])], ['ut']);
+      verified(unit, 'ut-proof', [proven(EXPECTED, [fact(tool, '/testResult/total'), fact(tool, '/testResult/failed')])], ['ut']);
       const result = readWorkUnitCompletion(root, unit.feature)!;
       assert.equal(result.completionEligible, true);
       assert.deepEqual(readWorkUnitAuthorityObservations(root, unit.feature, unit.runId, result.workUnitResults),
         [{ operation: 'ut', inputPath: sameName, caseId: 'verifyConsumerRefresh' }]);
+      write(path.join(root, tool), JSON.stringify({ executed: true, testResult: { total: 2, failed: 1, skipped: 0 } }));
+      assert.deepEqual(readWorkUnitAuthorityObservations(root, unit.feature, unit.runId, result.workUnitResults), [],
+        'a new read must reject the now-changed native original even when it was cited twice in the previous read');
     });
   },
 }, {

@@ -336,8 +336,9 @@ async function assertDeliveredRequestBoundary(root: string, manifest: InitialDes
 
   const change = `更正原请求 ${origin.uuid}。按小型处理。只改 src/title.ts，把入口标题改为使用记录。`;
   append('delivered-correction', change);
-  assert.equal(status().status, 'COMPLETED', 'appending to the native transcript cannot invalidate a delivered request');
-  assert.deepEqual(status().current_disposition, finished.current_disposition);
+  const afterCorrection = status();
+  assert.equal(afterCorrection.status, 'COMPLETED', 'appending to the native transcript cannot invalidate a delivered request');
+  assert.deepEqual(afterCorrection.current_disposition, finished.current_disposition);
   assert.deepEqual(independentRequestSources(root, manifest), originalSources);
   const sessionRef = `${native}#delivered-correction`;
   for (const ref of [undefined, sessionRef]) {
@@ -524,8 +525,11 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
         const noProvider = path.join(root, 'no-provider.cjs');
         fs.writeFileSync(noProvider, `require(${JSON.stringify(path.join(frameworkRoot, 'harness/scripts/goal-phase-runtime.ts'))})`
           + '.__testing_setInvokeAgent(async () => { throw new Error("compact conflict must never invoke a provider"); });\n');
-        const runnerCli = spawnSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-r', noProvider,
-          path.join(frameworkRoot, 'harness/scripts/goal-runner.ts'), '--project-root', root, '--framework-root', frameworkRoot,
+        const runnerEntry = path.join(frameworkRoot, 'harness/scripts/goal-runner.ts');
+        const runnerArgs = testCliArgs(runnerEntry, ['-r', require.resolve('ts-node/register/transpile-only'), '-r', noProvider]);
+        const loader = require.extensions['.ts'] as { precompiledTestRuntime?: boolean } | undefined;
+        if (loader?.precompiledTestRuntime) runnerArgs.unshift('-r', path.resolve(__dirname, '../compiled-register.cjs'), '-r', noProvider);
+        const runnerCli = spawnSync(process.execPath, [...runnerArgs, '--project-root', root, '--framework-root', frameworkRoot,
           '--feature', manifest.feature, '--resume', compatible.runId, '--session-ref', lateScale, '--foreground-ok'],
         { cwd: root, encoding: 'utf8', timeout: 30000, env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
         assert.equal(runnerCli.status, 1, runnerCli.error?.message ?? runnerCli.stderr + runnerCli.stdout);
