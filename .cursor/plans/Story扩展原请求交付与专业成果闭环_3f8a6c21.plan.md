@@ -30,7 +30,7 @@ todos:
     status: completed
   - id: maison-candidate
     content: 完成Maison正式全量、同ZIP校验和consumer lifecycle smoke，提供可安装候选、样例及模拟联验依据。
-    status: in_progress
+    status: completed
   - id: paired-validation
     content: 配套DevOps使用同一受验ZIP在隔离宿主联验，记录实际模型、真实平台及独立golden结论、缺口，并在正式晋升前核实发布说明和计划完成条件。
     status: pending
