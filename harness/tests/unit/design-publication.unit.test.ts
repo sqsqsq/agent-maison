@@ -15,7 +15,9 @@ import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materi
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
 import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, publicationConstructionReleased,
-  readPublicationFeedback, readPublicationCompletion, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
+  readPublicationFeedback, readPublicationCompletion, reusablePublicationHandback, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
+import { storyReadyReply } from '../../scripts/utils/story-publication-artifacts';
+import { parsePublicationVerdict } from '../../scripts/utils/story-publication-review';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -127,9 +129,9 @@ async function withReviewStory(figures: boolean, archive: boolean, run: (fixture
   }
 }
 
-function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object) {
+function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object | string) {
   const invokeId = `${role}-fixture-${number}`;
-  const output = JSON.stringify(reply);
+  const output = typeof reply === 'string' ? reply : JSON.stringify(reply);
   const reportRef = relative(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
   const outcome = { started: true, ok: true, detail: '实际受控交回', invokeId, output, reportRef, providerSessionId: `${role}-native-${number}`,
     preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
@@ -564,6 +566,45 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
 }
 
 const cases = [
+  { name: 'Story 作者和读者仅承认整对象或唯一完整尾部业务 JSON 围栏', run: () => {
+    const authorReady = { status: 'ready', document: 'doc/features/story/AR/story.md', resources: ['doc/features/story/AR/figure.svg'] };
+    const readerReady = { status: 'ready', findings: [] };
+    const finding = { kind: 'counterexample', problem: '业务图示与实际依据矛盾。', evidence: ['doc/story.md'], close_condition: '核对并纠正实际图示。' };
+    const needsOwner = { status: 'needs_owner', findings: [finding] };
+    const fence = (value: unknown, language = 'json') => `\`\`\`${language}\n${JSON.stringify(value, null, 2)}\n\`\`\``;
+    const explained = (value: unknown) => `已核对实际结果：\n\n- 本次核实了 \`figure.svg\`。\n- 保留其它原件。\n\n${fence(value)}`;
+    const readers = [
+      { parse: storyReadyReply, value: authorReady },
+      { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: readerReady },
+      { parse: (text: string) => parsePublicationVerdict(text, 'author'), value: needsOwner },
+    ];
+    for (const { parse, value } of readers) {
+      assert.deepEqual(parse(JSON.stringify(value)), value);
+      assert.deepEqual(parse(fence(value)), value);
+      assert.deepEqual(parse(fence(value, '')), value);
+      assert.deepEqual(parse(`\`\`\`json ${JSON.stringify(value)}\`\`\``), value);
+      assert.deepEqual(parse(explained(value)), value);
+      assert.deepEqual(parse(explained(value).replace(/\n/g, '\r\n') + '\r\n'), value);
+      const rejected = [
+        `先给一段示例：\n${fence({ status: 'ready' })}\n实际交回：\n${fence(value)}`,
+        `${fence({ status: 'waiting' })}\n${fence(value)}`,
+        `旧回报为 {"status":"waiting"}。\n${fence(value)}`,
+        `status: needs_owner\n${fence(value)}`,
+        `${explained(value)}\n正文后还有解释。`,
+        `说明\n\`\`\`json\n${JSON.stringify(value)}`, // No closing fence.
+        `说明\n\`\`\`json\n{"status": "ready",\n\`\`\``,
+        `说明\n${JSON.stringify(value)}`, // A bare object inside prose is not a business envelope.
+        `${fence(value)}\n\`\`\`json\n{`,
+      ];
+      for (const text of rejected) assert.equal(parse(text), undefined, text);
+    }
+    assert.equal(storyReadyReply(explained({ ...authorReady, resources: [42] })), undefined);
+    assert.equal(storyReadyReply(explained({ ...authorReady, findings: [finding] })), undefined);
+    assert.equal(parsePublicationVerdict(explained({ status: 'ready' }), 'verifier'), undefined);
+    assert.equal(parsePublicationVerdict(explained({ status: 'ready', findings: [finding] }), 'verifier'), undefined);
+    assert.equal(parsePublicationVerdict(explained({ status: ['needs_owner'], findings: [finding] }), 'verifier'), undefined);
+    assert.equal(parsePublicationVerdict(explained({ status: 'needs_owner', findings: [] }), 'author'), undefined);
+  } },
   { name: '原稿待责任方处理后真实撤销可选成文，历史反馈保留不再派写或归档', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const finding = { kind: 'counterexample', problem: '待查明原始业务依据。', evidence: [source], close_condition: '原责任方查明实际情况。' };
     const first = await finish(async (_instruction, guard) => {
@@ -794,7 +835,13 @@ const cases = [
         assert(fs.readFileSync(path.join(root, document)).equals(originalBody!));
         if (changed === 'derived') assert(fs.readFileSync(path.join(root, payment.source)).equals(originalSource!));
       }
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, figureReady(document));
+      const ready = figureReady(document);
+      const reply = changed === 'source' && writes === 2
+        ? `修正已完成并核实：\n\n- 已核对实际图源。\n- 已重新生成并查看对应实物。\n\n\`\`\`json\n${JSON.stringify(ready, null, 2)}\n\`\`\``
+        : ready;
+      const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, reply);
+      if (changed === 'source' && writes === 2) assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+      return outcome;
     };
     const verifier: PublicationExecutor = async (_instruction, guard) => {
       reads++;
@@ -806,11 +853,19 @@ const cases = [
       const actualSvg = fs.readFileSync(path.join(root, payment.resource), 'utf8');
       if (reads === 1) {
         assert.match(actualSvg, /PAY AGAIN/);
-        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [{ kind: 'counterexample', problem: '实际付款图再次付款，和正文禁止重复付款矛盾。', evidence: [payment.resource, document, source], close_condition: '实际引用付款图显示已扣款待恢复，禁止重复付款。' }] });
+        const verdict = { status: 'needs_owner', findings: [{ kind: 'counterexample', problem: '实际付款图再次付款，和正文禁止重复付款矛盾。', evidence: [payment.resource, document, source], close_condition: '实际引用付款图显示已扣款待恢复，禁止重复付款。' }] };
+        const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, changed === 'source'
+          ? `已核对实际图与原始依据。\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : verdict);
+        if (changed === 'source') assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+        return outcome;
       }
       assert.doesNotMatch(actualSvg, /PAY AGAIN/);
       assert.match(actualSvg, /WAIT FOR RECOVERY/);
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+      const verdict = { status: 'ready', findings: [] };
+      const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, changed === 'source'
+        ? `实际复验已完成，图义与当前依据一致。\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : verdict);
+      if (changed === 'source') assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+      return outcome;
     };
     const result = await finish(author, verifier);
     assert.equal(result.status, 'archived', JSON.stringify(result));

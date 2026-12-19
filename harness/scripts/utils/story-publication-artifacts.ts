@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { asRecord } from './component-blueprint-model';
+import { parseStoryReplyObject } from './story-publication-reply';
 import { isInsideProjectRoot, realProjectPath, validateProjectRelativePath } from './project-relative-path';
 import type { PhaseWriteDomain } from './repair-responsibility';
 import type { ExtensionBinding, ExtensionStoryWritePath } from './types';
@@ -98,8 +99,9 @@ export function resolveStoryWriteScope(root: string, output: string, knowledge: 
 
 export function storyReadyReply(output: string | undefined): StoryReadyReply | undefined {
   try {
-    const data = asRecord(JSON.parse((output ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '')));
+    const data = parseStoryReplyObject(output);
     if (data?.status !== 'ready') return undefined;
+    if (data.findings !== undefined && (!Array.isArray(data.findings) || data.findings.length)) return undefined;
     if (data.document !== undefined && typeof data.document !== 'string') return undefined;
     for (const key of ['resources', 'view_paths'] as const) {
       if (data[key] !== undefined && (!Array.isArray(data[key]) || !data[key].every(value => typeof value === 'string'))) return undefined;
