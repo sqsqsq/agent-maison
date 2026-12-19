@@ -9,19 +9,19 @@ overview: >-
 todos:
   - id: b1-intent-and-policy
     content: 第一批（反馈1）分清用户文稿原意、宿主规则以及原单有效出版决定，打通直接与 Goal 前门并提供规则输入输出及复用反例。
-    status: in_progress
+    status: completed
   - id: b1-publication-basis
     content: 第一批（反馈2）让纯本地绑定独立于归档动作并建立微型原请求、真实依据和交付位置，接通直接与受管的本单交付、顺序和无蓝图归档。
-    status: in_progress
+    status: completed
   - id: b1-sample
     content: 第一批同步清单、现行协议和样例，验证联验01–09及原授权与无插件对照。
-    status: in_progress
+    status: completed
   - id: b2-write-and-tool
     content: 第二批（反馈4）核准正文与资源的实际写域，接通同次专业作者按需调用、观察与修正，核两条运输、子进程权界和截止。
-    status: pending
+    status: in_progress
   - id: b2-artifacts-and-archive
     content: 第二批用实际引用关系定义整稿及应传子集，更新归档身份、回执、附件读回和中断恢复，验证10–12、14a/b生产与查看、19–20。
-    status: pending
+    status: in_progress
   - id: b3-review-and-handback
     content: 第三批（反馈3）接通整稿独立审读、原作者复验及 N1 依据问题交回，直接和 Goal 入口恢复原任务与有效授权，验证13–18和首次外写顺序。
     status: pending
