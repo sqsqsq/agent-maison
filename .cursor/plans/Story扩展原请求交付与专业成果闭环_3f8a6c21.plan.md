@@ -18,16 +18,16 @@ todos:
     status: completed
   - id: b2-write-and-tool
     content: 第二批（反馈4）核准正文与资源的实际写域，接通同次专业作者按需调用、观察与修正，核两条运输、子进程权界和截止。
-    status: in_progress
+    status: completed
   - id: b2-artifacts-and-archive
     content: 第二批用实际引用关系定义整稿及应传子集，更新归档身份、回执、附件读回和中断恢复，验证10–12、14a/b生产与查看、19–20。
-    status: in_progress
+    status: completed
   - id: b3-review-and-handback
     content: 第三批（反馈3）接通整稿独立审读、原作者复验及 N1 依据问题交回，直接和 Goal 入口恢复原任务与有效授权，验证13–18和首次外写顺序。
-    status: pending
+    status: in_progress
   - id: public-contract
     content: 按实际接线更新公开接入文档、OpenSpec现行规格、官方样例与相关测试，保留既有插件管理及原生工程结果消费。
-    status: pending
+    status: in_progress
   - id: maison-candidate
     content: 完成Maison正式全量、同ZIP校验和consumer lifecycle smoke，提供可安装候选、样例及模拟联验依据。
     status: pending
