@@ -89,12 +89,13 @@ async function exercise(body: (room: {
   current(): ReturnType<typeof readWorkUnitCompletion>;
   events(): ReturnType<typeof loadAuthoritativeEvents>;
   recordOldUt(withFailure?: boolean): void;
+  invalidateOriginal(reference: string): void;
   calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }>;
   acceptContinuation(source: RequestSource, impact?: number[] | 'unclassified'): void;
 }) => Promise<void>, answers: Array<{ reply: object | ((material: Record<string, unknown>) => object); handoff?: boolean; sourceAfter?: string }>,
 allowCompile = false, verifyOnly = false, allowUt = false, allowTesting = false,
 requestedTools: WorkUnitToolOperation['operation'][] = [], allowObservation = false, observationStates?: string[],
-construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
+construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordinaryFixture: boolean | 'supersession' = false) {
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-owner-verification-')));
   const original = observations.readIndependentRequestExpectations;
   const originalComparison = observations.readIndependentDesignComparison;
@@ -115,6 +116,13 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
     write(path.join(projectRoot, sourceFile), 'export const open = true;\nexport const save = true;\n');
     if (allowUt) for (const file of [utFile, blockedUtFile, alternateUtFile, mixedUtFile]) write(path.join(projectRoot, file), 'export const checksRecords = true;\n');
     const fixture = runWorkUnitFixture(projectRoot, 'owner-fixture', 'root-1');
+    if (ordinaryFixture) {
+      const { loadGoalRunManifestFromRun } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
+      const { initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
+      const { prepareDesignRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
+      const manifest = loadGoalRunManifestFromRun(projectRoot, fixture.runId, { feature: fixture.feature }) as import('../../scripts/utils/goal-manifest').InitialDesignGoalManifest;
+      prepareDesignRequest(initialDesignRequestOptions(projectRoot, resolveProbeFrameworkRoot(projectRoot), manifest));
+    }
     const events = () => loadAuthoritativeEvents(path.join(fixture.dir, 'events.jsonl'));
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
     let observationsExecuted = 0;
@@ -147,6 +155,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
         return { started: true, ok: true, invokeId, output, detail: 'returned', handoff: answer.handoff };
       },
       runTool: async (tool, candidate, invokeId) => {
+        if (ordinaryFixture && fixture.tools.has(invokeId)) return fixture.tools.get(invokeId)!;
         if (allowUt && tool.operation === 'ut') {
           if (tool.test_targets?.includes(blockedUtFile)) {
             const original = path.join(workUnitToolDir(projectRoot, fixture.feature, fixture.runId, 'ut', invokeId), 'script-report.json');
@@ -163,7 +172,17 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
           const mixed = target === mixedUtFile;
           const passed_tests = [{ suite: 'Records', test: target === alternateUtFile ? 'readsAlternateValue' : 'readsValue' }];
           const failures = mixed ? [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] : [];
-          recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
+          if (ordinaryFixture) {
+            // Regular fixtures use a fresh report shape. For delivery scope tests, keep exact actual case facts and signed input selection.
+            const prior = [...fixture.tools.values()].find(item => item.operation === 'ut' && item.executed && item.binding?.targets.includes(target));
+            const error = !!prior && target === utFile && ordinaryFixture === 'supersession';
+            if (prior && target === utFile && !error) return prior;
+            const observation = { actual: target === utFile ? 'requested page' : 'wrong page', expected: 'requested page', testPassed: !mixed && !error };
+            const nativeSummary = error ? { total: 1, passed: 0, failure: 0, error: 1 } : undefined;
+            recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests: error ? [] : passed_tests, failures, native_summary: nativeSummary }, observation }, !mixed && !error, [target], undefined,
+              { tests: [target], selection: tool, checks: () => [{ id: 'request_ut_native', status: mixed || error ? 'FAIL' : 'PASS', details: 'fixture actual execution',
+                ...(nativeSummary ? { structured: { request_ut_native_summary: nativeSummary } } : {}) }] });
+          } else recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
           return fixture.tools.get(invokeId)!;
         }
         if (allowTesting && tool.operation === 'testing') return tool.observe !== undefined
@@ -181,7 +200,8 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}) {
       testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }],
         ...(withFailure ? { failures: [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] } : {}) },
     }, !withFailure, [sourceFile]);
-    await body({ run, current, events, calls, recordOldUt, acceptContinuation: (item, impact) => {
+    await body({ run, current, events, calls, recordOldUt,
+      invalidateOriginal: reference => fs.writeFileSync(path.join(projectRoot, reference), 'expired bytes'), acceptContinuation: (item, impact) => {
       additions.push(item);
       if (impact !== undefined) compared.add(item.source_ref);
       if (Array.isArray(impact)) impacts.push({ source_ref: item.source_ref, affected_expectations: impact });
@@ -908,6 +928,494 @@ export function runAll() {
         { reply: { verify: 'all' } }, { reply: material => ({ results: [actual(material, 0), actual(material, 1)] }) },
         { reply: { deliver: true } },
       ], false, false, true, true);
+    },
+  }, {
+    name: 'ordinary delivery returns a new applicable self-check to the independent scope of an earlier whole judgment',
+    async run() {
+      for (const previous of ['satisfied', 'missing_evidence'] as const) for (const newStatus of ['counterexample', 'satisfied'] as const) {
+        const file = newStatus === 'counterexample' ? mixedUtFile : utFile;
+        const initial = previous === 'satisfied' ? satisfied(0) : { expectation: 0, status: 'missing_evidence', actual: 'No actual result yet', evidence: [] };
+        const answer = (material: Record<string, unknown>) => ({ results: [{ expectation: 0, status: newStatus,
+          actual: newStatus === 'counterexample' ? 'Observed wrong page' : 'Observed requested page', evidence: [utOriginal(material, file) + '#/observation/actual'],
+          ...(newStatus === 'counterexample' ? { author_action: true } : {}) }, satisfied(1)] });
+        await exercise(async ({ run, current, calls, events }) => {
+          const result = await run();
+          assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 2);
+          assert.deepEqual(calls[4].material.expectation_numbers, [0, 1]);
+          assert.equal((calls[4].material.tools as WorkUnitToolObservation[]).filter(tool => tool.executed).length, 1);
+          assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+          assert.equal(current()?.workUnitResults[0]?.status, newStatus);
+          if (newStatus === 'satisfied') assert.equal(result.status, 'complete');
+          else { assert.equal(result.status, 'handoff'); assert.match(calls[5].prompt, /Observed wrong page/); assert.equal(current()?.completionEligible, false); }
+        }, [
+          { reply: { verify: 'all' } }, { reply: { results: [initial, satisfied(1)] } },
+          { reply: { ...utSelection(file), deliver: false } }, { reply: { deliver: true } }, { reply: answer },
+          ...(newStatus === 'counterexample' ? [{ reply: { deliver: false }, handoff: true }] : []),
+        ], false, false, true, false, [], false, undefined, {}, true);
+      }
+    },
+  }, {
+    name: 'ordinary final delivery sends a new self-check to the scope missed by a later explicit local judgment',
+    async run() {
+      for (const file of [mixedUtFile, alternateUtFile]) {
+        await exercise(async ({ run, calls, current, events }) => {
+          const result = await run();
+          assert.equal(result.status, 'handoff');
+          assert.deepEqual(calls[4].material.expectation_numbers, [1]);
+          assert.deepEqual(calls[6].material.expectation_numbers, [0]);
+          assert((calls[4].material.tools as WorkUnitToolObservation[]).some(tool => tool.binding?.targets.includes(file)));
+          assert((calls[6].material.tools as WorkUnitToolObservation[]).some(tool => tool.binding?.targets.includes(file)));
+          assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+          assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'satisfied']);
+          assert(current()?.workUnitResults[1].evidence.some(ref => ref.includes(calls[4].label + '-i5')));
+          assert.match(calls[7].prompt, /Observed wrong page/);
+        }, [
+          { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+          { reply: { ...utSelection(file), deliver: false } }, { reply: { verify: [1] } }, { reply: { results: [satisfied(1)] } },
+          { reply: { deliver: true } },
+          { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Observed wrong page',
+            evidence: [utOriginal(material, file) + '#/observation/actual'], author_action: true }] }) },
+          { reply: { deliver: false }, handoff: true },
+        ], false, false, true, false, [], false, undefined, {}, true);
+      }
+    },
+  }, {
+    name: 'ordinary delivery covers independently selected local originals regardless of who ran the check',
+    async run() {
+      for (const file of [mixedUtFile, alternateUtFile]) await exercise(async ({ run, calls, current, events }) => {
+        const result = await run();
+        assert.equal(result.status, 'handoff');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [1], [1], [0]]);
+        assert.deepEqual((verifier[1].material.tools as WorkUnitToolObservation[]), []);
+        assert.equal(utOriginal(verifier[2].material, file), utOriginal(verifier[3].material, file));
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'satisfied']);
+        assert.match(calls.at(-1)!.prompt, /Observed wrong page/);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { verify: [1] } }, { reply: utSelection(file) }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } },
+        { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Observed wrong page',
+          evidence: [utOriginal(material, file) + '#/observation/actual'], author_action: true }] }) },
+        { reply: { deliver: false }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery reuses an independently selected original after both scopes had judgment opportunities',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'complete');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [1], [1], [0]]);
+        assert.equal(utOriginal(verifier[2].material, utFile), utOriginal(verifier[3].material, utFile));
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { verify: [1] } }, { reply: utSelection(utFile) }, { reply: { results: [satisfied(1)] } },
+        { reply: { ...utSelection(utFile), verify: [0] } },
+        { reply: material => ({ results: [{ ...satisfied(0), evidence: [utOriginal(material, utFile) + '#/observation/actual'] }] }) },
+        { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery does not supplement an independently acquired original that no longer reads back',
+    async run() {
+      await exercise(async ({ run, current, calls, events, invalidateOriginal }) => {
+        assert.equal((await run()).status, 'handoff');
+        invalidateOriginal(utOriginal(calls[4].material, utFile));
+        assert.equal((await run()).status, 'complete');
+        assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers), [[0, 1], [1], [1]]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { verify: [1] } }, { reply: utSelection(utFile) }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery resumes its independent final selection and returns newly acquired feedback before another supplement',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers), [[0, 1], [1], [0], [0]]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert.equal((await run()).status, 'handoff');
+        const feedback = calls.at(-1)!;
+        assert.equal(feedback.label, 'work-unit-author');
+        assert((feedback.material.tool_feedback as WorkUnitToolObservation[]).some(tool => tool.binding?.targets.includes(alternateUtFile)));
+        assert.match(feedback.prompt, /新增实跑原件尚待独立判断的原编号：1/);
+        assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 4);
+        assert.equal((await run()).status, 'complete');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [1], [0], [0], [1]]);
+        assert.equal(utOriginal(verifier[3].material, alternateUtFile), utOriginal(verifier[4].material, alternateUtFile));
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: [1] } }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } }, { reply: utSelection(alternateUtFile) }, { reply: { results: [satisfied(0)] }, handoff: true },
+        { reply: { deliver: true }, handoff: true }, { reply: { results: [satisfied(1)] } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery resumes a second independent selection requested in its first terminal reply',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        const verifierCalls = () => calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifierCalls().map(call => call.material.expectation_numbers), [[0, 1], [1], [0], [0], [0]]);
+        assert.deepEqual(events().filter(event => event.type === 'harness_start').map(event => event.invoke_id), [
+          'work-unit-author-i3-self-1', 'work-unit-verifier-i7-tool-1', 'work-unit-verifier-i8-tool-1',
+        ]);
+        assert(!events().some(event => event.type === 'work_unit_evidence' && event.invoke_id === 'work-unit-verifier-i9'));
+        const original = utOriginal(verifierCalls()[4].material, mixedUtFile);
+        assert.equal((await run()).status, 'handoff');
+        assert.equal(calls.at(-1)!.label, 'work-unit-author', `unexpected scope ${JSON.stringify(calls.at(-1)!.material.expectation_numbers)}`);
+        assert.equal(verifierCalls().length, 5);
+        assert(events().some(event => event.type === 'work_unit_evidence' && event.invoke_id === 'work-unit-verifier-i9'));
+        assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'satisfied']);
+        assert(current()?.workUnitResults[0].evidence.includes(original + '#/observation/actual'));
+        assert.match(calls.at(-1)!.prompt, /Observed wrong page in the second actual check/);
+        assert.match(calls.at(-1)!.prompt, /新增实跑原件尚待独立判断的原编号：1/);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 3);
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(verifierCalls().map(call => call.material.expectation_numbers), [[0, 1], [1], [0], [0], [0], [1]]);
+        assert.equal(utOriginal(verifierCalls()[5].material, mixedUtFile), original);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 3);
+        assert.equal(current()?.workUnitResults[0].status, 'counterexample');
+        assert(!current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: [1] } }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } }, { reply: utSelection(alternateUtFile) }, { reply: utSelection(mixedUtFile) },
+        { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Observed wrong page in the second actual check',
+          evidence: [utOriginal(material, mixedUtFile) + '#/observation/actual'], author_action: true }] }), handoff: true },
+        { reply: { deliver: true }, handoff: true }, { reply: { results: [satisfied(1)] } }, { reply: { deliver: false }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery returns a new actual counterexample before any complementary scope can choose another tool',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-author', 'work-unit-verifier',
+          'work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-author']);
+        assert.match(calls[7].prompt, /Observed wrong page/);
+        assert.deepEqual(current()?.workUnitResults.map(row => row.status), ['counterexample', 'satisfied']);
+        assert(current()?.completionBlocking.some(problem => problem.action === 'repair'));
+        assert.equal((calls[7].material.feedback as WorkUnitEvidenceResult[])[0].status, 'counterexample');
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers), [[0, 1], [1], [0], [0], [1], [1]]);
+        assert.equal(calls.at(-1)!.label, 'work-unit-author');
+        assert((calls.at(-1)!.material.tool_feedback as WorkUnitToolObservation[]).some(tool => tool.binding?.targets.includes(mixedUtFile)));
+        assert.match(calls.at(-1)!.prompt, /新增实跑原件尚待独立判断的原编号：0/);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 3);
+        assert.equal(current()?.workUnitResults[0].status, 'counterexample');
+        assert(!current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), verify: [1] } }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } }, { reply: utSelection(alternateUtFile) },
+        { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Observed wrong page',
+          evidence: [utOriginal(material, alternateUtFile) + '#/observation/actual'], author_action: true }] }) },
+        { reply: { deliver: true }, handoff: true }, { reply: utSelection(mixedUtFile) },
+        { reply: { results: [satisfied(1)] } }, { reply: { deliver: false }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery combines new receipts and resumes a signed selection without another actual run',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(calls[4].material.expectation_numbers, [0, 1]);
+        assert.deepEqual((calls[4].material.tools as WorkUnitToolObservation[]).map(tool => tool.binding?.targets[0]), [utFile, alternateUtFile]);
+        assert.equal((await run()).status, 'complete');
+        assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 2);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { tools: [...utSelection(utFile).tools, ...utSelection(alternateUtFile).tools], deliver: true } },
+        { reply: { deliver: true } },
+        { reply: material => ({ results: [{ ...satisfied(0), evidence: [utOriginal(material, utFile) + '#/observation/actual'] }, satisfied(1)] }), handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery reuses judgment opportunities from both local scopes without dispatching a third verification',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'complete');
+        assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers), [[0, 1], [0], [1]]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: [0] } }, { reply: { results: [satisfied(0)] } },
+        { reply: { verify: [1] } }, { reply: { results: [satisfied(1)] } }, { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery tracks each new receipt across overlapping local judgment scopes',
+    async run() {
+      await exercise(async ({ run, calls, current, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [0], [1], [0]]);
+        assert.deepEqual(verifier.slice(1).map(call => (call.material.tools as WorkUnitToolObservation[]).map(tool => tool.binding?.targets[0])),
+          [[utFile], [utFile, mixedUtFile], [utFile, mixedUtFile]]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['counterexample', 'satisfied']);
+        assert.match(calls.at(-1)!.prompt, /Observed wrong page/);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: [0] } }, { reply: { results: [satisfied(0)] } },
+        { reply: { ...utSelection(mixedUtFile), deliver: false } }, { reply: { verify: [1] } }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } }, { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Observed wrong page',
+          evidence: [utOriginal(material, mixedUtFile) + '#/observation/actual'], author_action: true }] }) },
+        { reply: { deliver: false }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery leaves superseded old successes outside the new judgment scope',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'complete');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [0], [0, 1]]);
+        assert.deepEqual((verifier[1].material.tools as WorkUnitToolObservation[]).map(tool => tool.successful), [true]);
+        assert.deepEqual((verifier[2].material.tools as WorkUnitToolObservation[]).map(tool => tool.successful), [false]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: [0] } }, { reply: { results: [satisfied(0)] } },
+        { reply: { ...utSelection(utFile), deliver: false } }, { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, 'supersession');
+    },
+  }, {
+    name: 'ordinary delivery ignores an expired receipt and requires the whole judgment again when the candidate changes',
+    async run() {
+      for (const changed of [true, false]) await exercise(async ({ run, calls, current, events, invalidateOriginal }) => {
+        assert.equal((await run()).status, 'handoff');
+        const receipt = (calls[3].material.self_checks as WorkUnitToolObservation[])[0];
+        if (!changed) invalidateOriginal(receipt.observations![0].path);
+        assert.equal((await run()).status, 'complete');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.equal(verifier.length, changed ? 2 : 1);
+        if (changed) {
+          assert.deepEqual(verifier[1].material.expectation_numbers, [0, 1]);
+          assert.notEqual(verifier[1].material.candidate_sha256, verifier[0].material.candidate_sha256);
+          assert(!(verifier[1].material.tools as WorkUnitToolObservation[]).some(tool => tool.invoke_id === receipt.invoke_id));
+        }
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), deliver: false } },
+        { reply: { deliver: true }, handoff: true, ...(changed ? { sourceAfter: 'export const open = true;\nexport const save = true;\nexport const revised = true;\n' } : {}) },
+        ...changed ? [{ reply: { results: [satisfied(0), satisfied(1)] } }] : [],
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery returns a new rejected counterexample as a correctable gap and can accept its corrected locator',
+    async run() {
+      const wrongPage = (material: Record<string, unknown>, incorrect = false) => ({ results: [{ expectation: 0, status: 'counterexample',
+        actual: 'Actual open reaches the wrong page', new_fact: 'The new consumer check reports the wrong page', author_action: true,
+        evidence: [utOriginal(material, alternateUtFile) + (incorrect ? '#/observation/actua' : '#/observation/actual')] },
+      ...(incorrect ? [satisfied(1)] : [])] });
+      for (const correct of [false, true]) await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        const original = (calls[4].material.tools as WorkUnitToolObservation[])[0];
+        assert.equal(JSON.parse(original.detail).observation.actual, 'wrong page');
+        assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied']);
+        assert.equal(current()?.workUnitResults[0].author_action, undefined);
+        assert.equal(current()?.completionEligible, false);
+        assert.match(calls[5].prompt, /反例未采信/);
+        assert.match(calls[5].prompt, /定位与原件不匹配/);
+        assert.equal(calls[5].label, 'work-unit-author');
+        assert(events().some(event => event.type === 'agent_invoke_end' && event.invoke_id === 'work-unit-author-i6' && event.provider_session_id === 'owner-native-session'));
+        const next = await run();
+        assert.equal(next.status, correct ? 'handoff' : 'wait');
+        assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, correct ? 3 : 2);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert.equal(current()?.workUnitResults[0].status, correct ? 'counterexample' : 'missing_evidence');
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(alternateUtFile), deliver: false } }, { reply: { deliver: true } },
+        { reply: material => wrongPage(material, true) },
+        ...(correct ? [{ reply: { verify: [0] }, handoff: true }, { reply: (material: Record<string, unknown>) => wrongPage(material) }, { reply: { deliver: false }, handoff: true }]
+          : [{ reply: { deliver: true }, handoff: true }, { reply: { deliver: true } }, { reply: { deliver: true } }]),
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary explicit local verification keeps the same unread new counterexample open at later delivery',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied']);
+        assert.match(calls[5].prompt, /反例未采信/);
+        assert.equal(current()?.workUnitResults[0].author_action, undefined);
+        assert.equal((await run()).status, 'wait');
+        assert.deepEqual(calls.filter(call => call.label === 'work-unit-verifier').map(call => call.material.expectation_numbers), [[0, 1], [0], [1]]);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied']);
+        assert.equal(current()?.completionEligible, false);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(alternateUtFile), deliver: false } }, { reply: { verify: [0] } },
+        { reply: material => ({ results: [{ expectation: 0, status: 'counterexample', actual: 'Actual open reaches the wrong page', new_fact: 'The new consumer check reports the wrong page',
+          author_action: true, evidence: [utOriginal(material, alternateUtFile) + '#/observation/actua'] }] }) },
+        { reply: { deliver: true }, handoff: true },
+        { reply: { results: [satisfied(1)] } }, { reply: { deliver: true } }, { reply: { deliver: true } }, { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery merges a pending challenge with the uncovered scope of the new original',
+    async run() {
+      for (const correct of [true, false]) {
+        const claim = (material: Record<string, unknown>, readable: boolean, whole: boolean) => ({ results: [{ expectation: 0,
+          status: 'counterexample', actual: 'Actual open reaches the wrong page', author_action: true,
+          evidence: [utOriginal(material, alternateUtFile) + (readable ? '#/observation/actual' : '#/observation/actua')] },
+        ...(whole ? [satisfied(1)] : [])] });
+        await exercise(async ({ run, calls, current, events }) => {
+          assert.equal((await run()).status, 'handoff');
+          assert.deepEqual(current()?.pendingChallenges?.map(item => item.expectation), [0]);
+          assert.deepEqual(calls[6].material.expectation_numbers, [0, 1]);
+          assert.deepEqual((calls[6].material.challenges as Array<{ expectation: number }>).map(item => item.expectation), [0]);
+          assert.equal((await run()).status, correct ? 'handoff' : 'wait');
+          assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 3);
+          assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+          assert.deepEqual(current()?.workUnitResults.map(item => item.status), [correct ? 'counterexample' : 'missing_evidence', 'satisfied']);
+          assert.deepEqual(current()?.pendingChallenges?.map(item => item.expectation) ?? [], correct ? [] : [0]);
+          assert(!current()?.completionEligible);
+        }, [
+          { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+          { reply: { ...utSelection(alternateUtFile), deliver: false } },
+          { reply: material => ({ challenge: [{ expectation: 0, reason: 'The actual result reports the wrong page',
+            evidence: [(material.self_checks as WorkUnitToolObservation[])[0].observations![0].path + '#/observation/actual'] }] }) },
+          { reply: material => claim(material, false, false) }, { reply: { deliver: true } },
+          { reply: material => claim(material, correct, true), handoff: true },
+          ...(correct ? [{ reply: { deliver: false }, handoff: true }] : [{ reply: { deliver: true } }, { reply: { deliver: true } }, { reply: { deliver: true } }]),
+        ], false, false, true, false, [], false, undefined, {}, true);
+      }
+    },
+  }, {
+    name: 'ordinary delivery does not widen a later new-original supplement for a challenge already retried in scope',
+    async run() {
+      const rejected = (material: Record<string, unknown>, whole = false) => ({ results: [{ expectation: 0, status: 'counterexample',
+        actual: 'Actual open reaches the wrong page', evidence: [utOriginal(material, alternateUtFile) + '#/observation/actua'] },
+      ...(whole ? [satisfied(1)] : [])] });
+      await exercise(async ({ run, calls, current, events }) => {
+        assert.equal((await run()).status, 'wait');
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [0], [0, 1], [0], [1]]);
+        assert.deepEqual((verifier[2].material.challenges as Array<{ expectation: number }>).map(item => item.expectation), [0]);
+        assert.equal(verifier[4].material.challenges, undefined);
+        assert.deepEqual(current()?.pendingChallenges?.map(item => item.expectation), [0]);
+        assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied']);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(!current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(alternateUtFile), deliver: false } },
+        { reply: material => ({ challenge: [{ expectation: 0, reason: 'The actual result reports the wrong page',
+          evidence: [(material.self_checks as WorkUnitToolObservation[])[0].observations![0].path + '#/observation/actual'] }] }) },
+        { reply: material => rejected(material) }, { reply: { deliver: true } }, { reply: material => rejected(material, true) },
+        { reply: { ...utSelection(mixedUtFile), verify: [0] } }, { reply: material => rejected(material) },
+        { reply: { deliver: true } }, { reply: { results: [satisfied(1)] } },
+        { reply: { deliver: true } }, { reply: { deliver: true } }, { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary delivery does not withdraw satisfaction for an old, nonexistent or expired observation locator',
+    async run() {
+      for (const unusable of ['old', 'nonexistent', 'expired', 'satisfaction'] as const) {
+        let invalidate: (path: string) => void;
+        await exercise(async ({ run, current, calls, invalidateOriginal }) => {
+          invalidate = invalidateOriginal;
+          assert.equal((await run()).status, 'complete');
+          assert.deepEqual(current()?.workUnitResults.map(item => item.status), ['satisfied', 'satisfied']);
+          assert(current()?.completionEligible);
+          assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 2);
+          assert(current()?.judgmentIssues?.['work-unit-verifier-i5']?.some(issue => issue.includes(unusable === 'satisfaction' ? '满足未采信' : '反例未采信')));
+        }, [
+          { reply: { verify: 'all', ...utSelection(utFile) } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+          { reply: { ...utSelection(alternateUtFile), deliver: false } }, { reply: { deliver: true } },
+          { reply: material => {
+            const file = utOriginal(material, unusable === 'old' ? utFile : alternateUtFile);
+            if (unusable === 'expired') invalidate(file);
+            return { results: [{ expectation: 0, status: unusable === 'satisfaction' ? 'satisfied' : 'counterexample',
+              actual: 'Claim about the read result', new_fact: 'A stated but unreadable claim',
+              evidence: [(unusable === 'nonexistent' ? 'doc/features/nonexistent.json' : file) + '#/observation/actua'] }, satisfied(1)] };
+          } },
+        ], false, false, true, false, [], false, undefined, {}, true);
+      }
+    },
+  }, {
+    name: 'ordinary delivery preserves a grounded judgment when a new reference is unusable and retains a genuine gap',
+    async run() {
+      for (const oldSatisfied of [true, false]) {
+        const missing = { expectation: 0, status: 'missing_evidence', actual: 'Still no proof of open', evidence: [] };
+        await exercise(async ({ run, calls, current, events }) => {
+          const outcome = await run();
+          assert.equal(outcome.status, oldSatisfied ? 'complete' : 'handoff');
+          assert.equal(current()?.workUnitResults[0].status, oldSatisfied ? 'satisfied' : 'missing_evidence');
+          assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 2);
+          assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+          if (!oldSatisfied) {
+            const repeated = await run();
+            assert.equal(repeated.status, 'wait');
+            assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 2);
+            assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+          }
+        }, [
+          { reply: { verify: 'all' } }, { reply: { results: [oldSatisfied ? satisfied(0) : missing, satisfied(1)] } },
+          { reply: { ...utSelection(utFile), deliver: false } }, { reply: { deliver: true } },
+          { reply: material => ({ results: [oldSatisfied ? { ...missing, status: 'satisfied', evidence: [utOriginal(material, utFile) + '#/observation/unrecorded'] } : missing, satisfied(1)] }) },
+          ...oldSatisfied ? [] : [{ reply: { deliver: true }, handoff: true }, { reply: { deliver: true } }, { reply: { deliver: true } }],
+        ], false, false, true, false, [], false, undefined, {}, true);
+      }
+    },
+  }, {
+    name: 'ordinary delivery does not redispatch for already judged failures or an unexecuted self-check',
+    async run() {
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'complete');
+        assert.equal(calls.filter(call => call.label === 'work-unit-verifier').length, 1);
+        assert.equal(events().filter(event => event.type === 'harness_end' && event.work_unit_tool_result?.executed).length, 2);
+        assert.equal(events().filter(event => event.type === 'harness_end' && !event.work_unit_tool_result?.executed).length, 1);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all', tools: [...utSelection(utFile).tools, ...utSelection(mixedUtFile).tools] } },
+        { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(blockedUtFile), deliver: false } }, { reply: { deliver: true } },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
+    name: 'ordinary observation delivery offers new actual observations after an earlier whole judgment',
+    async run() {
+      const selected = { tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }] };
+      const observed = (material: Record<string, unknown>) => {
+        const original = (material.tools as WorkUnitToolObservation[]).filter(tool => tool.observation_only).at(-1)?.observations?.find(ref => ref.path.endsWith('ui-dump.json'));
+        assert(original);
+        return { results: [0, 1].map(number => ({ ...satisfied(number), evidence: [original.path + '#/tree/attributes/text'] })) };
+      };
+      await exercise(async ({ run, calls, events, current }) => {
+        assert.equal((await run()).status, 'complete');
+        assert.deepEqual(calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-author', 'work-unit-verifier']);
+        assert.equal((calls[3].material.tools as WorkUnitToolObservation[]).filter(tool => tool.observation_only).length, 2);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all', ...selected } }, { reply: observed },
+        { reply: { deliver: true, ...selected } }, { reply: observed },
+      ], false, false, false, true, [], true, ['Visible state', 'Changed state'], {}, true);
     },
   }, {
     name: 'a complete optional judgment stays in the investigation until the owner submits it',

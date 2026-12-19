@@ -127,3 +127,16 @@ Claude Code CLI 首轮只读检视指出一项必须修复的问题。一个工�
 | 实施与复核 | `development-handoff.md`、`development-pass2-handoff.md`、`development-pass3-handoff.md`，对应 `review-fc01-final.md` 至 `review-fc03-final.md`。同名前缀的 `.ndjson` 为 CLI 原始会话输出 |
 | 入口与成本 | `before-queries`、`verify3`、`pair1`、`pair-mid`、`pair3`、`bindings3`、`cost-prior`、`cost-check3`、`report-check3`、`execute-check3`、`supplemental-permission` |
 | 测试结果 | `full.log`、`full.json`、`pass3-*.log`、`pass3/post-full-regressions.json` 中逐项对应的原失败记录，以及 `pass3/independent-check.json` |
+
+<a id="package-1219"></a>
+
+## 12 月 19 日 · 提交后的同源受验包
+
+本次获准构建，沿用原开发与独立复核结果。在新建的仓外物理克隆上以前台 `npm run candidate:build` 运行一次完整候选构建。来源为本地 `main` 已提交的 `b93cfb7cc16d2599c1552bbb9cf45ebfc733be47`，不包含提交后对接续页的修改和 `temp/`。主仓未切换目录、分支或工作树。此前唯一一次开发全量的失败记录原样保留。
+
+- **同源全量。** 类型检查通过，315 个套件，4,200 项登记、执行和通过。失败、遗漏、未得结果、跳过、超时与基础设施错误均为零。受测输入 4,847 份，前后及构建退出复读一致。本批批准的 29 份文件均逐字节匹配受测快照。全量用时 436.252 秒，完整构建用时 535.436 秒。
+- **同包核对。** 校验和消费者生命周期冒烟通过。1,141 个发布文件逐项匹配包内清单，1,139 份与源字节相同，两份 `package.json` 由既有发布规则净化。相较前一技术包 `bb7b85b7` 的 15 份变化，逐一对应本批批准的发布文件。仓内复现及修复已进入本次受验包。
+- **身份。** ZIP 的 SHA-256 为 `d49da918700007121f4acdaaff5bf1bcca141990b276f6f1910247d6db3e427b`。包内发布清单为 `5b93d0f053ed043cf7cc927fb373a0e19b3a4c2228d332a5e1958f124edd28ed`。候选状态 `built`、`complete=true`。未执行发布计划门禁和晋升。
+- **收口。** 计划 `verify` 的同源依据已齐。此处仅关闭本计划的仓内验证，不替 [版本验收](../plans/第一层_RSI_真实自主纠错与版本验收承接_e769581c.plan.md#todo-first-layer-version-acceptance) 判断真实产品改善。此次没有派发真实需求，备选及留题未用。
+
+原机 `D:\tmp\m32c1219c` 下的 `source`、`build.log`、`source-verify.json`、`package` 保留同源证据。`D:\tmp\m32v1219-b93cfb7c\receipts\package.json` 记录独立复核和两场预置环境的对应关系。

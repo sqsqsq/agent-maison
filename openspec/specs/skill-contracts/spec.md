@@ -181,6 +181,8 @@ UT 首次写入前 SHALL 完成原载体与 allowed writes 准备；自动 prepa
 
 小型和中型单结果的设计 SHALL 在原路径使用同一 component-blueprint@1、身份、原始来源和 revision，并带同版八章稿，深度按真实影响决定。作者设计验收供施工和取证，终验依源于原始承诺的独立预期。无 CU request SHALL 复用同一蓝图 reader/typed 合并/SpecLoader 读取当前蓝图身份和相关验收，SHALL NOT 创建假 Feature/CU/design_refs 或第二执行器。review SHALL 同时得到原目标、短设计、实际 diff 和有效验证；UT 原 request SHALL 绑定当前蓝图身份与具体验收 ID，并逐条核预期来源，不能以文件存在、旧 revision、裸标签或 characterization 冒充验收。相关修订 SHALL 只失效受影响绑定和断言，原基线与其它有效证据保留。
 
+普通单请求在适用整单判词后交验，SHALL 将新增有效实跑原件合并送交尚未获得相应独立判断机会的原承诺编号。显式局部核验 SHALL 保持本次签发范围。已获相应判断机会的同一原件 SHALL 复用，补核不自动重跑工具。核验明确反驳旧满足且指向本次签发中新增、仍有效而定位读不回的实跑原件时，SHALL 保持相应缺证和拒收原因。
+
 首次已有 check:component-blueprint 的授权设计准备 SHALL 复用原自动 request writer 的核源与持久化共用部分，接受同一 session-ref 并返回原 request，不借 review/ut/testing 假 phase、不要求先编译或额外 prepare。已有权威项目内来源 SHALL 优先复用；纯 inline 必需项目内源时，原 writer SHALL 先保存已核用户原文的稳定输入底稿，再生成同一 source_ref/原始字节哈希并校验蓝图；SHALL NOT 把可变 request 整文件当稳定源、扩 source_ref 语法或增加可编辑设计真源。只读 check SHALL NOT 擅自写 canonical/revision/源文件；来源准备须有真实设计写入授权。
 
 #### Scenario: First compact check has only inline input

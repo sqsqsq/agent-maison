@@ -41,6 +41,7 @@ export const UNOBSERVED_WORK_UNIT_EXPECTATION = '缺当前候选的独立验收�
 export const TOOL_READBACK_NOTICE = '引用位置读不回：';
 
 type CollectReadbackFacts = (invokeId: string, issue: string, keys: readonly string[]) => void;
+type CollectCurrentTools = (read: () => WorkUnitToolObservation[]) => void;
 
 export interface WorkUnitEvidenceResult {
   expectation: WorkUnitExpectation;
@@ -952,6 +953,11 @@ function actionRelativeScreens<T extends DeviceEvidenceTiming>(observed: readonl
   return { usable, gaps, separateAssertions, assertionAnchors };
 }
 
+/** A current tool with observations can supply new evidence only while at least one original is readable. */
+export function hasReadableWorkUnitToolOriginal(projectRoot: string, tool: WorkUnitToolObservation): boolean {
+  return !tool.observations?.length || tool.observations.some(ref => fileMatches(projectRoot, ref));
+}
+
 function readableToolObservations(projectRoot: string, tool: WorkUnitToolObservation): Set<string> {
   return new Set(tool.observations?.filter(ref => fileMatches(projectRoot, ref)).map(ref => ref.path));
 }
@@ -1490,7 +1496,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
 }
 
 function readActualResults(projectRoot: string, feature: string, runId: string, events: readonly WorkUnitRunEvent[], criteria: ReturnType<typeof resolveWorkUnitCriteria>,
-  currentCandidate: ReturnType<typeof readCandidate>, collectReadbackFacts?: CollectReadbackFacts): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
+  currentCandidate: ReturnType<typeof readCandidate>, collectReadbackFacts?: CollectReadbackFacts, collectCurrentTools?: CollectCurrentTools): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
     missingWholeVerification: boolean; pendingUserSources: string[];
     qualityDefects: QualityDefect[]; qualitySuggestions: string[];
     pendingChallenges: ExpectationChallenge[]; ownerInvestigating: boolean; judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']>;
@@ -1527,8 +1533,14 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const liveTools = readActualTools(projectRoot, events);
   const actualTools = new Map([...liveTools].filter(([, fact]) => matches(fact.candidate, fact.startedAt, events[fact.startedAt])));
   // The existing reuse path can credit older judgment material whose execution inputs still match.
-  const currentVerificationIds = new Set(currentWorkUnitVerificationTools(projectRoot, events,
-    [...liveTools.values()].map(fact => fact.tool)).map(tool => tool.invoke_id));
+  const verifiedTools = currentWorkUnitVerificationTools(projectRoot, events, [...liveTools.values()].map(fact => fact.tool));
+  const currentVerificationIds = new Set(verifiedTools.map(tool => tool.invoke_id));
+  // The coordinator can reuse this decision's actual bound tools before another action takes place.
+  // Keep the existing historical aggregate credit separate from the current offered set.
+  let offeredTools: WorkUnitToolObservation[] | undefined;
+  const currentOfferedTools = () => offeredTools ??= actualTools.size === liveTools.size ? verifiedTools
+    : currentWorkUnitVerificationTools(projectRoot, events, [...actualTools.values()].map(fact => fact.tool));
+  collectCurrentTools?.(currentOfferedTools);
   const caseFiles = new Map<number, Map<string, DeviceCaseFile>>();
   const readableByTool = new Map<number, Set<string>>();
   // A new formal read verifies each tool's registered originals again.
@@ -1926,12 +1938,24 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         }
       }
       if (keepEvidenceGap || !explicit || row.status === 'satisfied' && prior?.result.status === 'counterexample' && !freshObservation && !reinterpreted && !sourceReread) {
+        // A rejected ordinary-request counterexample can leave a new observation unresolved.
+        // Keep the rejection, and only withdraw the prior satisfaction when the claimed original is
+        // a newer, currently offered real observation. An old or invented reference cannot do so.
+        const unreadNewObservation = !explicit && !temporalGap && row.status === 'counterexample'
+          && currentCandidate.ordinary && wholeJudgment && finalCurrent && currentPrior
+          && prior?.result.status === 'satisfied' && unreadHints.some(reference => {
+            const file = reference.split('#', 1)[0].replace(/\\/g, '/');
+            const fact = tools.find(item => item.index > prior.judgedAt && item.tool.observations?.some(ref => ref.path === file));
+            return !!fact && eligibleForClaim(fact.tool) && !deviceStepInput(file, fact.tool.operation)
+              && !readback.excludedCases.has(reference) && originalsOf(fact).has(file)
+              && currentOfferedTools().some(tool => tool.invoke_id === fact.tool.invoke_id);
+          });
         // An unproven claim keeps its own readback problem as missing evidence.
         const claimed = row.status === 'counterexample';
         const missingDetail = gapReason && !gapReason.startsWith(TOOL_READBACK_NOTICE) ? gapReason : '缺可定位且可复核的当前候选业务观察';
         const gap = keepEvidenceGap ? row.actual : claimed
           ? [row.actual, temporalGap || (!referenceHelp.length && missingDetail)].filter(Boolean).join('\n') : missingDetail;
-        const withdrawsSatisfaction = keepEvidenceGap && finalCurrent && currentPrior && prior?.result.status === 'satisfied';
+        const withdrawsSatisfaction = (keepEvidenceGap || unreadNewObservation) && finalCurrent && currentPrior && prior?.result.status === 'satisfied';
         const withdrawnBasis = prior && (withdrawsSatisfaction || currentPrior && prior.withdrawnSatisfaction) ? prior : undefined;
         if (keepEvidenceGap) {
           answerChallenges(number);
@@ -1957,7 +1981,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? new Map(),
           ...(withdrawnBasis ? { withdrawnSatisfaction: true as const } : {}), result: {
           ...missingEvidence(current, [gap, ...observationNotes].filter(Boolean).join('\n')),
-          ...(judgingCurrentCandidate && (keepEvidenceGap || observed.some(item => item.operation !== undefined))
+          ...(judgingCurrentCandidate && (keepEvidenceGap || unreadNewObservation || observed.some(item => item.operation !== undefined))
             ? { evidence: evidencePaths(observed) } : {}),
           ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
@@ -2064,7 +2088,7 @@ function currentRunId(projectRoot: string, feature: string): string | undefined 
 
 /** Evidence input for the formal assembly evaluator, which contributes the remaining root conditions. */
 export function readWorkUnitConstructionEvidence(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>): WorkUnitConstructionEvidence | undefined {
+  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>, collectCurrentTools?: CollectCurrentTools): WorkUnitConstructionEvidence | undefined {
   runId ??= currentRunId(projectRoot, feature);
   if (!runId) return undefined;
   const runDirectory = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
@@ -2182,7 +2206,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     try {
       const current = candidateFacts ?? readCandidate(projectRoot, feature, runId);
       candidate = current.sha256;
-      const observed = readActualResults(projectRoot, feature, runId, events, inputs, current, collectReadbackFacts);
+      const observed = readActualResults(projectRoot, feature, runId, events, inputs, current, collectReadbackFacts, collectCurrentTools);
       results = observed.results;
       satisfiedWithoutPostActionScreen = observed.satisfiedWithoutPostActionScreen;
       previousCandidateEvidenceGaps = observed.previousCandidateEvidenceGaps;
@@ -2230,8 +2254,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */
 export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>): WorkUnitCompletion | undefined {
-  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts, candidateFacts);
+  collectReadbackFacts?: CollectReadbackFacts, candidateFacts?: ReturnType<typeof readCandidate>, collectCurrentTools?: CollectCurrentTools): WorkUnitCompletion | undefined {
+  const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts, candidateFacts, collectCurrentTools);
   if (!evidence) return;
   const { childRuns, combinationResults: _combinationResults, ...current } = evidence;
   if (!childRuns || !current.completionEligible) return current;
