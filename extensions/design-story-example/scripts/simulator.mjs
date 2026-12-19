@@ -61,7 +61,7 @@ export function demoCase(locator) {
   return {
     original, full,
     formality: full ? 'formal_requirement' : 'unspecified',
-    materials: full ? ['management-console.json', 'interface-platform.json'] : [],
+    materials: full ? ['management-console.json', 'interface-platform.json'] : locator === 'DEMO-43' ? ['payment-recovery-interface.json'] : [],
   };
 }
 

@@ -1,0 +1,18 @@
+{
+  "observed_for": "DEMO-43",
+  "producer": "演示支付与订单恢复服务",
+  "transaction_identity": "original_transaction_id",
+  "operations": {
+    "retry_recovery": {
+      "identity": "original_transaction_id",
+      "effect": "查询原交易并补写缺失的订单记录",
+      "initiates_payment": false
+    },
+    "create_payment": {
+      "effect": "创建新的付款",
+      "initiates_payment": true
+    }
+  },
+  "states": ["paid_pending_order", "order_completed", "unknown"],
+  "source": "演示接口平台恢复契约原件"
+}

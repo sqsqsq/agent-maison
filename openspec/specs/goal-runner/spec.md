@@ -120,6 +120,28 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **AND** an actual approval or archive-first prerequisite SHALL retain its effect before the authorized construction begins
 - **AND** a multi-CU parent SHALL close out one original-request Story, and a direct continuation of an existing Goal SHALL return to that owner instead of dispatching a competing writer
 
+#### Scenario: A required whole Story review returns a concrete finding
+
+- **WHEN** the managed original request requires an independent review of its current Story and the reader returns a concrete counterexample or missing necessary observation
+- **THEN** Goal SHALL use the same publication record and actual independent result as the direct entry, and SHALL preserve the valid current engineering work and the unresolved Story condition
+- **AND** a confirmed writing difference SHALL return to the original Story author; a purely missing observation SHALL retain the concrete evidence and continuation required to obtain it
+- **AND** if the original Story author needs the authorized design or construction owner to investigate or correct a discrepancy, the current original-request loop SHALL transport the complete findings and actual evidence to that owner and continue with the corresponding verified response
+
+#### Scenario: A Story finding reaches an already completed construction unit
+
+- **WHEN** a managed trivial or regular single-result request reaches publication closeout and the original writer returns an actual discrepancy concerning implementation that was previously judged complete
+- **THEN** the existing original construction loop SHALL deliver the current publication feedback to the same authorized construction owner, even when a previous completion result is still recorded
+- **AND** the signed work input SHALL carry the actual `publication_feedback` and the owner's handback SHALL supply actual explanation or repair evidence for that invocation
+- **AND** the affected existing commitments and applicable checks SHALL be re-evaluated on the current candidate before the Story is closed out, retaining unrelated valid evidence
+
+#### Scenario: One completed CU owns a parent Story finding
+
+- **WHEN** a parent request's Story reveals a concrete unmet duty in an existing CU or shared design contract after its former children have been judged complete
+- **THEN** the parent SHALL use its original publication feedback and formal design or write ownership to deliver that feedback to the original relevant CU or the authorized parent design owner before final closure
+- **AND** the original authorized owner SHALL investigate, repair or give evidence-supported explanation; the relevant CU results and parent composition obligations SHALL be re-evaluated where affected, and current unaffected conclusions SHALL be retained
+- **AND** the original request SHALL continue the same Story and applicable review with the verified response; a design-only request SHALL retain its design-only authorization
+- **AND** the existing owner, cancellation, deadline and no-progress behavior SHALL govern the same request throughout its continuation
+
 ### Requirement: Independent failures, takeover and per-requirement results are reported from the originals
 
 An independent call that fails SHALL be reported with its role, invoke ID, exit code and its own diagnostic text, together with whether the design has been handed back and whether construction has started. The status text, `goal-report.json` and the same-source `goal-report.md` SHALL state the same cause. When the runner itself fails, the run SHALL end `INTERRUPTED` and the same places, the requirement page and the status wait SHALL read it as a runner interruption carrying the runner's own error, until a later start of that run supersedes it. When a framework fault blocks the formal path, the main session MAY take over construction only after the original author has ended or released write access, within the original authorization and without a concurrent writer; the taking-over author and its subagents SHALL NOT sign independent acceptance, and the formal run SHALL keep its incomplete conclusion. Tool results SHALL land under the requirement or CU actually verified, at `<step>/reports/<execution>/`, and a generated requirement `README.md` SHALL be rebuilt from the originals after each result lands; it SHALL be a projection only.

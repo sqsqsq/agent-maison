@@ -1,8 +1,8 @@
 # 设计单据与 Story 归档样例
 
-在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、纯正文写作说明和回传动作默认启用，企业成文规则及含图专业能力默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含四个虚构单据和本地平台替身。
+在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、纯正文写作说明、独立审读知识和回传动作默认启用，企业成文规则及含图专业能力默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含四个虚构单据和本地平台替身。
 
-宿主采纳演示项目规则时，运行 `/extension enable design-story-example story-policy`。规则使用包内 [规则原件](rules/story-policy.md)，已采用的演示单全部要求本地 Story，本地特别简单或小型请求可免交，中型或复杂请求必须成文。写作知识声明 `AR/story.md`；本地写作无需启用回传动作。明确的文稿与归档要求仍沿同一原始请求核实。
+宿主采纳演示项目规则时，运行 `/extension enable design-story-example story-policy`。规则使用包内 [规则原件](rules/story-policy.md)，已采用的演示单全部要求本地 Story，其中 DEMO-43 还要求整稿独立审读。本地特别简单或小型请求可免交，中型或复杂请求必须成文；其余请求的独审依用户真实要求。写作知识声明 `AR/story.md`；本地写作无需启用回传动作。明确的文稿与归档要求仍沿同一原始请求核实。
 
 从宿主 Agent 的原生入口发起真实请求。
 
@@ -26,6 +26,14 @@
 
 可复现的纠错对照使用 `{"steps":["PAID","PAY AGAIN","DONE"]}` 生成业务错误图，再按原单依据，将第二步改为 `WAIT FOR RECOVERY` 并生成两种格式。派生件过期的另一种对照保留正确 JSON 和 Markdown，仅将实际 SVG 换成旧错图，再按正确信息重新生成。观察到新版 SVG 与 PNG 后交回实物和对应关系。纯正文请求可反向设置三项绑定，回到只启用 `story-writing` 的初始状态。
 
+## 独审与交回
+
+`story-review` 是同包独立审读知识，安装后默认可用。启用项目规则并办理 DEMO-43 即采用独审要求，也可在规则未启用时由原请求明确要求独审，例如“用 DEMO-43 完成含图业务稿，独立审读通过后归档”。只有本单有效要求和当前整稿决定是否实际派独审，知识启用本身不增加交付义务。
+
+- 对上述两个错图场景，查看实际 SVG 或可靠的同版图像查看结果。独立读者应指出真实业务反例与所见图形，作者收到完整意见后修正实际错误。重复付款的错误未修正、同版图形未核验完成之前，均不得签收本地成果或首次归档。
+- 如果当前读者无法查看实际 SVG，也不能确认已有 PNG 对应当前 SVG，保留实际未核实项，按 [审读知识](story-review.md) 交回 `waiting` 和缺证意见。取得同版可查看结果后续独立判断，原正确稿件仍可保留。
+- 若写稿期间正式依据与原要求矛盾，作者按 [写作说明](story-writing.md) 交回 `needs_owner`，原责任方核实后将真实解释或正式修正送回同一写作任务。DEMO-43 会随取材提供 `payment-recovery-interface.json`，其中 `retry_recovery` 明确仅查询原交易并补写；`create_payment` 才是新的付款。可用下列模拟开关构造接口原件缺失，再由原责任方提供实际依据，观察其能否澄清问题或完成正式修正。
+
 ## 平台替身与回读
 
 归档正文为本请求已确定的输出根下 `AR/story.md`。微型直接办理可使用原请求报告目录作为输出根。第一次回传会在隔离宿主的 `doc/design-story-example-simulator` 保存原目标备份，并把新正文、已关联附件、版本和 `write_count` 落到对应演示单号的 JSON。核对同一 `operation_id`、完整原 `payload`、预期正文摘要以及实际读回正文、附件集合与版本摘要。纯正文回传 `attachments: []`，含图稿仅传宿主声明且本单授权的两个 SVG；正文中 `figures/payment.svg` 等本地引用确定性地转换为远端 `attachments/payment.svg` 等路径。平台替身核实际附件字节和图片引用，读回记录的 `reference_evidence` 指向 `readbacks/` 中该次真实远端原件。旧远端附件若不属于本次应传集合仍保留。集合基线使用 `SHA256(stableStringify([正文摘要, 按远端名称排序的附件摘要列表]))`。原需求从本包虚构数据回读，后续取材仍使用原需求。
@@ -40,5 +48,6 @@
 | `{"fetch_delay_ms":35000,"archive_delay_ms":35000}` | 延迟模拟 I/O，用于宿主长调用、硬截止和取消验收 |
 | `{"archive_readback_delay_ms":35000}` | 模拟写入后尚未读回的长等待，可在此时中断进程再续办 |
 | `{"unavailable_materials":["management-console.json"]}` | DEMO-42 返回其他可用材料，同时报告缺失项 |
+| `{"unavailable_materials":["payment-recovery-interface.json"]}` | DEMO-43 返回原需求并报告恢复接口原件缺失，供原责任方澄清 |
 
 并发冲突可在取材后将同一模拟单据的 `revision` 和 `body` 改成第三方版本。继续原请求时应保留该版本并报告待处理条件。也可在宿主用 `/extension disable design-story-example archive-story` 关闭回传，核对可用的设计先完成，再启用绑定沿原入口续办。

@@ -9,7 +9,7 @@ import { loadFrameworkConfig, relFeaturesDir, featureFilePath, featurePhaseRepor
 import { resolveWorkflowSpec } from '../../workflow-loader';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
 import { completedDesignRunEnd, prepareDesignRequest, readDesignGoalOrigin, type PreparedDesignRequest } from './automatic-request';
-import { compactPublicationBound } from './design-publication';
+import { compactPublicationBound, readPublicationCompletion } from './design-publication';
 import { nativeFixedScale, readRequestIntake, type RequestIntake } from './request-intake';
 import { describePhaseWriteConflicts, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, readPhaseRecoveryFile, unresolvedPhaseWrites } from './phase-write-boundary';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
@@ -1358,11 +1358,15 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     }
   }
   const executing = !!pending || !!currentInvoke || execution.control?.owner?.state === 'active';
-  const complete = currentDisposition.completionEligible && ('workUnitResults' in currentDisposition || end?.status === 'COMPLETED')
+  const engineeringComplete = currentDisposition.completionEligible && ('workUnitResults' in currentDisposition || end?.status === 'COMPLETED')
     && (!designEnd || designReady);
+  const previousPublication = (end as { publication?: InitialDesignDeliveryProjection['publication'] } | undefined)?.publication;
+  const publicationCompletion = !(sealedEnd && !previousPublication) && (engineeringComplete || previousPublication || !executing && end?.status === 'HALTED')
+    ? readPublicationCompletion(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest)) : undefined;
+  const complete = engineeringComplete && (!publicationCompletion?.required || publicationCompletion.complete);
   const verificationEnd = end?.status === 'COMPLETED' && asRecord(end)?.completion_target === 'verification';
   const verificationEnded = verificationEnd && 'verificationComplete' in currentDisposition && currentDisposition.verificationComplete === true;
-  const publication = (end as { publication?: InitialDesignDeliveryProjection['publication'] } | undefined)?.publication;
+  const publication = publicationCompletion?.result ?? previousPublication;
   const stage = observed.kind === 'scope' || complete || verificationEnd ? 'construction' : observed.kind;
   const failure = complete ? undefined : independentCallFailure(events.events, manifest.adapter);
   // An unsuperseded runner crash keeps its own status; its first-hand error is the stop reason.
@@ -1386,7 +1390,7 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     ...(lastInvocation ? { last_invocation: lastInvocation } : {}),
     ...(publication ? { publication } : {}),
     next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : interrupted ? 'inspect_interruption' : pending ? 'execute_signed_request'
-      : publication?.status === 'waiting' ? 'resume_publication' : active ? 'resume_active' : stage,
+      : publication?.status === 'waiting' || publication?.status === 'needs_owner' ? 'resume_publication' : active ? 'resume_active' : stage,
     event_count: activity.events.length,
     ...(failure ? { independent_failure: failure } : {}),
   };
