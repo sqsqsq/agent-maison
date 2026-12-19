@@ -16,7 +16,7 @@ import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-
 import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { isInitialDesignManifest, type GoalRunManifest } from '../../scripts/utils/goal-manifest';
-import { initialDesignRequestOptions, readInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignRequestOptions } from '../../scripts/utils/initial-design-delivery';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
 import { readExecutionRequestOriginal, readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
@@ -393,7 +393,9 @@ async function completedComponentFeedback() {
   const originalComparison = observations.readIndependentDesignComparison;
   const originalInvoke = native.invokeAgentHeadless;
   try {
-    fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+    const fixtureRoot = path.join(__dirname, '../fixtures/component-blueprint/valid');
+    // Request intake needs the original requirement. The complete design fixture is installed once by typedAssembly.
+    write(root, source, fs.readFileSync(path.join(fixtureRoot, source), 'utf8'));
     const sessionId = '99999999-2222-4333-8444-555555555555';
     const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story，要求独立审读。不上传。`;
     const transcript = path.join(configDir, 'projects', 'test', `${sessionId}.jsonl`);
@@ -438,12 +440,16 @@ async function completedComponentFeedback() {
       verified(child, 'prior-child-verdict', [{ expectation: expectations[index], status: 'satisfied', actual: expectations[index].expected_result,
         evidence: [`${measured}#/observation`] }], ['ut'], { nativeContext });
       child.emit({ type: 'run_end', status: 'CHAIN_SLICE_COMPLETED' });
-      assert.equal(readWorkUnitCompletion(root, child.feature, child.runId)?.completionEligible, true, child.feature);
       return child;
     });
     const [refresh, consumer] = children;
     const golden = JSON.parse(read(root, path.join(__dirname, '../fixtures/hylyre-contracts-0.4-p0/contracts/golden/case/valid/all-passed.json'))) as CaseResultV1;
-    const nativeCases = [...caseIds.values()].map(id => ({ ...structuredClone(golden), id }));
+    const designSources = [componentBlueprintPath(root, feature), canonicalConsumer, `doc/features/${feature}/ledger-refresh/change-unit.yaml`]
+      .map(file => read(root, file));
+    // Produce every device case actually referenced by the admitted blueprint and its current CU contracts.
+    const nativeCases = [...caseIds.values()].filter(id => designSources.some(text => text.includes(`${assemblyPlan}#${id}`)))
+      .map(id => ({ ...structuredClone(golden), id }));
+    assert(nativeCases.length > 0);
     const hap = 'build/assembled.hap';
     write(root, hap, 'current assembled package fixture');
     const assemblyTest = 'test/ledger/closure.test.ts';
@@ -460,9 +466,6 @@ async function completedComponentFeedback() {
       ...nativeCases.map((_, index) => `${trace}#/cases/${index}/steps/1/outcome/observation/facts/observed_present`)];
     verified(parentUnit, 'prior-combination-verdict', [{ expectation: expectations[2], status: 'satisfied', actual: expectations[2].expected_result,
       evidence: combinedEvidence }], ['ut'], { nativeContext });
-    const ready = readInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest });
-    assert.equal(ready.progression?.action, 'ready_for_component_closure', JSON.stringify({ kind: ready.kind, issues: ready.issues }));
-    assert(ready.progression.readySet.units.every(item => item.completion.state === 'VALID'));
     const refreshOriginal = read(root, path.join(refresh.dir, 'events.jsonl'));
     const priorConsumerCandidate = captureWorkUnitCandidate(root, consumer.feature, consumer.runId);
     const sourceProof = 'src/ledger/LedgerIntakeConsumer.ts';
@@ -492,7 +495,11 @@ async function completedComponentFeedback() {
         storyDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
         assert(storyDocument);
         if (!feedbackId) {
-          assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(loadCanonicalComponentClosure(root, feature).closure.verdict), 'the normal parent entry must close the previous current candidate before requesting Story');
+          const closure = loadCanonicalComponentClosure(root, feature).closure;
+          assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(closure.verdict), 'the normal parent entry must close the previous current candidate before requesting Story');
+          assert.deepEqual(closure.inputs.change_units.filter(unit => unit.current).map(unit => [unit.ref.change_unit_id, unit.completion]).sort(),
+            [['ledger-consumer', 'VALID'], ['ledger-refresh', 'VALID']], 'both original CUs must already be valid before Story feedback');
+          assert.deepEqual(calls, [{ runId: rootRun, phase: storyAuthor, id }], 'the already completed units or combination were unnecessarily dispatched before Story');
           write(root, storyDocument, '# Ledger recovery\n');
           feedbackId = id;
           reply = { status: 'needs_owner', findings: [localFinding] };
@@ -510,7 +517,7 @@ async function completedComponentFeedback() {
         assert.equal(material?.publication_feedback?.feedback_invoke_id, feedbackId);
         assert.deepEqual(material?.publication_feedback?.findings, [localFinding]);
         assert.match(read(root, sourceProof), /resolveLedgerSource\(source\)[\s\S]*resolved\.read\(\)/);
-        assert(!ownerReceived, `unchanged feedback was re-dispatched to the CU author: ${JSON.stringify(readWorkUnitCompletion(root, consumer.feature, consumer.runId))}`);
+        if (ownerReceived) assert.fail(`unchanged feedback was re-dispatched to the CU author: ${JSON.stringify(readWorkUnitCompletion(root, consumer.feature, consumer.runId))}`);
         ownerReceived = true;
         reply = { deliver: true, publication_response: { feedback_invoke_id: feedbackId,
           explanation: localExplanation, evidence_refs: [`${sourceProof}#ledgerIntake`] } };
@@ -551,15 +558,16 @@ async function completedComponentFeedback() {
       completion: readWorkUnitCompletion(root, consumer.feature, consumer.runId)?.reasons, combination: readWorkUnitCompletion(root, feature, rootRun)?.reasons }));
     assert(ownerReceived && consumerRechecked && combinationRechecked, JSON.stringify(calls));
     assert.equal(read(root, path.join(refresh.dir, 'events.jsonl')), refreshOriginal, 'unaffected completed CU was rerun');
-    assert.equal(priorConsumerCandidate, captureWorkUnitCandidate(root, consumer.feature, consumer.runId));
+    const currentConsumer = readWorkUnitCompletion(root, consumer.feature, consumer.runId);
+    assert.equal(currentConsumer?.completionEligible, true);
+    assert.equal(priorConsumerCandidate, currentConsumer?.candidateSha256);
     for (const unit of [consumer, parentUnit]) {
-      const current = captureWorkUnitCandidate(root, unit.feature, unit.runId);
+      const current: string | undefined = unit === consumer ? currentConsumer?.candidateSha256 : captureWorkUnitCandidate(root, unit.feature, unit.runId);
       const verifications = calls.filter(call => call.runId === unit.runId && call.phase === constructionVerifier);
       const evidence = events(unit.dir).find(row => row.type === 'work_unit_evidence' && verifications.some(call => call.id === row.invoke_id));
       assert.equal(evidence?.candidate_sha256, current, 'post-feedback judgment was not recorded against the actual current candidate');
       assert.match(read(root, path.join(unit.dir, evidence.original.path)), new RegExp(localExplanation));
     }
-    assert.equal(readWorkUnitCompletion(root, consumer.feature, consumer.runId)?.completionEligible, true);
     const terminal = events(parentUnit.dir).filter(row => row.type === 'run_end').at(-1);
     assert.equal(terminal?.status, 'COMPLETED', JSON.stringify(terminal));
     assert.equal(terminal?.publication?.status, 'local');
