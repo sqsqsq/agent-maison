@@ -1,13 +1,14 @@
 import { spawn } from 'child_process';
 import * as path from 'path';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, loadInstanceExtensions } from '../../extension-loader';
+import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING, loadInstanceExtensions } from '../../extension-loader';
 import { killProcessTree } from './agent-invoke';
 import { ExtensionWriteBusyError, pendingExtensionUpgrades, prepareExtensionPlugins, withExtensionWrite } from './extension-lifecycle';
 import { registerExtensionActionUse } from './extension-requests';
 import type { ExtensionBinding } from './types';
 
-export { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING };
-type DesignExtensionTiming = typeof DESIGN_SOURCE_TIMING | typeof DESIGN_PUBLICATION_TIMING;
+export { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING };
+type DesignExtensionTiming = typeof DESIGN_SOURCE_TIMING | typeof DESIGN_PUBLICATION_TIMING | typeof STORY_PUBLICATION_REQUIREMENT_TIMING
+  | typeof STORY_LOCAL_TOOL_TIMING | typeof STORY_REVIEW_TIMING;
 type Unavailable = { status: 'waiting' | 'failed'; reason: string; unlock_condition: string; remote_version?: unknown };
 export type DesignExtensionActionResult = ({ status: 'success' } & Record<string, unknown>) | Unavailable;
 
@@ -56,6 +57,17 @@ interface ActionOptions {
   frameworkRoot?: string;
 }
 
+function actionEnvironment(binding: ExtensionBinding): NodeJS.ProcessEnv {
+  const local = binding.at === STORY_PUBLICATION_REQUIREMENT_TIMING || binding.at === STORY_LOCAL_TOOL_TIMING;
+  if (!local) return { ...process.env, MAISON_EXTENSION_ROOT: binding.rootDir };
+  // Local business tools need the system's executable lookup and scratch location,
+  // but must not inherit platform tokens, transport controls or Node preloads.
+  const system = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE',
+    'TMP', 'TEMP', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ']);
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => system.has(key.toUpperCase()))),
+    MAISON_EXTENSION_ROOT: binding.rootDir };
+}
+
 function invokeAction(
   binding: ExtensionBinding & { absPath: string }, input: unknown, timeoutMs: number, signal: AbortSignal | undefined, timeout: Unavailable,
 ): Promise<DesignExtensionActionResult> {
@@ -63,7 +75,7 @@ function invokeAction(
   const child = spawn(process.execPath, [actionRunner, binding.absPath], {
     cwd: binding.rootDir, windowsHide: true, shell: false, detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'ignore'],
-    env: { ...process.env, MAISON_EXTENSION_ROOT: binding.rootDir },
+    env: actionEnvironment(binding),
   });
   const cancelled = unavailable('action_cancelled', '按原请求的取消处置结束本次调用。');
   const failed = unavailable('action_process_failed', '请扩展维护方检查宿主适配器后继续原请求。');
@@ -126,7 +138,7 @@ export async function runDesignExtensionAction(
   if (!(remaining() > 0)) return due;
   const { at, id, ability } = binding;
   const notReady = unavailable('binding_unavailable', '请在宿主扩展管理中检查此绑定及其运行资源，再续办原请求。');
-  if ((at !== DESIGN_SOURCE_TIMING && at !== DESIGN_PUBLICATION_TIMING) || !binding.enabled
+  if ((at !== DESIGN_SOURCE_TIMING && at !== DESIGN_PUBLICATION_TIMING && at !== STORY_PUBLICATION_REQUIREMENT_TIMING && at !== STORY_LOCAL_TOOL_TIMING) || !binding.enabled
     || binding.resource !== 'hook_script' || !binding.absPath) return notReady;
   try {
     const initial = loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
@@ -143,6 +155,7 @@ export async function runDesignExtensionAction(
         return notReady;
       }
       const left = remaining();
+      if (signal?.aborted) return unavailable('action_cancelled', '按原请求的取消处置结束本次调用。');
       if (!(left > 0)) return due;
       return invokeAction({ ...current, absPath: current.absPath }, input, Math.min(left, ioTimeout), signal,
         left <= ioTimeout ? due : unavailable('action_timeout', '请检查宿主平台可用性，再续办原请求。'));

@@ -15,6 +15,8 @@ import { loadInstanceExtensions } from '../../extension-loader';
 import { detectRepoLayout } from '../../repo-layout';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
+import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING,
+  resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
 import { inspectExtensionRequest } from '../../scripts/utils/extension-requests';
 import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -293,6 +295,48 @@ function issueInstalledDesign(projectRoot: string, requestId: string, source: st
 }
 
 const cases = [
+  {
+    name: '已选 Story 本地动作通过真实子进程运输且不继承平台凭据或授权控制',
+    run: () => inProject(async (project, source) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      raw.bindings.policy = { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: false };
+      raw.bindings.tool = { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
+      raw.bindings.fetch = { at: DESIGN_SOURCE_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
+      write(manifest, YAML.stringify(raw));
+      write(path.join(source, 'probe.mjs'), `export default input => ({status:'success', input,
+        seesToken: Boolean(process.env.MAISON_TEST_STORY_TOKEN),
+        seesAuthority: Boolean(process.env.MAISON_TEST_STORY_ARCHIVE_AUTHORITY),
+        seesPath: Object.keys(process.env).some(key => key.toUpperCase() === 'PATH'),
+        extensionRoot: process.env.MAISON_EXTENSION_ROOT});`);
+      state(project, 'install', { source });
+      const current = (timing: Parameters<typeof resolveDesignExtensionBindings>[1]) =>
+        resolveDesignExtensionBindings(project, timing, 'ux', frameworkRoot)[0];
+      assert.equal(current(STORY_PUBLICATION_REQUIREMENT_TIMING).enabled, false);
+      assert.equal((await runDesignExtensionAction(project, current(STORY_PUBLICATION_REQUIREMENT_TIMING), {})).status, 'waiting');
+      state(project, 'enable', { binding: 'policy' });
+      const keys = ['MAISON_TEST_STORY_TOKEN', 'MAISON_TEST_STORY_ARCHIVE_AUTHORITY'];
+      const original = keys.map(key => process.env[key]);
+      try {
+        for (const key of keys) process.env[key] = 'test-only-sentinel';
+        for (const timing of [STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, DESIGN_SOURCE_TIMING] as const) {
+          const binding = current(timing);
+          const result = await runDesignExtensionAction(project, binding, { value: timing });
+          assert(result.status === 'success');
+          assert.deepEqual(result.input, { value: timing });
+          assert.equal(result.seesPath, true);
+          assert.equal(result.extensionRoot, binding.rootDir);
+          assert.equal(result.seesToken, timing === DESIGN_SOURCE_TIMING);
+          assert.equal(result.seesAuthority, timing === DESIGN_SOURCE_TIMING);
+        }
+      } finally {
+        keys.forEach((key, index) => {
+          if (original[index] === undefined) delete process.env[key];
+          else process.env[key] = original[index];
+        });
+      }
+    }),
+  },
   {
     name: '旧 1.0 清单含 2.0 不识别的宿主顶层字段时，安装拒绝迁移且保持清单和资源字节',
     run: () => inProject((project, source, extensionDir) => {

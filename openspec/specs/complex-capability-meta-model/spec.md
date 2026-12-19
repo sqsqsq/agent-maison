@@ -419,15 +419,15 @@ MUST NOT 合并：
   **项目内可解析**的 `source_ref`、原始字节 sha256、provenance 与 authority。统一前门 MUST
   在首次选路和来源绑定前取得这批原件，平台脚本接收不透明的单据定位符，平台凭据与 API 由宿主管理。
 
-  **口径统一（单一判据）**：每项正式需求最终 MUST 形成至少一个合法 `currentScopeItem`。达成
+  **口径统一（单一判据）**：进入蓝图的每项当前需求最终 MUST 形成至少一个合法 `currentScopeItem`。达成
   方式有两条，两条都合法且产出同一形状：来源来自**宿主/外部 provider** 时 MUST 走
   `requirement-source-materialization@1` 文件接缝；**直接人工、inline 或本地文件**输入时由
   blueprint builder 直接规范化为同一 `currentScopeItem`，MUST NOT 强制额外制造一份 provider
   manifest。无论哪条路径，MUST NOT 无来源、凭模型转述生成 scope item。
 - `blueprint-review-publication`：输出**指定 admitted blueprint revision** 的评审投影，供宿主
   交付完整设计时用于阅读，由同一 renderer 从 canonical 蓝图与最新有效 CU 内容确定性派生，
-  `derived_from` 精确指向该 revision。用户另行要求 Story 时，完整设计读取 YAML 和该整份投影，
-  短设计读取原请求绑定的 YAML 和验收，都由同一受限写作职责产出业务稿；明确授权归档时由宿主脚本写入并读回。
+  `derived_from` 精确指向该 revision。用户明确要求或宿主已采纳规则判定本单需要 Story 时，完整设计读取 YAML 和该整份投影，
+  短设计读取原请求绑定的 YAML 和验收，特别简单的请求读取原话、真实改动对象及预期，都由同一受限写作职责产出业务稿；明确授权归档时由宿主脚本写入并读回。
   Story、远端回读和附送材料均 MUST NOT 成为部件内设计的事实来源。
 - `blueprint-review-feedback`：结构化评审反馈 MUST 区分**意见 / 事实补充 / 建议 / 授权裁决**
   四类。只有同时具备 authority、source revision 与明确决策语义的反馈才 MAY 进入

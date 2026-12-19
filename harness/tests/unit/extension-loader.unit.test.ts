@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { applyInstanceExtensions, loadInstanceExtensions, readExtensionTimings } from '../../extension-loader';
+import { applyInstanceExtensions, DESIGN_PUBLICATION_TIMING, loadInstanceExtensions, readExtensionTimings,
+  STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING } from '../../extension-loader';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { checkExtensionManifest } from '../../scripts/utils/extension-runtime';
 import { buildAgentsTemplateVars } from '../../scripts/utils/template-renderer';
@@ -150,6 +151,73 @@ const cases: { name: string; run(root: string): void }[] = [
       ['hook', 'harness.pre_phase@1', 'review', 'pre_phase']]);
     assert(bundle.errors.some(error => error.code === 'installation_binding_override' && error.bindingId === 'bad'));
     assert(bundle.errors.some(error => error.code === 'installation_binding_selection' && error.message.includes('unused-id')));
+  } },
+  { name: 'Story 成文规则须宿主显式启用，纯本地写作知识独立于归档动作', run(root) {
+    const source = path.join(root, 'source');
+    file(source, 'manifest.yaml', YAML.stringify({ schema_version: '2.0', kind: 'plugin', name: 'story', version: '1',
+      bindings: {
+        policy: { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'policy.mjs', enabled_by_default: false },
+        writing: { at: DESIGN_PUBLICATION_TIMING, kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md', enabled_by_default: true },
+      } }));
+    file(source, 'policy.mjs', 'export default () => ({status:"success"})');
+    file(source, 'writing.md', '# Story');
+    const options = { projectRoot: root, frameworkRoot, ability: 'story' };
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
+    let bundle = loadInstanceExtensions(root);
+    assert.deepEqual(bundle.errors, []);
+    assert.deepEqual(bundle.bindings.map(row => [row.id, row.selected, row.enabled, row.document]), [
+      ['policy', false, false, undefined], ['writing', true, true, 'AR/story.md'],
+    ]);
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'policy' }));
+    bundle = loadInstanceExtensions(root);
+    assert(bundle.bindings.every(row => row.selected && row.enabled));
+    assert(bundle.bindings.every(row => row.phase === undefined && row.hookEvent === undefined));
+  } },
+  { name: 'Story 专用声明核正文、资源用途、普通文件、角色时点且不可改作 phase hook', run(root) {
+    const writing = { at: DESIGN_PUBLICATION_TIMING, kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md' };
+    const policy = { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'local.mjs', enabled_by_default: false };
+    const archive = { at: DESIGN_PUBLICATION_TIMING, kind: 'action', ref: 'archive.mjs' };
+    const tool = { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'local.mjs' };
+    const reader = { at: STORY_REVIEW_TIMING, kind: 'knowledge', ref: 'reading.md' };
+    const source = { path: 'AR/story-src', match: 'directory', purpose: '编辑源', delivery: 'production' };
+    const local = { path: 'AR/view.png', match: 'exact', purpose: '本地图', required: true };
+    const upload = { path: 'AR/payment.svg', match: 'exact', purpose: '正式附件', delivery: 'archive', remote_name: 'payment.svg' };
+    const bad = {
+      auto_policy: { ...policy, enabled_by_default: true },
+      missing_doc: { ...writing, document: undefined },
+      escaped_doc: { ...writing, document: '../story.md' },
+      old_archive: { ...archive, document: writing.document },
+      archive_paths: { ...archive, write_paths: [source] },
+      policy_knowledge: { ...policy, kind: 'knowledge', ref: 'writing.md' },
+      tool_knowledge: { ...tool, kind: 'knowledge', ref: 'writing.md' },
+      reviewer_action: { ...reader, kind: 'action', ref: 'local.mjs' },
+      wrong_format: { ...reader, ref: 'local.mjs' },
+      tool_escape: { ...tool, ref: '../local.mjs' },
+      whole_root: { ...writing, write_paths: [{ ...source, path: '.' }] },
+      document_overlap: { ...writing, write_paths: [{ ...source, path: 'AR' }] },
+      resource_overlap: { ...writing, write_paths: [source, { ...local, path: 'AR/story-src/view.png' }] },
+      required_production: { ...writing, write_paths: [{ ...source, required: true }] },
+      directory_name: { ...writing, write_paths: [{ ...upload, match: 'directory' }] },
+      local_name: { ...writing, write_paths: [{ ...local, remote_name: 'view.png' }] },
+      invalid_delivery: { ...writing, write_paths: [{ ...local, delivery: ['local'] }] },
+      duplicate_name: { ...writing, write_paths: [upload, { ...upload, path: 'AR/another.svg' }] },
+      override_from: tool, override_to: guide,
+    };
+    putPlugin(root, 'story', { declaration: { bindings: {
+      writing: { ...writing, write_paths: [source, local, upload] }, policy, archive, tool, reader, ...bad,
+    } }, selection: { binding_overrides: { override_from: { at: 'harness.pre_phase@1', phase: 'review' },
+      override_to: { at: STORY_REVIEW_TIMING } } }, files: { 'writing.md': '# write', 'reading.md': '# read',
+      'local.mjs': 'export default () => ({status:"success"})', 'archive.mjs': 'export default () => ({status:"success"})',
+      [guide.ref]: '# guide' } });
+    const bundle = loadInstanceExtensions(root);
+    for (const id of Object.keys(bad)) assert(bundle.bindings.find(row => row.id === id)?.issue, id);
+    const valid = bundle.bindings.filter(row => !row.issue);
+    assert.deepEqual(valid.map(row => [row.id, row.resource, row.enabled]), [
+      ['writing', 'knowledge_file', true], ['policy', 'hook_script', false], ['archive', 'hook_script', true],
+      ['tool', 'hook_script', true], ['reader', 'knowledge_file', true],
+    ]);
+    assert.deepEqual(valid[0].writePaths, [source, { ...local, delivery: 'local' }, upload]);
+    assert(valid.every(row => row.hookEvent === undefined && row.phase === undefined));
   } },
   { name: '项目入口静态索引消费已登记的随仓知识，并标识插件', run(root) {
     putPlugin(root, 'index', { declaration: { bindings: { guide, shared: { at: projectEntry, kind: 'knowledge', ref: 'knowledge/shared.md', summary: '共享说明' } } },

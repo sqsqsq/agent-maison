@@ -220,7 +220,7 @@ export function prepareInitialDesignRun(input: InitialDesignRunInput): { manifes
   let intake: RequestIntake | undefined;
   if (input.sourceRequestFile) {
     const original = prepareDesignRequest({ ...input, blueprintId: input.feature, requestFile: input.sourceRequestFile, readonly: true });
-    if ((!original.externalSource && !original.intake?.design_intent) || !original.intake || original.originGap) {
+    if (!original.intake || original.originGap) {
       throw new Error(original.originGap ?? '设计缺少已受理的原用户请求');
     }
     intake = original.intake;

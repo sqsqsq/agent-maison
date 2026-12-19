@@ -647,7 +647,7 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 
 ### Requirement: Three Story-class host seams are separate directional contracts
 
-正式需求统一经蓝图后，Maison 与宿主之间 MUST 存在三条**方向与 owner 各自独立**的静态接缝。它们照上表 Seam Card 格式冻结如下；publication 与 feedback 方向相反、owner 不同，MUST NOT 合并为一张卡，评审投影 renderer MUST NOT 兼任 feedback provider。
+正式设计的请求统一经蓝图时，Maison 与宿主之间 MUST 保留三条**方向与 owner 各自独立**的静态接缝。它们照上表 Seam Card 格式冻结如下；publication 与 feedback 方向相反、owner 不同，MUST NOT 合并为一张卡，评审投影 renderer MUST NOT 兼任 feedback provider。特别简单的请求可使用真实微型依据成文。
 
 | Seam Card | Definition | 方向 | Consumer | Provider | required/optional | 权威与来源 | 缺失 | 替换 | 退出 | 冲突行为 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -707,14 +707,23 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 - **WHEN** 评审投影包含 canonical 蓝图中不存在的设计事实
 - **THEN** 投影一致性校验必须失败；宿主附件不得成为部件内设计的事实来源
 
-#### Scenario: The requested Story follows a formally completed design
+#### Scenario: A Story uses the original request's actual basis
 
-- **WHEN** 原用户要求本地 Story 或归档，短设计已经检查通过并正式绑定本请求，或者完整设计已通过适用设计检查
-- **THEN** 协调器 MUST 独立签发有限写权的作者任务；短设计使用已绑定 YAML 和验收，完整设计使用准入版 YAML 与整份同版 review
-- **AND** Story MUST 按业务文体解释已确认的场景、条件、结果、责任、恢复与验收；确定性字节一致性只适用于 Maison 评审投影
-- **AND** 未要求 Story 或归档的请求在原授权终点沿既有路径继续，且 MUST NOT 调用 Story 写作或回传
-- **AND** 明确归档时，首次验证目标读回后才可按同一请求派发授权施工；首次放行后设计重签不重新阻塞施工，收口只需按最终有效设计补交一次，失败只挂起归档项
+- **WHEN** 用户明确要求本地 Story 或归档，或者宿主已采纳的规则确认本单必须交付 Story
+- **THEN** 协调器 MUST 签发有限写权的作者任务；特别简单使用已核原话、有效补充、来源、改动对象及可观察预期，短设计使用已绑定 YAML 和验收，完整设计使用准入版 YAML 与整份同版 review
+- **AND** 特别简单的 Story MUST 保留原请求身份及本单输出位置，无需空蓝图、CU 或虚假验收编号；归档载荷表明实际无蓝图依据
+- **AND** Story MUST 按业务文体解释适用已确认场景、条件、结果、责任、恢复与预期/验收；尚未发生的施工与验证 MUST 明示为预期；确定性字节一致性只适用于 Maison 评审投影
+- **AND** 未明确要求且没有已采纳的必交规则时，原请求按既有终点继续；只有明确同单归档授权 MAY 发起外部写入
+- **AND** 有原请求归档先行依赖时，首次验证目标读回后才派发授权施工；本地稿或与施工独立的归档等待 MUST NOT 阻挡已准入施工；首次放行后按有效依据和最终稿收口，保留有效施工和未完成的归档项
 - **AND** Story、外部读回与回执 MUST NOT 反向覆盖正式设计；外部评审意见仍经既有反馈契约处理
+
+#### Scenario: A direct trivial request requires archival before construction
+
+- **WHEN** 前门已核定原请求为微型，且当前同单归档授权和原请求施工顺序要求先归档
+- **THEN** 直接入口 MUST 投影 `publication.construction_command`，使用同一原请求的普通交付命令附 `--publication-before-construction`，由协调器按 `construction` 调用核当前授权和读回
+- **AND** 当前真实用户要求施工待批时，前门的步骤 MUST 仅给批准接续；先取得有效批准再沿原请求重新投影
+- **AND** 未实际施工或检查的结果 MUST 明示为预期；首次有效读回或同一有效授权下的已有前置放行允许继续获准施工
+- **AND** 施工收尾 MUST 使用普通 `publication.command` 核对当前实际交付，已有前置放行不能代替最终核实；已有 Goal 的直接接续仍由原 Goal 处理
 
 #### Scenario: Feedback without authority cannot rule
 
