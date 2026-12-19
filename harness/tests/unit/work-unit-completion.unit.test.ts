@@ -1125,6 +1125,10 @@ const cases = [{
       const consumer = counterpart(b, 'actual-consumer', 'ut', 'consumer behavior', true, ['consumer/search.ts']);
       verified(b, 'verify-consumer', [proven(SEARCH, [fact(consumer)])], ['ut']);
       assert.equal(deriveChangeUnitReadySet(root, blueprint).allCompleted, true);
+      const projectionReads: ReturnType<typeof deriveChangeUnitReadySet>[] = [];
+      readWorkUnitCompletion(root, blueprint, parent.runId, undefined, ready => projectionReads.push(ready));
+      assert.equal(projectionReads.length, 1, 'the completion read exposes only its freshly observed CU readiness to the projection');
+      assert.equal(projectionReads[0].allCompleted, true);
       assert.equal(parentResult().completionEligible, false);
       assert.deepEqual(parentResult().workUnitResults.map(item => item.status), ['satisfied', 'satisfied', 'missing_evidence']);
       assert.equal(parentResult().completionBlocking.some(item => item.owner === 'component-closure'), true);
@@ -1162,6 +1166,8 @@ const cases = [{
       write(path.join(root, 'src/shared.ts'), "export const title = 'AddBankCardPage';\n");
       assert.equal(captureWorkUnitCandidate(root, a.feature, a.runId), oldCandidate, 'import lies outside the authorized CU write scope');
       assert.equal(readWorkUnitCompletion(root, a.feature, a.runId)?.workUnitResults[0].status, 'missing_evidence');
+      assert.equal(readWorkUnitCompletion(root, blueprint, parent.runId)?.workUnitResults[0].status, 'missing_evidence',
+        'a later original-request read must not reuse the earlier readiness after real evidence expires on the same CU candidate');
       assert.equal(readWorkUnitCompletion(root, b.feature, b.runId)?.workUnitResults[0].status, 'satisfied');
       assert.deepEqual(parentResult().workUnitResults.map(item => item.status), ['missing_evidence', 'satisfied', 'missing_evidence']);
     }, ownership);

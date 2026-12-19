@@ -4501,8 +4501,8 @@ ${handback}` : instruction,
       run.manifest.feature === publicationContext.feature && run.manifest.run_id === readWorkUnitOwnedRuns(projectRoot, manifest).get(publicationContext.feature));
     const publicationReturn = publicationRun && publicationContext && readConstructionPublicationResponse(projectRoot,
       path.resolve(projectRoot, publicationRun.manifest.report_dir), publicationRun.events, publicationContext.feedback);
-    const childCompletion = publicationRun && readWorkUnitCompletion(projectRoot, publicationRun.manifest.feature, publicationRun.manifest.run_id);
     const childResponse = publicationReturn?.response ?? (publicationContext?.feedback.response_pending_owner ? undefined : publicationContext?.feedback.response);
+    const childCompletion = publicationRun && childResponse && readWorkUnitCompletion(projectRoot, publicationRun.manifest.feature, publicationRun.manifest.run_id);
     const childVerification = publicationRun && publicationContext && childResponse && readConstructionPublicationVerification(
       path.resolve(projectRoot, publicationRun.manifest.report_dir), publicationRun.events, publicationContext.feedback, childResponse,
       childCompletion?.candidateSha256, publicationReturn?.index);
@@ -4510,8 +4510,9 @@ ${handback}` : instruction,
       event.type === 'run_end' && event.status === 'CHAIN_SLICE_COMPLETED') && childCompletion?.completionEligible ? childResponse : undefined;
     if (decision.action === 'ready_for_component_closure' && (!publicationContext || publicationResponse)) {
       const combined = readWorkUnitExpectations(projectRoot, manifest.feature, manifest.run_id).expectations;
-      const observedResults = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id)?.workUnitResults ?? [];
-      if (publicationContext && publicationResponse && combined.length || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
+      const publicationRecheck = !!publicationContext && !!publicationResponse && combined.length > 0;
+      const observedResults = !publicationRecheck && combined.length ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id)?.workUnitResults ?? [] : [];
+      if (publicationRecheck || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
         && stableStringify(result.expectation) === stableStringify(expectation)))) {
         const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, false,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
