@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inflateSync } from 'node:zlib';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { validateRequirementSourceMaterialization } from '../../scripts/utils/blueprint-host-seams';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING,
+import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING,
   resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
@@ -164,11 +164,18 @@ const cases = [
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
     assert(loadInstanceExtensions(root).manualSkills.some(skill => skill.skillId === 'story'));
     const binding = () => resolveDesignExtensionBindings(root, STORY_PUBLICATION_REQUIREMENT_TIMING, pluginId)[0];
+    const review = () => resolveDesignExtensionBindings(root, STORY_REVIEW_TIMING, pluginId)[0];
     const input = { project_root: root, request_file: 'doc/request.json', subject_id: 'issue-206', scale: 'small',
       intent: { publication: 'unspecified' }, user_messages: [{ id: 'u1', text: '修复本地 ISSUE-206' }],
       source_refs: [], material_sources: [] };
     assert.equal(binding().enabled, false);
+    assert.equal(review().id, 'story-review');
+    assert.equal(review().enabled, true);
+    assert.equal(review().resource, 'knowledge_file');
+    assert.equal(review().document, undefined);
+    assert.equal(review().writePaths, undefined);
     assert.equal((await runDesignExtensionAction(root, binding(), input)).reason, 'binding_unavailable');
+    assert.equal((await runDesignExtensionAction(root, review(), input)).reason, 'binding_unavailable');
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-policy' }));
     assert.equal(binding().enabled, true);
 
@@ -182,17 +189,25 @@ const cases = [
       assert(fs.existsSync(path.join(binding().rootDir, 'rules/story-policy.md')));
     }
     for (const [locator, scale, publication] of [['DEMO-7', 'small', 'unspecified'], ['DEMO-8', 'trivial', 'none'],
-      ['DEMO-42', 'complex', 'archive']] as const) {
+      ['DEMO-42', 'complex', 'archive'], ['DEMO-43', 'small', 'unspecified']] as const) {
       const outcome = await runDesignExtensionAction(root, binding(), { ...input, scale, intent: { publication },
         source: { plugin_id: pluginId, locator } });
       assert(outcome.status === 'success', JSON.stringify(outcome));
       assert.equal(outcome.required, true);
-      assert.equal(outcome.review_required, false);
+      assert.equal(outcome.review_required, locator === 'DEMO-43');
       assert.deepEqual(outcome.rule_refs, ['rules/story-policy.md']);
     }
     assert.equal((await runDesignExtensionAction(root, binding(), { ...input, scale: 'unknown' })).reason, 'demo_policy_scale_unknown');
     assert.equal((await runDesignExtensionAction(root, binding(), { ...input,
       source: { plugin_id: pluginId, locator: 'DEMO-999' } })).reason, 'demo_policy_source_unknown');
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'story-review' }));
+    assert.equal(review().enabled, false);
+    const requiredWithoutReader = await runDesignExtensionAction(root, binding(), { ...input,
+      source: { plugin_id: pluginId, locator: 'DEMO-43' } });
+    assert(requiredWithoutReader.status === 'success');
+    assert.equal(requiredWithoutReader.review_required, true, 'missing review knowledge must not silently withdraw project rule');
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-review' }));
+    assert.equal(review().enabled, true);
     assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
     withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'archive-story' }));
     const bindings = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId);
@@ -201,6 +216,48 @@ const cases = [
     assert.equal(bindings.find(item => item.id === 'story-writing')?.document, 'AR/story.md');
     withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'story-policy' }));
     assert.equal(binding().enabled, false);
+  }) },
+  { name: '官方审读知识区分业务反例、缺证与同版通过，真实接口原件的取得与缺失可复现', run: () => inHost(async root => {
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
+    const [review] = resolveDesignExtensionBindings(root, STORY_REVIEW_TIMING, pluginId);
+    const examples = (file: string) => [...fs.readFileSync(file, 'utf8').matchAll(/^```json\n([\s\S]*?)\n```$/gm)]
+      .map(match => JSON.parse(match[1]));
+    const [counterexample, missing, pass] = examples(review.absPath!);
+    assert.equal(counterexample.status, 'needs_owner');
+    assert.equal(counterexample.findings[0].kind, 'counterexample');
+    assert.match(counterexample.findings[0].problem, /PAY AGAIN/);
+    assert.equal(missing.status, 'waiting');
+    assert.equal(missing.findings[0].kind, 'missing_evidence');
+    assert.deepEqual(pass, { status: 'ready', findings: [] });
+    const [writerReturn] = examples(path.join(review.rootDir, 'story-writing.md'));
+    assert.equal(writerReturn.status, 'needs_owner');
+    assert.equal(writerReturn.findings[0].kind, 'counterexample');
+    for (const result of [counterexample, missing, writerReturn]) for (const item of result.findings) {
+      assert(item.problem && item.close_condition && item.evidence.length);
+    }
+
+    const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
+    const input = { project_root: root, plugin_id: pluginId, locator: 'DEMO-43', request_ref: 'doc/request.json',
+      blueprint_id: 'payment-recovery', component_id: 'payment-recovery', material_dir: 'doc/source' };
+    const simulator = 'doc/design-story-example-simulator';
+    const material = 'doc/source/payment-recovery-interface.json';
+    write(root, `${simulator}/controls.json`, '{"unavailable_materials":["payment-recovery-interface.json"]}');
+    const absent = await runDesignExtensionAction(root, fetch, input);
+    assert(absent.status === 'success');
+    assert.deepEqual(absent.material_sources, []);
+    assert.deepEqual(absent.missing_materials, [{ kind: 'payment-recovery-interface.json', reason: '演示平台当前未返回这份辅助材料。' }]);
+    assert(!fs.existsSync(path.join(root, material)));
+    write(root, `${simulator}/controls.json`, '{}');
+    const recovered = await runDesignExtensionAction(root, fetch, input);
+    assert(recovered.status === 'success');
+    assert.deepEqual(recovered.material_sources, [material]);
+    assert.equal(recovered.missing_materials, undefined);
+    assert.deepEqual(recovered.remote_baseline, absent.remote_baseline);
+    const contract = readJson(root, material);
+    assert.equal(contract.operations.retry_recovery.identity, 'original_transaction_id');
+    assert.equal(contract.operations.retry_recovery.initiates_payment, false);
+    assert.equal(contract.operations.create_payment.initiates_payment, true);
+    assert(!fs.existsSync(path.join(root, simulator, 'DEMO-43.json')));
   }) },
   { name: '经安装和实际子进程取材、归档，并恢复读回且不复写或重新采纳归档稿', run: () => inHost(async root => {
     const options = { projectRoot: root, frameworkRoot };

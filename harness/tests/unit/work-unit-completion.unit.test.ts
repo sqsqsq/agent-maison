@@ -58,12 +58,13 @@ function digest(text: string | Buffer): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvidenceResult[], operations: string[] = ['testing'], options?: {
+export function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvidenceResult[], operations: string[] = ['testing'], options?: {
   expected?: WorkUnitExpectation[]; untrustedEventRows?: WorkUnitEvidenceResult[]; copyInsteadOfNative?: WorkUnitEvidenceResult[];
   review?: object; openDefects?: QualityDefect[]; corrections?: object[]; session?: string; rebuiltFrom?: string; rebuildReason?: string;
   selection?: true; selectedTools?: object | object[]; expectationNumbers?: number[];
   available?: WorkUnitToolOperation['operation'][];
   authorUnavailable?: Array<{ expectation: number; attempted: string; reason: string }>;
+  nativeContext?: { adapter: string; adapterModel?: string };
 }): void {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId);
   const expected = options?.expected ?? readWorkUnitExpectations(unit.root, unit.feature, unit.runId).expectations;
@@ -75,7 +76,9 @@ function verified(unit: ReturnType<typeof run>, id: string, results: WorkUnitEvi
   const phase = 'work-unit-verifier';
   const requestPath = `phases/${phase}/${id}/request-e1.json`;
   const request = JSON.stringify({ invoke_id: id, context: {
-    feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase, adapter: 'codex',
+    feature: unit.feature, runId: unit.runId, runDir: unit.dir, phase, adapter: options?.nativeContext?.adapter ?? 'codex',
+    ...(options?.nativeContext ? { adapterModel: options.nativeContext.adapterModel, attemptId: id, projectRoot: unit.root, frameworkRoot: resolveProbeFrameworkRoot(unit.root),
+      reportDir: path.relative(unit.root, unit.dir).split(path.sep).join('/'), owner: { run_id: unit.runId, owner_id: 'fixture-owner', epoch: 1, kind: 'process' } } : {}),
     workInput: { material: { segments: [{ candidate_sha256: candidate, required_operations: operations, expectations: expected, tools: [...unit.tools.values()],
       ...(options?.available ? { available_operations: options.available } : {}),
       ...(options?.selection ? { selection: true } : {}),
@@ -136,15 +139,15 @@ const proven = (expectation: WorkUnitExpectation, evidence: string[]): WorkUnitE
 
 const fact = (file: string, locator = '/observation') => `${file}#${locator}`;
 
-const assemblyPlan = 'test/ledger/assembly-plan.md';
+export const assemblyPlan = 'test/ledger/assembly-plan.md';
 const alternateAssemblyPlan = 'test/ledger/alternate-plan.md';
-const caseIds = new Map(Object.keys(closureChecks).map((name, index) => [name, `TC-${String(index + 1).padStart(3, '0')}`]));
+export const caseIds = new Map(Object.keys(closureChecks).map((name, index) => [name, `TC-${String(index + 1).padStart(3, '0')}`]));
 
 function replaceAssemblyRefs(value: string): string {
   return value.replace(/test\/ledger\/closure\.test\.ts#(\w+)/g, (match, name) => caseIds.has(name) ? `${assemblyPlan}#${caseIds.get(name)}` : match);
 }
 
-function typedAssembly(root: string) {
+export function typedAssembly(root: string, bindRequest?: (design: ReturnType<typeof YAML.parse>) => void) {
   const fixture = typedBlueprintFixture(root);
   const blueprint = 'ledger-app-blueprint';
   for (const id of ['ledger-recovery', 'ledger-summary']) fs.unlinkSync(path.join(root, 'doc/features', blueprint, id, 'change-unit.yaml'));
@@ -155,6 +158,7 @@ function typedAssembly(root: string) {
   const { design_ref: _derived, ...state } = runtimeConstruction(design, owner.design_refs.find(ref => ref.target.kind === 'flow'));
   runtime.runtime_data_flows[0].contracts = { state_management: [state] };
   delete design.review_summary.questioning;
+  bindRequest?.(design);
   write(fixture.blueprintFile, replaceAssemblyRefs(YAML.stringify(design)));
   fixture.bind();
   const current = asChangeUnitArtifact(artifact('ledger-refresh').changeUnit).component_blueprint_ref;

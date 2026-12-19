@@ -1085,29 +1085,102 @@ const cases: Case[] = [                      {
     },
   },
   {
-    name: '4688c97d DSH readonly patch stays on the launcher side of --json; app arguments stay after it',
+    name: '4688c97d DSH independent design and Story readers use readonly launcher patch; app arguments stay after --json',
     run: async () => {
       const { defaultHeadlessInvokePlan, withInvocationAuthorization, withProviderSession } = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
       const frameworkRoot = path.resolve(__dirname, '../../..');
       const readonlyPatch = path.resolve(frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml');
       const full = { write_mode: 'full-access' as const, approval_mode: 'never' as const };
       let sent: HeadlessInvokePlan | undefined;
+      let observedRole: string | undefined;
       const executor = new DetachedGoalPhaseExecutor(() => ({ plan: defaultHeadlessInvokePlan('deepseek-harness', full, 'source only'), cwd: frameworkRoot }),
-        async plan => { sent = plan; return { exitCode: 0, stdout: '', stderr: '', command: 'dsh' }; });
-      await executor.execute(context({ phase: 'initial-design-expectations', adapter: 'deepseek-harness', frameworkRoot, runDir: path.join(frameworkRoot, 'missing-run') }));
-      assert(sent?.readonlyInvocation === true, 'independent DSH call must carry the readonly patch');
-      const json = sent.argv.indexOf('--json');
-      // Same element order as the visual provider and headless constructions verified on DSH 0.2.2-rc.5.
-      assert(json === sent.argv.length - 1, JSON.stringify(sent.argv));
-      assert(sent.argv.lastIndexOf('--patch') + 1 === json - 1 && sent.argv[json - 1] === readonlyPatch, JSON.stringify(sent.argv));
-      assert(JSON.stringify(sent.argv.slice(1, 3)) === JSON.stringify(['--profile', 'headless']), JSON.stringify(sent.argv));
-      const authorized = withInvocationAuthorization(sent, { authorization: full, executionRole: 'verifier', readonlyInvocation: true });
-      const resumed = withProviderSession(authorized, 'native-1');
-      const appSide = resumed.argv.slice(resumed.argv.indexOf('--json') + 1);
-      assert(JSON.stringify(appSide) === JSON.stringify([
-        '--session-id', 'native-1', '--permission-mode', 'read-only', '--approval-policy', 'never',
-      ]), JSON.stringify(resumed.argv));
-      assert(!resumed.argv.slice(resumed.argv.indexOf('--json')).some(arg => arg === '--patch' || arg === '--profile'), 'a launcher option crossed into the app');
+        async (plan, _cwd, options) => { sent = plan; observedRole = options?.executionRole; return { exitCode: 0, stdout: '', stderr: '', command: 'dsh' }; });
+      for (const phase of ['initial-design-expectations', 'design-publication-verifier']) {
+        await executor.execute(context({ phase, ...(phase === 'initial-design-expectations' ? { executionRole: 'verifier' as const } : {}),
+          adapter: 'deepseek-harness', frameworkRoot, runDir: path.join(frameworkRoot, 'missing-run') }));
+        assert(sent?.readonlyInvocation === true, 'independent DSH call must carry the readonly patch');
+        assert(observedRole === 'verifier', 'the actual executor launches the reader as verifier');
+        const json = sent.argv.indexOf('--json');
+        // Same element order as the visual provider and headless constructions verified on DSH 0.2.2-rc.5.
+        assert(json === sent.argv.length - 1, JSON.stringify(sent.argv));
+        assert(sent.argv.lastIndexOf('--patch') + 1 === json - 1 && sent.argv[json - 1] === readonlyPatch, JSON.stringify(sent.argv));
+        assert(JSON.stringify(sent.argv.slice(1, 3)) === JSON.stringify(['--profile', 'headless']), JSON.stringify(sent.argv));
+        const authorized = withInvocationAuthorization(sent, { authorization: full, executionRole: 'verifier', readonlyInvocation: true });
+        const resumed = withProviderSession(authorized, 'native-1');
+        const appSide = resumed.argv.slice(resumed.argv.indexOf('--json') + 1);
+        assert(JSON.stringify(appSide) === JSON.stringify([
+          '--session-id', 'native-1', '--permission-mode', 'read-only', '--approval-policy', 'never',
+        ]), JSON.stringify(resumed.argv));
+        assert(!resumed.argv.slice(resumed.argv.indexOf('--json')).some(arg => arg === '--patch' || arg === '--profile'), 'a launcher option crossed into the app');
+      }
+    },
+  },
+  {
+    name: 'Story independent transport rejects the actual writer native session on both process and attended readback',
+    run: async () => {
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      for (const attended of [false, true]) {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'story-independent-native-')));
+        const manifest = buildInitialDesignGoalManifest({ feature: 'story-native', run_id: 'story-native', adapter: 'codex',
+          requirement: 'Deliver the current Story.', initial_design: { completion_target: 'feature', requested_results: ['Story'], requested_phases: [] } }, { projectRoot: root });
+        const runDir = path.resolve(root, manifest.report_dir);
+        const sid = 'actual-story-author-session';
+        let owner: WorkUnitExecutionContext['owner'] | undefined;
+        try {
+          fs.writeFileSync(path.join(root, 'story.md'), '# Story\n');
+          createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
+          const control = ensureRunControl(runDir, manifest.run_id);
+          const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'story-test' });
+          assert(acquired.ok, 'fixture owner required');
+          owner = { ...acquired.token, kind: 'session' };
+          const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({
+            ts: new Date().toISOString(), run_id: manifest.run_id, owner_id: owner!.owner_id, owner_epoch: owner!.epoch, ...event }) + '\n');
+          const detail = JSON.stringify({ status: 'ready', findings: [] });
+          const raw = [{ type: 'thread.started', thread_id: sid }, { type: 'item.completed', item: { type: 'agent_message', text: detail } },
+            { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+          const recordNative = (issued: IssuedSessionExecution, verifier: boolean) => {
+            const issuedContext = issued.request.context;
+            const binding = capturePhaseBinding(runDir, issued);
+            emit({ type: 'agent_process_bound', phase: issuedContext.phase, invoke_id: issued.request.invoke_id, pid: process.pid, binding_snapshot: binding });
+            fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+            emit({ type: 'agent_process_settled', phase: issuedContext.phase, invoke_id: issued.request.invoke_id, status: 'passed',
+              ...invocationEndFacts({ exitCode: 0, provider_session_id: sid, completion_observed: true, readonly_enforced: verifier }) });
+          };
+          let issued: IssuedSessionExecution | undefined;
+          const runtime = new GoalPhaseRuntime(attended ? { sessionHandoff: { onRequest: request => { issued = request; } } } : { executor: { execute: async ctx => {
+            const request = readExecutionRequestOriginal(runDir, ctx.attemptId);
+            assert(request, 'real signed execution request is required');
+            const verifier = ctx.phase === 'design-publication-verifier';
+            recordNative(request, verifier);
+            return { phase: ctx.phase, status: 'passed', exitCode: 0, stdout: raw, stderr: '', command: 'controlled native final',
+              provider_session_id: sid, completion_observed: true, readonly_enforced: verifier };
+          } } });
+          const invoke = async (verifier: boolean) => {
+            const label = verifier ? 'design-publication-verifier' : 'design-publication-author';
+            const instruction = 'Current Story and original business inputs.';
+            const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [],
+              diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['story.md'], immutableInputPaths: ['story.md'],
+              executionRole: verifier ? 'verifier' : 'author', domains: [] };
+            const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: ['story.md'] };
+            const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: [instruction] };
+            const result = await runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, verifier ? 'questioning' : 'author', instruction, guard, emit, true, undefined, label);
+            if (!attended) return result;
+            assert(result.handoff && issued, 'the attended role has a genuine signed request');
+            const original = issued;
+            recordNative(original, verifier);
+            acceptSessionExecution({ runDir, issued: original, report: { phase: label, status: 'passed', details: detail }, emit });
+            return runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, verifier ? 'questioning' : 'author', instruction,
+              guard, emit, true, original.request.invoke_id, label);
+          };
+          const author = await invoke(false);
+          assert(author.ok && author.output === detail, JSON.stringify(author));
+          const reader = await invoke(true);
+          assert(!reader.ok && reader.detail.includes('实际使用了原作者会话'), JSON.stringify(reader));
+        } finally {
+          if (owner) releaseRunOwner(runDir, owner);
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      }
     },
   },
   {

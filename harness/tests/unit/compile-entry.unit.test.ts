@@ -96,6 +96,11 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       assert(recovered.successful && recovered.binding, JSON.stringify(recovered));
       assert.equal(starts().length, 2);
       assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '1', 'an actual completed CLI report is recovered without relaunching the tool');
+      const disputed = { ...input, invokeId: 'publication-recheck', freshObservation: true };
+      const rechecked = await runWorkUnitTool(disputed);
+      assert(rechecked.successful && rechecked.invoke_id !== completed.invoke_id, 'a disputed observation requires a fresh actual tool execution');
+      assert.equal((await runWorkUnitTool(disputed)).invoke_id, rechecked.invoke_id, 'the same recheck is recovered once');
+      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '2');
       fs.writeFileSync(mode, 'fail');
       const red = await runWorkUnitTool({ ...input, candidate: 'actual-wrong-candidate', invokeId: 'selected-compile-red' });
       assert(red.executed && red.conclusive_failure && !red.successful && red.detail.includes('fixture compile failure'), JSON.stringify(red));
@@ -103,7 +108,7 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       events.push({ type: 'harness_start', phase: 'compile', invoke_id: outstanding.invokeId, work_unit_evidence_tool: 'compile' });
       const held = await runWorkUnitTool({ ...outstanding, retryAfter: resume.retryAfter });
       assert(!held.executed && held.pending && held.detail.includes('等原进程交回'), JSON.stringify(held));
-      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '2');
+      assert.equal(fs.readFileSync(path.join(root, 'calls.txt'), 'utf8'), '3');
     },
   },
   {

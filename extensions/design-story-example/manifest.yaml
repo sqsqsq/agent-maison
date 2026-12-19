@@ -41,6 +41,11 @@ bindings:
     kind: action
     ref: scripts/render-story.mjs
     enabled_by_default: false
+  story-review:
+    at: story.review@1
+    kind: knowledge
+    ref: story-review.md
+    enabled_by_default: true
   archive-story:
     at: component-design.after_design_completion@1
     kind: action

@@ -14,7 +14,8 @@ import { questioningOriginalRef } from '../../scripts/utils/blueprint-questionin
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
-import { deliverDesignPublication, describeDesignPublication, publicationConstructionReleased } from '../../scripts/utils/design-publication';
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, publicationConstructionReleased,
+  readPublicationFeedback, readPublicationCompletion, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -89,6 +90,53 @@ function figureReady(document: string) {
 
 const figureBody = '# 已扣款待恢复\n\n原交易号查询后补写订单，禁止再次付款。\n\n![付款处理](figures/payment.svg)\n\n![异常恢复](figures/exception.svg)\n\n本地另有状态图。\n';
 
+async function withReviewStory(figures: boolean, archive: boolean, run: (fixture: {
+  root: string; request: Parameters<typeof deliverDesignPublication>[0]; runtimeDir: string; document: string; source: string;
+  state: () => any; ticket: string; finish: (author: PublicationExecutor, verifier: PublicationExecutor, response?: Parameters<typeof submitPublicationResponse>[1]) => ReturnType<typeof deliverDesignPublication>;
+}) => Promise<void>) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-review-')));
+  const oldHome = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+  try {
+    fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+    const feature = figures ? 'review-figure-story' : 'review-text-story';
+    const ticketLocator = figures ? 'DEMO-43' : 'DEMO-42';
+    const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+    const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
+      message: { role: 'user', content: `开发 ${ticketLocator}，交付业务 Story 并独立审读。${archive ? '本单归档。' : '只交本地，不上传。'}按小型处理。` } };
+    write(root, nativeFile, JSON.stringify(record) + '\n');
+    write(root, 'src/title.ts', 'export const title = "当前结果";\n');
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+    if (figures) enableFigureStory(root);
+    const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
+      designIntent: { user_id: user('').id, publication: archive ? 'archive' : 'local', review_required: true, source: { locator: ticketLocator }, ...(archive ? { archive_locator: ticketLocator } : {}) } });
+    assert(original?.externalSource?.materialization && !original.originGap);
+    const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
+    writeCompactDesign(root, original, feature);
+    prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
+    assert(bindDesignRequestBlueprint(request));
+    const document = describeDesignPublication(request)!.document!;
+    const runtimeDir = path.join(original.reportDir, 'publication-author');
+    const state = () => JSON.parse(fs.readFileSync(path.join(original.reportDir, 'publication.json'), 'utf8'));
+    const ticket = path.join(root, 'doc/design-story-example-simulator', `${ticketLocator}.json`);
+    await run({ root, request, runtimeDir, document, source: original.externalSource.materialization, state, ticket,
+      finish: (author, verifier, response) => deliverDesignPublication({ ...request, publicationResponse: response }, 'direct', author, runtimeDir, verifier) });
+  } finally {
+    if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object) {
+  const invokeId = `${role}-fixture-${number}`;
+  const output = JSON.stringify(reply);
+  const reportRef = relative(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
+  const outcome = { started: true, ok: true, detail: '实际受控交回', invokeId, output, reportRef, providerSessionId: `${role}-native-${number}`,
+    preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+  write(root, reportRef, JSON.stringify({ outcome }));
+  return outcome;
+}
+
 function callSignedStoryTool(root: string, reference: string, input: string[], output: string[]): Promise<Record<string, unknown>> {
   const child = spawn(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
     '--story-tool', 'story-render', '--tool-input', JSON.stringify({ input, output })], {
@@ -122,7 +170,7 @@ function writeCompactDesign(root: string, request: PreparedDesignRequest, featur
   return { blueprint, canonical, update };
 }
 
-type SessionStep = (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
+export type SessionStep = (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 async function observeDesign(root: string, manifest: InitialDesignGoalManifest, run: SessionStep, withFinding?: true) {
   let next = await run();
   while (next.type === 'phase_execute_request') {
@@ -154,10 +202,10 @@ const developmentRequests = [
   '用单号 DEMO-42 做设计，然后写代码', '用单号 DEMO-42 做设计和开发',
 ];
 
-async function withManagedCompact(requirement: string, behavior: (fixture: {
+export async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
-}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true; trivial?: true; figures?: true } = {}) {
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.execute ? 'codeagent' : 'claude';
   const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -205,7 +253,8 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
       provider: 'anthropic', config_source: nativeSettings } : undefined;
     if (adapterModelPin) fs.writeFileSync(nativeSettings, '{}');
     const externalRequest = await prepareDesignDeliverySource({ ...options, ...(delivery.withoutIntent ? {} : { designIntent: {
-      user_id: record.uuid, publication: delivery.archive ? 'archive' : delivery.figures ? 'local' : 'unspecified',
+      user_id: record.uuid, publication: delivery.archive ? 'archive' : delivery.figures || delivery.explicitLocal ? 'local' : 'unspecified',
+      ...(delivery.reviewRequired ? { review_required: true } : {}),
       ...(external ? { source: { locator: ticketLocator } } : {}), ...(delivery.archive ? { archive_locator: ticketLocator } : {}),
       ...(delivery.designOnly ? { design_only: true } : {}),
     } }) });
@@ -511,6 +560,354 @@ async function codeAgentCompactDelivery(transport: 'session' | 'process', writes
 }
 
 const cases = [
+  { name: '原稿待责任方处理后真实撤销可选成文，历史反馈保留不再派写或归档', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    const finding = { kind: 'counterexample', problem: '待查明原始业务依据。', evidence: [source], close_condition: '原责任方查明实际情况。' };
+    const first = await finish(async (_instruction, guard) => {
+      write(root, document, '# 半稿\n');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, 1, guard, { status: 'needs_owner', findings: [finding] });
+    }, async () => assert.fail('半稿不审读'));
+    assert.equal(first.status, 'needs_owner');
+    assert(readPublicationFeedback(request));
+    const nativeFile = path.join(root, `.claude-fixture/projects/test/${sessionId}.jsonl`);
+    const record = JSON.parse(fs.readFileSync(nativeFile, 'utf8').split(/\r?\n/)[0]);
+    fs.appendFileSync(nativeFile, JSON.stringify({ ...record, uuid: 'revoke-story', timestamp: '2026-11-11T12:03:00Z',
+      message: { role: 'user', content: `继续 ${request.blueprintId} 的原请求，DEMO-42 不要本地 Story，不上传。` } }) + '\n');
+    const updated = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: request.blueprintId, sessionRef: nativeFile + '#' + record.uuid,
+      designIntent: { user_id: 'revoke-story', publication: 'none' } });
+    assert.equal(updated?.intake?.design_intent?.publication, 'none');
+    assert.equal(state().decision.mode, 'none');
+    assert.equal(state().decision.reason, undefined);
+    assert.equal(state().feedback.closed, true);
+    assert.deepEqual(state().feedback.findings, [finding]);
+    assert.equal(readPublicationFeedback(request), undefined);
+    assert.equal(readPublicationFeedback(request, { includeAnswered: true }), undefined);
+    assert.deepEqual(readPublicationCompletion(request), { required: false, complete: true });
+    await submitPublicationResponse(request, { feedback_invoke_id: first.feedback_invoke_id!, explanation: '历史答复。', evidence_refs: [source] });
+    assert.equal(state().feedback.response, undefined);
+    assert.equal((await finish(async () => assert.fail('成文撤销不派作者'), async () => assert.fail('成文撤销不审读'))).status, 'skipped');
+    assert(!fs.existsSync(ticket));
+  }) },
+  { name: '受管工程完成后收到 Story 问题但用户真实撤销可选稿件，原工程结束且零新角色', run: async () => {
+    const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+    const publication = require('../../scripts/utils/design-publication') as typeof import('../../scripts/utils/design-publication');
+    const originalDeliver = publication.deliverDesignPublication;
+    await withManagedCompact('开发 DEMO-42，交付本地 Story，不上传。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, events }) => {
+      const runDir = path.resolve(root, manifest.report_dir);
+      const phases: string[] = [];
+      let revoked = false;
+      const request = initialDesignRequestOptions(root, frameworkRoot, manifest);
+      const nativeFile = `.codeagent-fixture/projects/test/${sessionId}.jsonl`;
+      const originalUser = JSON.parse(fs.readFileSync(path.join(root, nativeFile), 'utf8').split(/\r?\n/)[0]);
+      const finding = { kind: 'counterexample', problem: '原施工作用尚有一个事实需核实。', evidence: ['src/title.ts'], close_condition: '核对实际用户可见结果。' };
+      Object.assign(publication, { deliverDesignPublication: async (...args: Parameters<typeof originalDeliver>) => {
+        const result = await originalDeliver(...args);
+        if (result.status === 'needs_owner' && !revoked) {
+          revoked = true;
+          assert.equal(readPublicationFeedback(request)?.feedback_invoke_id, result.feedback_invoke_id);
+          fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ ...originalUser, uuid: 'revoke-story-goal', timestamp: '2026-11-11T12:03:00Z',
+            message: { role: 'user', content: `继续 ${manifest.feature} 的原请求，DEMO-42 不要本地 Story，不上传。` } }) + '\n');
+          const amended = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: manifest.feature,
+            sessionRef: path.join(root, nativeFile) + '#' + originalUser.uuid, designIntent: { user_id: 'revoke-story-goal', publication: 'none' } });
+          assert.equal(amended?.intake?.design_intent?.publication, 'none');
+          assert.equal(readPublicationFeedback(request), undefined);
+        }
+        return result;
+      } });
+      const implemented = 'export const title = "最近使用";';
+      try {
+        __testing_setInvokeAgent(async (plan, _cwd, options) => {
+          const issued = readExecutionRequestOriginal(runDir)!;
+          const phase = issued.request.context.phase;
+          phases.push(phase);
+          options?.beforeSpawn?.();
+          let answer: unknown;
+          if (phase === REQUEST_EXPECTATIONS_PHASE) answer = { interpretations: [], items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+            initial_state: '打开钱包入口前', action: '打开钱包入口', expected_result: '最近使用状态可见', close_condition: '入口显示最近使用' }] };
+          else if (phase === DESIGN_COMPARISON_PHASE) answer = { ownership: [], findings: [] };
+          else if (phase === 'work-unit-author') { assert.equal(phases.filter(x => x === phase).length, 1); write(root, 'src/title.ts', implemented + '\n'); answer = {}; }
+          else if (phase === 'work-unit-verifier') answer = { results: [{ status: 'satisfied', expectation: 0, actual: '最近使用状态可见', evidence: [`src/title.ts#${implemented}`] }] };
+          else if (phase === DESIGN_PUBLICATION_AUTHOR) {
+            assert.equal(phases.filter(x => x === phase).length, 1);
+            const document = issued.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
+            assert(document); write(root, document, '# 半稿\n'); answer = { status: 'needs_owner', findings: [finding] };
+          } else assert.fail(`撤销后不得增加角色：${phase}`);
+          const sid = `revoke-goal-${phase}-${phases.length}`;
+          const raw = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(answer), session_id: sid }) + '\n';
+          fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+          return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: sid, completion_observed: true };
+        });
+        const runtime = new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot, '--feature', manifest.feature,
+          '--resume', manifest.run_id, '--foreground-ok'] });
+        assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 0, JSON.stringify(events().slice(-4)));
+        assert(revoked);
+        assert.deepEqual(phases, [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'work-unit-author', 'work-unit-verifier', DESIGN_PUBLICATION_AUTHOR]);
+        const end = events().filter(event => event.type === 'run_end').at(-1);
+        assert.equal(end?.status, 'COMPLETED');
+        assert.deepEqual(readPublicationCompletion(request), { required: false, complete: true });
+        assert.equal(projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).complete, true);
+        const state = JSON.parse(fs.readFileSync(path.resolve(root, path.dirname(request.requestFile), 'publication.json'), 'utf8'));
+        assert.equal(state.feedback.closed, true);
+        assert.deepEqual(state.feedback.findings, [finding]);
+      } finally { __testing_setInvokeAgent(null); Object.assign(publication, { deliverDesignPublication: originalDeliver }); }
+    }, { explicitLocal: true, execute: true });
+  } },
+  { name: '独审修改实际稿件不能签审，恢复原件后仅续独立方', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, state, ticket, finish }) => {
+    const body = '# 正式业务稿\n\n说明现有功能结果。\n';
+    let writes = 0, reads = 0;
+    const author: PublicationExecutor = async (_instruction, guard) => {
+      writes++;
+      write(root, document, body);
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
+    };
+    const verifier: PublicationExecutor = async (_instruction, guard) => {
+      reads++;
+      assert.equal(guard.resolution.executionRole, 'verifier');
+      if (reads === 1) write(root, document, '# 读者越界改稿\n');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+    };
+    const failed = await finish(author, verifier);
+    assert.equal(failed.status, 'waiting', JSON.stringify(failed));
+    assert(!state().review);
+    assert(!fs.existsSync(ticket));
+    write(root, document, body);
+    assert.equal((await finish(async () => assert.fail('已恢复实际稿无需重派作者'), verifier)).status, 'archived');
+    assert.equal(reads, 2); assert.equal(writes, 1);
+    assert.equal(readPublicationCompletion(request).complete, true);
+  }) },
+  { name: '同一独审反例无实物或新事实变化有界暂停，不循环空派作者与读者', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, finish, ticket }) => {
+    let writes = 0, reads = 0;
+    const finding = { kind: 'counterexample', problem: '当前业务稿仍无业务结果。', evidence: [source, document], close_condition: '实际说明业务结果。' };
+    const author: PublicationExecutor = async (_instruction, guard) => {
+      writes++;
+      assert(writes < 4, '不能重复空派作者');
+      write(root, document, '# 标题\n');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
+    };
+    const verifier: PublicationExecutor = async (_instruction, guard) => {
+      reads++;
+      assert(reads < 3, '不能重复独立审读同一问题');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [finding] });
+    };
+    const stopped = await finish(author, verifier);
+    assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
+    assert.match(stopped.reason ?? '', /no_progress_guard/);
+    assert.equal(writes, 2); assert.equal(reads, 1);
+    assert.equal((await finish(async () => assert.fail('无新事实不空派作者'), async () => assert.fail('已有同版反例不再空审'))).status, 'waiting');
+    assert.equal(readPublicationCompletion(request).complete, false);
+    assert(!fs.existsSync(ticket));
+  }) },
+  { name: '作者已收到同一有据解释仍报告相同问题时暂停，避免重复退原责任方', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, finish }) => {
+    let calls = 0;
+    const finding = { kind: 'counterexample', problem: '恢复规则仍需查明。', evidence: [source], close_condition: '补实际接口事实。' };
+    const author: PublicationExecutor = async (_instruction, guard) => {
+      calls++;
+      assert(calls < 3);
+      write(root, document, '# 部分稿\n');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, calls, guard, { status: 'needs_owner', findings: [finding] });
+    };
+    const verifier: PublicationExecutor = async () => assert.fail('未成稿不审读');
+    const first = await finish(author, verifier);
+    assert.equal(first.status, 'needs_owner');
+    const evidence = 'src/known-clarification.json';
+    write(root, evidence, '{"recover":"query"}');
+    const response = { feedback_invoke_id: first.feedback_invoke_id!, explanation: '已经核实原交易号查询接口。', evidence_refs: [evidence] };
+    const stopped = await finish(author, verifier, response);
+    assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
+    assert.match(stopped.reason ?? '', /no_progress_guard/);
+    assert.equal(readPublicationFeedback(request), undefined);
+    assert.equal(readPublicationFeedback(request, { includeAnswered: true }), undefined);
+    assert.equal((await finish(async () => assert.fail('相同处理意见不重复派发'), verifier)).status, 'waiting');
+    assert.equal(calls, 2);
+    await assert.rejects(() => submitPublicationResponse(request, { ...response, feedback_invoke_id: stopped.feedback_invoke_id! }), /尚无新增事实/);
+  }) },
+  { name: '独审标题稿实际反例回原作者，整稿同版复验通过前不归档', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    let writes = 0, reads = 0;
+    const problem = '正文只有标题，未说明原始需求的实际处理与可见结果。';
+    const author: PublicationExecutor = async (instruction, guard) => {
+      writes++;
+      assert(!fs.existsSync(ticket));
+      if (writes === 1) write(root, document, '# 标题稿\n');
+      else {
+        assert.match(instruction, /正文只有标题/);
+        assert.equal(guard.resumeInvocationId, `${DESIGN_PUBLICATION_AUTHOR}-fixture-1`);
+        write(root, document, '# 功能处理\n\n按来源完成钱包入口处理并核对用户可见结果。\n');
+      }
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
+    };
+    const verifier: PublicationExecutor = async (instruction, guard) => {
+      reads++;
+      assert.equal(guard.resolution.executionRole, 'verifier');
+      assert.deepEqual(guard.resolution.domains, []);
+      assert.equal(guard.storyTools, undefined);
+      assert(guard.resolution.immutableInputPaths?.includes(document));
+      assert(instruction.includes(source));
+      const actual = fs.readFileSync(path.resolve(root, document), 'utf8');
+      if (reads === 1) {
+        assert(!fs.existsSync(ticket));
+        assert.equal(actual, '# 标题稿\n');
+        assert.equal(readPublicationCompletion(request).complete, false);
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [{ kind: 'counterexample', problem, evidence: [source, document], close_condition: '当前稿件须说明实际业务结果。' }] });
+      }
+      assert.match(actual, /用户可见结果/);
+      assert.equal(guard.resumeInvocationId, `${DESIGN_PUBLICATION_VERIFIER}-fixture-${reads - 1}`);
+      if (reads === 2) assert(!fs.existsSync(ticket));
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+    };
+    const result = await finish(author, verifier);
+    assert.equal(result.status, 'archived', JSON.stringify(result));
+    assert.equal(writes, 2); assert.equal(reads, 2);
+    assert.equal(state().review.verdict.status, 'ready');
+    assert.equal(state().feedback.closed, true);
+    assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+    assert.equal(readPublicationCompletion(request).complete, true);
+    assert.equal((await finish(async () => assert.fail('同版无需写稿'), async () => assert.fail('同版无需审读'))).status, 'archived');
+    fs.rmSync(path.resolve(root, state().review.report_ref), { force: true });
+    assert.equal(readPublicationCompletion(request).complete, false);
+    assert.equal((await finish(async () => assert.fail('独立报告缺失不要求重写稿件'), verifier)).receipt, result.receipt);
+    assert.equal(reads, 3);
+    assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+  }) },
+  ...(['source', 'derived'] as const).map(changed => ({ name: `独审实际错误图返同作者、修图复看正确版 ${changed}`, run: () => withReviewStory(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    const payment = figurePaths(document, 'payment');
+    let writes = 0, reads = 0;
+    let originalBody: Buffer | undefined, originalSource: Buffer | undefined;
+    const author: PublicationExecutor = async (instruction, guard) => {
+      writes++;
+      if (writes === 1) {
+        write(root, document, figureBody);
+        for (const name of ['exception', 'state'] as const) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+        if (changed === 'source') renderFigure(root, payment, ['PAY AGAIN', 'DONE']);
+        else {
+          write(root, payment.source, JSON.stringify({ steps: correctSteps.payment }));
+          renderFigure(root, { ...payment, source: `${path.posix.dirname(payment.source)}/wrong-cache.json` }, ['PAY AGAIN', 'DONE']);
+        }
+        originalBody = fs.readFileSync(path.join(root, document));
+        originalSource = fs.readFileSync(path.join(root, payment.source));
+      } else {
+        assert.match(instruction, /实际付款图再次付款/);
+        if (changed === 'source') renderFigure(root, payment, correctSteps.payment);
+        else renderFigure(root, payment);
+        assert(fs.readFileSync(path.join(root, document)).equals(originalBody!));
+        if (changed === 'derived') assert(fs.readFileSync(path.join(root, payment.source)).equals(originalSource!));
+      }
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, figureReady(document));
+    };
+    const verifier: PublicationExecutor = async (_instruction, guard) => {
+      reads++;
+      assert(!fs.existsSync(ticket));
+      assert.equal(guard.resolution.executionRole, 'verifier');
+      assert(guard.resolution.immutableInputPaths?.includes(payment.resource));
+      assert(guard.resolution.immutableInputPaths?.includes(payment.source));
+      assert(guard.imageInputs?.some(ref => ref.path === payment.view && ref.sha256 === createHash('sha256').update(fs.readFileSync(path.join(root, payment.view))).digest('hex')));
+      const actualSvg = fs.readFileSync(path.join(root, payment.resource), 'utf8');
+      if (reads === 1) {
+        assert.match(actualSvg, /PAY AGAIN/);
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [{ kind: 'counterexample', problem: '实际付款图再次付款，和正文禁止重复付款矛盾。', evidence: [payment.resource, document, source], close_condition: '实际引用付款图显示已扣款待恢复，禁止重复付款。' }] });
+      }
+      assert.doesNotMatch(actualSvg, /PAY AGAIN/);
+      assert.match(actualSvg, /WAIT FOR RECOVERY/);
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+    };
+    const result = await finish(author, verifier);
+    assert.equal(result.status, 'archived', JSON.stringify(result));
+    assert.equal(writes, 2); assert.equal(reads, 2);
+    assert.equal(state().review.verdict.status, 'ready');
+    assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+    if (changed === 'source') assert(!fs.readFileSync(path.join(root, payment.source)).equals(originalSource!));
+    write(root, `${path.posix.dirname(payment.source)}/unrelated-cache.json`, '{}');
+    assert.equal((await finish(async () => assert.fail('无关缓存不写稿'), async () => assert.fail('无关缓存不审稿'))).status, 'archived');
+    assert.equal(readPublicationCompletion(request).complete, true);
+  }) })),
+  ...([false, true] as const).map(mixed => ({ name: `独审${mixed ? '混合反例与' : '纯'}缺证等待，补证继续独立方不重复退稿`, run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    let writes = 0, reads = 0;
+    const gap = { kind: 'missing_evidence', problem: '尚缺实际观察证据。', evidence: [source], close_condition: '独立方取得实际可读的事实原件。' };
+    const contradiction = { kind: 'counterexample', problem: '稿件省略业务结果。', evidence: [document, source], close_condition: '正文按实际来源写明业务结果。' };
+    const author: PublicationExecutor = async (_instruction, guard) => {
+      writes++;
+      write(root, document, mixed && writes === 1 ? '# 标题稿\n' : '# 实际业务结果\n\n按来源说明钱包入口和可观察结果。\n');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
+    };
+    const verifier: PublicationExecutor = async (_instruction, guard) => {
+      reads++;
+      assert(!fs.existsSync(ticket));
+      if (mixed && reads === 1) return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [contradiction, gap] });
+      if (reads === (mixed ? 2 : 1)) return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'waiting', findings: [gap] });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+    };
+    const paused = await finish(author, verifier);
+    assert.equal(paused.status, 'waiting', JSON.stringify(paused));
+    assert.deepEqual(paused.findings, [gap]);
+    assert.equal(state().feedback.target, 'verifier');
+    assert.equal(readPublicationFeedback(request), undefined);
+    assert.equal(writes, mixed ? 2 : 1);
+    assert.equal(readPublicationCompletion(request).complete, false);
+    const completed = await finish(async () => assert.fail('纯缺证不得退回已可用正文的作者'), verifier);
+    assert.equal(completed.status, 'archived', JSON.stringify(completed));
+    assert.equal(writes, mixed ? 2 : 1);
+    assert.equal(reads, mixed ? 3 : 2);
+    assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+  }) })),
+  { name: '作者半稿 needs_owner 原问题不重派，原件澄清交同作者和独立方后同单完成', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    const clarification = '重试仅按原交易号查询并补写，不再次扣款。';
+    const evidence = 'src/payment-recovery-fact.json';
+    const finding = { kind: 'counterexample', problem: '无法确定重试会不会再次发起付款。', evidence: [source], close_condition: '原责任方核实实际恢复接口。' };
+    const needsOwner = { status: 'needs_owner', findings: [finding] };
+    const draft = '# 已扣款待恢复\n\n通过原交易号查询并补写。\n';
+    let writes = 0, reads = 0;
+    const author: PublicationExecutor = async (instruction, guard) => {
+      writes++;
+      if (writes === 1) {
+        write(root, document, draft); // Useful半稿, not a signed ready result.
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, needsOwner);
+      }
+      assert(instruction.includes(clarification));
+      assert(instruction.includes(evidence));
+      assert(guard.resolution.immutableInputPaths?.includes(evidence));
+      assert.equal(guard.resumeInvocationId, `${DESIGN_PUBLICATION_AUTHOR}-fixture-1`);
+      assert.equal(fs.readFileSync(path.join(root, document), 'utf8'), draft);
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
+    };
+    const verifier: PublicationExecutor = async (instruction, guard) => {
+      reads++;
+      assert(instruction.includes(clarification));
+      assert(instruction.includes(evidence));
+      assert(guard.resumeInvocationId === undefined);
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
+    };
+    const first = await finish(author, verifier);
+    assert.equal(first.status, 'needs_owner', JSON.stringify(first));
+    assert.equal(first.request_file, request.requestFile);
+    assert.equal(state().draft, undefined);
+    assert.equal(reads, 0);
+    const feedback = readPublicationFeedback(request);
+    assert.equal(feedback?.feedback_invoke_id, first.feedback_invoke_id);
+    assert.deepEqual(feedback?.findings, [finding]);
+    assert.equal((await finish(async () => assert.fail('未获得新事实不重复派作者'), verifier)).status, 'needs_owner');
+    assert.equal(writes, 1);
+    write(root, evidence, JSON.stringify({ retry_recovery: 'query original transaction', initiates_payment: false }));
+    const response = { feedback_invoke_id: feedback!.feedback_invoke_id, explanation: clarification, evidence_refs: [evidence] };
+    await assert.rejects(() => submitPublicationResponse(request, { ...response, feedback_invoke_id: 'other-invocation' }), /不一致/);
+    await submitPublicationResponse(request, response, { pendingOwner: true });
+    assert.equal(readPublicationFeedback(request)?.response_pending_owner, true);
+    assert.deepEqual(readPublicationFeedback(request)?.response, response);
+    assert.equal((await finish(async () => assert.fail('外来补答尚未由原责任方查证'), verifier)).status, 'needs_owner');
+    await submitPublicationResponse(request, response);
+    assert.equal(readPublicationFeedback(request), undefined);
+    assert.deepEqual(readPublicationFeedback(request, { includeAnswered: true })?.response, response);
+    assert.equal(readPublicationFeedback(request, { includeAnswered: true })?.response_pending_owner, undefined);
+    const blueprintFile = componentBlueprintPath(root, request.blueprintId);
+    const originalBlueprint = fs.readFileSync(blueprintFile);
+    const completed = await finish(author, verifier);
+    assert.equal(completed.status, 'local', JSON.stringify(completed));
+    assert.equal(fs.readFileSync(path.join(root, document), 'utf8'), draft);
+    assert(fs.readFileSync(blueprintFile).equals(originalBlueprint));
+    assert.equal(writes, 2); assert.equal(reads, 1);
+    assert.equal(state().feedback.closed, true);
+    assert.equal(readPublicationFeedback(request, { includeAnswered: true }), undefined);
+    assert.equal(readPublicationCompletion(request).complete, true);
+    assert.equal((await finish(async () => assert.fail('已关闭问题不重复派写'), async () => assert.fail('同版无须复审'))).status, 'local');
+    assert(!fs.existsSync(ticket));
+  }) },
   { name: '已声明编辑源的三图须有真实关系，只改图源复核而无关缓存不复核', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-editor-required-')));
     const oldHome = process.env.CLAUDE_CONFIG_DIR;

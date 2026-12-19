@@ -140,13 +140,13 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** an adopted rule MAY require a local Story for `unspecified`, including an explicit instruction against upload
 - **AND** a conflict with `none` MUST return the actual rule reference and continuation condition; an explicitly requested Story remains required even when the rule permits omission
 - **AND** source-only requests MUST stop after materialization, while an ordinary request with neither an adopted rule nor an explicit Story obligation follows the default path
-- **AND** an actual withdrawal of archival authorization MUST prevent new external writes and retain the identity of any earlier operation needed for recovery
+- **AND** an actual withdrawal of archival authorization MUST prevent new external writes and retain the identity of any earlier operation needed for recovery; unconfirmed remote effects MUST remain unresolved until actual evidence establishes their result
 
 #### Scenario: The selected package supplies a local document independently of archive
 
 - **WHEN** the effective original-request decision requires a Story and its actual trivial, compact or full basis is available
 - **THEN** `component-design.after_design_completion@1` knowledge MUST provide the Story writing guide and declare the `document` path relative to the request's resolved output root
-- **AND** the local document MUST be deliverable with the selected writing knowledge alone, without an archive action or platform credentials
+- **AND** the local document MUST be deliverable without an archive action or platform credentials; the selected writing knowledge and any applicable resource and independent-review requirements govern local acceptance
 - **AND** only the coordinator MAY invoke the selected package's `.mjs` action for authorized archival after verifying the handoff, original request and target baseline
 - **AND** the archive action and receipt MUST carry the actual request and basis, using `trivial`, `compact` or `full`. A trivial basis has no fabricated design revision or acceptance identifier
 - **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting archival success; activation and script exit alone MUST NOT count as delivery
@@ -170,6 +170,28 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the DSH native `story_tool(binding_id, input, output)` MUST use the existing managed request and declared package script, constrain the allowed outputs to the authorized domains and current invocation scratch, and propagate actual cancellation or deadline through the child process
 - **AND** the tool MUST NOT receive archival authorization or inherit platform credentials; unrelated bindings and other roles MUST NOT gain this writing capability
 - **AND** the host-trusted package script and its output observations MUST remain distinguishable from a model's actual inspection of the resulting image
+
+#### Scenario: The original request requires independent review of the current Story
+
+- **WHEN** the accepted user or adopted project rule requires review of an applicable Story and its actual document and necessary resources are ready
+- **THEN** the framework MUST issue the independent, read-only `design-publication-verifier` role for the current whole Story, supplying the original sources and effective corrections, applicable basis, actual document and required resources and source relationships, and applicable `story.review@1` knowledge
+- **AND** the selected package MUST provide a uniquely applicable enabled review-knowledge binding when required; missing or ambiguous required knowledge MUST retain the actual continuation condition
+- **AND** the actual independent role and invocation result MUST be verified, preserving its read-only scope and actual provider identity separate from the author
+- **AND** the result MUST distinguish a ready whole-story judgment, concrete counterexamples and missing necessary observations; a mixed result carries both kinds of findings with their original references and closing conditions
+- **AND** a required review MUST succeed on the applicable current whole artifact before local acceptance or the authorized first archive write
+- **AND** the review result and evidence MUST be retained under the original publication record with its scope; a change to the necessary source, actual resource or adopted review scope MUST trigger applicable re-evaluation while unaffected results remain available
+- **AND** enabling review knowledge without an effective review requirement MUST NOT itself cause a review invocation
+
+#### Scenario: A publication author needs facts or a correction outside the writing scope
+
+- **WHEN** the original Story author cannot finish with its signed writing authority or the reader finds a concrete original-request discrepancy
+- **THEN** the coordinator MUST retain actual draft resources, complete structured findings, their actual invocation and scope in the same original-request publication record
+- **AND** concrete writing counterexamples MUST go to the original Story author for investigation, correction or an evidence-supported challenge, and facts or corrections requiring an original responsible party MUST go to that party
+- **AND** a missing necessary observation with no concrete defect MUST retain a waiting condition and actual findings; the author MUST NOT be required to change otherwise valid writing merely to supply a missing observation
+- **AND** a direct request without a Goal MUST expose the actual `needs_owner` findings, feedback invocation ID, original request path and applicable continuation; a verified response to that feedback MAY supply the actual explanation and evidence through the same request's `--publication-response`
+- **AND** the response MUST be checked against the current original-request feedback and retain the actual evidence digests, then be supplied with the verified facts to the next author or reader invocation; changed evidence MUST be re-evaluated, and still-valid facts from closed feedback remain available for the same request; a response alone MUST NOT establish closure
+- **AND** an existing Goal MUST keep its own execution ownership when continued via the direct entry; a submitted response is pending that original owner's verification and SHALL NOT itself remove or close the finding
+- **AND** an accepted correction removing an optional Story without an outstanding adopted-rule conflict MUST stop dispatching the prior Story feedback; an independently established engineering counterexample remains subject to the original engineering verification
 
 #### Scenario: Archival success requires the current transmitted subset
 
