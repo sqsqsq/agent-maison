@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
@@ -25,6 +25,20 @@ export function projectFile(projectRoot, relativePath) {
   return path.join(projectRoot, relativePath);
 }
 
+export function within(root, file) {
+  const relative = path.relative(root, file);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
+export function physicalProjectPath(root, ref) {
+  const file = path.resolve(projectFile(root, ref));
+  if (!within(root, file)) throw new Error('路径在宿主范围之外');
+  let parent = file;
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = path.dirname(parent);
+  if (path.relative(parent, realpathSync(parent))) throw new Error('路径经过重新解析');
+  return file;
+}
+
 export function writeAtomic(file, contents) {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = file + '.' + randomUUID() + '.tmp';
@@ -41,7 +55,7 @@ export function writeJson(file, value) {
 }
 
 export function demoCase(locator) {
-  if (!['DEMO-7', 'DEMO-8', 'DEMO-42'].includes(locator)) return undefined;
+  if (!['DEMO-7', 'DEMO-8', 'DEMO-42', 'DEMO-43'].includes(locator)) return undefined;
   const original = readFileSync(new URL(`../fixtures/${locator}.md`, import.meta.url));
   const full = locator === 'DEMO-42';
   return {
@@ -107,18 +121,23 @@ export function remoteTicket(file, example) {
   };
 }
 
+export const validRemoteName = name => typeof name === 'string' && name.trim().length > 0
+  && !/[\\:\x00-\x1f]/.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..');
+
+export const compareRemoteName = (a, b) => a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0;
+
 function attachmentIdentities(attachments) {
   if (!Array.isArray(attachments)) throw new Error('演示平台附件集合无效');
   const names = new Set();
   const identities = attachments.map(({ remote_name, content_base64 }) => {
-    if (typeof remote_name !== 'string' || !remote_name.trim() || names.has(remote_name)
+    if (!validRemoteName(remote_name) || names.has(remote_name)
       || typeof content_base64 !== 'string') throw new Error('演示平台附件身份无效');
     const bytes = Buffer.from(content_base64, 'base64');
     if (bytes.toString('base64') !== content_base64) throw new Error('演示平台附件原件无效');
     names.add(remote_name);
     return { remote_name, sha256: sha256(bytes) };
   });
-  return identities.sort((a, b) => a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0);
+  return identities.sort(compareRemoteName);
 }
 
 export function readbackOf(ticket) {

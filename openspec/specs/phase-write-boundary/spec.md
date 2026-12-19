@@ -24,6 +24,14 @@ Standalone phase tools SHALL still resolve writable artifacts from their tool co
 - **WHEN** the proposed action requires an authorization or restriction the available transport cannot enforce
 - **THEN** the runtime SHALL hold that action or use the existing authorized entry and may continue independent authorized work
 
+#### Scenario: A specialized Story author edits its own document and resources
+
+- **WHEN** a Story draft needs a declared editable source or derived image and the current publication author is issued the original request's signed write domains
+- **THEN** both native edit operations and authorized professional local tool inputs and outputs SHALL use that same domain authorization, current request identity and actual resolved paths
+- **AND** the author MAY edit its authorized document, needed figure source and output resources, as well as current invocation scratch; another request, signed sources, formal design, plugin controls, independent judgment and publication records remain protected
+- **AND** the handback SHALL evaluate actual observed mutations across all issued domains, including document changes and resource additions or deletions
+- **AND** a trusted script's process privileges and after-call snapshots SHALL be described as actual runtime capabilities, and SHALL NOT be represented as operating-system isolation
+
 ### Requirement: Invocation attribution excludes pre-existing and runner-owned writes
 
 The runner SHALL retain signed input identity and available content observations for the original invocation. A time window establishes when bytes differ. A known write requires a bound native operation and result or another authoritative observation of that specific action. Missing snapshots or unrelated workspace changes SHALL NOT reject an otherwise valid handback. Completion consumers SHALL check freshness against the inputs and execution evidence of the specific obligation. Runtime-generated output retains its existing producer and binding.

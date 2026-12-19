@@ -181,7 +181,8 @@ const cases: { name: string; run(root: string): void }[] = [
     const reader = { at: STORY_REVIEW_TIMING, kind: 'knowledge', ref: 'reading.md' };
     const source = { path: 'AR/story-src', match: 'directory', purpose: '编辑源', delivery: 'production' };
     const local = { path: 'AR/view.png', match: 'exact', purpose: '本地图', required: true };
-    const upload = { path: 'AR/payment.svg', match: 'exact', purpose: '正式附件', delivery: 'archive', remote_name: 'payment.svg' };
+    const upload = { path: 'AR/payment.svg', match: 'exact', purpose: '正式附件', delivery: 'archive', remote_name: 'payment.svg', editor_source_required: true };
+    const localWithSource = { path: 'AR/figures', match: 'directory', purpose: '有编辑源的本地图集合', editor_source_required: true };
     const bad = {
       auto_policy: { ...policy, enabled_by_default: true },
       missing_doc: { ...writing, document: undefined },
@@ -197,6 +198,9 @@ const cases: { name: string; run(root: string): void }[] = [
       document_overlap: { ...writing, write_paths: [{ ...source, path: 'AR' }] },
       resource_overlap: { ...writing, write_paths: [source, { ...local, path: 'AR/story-src/view.png' }] },
       required_production: { ...writing, write_paths: [{ ...source, required: true }] },
+      editor_source_production: { ...writing, write_paths: [{ ...source, editor_source_required: true }] },
+      editor_source_false: { ...writing, write_paths: [{ ...local, editor_source_required: false }] },
+      editor_source_string: { ...writing, write_paths: [{ ...upload, editor_source_required: 'true' }] },
       directory_name: { ...writing, write_paths: [{ ...upload, match: 'directory' }] },
       local_name: { ...writing, write_paths: [{ ...local, remote_name: 'view.png' }] },
       invalid_delivery: { ...writing, write_paths: [{ ...local, delivery: ['local'] }] },
@@ -204,7 +208,7 @@ const cases: { name: string; run(root: string): void }[] = [
       override_from: tool, override_to: guide,
     };
     putPlugin(root, 'story', { declaration: { bindings: {
-      writing: { ...writing, write_paths: [source, local, upload] }, policy, archive, tool, reader, ...bad,
+      writing: { ...writing, write_paths: [source, local, upload, localWithSource] }, policy, archive, tool, reader, ...bad,
     } }, selection: { binding_overrides: { override_from: { at: 'harness.pre_phase@1', phase: 'review' },
       override_to: { at: STORY_REVIEW_TIMING } } }, files: { 'writing.md': '# write', 'reading.md': '# read',
       'local.mjs': 'export default () => ({status:"success"})', 'archive.mjs': 'export default () => ({status:"success"})',
@@ -216,7 +220,7 @@ const cases: { name: string; run(root: string): void }[] = [
       ['writing', 'knowledge_file', true], ['policy', 'hook_script', false], ['archive', 'hook_script', true],
       ['tool', 'hook_script', true], ['reader', 'knowledge_file', true],
     ]);
-    assert.deepEqual(valid[0].writePaths, [source, { ...local, delivery: 'local' }, upload]);
+    assert.deepEqual(valid[0].writePaths, [source, { ...local, delivery: 'local' }, upload, { ...localWithSource, delivery: 'local' }]);
     assert(valid.every(row => row.hookEvent === undefined && row.phase === undefined));
   } },
   { name: '项目入口静态索引消费已登记的随仓知识，并标识插件', run(root) {

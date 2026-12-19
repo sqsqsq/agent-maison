@@ -1,4 +1,6 @@
 import { spawn } from 'child_process';
+import { createHash } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING, loadInstanceExtensions } from '../../extension-loader';
 import { killProcessTree } from './agent-invoke';
@@ -55,6 +57,7 @@ interface ActionOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   frameworkRoot?: string;
+  expectedSha256?: string;
 }
 
 function actionEnvironment(binding: ExtensionBinding): NodeJS.ProcessEnv {
@@ -154,6 +157,7 @@ export async function runDesignExtensionAction(
         || current.ref !== binding.ref || current.document !== binding.document) {
         return notReady;
       }
+      if (options.expectedSha256 !== undefined && createHash('sha256').update(fs.readFileSync(current.absPath)).digest('hex') !== options.expectedSha256) return notReady;
       const left = remaining();
       if (signal?.aborted) return unavailable('action_cancelled', '按原请求的取消处置结束本次调用。');
       if (!(left > 0)) return due;

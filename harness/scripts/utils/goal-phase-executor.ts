@@ -17,11 +17,22 @@ import { problemIdentity, type CompletionEvaluation } from './goal-failure-class
 import { realProjectPath } from './project-relative-path';
 import { sha256File } from './evidence-bytes';
 
+export interface StoryToolGrant {
+  readonly plugin_id: string;
+  readonly request_file: string;
+  readonly output_root: string;
+  readonly document: string;
+  readonly read_paths: readonly string[];
+  readonly scratch_dir?: string;
+  readonly bindings: readonly { readonly id: string; readonly ref: string; readonly sha256: string }[];
+}
+
 export interface WorkUnitInput {
   readonly material: {
     readonly purpose: string;
     readonly segments: readonly unknown[];
     readonly imageInputs?: readonly HandoffReference[];
+    readonly storyTools?: StoryToolGrant;
     readonly repairNotes?: import('./goal-failure-classifier').ArtifactSnapshot;
     readonly designDeclines?: readonly string[];
     readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;

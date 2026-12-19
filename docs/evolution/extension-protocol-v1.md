@@ -128,6 +128,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `bindings.<绑定ID>.write_paths[].purpose` | 是 | — | 此资源的业务用途。 |
 | `bindings.<绑定ID>.write_paths[].delivery` | 可选 | `"local"` | 生产输入、正式本地成果或正式且应归档的资源，外写仍需用户明确授权。 |
 | `bindings.<绑定ID>.write_paths[].required` | 仅正式成果可选 | — | 本次适用声明下需要实际存在的资源。 |
+| `bindings.<绑定ID>.write_paths[].editor_source_required` | 仅正式成果可选 | — | 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 |
 | `bindings.<绑定ID>.write_paths[].remote_name` | 仅 archive 精确文件可选 | — | 归档附件的确定名称，目录项使用目录内相对路径。 |
 | `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关，Story 成文规则必须由宿主显式启用。 |
 | `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。 |
@@ -254,7 +255,29 @@ Maison 为每次此类脚本子进程设置 30 分钟（1,800,000 毫秒）的�
 
 含图等专业成果使用写作 knowledge 的 `write_paths` 声明实际专属位置。`delivery: production` 为生产输入，`local` 为本地交付资源，`archive` 为正式且应传子集。未明确标为归档的资源只留本地。`required: true` 声明适用的正式必需项，精确归档项可声明 `remote_name`，目录归档项按相对目录路径取名。本单交付集合及名称由采纳的声明和实际文件确定，模型不能扩大范围。
 
-专用工具绑定 `story.local_tool@1` 声明包内具体脚本；`story.review@1` 声明包内独立审读知识。它们的清单声明与实际运行接入是两项验证。前者限本单获准作者的实际输入输出与截止，后者需要适用的原请求独审要求，并由独立执行消费者查看当前整稿和必要实际资源。专业工具与独审的实际客户端接通、写域和结果消费以相应交付批次验证为准。
+需要保留编辑源的正式 `local` 或 `archive` 资源可声明 `editor_source_required: true`。每个相应实际文件须有唯一、有内容的本单编辑源关系，目录声明对每个实际正式成员生效。作者在 `ready` 回报的 `editor_sources` 中提供 `{resource,source}`，源可以是本单独立图源或正文中的内嵌图块。框架由已声明的正式集合逐项核对关系、实际文件及内容摘要。生产临时资源不产生编辑源义务，普通照片等无此需求的正式资源可省略字段。
+
+专用工具绑定 `story.local_tool@1` 声明包内具体 `.mjs`。本单选中并启用的工具可以在受管 DSH 作者内调用 `story_tool(binding_id, input, output)`，输入和输出各为单个项目相对文件路径或路径数组。工具绑定须来自本单所选 Story 包，输入须对应授权原件或本次可写域中的实际文件，输出须落在同一次签发的正文、资源或临时域。调用前核原请求、当前作者身份、已选脚本及实际物理路径。未配置本地工具的作者仍按原授权编辑文件。其他已获准本地命令的客户端可按写作知识调用具体工具。
+
+例如图源为 `doc/features/ar-123/AR/story-src/figures/payment.json`，实际 SVG 正式资源与 PNG 查看文件均已签发。下方调用展示作者按需生成两项资源的参数。
+
+```json
+{
+  "binding_id": "story-render",
+  "input": "doc/features/ar-123/AR/story-src/figures/payment.json",
+  "output": ["doc/features/ar-123/AR/figures/payment.svg", "doc/features/ar-123/AR/story-src/views/payment.png"]
+}
+```
+
+本地脚本接收框架核准的 `project_root`、`request_file`、`output_root`、`document`、`allowed_writes`、`scratch_dir`、原 `deadline`（如有），以及统一转换为项目相对文件路径数组的 `input`、`output`。`allowed_writes` 的元素为 `{path,match,excludedPrefixes?}`，`match` 使用 `exact` 或 `prefix`。临时域位于当前 invocation 的 `scratch`，不属于正式成果。脚本的成功结果包含本次实际输出和可选观察。
+
+```json
+{"status":"success","outputs":["doc/features/ar-123/AR/figures/payment.svg","doc/features/ar-123/AR/story-src/views/payment.png"],"observations":["已生成当前 SVG 和对应位图。"]}
+```
+
+作者随结果回读实际 PNG、确认图义和正文引用，必要时编辑本单获准的唯一图源并再次调用。工具调用沿原请求截止和取消处置终止，插件脚本按实际授权操作且不继承平台凭据。
+
+`story.review@1` 可声明包内独立审读知识，供适用的原请求独审消费者使用。该声明本身不会触发审读。整稿独立审读及结果消费须经对应交付验证。
 
 安装及检视反映声明和绑定选择。取材必须由本请求校验来源，归档必须从本次协调器和回执核对读回。完整运行与原生入口示例见 [宿主适配指南](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 

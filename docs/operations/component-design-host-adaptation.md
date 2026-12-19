@@ -390,8 +390,9 @@ revision N（被评审）
 | 需求系统、管理台、接口平台取材和脱敏 | `component-design.before_source_binding@1` 的包内 action。原用户点名单据后由统一前门调用 |
 | 通用设计、配置和指标语义、验收、施工 | `/component-design` 的正式蓝图和有权决定，施工沿短设计或正式 CU 投影 |
 | 项目成文规则及出处 | `story.publication_requirement@1` 的本地只读 action，由前门依据原请求和实际规模调用。宿主明确采纳后启用，插件安装默认不触发规则 |
-| 业务文体、模板与正文位置 | `component-design.after_design_completion@1` 的 knowledge，`document` 声明本单正文位置，协调器签发受限作者 |
-| 获准外部归档与读回 | `component-design.after_design_completion@1` 的 action，由协调器核授权及基线后调用 |
+| 业务文体、模板、正文与配套资源 | `component-design.after_design_completion@1` 的 knowledge，`document` 声明本单正文位置，必要时以 `write_paths` 声明图源、正式本地稿资源、归档附件及查看位置，协调器签发受限作者 |
+| 专业生产与查看工具 | `story.local_tool@1` 的本地 action，获准的本单作者在同一写作任务中按需调用，查看实际生成的内容后可继续修正 |
+| 获准外部归档与读回 | `component-design.after_design_completion@1` 的 action，由协调器核授权、实际正文与应传资源以及基线后调用 |
 | 独立评审反馈 | `blueprint-review-feedback@1` 经 `--feedback` 交回同版设计调和 |
 
 ### 7.1 从原生入口带单
@@ -449,12 +450,111 @@ bindings:
 
 ### 7.2 授权、回传与恢复
 
-- 项目启用成文规则可以使本地稿成为本单义务；用户在原请求或已受理更正中指明本单并要求归档，才授权外部写入。首次以取材记录的版本和内容摘要为基线，之后以本请求最近一次成功读回的版本和内容摘要为基线。第三方修改触发有权人处理，重新取材不自动授予覆盖权。
-- 插件凭据从宿主已有安全设施提供给平台适配进程。脚本应按授权条件写，先保全旧正文再写、逐件读回。凭据、原始异常和端点信息留在宿主安全边界，写作输入与回执只含脱敏信息。若平台无法提供可核验的条件写与恢复查询，保留本地稿和归档待办。
-- 纯本地 Story 只需要成文声明和作者知识，可以没有归档 action 或凭据。实际必需的绑定缺失或禁用时，报告具体原因和续办入口；与稿件无前置依赖的获准工程动作可继续。实际归档失败或平台只给未知结果时，保存原操作并先核读回，确认未写且仍获授权时才重传。
+- 项目启用成文规则可以使本地稿成为本单义务；用户在原请求或已受理更正中指明本单并要求归档，才授权外部写入。首次以取材记录的版本和正文、已关联 Story 附件的规范集合摘要为基线，之后以本请求最近一次成功读回的版本和同口径内容摘要为基线。第三方修改触发有权人处理，重新取材不自动授予覆盖权。
+- 插件凭据从宿主已有安全设施提供给平台适配进程。脚本应按授权条件写，先备份再写并逐件读回实际远端正文和应传附件。需要转换正文中的附件引用时，按本次载荷的获准名称转换并核实际远端引用可读，返回可核的脱敏证据位置。保留既有未获授权修改的远端附件。凭据、原始异常和端点信息留在宿主安全边界，写作输入与回执只含脱敏信息。若平台无法证明必要附件或远端引用，保留本地稿和归档待办。
+- 只写正文时，纯本地 Story 只需要成文声明和作者知识。含图的本地稿可用获准专业工具，仍无需归档 action 或平台凭据。实际必需的绑定缺失或禁用时，报告具体原因和续办入口；与稿件无前置依赖的获准工程动作可继续。实际归档失败或平台只给未知结果时，保存原操作并以原载荷和操作身份优先查询。查明确证未写且仍有实际授权时才续传。旧操作未确认期间的新稿或附件变化不授予重复外写；原授权撤回后不发起新写。
 - 已受理的交付可沿 `/component-design <id> 继续本单 Story` 接回，受管执行沿原 Goal 续接。直接普通交付入口为 `check:component-blueprint --blueprint <本单ID> --request-file <原请求路径> --deliver-publication`，施工前归档沿同一入口加 `--publication-before-construction`，按实际前置依赖选择。用户新增批准、更正或撤回时，前门先沿同一 request 受理真实较新用户原话。撤回后不发起新外写。首次放行后的正常设计修订和施工遵从原授权，收口核当前依据、正文及适用归档。补传失败时保留仍有效的设计、本地稿和施工结果，并报告未完成的归档。
 
 `/extension inspect` 只说明声明、配置与准备状态；成功的物化由本次来源校验证明，成功的归档由本次目标读回证明。安装、脚本及回执字段见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
+
+### 7.3 含图等专业资源的本地交付
+
+专业成果沿原请求和同一专用写作任务办理。宿主按实际文稿要求，在 Story knowledge 的 `write_paths` 声明正文之外的具体位置和用途，路径相对本单 `output_root`；不同用途的声明应有清楚的边界。下面的形状用于需要三张本地图、其中两张应归档的业务稿。只写 Markdown 时沿前面的最小例即可。
+
+```yaml
+bindings:
+  story-writing-figures:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: story-writing-figures.md
+    document: AR/story.md
+    write_paths:
+      - {path: AR/story-src/figures, match: directory, purpose: 独立图源, delivery: production}
+      - {path: AR/story-src/views, match: directory, purpose: 实际图形的查看位图, delivery: production}
+      - {path: AR/figures/payment.svg, match: exact, purpose: 付款处理图, delivery: archive, remote_name: payment.svg, required: true, editor_source_required: true}
+      - {path: AR/figures/exception.svg, match: exact, purpose: 异常恢复图, delivery: archive, remote_name: exception.svg, required: true, editor_source_required: true}
+      - {path: AR/figures/state.svg, match: exact, purpose: 本地状态图, delivery: local, required: true, editor_source_required: true}
+    enabled_by_default: false
+  story-render:
+    at: story.local_tool@1
+    kind: action
+    ref: scripts/render-story.mjs
+    enabled_by_default: false
+```
+
+| 用途 | 本单作者与交付 |
+|---|---|
+| `production` | 图义的编辑源和生产输入，以及生产使用的派生文件。确需编辑时获准写入；仅供生产使用的文件不自动成为正式交付件 |
+| `local`（默认） | 实际本地正式资源，例如本地引用图或应交查看文件 |
+| `archive` | 本地正式资源及应传子集；写域与外部写入授权仍分别核定 |
+
+精确文件使用 `match: exact`，专属资源目录使用 `match: directory`。应归档的精确项可声明 `remote_name`，省略时用文件名；目录项以目录内相对路径为远端名。必需的正式资源及正文实际引用的本地文件必须存在。作者只能编辑本单签发的正文、图源及配套资源，并使用签发的临时位置。原始材料、蓝图、插件自身文件、独立意见、回执和他单均受保护。
+
+正式资源有明确的编辑源责任时，在其 `local` 或 `archive` 声明加 `editor_source_required: true`。每个实际正式文件须有唯一、非空、同单获准的编辑源关系，目录声明覆盖目录内的每个实际正式成员。编辑源可以是独立文件，也可以是正文中内嵌的图块，以实际正文路径及可选 `#fragment` 定位。用于交付的派生资源本身不能代充其编辑源。普通照片等无需另交编辑源的资源可以省略该字段。
+
+**作者的生产与查看。** 图义以正文内嵌图块或独立图源中的一处为编辑源。当本单的已选知识要求图形时，作者在同一任务中按实际需要调用本地渲染工具，打开此次真实生成或引用的图，再修正其编辑源或重新渲染。受管 DSH 作者可以用获准的 `story_tool(binding_id, input, output)` 传所选绑定及本次输入、输出，使用实际宿主根相对文件路径，单个路径或数组均可。实际获准离线命令执行的客户端沿该包写作知识所述方法运行具体工具。工具只服务本单，调用成功表明工具实际产出；必须查看当前实际资源才能判断其显示。原生工具或普通宿主进程的权限以实际执行限制为准，可信的插件脚本和既有文件变化检查不构成 OS 进程隔离。
+
+**含图模拟联验。** 样例 `design-story-example` 还提供虚构单据 `DEMO-43`（已扣款待补写），依次启用相应写作知识与专业工具：
+
+```text
+/extension disable design-story-example story-writing
+/extension enable design-story-example story-writing-figures
+/extension enable design-story-example story-render
+```
+
+从原生入口提出“用 DEMO-43 的材料编写业务 Story，交付三图并归档”，也可只要求本地 Story。下面使用本单 `output_root = doc/features/story-demo` 举例，实跑替换为前门返回的实际输出根。按样例知识创建 `AR/story-src/figures/payment.json`，内容可为 `{"steps":["PAID","WAIT FOR RECOVERY","DONE"]}`。受管 DSH 作者按需调用 `story_tool`，参数为：
+
+```json
+{
+  "binding_id": "story-render",
+  "input": ["doc/features/story-demo/AR/story-src/figures/payment.json"],
+  "output": [
+    "doc/features/story-demo/AR/figures/payment.svg",
+    "doc/features/story-demo/AR/story-src/views/payment.png"
+  ]
+}
+```
+
+打开实际生成的 PNG（在 DSH 用 `read_image`），核对当前内容与源及正式引用的 SVG 的图义。需要纠正业务图义时修实际编辑源后重新渲染，若仅派生资源出错，则从正确源重新生成，维持正确原文。其它客户端应按真实能力及获准范围使用所选包的本地命令，例如从宿主根执行 `node doc/extensions/design-story-example/scripts/render-story.mjs --input doc/features/story-demo/AR/story-src/figures/payment.json --output doc/features/story-demo/AR/figures/payment.svg --output doc/features/story-demo/AR/story-src/views/payment.png`（实际包路径依宿主配置）。
+
+同样生成其他两图，成稿可本地读取三张 SVG，正文如需归档可引用 `figures/payment.svg` 与 `figures/exception.svg`。本地专用的 `state.svg` 独立交付；如正文确需将其作为远端可见引用而无获准远端资源，归档脚本须返回实际缺口。只有在原用户明确归档时才将正式应传的两图及正文交给模拟平台，并核实远端实际引用及读回附件。样例将上述两条本地引用转换为 `attachments/payment.svg`、`attachments/exception.svg`，回执的 `readback.reference_evidence` 指向 `doc/design-story-example-simulator/readbacks/` 中该操作与版本对应的真实模拟远端正文及附件原件快照。该结果用于本地模拟联验。回到纯正文场景时切回 `story-writing`，停用含图知识与渲染绑定。
+
+**成稿对象。** 作者交回明确 `ready`，说明当前正文和配套资源的路径及编辑源、查看关系。协调器从已采纳的 `document` 和 `write_paths` 枚举实物，核当前文件、字节摘要和实际本地引用，再按本单范围接收。作者遗漏列举的声明资源仍属于实际应交项，不能靠交回增加附件、改变远端名或把其他单的文件并入本单。未知、缺件或越界的结果不得作为完整成稿签收。日志、临时预览等只供本次生产使用。
+
+纯正文可只交回 `{"status":"ready"}`。含图任务的回报结构如下，将本单的真实资源和编辑源、查看关系给协调器。字段只是实际实物的定位，正式资源和应传文件仍以本单声明及真实文件核定。
+
+```json
+{
+  "status": "ready",
+  "document": "doc/features/story-demo/AR/story.md",
+  "resources": [
+    "doc/features/story-demo/AR/figures/payment.svg",
+    "doc/features/story-demo/AR/figures/exception.svg",
+    "doc/features/story-demo/AR/figures/state.svg"
+  ],
+  "editor_sources": [
+    {
+      "resource": "doc/features/story-demo/AR/figures/payment.svg",
+      "source": "doc/features/story-demo/AR/story-src/figures/payment.json"
+    },
+    {
+      "resource": "doc/features/story-demo/AR/figures/exception.svg",
+      "source": "doc/features/story-demo/AR/story-src/figures/exception.json"
+    },
+    {
+      "resource": "doc/features/story-demo/AR/figures/state.svg",
+      "source": "doc/features/story-demo/AR/story-src/figures/state.json"
+    }
+  ],
+  "view_paths": [
+    "doc/features/story-demo/AR/story-src/views/payment.png",
+    "doc/features/story-demo/AR/story-src/views/exception.png",
+    "doc/features/story-demo/AR/story-src/views/state.png"
+  ]
+}
+```
+
+协调器在原请求的 `publication.json` 的 `draft` 中记录实际正文和正式资源路径及摘要、已确定的远端名、编辑源及其实际摘要和查看位置。声明需要编辑源的资源若遗漏合法编辑源的交回关系，须补齐该实际源后方可签收。相关编辑源变化会影响当前稿件核对；无关的生产缓存和临时 PNG 不因此进入正式身份。只更新本地图时核最终本地实物，远端应传集合、正文及采用的归档适配保持相同时可沿用仍适用的归档结果。应传附件变化时，须核新版实际远端读回。精确字段、签发资源、工具输入输出和回执形状参见 [Extension 接入协议](../evolution/extension-protocol-v1.md)。
 
 发布件内另附 [design-notes](samples/design-notes/) 验证 `before_discovery` 的既有作者知识和动作，以及 [extension-m7-manifest.yaml](samples/extension-m7-manifest.yaml) 演示 MCP 材料与评审反馈声明。两份样例分别对应各自消费者。
 
@@ -477,6 +577,9 @@ bindings:
 - [ ] 无插件或规则未启用且无明确稿件要求时，普通请求零成文和回传；启用规则后，纯本地和外部请求按实际规模及已采纳规则判断，重复查询与多 CU 不重复规则决定
 - [ ] 微型直接、微型受管都能保持真实规模并交付必需稿件；纯本地稿可不配归档 action；明确归档的微型使用无蓝图真实依据，只有获准外写场景调用回传
 - [ ] 仅本地稿不阻挡已获准、与稿件独立的施工；直接微型有归档先行要求时前门先给 `construction_command`，首次读回后才开工，最终普通交付命令核当前成果；待施工批准时前门先给批准接续；撤回归档后不发起新外写
+- [ ] 含图作者在同一任务内按已签范围创建图源、调用工具、查看实际结果并修正；越权编辑或工具输入输出指向他单时实际拒绝，不把越界结果作为成稿
+- [ ] 必需图及实际引用逐项存在；三张本地图均有声明要求的唯一、实际非空编辑源，遗漏关系时不能签收；三张图中只有声明的两张应传，回报漏列或添加未声明资源不能改变远端成员/命名；读回实际正文、全部应传附件及适用引用证据
+- [ ] 仅改本地图或临时产物不触发无关工程重验或新外写；应传附件变化时核新版本；写后中断先恢复原操作，撤回、旧回执、第三方改变或读回缺项不误放行
 - [ ] Story 可独立阅读；后续设计和施工从正式蓝图、验收与 CU 投影读取依据
 - [ ] 反馈清单通过 `--feedback` 校验（正例 PASS）
 - [ ] 去掉 `authority` 后仍标 `authoritative_ruling` → 校验 FAIL

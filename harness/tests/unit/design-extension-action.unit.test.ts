@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { inflateSync } from 'node:zlib';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { validateRequirementSourceMaterialization } from '../../scripts/utils/blueprint-host-seams';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
+import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING,
+  resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
@@ -18,12 +21,12 @@ const frameworkRoot = path.resolve(__dirname, '../../..');
 const pluginId = 'design-story-example';
 const source = path.join(frameworkRoot, 'extensions', pluginId);
 const returnScript = 'export default input => ({ status: "success", data: input });';
-const hash = (data: string) => createHash('sha256').update(data).digest('hex');
+const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const collectionHash = (documentSha: string, attachments: { remote_name: string; sha256: string }[] = []) =>
   hash(stableStringify([documentSha, attachments]));
 
-function archiveTransport(root: string, payload: object, recoverOnly = false) {
-  return { ...payload, operation_id: hash(stableStringify(payload)), project_root: root, output_root: 'doc/feature',
+function archiveTransport(root: string, payload: object, recoverOnly = false, outputRoot = 'doc/feature') {
+  return { ...payload, operation_id: hash(stableStringify(payload)), project_root: root, output_root: outputRoot,
     receipt_path: 'doc/receipt.json', recover_only: recoverOnly };
 }
 
@@ -34,6 +37,71 @@ function publicationBindings(root: string) {
   assert.equal(archive.document, undefined);
   assert.equal(writing.document, 'AR/story.md');
   return { archive, storyPath: 'doc/feature/' + writing.document };
+}
+
+function installFigures(root: string) {
+  const options = { projectRoot: root, frameworkRoot, ability: pluginId };
+  withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
+  const initial = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId);
+  assert.equal(initial.find(binding => binding.id === 'story-writing')?.enabled, true);
+  assert.equal(initial.find(binding => binding.id === 'story-writing-figures')?.enabled, false);
+  assert.equal(resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId)[0]?.enabled, false);
+  for (const [action, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', 'story-render']] as const) {
+    withExtensionWrite(root, frameworkRoot, () => changeExtension(action, { ...options, binding }));
+  }
+  const writing = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId).find(binding => binding.id === 'story-writing-figures')!;
+  assert(writing.enabled);
+  assert.equal(writing.document, 'AR/story.md');
+  assert.deepEqual(writing.writePaths?.filter(item => item.delivery === 'archive').map(item => [item.path, item.remote_name]), [
+    ['AR/figures/payment.svg', 'payment.svg'], ['AR/figures/exception.svg', 'exception.svg'],
+  ]);
+  assert.deepEqual(writing.writePaths?.filter(item => item.editor_source_required).map(item => item.path), [
+    'AR/figures/payment.svg', 'AR/figures/exception.svg', 'AR/figures/state.svg',
+  ]);
+  return resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId)[0];
+}
+
+function graphPaths(outputRoot: string, name: string) {
+  return { sourcePath: `${outputRoot}/AR/story-src/figures/${name}.json`, svg: `${outputRoot}/AR/figures/${name}.svg`,
+    png: `${outputRoot}/AR/story-src/views/${name}.png` };
+}
+
+function graphInput(root: string, outputRoot: string, name: string) {
+  const { sourcePath, svg, png } = graphPaths(outputRoot, name);
+  return { project_root: root, output_root: outputRoot, document: `${outputRoot}/AR/story.md`,
+    request_file: `${outputRoot}/request.json`, input: [sourcePath], output: [svg, png],
+    allowed_writes: [{ path: `${outputRoot}/AR/story-src/views`, match: 'prefix' },
+      { path: svg, match: 'exact' }], scratch_dir: `${outputRoot}/scratch` };
+}
+
+/** Decode the generated RGB PNG and compare it with every visible SVG rectangle. */
+function assertSameDrawing(root: string, svg: string, png: string) {
+  const image = fs.readFileSync(path.join(root, png));
+  const vector = fs.readFileSync(path.join(root, svg), 'utf8');
+  assert(image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+  const width = image.readUInt32BE(16);
+  const height = image.readUInt32BE(20);
+  assert(vector.includes(`width="${width}" height="${height}"`));
+  const parts: Buffer[] = [];
+  for (let offset = 8; offset < image.length;) {
+    const length = image.readUInt32BE(offset);
+    if (image.toString('ascii', offset + 4, offset + 8) === 'IDAT') parts.push(image.subarray(offset + 8, offset + 8 + length));
+    offset += length + 12;
+  }
+  const actual = inflateSync(Buffer.concat(parts));
+  const stride = 1 + width * 3;
+  const expected = Buffer.alloc(stride * height);
+  const rectangles = [...vector.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="(#[a-f0-9]{6})"\/>/g)];
+  assert(rectangles.length > 50, 'the sample should render real visible label glyphs');
+  for (const [, x, y, w, h, color] of rectangles) {
+    const rgb = Buffer.from(color.slice(1), 'hex');
+    for (let row = Number(y); row < Number(y) + Number(h); row++) {
+      for (let column = Number(x); column < Number(x) + Number(w); column++) {
+        rgb.copy(expected, row * stride + 1 + column * 3);
+      }
+    }
+  }
+  assert(actual.equals(expected), 'PNG must display the same figure as the actual SVG');
 }
 
 async function inHost(run: (root: string) => void | Promise<void>) {
@@ -329,9 +397,9 @@ const cases = [
     const badId = await runDesignExtensionAction(root, archive, { ...delivery, operation_id: '0'.repeat(64) });
     assert.equal(badId.reason, 'demo_operation_mismatch');
     assert.deepEqual(readJson(root, ticket), remote);
-    const unsupported = await runDesignExtensionAction(root, archive, archiveTransport(root, { ...payload,
+    const missingAttachment = await runDesignExtensionAction(root, archive, archiveTransport(root, { ...payload,
       attachments: [{ path: 'doc/feature/AR/figures/new.svg', remote_name: 'new.svg', sha256: hash('new') }] }));
-    assert.equal(unsupported.reason, 'demo_attachments_unavailable');
+    assert.equal(missingAttachment.reason, 'demo_attachment_changed');
     assert.deepEqual(readJson(root, ticket), remote);
     const absent = await runDesignExtensionAction(root, archive, { ...delivery, recover_only: true });
     assert.equal(absent.reason, 'not_written');
@@ -355,6 +423,223 @@ const cases = [
       document: { sha256: hash(story) }, attachments: revisedIdentities });
     assert.deepEqual(readJson(root, ticket).attachments, thirdParty.attachments);
     assert.equal(readJson(root, ticket).write_count, 1);
+  }) },
+  { name: '显式选带图样例后真实工具修正图源及旧派生件，同版 SVG 与 PNG 实际显示一致', run: () => inHost(async root => {
+    const render = installFigures(root);
+    assert(render.enabled);
+    const outputRoot = 'doc/reports/request/figure/component-design';
+    const { sourcePath, svg, png } = graphPaths(outputRoot, 'payment');
+    const input = graphInput(root, outputRoot, 'payment');
+    const story = '# 业务说明\n![付款图](figures/payment.svg)\n';
+    write(root, input.document, story);
+    write(root, sourcePath, JSON.stringify({ steps: ['PAID', 'PAY AGAIN', 'DONE'] }));
+    const first = await runDesignExtensionAction(root, render, input);
+    assert(first.status === 'success', JSON.stringify(first));
+    assert.deepEqual(first.outputs, [svg, png]);
+    const wrongSvg = fs.readFileSync(path.join(root, svg));
+    const wrongPng = fs.readFileSync(path.join(root, png));
+    assert(Array.isArray(first.observations) && first.observations.some(value => value.includes(hash(wrongSvg)))
+      && first.observations.some(value => value.includes(hash(wrongPng))));
+    assert.match(wrongSvg.toString('utf8'), /PAY AGAIN/);
+    assertSameDrawing(root, svg, png);
+
+    const correctSource = JSON.stringify({ steps: ['PAID', 'WAIT FOR RECOVERY', 'DONE'] });
+    write(root, sourcePath, correctSource);
+    const repaired = await runDesignExtensionAction(root, render, input);
+    assert(repaired.status === 'success', JSON.stringify(repaired));
+    const goodSvg = fs.readFileSync(path.join(root, svg));
+    const goodPng = fs.readFileSync(path.join(root, png));
+    assert.match(goodSvg.toString('utf8'), /WAIT FOR RECOVERY/);
+    assert.notEqual(hash(goodSvg), hash(wrongSvg));
+    assert.notEqual(hash(goodPng), hash(wrongPng));
+    assertSameDrawing(root, svg, png);
+
+    // A stale actual SVG with correct independent source and stable Markdown
+    // requires regeneration, not a new business decision or source edit.
+    fs.writeFileSync(path.join(root, svg), wrongSvg);
+    assert.notEqual(hash(fs.readFileSync(path.join(root, svg))), hash(goodSvg));
+    const stale = await runDesignExtensionAction(root, render, input);
+    assert(stale.status === 'success', JSON.stringify(stale));
+    assert(fs.readFileSync(path.join(root, svg)).equals(goodSvg));
+    assert(fs.readFileSync(path.join(root, png)).equals(goodPng));
+    assertSameDrawing(root, svg, png);
+    assert.equal(fs.readFileSync(path.join(root, sourcePath), 'utf8'), correctSource);
+    assert.equal(fs.readFileSync(path.join(root, input.document), 'utf8'), story);
+
+    const outside = 'doc/features/another/AR/figures/payment.png';
+    assert.equal((await runDesignExtensionAction(root, render, { ...input, output: [svg, outside] })).reason, 'demo_renderer_invalid');
+    assert(!fs.existsSync(path.join(root, outside)));
+    const undeclared = `${outputRoot}/AR/figures/undeclared.svg`;
+    assert.equal((await runDesignExtensionAction(root, render, { ...input, output: [undeclared] })).reason, 'demo_renderer_invalid');
+    assert(!fs.existsSync(path.join(root, undeclared)));
+    assert(fs.readFileSync(path.join(root, svg)).equals(goodSvg));
+
+    const scratchPng = `${input.scratch_dir}/actual-view.png`;
+    assert.equal((await runDesignExtensionAction(root, render, { ...input, output: [scratchPng] })).status, 'success');
+    assertSameDrawing(root, svg, scratchPng);
+    assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
+
+    // The exact same installed script is the ordinary offline command used by
+    // adapters that can already run a specifically authorized local tool.
+    const otherRoot = 'doc/features/direct-story';
+    const direct = graphPaths(otherRoot, 'exception');
+    write(root, direct.sourcePath, JSON.stringify({ steps: ['TIMEOUT', 'LOOK UP ORIGINAL', 'RECOVER'] }));
+    const result = JSON.parse(execFileSync(process.execPath, [render.absPath!, '--input', direct.sourcePath,
+      '--output', direct.svg, '--output', direct.png], { cwd: root, encoding: 'utf8' }));
+    assert.deepEqual(result.outputs, [direct.svg, direct.png]);
+    assertSameDrawing(root, direct.svg, direct.png);
+    assert.match(fs.readFileSync(path.join(root, direct.svg), 'utf8'), /LOOK UP ORIGINAL/);
+  }) },
+  { name: '三图两传以实际字节读回与引用为准，断连换稿先恢复旧操作再归档新版', run: () => inHost(async root => {
+    const render = installFigures(root);
+    const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
+    const archive = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId).find(binding => binding.id === 'archive-story')!;
+    const outputRoot = 'doc/features/payment-recovery';
+    const simulator = 'doc/design-story-example-simulator';
+    const ticket = `${simulator}/DEMO-43.json`;
+    const controls = `${simulator}/controls.json`;
+    const legacy = { remote_name: 'legacy.svg', content_base64: Buffer.from('<svg></svg>').toString('base64') };
+    const existing = { revision: 'v2', body: '原平台正文', attachments: [legacy], write_count: 0 };
+    write(root, ticket, JSON.stringify(existing));
+    const acquisition = { project_root: root, plugin_id: pluginId, locator: 'DEMO-43', request_ref: `${outputRoot}/request.json`,
+      blueprint_id: 'payment-recovery', component_id: 'payment-recovery', material_dir: 'doc/source' };
+    const fetched = await runDesignExtensionAction(root, fetch, acquisition);
+    assert(fetched.status === 'success');
+    const legacyIdentity = { remote_name: legacy.remote_name, sha256: hash(Buffer.from(legacy.content_base64, 'base64')) };
+    assert.deepEqual(fetched.remote_baseline, { revision: 'v2', sha256: collectionHash(hash(existing.body), [legacyIdentity]) });
+    const materialization = readJson(root, String(fetched.materialization));
+    const original = fs.readFileSync(path.join(root, materialization.items[0].source_ref));
+    assert.match(original.toString('utf8'), /禁止再次付款/);
+
+    const produce = async (name: string, steps: string[]) => {
+      const graph = graphPaths(outputRoot, name);
+      write(root, graph.sourcePath, JSON.stringify({ steps }));
+      const result = await runDesignExtensionAction(root, render, graphInput(root, outputRoot, name));
+      assert(result.status === 'success', JSON.stringify(result));
+      assertSameDrawing(root, graph.svg, graph.png);
+      return graph;
+    };
+    const payment = await produce('payment', ['PAID', 'WAIT FOR RECOVERY', 'DONE']);
+    const exception = await produce('exception', ['TIMEOUT', 'LOOK UP ORIGINAL', 'RECOVER']);
+    const state = await produce('state', ['PAID', 'PENDING', 'COMPLETE']);
+    const originalStateHash = hash(fs.readFileSync(path.join(root, state.svg)));
+    const storyPath = `${outputRoot}/AR/story.md`;
+    const story = '# 支付恢复\n![付款图](figures/payment.svg)\n![异常图](figures/exception.svg)\n[查看付款图](figures/payment.svg)\n'
+      + '[参考资料](https://example.invalid/docs) [返回本节](#支付恢复) [联系](mailto:qa@example.invalid)\n本地另附状态图。\n';
+    const remoteBody = (body: string) => body.replace(/figures\/payment\.svg/g, 'attachments/payment.svg')
+      .replace(/figures\/exception\.svg/g, 'attachments/exception.svg');
+    const attachment = (name: string, file: string) => ({ path: file, remote_name: name, sha256: hash(fs.readFileSync(path.join(root, file))) });
+    const attachments = () => [attachment('exception.svg', exception.svg), attachment('payment.svg', payment.svg)];
+    write(root, storyPath, story);
+    const payload = { locator: acquisition.locator, subject_id: acquisition.blueprint_id, request_file: acquisition.request_ref,
+      basis: { kind: 'trivial', sha256: hash(original) }, document: { path: storyPath, sha256: hash(story) },
+      attachments: attachments(), baseline: fetched.remote_baseline };
+    const transport = archiveTransport(root, payload, false, outputRoot);
+
+    const duplicate = { ...payload, attachments: [payload.attachments[0], { ...payload.attachments[1], remote_name: 'exception.svg' }] };
+    assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, duplicate, false, outputRoot))).reason, 'demo_payload_invalid');
+    for (const reference of ['![本地图](figures/state.svg)', '[查看状态图](figures/state.svg)']) {
+      const brokenStory = story + reference + '\n';
+      write(root, storyPath, brokenStory);
+      const broken = { ...payload, document: { path: storyPath, sha256: hash(brokenStory) } };
+      assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, broken, false, outputRoot))).reason, 'demo_reference_unavailable');
+      assert.deepEqual(readJson(root, ticket), existing);
+      assert(!fs.existsSync(path.join(root, transport.receipt_path)));
+    }
+    write(root, storyPath, story);
+    const originalPayment = fs.readFileSync(path.join(root, payment.svg));
+    write(root, payment.svg, '实际字节不是可查看的 SVG');
+    const unreadable = { ...payload, attachments: attachments() };
+    assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, unreadable, false, outputRoot))).reason, 'demo_reference_unavailable');
+    fs.unlinkSync(path.join(root, payment.svg));
+    assert.equal((await runDesignExtensionAction(root, archive, transport)).reason, 'demo_attachment_changed');
+    assert.deepEqual(readJson(root, ticket), existing);
+    await produce('payment', ['PAID', 'WAIT FOR RECOVERY', 'DONE']);
+    assert(fs.readFileSync(path.join(root, payment.svg)).equals(originalPayment));
+
+    write(root, controls, '{"disconnect_after_write":true}');
+    const first = await runDesignExtensionAction(root, archive, { ...transport, attachments: [...payload.attachments].reverse() });
+    assert.equal(first.reason, 'demo_write_unconfirmed');
+    const written = readJson(root, ticket);
+    assert.equal(written.body, remoteBody(story));
+    assert.equal(written.write_count, 1);
+    assert.deepEqual(written.attachments.map((item: { remote_name: string }) => item.remote_name).sort(), ['exception.svg', 'legacy.svg', 'payment.svg']);
+    assert(Buffer.from(written.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg').content_base64, 'base64').equals(originalPayment));
+    assert.deepEqual(written.attachments.find((item: { remote_name: string }) => item.remote_name === 'legacy.svg'), legacy);
+
+    const revisedStory = story + '核实原交易号后补写。\n';
+    write(root, storyPath, revisedStory);
+    await produce('payment', ['PAID', 'LOOK UP ORIGINAL', 'DONE']);
+    await produce('state', ['PAID', 'LOCAL ONLY', 'DONE']);
+    assert.notEqual(hash(fs.readFileSync(path.join(root, state.svg))), originalStateHash);
+    write(root, controls, '{"write_credential":false}');
+    assert.equal((await runDesignExtensionAction(root, archive, { ...transport, recover_only: true })).status, 'success');
+    const firstReceipt = readJson(root, transport.receipt_path);
+    const oldIdentities = [payload.attachments[0], legacyIdentity, payload.attachments[1]].map(({ remote_name, sha256 }) => ({ remote_name, sha256 }));
+    const firstEvidence = firstReceipt.readback.reference_evidence;
+    assert.match(firstEvidence, /^doc\/design-story-example-simulator\/readbacks\/DEMO-43-/);
+    assert.deepEqual(readJson(root, firstEvidence), written);
+    assert.deepEqual(firstReceipt.payload, payload);
+    assert.equal(firstReceipt.expected_document_sha256, hash(remoteBody(story)));
+    assert.deepEqual(firstReceipt.readback, { revision: 'v3', sha256: collectionHash(hash(remoteBody(story)), oldIdentities),
+      document: { sha256: hash(remoteBody(story)) }, attachments: oldIdentities, reference_evidence: firstEvidence });
+    assert.deepEqual(readJson(root, ticket), written);
+
+    const newPayload = { ...payload, document: { path: storyPath, sha256: hash(revisedStory) }, attachments: attachments() };
+    assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, newPayload, true, outputRoot))).reason, 'not_written');
+    assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, newPayload, false, outputRoot))).reason, 'demo_write_credential_missing');
+    assert.deepEqual(readJson(root, ticket), written);
+    write(root, controls, '{}');
+    const stale = await runDesignExtensionAction(root, archive, archiveTransport(root, newPayload, false, outputRoot));
+    assert.equal(stale.reason, 'version_conflict');
+    assert.deepEqual(stale.remote_version, { revision: firstReceipt.readback.revision, sha256: firstReceipt.readback.sha256 });
+    const newDelivery = archiveTransport(root, { ...newPayload, baseline: stale.remote_version }, false, outputRoot);
+    assert.equal((await runDesignExtensionAction(root, archive, newDelivery)).status, 'success');
+    const secondReceipt = readJson(root, newDelivery.receipt_path);
+    const secondRemote = readJson(root, ticket);
+    assert.equal(secondRemote.write_count, 2);
+    assert.equal(secondRemote.body, remoteBody(revisedStory));
+    assert.equal(secondReceipt.expected_document_sha256, hash(secondRemote.body));
+    assert.deepEqual(readJson(root, firstEvidence), written, 'a newer archive must preserve the old actual readback evidence');
+    assert.deepEqual(readJson(root, secondReceipt.readback.reference_evidence), secondRemote);
+
+    // Changing only a local resource does not change this archive operation.
+    await produce('state', ['PAID', 'LOCAL VIEW', 'DONE']);
+    assert.equal((await runDesignExtensionAction(root, archive, { ...newDelivery, recover_only: true })).status, 'success');
+    assert.deepEqual(readJson(root, ticket), secondRemote);
+
+    // Changing only an uploadable attachment requires a new remote readback.
+    await produce('payment', ['PAID', 'WAIT FOR RECOVERY', 'DONE']);
+    const finalPayload = { ...newPayload, attachments: attachments(), baseline: { revision: secondReceipt.readback.revision, sha256: secondReceipt.readback.sha256 } };
+    assert.equal(finalPayload.document.sha256, newPayload.document.sha256);
+    const finalDelivery = archiveTransport(root, finalPayload, false, outputRoot);
+    assert.notEqual(finalDelivery.operation_id, newDelivery.operation_id);
+    assert.equal((await runDesignExtensionAction(root, archive, finalDelivery)).status, 'success');
+    const lastReceipt = readJson(root, finalDelivery.receipt_path);
+    const lastRemote = readJson(root, ticket);
+    assert.equal(lastRemote.write_count, 3);
+    assert.equal(lastReceipt.readback.document.sha256, secondReceipt.readback.document.sha256);
+    assert.notEqual(lastReceipt.readback.sha256, secondReceipt.readback.sha256);
+    assert.deepEqual(lastRemote.attachments.find((item: { remote_name: string }) => item.remote_name === 'legacy.svg'), legacy);
+    for (const item of finalPayload.attachments) {
+      const remote = lastRemote.attachments.find((entry: { remote_name: string }) => entry.remote_name === item.remote_name);
+      assert(Buffer.from(remote.content_base64, 'base64').equals(fs.readFileSync(path.join(root, item.path))));
+    }
+
+    // A remote version containing an unresolved ordinary local link must not
+    // receive a new readback receipt, even when its recorded body hash matches.
+    const danglingLink = lastRemote.body + '\n[查看状态图](figures/state.svg)\n';
+    write(root, ticket, JSON.stringify({ ...lastRemote, body: danglingLink, last_write_document_sha256: hash(danglingLink) }));
+    const badLink = await runDesignExtensionAction(root, archive, { ...finalDelivery, recover_only: true });
+    assert.equal(badLink.reason, 'demo_readback_mismatch');
+    assert.equal(readJson(root, ticket).write_count, 3);
+    assert.deepEqual(readJson(root, finalDelivery.receipt_path), lastReceipt);
+
+    lastRemote.attachments = lastRemote.attachments.filter((item: { remote_name: string }) => item.remote_name !== 'payment.svg');
+    write(root, ticket, JSON.stringify(lastRemote));
+    const incomplete = await runDesignExtensionAction(root, archive, { ...finalDelivery, recover_only: true });
+    assert.equal(incomplete.reason, 'demo_readback_mismatch');
+    assert.equal(readJson(root, ticket).write_count, 3);
   }) },
   { name: '核对坏结果脱敏、默认 30 分钟兜底、取消和请求硬截止', run: () => inHost(async root => {
     const ref = 'fetch.mjs';
