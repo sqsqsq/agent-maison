@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
-  claimRemoteTicket, demoCase, projectFile, readbackOf, remoteTicket, sameVersion, sha256, simulatedLatency, simulator,
-  stableStringify, versionOf, waiting, writeJson,
+  claimRemoteTicket, compareRemoteName, demoCase, physicalProjectPath, projectFile, readbackOf, remoteTicket, sameVersion,
+  sha256, simulatedLatency, simulator, stableStringify, validRemoteName, versionOf, waiting, within, writeJson,
 } from './simulator.mjs';
 
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -16,39 +16,130 @@ function validBasis(basis) {
     && (basis.kind !== 'compact' || Array.isArray(basis.acceptance_ids) && basis.acceptance_ids.every(nonempty));
 }
 
+function normalizedAttachments(attachments) {
+  if (!Array.isArray(attachments)) return undefined;
+  const names = new Set();
+  for (const attachment of attachments) {
+    if (!nonempty(attachment?.path) || !validRemoteName(attachment.remote_name) || !isHash(attachment.sha256)
+      || names.has(attachment.remote_name)) return undefined;
+    names.add(attachment.remote_name);
+  }
+  return attachments.map(({ path, remote_name, sha256 }) => ({ path, remote_name, sha256 })).sort(compareRemoteName);
+}
+
+function localBytes(root, outputRoot, ref) {
+  const file = physicalProjectPath(root, ref);
+  const stat = lstatSync(file);
+  if (!within(outputRoot, file) || !stat.isFile() || stat.nlink !== 1) throw new Error('本单实际文件无效');
+  return readFileSync(file);
+}
+
+function remoteReference(name) {
+  return `attachments/${name.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+const standaloneReference = target => /^(?:https?:|data:|mailto:|#)/i.test(target);
+const referencePath = target => target.split(/[?#]/, 1)[0];
+
+// The sample documents use inline Markdown links/images. Retain their labels
+// and optional titles while translating approved local resources to the actual
+// simulated platform attachment paths.
+function mapReferences(body, transform) {
+  return body.replace(/(!?\[[^\]\r\n]*\]\()([^\)\r\n]*)(\))/g, (whole, prefix, destination, suffix) => {
+    const image = prefix.startsWith('!');
+    const parsed = /^(<([^<>]+)>|([^\s<>()]+))([ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?$/.exec(destination.trim());
+    if (!parsed) {
+      if (image) throw new Error('图片引用格式无效');
+      return whole;
+    }
+    const target = transform(parsed[2] ?? parsed[3], image);
+    return target === undefined ? whole : prefix + target + (parsed[4] ?? '') + suffix;
+  });
+}
+
+function convertReferences(root, document, attachments, body) {
+  const declared = new Map(attachments.map(attachment => [path.resolve(projectFile(root, attachment.path)), attachment.remote_name]));
+  const documentDir = path.dirname(projectFile(root, document.path));
+  return mapReferences(body, (target, image) => {
+    if (!image && standaloneReference(target)) return undefined;
+    const originalPath = referencePath(target);
+    const localPath = decodeURIComponent(originalPath);
+    const name = !standaloneReference(target) && !path.isAbsolute(localPath) && !path.win32.isAbsolute(localPath)
+      ? declared.get(path.resolve(documentDir, localPath)) : undefined;
+    if (name) return remoteReference(name) + target.slice(originalPath.length);
+    throw new Error('正文引用未包含在本次应传资源中');
+  });
+}
+
+function viewableImage(name, bytes) {
+  if (name.toLowerCase().endsWith('.svg')) {
+    const svg = bytes.toString('utf8');
+    return /^\s*(?:<\?xml[^?]*\?>\s*)?<svg(?:\s|>)/i.test(svg) && /<\/svg>\s*$/i.test(svg);
+  }
+  return name.toLowerCase().endsWith('.png') && bytes.length >= 24
+    && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+}
+
+function verifyReferences(body, remoteAttachments) {
+  const byReference = new Map(remoteAttachments.map(attachment => [remoteReference(attachment.remote_name), attachment]));
+  mapReferences(body, (target, image) => {
+    if (!image && standaloneReference(target)) return undefined;
+    const attachment = byReference.get(referencePath(target));
+    if (!attachment) throw new Error('远端附件引用不可读取');
+    if (image && !viewableImage(attachment.remote_name, Buffer.from(attachment.content_base64, 'base64'))) {
+      throw new Error('远端图片引用不可读取');
+    }
+    return undefined;
+  });
+}
+
+function verifiedReadback(ticket, operation, payload) {
+  const actual = readbackOf(ticket);
+  const expected = ticket.last_write_document_sha256;
+  if (ticket.last_write !== operation || !isHash(expected) || actual.document.sha256 !== expected
+    || !payload.attachments.length && expected !== payload.document.sha256
+    || payload.attachments.some(item => !actual.attachments.some(entry => entry.remote_name === item.remote_name && entry.sha256 === item.sha256))) {
+    return undefined;
+  }
+  try { verifyReferences(ticket.body, ticket.attachments); }
+  catch { return undefined; }
+  return actual;
+}
+
 export default async function archiveStory({
   project_root: projectRoot, output_root: outputRoot, locator, subject_id: subjectId, request_file: requestFile,
   basis, document, attachments, baseline, operation_id: operationId, receipt_path: receiptPath, recover_only: recoverOnly,
 }) {
   const example = demoCase(locator);
   if (!example) return waiting('demo_ticket_missing', '请核对本次请求绑定的演示单号。');
+  const declaredAttachments = normalizedAttachments(attachments);
   if (![projectRoot, outputRoot, subjectId, requestFile, document?.path, baseline?.revision, receiptPath].every(nonempty)
-    || !isHash(document.sha256) || !isHash(baseline.sha256) || !validBasis(basis) || !Array.isArray(attachments)) {
+    || !isHash(document.sha256) || !isHash(baseline.sha256) || !validBasis(basis) || !declaredAttachments) {
     return waiting('demo_payload_invalid', '请回到交付协调器核对本次实际成文依据和归档载荷。');
   }
-  if (attachments.length !== 0) {
-    return waiting('demo_attachments_unavailable', '当前演示样例支持纯正文，请核对本次必要附件的回传能力。');
-  }
-  if (path.resolve(projectFile(projectRoot, document.path)) !== path.resolve(projectFile(projectRoot, outputRoot), 'AR/story.md')) {
+  const root = realpathSync(projectRoot);
+  const outputDir = path.resolve(projectFile(root, outputRoot));
+  if (path.resolve(projectFile(root, document.path)) !== path.resolve(outputDir, 'AR/story.md')
+    || declaredAttachments.some(item => !within(outputDir, path.resolve(projectFile(root, item.path)))
+      || path.relative(projectFile(root, document.path), projectFile(root, item.path)) === '')) {
     return waiting('demo_document_path_mismatch', '请核对本单已声明的正文位置和输出根。');
   }
-  const payload = { locator, subject_id: subjectId, request_file: requestFile, basis, document, attachments, baseline };
+  const payload = { locator, subject_id: subjectId, request_file: requestFile, basis, document, attachments: declaredAttachments, baseline };
   const operation = sha256(stableStringify(payload));
   if (operationId !== operation) {
     return waiting('demo_operation_mismatch', '请回到交付协调器核对原归档操作身份。');
   }
-  const { controls, root, ticket, lock } = simulator(projectRoot, locator);
+  const { controls, root: simulatorRoot, ticket, lock } = simulator(root, locator);
   if (controls.read_credential === false) return waiting('demo_read_credential_missing', '请恢复演示平台的读回访问，再续办原请求。');
   if (!recoverOnly && controls.write_credential === false) return waiting('demo_write_credential_missing', '请通过宿主替身启用归档访问，再续办原请求。');
   await simulatedLatency(controls, 'archive_delay_ms');
-  const backup = path.join(root, 'backups', locator + '-' + operation + '.json');
+  const backup = path.join(simulatorRoot, 'backups', locator + '-' + operation + '.json');
   const release = claimRemoteTicket(lock);
   if (!release) return waiting('demo_target_busy', '等演示系统完成正在进行的写入后续办本单。');
 
   try {
     const current = remoteTicket(ticket, example);
-    const wasWritten = entry => entry.last_write === operation && sha256(entry.body) === document.sha256;
-    if (!wasWritten(current)) {
+    if (current.last_write !== operation) {
       if (recoverOnly && !existsSync(backup)) return waiting('not_written', '演示系统没有该次写入记录，可续办原归档。');
       const currentVersion = versionOf(current);
       if (!sameVersion(currentVersion, baseline)) {
@@ -56,21 +147,59 @@ export default async function archiveStory({
       }
       if (recoverOnly) return waiting('not_written', '演示系统确认原基线仍有效，可续办原归档。');
 
-      const body = readFileSync(projectFile(projectRoot, document.path), 'utf8');
-      if (sha256(body) !== document.sha256) return waiting('demo_document_changed', '请回到交付协调器复核当前 Story 正文。');
+      // Before any simulated platform mutation, consume exactly the signed
+      // source bytes and verify that all requested remote links can be read.
+      let body;
+      try {
+        const bytes = localBytes(root, outputDir, document.path);
+        if (sha256(bytes) !== document.sha256) throw new Error('正文摘要已变');
+        body = bytes.toString('utf8');
+        if (!Buffer.from(body).equals(bytes)) throw new Error('正文不是 UTF-8');
+      } catch {
+        return waiting('demo_document_changed', '请回到交付协调器复核当前 Story 正文。');
+      }
+      const remoteAttachments = new Map(current.attachments.map(item => [item.remote_name, item]));
+      try {
+        for (const attachment of declaredAttachments) {
+          const bytes = localBytes(root, outputDir, attachment.path);
+          if (sha256(bytes) !== attachment.sha256) throw new Error('附件摘要已变');
+          remoteAttachments.set(attachment.remote_name, { remote_name: attachment.remote_name, content_base64: bytes.toString('base64') });
+        }
+      } catch {
+        return waiting('demo_attachment_changed', '请回到交付协调器复核本次应传附件的实际字节与路径。');
+      }
+      const remoteFiles = [...remoteAttachments.values()];
+      try {
+        body = convertReferences(root, document, declaredAttachments, body);
+        verifyReferences(body, remoteFiles);
+      } catch {
+        return waiting('demo_reference_unavailable', '请核对当前业务稿必要资源的实际附件和能在远端读取的引用。');
+      }
       writeJson(backup, current);
       writeJson(ticket, {
         revision: 'v' + (Number(current.revision.slice(1)) + 1), body,
-        attachments: current.attachments, write_count: current.write_count + 1, last_write: operation,
+        attachments: remoteFiles, write_count: current.write_count + 1, last_write: operation,
+        last_write_document_sha256: sha256(body),
       });
       await simulatedLatency(controls, 'archive_readback_delay_ms');
       if (controls.disconnect_after_write) return waiting('demo_write_unconfirmed', '请恢复演示平台连接后，通过原请求读回并补回执。');
     }
 
     const readback = remoteTicket(ticket, example);
-    if (!wasWritten(readback)) return waiting('demo_readback_mismatch', '请检查演示单并续办原请求的读回。');
-    writeJson(projectFile(projectRoot, receiptPath), {
-      operation_id: operation, payload, expected_document_sha256: document.sha256, readback: readbackOf(readback),
+    const actual = verifiedReadback(readback, operation, payload);
+    if (!actual) return waiting('demo_readback_mismatch', '请检查演示单并续办原请求的正文、附件和引用读回。');
+    let referenceEvidence;
+    if (declaredAttachments.length) {
+      // Preserve the actual returned remote original, so a later archive
+      // cannot make the previous version's reference evidence disappear.
+      const version = sha256(stableStringify({ revision: actual.revision, sha256: actual.sha256 }));
+      const evidence = path.join(simulatorRoot, 'readbacks', `${locator}-${operation}-${version}.json`);
+      writeJson(evidence, readback);
+      referenceEvidence = path.relative(root, evidence).replace(/\\/g, '/');
+    }
+    writeJson(projectFile(root, receiptPath), {
+      operation_id: operation, payload, expected_document_sha256: readback.last_write_document_sha256,
+      readback: { ...actual, ...(referenceEvidence ? { reference_evidence: referenceEvidence } : {}) },
     });
     return { status: 'success', receipt: receiptPath };
   } finally {

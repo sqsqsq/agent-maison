@@ -338,12 +338,13 @@ function storyWritePaths(projectRoot: string, document: string, raw: unknown): E
   const within = (file: string, parent: string) => comparable(file) === comparable(parent)
     || comparable(file).startsWith(comparable(parent) + '/');
   for (const entry of raw) {
-    if (!isRecord(entry) || unknownKeys(entry, ['path', 'match', 'purpose', 'delivery', 'required', 'remote_name']).length
+    if (!isRecord(entry) || unknownKeys(entry, ['path', 'match', 'purpose', 'delivery', 'required', 'editor_source_required', 'remote_name']).length
       || (entry.match !== 'exact' && entry.match !== 'directory')
       || !optionalString(entry.purpose) || (entry.delivery !== undefined && entry.delivery !== 'production' && entry.delivery !== 'local' && entry.delivery !== 'archive')
       || (entry.required !== undefined && (typeof entry.required !== 'boolean' || entry.delivery === 'production'))
+      || (entry.editor_source_required !== undefined && (entry.editor_source_required !== true || entry.delivery === 'production'))
       || (entry.remote_name !== undefined && (entry.delivery !== 'archive' || entry.match !== 'exact'))) {
-      throw new Error('write_paths 项须声明 path、match、purpose 及适用的 delivery、required、remote_name');
+      throw new Error('write_paths 项须声明 path、match、purpose 及适用的 delivery、required、editor_source_required、remote_name');
     }
     const target = storyRelativePath(projectRoot, entry.path, 'write_paths.path');
     if (within(target, document) || within(document, target) || result.some(item => within(target, item.path) || within(item.path, target))) {
@@ -355,7 +356,9 @@ function storyWritePaths(projectRoot: string, document: string, raw: unknown): E
       throw new Error(`Story 归档资源的 remote_name 不得重复：${remote_name}`);
     }
     result.push({ path: target, match: entry.match, purpose: optionalString(entry.purpose)!, delivery,
-      ...(entry.required !== undefined ? { required: entry.required as boolean } : {}), ...(remote_name !== undefined ? { remote_name } : {}) });
+      ...(entry.required !== undefined ? { required: entry.required as boolean } : {}),
+      ...(entry.editor_source_required === true ? { editor_source_required: true } : {}),
+      ...(remote_name !== undefined ? { remote_name } : {}) });
   }
   return result;
 }

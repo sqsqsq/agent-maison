@@ -52,13 +52,13 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
 import { findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,unresolvedDesignCorrectionFeedback,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
-import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,prepareDesignPublication,publicationArchivePending,publicationConstructionReleased,reusablePublicationHandback,type DesignPublicationResult } from './utils/design-publication';
+import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,deliverDesignPublication,describeDesignPublication,prepareDesignPublication,publicationArchivePending,publicationConstructionReleased,publicationInvocationGuard,publicationInvocationMatches,reusablePublicationHandback,type DesignPublicationResult } from './utils/design-publication';
 import {
 currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOriginalDeliveryRuns,originalDeliveryForManifest,resolveOriginalDeliveryExecution,
 type DeliveryExternalWait
 } from './utils/delivery-origin';
 import { writeCanonicalComponentClosure } from './check-component-closure';
-import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
+import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,effectiveHeadlessUnattended,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
 import { loadCanonicalBlueprint,componentBlueprintPath } from './utils/component-blueprint-path';
 import { stableAddressIndex } from './utils/blueprint-addressing';
 import { asRecord } from './utils/component-blueprint-model';
@@ -3132,7 +3132,7 @@ ${handback}` : instruction,
                  let previousProviderSession: string | undefined;
                 if (last?.invoke_id && invocationCompleted({ ...last, exitCode: last.exit_code })) {
                   const written = readExecutionRequestOriginal(runDir, last.invoke_id, events);
-                  if (written?.request.context.workInput?.material.segments[0] === instruction) {
+                   if (written?.request.context.workInput?.material.segments[0] === instruction && publicationInvocationMatches(written.request, guard)) {
                      if (written.request.context.adapter === manifest.adapter && written.request.context.adapterModel === adapterModelBinding(manifest.adapter_model_pin)) {
                        previousProviderSession = last.provider_session_id;
                      }
@@ -3674,6 +3674,7 @@ ${handback}` : instruction,
         && request.context.runId === manifest.run_id && request.context.feature === manifest.feature
         && path.resolve(request.context.projectRoot) === path.resolve(projectRoot) && path.resolve(request.context.runDir) === runDir
         && (!labelOverride || request.context.workInput?.material.segments[0] === text)
+         && (label !== DESIGN_PUBLICATION_AUTHOR || publicationInvocationMatches(request, guard))
         && request.context.owner.run_id === token.run_id && (request.context.owner.owner_id === token.owner_id && request.context.owner.epoch === token.epoch
           || this.options.args?.includes('--adopt-session-transport') && request.context.owner.kind === 'session' && request.context.owner.epoch + 1 === token.epoch)
         && stableStringify(targets(request.snapshot_options?.ownedPrefixes)) === stableStringify(targets(guard.options?.ownedPrefixes))) {
@@ -3733,14 +3734,20 @@ ${handback}` : instruction,
     const timeoutMs = 0;
     const invokeId = `${label}-i${activity.calls + 1}`;
     const dir = path.join(runDir, 'phases', label, invokeId);
+    if (label === DESIGN_PUBLICATION_AUTHOR && guard) guard = publicationInvocationGuard(guard, dir);
+    const invocationText = guard?.storyTools?.scratch_dir ? `${text}\n\n本调用核准的临时位置：${guard.storyTools.scratch_dir}。` : text;
     const promptFile = path.join(dir, 'prompt.md');
     const kind = this.options.sessionHandoff || this.options.executor ? 'session' : 'process';
     const childEnv: Record<string, string> = { MAISON_GOAL_RUN_ID: manifest.run_id, MAISON_GOAL_ATTEMPT: invokeId, MAISON_GOAL_ATTEMPT_PHASE: label,
       ...(pin ? { [MAISON_GOAL_MODEL_PIN_ENV]: adapterModelBinding(pin)! } : {}) };
-    let prepared = this.prepareExecutionContext({ ...workUnitExecutionInputs(manifest, requestPurpose, projectRoot), runId: manifest.run_id, feature: manifest.feature, workflowId: 'obligation-driven', track: 'full', chain: [label], phase: label,
+    const executionInputs = workUnitExecutionInputs(manifest, requestPurpose, projectRoot);
+    const storyAuthority = label === DESIGN_PUBLICATION_AUTHOR && adapter === 'deepseek-harness'
+      ? { ...effectiveHeadlessUnattended(manifest.unattended), managed_execution_only: true as const } : executionInputs.authority;
+    let prepared = this.prepareExecutionContext({ ...executionInputs, authority: storyAuthority, runId: manifest.run_id, feature: manifest.feature, workflowId: 'obligation-driven', track: 'full', chain: [label], phase: label,
       attemptId: invokeId, owner: { ...token, kind }, projectRoot, frameworkRoot, runDir, reportDir: manifest.report_dir,
-      adapter, adapterModel: adapterModelBinding(pin), instruction: text,
+       adapter, adapterModel: adapterModelBinding(pin), instruction: invocationText,
        workInput: { material: { purpose: requestPurpose, ...(guard?.imageInputs?.length ? { imageInputs: guard.imageInputs } : {}),
+          ...(guard?.storyTools ? { storyTools: guard.storyTools } : {}),
          segments: [...guard?.material ?? [text], ...(guard?.evaluation ? [{
         acceptanceKey: guard.evaluation.acceptanceKey, inputs: guard.evaluation.inputs,
         disposition: dispositionFacts(guard.evaluation.disposition) }] : [])] }, evaluation: guard?.evaluation },
@@ -3799,7 +3806,8 @@ ${handback}` : instruction,
     const binding = phaseBindingCapture(context, original);
     const executor = this.options.executor ?? new DetachedGoalPhaseExecutor(() => {
       if (!capability.valid || !capability.capability) throw new Error(capability.issues.join('; '));
-      return { plan: resolveHeadlessInvokePlan(context.adapter, capability.capability, manifest.unattended, text,
+      return { plan: resolveHeadlessInvokePlan(context.adapter, capability.capability,
+        label === DESIGN_PUBLICATION_AUTHOR && context.adapter === 'deepseek-harness' ? context.authority! : manifest.unattended, text,
         { PROMPT: text, PROMPT_FILE: promptFile, PROJECT_ROOT: projectRoot, FRAMEWORK_ROOT: frameworkRoot, FEATURE: manifest.feature, PHASE: label, SKILL_PATH: path.join(frameworkRoot, 'skills/reference/design-repair-unattended.md') }, context.adapterModel),
         cwd: projectRoot, options: { outputLogPath: path.join(dir, 'agent-output.log'), extraEnv: childEnv,
           ...(process.platform === 'win32' ? { containment: { runId: manifest.run_id, invokeId } } : {}),

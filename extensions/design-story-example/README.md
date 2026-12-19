@@ -1,6 +1,6 @@
 # 设计单据与 Story 归档样例
 
-在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、写作说明和回传动作默认启用，企业成文规则 `story-policy` 默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含三个虚构单据和本地平台替身。
+在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、纯正文写作说明和回传动作默认启用，企业成文规则及含图专业能力默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含四个虚构单据和本地平台替身。
 
 宿主采纳演示项目规则时，运行 `/extension enable design-story-example story-policy`。规则使用包内 [规则原件](rules/story-policy.md)，已采用的演示单全部要求本地 Story，本地特别简单或小型请求可免交，中型或复杂请求必须成文。写作知识声明 `AR/story.md`；本地写作无需启用回传动作。明确的文稿与归档要求仍沿同一原始请求核实。
 
@@ -12,7 +12,23 @@
 - 「开发 DEMO-7，不上传」和「修复本地 ISSUE-206」分别观察外部小单与本地同规模请求的规则结果，另按实际证据将本地需求判为中型再观察。同一个宿主可关闭规则后对照，或明确要求本地稿、明确不要稿并核对规则冲突。「只取 DEMO-8 的材料」和 `/story init DEMO-8` 使用同一 `source_only: true, publication: unspecified` 入口，以取件为终点。
 - 只要本地稿时，可执行 `/extension disable design-story-example archive-story` 并继续本地写作。该路径只读已有来源，不需要平台凭据。
 
-归档正文为本请求已确定的输出根下 `AR/story.md`。微型直接办理可使用原请求报告目录作为输出根。第一次回传会在隔离宿主的 `doc/design-story-example-simulator` 保存原目标备份，并把新正文、已关联附件、版本和 `write_count` 落到对应演示单号的 JSON。核对同一 `operation_id`、完整原 `payload`、预期正文摘要以及实际读回正文、附件集合与版本摘要。纯正文回传 `attachments: []`，旧远端附件若存在仍保留，读回包含其实际摘要。集合基线使用 `SHA256(stableStringify([正文摘要, 按远端名称排序的附件摘要列表]))`。原需求从本包虚构数据回读，后续取材仍使用原需求。
+## 含图演示
+
+在另一个隔离宿主或新的演示请求中，选用已有的含图写作知识及渲染工具，确保只启用一种写作知识：
+
+```text
+/extension disable design-story-example story-writing
+/extension enable design-story-example story-writing-figures
+/extension enable design-story-example story-render
+```
+
+发起「用 DEMO-43 的材料编写业务 Story，交付三图并归档」或只要求本地 Story。付款处理、异常恢复和本地状态图均必须存在。前两张实际 SVG 随获准的同单归档上传，第三张只作本地正式成果。JSON 编辑源和查看 PNG 属于生产资源，保持在本单的 `AR/story-src/figures/` 和 `AR/story-src/views/`。详细制作、查看和结果交回方式见 [含图写作说明](story-writing-figures.md)。普通离线命令产出自定义本单路径的 SVG 与相同图义的 PNG，无需额外包或平台访问。受管作者可在同一委派使用具名 `story-render` 工具，并使用已产出的 PNG 观察结果。
+
+可复现的纠错对照使用 `{"steps":["PAID","PAY AGAIN","DONE"]}` 生成业务错误图，再按原单依据，将第二步改为 `WAIT FOR RECOVERY` 并生成两种格式。派生件过期的另一种对照保留正确 JSON 和 Markdown，仅将实际 SVG 换成旧错图，再按正确信息重新生成。观察到新版 SVG 与 PNG 后交回实物和对应关系。纯正文请求可反向设置三项绑定，回到只启用 `story-writing` 的初始状态。
+
+## 平台替身与回读
+
+归档正文为本请求已确定的输出根下 `AR/story.md`。微型直接办理可使用原请求报告目录作为输出根。第一次回传会在隔离宿主的 `doc/design-story-example-simulator` 保存原目标备份，并把新正文、已关联附件、版本和 `write_count` 落到对应演示单号的 JSON。核对同一 `operation_id`、完整原 `payload`、预期正文摘要以及实际读回正文、附件集合与版本摘要。纯正文回传 `attachments: []`，含图稿仅传宿主声明且本单授权的两个 SVG；正文中 `figures/payment.svg` 等本地引用确定性地转换为远端 `attachments/payment.svg` 等路径。平台替身核实际附件字节和图片引用，读回记录的 `reference_evidence` 指向 `readbacks/` 中该次真实远端原件。旧远端附件若不属于本次应传集合仍保留。集合基线使用 `SHA256(stableStringify([正文摘要, 按远端名称排序的附件摘要列表]))`。原需求从本包虚构数据回读，后续取材仍使用原需求。
 
 需要验收恢复时，在宿主替身目录写入 `controls.json`。省略任意选项即用正常值。
 

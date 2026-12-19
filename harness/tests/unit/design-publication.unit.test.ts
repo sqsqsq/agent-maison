@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import * as YAML from 'yaml';
 import { CompactBlueprintOwnershipConflict, prepareCanonicalBlueprintSource } from '../../scripts/check-component-blueprint';
 import { bindDesignRequestBlueprint, prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesignRequest } from '../../scripts/utils/automatic-request';
@@ -21,7 +22,7 @@ import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scr
 import { workUnitExecutionInputs } from '../../scripts/utils/goal-phase-executor';
 import { workUnitMayWritePath, workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import { authorChanges, captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
-import { adapterModelBinding } from '../../scripts/utils/adapter-model';
+import { adapterModelBinding, launchModelPin } from '../../scripts/utils/adapter-model';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
 import { readRequestIntake, type DesignIntentProposal } from '../../scripts/utils/request-intake';
@@ -48,6 +49,63 @@ function write(root: string, file: string, bytes: string) {
   const target = path.join(root, file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, bytes);
+}
+
+const figureNames = ['payment', 'exception', 'state'] as const;
+type FigureName = typeof figureNames[number];
+const correctSteps: Record<FigureName, string[]> = {
+  payment: ['PAID', 'WAIT FOR RECOVERY', 'DONE'], exception: ['PAID', 'QUERY ORIGINAL', 'DONE'], state: ['WAITING', 'DONE'],
+};
+
+function figurePaths(document: string, name: FigureName) {
+  const ar = path.posix.dirname(document);
+  return { source: `${ar}/story-src/figures/${name}.json`, resource: `${ar}/figures/${name}.svg`, view: `${ar}/story-src/views/${name}.png` };
+}
+
+function enableFigureStory(root: string) {
+  const options = { projectRoot: root, frameworkRoot, ability: pluginId };
+  for (const [operation, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', 'story-render']] as const) {
+    withExtensionWrite(root, frameworkRoot, () => changeExtension(operation, { ...options, binding }));
+  }
+}
+
+function renderFigure(root: string, figure: ReturnType<typeof figurePaths>, steps?: string[]) {
+  if (steps) write(root, figure.source, JSON.stringify({ steps }));
+  const script = path.join(root, 'doc/extensions', pluginId, 'scripts/render-story.mjs');
+  const run = spawnSync(process.execPath, [script, '--input', figure.source, '--output', figure.resource, '--output', figure.view], { cwd: root, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.status, 'success');
+  assert.deepEqual(result.outputs, [figure.resource, figure.view]);
+  const svg = fs.readFileSync(path.join(root, figure.resource), 'utf8');
+  const png = fs.readFileSync(path.join(root, figure.view));
+  assert(png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+  return { svg, png: createHash('sha256').update(png).digest('hex') };
+}
+
+function figureReady(document: string) {
+  const figures = figureNames.map(name => figurePaths(document, name));
+  return { status: 'ready', document, resources: [figures[0].resource], // The host declaration still requires and identifies all three actual resources.
+    editor_sources: figures.map(({ resource, source }) => ({ resource, source })), view_paths: figures.map(figure => figure.view) };
+}
+
+const figureBody = '# 已扣款待恢复\n\n原交易号查询后补写订单，禁止再次付款。\n\n![付款处理](figures/payment.svg)\n\n![异常恢复](figures/exception.svg)\n\n本地另有状态图。\n';
+
+function callSignedStoryTool(root: string, reference: string, input: string[], output: string[]): Promise<Record<string, unknown>> {
+  const child = spawn(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
+    '--story-tool', 'story-render', '--tool-input', JSON.stringify({ input, output })], {
+    cwd: root, env: { ...process.env, MAISON_MANAGED_WRITE_REQUEST: reference, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') },
+    stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  });
+  return new Promise((resolve, reject) => {
+    let stdout = '', stderr = '';
+    child.stdout.on('data', value => { stdout += value; });
+    child.stderr.on('data', value => { stderr += value; });
+    child.once('error', reject);
+    child.once('close', code => {
+      try { assert.equal(code, 0, stderr); resolve(JSON.parse(stdout)); } catch (error) { reject(error); }
+    });
+  });
 }
 
 function writeCompactDesign(root: string, request: PreparedDesignRequest, feature = blueprintId, targets?: string[]) {
@@ -105,7 +163,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
-  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true } = {}) {
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.execute ? 'codeagent' : 'claude';
   const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -141,10 +199,11 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
         + (delivery.scopedSource || delivery.ordinary ? '' : delivery.candidateTargets ? '只修改 ' + delivery.candidateTargets.join(' 和 ') + '。' : '目标文件 src/title.ts。') } };
     write(root, nativeFile, JSON.stringify(record) + '\n');
     const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
-    const ticketLocator = delivery.trivial ? 'DEMO-8' : locator;
+    const ticketLocator = delivery.figures ? 'DEMO-43' : delivery.trivial ? 'DEMO-8' : locator;
     const external = requirement.includes(ticketLocator);
     if (external) withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
       projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+    if (delivery.figures) enableFigureStory(root);
     if (delivery.trivial) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', {
       projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-policy' }));
     const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter,
@@ -154,7 +213,7 @@ async function withManagedCompact(requirement: string, behavior: (fixture: {
       provider: 'anthropic', config_source: nativeSettings } : undefined;
     if (adapterModelPin) fs.writeFileSync(nativeSettings, '{}');
     const externalRequest = await prepareDesignDeliverySource({ ...options, ...(delivery.withoutIntent ? {} : { designIntent: {
-      user_id: record.uuid, publication: delivery.archive ? 'archive' : 'unspecified',
+      user_id: record.uuid, publication: delivery.archive ? 'archive' : delivery.figures ? 'local' : 'unspecified',
       ...(external ? { source: { locator: ticketLocator } } : {}), ...(delivery.archive ? { archive_locator: ticketLocator } : {}),
       ...(delivery.designOnly ? { design_only: true } : {}),
     } }) });
@@ -675,6 +734,562 @@ const cases = [
   { name: '交付判词只引用产品目录文件，查询时根文件换版仍须报告失效', run: () => signedProductDelivery('query') },
   { name: '已签发新建根文件在普通 Git 工程可引用', run: () => signedProductDelivery('positive', true, 'collect_docs.py') },
   { name: '明确交付的根测试文件按产品判定，跳过实际测试', run: () => signedProductDelivery('positive', false, 'contract.test.ts') },
+  { name: '已声明编辑源的三图须有真实关系，只改图源复核而无关缓存不复核', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-editor-required-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const feature = 'editor-required-story';
+      const ticketLocator = 'DEMO-43';
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
+        message: { role: 'user', content: `开发 ${ticketLocator}，交付本地含图 Story。按小型处理。` } }) + '\n');
+      const packageSource = path.join(root, 'provider-package');
+      fs.cpSync(path.join(frameworkRoot, 'extensions', pluginId), packageSource, { recursive: true });
+      const manifestFile = path.join(packageSource, 'manifest.yaml');
+      const manifest = YAML.parse(fs.readFileSync(manifestFile, 'utf8'));
+      manifest.bindings['story-writing-figures'].write_paths.push({ path: 'AR/manual.pdf', match: 'exact', purpose: '普通本地附件', delivery: 'local', required: true });
+      fs.writeFileSync(manifestFile, YAML.stringify(manifest));
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: packageSource }));
+      enableFigureStory(root);
+      const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
+        designIntent: { user_id: user('').id, publication: 'local', source: { locator: ticketLocator } } });
+      assert(original?.externalSource && !original.originGap);
+      const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
+      writeCompactDesign(root, original, feature);
+      prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
+      assert(bindDesignRequestBlueprint(request));
+      const document = describeDesignPublication(request)!.document!;
+      const payment = figurePaths(document, 'payment');
+      const manual = `${path.posix.dirname(document)}/manual.pdf`;
+      let calls = 0;
+      const author: Parameters<typeof deliverDesignPublication>[2] = async (_instruction, guard) => {
+        calls++;
+        if (calls === 1) {
+          write(root, document, figureBody);
+          for (const name of figureNames) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+          write(root, manual, 'fixture ordinary attachment');
+        }
+        if (calls === 3) {
+          assert.match(fs.readFileSync(path.join(root, payment.source), 'utf8'), /PAY AGAIN/);
+          assert.doesNotMatch(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
+          renderFigure(root, payment, correctSteps.payment);
+        }
+        return { started: true, ok: true, detail: 'ready figure fixture', invokeId: 'editor-source-' + calls,
+          output: JSON.stringify(calls === 1 ? { status: 'ready' } : figureReady(document)),
+          preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+      };
+      const publish = () => deliverDesignPublication(request, 'direct', author);
+      const first = await publish();
+      if (first.status === 'local') {
+        // Before the explicit editor-source obligation, a source-only change could be silently reused.
+        write(root, payment.source, JSON.stringify({ steps: ['PAY AGAIN', 'DONE'] }));
+        const repeated = await publish();
+        assert.fail(`漏交编辑源关系竟已签收：首次=${first.status}，错源变更后=${repeated.status}，作者调用=${calls}`);
+      }
+      assert.equal(first.status, 'waiting', JSON.stringify(first));
+      assert.match(first.reason ?? '', /编辑源/);
+      const second = await publish();
+      assert.equal(second.status, 'local', JSON.stringify(second));
+      const state = () => JSON.parse(fs.readFileSync(path.join(original.reportDir, 'publication.json'), 'utf8'));
+      assert.equal(state().draft.resources.length, 4);
+      assert.equal(state().draft.editor_sources.length, 3);
+      assert(state().draft.resources.some((item: { path: string }) => item.path === manual));
+      assert.equal(calls, 2);
+      write(root, payment.source, JSON.stringify({ steps: ['PAY AGAIN', 'DONE'] }));
+      assert.equal((await publish()).status, 'local');
+      assert.equal(calls, 3);
+      write(root, `${path.posix.dirname(payment.source)}/unrelated-cache.json`, 'cached');
+      assert.equal((await publish()).status, 'local');
+      assert.equal(calls, 3);
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
+  ...(['payment', 'state'] as const).map(changed => ({ name: `归档写后读回期间 ${changed} 变化，先核旧操作再放行当前整稿`, run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-archive-race-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const feature = 'archive-race-story';
+      const ticketLocator = 'DEMO-43';
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
+        message: { role: 'user', content: `开发 ${ticketLocator}，交付含图业务 Story，归档后施工。按小型处理。目标文件 src/title.ts。` } }) + '\n');
+      write(root, 'src/title.ts', 'export const title = "等待恢复";\n');
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      enableFigureStory(root);
+      const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
+        designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator } } });
+      assert(original?.externalSource && !original.originGap);
+      const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
+      writeCompactDesign(root, original, feature);
+      prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
+      assert(bindDesignRequestBlueprint(request));
+      const document = describeDesignPublication(request)!.document!;
+      const changedFigure = figurePaths(document, changed);
+      const simulator = path.join(root, 'doc/design-story-example-simulator');
+      const ticket = path.join(simulator, `${ticketLocator}.json`);
+      const stateFile = path.join(original.reportDir, 'publication.json');
+      write(root, relative(root, path.join(simulator, 'controls.json')), '{"archive_readback_delay_ms":900}');
+      let calls = 0;
+      const author: Parameters<typeof deliverDesignPublication>[2] = async (_instruction, guard) => {
+        calls++;
+        if (calls === 1) {
+          write(root, document, figureBody);
+          for (const name of figureNames) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+        }
+        return { started: true, ok: true, detail: 'ready figure fixture', invokeId: 'archive-race-' + calls, output: JSON.stringify(figureReady(document)),
+          preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+      };
+      const pending = deliverDesignPublication(request, 'construction', author);
+      let changedSha: string | undefined;
+      try {
+        const deadline = Date.now() + 10_000;
+        while (!(fs.existsSync(ticket) && JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count === 1)) {
+          assert(Date.now() < deadline, '归档未实际写入');
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        // The simulated platform has written the original operation and is deliberately waiting before its readback.
+        assert(!fs.existsSync(path.join(root, JSON.parse(fs.readFileSync(stateFile, 'utf8')).pending.receipt)));
+        renderFigure(root, changedFigure, changed === 'payment' ? ['PAID', 'WAIT FOR RECOVERY', 'QUERY ORIGINAL', 'DONE'] : ['WAITING', 'CHECK', 'DONE']);
+        changedSha = createHash('sha256').update(fs.readFileSync(path.join(root, changedFigure.resource))).digest('hex');
+      } finally {
+        const result = await pending;
+        assert.equal(result.status, 'archived', JSON.stringify(result));
+      }
+      assert(changedSha);
+      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      assert.equal(state.draft.resources.find((item: { path: string }) => item.path === changedFigure.resource).sha256, changedSha, '旧回执不得签收当前已改变的整稿');
+      assert.equal(calls, 2);
+      assert(publicationConstructionReleased(request));
+      const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
+      assert.equal(remote.write_count, changed === 'payment' ? 2 : 1);
+      if (changed === 'payment') {
+        const actual = remote.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg');
+        assert.equal(createHash('sha256').update(Buffer.from(actual.content_base64, 'base64')).digest('hex'), changedSha);
+      }
+      else assert(!remote.attachments.some((item: { remote_name: string }) => item.remote_name === 'state.svg'));
+    } finally {
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } })),
+  ...([{ figures: false, goal: false }, { figures: true, goal: false }, { figures: true, goal: true }] as const)
+  .map(({ figures, goal }) => ({ name: `${goal ? 'Goal' : '直接'} DSH 专用作者真实受管签发与 Story 工具${figures ? '含图' : '纯正文'}`, run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-dsh-publication-')));
+    const keys = ['DSH_HOME', 'DSH_SESSION_ID', 'DSH_PROFILE_DIR'] as const;
+    const old = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+    const originalInvoke = native.invokeAgentHeadless;
+    try {
+      if (figures) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const home = path.join(root, '.fixture-dsh');
+      const profile = path.join(home, 'profiles', 'foreground');
+      const model = 'fixture/offline-story';
+      const provider = 'fixture-route';
+      const config = path.join(profile, 'cordis.patch.yml');
+      write(root, relative(root, config), YAML.stringify([{ id: 'llm-pi-ai', config: { providers: { [provider]: {
+        api: 'openai-completions', baseURL: 'http://127.0.0.1:9/v1', apiKeyEnv: 'MAISON_STORY_FIXTURE_UNUSED',
+        models: [{ id: model, contextWindow: 8192, input: ['text', 'image'] }],
+      } } } }]));
+      const sid = 'session-publication-fixture';
+      Object.assign(process.env, { DSH_HOME: home, DSH_SESSION_ID: sid, DSH_PROFILE_DIR: profile });
+      const nativeFile = path.join(home, 'sessions', 'project', sid, 'session.v4.jsonl.zstd');
+      fs.mkdirSync(path.dirname(nativeFile), { recursive: true });
+      const ticketLocator = figures ? 'DEMO-43' : 'DEMO-8';
+      const feature = figures ? 'dsh-figure-story' : 'dsh-text-story';
+      const requirement = `开发 ${ticketLocator}，交付本地 Story，不上传。按${figures ? '小型' : '特别简单'}处理。目标文件 src/title.ts。${goal ? '有人在场。跳过编译。跳过单测。明确排除真机。' : ''}`;
+      const rows = [{ type: 'session', version: 4, id: sid, cwd: root, isSeeded: false, delegationDepth: 0 },
+        { type: 'user/message', seq: 0, time: Date.now(), data: { id: 'human-story', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: requirement }] } }];
+      fs.writeFileSync(nativeFile, Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
+      write(root, 'src/title.ts', 'export const title = "当前提示";\n');
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      if (figures) enableFigureStory(root);
+      const front = { projectRoot: root, frameworkRoot, feature, sessionRef: nativeFile + '#human-story' };
+      const original = await prepareDesignDeliverySource({ ...front, designIntent: { user_id: 'human-story', publication: 'local', source: { locator: ticketLocator } } });
+      assert(original?.externalSource && !original.originGap);
+      const modelArgs = { adapter: 'deepseek-harness', 'adapter-model': model, 'adapter-provider': provider, 'adapter-model-config': config };
+      const preparedGoal = goal ? prepareGoalModeRun({ ...front, adapter: 'deepseek-harness', requirement, externalRequest: original,
+        runId: 'dsh-story-figures', adapterModelPin: launchModelPin(modelArgs, 'deepseek-harness', root) }) : undefined;
+      const goalManifest = preparedGoal && isInitialDesignManifest(preparedGoal.manifest) ? preparedGoal.manifest : undefined;
+      if (goal) assert(goalManifest);
+      if (figures) {
+        const designInput = goalManifest ? readInitialDesignSource(root, frameworkRoot, goalManifest)! : original;
+        writeCompactDesign(root, designInput, feature);
+        prepareCanonicalBlueprintSource(root, feature, { requestIntake: designInput.intake, requestSourceItems: designInput.currentScopeItems, requestExternalSource: true }, { requestFile: designInput.requestFile });
+        assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) }));
+      }
+      const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
+      const document = describeDesignPublication(request)?.document;
+      assert(document);
+      let calls = 0;
+      const invoke = async (plan: Parameters<typeof originalInvoke>[0], _cwd: string, options?: Parameters<typeof originalInvoke>[2]) => {
+        calls++;
+        const ref = options?.extraEnv?.MAISON_MANAGED_WRITE_REQUEST!;
+        const signed = JSON.parse(fs.readFileSync(JSON.parse(ref).path, 'utf8'));
+        const phase = signed.context.phase;
+        const returnAnswer = (answer: unknown, readonly = false) => {
+          const id = 'offline-dsh-' + calls;
+          const stdout = [{ type: 'session', sessionId: id }, { type: 'final', sessionId: id, text: JSON.stringify(answer), reason: { kind: 'completed' } }]
+            .map(row => JSON.stringify(row)).join('\n') + '\n';
+          fs.writeFileSync(path.join(path.dirname(JSON.parse(ref).path), 'agent-events.jsonl'), stdout);
+          return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, readonly_enforced: readonly, provider_session_id: id };
+        };
+        if (goalManifest && phase !== 'design-publication-author') {
+          assert.notEqual(signed.context.authority.managed_execution_only, true, '普通工程角色未被专业作者收窄');
+          options?.beforeSpawn?.();
+          if (phase === REQUEST_EXPECTATIONS_PHASE) return returnAnswer({ interpretations: [], items: [{ source_ref: independentRequestSources(root, goalManifest)[0]!.source_ref,
+            initial_state: '已扣款订单待补写', action: '查看交易', expected_result: '显示已扣款待恢复', close_condition: '可见已扣款待恢复' }] }, true);
+          if (phase === DESIGN_COMPARISON_PHASE) return returnAnswer({ ownership: [], findings: [] }, true);
+          if (phase === 'work-unit-author') {
+            write(root, 'src/title.ts', 'export const title = "已扣款待恢复";\n');
+            return returnAnswer({});
+          }
+          if (phase === 'work-unit-verifier') return returnAnswer({ results: [{ status: 'satisfied', expectation: 0, actual: '已扣款待恢复',
+            evidence: ['src/title.ts#export const title = "已扣款待恢复";'] }] }, true);
+          assert.fail(`未知 Goal 角色 ${phase}`);
+        }
+        assert.equal(options?.authorization?.managed_execution_only, true);
+        const invocation = native.withInvocationAuthorization(plan, options!);
+        assert.equal(invocation.managedExecutionOnly, true);
+        assert(invocation.argv.some(value => value.endsWith('managed-author-patch.yaml')));
+        assert(invocation.argv.some(value => value.endsWith('managed-read-patch.yaml')));
+        assert.equal(signed.context.authority.managed_execution_only, true);
+        assert.equal(signed.context.adapter, 'deepseek-harness');
+        assert.equal(signed.context.phase, 'design-publication-author');
+        const grant = signed.context.workInput.material.storyTools;
+        options?.beforeSpawn?.();
+        if (figures) {
+          assert(grant && grant.bindings.some((item: { id: string }) => item.id === 'story-render'));
+          const payment = figurePaths(document, 'payment');
+          write(root, payment.source, JSON.stringify({ steps: ['PAY AGAIN', 'DONE'] }));
+          const denied = await callSignedStoryTool(root, ref, [payment.source], ['doc/features/other/denied.svg']);
+          assert.notEqual(denied.status, 'success');
+          assert(!fs.existsSync(path.join(root, 'doc/features/other/denied.svg')));
+          const bad = await callSignedStoryTool(root, ref, [payment.source], [payment.resource, payment.view]);
+          assert.equal(bad.status, 'success', JSON.stringify(bad));
+          assert.match(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
+          for (const name of figureNames) {
+            const figure = figurePaths(document, name);
+            write(root, figure.source, JSON.stringify({ steps: correctSteps[name] }));
+            const result = await callSignedStoryTool(root, ref, [figure.source], [figure.resource, figure.view]);
+            assert.equal(result.status, 'success', JSON.stringify(result));
+            assert(fs.readFileSync(path.join(root, figure.view)).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+          }
+          assert.doesNotMatch(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
+          write(root, document, figureBody);
+        } else {
+          assert.equal(grant, undefined);
+          assert.deepEqual(signed.write_boundary.domains.map((domain: { path: string }) => domain.path), [document]);
+          assert.notEqual((await callSignedStoryTool(root, ref, [], ['outside.svg'])).status, 'success');
+          write(root, document, '# 提示文案\n');
+        }
+        return returnAnswer(figures ? figureReady(document) : { status: 'ready' });
+      };
+      if (goalManifest) {
+        __testing_setInvokeAgent(invoke);
+        const runtime = new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot, '--feature', feature, '--resume', goalManifest.run_id, '--foreground-ok'] });
+        assert.equal(await withRuntimeTest({ root }, () => runtime.run()), 0);
+        assert.equal(projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest: goalManifest }).publication?.status, 'local');
+      } else {
+        Object.assign(native, { invokeAgentHeadless: invoke });
+        const result = await deliverDirectDesignPublication(request, modelArgs);
+        assert.equal(result.status, 'local', JSON.stringify(result));
+      }
+      assert.equal(JSON.parse(fs.readFileSync(path.join(original.reportDir, 'publication.json'), 'utf8')).draft.resources.length, figures ? 3 : 0);
+      assert(!fs.existsSync(path.join(root, 'doc/features/other/denied.svg')));
+      assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator', ticketLocator + '.json')));
+    } finally {
+      __testing_setInvokeAgent(null);
+      Object.assign(native, { invokeAgentHeadless: originalInvoke });
+      for (const key of keys) if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key];
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } })),
+  ...(['process', 'session'] as const).map(transport => ({ name: `受管含图作者全域签发、实际工具与缺必需图续派 ${transport}`, run: async () => {
+    const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+    const originalInvoke = native.invokeAgentHeadless;
+    const designOnly = transport === 'session';
+    const requirement = designOnly ? '用单号 DEMO-43，只做设计，交付本地含图 Story，不上传。'
+      : '开发 DEMO-43。完成本地含图 Story，不上传。跳过编译。跳过单测。明确排除真机。';
+    await withManagedCompact(requirement, async ({ root, manifest, run, events, ticket }) => {
+      const runDir = path.resolve(root, manifest.report_dir);
+      const phases: string[] = [];
+      let publicationCalls = 0;
+      const implemented = 'export const title = "已扣款待恢复";';
+      const invoke: typeof originalInvoke = async (plan, _cwd, options) => {
+        const issued = readExecutionRequestOriginal(runDir)!;
+        const phase = issued.request.context.phase;
+        phases.push(phase);
+        assert(phases.length < 10, phases.join(', '));
+        options?.beforeSpawn?.();
+        let reply: unknown;
+        if (phase === REQUEST_EXPECTATIONS_PHASE) {
+          reply = { interpretations: [], items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+            initial_state: '已扣款订单待补写', action: '查看交易', expected_result: '显示已扣款待恢复', close_condition: '可见已扣款待恢复' }] };
+        } else if (phase === DESIGN_COMPARISON_PHASE) reply = { ownership: [], findings: [] };
+        else if (phase === 'work-unit-author') { write(root, 'src/title.ts', implemented + '\n'); reply = {}; }
+        else if (phase === 'work-unit-verifier') reply = { results: [{ status: 'satisfied', expectation: 0, actual: '已扣款待恢复', evidence: [`src/title.ts#${implemented}`] }] };
+        else if (phase === 'design-publication-author') {
+          publicationCalls++;
+          const grant = issued.request.context.workInput?.material.storyTools;
+          assert(grant);
+          assert.equal(grant.plugin_id, pluginId);
+          assert.equal(grant.scratch_dir, relative(root, path.join(runDir, path.dirname(issued.reference.path), 'scratch')));
+          assert.equal(grant.bindings[0]?.id, 'story-render');
+          const document = grant.document;
+          const domains = issued.request.write_boundary!.domains;
+          assert.equal(domains.filter(domain => domain.match === 'exact' && domain.path.endsWith('.svg')).length, 3);
+          assert.equal(domains.filter(domain => domain.match === 'prefix' && domain.path.includes('/story-src/')).length, 2);
+          assert(domains.some(domain => domain.match === 'prefix' && domain.path === grant.scratch_dir));
+          assert(issued.request.snapshot_options?.runtimeExcluded?.includes(grant.scratch_dir!));
+          assert(!domains.some(domain => domain.path === path.posix.dirname(document)));
+          if (publicationCalls === 1) {
+            write(root, document, figureBody);
+            for (const name of ['payment', 'exception'] as const) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+          } else {
+            assert(fs.existsSync(path.resolve(root, document)));
+            renderFigure(root, figurePaths(document, 'state'), correctSteps.state);
+          }
+          reply = figureReady(document);
+        } else assert.fail(`不应派发 ${phase}`);
+        const sid = 'figure-managed-' + phase + '-' + phases.length;
+        const raw = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(reply), session_id: sid }) + '\n';
+        fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), raw);
+        return { exitCode: 0, stdout: raw, stderr: '', completion_observed: true, command: plan.label, provider_session_id: sid };
+      };
+      try {
+        if (transport === 'process') __testing_setInvokeAgent(invoke);
+        else Object.assign(native, { invokeAgentHeadless: invoke });
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (transport === 'process') {
+            const runtime = new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot,
+              '--feature', manifest.feature, '--resume', manifest.run_id, '--foreground-ok'] });
+            assert.equal(await withRuntimeTest({ root }, () => runtime.run()), attempt === 0 ? 1 : 0, JSON.stringify(events().slice(-3)));
+          } else {
+            let next = await run({});
+            while (next.type === 'phase_execute_request') {
+              const requestPath = (next.request as { path: string }).path;
+              const context = readSessionExecution(runDir, requestPath)!.request.context;
+              const returned = await run({ action: 'execute', requestPath, adapter: context.adapter });
+              assert.equal(returned.status, 'passed', JSON.stringify(returned));
+              next = await run({});
+            }
+          }
+          const end = events().filter(event => event.type === 'run_end').at(-1);
+          if (attempt === 0) {
+            assert.equal(end?.publication?.status, 'waiting', JSON.stringify(end));
+            assert.match(end?.publication.reason, /必需 Story 资源缺失.*state\.svg/);
+          } else {
+            assert.equal(end?.publication?.status, 'local', JSON.stringify(end));
+            if (designOnly) assert.equal(end?.completion_target, 'design');
+          }
+          assert.equal(publicationCalls, attempt + 1);
+        }
+        const request = initialDesignRequestOptions(root, frameworkRoot, manifest);
+        const state = JSON.parse(fs.readFileSync(path.resolve(root, path.dirname(request.requestFile), 'publication.json'), 'utf8'));
+        assert.equal(state.draft.resources.length, 3);
+        assert.equal(state.draft.editor_sources.length, 3);
+        assert.equal(state.draft.view_paths.length, 3);
+        assert.equal(phases.filter(phase => phase === 'work-unit-author').length, designOnly ? 0 : 1);
+        if (designOnly) {
+          assert(phases.includes(REQUEST_EXPECTATIONS_PHASE));
+          assert(phases.includes(DESIGN_COMPARISON_PHASE));
+          assert(!phases.includes('work-unit-verifier'));
+        }
+        assert(!fs.existsSync(ticket));
+      } finally {
+        __testing_setInvokeAgent(null);
+        Object.assign(native, { invokeAgentHeadless: originalInvoke });
+      }
+    }, { figures: true, execute: true, ...(designOnly ? { designOnly: true } : {}) });
+  } })),
+  { name: '直接含图成果按已采纳写域和实物归档，错图修正、附件恢复和本地子集不重传', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-figures-')));
+    const oldHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+    const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+    const originalInvoke = native.invokeAgentHeadless;
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const feature = 'payment-story-figures';
+      const ticketLocator = 'DEMO-43';
+      const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+      const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
+        message: { role: 'user', content: `开发 ${ticketLocator}，交付含图业务 Story 并归档。按小型处理。目标文件 src/title.ts。` } };
+      write(root, nativeFile, JSON.stringify(record) + '\n');
+      write(root, 'src/title.ts', 'export const title = "等待恢复";\n');
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      enableFigureStory(root);
+      const front = { projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id };
+      const original = await prepareDesignDeliverySource({ ...front, designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator } } });
+      assert(original?.externalSource?.materialization && !original.originGap);
+      writeCompactDesign(root, original, feature);
+      prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
+      const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
+      assert(bindDesignRequestBlueprint(request));
+      const document = describeDesignPublication(request)?.document;
+      assert(document);
+      const payment = figurePaths(document, 'payment'), stateFigure = figurePaths(document, 'state');
+      const settings = path.join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json');
+      fs.writeFileSync(settings, '{}');
+      const args = { adapter: 'claude', 'adapter-model': 'fixture-model', 'adapter-provider': 'anthropic', 'adapter-model-config': settings };
+      const sourceFile = path.resolve(root, original.externalSource.materialization);
+      const originalBytes = fs.readFileSync(sourceFile);
+      const outside = 'doc/features/other/story-unauthorized.svg';
+      let phase: 'violate' | 'initial' | 'inspect' | 'repair' = 'violate';
+      let authorCalls = 0;
+      Object.assign(native, { invokeAgentHeadless: async (plan: Parameters<typeof originalInvoke>[0], _cwd: string, options?: Parameters<typeof originalInvoke>[2]) => {
+        authorCalls++;
+        const ref = JSON.parse(options?.extraEnv?.MAISON_MANAGED_WRITE_REQUEST ?? '{}');
+        const bytes = fs.readFileSync(ref.path);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), ref.sha256);
+        const signed = JSON.parse(bytes.toString('utf8'));
+        const grant = signed.context.workInput.material.storyTools;
+        assert.equal(grant.plugin_id, pluginId);
+        assert.equal(grant.document, document);
+        assert.equal(grant.request_file, request.requestFile);
+        assert.equal(grant.scratch_dir, relative(root, path.join(path.dirname(ref.path), 'scratch')));
+        assert.deepEqual(grant.bindings.map((binding: { id: string }) => binding.id), ['story-render']);
+        assert.equal(signed.context.owner.owner_id, JSON.parse(fs.readFileSync(path.join(original.reportDir, 'publication.json.lock'), 'utf8')).ownerId);
+        assert(signed.write_boundary.domains.some((domain: { path: string; match: string }) => domain.path === payment.resource && domain.match === 'exact'));
+        assert(signed.write_boundary.domains.some((domain: { path: string; match: string }) => domain.path === path.posix.dirname(payment.source) && domain.match === 'prefix'));
+        assert(!signed.write_boundary.domains.some((domain: { path: string }) => domain.path === path.posix.dirname(document)));
+        assert(signed.write_boundary.domains.some((domain: { path: string }) => domain.path === grant.scratch_dir));
+        options?.beforeSpawn?.();
+        if (phase === 'violate' || phase === 'initial') {
+          write(root, document, figureBody);
+          const wrong = renderFigure(root, payment, ['PAY AGAIN', 'DONE']);
+          assert.match(wrong.svg, /PAY AGAIN/);
+          const corrected = renderFigure(root, payment, correctSteps.payment);
+          assert.match(corrected.svg, /WAIT FOR RECOVERY/);
+          assert.notEqual(corrected.png, wrong.png);
+          for (const name of ['exception', 'state'] as const) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+          const denied = spawnSync(process.execPath, [path.join(root, 'doc/extensions', pluginId, 'scripts/render-story.mjs'), '--input', payment.source, '--output', outside], { cwd: root, encoding: 'utf8' });
+          assert.notEqual(denied.status, 0);
+          assert(!fs.existsSync(path.join(root, outside)));
+          if (phase === 'violate') {
+            write(root, outside, '未经授权');
+            fs.appendFileSync(sourceFile, '\n');
+          }
+        } else if (phase === 'repair') {
+          const oldBody = fs.readFileSync(path.join(root, document));
+          const oldSource = fs.readFileSync(path.join(root, payment.source));
+          assert.match(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
+          renderFigure(root, payment);
+          assert(fs.readFileSync(path.join(root, document)).equals(oldBody));
+          assert(fs.readFileSync(path.join(root, payment.source)).equals(oldSource));
+          assert.doesNotMatch(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
+        }
+        const sid = 'figure-writer-' + authorCalls;
+        const stdout = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(figureReady(document)), session_id: sid }) + '\n';
+        return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, provider_session_id: sid };
+      } });
+      const simulator = path.join(root, 'doc/design-story-example-simulator');
+      const ticket = path.join(simulator, ticketLocator + '.json');
+      const stateFile = path.join(original.reportDir, 'publication.json');
+      const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const readTicket = () => JSON.parse(fs.readFileSync(ticket, 'utf8'));
+      const publish = () => deliverDirectDesignPublication(request, args);
+      const violated = await publish();
+      assert.equal(violated.status, 'waiting', JSON.stringify(violated));
+      assert.match(violated.reason ?? '', /越出|之外.*story-unauthorized\.svg/);
+      assert((violated.reason ?? '').includes(relative(root, sourceFile)));
+      assert(!fs.existsSync(ticket));
+      assert.equal(readState().draft, undefined);
+      fs.rmSync(path.resolve(root, outside), { force: true });
+      fs.writeFileSync(sourceFile, originalBytes);
+
+      phase = 'initial';
+      write(root, relative(root, path.join(simulator, 'controls.json')), '{"disconnect_after_write":true}');
+      const interrupted = await publish();
+      assert.equal(interrupted.reason, 'demo_write_unconfirmed', JSON.stringify(interrupted));
+      const pending = readState().pending;
+      assert.equal(readState().draft.resources.length, 3);
+      assert.deepEqual(pending.payload.attachments.map((item: { remote_name: string }) => item.remote_name), ['exception.svg', 'payment.svg']);
+      assert.equal(readTicket().write_count, 1);
+      assert.equal(readTicket().attachments.length, 2);
+      assert(readTicket().body.includes('attachments/payment.svg'));
+
+      phase = 'inspect';
+      renderFigure(root, stateFigure, ['WAITING', 'CHECK', 'DONE']);
+      write(root, relative(root, path.join(simulator, 'controls.json')), '{}');
+      const localChanged = await publish();
+      assert.equal(localChanged.status, 'archived', JSON.stringify(localChanged));
+      assert.equal(localChanged.receipt, pending.receipt);
+      assert.equal(readTicket().write_count, 1);
+      assert.equal(authorCalls, 3);
+      const localReceipt = JSON.parse(fs.readFileSync(path.join(root, localChanged.receipt!), 'utf8'));
+      assert(fs.existsSync(path.resolve(root, localReceipt.readback.reference_evidence)));
+      write(root, `${path.posix.dirname(payment.source)}/unused-cache.json`, '{}');
+      assert.equal((await publish()).status, 'archived');
+      assert.equal(authorCalls, 3);
+
+      renderFigure(root, payment, ['PAID', 'QUERY ORIGINAL', 'WAIT FOR RECOVERY', 'DONE']);
+      write(root, relative(root, path.join(simulator, 'controls.json')), '{"disconnect_after_write":true}');
+      const changedPayment = await publish();
+      assert.equal(changedPayment.reason, 'demo_write_unconfirmed', JSON.stringify(changedPayment));
+      assert.equal(readTicket().write_count, 2);
+      assert.equal(authorCalls, 4);
+      const pendingPayment = readState().pending;
+      // Recover exactly the old attempted version even when another necessary attachment has changed since the write.
+      renderFigure(root, figurePaths(document, 'exception'), ['PAID', 'QUERY ORIGINAL', 'WAITING', 'DONE']);
+      write(root, relative(root, path.join(simulator, 'controls.json')), '{}');
+      const updated = await publish();
+      assert.equal(updated.status, 'archived', JSON.stringify(updated));
+      assert.notEqual(updated.receipt, pendingPayment.receipt);
+      assert(fs.existsSync(path.join(root, pendingPayment.receipt)));
+      assert.equal(readTicket().write_count, 3);
+      assert.equal(authorCalls, 5);
+      const latest = readState().success.payload;
+      assert.notEqual(latest.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg').sha256,
+        pending.payload.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg').sha256);
+      assert.notEqual(latest.attachments.find((item: { remote_name: string }) => item.remote_name === 'exception.svg').sha256,
+        pendingPayment.payload.attachments.find((item: { remote_name: string }) => item.remote_name === 'exception.svg').sha256);
+      const unchangedDocument = fs.readFileSync(path.join(root, document));
+      const unchangedSource = fs.readFileSync(path.join(root, payment.source));
+      phase = 'repair';
+      renderFigure(root, { ...payment, source: `${path.posix.dirname(payment.source)}/wrong-cache.json` }, ['PAY AGAIN', 'DONE']);
+      const repaired = await publish();
+      assert.equal(repaired.status, 'archived', JSON.stringify(repaired));
+      assert.equal(repaired.receipt, updated.receipt);
+      assert.equal(authorCalls, 6);
+      assert.equal(readTicket().write_count, 3);
+      assert(fs.readFileSync(path.join(root, document)).equals(unchangedDocument));
+      assert(fs.readFileSync(path.join(root, payment.source)).equals(unchangedSource));
+
+      fs.rmSync(path.join(root, repaired.receipt!), { force: true });
+      const recovered = await publish();
+      assert.equal(recovered.status, 'archived', JSON.stringify(recovered));
+      assert.equal(recovered.receipt, repaired.receipt);
+      assert(fs.existsSync(path.join(root, repaired.receipt!)));
+      assert.equal(authorCalls, 6);
+      assert.equal(readTicket().write_count, 3);
+      phase = 'inspect';
+      const thirdParty = readTicket();
+      fs.writeFileSync(ticket, JSON.stringify({ ...thirdParty, revision: 'v999', body: '第三方已修改的正文。' }));
+      renderFigure(root, payment, ['PAID', 'WAIT FOR RECOVERY', 'QUERY ORIGINAL', 'DONE']);
+      const conflict = await publish();
+      assert.equal(conflict.reason, 'version_conflict', JSON.stringify(conflict));
+      assert.equal(readTicket().body, '第三方已修改的正文。');
+      assert.equal(readTicket().write_count, 3);
+      fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ ...record, uuid: 'withdraw-figures', timestamp: '2026-11-11T12:03:00Z',
+        message: { role: 'user', content: `继续 ${feature} 的原请求。${ticketLocator} 不再归档，只交本地 Story。` } }) + '\n');
+      const withdrawn = await prepareDesignDeliverySource({ ...front, designIntent: { user_id: 'withdraw-figures', publication: 'local' } });
+      assert.equal(withdrawn?.intake?.design_intent?.publication, 'local');
+      assert.equal((await publish()).status, 'local');
+      assert.equal(readTicket().write_count, 3);
+      assert.equal(readTicket().body, '第三方已修改的正文。');
+    } finally {
+      Object.assign(native, { invokeAgentHeadless: originalInvoke });
+      if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } },
   { name: '没有项目规则时独审要求的更正可物化依据但不会自行要求成文或归档', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-review-only-decision-')));
     const oldHome = process.env.CLAUDE_CONFIG_DIR;
@@ -1345,7 +1960,7 @@ const cases = [
         authorCalls++;
         assert(instruction.includes('专用业务 Story 写作者'));
         assert(instruction.includes('AC-1'));
-        assert.deepEqual(guard.options?.ownedPrefixes, [story]);
+        assert.deepEqual(guard.resolution.domains.map(domain => domain.path), [story]);
         write(root, story, body);
         return { started: true, ok: true, detail: 'test handback', output: '{"status":"ready"}', preSnapshot: guard.pre,
           postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };

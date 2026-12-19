@@ -287,6 +287,11 @@ function preparedDesignBlueprintId(projectRoot: string, request?: BlueprintRecor
 }
 
 async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes('--story-tool')) {
+    await (await import('./utils/story-local-tool')).runStoryToolCli(rawArgs);
+    return;
+  }
   const args = minimist<CliArgs>(process.argv.slice(2), {
     alias: { 'material-source': 'ux-source' },
     string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action', 'design-intent', 'external-source', 'user-deadline-at', 'questioning-output',

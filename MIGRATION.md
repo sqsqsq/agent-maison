@@ -73,6 +73,7 @@ UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管�
 - 本地业务稿的 `document` 从归档 action 移至同包 `component-design.after_design_completion@1` 的 writing knowledge；纯本地包可以省略归档 action。
 - 项目需要对未提写稿的请求自动判断成文义务时，添加 `story.publication_requirement@1` 的本地规则 action，提供可核出处并由宿主明确启用。用户原意新增 `unspecified`，明确不要稿才用 `none`。
 - 归档采用新的 `basis` 及对应操作和读回结构。适配脚本应接收 `trivial` 微型依据或 `compact` / `full` 正式设计依据，按实际版本和内容摘要核实远端基线及读回。微型无需虚构设计或验收编号。
+- 涉及独立图源或派生资源时，以写作知识的 `write_paths` 声明本单文件或专属目录的用途与交付范围，按需声明 `story.local_tool@1` 的专业工具；只写 Markdown 可以仅保留 `document`。本地作者交回当前正文和实际资源，归档 action 按协调器确认的应传附件名称及字节摘要条件写、逐项读回，并核实际远端引用。写作工具不取得平台凭据或归档权限。
 
 新结构、纯本地示例、安装选择和调用入口见 [Extension 接入协议](docs/evolution/extension-protocol-v1.md) 与 [宿主 Story 接入](docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 

@@ -152,6 +152,40 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting archival success; activation and script exit alone MUST NOT count as delivery
 - **AND** when a dependency is missing the script MUST return sanitized disposition and exit so the original request may resume separately
 
+#### Scenario: A Story includes business resources beyond its document
+
+- **WHEN** the selected writing knowledge declares additional `write_paths` within the original request's resolved output root
+- **THEN** each path MUST identify its purpose, exact file or dedicated directory, and delivery use `production`, `local` or `archive`, with `local` as the default
+- **AND** the coordinator MUST use the same authorized scopes when issuing the Story author and accepting the result, reject overlap with protected inputs or other requests, and permit access to the declared read-only inputs
+- **AND** the author MAY edit the appropriate source, render derivative resources and inspect them within the same signed task, and hand back the existing result with actual document, resource, editing-source and view locations
+- **AND** a formal `local` or `archive` declaration with `editor_source_required: true` MUST require exactly one actual, nonempty, authorized editing source distinct from the resulting resource for each applicable file, including each actual member of a declared directory; an embedded source may refer to the document
+- **AND** the current draft MUST include the digest of each such actual editing source; unrelated production files and temporary previews MUST NOT automatically become part of the formal draft identity
+- **AND** the coordinator MUST derive the formal local resources and archival subset from the selected declaration and actual ordinary files, including required locations and actual local references; missing required files, unauthorized writes or absent ready handback MUST NOT create a successful artifact
+- **AND** an author-supplied list or remote name MUST NOT override the adopted declaration; production-only and local-only files MUST NOT become archival attachments
+
+#### Scenario: A signed Story author invokes a professional local tool
+
+- **WHEN** the selected package has a usable `story.local_tool@1` binding and a signed Story author invokes that binding for its current production task
+- **THEN** the framework MUST verify the binding and actual input/output paths against that original invocation, retain the signed request, deadline and write boundary, and return the actual tool outputs to the same author
+- **AND** the DSH native `story_tool(binding_id, input, output)` MUST use the existing managed request and declared package script, constrain the allowed outputs to the authorized domains and current invocation scratch, and propagate actual cancellation or deadline through the child process
+- **AND** the tool MUST NOT receive archival authorization or inherit platform credentials; unrelated bindings and other roles MUST NOT gain this writing capability
+- **AND** the host-trusted package script and its output observations MUST remain distinguishable from a model's actual inspection of the resulting image
+
+#### Scenario: Archival success requires the current transmitted subset
+
+- **WHEN** the authorized Story includes resources declared for archival
+- **THEN** the coordinator MUST construct the payload using the original request, actual basis and document, actual attachment paths, adopted remote names and current content digests, and bind the normalized payload to the operation ID and its remote baseline
+- **AND** the receipt MUST prove the actual remote revision and complete managed-set digest, expected versus read-back document, and the actual remote names and digests of every intended attachment; necessary remote attachment references MUST have actual readback evidence
+- **AND** the platform adapter MUST preserve unrelated remote resources and use the same identity and expected remote representation when recovering the operation
+- **AND** changes limited to local-only resources or production logs MUST NOT by themselves require additional external writing; a changed intended attachment MUST invalidate the applicability of the old archival result
+
+#### Scenario: An archive was interrupted before its receipt was confirmed
+
+- **WHEN** a previous authorized operation is pending, or its successful receipt cannot be read
+- **THEN** the coordinator MUST query the original operation identity and immutable payload before starting another external write and retain valid local results
+- **AND** an unresolved operation MUST remain pending; an old readback MUST NOT serve as proof of a changed document or attachment
+- **AND** recovery MAY read under the original still-valid read authority; a new external write requires current explicit archival authorization and the applicable remote baseline
+
 > **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/scripts/utils/design-publication.ts`, `harness/scripts/utils/design-delivery-entry.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
 
 ### Requirement: Local installation is scoped, repeatable, and safe to remove

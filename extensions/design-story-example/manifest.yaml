@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: design-story-example
-version: "1.1.0"
+version: "1.2.0"
 framework_compat: ">=3.1.0"
 description: 从本地模拟单据取材，按宿主采用的规则成文并按本单授权归档读回。
 provides:
@@ -24,6 +24,23 @@ bindings:
     ref: story-writing.md
     document: AR/story.md
     enabled_by_default: true
+  story-writing-figures:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: story-writing-figures.md
+    document: AR/story.md
+    write_paths:
+      - {path: AR/story-src/figures, match: directory, purpose: 独立图源, delivery: production}
+      - {path: AR/story-src/views, match: directory, purpose: 实际图形的查看位图, delivery: production}
+      - {path: AR/figures/payment.svg, match: exact, purpose: 付款处理图, delivery: archive, remote_name: payment.svg, required: true, editor_source_required: true}
+      - {path: AR/figures/exception.svg, match: exact, purpose: 异常恢复图, delivery: archive, remote_name: exception.svg, required: true, editor_source_required: true}
+      - {path: AR/figures/state.svg, match: exact, purpose: 本地状态图, delivery: local, required: true, editor_source_required: true}
+    enabled_by_default: false
+  story-render:
+    at: story.local_tool@1
+    kind: action
+    ref: scripts/render-story.mjs
+    enabled_by_default: false
   archive-story:
     at: component-design.after_design_completion@1
     kind: action

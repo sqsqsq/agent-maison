@@ -1003,6 +1003,7 @@ export interface ExtensionStoryWritePath {
   purpose: string;
   delivery: 'production' | 'local' | 'archive';
   required?: boolean;
+  editor_source_required?: true;
   remote_name?: string;
 }
 

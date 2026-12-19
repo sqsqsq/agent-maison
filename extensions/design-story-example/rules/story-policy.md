@@ -4,7 +4,7 @@
 
 ```json
 {
-  "required_locators": ["DEMO-7", "DEMO-8", "DEMO-42"],
+  "required_locators": ["DEMO-7", "DEMO-8", "DEMO-42", "DEMO-43"],
   "local_by_scale": {"trivial": false, "small": false, "medium": true, "complex": true},
   "review_required": false
 }

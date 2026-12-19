@@ -10,16 +10,20 @@ import { currentScopeItems } from './blueprint-requirement-traceability';
 import { validateBlueprintReviewPublication } from './blueprint-host-seams';
 import { blueprintReviewPath, materializeBlueprintReview } from './blueprint-review-materialization';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
-import { DESIGN_PUBLICATION_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction } from './design-extension-action';
+import { DESIGN_PUBLICATION_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction } from './design-extension-action';
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
-import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
+import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, phaseWriteWindows } from './phase-write-boundary';
 import type { DesignRepairInvocationGuard, DesignRepairInvokeOutcome } from './design-repair-unattended';
 import { stableStringify } from './evidence-bytes';
 import { selectBlueprintRequestContent } from './blueprint-skill-projection';
 import type { RequestIntake } from './request-intake';
 import type { ExternalDesignSource } from './design-source-acquisition';
 import type { ExtensionBinding } from './types';
-import { designIntentHasUnquotedToken } from './request-intake';
+import { designIntentHasUnquotedToken, namedRequestPaths } from './request-intake';
+import { workUnitExtensionControlRoot, workUnitWriteDisposition, type PhaseWriteBoundaryResolution } from './repair-responsibility';
+import { collectStoryDraft, resolveStoryWriteScope, storyArchiveAttachments, storyDraftFileIdentities, storyReadyReply, storyRequiresArchiveReferenceEvidence, type StoryDraft, type StoryWriteScope } from './story-publication-artifacts';
+import type { StoryToolGrant } from './goal-phase-executor';
+import type { SessionExecutionRequest } from './session-execution-handoff';
 
 export const DESIGN_PUBLICATION_AUTHOR = 'design-publication-author';
 
@@ -49,7 +53,7 @@ export interface DesignPublicationRequest {
   beforeConstruction?: boolean;
 }
 
-type Author = (instruction: string, guard: DesignRepairInvocationGuard, deadline?: string) => Promise<DesignRepairInvokeOutcome>;
+type Author = (instruction: string, guard: PublicationInvocationGuard, deadline?: string) => Promise<DesignRepairInvokeOutcome>;
 export type DesignPublicationResult = { status: 'skipped' | 'local' | 'archived' | 'released' | 'handoff' | 'waiting';
   document?: string; receipt?: string; reason?: string; unlock_condition?: string; next_command?: string; wait_kind?: 'external' | 'human' };
 
@@ -66,11 +70,17 @@ interface ArchivePayload {
 interface PublicationState {
   decision?: PublicationDecision;
   output_root?: string;
-  draft?: { basis: string; document: Document };
-  pending?: { payload: ArchivePayload; receipt: string; plugin: string; correction?: string };
+  draft?: StoryDraft;
+  pending?: { payload: ArchivePayload; receipt: string; plugin: string; authorization: string; archive_binding: string; requires_reference_evidence?: true; correction?: string };
   success?: NonNullable<PublicationState['pending']>;
   applied_correction?: string;
   construction_released?: { authorization: string };
+}
+
+export interface PublicationInvocationGuard extends DesignRepairInvocationGuard {
+  resolution: PhaseWriteBoundaryResolution;
+  storyScope: StoryWriteScope;
+  runtimeDir?: string;
 }
 
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -437,27 +447,6 @@ function publicationBasis(input: DesignPublicationRequest, original: Original, w
   return { basis, sources: [...new Set([...sources, ...(kind === 'trivial' ? targets : [])])], targets, acceptanceIds: formal?.acceptanceIds };
 }
 
-function protectedDocument(input: DesignPublicationRequest, document: string, featureDir: string, otherInputs: string[]): string {
-  const root = input.projectRoot;
-  const requested = path.resolve(featureDir, document);
-  const forbidden = ['blueprint', 'goal-runs', 'context', 'reports', 'sources', 'change-units', 'external-source', 'publication-author'];
-  const actual = realProjectPath(root, relative(root, requested), '本单 Story 正文');
-  const featureRelative = relative(featureDir, requested);
-  if (!isInsideProjectRoot(featureDir, actual) || requested !== actual || !featureRelative.toLowerCase().endsWith('.md')
-    || forbidden.includes(featureRelative.split('/')[0].toLowerCase())
-    || otherInputs.some(file => path.relative(actual, realProjectPath(root, file, 'Story 输入')) === '')) {
-    throw new Error('回传绑定的 document 必须是本需求目录内的独立 Story Markdown 正文。');
-  }
-  return actual;
-}
-
-function documentHash(file: string): string | undefined {
-  const info = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!info?.isFile() || info.nlink !== 1) return undefined;
-  const bytes = fileData(file);
-  return bytes.toString('utf8').trim() ? sha(bytes) : undefined;
-}
-
 function saveState(file: string, state: PublicationState) {
   const temporary = file + '.' + process.pid + '.tmp';
   try {
@@ -476,19 +465,36 @@ function readReceipt(root: string, pending: NonNullable<PublicationState['pendin
     const docSha = asRecord(actual?.document)?.sha256;
     const attachments = actual?.attachments;
     if (!version || !isHash(docSha) || expected_document_sha256 !== docSha
-      || !pending.payload.attachments.length && docSha !== pending.payload.document.sha256
+      || !pending.payload.attachments.length && !pending.requires_reference_evidence && docSha !== pending.payload.document.sha256
       || operation_id !== sha(stableStringify(pending.payload)) || !equal(payload, pending.payload)
       || !Array.isArray(attachments)) return undefined;
     const entries = attachments.map(entry => asRecord(entry));
-    if (entries.some(entry => !entry || typeof entry.remote_name !== 'string' || !entry.remote_name || !isHash(entry.sha256))
+    if (entries.some(entry => !entry || typeof entry.remote_name !== 'string' || !entry.remote_name.trim() || !isHash(entry.sha256))
       || new Set(entries.map(entry => entry!.remote_name)).size !== entries.length) return undefined;
     const normalized = entries.map(entry => ({ remote_name: entry!.remote_name as string, sha256: entry!.sha256 as string }))
       .sort((a, b) => a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0);
     if (version.sha256 !== sha(stableStringify([docSha, normalized])) || pending.payload.attachments.some(attachment =>
       !normalized.some(item => item.remote_name === attachment.remote_name && item.sha256 === attachment.sha256))) return undefined;
-    if (pending.payload.attachments.length && typeof actual?.reference_evidence !== 'string') return undefined;
+    if ((pending.requires_reference_evidence || docSha !== pending.payload.document.sha256)
+      && (typeof actual?.reference_evidence !== 'string' || !actual.reference_evidence.trim())) return undefined;
     return version;
   } catch { return undefined; }
+}
+
+function archiveBindingIdentity(action: ExtensionBinding): string {
+  const version = asRecord(YAML.parse(fs.readFileSync(path.join(action.rootDir, 'manifest.yaml'), 'utf8')))?.version;
+  return sha(stableStringify({ plugin: action.ability, binding: action.id, ref: action.ref, version, script_sha256: sha(fileData(action.absPath!)) }));
+}
+
+function matchesArchiveTarget(record: NonNullable<PublicationState['pending']>, input: DesignPublicationRequest, source?: ExternalDesignSource): boolean {
+  return !!source && record.plugin === source.plugin_id && record.payload.locator === source.locator
+    && record.payload.subject_id === input.blueprintId
+    && record.payload.request_file === relative(input.projectRoot, path.resolve(input.projectRoot, input.requestFile));
+}
+
+function sameRemoteContent(payload: ArchivePayload, draft: StoryDraft): boolean {
+  const remote = (items: ArchivePayload['attachments']) => items.map(({ remote_name, sha256 }) => ({ remote_name, sha256 }));
+  return payload.document.sha256 === draft.document.sha256 && equal(remote(payload.attachments), remote(storyArchiveAttachments(draft)));
 }
 
 function overwriteConfirmation(locator: string, version: RemoteVersion): string {
@@ -503,40 +509,96 @@ function revisedBaseline(intent: Original['intent'], baseline: RemoteVersion, co
   return { version: baseline };
 }
 
-export function publicationWriteGuard(input: DesignPublicationRequest, document: string, sources: string[], runtimeDir?: string): DesignRepairInvocationGuard {
-  const root = input.projectRoot;
-  const write = relative(root, document);
-  const resolution = { projectRoot: root, executionRole: 'author' as const,
-    protectedRoots: fs.readdirSync(root).filter(name => name !== '.git'), immutableInputPaths: sources,
-    domains: [{ owner: DESIGN_PUBLICATION_AUTHOR, kind: 'artifact' as const, match: 'exact' as const, path: write, source: '本单 Story 正文' }] };
-  const options = { wholeProject: true, ownedPrefixes: [write], runtimeExcluded: runtimeDir ? [runtimeDir] : [], includeFiles: [write] };
-  const pre = capturePhaseInvocationSnapshot(resolution, options);
-  return { resolution, options, pre };
+function publicationToolGrant(input: DesignPublicationRequest, knowledge: ExtensionBinding, scope: StoryWriteScope): StoryToolGrant | undefined {
+  const bindings = resolveDesignExtensionBindings(input.projectRoot, STORY_LOCAL_TOOL_TIMING, knowledge.ability, input.frameworkRoot)
+    .filter(binding => binding.enabled && binding.kind === 'action' && binding.resource === 'hook_script' && binding.absPath)
+    .map(binding => ({ id: binding.id, ref: binding.ref, sha256: sha(fileData(binding.absPath!)) }));
+  if (!bindings.length) return undefined;
+  return { plugin_id: knowledge.ability, request_file: relative(input.projectRoot, path.resolve(input.projectRoot, input.requestFile)),
+    output_root: scope.outputRoot, document: scope.document, read_paths: scope.sources, bindings };
 }
 
-function checkHandback(outcome: DesignRepairInvokeOutcome, path: string): string | undefined {
-  const before = outcome.bindingSnapshot ?? outcome.preSnapshot;
-  if (!before || !outcome.postSnapshot) return '缺少写作调用或实际交回的文件依据。';
-  const delta = diffPhaseInvocationSnapshots(before, outcome.postSnapshot);
-  if (delta.kind === 'unverifiable') return '本次写作范围不可核实。';
-  const outside = delta.kind === 'changed' ? delta.changes.filter(change => change.path !== path) : [];
-  if (outside.length) return '写作窗口发现本单正文以外的变化：' + outside.map(change => change.path).join('、');
-  return undefined;
+function publicationPathRestrictions(root: string, outputRoot: string, original: Original) {
+  const paths = new Map<string, 'excluded' | 'only'>();
+  for (const user of originalUsers(original.prepared)) for (const [file, value] of namedRequestPaths(root, user.text)) {
+    if (value.write) paths.set(file, value.write);
+  }
+  return { excluded: [...paths].filter(([, role]) => role === 'excluded').map(([file]) => file),
+    only: [...paths].filter(([file, role]) => role === 'only' && isInsideProjectRoot(outputRoot, path.resolve(root, file))).map(([file]) => file) };
 }
 
-function publicationHandbackReady(outcome: DesignRepairInvokeOutcome): boolean {
+function currentStoryDraft(scope: StoryWriteScope, basis: string, draft?: StoryDraft): boolean {
+  if (!draft || draft.basis !== basis || draft.document.path !== scope.document) return false;
   try {
-    return asRecord(JSON.parse((outcome.output ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '')))?.status === 'ready';
+    const actual = collectStoryDraft(scope, basis, { document: draft.document.path, resources: draft.resources.map(resource => resource.path),
+      editor_sources: draft.editor_sources, view_paths: draft.view_paths }, draft.author_invocation);
+    return equal(actual, draft);
   } catch { return false; }
 }
 
-export function reusablePublicationHandback(outcome: DesignRepairInvokeOutcome, guard: DesignRepairInvocationGuard): boolean {
-  if (!outcome.ok || !publicationHandbackReady(outcome)) return false;
-  const document = guard.options?.ownedPrefixes?.[0];
-  if (!document) return false;
-  const digest = documentHash(realProjectPath(guard.resolution.projectRoot, document, '本单 Story 正文'));
-  return !!digest && guard.pre.entries.find(entry => entry.path === document)?.sha256 === digest
-    && outcome.postSnapshot?.entries.find(entry => entry.path === document)?.sha256 === digest;
+export function publicationWriteGuard(input: DesignPublicationRequest, scope: StoryWriteScope, protectedInputs: string[], excluded: string[],
+  runtimeDir?: string, storyTools?: StoryToolGrant, storyPublicationOwner?: string): PublicationInvocationGuard {
+  const root = input.projectRoot;
+  const requestDir = relative(root, path.dirname(path.resolve(root, input.requestFile)));
+  const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: input.blueprintId, phaseOrder: [DESIGN_PUBLICATION_AUTHOR],
+    executionRole: 'author', protectedRoots: fs.readdirSync(root).filter(name => name !== '.git'),
+    immutableInputPaths: [...scope.sources, ...protectedInputs], excludedWritePaths: excluded,
+    extensionControlRoot: workUnitExtensionControlRoot(root), domains: scope.domains, diagnostics: [], unresolvedSourcePhases: [] };
+  const writes = scope.domains.map(domain => domain.path);
+  // Observe the original request's carrier and other files in its report directory. Domains, not these observation prefixes, grant write authority.
+  const options = { wholeProject: true, ownedPrefixes: [...writes, requestDir],
+    runtimeExcluded: [...(runtimeDir ? [runtimeDir] : []), `${requestDir}/publication.json.lock`],
+    includeFiles: [...writes, requestDir, ...scope.sources, ...protectedInputs] };
+  const pre = capturePhaseInvocationSnapshot(resolution, options);
+  return { resolution, options, pre, storyScope: scope, runtimeDir, ...(storyTools ? { storyTools, storyPublicationOwner } : {}) };
+}
+
+export function publicationInvocationGuard<T extends DesignRepairInvocationGuard>(guard: T, invocationDir: string): T {
+  if (!guard.storyTools?.bindings.length) return guard;
+  const scratch_dir = relative(guard.resolution.projectRoot, path.join(invocationDir, 'scratch'));
+  const existing = guard.resolution.domains ?? [];
+  return { ...guard, storyTools: { ...guard.storyTools, scratch_dir }, resolution: { ...guard.resolution,
+    domains: [...existing, { owner: DESIGN_PUBLICATION_AUTHOR, kind: 'phase_workspace', match: 'prefix', path: scratch_dir, source: '本次 Story 工具临时位置' }] },
+    options: { ...guard.options, runtimeExcluded: [...guard.options?.runtimeExcluded ?? [], scratch_dir] } };
+}
+
+export function publicationInvocationMatches(request: SessionExecutionRequest, guard: DesignRepairInvocationGuard): boolean {
+  if (!request.write_boundary) return false;
+  const previous = request.context.workInput?.material.storyTools;
+  const { scratch_dir, ...previousGrant } = previous ?? {};
+  const domains = request.write_boundary.domains.filter(domain => !scratch_dir || domain.path !== scratch_dir);
+  return equal(domains, guard.resolution.domains ?? [])
+    && equal(previous ? previousGrant : undefined, guard.storyTools)
+    && equal(request.write_boundary.immutableInputPaths ?? [], guard.resolution.immutableInputPaths ?? [])
+    && equal(request.snapshot_options?.includeFiles ?? [], guard.options?.includeFiles ?? [])
+    && equal(request.snapshot_options?.ownedPrefixes ?? [], guard.options?.ownedPrefixes ?? []);
+}
+
+function checkHandback(outcome: DesignRepairInvokeOutcome, guard: PublicationInvocationGuard): string | undefined {
+  if (!outcome.preSnapshot || !outcome.postSnapshot) return '缺少写作调用或实际交回的文件依据。';
+  const windows = phaseWriteWindows(outcome.preSnapshot, outcome.bindingSnapshot ?? null, outcome.postSnapshot);
+  if (windows.kind === 'unverifiable') return '本次写作范围不可核实。';
+  const outside = [...windows.beforeBinding, ...windows.returned].filter(change =>
+    workUnitWriteDisposition(guard.resolution, change.path, guard.options, change.how === 'added') !== 'allowed');
+  if (outside.length) return (guard.storyScope.declarations.length ? '写作窗口发现本单获准写域之外的变化：' : '写作窗口发现本单正文以外的变化：')
+    + [...new Set(outside.map(change => change.path))].join('、');
+  return undefined;
+}
+
+function publicationScratch(guard: PublicationInvocationGuard, outcome: DesignRepairInvokeOutcome): string | undefined {
+  return guard.runtimeDir && outcome.invokeId && guard.storyTools
+    ? relative(guard.resolution.projectRoot, path.join(guard.runtimeDir, 'phases', DESIGN_PUBLICATION_AUTHOR, outcome.invokeId, 'scratch')) : undefined;
+}
+
+export function reusablePublicationHandback(outcome: DesignRepairInvokeOutcome, guard: PublicationInvocationGuard): boolean {
+  const ready = storyReadyReply(outcome.output);
+  if (!outcome.ok || !ready || !outcome.postSnapshot || checkHandback(outcome, guard)) return false;
+  try {
+    const draft = collectStoryDraft(guard.storyScope, '', ready, outcome.invokeId, publicationScratch(guard, outcome));
+    const relevant = (snapshot: typeof guard.pre) => snapshot.entries.filter(entry => workUnitWriteDisposition(guard.resolution, entry.path, guard.options) === 'allowed');
+    return equal(relevant(guard.pre), relevant(outcome.postSnapshot)) && storyDraftFileIdentities(guard.resolution.projectRoot, draft)
+      .every(file => outcome.postSnapshot!.entries.some(entry => entry.path === file.path && entry.kind === 'file' && entry.sha256 === file.sha256));
+  } catch { return false; }
 }
 
 export async function deliverDesignPublication(input: DesignPublicationRequest, authorize: 'construction' | 'closeout' | 'direct', author: Author,
@@ -552,162 +614,203 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
     if (!lock) return waiting(input, '本单已在出版交付中。', '等待本单当前持有者交回后继续。');
     try {
       const state = readPublicationState(stateFile);
-      let original = readOriginal(input);
-      if (!original?.prepared.intake || original.prepared.originGap) {
-        return waiting(input, '本单原请求或真实用户暂不可核实。', '用本单原请求路径及准确原生用户消息继续。', 'human');
-      }
-      if (authorize === 'construction' && original.intent?.construction_waits_for_approval) {
-        return { status: 'waiting', reason: '原用户明确要求先满足批准条件再施工。',
-          unlock_condition: '待有权人明确批准本单施工后，沿原请求受理该用户消息，显式设置 construction_waits_for_approval:false，再接回原 Goal。', wait_kind: 'human' };
-      }
-      input.deadline = original.prepared.userDeadlineAt;
-      const assessment = await preparePublicationDecision(input, original, state);
-      original = assessment.original;
-      const { intent } = original;
-      const { decision } = assessment;
-      if (decision && !equal(state.decision, decision)) { state.decision = decision; saveState(stateFile, state); }
-      if (decision?.reason) return waiting(input, decision.reason, decision.unlock_condition ?? '沿原请求核实本单出版决定。',
-        decision.reason.startsWith('本单明确不要稿') || decision.reason.startsWith('本单有多个') ? 'human' : 'external');
-      const mode = decision?.mode ?? 'none';
-      if (mode === 'none') return { status: 'skipped', reason: '本单没有实际成文义务。' };
-      const authorization = archiveAuthority(intent);
-      const finish = (result: DesignPublicationResult) => {
-        if (authorize === 'construction' && result.status === 'archived' && authorization) {
-          state.construction_released = { authorization };
+      let confirmedWrites = 0;
+      let recoveredReceipt: string | undefined;
+      // A readback proves its own operation. Re-enter the current decision and actual draft after I/O before reporting delivery or releasing construction.
+      for (;;) {
+        let original = readOriginal(input);
+        if (!original?.prepared.intake || original.prepared.originGap) {
+          return waiting(input, '本单原请求或真实用户暂不可核实。', '用本单原请求路径及准确原生用户消息继续。', 'human');
+        }
+        if (authorize === 'construction' && original.intent?.construction_waits_for_approval) {
+          return { status: 'waiting', reason: '原用户明确要求先满足批准条件再施工。',
+            unlock_condition: '待有权人明确批准本单施工后，沿原请求受理该用户消息，显式设置 construction_waits_for_approval:false，再接回原 Goal。', wait_kind: 'human' };
+        }
+        input.deadline = original.prepared.userDeadlineAt;
+        const assessment = await preparePublicationDecision(input, original, state);
+        original = assessment.original;
+        const { intent } = original;
+        const { decision } = assessment;
+        if (decision && !equal(state.decision, decision)) { state.decision = decision; saveState(stateFile, state); }
+        // An original operation may have produced its receipt before a withdrawal or interruption. Reading it does not create a new external write.
+        if (state.pending && matchesArchiveTarget(state.pending, input, original.source) && readReceipt(root, state.pending)) {
+          state.success = state.pending;
+          if (state.pending.correction) state.applied_correction = state.pending.correction;
+          delete state.pending;
           saveState(stateFile, state);
         }
-        return result;
-      };
-      if (authorize === 'construction' && authorization && state.construction_released?.authorization === authorization) return { status: 'released' };
-      if (input.signal?.aborted || input.deadline && !(Date.parse(input.deadline) > Date.now())) {
-        return waiting(input, '已到本请求截止或已取消。', '由原入口按本请求授权接续。', 'human');
-      }
-      const selection = selectBindings(input, mode, original.source, decision?.rule?.plugin, original.prepared);
-      const { action, knowledge } = selection;
-      if (!selection.ready || !knowledge?.absPath || !knowledge.document) {
-        return waiting(input, selection.problem || (mode === 'local' ? '本单业务写作知识或正文声明不可用。' : '本单出版所需的同包动作或写作知识不可用。'),
-          mode === 'local' ? '在宿主启用本单提供方的业务写作知识与正文声明。' : '在宿主安装并启用本单提供方的写作知识与回传绑定。');
-      }
-      const current = publicationBasis(input, original);
-      const outputRoot = publicationOutputRoot(input, original, state);
-      const requestFile = relative(root, original.requestFile);
-      const { source } = original;
-      const knowledgePath = relative(root, knowledge.absPath);
-      const sources = [...new Set([...current.sources, knowledgePath])];
-      const target = protectedDocument(input, knowledge.document, outputRoot, [...sources, relative(root, stateFile)]);
-      const documentPath = relative(root, target);
-      if (!state.output_root) { state.output_root = relative(root, outputRoot); saveState(stateFile, state); }
-      const currentBasis = () => {
-        const effective = readOriginal(input);
-        if (!effective || effective.prepared.originGap) throw new Error('本单当前原始依据不可核实。');
-        const basis = publicationBasis(input, effective, false).basis;
-        return sha(stableStringify({ basis, knowledge: sha(fileData(realProjectPath(root, knowledgePath, 'Story 写作知识'))) }));
-      };
-      const basis = currentBasis();
-      if (mode === 'archive' && (state.pending && (state.pending.plugin !== action?.ability || state.pending.payload.locator !== source?.locator)
-        || state.success && (state.success.plugin !== action?.ability || state.success.payload.locator !== source?.locator))) {
-        return waiting(input, '本单归档目标与已记录的归档不同。', '沿新目标的真实取材与授权发起独立归档。', 'human');
-      }
-      let lastReadback = mode === 'archive' && state.success ? readReceipt(root, state.success) : undefined;
+        if (decision?.reason) return waiting(input, decision.reason, decision.unlock_condition ?? '沿原请求核实本单出版决定。',
+          decision.reason.startsWith('本单明确不要稿') || decision.reason.startsWith('本单有多个') ? 'human' : 'external');
+        const mode = decision?.mode ?? 'none';
+        if (mode === 'none') return { status: 'skipped', reason: '本单没有实际成文义务。' };
+        const authorization = archiveAuthority(intent);
+        const finish = (result: DesignPublicationResult) => {
+          if (authorize === 'construction' && result.status === 'archived' && authorization) {
+            state.construction_released = { authorization };
+            saveState(stateFile, state);
+          }
+          return result;
+        };
+        if (authorize === 'construction' && authorization && state.construction_released?.authorization === authorization) return { status: 'released' };
+        if (input.signal?.aborted || input.deadline && !(Date.parse(input.deadline) > Date.now())) {
+          return waiting(input, '已到本请求截止或已取消。', '由原入口按本请求授权接续。', 'human');
+        }
+        const selection = selectBindings(input, mode, original.source, decision?.rule?.plugin, original.prepared);
+        const { action, knowledge } = selection;
+        if (!selection.ready || !knowledge?.absPath || !knowledge.document) {
+          return waiting(input, selection.problem || (mode === 'local' ? '本单业务写作知识或正文声明不可用。' : '本单出版所需的同包动作或写作知识不可用。'),
+            mode === 'local' ? '在宿主启用本单提供方的业务写作知识与正文声明。' : '在宿主安装并启用本单提供方的写作知识与回传绑定。');
+        }
+        const current = publicationBasis(input, original);
+        const outputRoot = publicationOutputRoot(input, original, state);
+        const requestFile = relative(root, original.requestFile);
+        const { source } = original;
+        const knowledgePath = relative(root, knowledge.absPath);
+        const rulePaths = decision?.rule?.rule_refs.map(ref => ref.path.split('#', 1)[0]) ?? [];
+        const sources = [...new Set([...current.sources, knowledgePath, ...rulePaths])];
+        const protectedInputs = [relative(root, stateFile), ...[state.pending?.receipt, state.success?.receipt].filter((file): file is string => !!file)];
+        const restrictions = publicationPathRestrictions(root, outputRoot, original);
+        const scope = resolveStoryWriteScope(root, outputRoot, knowledge, DESIGN_PUBLICATION_AUTHOR, sources, restrictions.excluded, restrictions.only, protectedInputs);
+        const documentPath = scope.document;
+        const target = path.resolve(root, documentPath);
+        const storyTools = publicationToolGrant(input, knowledge, scope);
+        if (!state.output_root) { state.output_root = relative(root, outputRoot); saveState(stateFile, state); }
+        const currentBasis = () => {
+          const effective = readOriginal(input);
+          if (!effective || effective.prepared.originGap) throw new Error('本单当前原始依据不可核实。');
+          const basis = publicationBasis(input, effective, false).basis;
+          const selected = selectBindings(input, mode, effective.source, decision?.rule?.plugin, effective.prepared).knowledge;
+          if (!selected?.absPath || !selected.document) throw new Error('本单当前 Story 写作知识不可核实。');
+          const selectedTools = publicationToolGrant(input, selected, scope);
+          return sha(stableStringify({ basis, knowledge: { plugin: selected.ability, binding: selected.id, document: selected.document,
+            write_paths: selected.writePaths ?? [], sha256: sha(fileData(selected.absPath)), tools: selectedTools?.bindings ?? [] },
+            rule_sources: rulePaths.map(file => [file, sha(fileData(realProjectPath(root, file, 'Story 已采用规则')))]) }));
+        };
+        const basis = currentBasis();
+        if (mode === 'archive' && (state.pending && !matchesArchiveTarget(state.pending, input, source)
+          || state.success && !matchesArchiveTarget(state.success, input, source))) {
+          return waiting(input, '本单归档目标与已记录的归档不同。', '沿新目标的真实取材与授权发起独立归档。', 'human');
+        }
+        let lastReadback = mode === 'archive' && state.success ? readReceipt(root, state.success) : undefined;
 
-      const runPending = async (pending: NonNullable<PublicationState['pending']>, recoverOnly: boolean) => {
-        let verified = readReceipt(root, pending);
-        if (!verified) {
-          if (!action) return waiting(input, '本单归档动作不可用。', '恢复本单已采用的归档动作。');
-          const revised = readOriginal(input);
-          if (!revised || revised.prepared.originGap || revised.intent?.publication !== 'archive' || revised.source?.plugin_id !== action.ability
-            || revised.source.locator !== pending.payload.locator || revised.requestFile !== original.requestFile) {
-            return waiting(input, '本单当前原话或目标不再授权回传。', '由真实用户确认本单目标及归档意图。', 'human');
-          }
-          if (input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now()) {
-            return waiting(input, '已到本请求截止或已取消。', '由原入口按本请求授权接续。', 'human');
-          }
-          const currentBinding = selectBindings(input, revised.intent.publication, revised.source, decision?.rule?.plugin);
-          if (!currentBinding.ready || currentBinding.action?.absPath !== action.absPath || currentBinding.knowledge?.document !== knowledge.document) {
-            return waiting(input, '本单回传绑定已变化。', '核实当前已启用的发布动作后继续。');
-          }
-          const knownRemote = lastReadback ?? remoteVersion(revised.source.remote_baseline);
-          if (!recoverOnly && (documentHash(target) !== pending.payload.document.sha256 || currentBasis() !== basis || !knownRemote
-            || !equal(revisedBaseline(revised.intent, knownRemote, state.applied_correction).version, pending.payload.baseline))) {
-            return waiting(input, '成文或设计输入已改变。', '重读当前正式设计后继续本单归档。');
-          }
-          const response = await runDesignExtensionAction(root, action, { ...pending.payload, project_root: root,
-            output_root: relative(root, outputRoot), operation_id: sha(stableStringify(pending.payload)), receipt_path: pending.receipt, recover_only: recoverOnly },
-          { deadline: input.deadline, signal: input.signal, frameworkRoot: input.frameworkRoot });
-          if (response.status !== 'success') {
-            if (response.reason === 'not_written' && recoverOnly) {
-              if (state.pending === pending) { delete state.pending; saveState(stateFile, state); }
-              return undefined;
+        const runPending = async (pending: NonNullable<PublicationState['pending']>, recoverOnly: boolean) => {
+          let verified = readReceipt(root, pending);
+          if (!verified) {
+            if (!action) return waiting(input, '本单归档动作不可用。', '恢复本单已采用的归档动作。');
+            const revised = readOriginal(input);
+            if (!revised || revised.prepared.originGap || revised.intent?.publication !== 'archive' || revised.source?.plugin_id !== action.ability
+              || !matchesArchiveTarget(pending, input, revised.source) || revised.requestFile !== original.requestFile) {
+              return waiting(input, '本单当前原话或目标不再授权回传。', '由真实用户确认本单目标及归档意图。', 'human');
             }
-            const remote = response.reason === 'version_conflict' ? remoteVersion(response.remote_version) : undefined;
-            const unlock = remote
-              ? `请核对当前远端版本。确需覆盖时，请将下面一行作为真实用户消息回复，再沿本单原入口受理更正。\n${overwriteConfirmation(pending.payload.locator, remote)}`
-              : response.unlock_condition;
-            return waiting(input, response.reason, unlock, response.reason === 'version_conflict' ? 'human' : 'external');
+            if (input.signal?.aborted || input.deadline && Date.parse(input.deadline) <= Date.now()) {
+              return waiting(input, '已到本请求截止或已取消。', '由原入口按本请求授权接续。', 'human');
+            }
+            const currentBinding = selectBindings(input, revised.intent.publication, revised.source, decision?.rule?.plugin);
+            if (!currentBinding.ready || currentBinding.action?.absPath !== action.absPath || currentBinding.knowledge?.document !== knowledge.document) {
+              return waiting(input, '本单回传绑定已变化。', '核实当前已启用的发布动作后继续。');
+            }
+            const knownRemote = lastReadback ?? remoteVersion(revised.source.remote_baseline);
+            if (!recoverOnly && (pending.authorization !== archiveAuthority(revised.intent) || pending.archive_binding !== archiveBindingIdentity(currentBinding.action!)
+              || !state.draft || !currentStoryDraft(scope, basis, state.draft) || !equal(pending.payload.document, state.draft.document)
+              || !equal(pending.payload.attachments, storyArchiveAttachments(state.draft)) || currentBasis() !== basis || !knownRemote
+              || !equal(revisedBaseline(revised.intent, knownRemote, state.applied_correction).version, pending.payload.baseline))) {
+              return waiting(input, '成文或设计输入已改变。', '重读当前正式设计后继续本单归档。');
+            }
+            const response = await runDesignExtensionAction(root, action, { ...pending.payload, project_root: root,
+              output_root: relative(root, outputRoot), operation_id: sha(stableStringify(pending.payload)), receipt_path: pending.receipt, recover_only: recoverOnly },
+            { deadline: input.deadline, signal: input.signal, frameworkRoot: input.frameworkRoot });
+            if (response.status !== 'success') {
+              if (response.reason === 'not_written' && recoverOnly) {
+                if (state.pending === pending) { delete state.pending; saveState(stateFile, state); }
+                return undefined;
+              }
+              const remote = response.reason === 'version_conflict' ? remoteVersion(response.remote_version) : undefined;
+              const unlock = remote
+                ? `请核对当前远端版本。确需覆盖时，请将下面一行作为真实用户消息回复，再沿本单原入口受理更正。\n${overwriteConfirmation(pending.payload.locator, remote)}`
+                : response.unlock_condition;
+              return waiting(input, response.reason, unlock, response.reason === 'version_conflict' ? 'human' : 'external');
+            }
+            verified = response.receipt === pending.receipt ? readReceipt(root, pending) : undefined;
+            if (!verified) return waiting(input, '宿主回执未证明本次目标、版本和正文均已读回。', '由宿主适配方按本单实际写入结果恢复脱敏读回回执。');
           }
-          verified = response.receipt === pending.receipt ? readReceipt(root, pending) : undefined;
-          if (!verified) return waiting(input, '宿主回执未证明本次目标、版本和正文均已读回。', '由宿主适配方按本单实际写入结果恢复脱敏读回回执。');
-        }
-        state.success = pending;
-        lastReadback = verified;
-        if (pending.correction) state.applied_correction = pending.correction;
-        if (state.pending === pending) delete state.pending;
-        saveState(stateFile, state);
-        return { status: 'archived' as const, document: pending.payload.document.path, receipt: pending.receipt };
-      };
+          state.success = pending;
+          lastReadback = verified;
+          if (pending.correction) state.applied_correction = pending.correction;
+          if (state.pending === pending) delete state.pending;
+          saveState(stateFile, state);
+          return { status: 'archived' as const, document: pending.payload.document.path, receipt: pending.receipt };
+        };
 
-      if (mode === 'archive' && state.success && !lastReadback) {
-        const recovered = await runPending(state.success, true);
-        if (!recovered || recovered.status === 'waiting') return recovered ?? waiting(input, '上次已确认归档的远端读回尚无法恢复。', '核对原操作的实际远端结果。');
-      }
-      if (mode === 'archive' && state.pending) {
-        const pending = state.pending;
-        const carried = await runPending(pending, true);
-        if (carried?.status === 'waiting') return carried;
-      }
-
-      if (state.draft?.basis !== basis || state.draft.document.path !== documentPath || documentHash(target) !== state.draft.document.sha256) {
-        const guard = publicationWriteGuard(input, target, [...sources, relative(root, stateFile)], runtimeDir);
-        if (guard.pre.failureReason) return waiting(input, '写作前的授权文件范围不可核实。', '恢复本单材料的可读性后重试。');
-        const instruction = [`你是本单专用业务 Story 写作者。唯一可写文件：${documentPath}。正式输入摘要：${basis}。`,
-          `先完整读取包的业务写作指引：${knowledgePath}。使用其模板和文体。`,
-          `原请求、设计及已核实材料：\n${sources.filter(file => file !== knowledgePath).map(file => '- ' + file).join('\n')}`,
-          ...(current.acceptanceIds ? ['本单正式绑定的验收编号：' + current.acceptanceIds.join('、')] : []),
-          ...(current.basis.kind === 'trivial' ? [`本单为特别简单的真实修改，无正式蓝图或 CU。核实原话、当前目标${current.targets.length ? '：' + current.targets.join('、') : '及已知文件'}，区分已实现/已验证事实与预期。${authorize === 'construction' ? '施工前只能描述预期。' : '按当前实际目标核实结果；原有正确稿可直接保留。'}`] : []),
-          '以本单实际依据与原请求写清业务目标、场景条件、用户可见结果、异常、恢复、验收和必要上线约束。未核完整的信息照实说明。',
-          '正文及必需事实确实准备好后，最终回报 JSON {"status":"ready"}。不完整不得这样回报。不可调用外部平台、归档脚本、目标施工或其它委派，不读取凭据，不改设计、来源、配置和回执。'].join('\n\n');
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        const outcome = await author(instruction, guard, input.deadline);
-        if (outcome.handoff) return { status: 'handoff' };
-        if (!outcome.ok) return waiting(input, '本单专用写作尚未交回。', '恢复同一写作运输后继续本单交付。');
-        const violation = checkHandback(outcome, documentPath);
-        if (violation) return waiting(input, violation, '保全现场，由实际写入方恢复本单正文以外的越界写入。', 'human');
-        const sha256 = documentHash(target);
-        if (!publicationHandbackReady(outcome)) return waiting(input, '本单作者尚未交回明确的成稿结果。', '按当前原请求继续完成正文并交回 ready。');
-        if (!sha256 || outcome.postSnapshot?.entries.find(entry => entry.path === documentPath)?.sha256 !== sha256 || currentBasis() !== basis) {
-          return waiting(input, '正文缺失或成文期间正式输入变化。', '按当前正式设计重新完成本单写作。');
+        if (mode === 'archive' && state.pending) {
+          const pending = state.pending;
+          const carried = await runPending(pending, true);
+          if (carried?.status === 'waiting') return carried;
+          continue;
         }
-        state.draft = { basis, document: { path: documentPath, sha256 } };
+        if (mode === 'archive' && state.success && !lastReadback) {
+          if (recoveredReceipt === state.success.receipt) return waiting(input, '上次恢复的归档读回原件在本次核对中再次缺失。', '恢复原回执并保留实际远端结果后继续。');
+          recoveredReceipt = state.success.receipt;
+          const recovered = await runPending(state.success, true);
+          if (!recovered || recovered.status === 'waiting') return recovered ?? waiting(input, '上次已确认归档的远端读回尚无法恢复。', '核对原操作的实际远端结果。');
+          continue;
+        }
+
+        if (!currentStoryDraft(scope, basis, state.draft)) {
+          const guard = publicationWriteGuard(input, scope, protectedInputs, restrictions.excluded, runtimeDir, storyTools, lock.ownerId);
+          if (guard.pre.failureReason) return waiting(input, '写作前的授权文件范围不可核实。', '恢复本单材料的可读性后重试。');
+          const writable = scope.declarations.length ? `本单获准写入：${documentPath}\n${scope.declarations.map(item => `- ${item.path}${item.match === 'directory' ? '/' : ''}（${item.purpose}，${item.delivery}${item.required || item.delivery === 'archive' && item.match === 'exact' ? '，必需' : ''}${item.editor_source_required ? '，须交唯一实际编辑源关系' : ''}）`).join('\n')}` : `唯一可写文件：${documentPath}`;
+          const instruction = [`你是本单专用业务 Story 写作者。${writable}。正式输入摘要：${basis}。`,
+            `先完整读取包的业务写作指引：${knowledgePath}。使用其模板和文体。`,
+            `原请求、设计及已核实材料：\n${sources.filter(file => file !== knowledgePath).map(file => '- ' + file).join('\n')}`,
+            ...(storyTools ? [`本单已获准的本地工具绑定：${storyTools.bindings.map(tool => `${tool.id}（${tool.ref}）`).join('、')}。DSH 使用 story_tool(binding_id,input,output)，路径为宿主相对路径（单项或数组）；其他已获准命令的客户端按写作知识调用同一具体离线工具。核实际输出及显示，可在同次写作内自主修正。临时查看仅使用本调用核准的 scratch，不写入正式成果。`] : []),
+            ...(current.acceptanceIds ? ['本单正式绑定的验收编号：' + current.acceptanceIds.join('、')] : []),
+            ...(current.basis.kind === 'trivial' ? [`本单为特别简单的真实修改，无正式蓝图或 CU。核实原话、当前目标${current.targets.length ? '：' + current.targets.join('、') : '及已知文件'}，区分已实现/已验证事实与预期。${authorize === 'construction' ? '施工前只能描述预期。' : '按当前实际目标核实结果；原有正确稿可直接保留。'}`] : []),
+            '以本单实际依据与原请求写清业务目标、场景条件、用户可见结果、异常、恢复、验收和必要上线约束。未核完整的信息照实说明。',
+            ...(scope.declarations.length ? ['正文和必要资源已实际就绪后，最终回报 JSON {"status":"ready","document":"<项目相对正文>","resources":["<实际正式资源>"],"editor_sources":[{"resource":"<实际成果>","source":"<唯一编辑源>"}],"view_paths":["<已有实际查看入口>"]}。标记需要编辑源的每份实际正式资源都须提供其唯一真实编辑源关系（可指正文内嵌源）。核对正式声明、实际引用和已产生文件；应传成员和名字由宿主声明决定。'] : ['正文及必需事实确实准备好后，最终回报 JSON {"status":"ready"}。']),
+            '不完整不得这样回报。不可调用外部平台、归档脚本、目标施工或其它委派，不读取凭据，不改设计、来源、配置和回执。'].join('\n\n');
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          const outcome = await author(instruction, guard, input.deadline);
+          if (outcome.handoff) return { status: 'handoff' };
+          if (!outcome.ok && (!outcome.preSnapshot || !outcome.postSnapshot)) return waiting(input, outcome.detail || '本单专用写作尚未交回。', '恢复同一写作运输后继续本单交付。');
+          const violation = checkHandback(outcome, guard);
+          if (violation) return waiting(input, violation, '保全现场，由实际写入方恢复本单获准写域以外的越界写入。', 'human');
+          if (!outcome.ok) return waiting(input, outcome.detail || '本单专用写作尚未交回。', '恢复同一写作运输后继续本单交付。');
+          const ready = storyReadyReply(outcome.output);
+          if (!ready) return waiting(input, '本单作者尚未交回明确的成稿结果。', '按当前原请求继续完成正文并交回 ready。');
+          let draft: StoryDraft;
+          try { draft = collectStoryDraft(scope, basis, ready, outcome.invokeId, publicationScratch(guard, outcome)); }
+          catch (error) { return waiting(input, (error as Error).message, '按当前原请求补足实际正文、资源及引用后继续。'); }
+          if (!storyDraftFileIdentities(root, draft).every(file => outcome.postSnapshot?.entries.some(entry => entry.path === file.path && entry.kind === 'file' && entry.sha256 === file.sha256))
+            || currentBasis() !== basis) return waiting(input, '本单实际成果或成文期间正式输入变化。', '按当前正式依据确认本单当前稿件和实际资源。');
+          state.draft = draft;
+          saveState(stateFile, state);
+        }
+        const draft = state.draft!;
+        const { document } = draft;
+        if (decision?.review_required) return waiting(input, '本单当前业务稿尚缺适用独立审读结论。', '接回本单当前正文的独立审读并取得适用结论。');
+        if (mode === 'local') return finish({ status: 'local', document: documentPath });
+        if (!action || !authorization) return waiting(input, '本单归档动作或当前明确授权不可用。', '恢复本单归档动作与有效授权后续办。');
+        const archive_binding = archiveBindingIdentity(action);
+        if (state.success && state.success.archive_binding === archive_binding && sameRemoteContent(state.success.payload, draft) && lastReadback
+          && (!intent?.archive_override || (intent.archive_evidence ?? intent.evidence).user_id === state.applied_correction)) {
+          return finish({ status: 'archived', document: documentPath, receipt: state.success.receipt });
+        }
+        const previous = lastReadback ?? remoteVersion(source?.remote_baseline);
+        if (!previous || !source?.locator) return waiting(input, '本单取材时的远端版本及字节摘要尚未核实。', '由本单取材或有权人提供获准覆盖的准确远端版本。', 'human');
+        if (confirmedWrites >= 2) return waiting(input, '本次归档期间当前应传内容再次发生变化，已保留已核旧操作。', '停止并发修改，沿原请求核对当前正式成果后继续。');
+        const authority = revisedBaseline(intent, previous, state.applied_correction);
+        const payload: ArchivePayload = { locator: source.locator, subject_id: input.blueprintId,
+          request_file: requestFile, basis: current.basis, document, attachments: storyArchiveAttachments(draft), baseline: authority.version };
+        const receipt = relative(root, path.join(original.prepared.reportDir, 'publication-' + sha(stableStringify(payload)).slice(0, 24) + '.receipt.json'));
+        state.pending = { payload, receipt, plugin: action.ability, authorization, archive_binding,
+          ...(storyRequiresArchiveReferenceEvidence(root, draft) ? { requires_reference_evidence: true } : {}),
+          ...(authority.correction ? { correction: authority.correction } : {}) };
         saveState(stateFile, state);
+        const result = await runPending(state.pending, false);
+        if (!result) return waiting(input, '回传未完成。', '恢复宿主平台，然后继续本单归档。');
+        if (result.status !== 'archived') return result;
+        confirmedWrites++;
       }
-      const { document } = state.draft;
-      if (decision?.review_required) return waiting(input, '本单当前业务稿尚缺适用独立审读结论。', '接回本单当前正文的独立审读并取得适用结论。');
-      if (mode === 'local') return finish({ status: 'local', document: documentPath });
-      if (state.success && equal(state.success.payload.document, document) && lastReadback
-        && (!intent?.archive_override || (intent.archive_evidence ?? intent.evidence).user_id === state.applied_correction)) {
-        return finish({ status: 'archived', document: documentPath, receipt: state.success.receipt });
-      }
-      const previous = lastReadback ?? remoteVersion(source?.remote_baseline);
-      if (!previous || !source?.locator) return waiting(input, '本单取材时的远端版本及字节摘要尚未核实。', '由本单取材或有权人提供获准覆盖的准确远端版本。', 'human');
-      const authority = revisedBaseline(intent, previous, state.applied_correction);
-      if (!action) return waiting(input, '本单归档动作不可用。', '恢复本单归档动作后续办。');
-      const payload: ArchivePayload = { locator: source.locator, subject_id: input.blueprintId,
-        request_file: requestFile, basis: current.basis, document, attachments: [], baseline: authority.version };
-      const receipt = relative(root, path.join(original.prepared.reportDir, 'publication-' + sha(stableStringify(payload)).slice(0, 24) + '.receipt.json'));
-      state.pending = { payload, receipt, plugin: action.ability, ...(authority.correction ? { correction: authority.correction } : {}) };
-      saveState(stateFile, state);
-      const result = await runPending(state.pending, false);
-      return result ? finish(result) : waiting(input, '回传未完成。', '恢复宿主平台，然后继续本单归档。');
     } finally { releaseLock(lockPath, lock.ownerId); }
   } catch (error) {
     return waiting(input, (error as Error).message, '核实本单原请求、设计终点和宿主绑定后继续。');

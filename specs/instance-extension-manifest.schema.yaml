@@ -151,13 +151,14 @@ $defs:
                   purpose: { type: string, minLength: 1, description: 此资源的业务用途。 }
                   delivery: { type: string, enum: [production, local, archive], default: local, description: 生产输入、正式本地成果或正式且应归档的资源，外写仍需用户明确授权。 }
                   required: { type: boolean, x-required: 仅正式成果可选, description: 本次适用声明下需要实际存在的资源。 }
+                  editor_source_required: { const: true, x-required: 仅正式成果可选, description: 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 }
                   remote_name: { type: string, minLength: 1, x-required: 仅 archive 精确文件可选, description: 归档附件的确定名称，目录项使用目录内相对路径。 }
                 allOf:
                   - if:
                       required: [delivery]
                       properties: { delivery: { const: production } }
                     then:
-                      properties: { required: false }
+                      properties: { required: false, editor_source_required: false }
                   - if:
                       required: [delivery]
                       properties:
