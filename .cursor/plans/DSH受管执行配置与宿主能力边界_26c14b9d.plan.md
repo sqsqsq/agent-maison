@@ -17,10 +17,10 @@ todos:
     status: completed
   - id: release-candidate
     content: 按 §6 在稳定来源构建并验证新的 3.1.0 候选，记录本次真实版本实测及待联验范围，回交同批 ZIP、清单、提交和摘要。
-    status: pending
+    status: completed
   - id: paired-validation
     content: 按 §6–7 与 DevOps 按精确版本、同 ZIP、对应插件完成 D1–D7 联验并据实更新支持说明及发布条件，记录未验事项。
-    status: pending
+    status: in_progress
 ---
 
 # DSH 受管执行配置与宿主能力边界
