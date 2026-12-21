@@ -14,10 +14,10 @@ todos:
     status: completed
   - id: m1-native-receive
     content: M1 首次收件识别可改差距，保留原调用和实物，续接或重建、回放、原反馈合并、证据订正与无进展恢复。
-    status: pending
+    status: completed
   - id: m1-final-validation
     content: M1 接通默认关闭的同方专业校验、实际末版作用范围、结果处理和复验，覆盖直接及 Goal 完成读口与外写恢复，同步本批示例、协议和文档。
-    status: pending
+    status: completed
   - id: m4-independent-knowledge
     content: M4 按宿主有效选择为设计对照、质询、工程独核签发必要知识索引，接通真实读权及其相关性、在途和变化后的完成判定，同步示例、协议和文档。
     status: pending
