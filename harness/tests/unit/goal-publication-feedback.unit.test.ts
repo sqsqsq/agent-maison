@@ -125,7 +125,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
     const checksAfterFeedback: string[] = [];
     let storyWrites = 0, storyReviews = 0;
     let outsideResponse: { feedback_invoke_id: string; explanation: string; evidence_refs: string[] } | undefined;
-    const outsideEvidence = 'doc/recovery-confirmation.json';
+    const outsideEvidence = path.posix.join(path.posix.dirname(requestFile), 'recovery-confirmation.json');
     const responseOriginal = () => repeatedQuestion && outsideResponse ? outsideEvidence + '#/initiates_payment' : responseRef;
     const responseExplanation = () => repeatedQuestion && outsideResponse ? `${explanation} 已追加本次接口确认原件。` : explanation;
     const prepareHistory = () => {
@@ -134,7 +134,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
         write(root, productFile, initialProduct);
         const previous = workUnit(root, manifest, true);
         priorAuthor(previous, manifest);
-        recordFixtureTool(previous, 'prior-compile', 'compile', 'previous compiler passed', true, [productFile]);
+        recordFixtureTool(previous, 'prior-compile', 'compile', 'previous compiler passed', true, [productFile], undefined, { checks: () => [] });
         assert.equal(readWorkUnitCompletion(root, manifest.feature, manifest.run_id)?.completionEligible, true);
         return;
       }
@@ -294,7 +294,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
           const before = calls.length;
           const originalLedger = read(root, path.join(runDir, 'events.jsonl'));
           const cliEntry = path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts');
-          const wrapper = path.join(root, '.fixture/direct-publication.cjs');
+          const wrapper = path.join(runDir, 'fixture-direct-publication.cjs');
           write(root, wrapper, `const entry = ${JSON.stringify(cliEntry)};\n`
             + `require(${JSON.stringify(path.join(frameworkRoot, 'harness/scripts/utils/agent-invoke.ts'))}).invokeAgentHeadless = async () => { throw new Error('direct continuation of an existing Goal must not start a native worker'); };\n`
             + 'process.argv[1] = entry; require("node:module")._load(entry, null, true);\n');

@@ -1665,7 +1665,7 @@ const cases = [{
       verified(b, 'verify-consumer', [proven(SEARCH, [fact(consumer)])], ['ut']);
       assert.equal(deriveChangeUnitReadySet(root, blueprint).allCompleted, true);
       const projectionReads: ReturnType<typeof deriveChangeUnitReadySet>[] = [];
-      readWorkUnitCompletion(root, blueprint, parent.runId, undefined, ready => projectionReads.push(ready));
+      readWorkUnitCompletion(root, blueprint, parent.runId, undefined, undefined, undefined, ready => projectionReads.push(ready));
       assert.equal(projectionReads.length, 1, 'the completion read exposes only its freshly observed CU readiness to the projection');
       assert.equal(projectionReads[0].allCompleted, true);
       assert.equal(parentResult().completionEligible, false);

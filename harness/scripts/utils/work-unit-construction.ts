@@ -1326,7 +1326,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       // in this delivery. The existing selection/terminal recovery can then reuse those originals.
       const settling = matched.filter(call => call.index > Math.max(evidenceIndex, lastAuthor!.index)
         && call.material && 'tools' in call.material && isVerificationSelection(call.material, call.output) && !call.material.owner_verification);
-      const uncovered = new Map(offeredTools().filter(tool => !settling.some(call => tool.invoke_id.startsWith(`${call.invokeId}-tool-`)))
+      const uncovered = new Map(offeredTools().filter(tool => (!publicationRecheck || !disputedTool(tool))
+        && !settling.some(call => tool.invoke_id.startsWith(`${call.invokeId}-tool-`)))
         .map(tool => [tool.invoke_id, { tool, original: stableStringify(tool), numbers: new Set(numbers) }]));
       for (const call of matched) {
         if (!uncovered.size) break;
@@ -1451,9 +1452,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const toolHistory = selfChecks?.length ? input.history() : history;
       const offered = ownerLed && candidateFacts.ordinary ? offeredTools() : currentWorkUnitVerificationTools(input.projectRoot, toolHistory,
         readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, toolHistory, candidate, selfChecks?.length ? undefined : candidateFacts).filter(tool => allowsEvidence(tool.operation)));
-      const reusable = publicationRecheck ? currentWorkUnitVerificationTools(input.projectRoot, toolHistory, [...new Map([...oldTools.filter(tool => allowsEvidence(tool.operation)
-        && (tool.successful || tool.conclusive_failure) && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)),
-      ...offered].map(tool => [tool.invoke_id, tool])).values()]).filter(tool => !disputedTool(tool)) : offered;
+      // Ordinary delivery uses the current product-bound tool facts. A Story finding
+      // cannot revive an observation whose original product binding has expired.
+      const recheckTools = publicationRecheck && !candidateFacts.ordinary
+        ? currentWorkUnitVerificationTools(input.projectRoot, toolHistory, [...new Map([...oldTools.filter(tool => allowsEvidence(tool.operation)
+          && (tool.successful || tool.conclusive_failure) && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)),
+        ...offered].map(tool => [tool.invoke_id, tool])).values()])
+        : offered;
+      const reusable = publicationRecheck ? recheckTools.filter(tool => !disputedTool(tool)) : recheckTools;
       const previousObstacles = failedTools.filter(tool => !reusable.some(item => item.invoke_id === tool.invoke_id));
       const previousRejections = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.rejected_operations ?? [] : [];
       const reusableSelections = new Map<WorkUnitToolOperation['operation'], WorkUnitToolOperation>();
