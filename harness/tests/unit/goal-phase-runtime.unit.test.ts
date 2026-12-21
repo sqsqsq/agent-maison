@@ -25,7 +25,7 @@ import { workUnitToolDir } from '../../scripts/utils/work-unit-tools';
 import { runGoalModeSessionStep } from '../../scripts/goal-mode-entry';
 import { loadBlueprintReviewSource, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { clearFrameworkConfigCache } from '../../config';
-import { adapterModelBinding } from '../../scripts/utils/adapter-model';
+import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter-model';
 import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
@@ -971,6 +971,42 @@ const cases: Case[] = [                      {
     },
   },
   {
+    name: 'DSH preflight fallback keeps only the exact compatible signed author SID',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-dsh-signed-preflight-'));
+      try {
+        const runDir = path.join(root, 'run-1');
+        const authority = { write_mode: 'full-access' as const, approval_mode: 'never' as const, managed_execution_only: true as const };
+        const previous = context({ projectRoot: root, runDir, adapter: 'deepseek-harness', adapterModel: 'same-frozen-model',
+          phase: 'design-publication-author', authority, attemptId: 'old', provider_session_id: 'session-signed-author' });
+        const dir = path.join(runDir, 'phases', previous.phase, 'old');
+        fs.mkdirSync(dir, { recursive: true });
+        const original = writePhaseExecutionRequestMaterial({ context: previous, invokeId: 'old', purpose: 'author', issuedAt: new Date().toISOString(),
+          gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: null, writeBoundary: null });
+        const start = { type: 'agent_invoke_start', phase: previous.phase, invoke_id: 'old', handoff_request: original.reference };
+        const detail = 'provider_authorization_unsupported: DSH 受管执行作者存在未获准组件，核正后继续；未启动模型请求';
+        const end = { type: 'agent_invoke_end', phase: previous.phase, invoke_id: 'old', status: 'waiting',
+          ...invocationEndFacts({ exitCode: 1, skipped: true, stderr: detail }) };
+        const events = (ended = end, extra: object[] = []) => fs.writeFileSync(path.join(runDir, 'events.jsonl'), [start, ended, ...extra].map(row => JSON.stringify(row)).join('\n') + '\n');
+        const observe = (overrides: Partial<WorkUnitExecutionContext> = {}) => observeWorkUnitProviderSession(context({ ...previous,
+          provider_session_id: undefined, attemptId: 'new', ...overrides }));
+        events();
+        assert(observe().provider_session_id === previous.provider_session_id, 'preflight dropped the signed previous SID');
+        assert(!observe({ adapterModel: 'different-model' }).provider_session_id, 'changed model reused the signed SID');
+        assert(!observe({ authority: { ...authority, write_mode: 'workspace-write' } }).provider_session_id, 'changed authority reused the signed SID');
+        assert(!observe({ phase: 'design-publication-verifier' }).provider_session_id, 'the reader inherited the author SID');
+        events({ ...end, skipped: false });
+        assert(!observe().provider_session_id, 'an arbitrary empty native stream reused the signed SID');
+        events();
+        fs.writeFileSync(path.join(dir, 'agent-events.jsonl'), JSON.stringify({ type: 'session', sessionId: 'session-conflicting' }) + '\n');
+        assert(!observe().provider_session_id, 'conflicting new native ID reused the signed SID');
+        fs.unlinkSync(path.join(dir, 'agent-events.jsonl'));
+        events(end, [{ type: 'phase_write_violation', phase: previous.phase, invoke_id: 'old' }]);
+        assert(!observe().provider_session_id, 'a write-boundary conflict reused the signed SID');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
+  {
     name: 'P1 work-unit executor accepts non-chain milestones and forwards absolute deadline, observation and cancellation',
     run: async () => {
       const deadline = '2099-10-29T12:30:00.000Z';
@@ -1179,6 +1215,69 @@ const cases: Case[] = [                      {
           if (owner) releaseRunOwner(runDir, owner);
           fs.rmSync(root, { recursive: true, force: true });
         }
+      }
+    },
+  },
+  {
+    name: 'DSH attended Story reader keeps the original signed role and preflight waiting detail through actual acceptance',
+    run: async () => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-dsh-attended-story-')));
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+      const oldInvoke = native.invokeAgentHeadless;
+      let owner: WorkUnitExecutionContext['owner'] | undefined;
+      let runDir: string | undefined;
+      try {
+        const source = path.join(root, '.dsh-fixture/profiles/headless/cordis.patch.yml');
+        fs.mkdirSync(path.dirname(source), { recursive: true });
+        fs.writeFileSync(source, JSON.stringify([{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'FIXTURE_KEY',
+          models: ['fixture-model', 'independent-fixture-model'].map(id => ({ id, contextWindow: 100_000, input: ['text', 'image'] })) } } } }]));
+        const pin = freezeModelPin({ adapter: 'deepseek-harness', provider: 'fixture', value: 'fixture-model', config_source: source, source: 'user' }, root);
+        fs.writeFileSync(path.join(root, 'framework.local.json'), JSON.stringify({ schema_version: '1.0', independent_verifier: {
+          adapter: 'deepseek-harness', provider: 'fixture', value: 'independent-fixture-model', config_source: source, source: 'user',
+        } }));
+        const manifest = buildInitialDesignGoalManifest({ feature: 'story-preflight-attended', run_id: 'dsh-attended', adapter: 'deepseek-harness', adapter_model_pin: pin,
+          requirement: 'Read the current Story.', initial_design: { completion_target: 'feature', requested_results: ['Story'], requested_phases: [] } }, { projectRoot: root });
+        runDir = path.resolve(root, manifest.report_dir);
+        fs.writeFileSync(path.join(root, 'story.md'), '# Actual Story\n');
+        createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
+        const control = ensureRunControl(runDir, manifest.run_id);
+        const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'dsh-story-test' });
+        assert(acquired.ok, 'fixture requires an active owner');
+        owner = { ...acquired.token, kind: 'session' };
+        const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir!, 'events.jsonl'), JSON.stringify({
+          ts: new Date().toISOString(), run_id: manifest.run_id, owner_id: owner!.owner_id, owner_epoch: owner!.epoch, ...event }) + '\n');
+        const instruction = 'Read current original Story.';
+        const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
+          protectedRoots: ['story.md'], immutableInputPaths: ['story.md'], executionRole: 'verifier', domains: [] };
+        const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: ['story.md'] };
+        const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: [instruction] };
+        const detail = 'provider_authorization_unsupported: DSH 受管执行只读独审配置存在未获准组件 id=fixture-tool；核正配置后继续；未启动模型请求';
+        let issued: IssuedSessionExecution | undefined;
+        const runtime = new GoalPhaseRuntime({ sessionHandoff: { onRequest: request => { issued = request; } } });
+        const invoke = (accepted?: string) => runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, 'questioning', instruction, guard, emit, true, accepted, 'design-publication-verifier');
+        const handoff = await invoke();
+        assert(handoff.handoff && issued?.request.context.authority?.managed_execution_only, 'Story reader must retain the signed managed contract');
+        assert(issued.request.context.adapterModel !== adapterModelBinding(manifest.adapter_model_pin), 'fixture requires the independently authorized model');
+        let calls = 0;
+        Object.assign(native, { invokeAgentHeadless: async (_plan: HeadlessInvokePlan, _cwd: string, callOptions: import('../../scripts/utils/agent-invoke').AgentInvokeOptions) => {
+          calls++;
+          assert(callOptions.authorization?.managed_execution_only && callOptions.readonlyInvocation && callOptions.executionRole === 'verifier', 'the attended consumer changed the signed reader role');
+          return { exitCode: 1, stdout: '', stderr: detail, command: 'dsh', skipped: true };
+        } });
+        const actual = await runGoalModeSessionStep({ projectRoot: root, frameworkRoot, adapter: 'deepseek-harness', feature: manifest.feature,
+          runId: manifest.run_id, runMode: 'attended', action: 'execute', requestPath: path.resolve(runDir, issued.reference.path) });
+        assert(actual.status === 'waiting' && calls === 1, JSON.stringify(actual));
+        const accepted = acceptedSessionReport(runDir, issued);
+        assert(accepted?.report.details === detail && accepted.event.skipped === true && accepted.event.provider_session_id === undefined, JSON.stringify(accepted));
+        const outcome = await invoke(issued.request.invoke_id);
+        assert(!outcome.ok && outcome.skipped && outcome.status === 'waiting' && outcome.detail === detail && outcome.output === undefined, JSON.stringify(outcome));
+        assert(calls === 1, 'reading an accepted configuration refusal must not start another native invocation');
+      } finally {
+        if (owner && runDir) releaseRunOwner(runDir, owner);
+        Object.assign(native, { invokeAgentHeadless: oldInvoke });
+        clearFrameworkConfigCache();
+        fs.rmSync(root, { recursive: true, force: true });
       }
     },
   },

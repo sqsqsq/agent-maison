@@ -3,6 +3,7 @@ import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
@@ -32,8 +33,10 @@ function write(root: string, file: string, body: string) {
 
 function nativeResult(plan: HeadlessInvokePlan, options: AgentInvokeOptions, sid: string, value: unknown): AgentInvokeResult {
   const model = parseAdapterModelBinding('claude', plan.modelBinding)?.value;
-  const stdout = [JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model }),
-    JSON.stringify({ type: 'result', subtype: 'success', session_id: sid, result: JSON.stringify(value) })].join('\n') + '\n';
+  const rows = plan.adapterName === 'deepseek-harness' ? [{ type: 'session', sessionId: sid },
+    { type: 'final', sessionId: sid, reason: { kind: 'completed' }, text: JSON.stringify(value) }]
+    : [{ type: 'system', subtype: 'init', session_id: sid, model }, { type: 'result', subtype: 'success', session_id: sid, result: JSON.stringify(value) }];
+  const stdout = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
   if (options.outputLogPath) fs.writeFileSync(native.agentEventsLogPath(options.outputLogPath), stdout);
   return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, provider_session_id: sid,
     readonly_enforced: options.readonlyInvocation === true };
@@ -56,24 +59,39 @@ interface Fixture {
   cli: (args: string[], script?: string) => SpawnSyncReturns<string>;
 }
 
-async function withFixture(run: (fixture: Fixture) => Promise<void>) {
+async function withFixture(run: (fixture: Fixture) => Promise<void>, adapter = 'claude') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-direct-story-review-')));
   const oldHome = process.env.CLAUDE_CONFIG_DIR;
+  const oldDsh = process.env.DSH_HOME;
+  const dsh = adapter === 'deepseek-harness';
   const oldInvoke = native.invokeAgentHeadless;
   process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
   try {
     write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'direct-story-review',
       project_profile: { name: 'generic' }, paths: { features_dir: 'doc/features' } }));
     write(root, target, 'export const title = "新提示";\n');
-    const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
+    const nativeFile = dsh ? '.dsh-fixture/sessions/project/session-direct-story/session.v4.jsonl.zstd' : `.claude-fixture/projects/test/${sessionId}.jsonl`;
     const userId = 'direct-review-user';
     const text = '修改 src/title.ts 的提示文案。按特别简单处理。要求交付本地 Story 并独立审读。';
-    write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: userId,
-      message: { role: 'user', content: text } }) + '\n');
-    const settings = path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
-    fs.writeFileSync(settings, '{}');
+    let settings: string;
+    const provider = dsh ? 'local-fixture' : 'anthropic';
+    if (dsh) {
+      process.env.DSH_HOME = path.join(root, '.dsh-fixture');
+      fs.mkdirSync(path.dirname(path.join(root, nativeFile)), { recursive: true });
+      const rows = [{ type: 'session', version: 4, id: 'session-direct-story', cwd: root, isSeeded: false, delegationDepth: 0 },
+        { type: 'user/message', seq: 0, time: Date.now(), data: { id: userId, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } }];
+      fs.writeFileSync(path.join(root, nativeFile), Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
+      settings = path.join(process.env.DSH_HOME, 'profiles/headless/cordis.patch.yml');
+      write(root, settings, JSON.stringify([{ id: 'llm-pi-ai', config: { providers: { [provider]: { api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'FIXTURE_KEY',
+        models: ['writer-fixture-model', 'reader-fixture-model'].map(id => ({ id, contextWindow: 100_000, input: ['text', 'image'] })) } } } }]));
+    } else {
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: userId,
+        message: { role: 'user', content: text } }) + '\n');
+      settings = path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
+      fs.writeFileSync(settings, '{}');
+    }
     write(root, 'framework.local.json', JSON.stringify({ schema_version: '1.0', independent_verifier: {
-      adapter: 'claude', value: 'reader-fixture-model', provider: 'anthropic', source: 'user', config_source: settings,
+      adapter, value: 'reader-fixture-model', provider, source: 'user', config_source: settings,
     } }));
     clearFrameworkConfigCache();
     withExtensionWrite(root, framework, () => changeExtension('install', { projectRoot: root, frameworkRoot: framework,
@@ -86,7 +104,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>) {
     const request = { projectRoot: root, frameworkRoot: framework, blueprintId: feature, requestFile: relative(root, prepared.requestFile) };
     const document = describeDesignPublication(request)?.document;
     assert(document);
-    const argv = { adapter: 'claude', 'adapter-model': 'writer-fixture-model', 'adapter-provider': 'anthropic', 'adapter-model-config': settings };
+    const argv = { adapter, 'adapter-model': 'writer-fixture-model', 'adapter-provider': provider, 'adapter-model-config': settings };
     const state = () => JSON.parse(fs.readFileSync(path.join(prepared.reportDir, 'publication.json'), 'utf8'));
     const cli = (args: string[], script = `throw Error('fixture encountered unexpected provider invocation');`) => {
       const preload = path.join(root, 'fixture-transport.cjs');
@@ -105,6 +123,7 @@ native.invokeAgentHeadless=async(plan,cwd,options)=>{${script}};`);
   } finally {
     Object.assign(native, { invokeAgentHeadless: oldInvoke });
     if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+    if (oldDsh === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldDsh;
     clearFrameworkConfigCache();
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -112,6 +131,98 @@ native.invokeAgentHeadless=async(plan,cwd,options)=>{${script}};`);
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'DSH direct Story preflight keeps the original request, frozen role binding and original SID without a new native stream', run: () => withFixture(async f => {
+      const authorSid = 'session-direct-writer';
+      const readerSid = 'session-direct-reader';
+      const deadline = new Date(Date.now() + 300_000).toISOString();
+      const request = { ...f.request, deadline };
+      const diagnostic = (role: string) => `provider_authorization_unsupported: DSH 受管执行${role}配置存在未获准组件 id=fixture-tool；核正配置后沿原请求继续；未启动模型请求`;
+      let attempt = 0, readerAttempts = 0;
+      const modelBindings: string[] = [];
+      Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
+        const original = signed(options);
+        assert(options.authorization?.managed_execution_only && original.context.authority?.managed_execution_only);
+        assert.equal(original.context.user_deadline_at, deadline);
+        assert.equal(options.userDeadlineAt, deadline);
+        const refuse = (role: string) => ({ exitCode: 1, skipped: true, stdout: '', stderr: diagnostic(role), command: plan.label });
+        if (options.executionRole === 'verifier') {
+          readerAttempts++;
+          assert.equal(options.readonlyInvocation, true);
+          assert.equal(options.providerSessionId, undefined, 'a reader with no original SID must not inherit the author SID');
+          if (readerAttempts === 1) return refuse('只读独审');
+          options.beforeSpawn?.();
+          return nativeResult(plan, options, readerSid, { status: 'ready', findings: [] });
+        }
+        attempt++;
+        modelBindings.push(original.context.adapterModel!);
+        if (attempt === 1) {
+          assert.equal(options.providerSessionId, undefined);
+          return refuse('作者');
+        }
+        if (attempt === 2) {
+          assert.equal(options.providerSessionId, undefined);
+          options.beforeSpawn?.();
+          write(f.root, f.document, '# 已保留的半稿\n');
+          const stdout = JSON.stringify({ type: 'session', sessionId: authorSid }) + '\n';
+          fs.writeFileSync(native.agentEventsLogPath(options.outputLogPath!), stdout);
+          return { exitCode: 1, stdout, stderr: 'interrupted before ready', command: plan.label, provider_session_id: authorSid };
+        }
+        assert.equal(options.providerSessionId, authorSid);
+        assert.match(fs.readFileSync(path.join(f.root, f.document), 'utf8'), /已保留的半稿/);
+        if (attempt === 3) return refuse('作者');
+        options.beforeSpawn?.();
+        write(f.root, f.document, '# 实际完成的同单业务稿\n');
+        return nativeResult(plan, options, authorSid, { status: 'ready' });
+      } });
+      const waiting = async (role: string, argv = f.argv) => {
+        const result = await deliverDirectDesignPublication(request, argv);
+        assert.equal(result.status, 'waiting', JSON.stringify(result));
+        assert.equal(result.wait_kind, 'external');
+        assert.equal(result.request_file, request.requestFile);
+        assert(result.next_command?.includes(request.requestFile));
+        assert.equal(result.reason, diagnostic(role));
+        assert.match(result.unlock_condition!, /受管角色配置.*原请求/);
+        assert(!f.state().success);
+      };
+      await waiting('作者');
+      const half = await deliverDirectDesignPublication(request, { ...f.argv, 'adapter-model': 'later-unauthorized-choice' });
+      assert.equal(half.status, 'waiting', JSON.stringify(half));
+      await waiting('作者');
+      await waiting('只读独审');
+      const local = await deliverDirectDesignPublication(request, f.argv);
+      assert.equal(local.status, 'local', JSON.stringify(local));
+      assert.equal(attempt, 4);
+      assert.equal(readerAttempts, 2);
+      assert.equal(new Set(modelBindings).size, 1, 'a rejected first attempt must retain the frozen author model');
+      assert.equal(f.state().review.provider_session_id, readerSid);
+      assert(!fs.existsSync(path.join(f.root, 'doc/design-story-example-simulator')));
+    }, 'deepseek-harness') },
+    { name: 'DSH direct Story early model source rejection is safe and cancellation reaches the native controls', run: () => withFixture(async f => {
+      let calls = 0;
+      const secret = 'private-fixture-source-marker';
+      const alreadyCancelled = new AbortController();
+      alreadyCancelled.abort();
+      const cancel = new AbortController();
+      Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
+        calls++;
+        assert.equal(options.signal, cancel.signal);
+        cancel.abort();
+        return { exitCode: 1, stdout: '', stderr: '', command: plan.label, skipped: true, interrupted: true };
+      } });
+      const early = await deliverDirectDesignPublication(f.request, { ...f.argv, 'adapter-model-config': path.join(f.root, secret) });
+      assert.equal(early.status, 'waiting', JSON.stringify(early));
+      assert.equal(early.wait_kind, 'external');
+      assert.match(early.reason!, /^provider_authorization_unsupported: DSH 受管执行.*作者/);
+      assert(!JSON.stringify(early).includes(secret));
+      assert.equal(calls, 0);
+      const before = await deliverDirectDesignPublication({ ...f.request, signal: alreadyCancelled.signal }, f.argv);
+      assert.equal(before.status, 'waiting', JSON.stringify(before));
+      assert.equal(calls, 0);
+      const during = await deliverDirectDesignPublication({ ...f.request, signal: cancel.signal }, f.argv);
+      assert.equal(during.status, 'waiting', JSON.stringify(during));
+      assert.match(during.reason!, /取消/);
+      assert.equal(calls, 1);
+    }, 'deepseek-harness') },
     { name: '直接独立反例回原作者，原请求半稿交回后通过实际 CLI 事实响应续原两个不同 SID', run: () => withFixture(async f => {
       const { root, request, document } = f;
       const counterexample = { kind: 'counterexample', problem: '业务稿误称再次扣款', evidence: [target, document], close_condition: '写明真实新提示与原有交易行为。' };
