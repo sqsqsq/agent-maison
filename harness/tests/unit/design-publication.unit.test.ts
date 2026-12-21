@@ -1047,6 +1047,89 @@ const cases = [
         assert(!readPublicationCompletion(request).complete);
       }
     }) })),
+  ...(['first-draft', 'after-review', 'undeclared', 'missing-production', 'outside-editor-source'] as const).map(variant => ({
+    name: `制作件误列正式成果的真实收件分类及原作者续办 ${variant}`, run: () => withReviewStory(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+      const figures = figureNames.map(name => figurePaths(document, name));
+      const formal = figures.map(figure => figure.resource);
+      const production = figures.flatMap(figure => [figure.source, figure.view]);
+      const missing = `${path.posix.dirname(document)}/story-src/views/absent.png`;
+      const afterReview = variant === 'after-review';
+      const fixable = variant === 'first-draft' || afterReview;
+      const wrongAt = afterReview ? 2 : 1;
+      const reviewProblem = '付款处理图仍允许再次付款';
+      const actualHashes = () => [document, ...formal, ...production].map(file => createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex'));
+      let beforeCorrection: string[] = [];
+      let attempts = 0;
+      let reviews = 0;
+      const result = await finish(async (instruction, guard) => {
+        attempts++;
+        if (attempts === 1) {
+          write(root, document, figureBody);
+          for (const name of figureNames) renderFigure(root, figurePaths(document, name), afterReview && name === 'payment' ? ['PAID', 'PAY AGAIN', 'DONE'] : correctSteps[name]);
+        } else if (afterReview && attempts === 2) {
+          assert(instruction.includes(reviewProblem));
+          renderFigure(root, figures[0], correctSteps.payment);
+        }
+        const reply = { ...figureReady(document), resources: [...formal] };
+        if (attempts === wrongAt) {
+          beforeCorrection = actualHashes();
+          reply.resources.push(...production);
+          if (variant === 'undeclared') reply.resources.push(source);
+          if (variant === 'missing-production') reply.resources.push(missing);
+          if (variant === 'outside-editor-source') reply.editor_sources[0].source = source;
+        } else if (attempts === wrongAt + 1) {
+          assert(fixable, '批外或未实际存在的制作件不能转成自动修稿');
+          assert.equal(guard.resumeInvocationId, `design-publication-author-fixture-${wrongAt}`);
+          assert.match(instruction, /制作件错列为正式成果/);
+          for (const file of production) assert(instruction.includes(file), `一次实际反馈遗漏制作件 ${file}`);
+          assert.match(instruction, /resources.*正式成果.*editor_sources.*view_paths/);
+          assert.deepEqual(actualHashes(), beforeCorrection, '只纠正 ready 分类前，原正确实物须保留');
+          assert(!fs.existsSync(ticket), '未签收误分类稿不能归档');
+          assert.equal(state().correction.source, 'collector');
+          assert.equal(state().correction.findings.length, 1);
+          assert(production.every(file => state().correction.findings[0].evidence.includes(file)));
+          if (afterReview) {
+            assert(instruction.includes(reviewProblem), '制作件分类反馈不能吞掉前次独审反例');
+            assert.notEqual(state().draft.resources.find((file: { path: string }) => file.path === formal[0]).sha256, beforeCorrection[1]);
+          } else assert.equal(state().draft, undefined, '首次错误分类不能产生有效稿件');
+        }
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, reply);
+      }, async (instruction, guard) => {
+        reviews++;
+        if (afterReview && reviews === 1) {
+          assert.equal(attempts, 1);
+          assert.match(fs.readFileSync(path.join(root, formal[0]), 'utf8'), /PAY AGAIN/);
+          return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviews, guard, { status: 'needs_owner', findings: [{
+            kind: 'counterexample', problem: reviewProblem, evidence: [formal[0]], close_condition: '实际付款处理图只恢复原交易，不得再次付款。' }] });
+        }
+        assert(fixable);
+        assert.equal(attempts, wrongAt + 1, '作者纠正实际分类前不能送独审');
+        assert.deepEqual(actualHashes(), beforeCorrection);
+        if (afterReview) assert(instruction.includes(reviewProblem));
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviews, guard, { status: 'ready', findings: [] });
+      });
+      if (fixable) {
+        assert.equal(result.status, 'archived', JSON.stringify(result));
+        assert.equal(attempts, wrongAt + 1, '六件制作件错误应一次反馈且只需纠正交回关系');
+        assert.equal(reviews, afterReview ? 2 : 1);
+        assert.deepEqual(actualHashes(), beforeCorrection);
+        assert.deepEqual(state().draft.resources.map((file: { path: string }) => file.path).sort(), [...formal].sort());
+        assert.deepEqual(state().draft.editor_sources.map((item: { source: string }) => item.source).sort(), figures.map(figure => figure.source).sort());
+        assert.deepEqual(state().draft.view_paths, figures.map(figure => figure.view).sort());
+        assert.deepEqual(state().success.payload.attachments.map((file: { path: string }) => file.path).sort(), formal.slice(0, 2).sort());
+        assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+        assert.equal(state().correction, undefined);
+        assert(readPublicationCompletion(request).complete);
+      } else {
+        assert.equal(result.status, 'waiting', JSON.stringify(result));
+        assert(result.reason?.includes(variant === 'missing-production' ? missing : source));
+        assert.equal(attempts, 1);
+        assert.equal(reviews, 0);
+        assert.equal(state().draft, undefined);
+        assert.equal(state().correction, undefined);
+        assert(!fs.existsSync(ticket));
+      }
+    }) })),
   { name: '专业规则实际误判经原责任方订正后保留正确稿，检查依赖换版只重核正式检查', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     const script = `doc/extensions/${pluginId}/scripts/validate-story.mjs`;

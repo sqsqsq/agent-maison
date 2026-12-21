@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as YAML from 'yaml';
+import { prepareCanonicalBlueprintSource } from '../../scripts/check-component-blueprint';
 import type { AgentInvokeOptions, HeadlessInvokePlan, AgentInvokeResult } from '../../scripts/utils/agent-invoke';
 import { parseAdapterModelBinding } from '../../scripts/utils/adapter-model';
+import { bindDesignRequestBlueprint } from '../../scripts/utils/automatic-request';
+import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
 import { readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
@@ -181,6 +186,105 @@ async function continueDirect(controlled: ReturnType<typeof controlDirect>) {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'M1 candidate07 ready with six signed production files mislisted in resources is corrected in one original-author continuation', run: () =>
+      withFixture({ external: true, goal: true }, async f => {
+        const selection = { projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, ability: plugin };
+        for (const [operation, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', validator]] as const) {
+          withExtensionWrite(f.root, selection.frameworkRoot, () => changeExtension(operation, { ...selection, binding }));
+        }
+        const original = f.current();
+        const items = original.currentScopeItems;
+        const feature = f.request.blueprintId;
+        const blueprint = { artifact: 'component-blueprint@1', blueprint_id: feature, component_id: feature, revision: 1,
+          discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },
+          design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner', current_state: '当前钱包入口',
+            target_state: '钱包入口展示最近使用', provenance: items[0]!.provenance, verification_refs: ['AC-1'],
+            acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '显示最近使用状态', testable: true,
+              verification_steps: ['打开钱包入口'], expected_result: '最近使用状态可见', ut_layer: 'unit', ut_focus: '入口状态' }] },
+            contracts: { files: ['src/title.ts'] } }] }] };
+        refreshBlueprintFingerprints(blueprint);
+        write(f.root, componentBlueprintPath(f.root, feature), YAML.stringify(blueprint));
+        prepareCanonicalBlueprintSource(f.root, feature, { requestIntake: original.intake, requestSourceItems: items,
+          requestExternalSource: true }, { requestFile: original.requestFile });
+        assert(bindDesignRequestBlueprint(f.request));
+
+        const ar = path.posix.dirname(f.document);
+        const diagrams = [
+          { name: 'payment', steps: ['PAID', 'WAIT FOR RECOVERY', 'DONE'] },
+          { name: 'exception', steps: ['PAID', 'QUERY ORIGINAL', 'DONE'] },
+          { name: 'state', steps: ['WAITING', 'DONE'] },
+        ].map(diagram => ({ ...diagram, resource: `${ar}/figures/${diagram.name}.svg`,
+          source: `${ar}/story-src/figures/${diagram.name}.json`, view: `${ar}/story-src/views/${diagram.name}.png` }));
+        const resources = diagrams.map(diagram => diagram.resource);
+        const sources = diagrams.map(diagram => diagram.source);
+        const views = diagrams.map(diagram => diagram.view);
+        const production = [...sources, ...views];
+        const allFiles = [f.document, ...resources, ...production];
+        const cleanReply = { status: 'ready', document: f.document, resources,
+          editor_sources: diagrams.map(({ resource, source }) => ({ resource, source })), view_paths: views };
+        const actualCandidateShape = { ...cleanReply, resources: [...resources, ...production] };
+        const snapshot = () => allFiles.map(file => ({ path: file, sha256: hashFile(f, file) }));
+        let originalBytes: ReturnType<typeof snapshot> = [];
+
+        const controlled = controlDirect(f, (issued, options, _, call) => {
+          const expectedDomains = [f.document, ...resources, `${ar}/story-src/figures`, `${ar}/story-src/views`].sort();
+          assert.deepEqual(issued.write_boundary?.domains.map(domain => domain.path).sort(), expectedDomains);
+          if (call === 1) {
+            assert.equal(options.providerSessionId, undefined);
+            write(f.root, f.document, '# 已扣款待恢复\n\nAC-1 最近使用状态可见。原交易号查询后补写订单，禁止再次付款。\n\n'
+              + '![付款处理](figures/payment.svg)\n![异常恢复](figures/exception.svg)\n本地另有状态图。\n');
+            const renderer = path.join(f.root, 'doc/extensions', plugin, 'scripts/render-story.mjs');
+            for (const diagram of diagrams) {
+              write(f.root, diagram.source, JSON.stringify({ steps: diagram.steps }));
+              const rendered = spawnSync(process.execPath, [renderer, '--input', diagram.source, '--output', diagram.resource,
+                '--output', diagram.view], { cwd: f.root, encoding: 'utf8' });
+              assert.equal(rendered.status, 0, rendered.stdout + rendered.stderr);
+              assert.equal(JSON.parse(rendered.stdout).status, 'success');
+            }
+            originalBytes = snapshot();
+            return actualCandidateShape;
+          }
+          assert.equal(call, 2, 'the six production-list mistakes should reach one corrective invocation');
+          assert.equal(options.providerSessionId, authorSid);
+          assert(!f.state().draft, 'the failed receipt must not mint an accepted draft');
+          assert(!f.state().validation?.result, 'formal validation must follow native receipt');
+          assert.equal(controlled.calls.reader, 0);
+          for (const file of production) assertMachineCorrection(f, issued, 'collector', file);
+          const close = f.state().correction.findings.map((finding: { close_condition: string }) => finding.close_condition).join('\n');
+          for (const field of ['resources', 'editor_sources', 'view_paths']) assert(close.includes(field), close);
+          assert.match(close, /无需修改/);
+          assert.deepEqual(snapshot(), originalBytes);
+          return cleanReply;
+        }, issued => {
+          assert.equal(controlled.calls.author, 2);
+          assert.deepEqual(snapshot(), originalBytes);
+          const validation = f.state().validation.result.validation;
+          assert.equal(validation.status, 'pass');
+          assert.deepEqual(validation.checked, ['acceptance-number-coverage']);
+          assert.deepEqual(validation.applicable_acceptance_ids, ['AC-1']);
+          for (const file of allFiles) {
+            assert(issued.write_boundary?.immutableInputPaths?.includes(file), file);
+            assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === file)?.sha256, hashFile(f, file));
+          }
+          for (const file of views) assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === file));
+          return accepted;
+        });
+        const delivered = await controlled.deliver();
+        assert.equal(delivered.status, 'local', JSON.stringify(delivered));
+        assert.deepEqual(controlled.calls, { author: 2, reader: 1 });
+        assert.deepEqual(snapshot(), originalBytes);
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert(!f.state().correction);
+        const published = f.state().draft;
+        assert.deepEqual(published.resources.map((resource: { path: string }) => resource.path).sort(), [...resources].sort());
+        assert.deepEqual(published.editor_sources.map(({ resource, source }: { resource: string; source: string }) => ({ resource, source })),
+          [...cleanReply.editor_sources].sort((a, b) => a.resource.localeCompare(b.resource)));
+        assert.deepEqual(published.view_paths, [...views].sort());
+        assert(!f.state().pending && !f.state().success);
+        assert(!fs.existsSync(f.ticket));
+        assert.equal((await controlled.deliver()).status, 'local');
+        assert.deepEqual(controlled.calls, { author: 2, reader: 1 });
+      }) },
     ...[false, true].map(rebuild => ({ name: rebuild
       ? 'M1-03 direct first collection correction survives an actual native session-not-found and rebuild'
       : 'M1-01 direct first ready with a missing image reaches the original author with the actual retained draft before review', run: () =>
