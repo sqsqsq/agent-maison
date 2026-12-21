@@ -8,6 +8,10 @@
 | AI 客户端怎样找到和调用 Maison | [Agent Adapter](../../agents/README.md) | 在初始化时选择客户端，生成对应入口 |
 | 项目有哪些专业知识、工具和交付要求 | [实例扩展](../../skills/project/extension/SKILL.md) | 读取单据、生成图件、要求业务稿独立审读 |
 
+## 合并顺序（overlay precedence）
+
+工程选定的 Profile 决定平台能力；`active_workflow` 选用适用阶段及依赖关系。加载某一阶段的检查规则时，依次叠加框架默认规则、Profile、可选子变体和宿主启用的对应插件规则，同一规则 ID 以后一层的有效定义为准。插件的知识与动作绑定还要符合当前 workflow 的有效时点和阶段。它们各自的适用范围见[公开协议](../evolution/extension-protocol-v1.md)。业务覆盖不能授予额外执行权或修改宿主中的 `framework/` 发布件。
+
 ## 安装一个业务插件
 
 插件由提供方单独分发。先检查包的来源、它会调用的工具和需要访问的文件，再在宿主工程使用 `/extension install <本地包目录>`。希望先检查再启用时，可加 `--no-enable`。
@@ -28,6 +32,8 @@
 受管专业作者在本单签发的正文、编辑源和资源写域内使用已获准的 `story_tool`，独立读者只读受验实物。框架核对本次冻结模型、角色权限、原生工具与进程内委派的最终有效组合。普通宿主设置仍按原授权使用。
 
 若提示 `provider_authorization_unsupported`，请按诊断核对相关 headless、home 和前台 profile 的实际组件与权限。恢复符合原签发的组合后沿原请求或原 Goal 续办，已留存且仍有效的成果继续用于核验。具体配置装配、权限及恢复方式见 [DSH 受管执行](../operations/goal-mode-runbook.md#deepseek-harnessdsh)。
+
+<a id="协议-ssot机器可读"></a>
 
 ## 插件提供方参考
 

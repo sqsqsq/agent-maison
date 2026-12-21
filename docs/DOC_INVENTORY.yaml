@@ -36,7 +36,7 @@ docs:
   # 全景介绍（顶层入口）
   # --------------------------------------------------------------------------
   - path: framework/docs/architecture.md
-    role: Maison 已定稿目标架构；P3切换及开发验收后转为现状，真实宿主验收单独记录
+    role: Maison 当前执行架构、实际职责与能力边界
     audience: 框架维护者 / 方案与代码检视者
     sources:
       - framework/docs/overview.md
@@ -127,7 +127,7 @@ docs:
   # 可演进性与扩展分层
   # --------------------------------------------------------------------------
   - path: framework/docs/concepts/extensibility.md
-    role: framework 扩展分层（workflow / profile / adapter / doc/extensions）与合并顺序 SSOT
+    role: 工程 Profile、Agent Adapter、实例扩展的选择及规则覆盖顺序
     audience: framework 维护者 / 要在宿主接入业务 knowledge 或自定义 phase DAG 的开发者
     sources:
       - framework/README.md
@@ -140,8 +140,10 @@ docs:
       - framework/harness/extension-loader.ts
       - framework/harness/scripts/utils/extension-runtime.ts
       - framework/skills/project/extension/SKILL.md
+      - framework/docs/operations/goal-mode-runbook.md
     update_triggers:
       - workflow-schema.json / manifest schema / lifecycle-hooks-schema 字段变更
+      - 受管专业工具的执行边界、有效配置或恢复行为发生变化
       - profile-loader 合并顺序或 extension 装载语义变更
       - 新增顶层扩展目录约定
 
