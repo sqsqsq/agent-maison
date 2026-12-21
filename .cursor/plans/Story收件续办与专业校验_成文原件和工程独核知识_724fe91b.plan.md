@@ -20,10 +20,10 @@ todos:
     status: completed
   - id: m4-independent-knowledge
     content: M4 按宿主有效选择为设计对照、质询、工程独核签发必要知识索引，接通真实读权及其相关性、在途和变化后的完成判定，同步示例、协议和文档。
-    status: pending
+    status: completed
   - id: maison-acceptance
     content: 核本轮联验矩阵、原请求 1–4 与 M2 直接回归，完成 Maison 全量、同 ZIP 校验及 consumer lifecycle smoke，交接新候选和证据。
-    status: pending
+    status: in_progress
   - id: paired-acceptance
     content: 取得同候选及配套版本的企业适用范围、弱模型实际纠错、工程独核和适用平台联验回交，按发布口径核 golden 和未验范围。
     status: pending
