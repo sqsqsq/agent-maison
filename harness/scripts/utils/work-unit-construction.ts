@@ -1316,12 +1316,13 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       newUtSelfCheckFacts = utSelfCheckChange(selfChecks);
     }
     const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
+    const publicationDelivering = !!publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback;
     // An explicit local request keeps its original range. Ordinary delivery supplements the
     // judgment opportunities for actual current tools, regardless of who selected them.
     const earlierRecheck = recheck;
     const pendingDeliveryTools = new Map<string, string>();
     const uncoveredNumbers = new Set<number>();
-    if (ownerDelivering && candidateFacts.ordinary && current?.candidateSha256 === candidate) {
+    if ((ownerDelivering || publicationDelivering) && candidateFacts.ordinary && current?.candidateSha256 === candidate) {
       // Let an already signed selection finish its own return before counting the tools it obtained
       // in this delivery. The existing selection/terminal recovery can then reuse those originals.
       const settling = matched.filter(call => call.index > Math.max(evidenceIndex, lastAuthor!.index)
@@ -1338,6 +1339,16 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           if (!pending || pending.original !== stableStringify(tool)) continue;
           judgment.numbers.forEach(number => pending.numbers.delete(number));
           if (!pending.numbers.size) uncovered.delete(tool.invoke_id);
+        }
+      }
+      // The disputed originals are already available to this independent judgment in
+      // the signed Story finding, even when they were omitted from the reusable tools.
+      for (const call of publicationJudgments) {
+        const judgment = judgments.get(call.invokeId)!;
+        for (const [id, pending] of uncovered) {
+          if (!disputedTool(pending.tool)) continue;
+          judgment.numbers.forEach(number => pending.numbers.delete(number));
+          if (!pending.numbers.size) uncovered.delete(id);
         }
       }
       for (const { tool, original, numbers: missing } of uncovered.values()) {
@@ -1357,7 +1368,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const supplementingWhole = pendingDeliveryTools.size > 0 && hasCurrentWholeJudgment && sameRequirements
       && (finalSaved || current?.completionEligible) && !earlierRecheck;
     recheck = recheck || pendingDeliveryTools.size > 0 && !deliveryHandback;
-    if (!publicationPending && (ownerDelivering || publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback) && !observedDeliveryPending && !pendingDeliveryTools.size && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
+    if (!publicationPending && (ownerDelivering || publicationDelivering) && !observedDeliveryPending && !pendingDeliveryTools.size && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
       return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n'), publicationResponse: publicationReply };
     let toolFeedback: WorkUnitToolObservation[] = [];
     if (input.direct && !publicationNeedsAuthor && (prior || !input.allowAuthor)) {

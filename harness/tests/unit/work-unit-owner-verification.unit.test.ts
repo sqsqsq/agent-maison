@@ -9,6 +9,7 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import type { ContinuationImpact, RequestSource } from '../../scripts/utils/independent-request-observations';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
+import type { PublicationFeedback } from '../../scripts/utils/design-publication';
 import { workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -154,7 +155,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
         write(path.join(fixture.dir, path.dirname(request), 'design-result.json'), JSON.stringify({ outcome: { invokeId, ok: true, output } }));
         return { started: true, ok: true, invokeId, output, detail: 'returned', handoff: answer.handoff };
       },
-      runTool: async (tool, candidate, invokeId) => {
+      runTool: async (tool, candidate, invokeId, _inputs, _compileForTesting, _explicitSelection, freshObservation) => {
         if (ordinaryFixture && fixture.tools.has(invokeId)) return fixture.tools.get(invokeId)!;
         if (allowUt && tool.operation === 'ut') {
           if (tool.test_targets?.includes(blockedUtFile)) {
@@ -176,7 +177,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
             // Regular fixtures use a fresh report shape. For delivery scope tests, keep exact actual case facts and signed input selection.
             const prior = [...fixture.tools.values()].find(item => item.operation === 'ut' && item.executed && item.binding?.targets.includes(target));
             const error = !!prior && target === utFile && ordinaryFixture === 'supersession';
-            if (prior && target === utFile && !error) return prior;
+            if (prior && target === utFile && !error && !freshObservation) return prior;
             const observation = { actual: target === utFile ? 'requested page' : 'wrong page', expected: 'requested page', testPassed: !mixed && !error };
             const nativeSummary = error ? { total: 1, passed: 0, failure: 0, error: 1 } : undefined;
             recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests: error ? [] : passed_tests, failures, native_summary: nativeSummary }, observation }, !mixed && !error, [target], undefined,
@@ -978,6 +979,86 @@ export function runAll() {
           { reply: { deliver: false }, handoff: true },
         ], false, false, true, false, [], false, undefined, {}, true);
       }
+    },
+  }, ...(['counterexample', 'satisfied'] as const).flatMap(status => [false, true].map(independentlySelected => ({
+    name: `ordinary Story owner delivery supplements a new scoped UT original before signing off (${status}, ${independentlySelected ? 'independent' : 'self-check'})`,
+    async run() {
+      const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
+      const feedback: PublicationFeedback = { feedback_invoke_id: 'story-review', role: 'verifier', target: 'owner',
+        scope_sha256: 'a'.repeat(64), findings: [{ kind: 'counterexample', problem: 'Story needs the actual open behavior',
+          evidence: [sourceFile + '#L1'], close_condition: 'Check the requested page' }] };
+      const response = { feedback_invoke_id: feedback.feedback_invoke_id, explanation: 'Read the implementation and check the actual page',
+        evidence_refs: [sourceFile + '#L1'] };
+      const file = status === 'counterexample' ? alternateUtFile : utFile;
+      await exercise(async ({ run, calls, current, events }) => {
+        assert.equal((await run()).status, 'complete');
+        assert(current()?.completionEligible);
+        const candidate = current()?.candidateSha256;
+        construction.publicationFeedback = feedback;
+        const result = await run();
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), independentlySelected ? [[0, 1], [0], [0], [1]] : [[0, 1], [0], [1]],
+          `the Story-scoped reply returned ${result.status}; another promise must receive the new original before sign-off`);
+        assert.equal(utOriginal(verifier.at(-2)!.material, file), utOriginal(verifier.at(-1)!.material, file));
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert.equal(current()?.candidateSha256, candidate);
+        assert.equal(current()?.workUnitResults[1].status, status);
+        if (status === 'counterexample') {
+          assert.equal(result.status, 'handoff', result.detail);
+          assert.equal(current()?.completionEligible, false);
+          assert.match(calls.at(-1)!.prompt, /Observed wrong page/);
+        } else {
+          assert.equal(result.status, 'complete', result.detail);
+          assert.deepEqual(result.publicationResponse, response);
+        }
+      }, [
+        { reply: { deliver: true } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...(!independentlySelected ? utSelection(file) : {}), publication_response: response, deliver: true, verify: [0] } },
+        ...(independentlySelected ? [{ reply: utSelection(file) }] : []),
+        { reply: { results: [satisfied(0)] } },
+        { reply: { deliver: true } },
+        { reply: material => ({ results: [{ expectation: 1, status, actual: status === 'counterexample' ? 'Observed wrong page' : 'Observed requested page',
+          evidence: [utOriginal(material, file) + '#/observation/actual'], ...(status === 'counterexample' ? { author_action: true } : {}) }] }) },
+        ...(status === 'counterexample' ? [{ reply: { deliver: false }, handoff: true }] : []),
+      ], false, false, true, false, [], false, undefined, construction, true);
+    },
+  }))), {
+    name: 'ordinary Story rechecks a disputed partially judged UT original without requiring that old original in its new selection',
+    async run() {
+      const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
+      const response = { feedback_invoke_id: 'story-dispute', explanation: 'Check the open and save behavior again',
+        evidence_refs: [sourceFile + '#L1'] };
+      let disputedOriginal: string;
+      await exercise(async ({ run, current, calls, events }) => {
+        assert.equal((await run()).status, 'handoff');
+        const earlier = calls.filter(call => call.label === 'work-unit-verifier').at(-1)!;
+        disputedOriginal = utOriginal(earlier.material, utFile);
+        construction.publicationFeedback = { feedback_invoke_id: response.feedback_invoke_id, role: 'verifier', target: 'owner',
+          scope_sha256: 'b'.repeat(64), findings: [{ kind: 'counterexample', problem: 'This UT original has not been judged for both promises',
+            evidence: [disputedOriginal + '#/observation/actual'], close_condition: 'Obtain a new signed UT execution and judge both promises' }] };
+        const outcome = await run();
+        assert.equal(outcome.status, 'complete', outcome.detail);
+        assert.deepEqual(outcome.publicationResponse, response);
+        const verifier = calls.filter(call => call.label === 'work-unit-verifier').slice(-2);
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [0, 1]]);
+        assert.notEqual(utOriginal(verifier[1].material, utFile), disputedOriginal);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 2);
+        assert(current()?.completionEligible);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { ...utSelection(utFile), verify: [0] } }, { reply: { results: [satisfied(0)] } },
+        { reply: { deliver: false }, handoff: true },
+        { reply: { publication_response: response, deliver: true } },
+        { reply: material => {
+          assert(!(material.tools as WorkUnitToolObservation[]).some(tool => tool.observations?.some(ref => ref.path === disputedOriginal)));
+          return utSelection(utFile);
+        } },
+        { reply: material => {
+          const finding = (material.publication_feedback as PublicationFeedback).findings[0];
+          assert(finding.evidence.includes(disputedOriginal + '#/observation/actual'));
+          return { results: [0, 1].map(expectation => ({ ...satisfied(expectation), evidence: [utOriginal(material, utFile) + '#/observation/actual'] })) };
+        } },
+      ], false, false, true, false, [], false, undefined, construction, true);
     },
   }, {
     name: 'ordinary delivery covers independently selected local originals regardless of who ran the check',
