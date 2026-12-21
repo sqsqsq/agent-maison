@@ -209,11 +209,36 @@ Maison 为每次此类脚本子进程设置 30 分钟（1,800,000 毫秒）的�
 
 | 时点 | 输入 | 成功结果 |
 |---|---|---|
-| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
-| 成文规则 | `project_root`、`request_file`、`subject_id`、`source?`、`scale`、`intent`、`user_messages`、`source_refs`、`material_sources` | `{status:"success", required, review_required, reason, rule_refs}` |
+| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, publication_sources?, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
+| 成文规则 | `project_root`、`request_file`、`subject_id`、`source?`、`scale`、`intent`、`user_messages`、`source_refs`、`material_sources`、`publication_sources?` | `{status:"success", required, review_required, reason, rule_refs}` |
 | 回传 | 下方归档载荷及运输字段 `operation_id`、`project_root`、`output_root`、`receipt_path`、`recover_only` | `{status:"success", receipt}`，其中 `receipt` 指向指定路径的脱敏读回回执 |
 
 除 `project_root` 外，传输中的文件路径相对宿主项目。成文规则的 `scale` 可为 `trivial`、`small`、`medium`、`complex` 或 `unknown`。`intent.publication` 分为 `unspecified`（用户未提成文）、`none`（明确不要稿）、`local`（明确要本地稿）及 `archive`（请求同单归档）；`intent` 携带当前已核控制，`user_messages` 为真实原话 `{id,text}`。`source` 在外部请求中携带已核 `plugin_id` 和 `locator`。规则返回布尔值 `required`、`review_required`，以及说明和非空 `rule_refs`。`rule_refs` 指向包内相对路径或已核宿主项目相对路径，可含定位用 `#` 片段。`required:false` 表示本单适用规则且可免交。缺少规则事实或原件时返回明确待续条件。提供方不得改变档位或用户权限。
+
+#### 取材用途、成文原件及换版
+
+取材 action 在本次 `material_dir` 落盘后返回真实项目相对路径。正式需求在 `materialization` 中登记，工程辅助输入放 `material_sources`，仅供业务 Story 查阅的文件另放可选的 `publication_sources: string[]`。例如正式需求的固定阅读件可由物化清单引用，可用的工程图属于 `material_sources`，仅供成文的大 Word 原件和出版旁图属于 `publication_sources`。
+
+```js
+return {
+  status: 'success',
+  materialization: `${material_dir}/materialization.json`,
+  material_sources: [`${material_dir}/reference.png`],
+  publication_sources: [`${material_dir}/enterprise-original.docx`],
+};
+```
+
+专属路径按实际同批取材目录内的普通文件及原角色核准，路径去重，工程与出版专属声明发生冲突时给出具体原因。原请求的 `external_source.publication_sources` 保存框架读得的 `{path,sha256}[]`；当工程受理批次与后续出版批次不同，`publication_batch: {path,sha256}` 标识出版批次的物化清单。工程 `materialization_sha256` 仍表示已受理清单和工程材料的身份。外部取材准备结果中供消费者读取的 `publication_sources` 为项目相对路径数组。成文规则依据业务需要读取已核专属原件；其实际输入变化按原决定复核。
+
+本地原请求中实际指认的参考图片也按文件纳入成文依据，例如“参考图：doc/req/a.png”“修改 src/title.ts 布局参见 doc/req/a.png”“像素级还原 doc/req/a.png”。由原生用户消息、有效补充、既有参考图解析及真实路径角色共同核定。同句中改动目标与参考图按各自用途处理，修改范围限定只继承给直接并列的路径；“参考 doc/req/a.png，但不能修改 doc/req/a.png”保留其只读参考身份。本单采用写作知识的正文及 `write_paths` 指定输出范围，其中未明确作为参考的点名文件按成果办理，生成后仍为成果；明确指认为输入的文件保留其来源身份，与实际写域重叠时给出冲突。已受理参考图的路径和实际摘要由协调器记录在原 `publication.json.reference_images`。未点名的同级图片、非参考的随口提及、输出或修改目标、已排除或未经授权的路径不因所在目录而取得成文权限。首次仅提及、尚未找到且无明确必需依据的文件由出版摘要的 `source_notices` 提示实际缺口；明确必需或已受理的原件丢失时保留出版待续条件，已有成文义务继续有效。
+
+仅供成文的原件保持只读，按实际文件路径与字节摘要绑定到当前 `basis`、作者和独立读者输入及适用本地工具的 `read_paths`。支持的实际参考图按现有适配器的图像输入方式提供，SVG、GIF、BMP 等当前原生图像输入不支持的参考文件仍作为有内容摘要的只读原件提供，`source_notices` 提示使用获准的可靠查看方式；不能读取实际必要内容时才按审读缺证处理。大 Word 可由有权角色直接查阅，配套提供可核对应版本的固定阅读件；不将该专属原件加入工程独立文本预期、验收条目或工程 `material_sources`。实际阅读能力不足时保留具体缺证条件。若原件也承担工程真实要求，按原工程来源和检查办理。
+
+出版来源缺失或换版时，当前稿件及其相关成文规则和审读结果须重新核对，已有效的工程事实按实际用途保留。无 Goal 的直接办理若缺外部取材原件，续办命令指向同一原请求的 `--prepare-source --request-file <原请求路径>` 重取；本地指认的原件缺失则在原路径恢复实际文件或受理真实用户更正后续原交付命令。仍在办理的 Goal 随原 Goal 续办。准备输出中的 `publication_gap` 报告外部出版来源缺口；只取材在实际取材未齐时报告待续，普通工程可继续无依赖的已授权工作。普通只读查询不发平台动作。
+
+重取时此前已受理的出版原件须按各自批次内的实际相对位置逐项交回核对，含经真实来源验证后转入工程辅助材料或正式工程条目的原件。同一批内相对位置可以返回新版字节；总数相同或没有依据的改名不能代替原位置的交付。仅漏报部分原件、未交任何原件或工程内容同时更新均不能静默清除旧出版依据。当前需成文或只取件时严格待续，保留此前已受理的原件及批次身份；当前明确免稿而因工程原件失效必须重取时，可以先受理已核实的新工程批次，保留原出版原件及批次和未解决的出版缺口，继续免稿工程。此后真实用户改为需要 Story 时沿原取材补齐实际原件。重取后若新旧工程原件、正式来源身份及角色保持一致且旧工程原件可核，保留工程受理批次，只更新本单真实的新出版批次。工程事实发生实质变化时沿原来源重绑及相应复验。已经正式完成的历史 Goal 保留交付时的事实，当前出版结论不再适用时返回 `next_action: new_request`；可恢复原交付原件后只读核实历史结论的当前适用性，需要重新交付新版本时由用户发起新需求。
+
+业务正文可以普通 Markdown 链接指向实际已核成文来源，原件按相对正文的路径定位，例如 `[原件](../references/enterprise-original.docx)`。这种来源链接不产生正式资源、编辑源或外发附件义务。真正内嵌的图及需归档的件沿既有 `write_paths`、必要编辑源和应传子集，确需副本时使用获准输出范围。仅出版原件变化且应传正文与附件集合仍相同的有效读回可以复用；未知远端结果先按原操作对账。
 
 物化条目中的 `source_sha256` 沿物化 schema 使用 `sha256:<64 hex>`，脚本归档往来的摘要使用 64 位小写十六进制。归档载荷示例使用真实微型依据，无蓝图时省略 `design` 和 `acceptance_ids`。
 

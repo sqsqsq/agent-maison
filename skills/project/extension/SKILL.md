@@ -62,6 +62,7 @@ npx ts-node scripts/extension.ts <操作及其参数> --project-root "<宿主工
 - `usage` 只写人读操作说明，不参与 artifact 类型判断；只有产物实际 `artifact` 被识别并通过既有 validator，inspect 才显示 M7 consumer/evidenced。
 - 调用 action 前由当前 agent 检查 `tool` 是否可见，并把本轮结果通过 inspect 的 `--tool-visible <action-id>` / `--tool-missing <action-id>` 参数展示；该值不落盘，数据源固定标为 `agent_self_report`。
 - `requirement-source-materialization@1` 与 `blueprint-review-feedback@1` 必须复用 `check:component-blueprint --materialization/--feedback`。Maison 的设计评审投影按 canonical 确定性生成。Story 规则由原请求前门消费，文稿按已核微型依据或正式设计成文；作者按已签正文、专业资源和具体工具范围生产并查看实际稿。正式本地与归档资源取自已采纳的 `write_paths` 和实际文件；作者回报或调用工具不授予外写权。适用整稿独审由当前原请求的独立只读方完成，反例和缺证沿原业务任务处理。归档 action 只消费已经满足适用签收要求且获准的本单正文及应传附件和当前远端基线。
+- 取材 action 区分正式需求物化、工程 `material_sources` 和可选的专供 Story 查阅 `publication_sources`。原件实际写入本单取材批次，由框架核定项目相对路径及字节摘要，取材脚本不得自报其它位置或把工程正式材料改为仅成文材料。成文知识可引导作者利用已签只读原件，必要的固定阅读件和真实出版资源按其用途分别处理。[取材用途与换版](../../../docs/evolution/extension-protocol-v1.md#取材用途成文原件及换版)
 - 不碰 Goal Mode events / receipt / evidence，不新增完成裁决入口，不代签用户授权，不把 agent 自报工具可见性当机器证据。
 - 不修改或接管宿主 Story extension；这里只提供 Maison 输入协议和桥接入口。
 

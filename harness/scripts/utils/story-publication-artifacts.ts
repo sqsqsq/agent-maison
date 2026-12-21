@@ -62,8 +62,8 @@ function storyFiles(root: string, file: string, directory: boolean): StoryFile[]
   return [{ path: file, sha256: hash(fs.readFileSync(actual)) }];
 }
 
-export function resolveStoryWriteScope(root: string, output: string, knowledge: ExtensionBinding, owner: string,
-  sources: string[], excluded: string[], only: string[], protectedInputs: string[] = []): StoryWriteScope {
+/** The same declarations are used to distinguish a named output from a named input, before issuing write authority. */
+export function storyDeclaredOutputs(root: string, output: string, knowledge: ExtensionBinding) {
   const outputRoot = relative(root, output);
   const forbidden = ['blueprint', 'goal-runs', 'context', 'reports', 'sources', 'change-units', 'external-source', 'publication-author'];
   const qualify = (value: string, directory: boolean): string => {
@@ -73,13 +73,6 @@ export function resolveStoryWriteScope(root: string, output: string, knowledge: 
     const file = relative(root, requested);
     if (!local || !isInsideProjectRoot(output, requested) || forbidden.includes(local.split('/')[0].toLowerCase())
       || !directory && local.toLowerCase().endsWith('.receipt.json')) throw new Error(`本单 Story 资源越出专属业务位置：${value}`);
-    const protectedPaths = [...sources, ...protectedInputs, ...excluded];
-    if (protectedPaths.some(input => within(file, input) || directory && within(input, file))) {
-      throw new Error(`本单 Story 声明与受保护输入或用户限制重叠：${value}`);
-    }
-    if (only.length && !only.some(input => within(file, input))) throw new Error(`本单 Story 声明超出用户明确写入范围：${value}`);
-    // Check existing directory members before issuing a prefix, including redirects and hard links.
-    storyFiles(root, file, directory);
     return file;
   };
   const document = qualify(knowledge.document!, false);
@@ -88,6 +81,24 @@ export function resolveStoryWriteScope(root: string, output: string, knowledge: 
   const paths = [document, ...declarations.map(item => item.path)];
   if (paths.some((file, index) => paths.slice(index + 1).some(other => within(file, other) || within(other, file)))) {
     throw new Error('本单 Story 正文及资源写域不得重叠。');
+  }
+  return { outputRoot, document, declarations };
+}
+
+export function resolveStoryWriteScope(root: string, output: string, knowledge: ExtensionBinding, owner: string,
+  sources: string[], excluded: string[], only: string[], protectedInputs: string[] = []): StoryWriteScope {
+  const { outputRoot, document, declarations } = storyDeclaredOutputs(root, output, knowledge);
+  const protectedPaths = [...sources, ...protectedInputs, ...excluded];
+  for (const declaration of [{ path: document, match: 'exact' }, ...declarations]) {
+    const file = declaration.path;
+    const directory = declaration.match === 'directory';
+    const local = path.posix.relative(outputRoot, file);
+    if (protectedPaths.some(input => within(file, input) || directory && within(input, file))) {
+      throw new Error(`本单 Story 声明与受保护输入或用户限制重叠：${local}`);
+    }
+    if (only.length && !only.some(input => within(file, input))) throw new Error(`本单 Story 声明超出用户明确写入范围：${local}`);
+    // Check existing directory members before issuing a prefix, including redirects and hard links.
+    storyFiles(root, file, directory);
   }
   const domains: PhaseWriteDomain[] = [
     { owner, kind: 'artifact', match: 'exact', path: document, source: '本单 Story 正文' },

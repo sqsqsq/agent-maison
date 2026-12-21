@@ -120,6 +120,14 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **AND** an actual approval or archive-first prerequisite SHALL retain its effect before the authorized construction begins
 - **AND** a multi-CU parent SHALL close out one original-request Story, and a direct continuation of an existing Goal SHALL return to that owner instead of dispatching a competing writer
 
+#### Scenario: A managed original request needs to recover a publication-only source
+
+- **WHEN** an ongoing original Goal's current Story obligation depends on an accepted original that is missing or stale, while its engineering sources remain valid
+- **THEN** the original Goal's source preparation SHALL continue the applicable authorized acquisition and retain the publication gap until the actual source is available
+- **AND** valid engineering sources and current independent results SHALL be retained when acquisition establishes the same engineering content, source identities and roles; publication-only files SHALL NOT become missing engineering text inputs
+- **AND** an unchanged publication result SHALL NOT be reused on a changed applicable source; a read-only query or request with no publication duty SHALL NOT dispatch a publication-only acquisition
+- **AND** a completed historical Goal SHALL preserve its delivery-time facts and MAY report current inapplicability on read-only inspection; new delivery after such a change SHALL proceed through a new user request without automatically reopening the completed Goal
+
 #### Scenario: A required whole Story review returns a concrete finding
 
 - **WHEN** the managed original request requires an independent review of its current Story and the reader returns a concrete counterexample or missing necessary observation

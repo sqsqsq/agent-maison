@@ -26,6 +26,22 @@
 
 可复现的纠错对照使用 `{"steps":["PAID","PAY AGAIN","DONE"]}` 生成业务错误图，再按原单依据，将第二步改为 `WAIT FOR RECOVERY` 并生成两种格式。派生件过期的另一种对照保留正确 JSON 和 Markdown，仅将实际 SVG 换成旧错图，再按正确信息重新生成。观察到新版 SVG 与 PNG 后交回实物和对应关系。纯正文请求可反向设置三项绑定，回到只启用 `story-writing` 的初始状态。
 
+## 成文专属原件取材对照
+
+仅在隔离宿主的 `doc/design-story-example-simulator/controls.json` 显式设置 `{"publication_originals":"v1"}`，再沿正常入口办理 DEMO-43。取材动作在本次获准的实际 `material_dir` 中物化下列文件。其他演示单及默认 DEMO-43 不额外提供这些原件。
+
+| 文件 | 取材角色 |
+| --- | --- |
+| `original-requirement.md` | `materialization.json` 中原有正式需求来源 |
+| `payment-recovery-interface.json`、`publication-reading.md` | 原工程辅助材料及固定可读说明，列入 `material_sources` |
+| `enterprise-original.docx`、`publication-reference.png` | 只供成文查阅的实际原件，列入 `publication_sources` |
+
+动作返回 `publication_sources: ["<本次 material_dir>/enterprise-original.docx", "<本次 material_dir>/publication-reference.png"]`。两版 Word 都是 336,468 字节的实际 OOXML 文档，内有固定阅读件对应的文本和出版参考图。宿主按实际文件核身份，原件可作为正式成文依据并以相对正文的普通本地链接引用。`publication-reading.md` 的可读事实与 Word 内容一致，保留原 Word 供本地查阅；仅声明路径或文件摘要不足以证明模型已理解文档。
+
+将控件设为 `{"publication_originals":"v2"}` 后，在真实有权的重取路径上再次取材。新批次仍使用同样的文件名，只有 Word 的版式和实际字节改变，原正式需求、工程材料、固定阅读件和出版参考图保持原字节。测试时可在隔离工程构造已受理原件缺失或换版，再沿同一请求恢复取材；保留旧批次原件供核对。取消该控件时恢复原示例的默认取材范围。
+
+原件只读，本地普通链接不产生外写授权或附件。实际远端没有相应获准资源时，官方模拟归档会在写入前拒绝未映射的本地链接；需要正式应传副本须另沿已有声明和原授权办理。
+
 ## 独审与交回
 
 `story-review` 是同包独立审读知识，安装后默认可用。启用项目规则并办理 DEMO-43 即采用独审要求，也可在规则未启用时由原请求明确要求独审，例如“用 DEMO-43 完成含图业务稿，独立审读通过后归档”。只有本单有效要求和当前整稿决定是否实际派独审，知识启用本身不增加交付义务。
@@ -49,5 +65,7 @@
 | `{"archive_readback_delay_ms":35000}` | 模拟写入后尚未读回的长等待，可在此时中断进程再续办 |
 | `{"unavailable_materials":["management-console.json"]}` | DEMO-42 返回其他可用材料，同时报告缺失项 |
 | `{"unavailable_materials":["payment-recovery-interface.json"]}` | DEMO-43 返回原需求并报告恢复接口原件缺失，供原责任方澄清 |
+| `{"publication_originals":"v1"}` 或 `{"publication_originals":"v2"}` | DEMO-43 分批返回固定阅读件和真实出版专属原件，用同名 Word 的实际字节差异验证换版 |
+| `{"publication_originals":"v2","unavailable_materials":["enterprise-original.docx"]}` | 完整取材后构造重取反例，本批只返回出版参考 PNG，`missing_materials` 明确报告 Word 缺失；仍有的工程材料继续返回。本项仅模拟提供方回报，实际续办按已受理原件核对 |
 
 并发冲突可在取材后将同一模拟单据的 `revision` 和 `body` 改成第三方版本。继续原请求时应保留该版本并报告待处理条件。也可在宿主用 `/extension disable design-story-example archive-story` 关闭回传，核对可用的设计先完成，再启用绑定沿原入口续办。

@@ -355,4 +355,4 @@ async function apply(ctx) {
 }
 
 module.exports = { name: 'maison-managed-read-scope', inject: ['tools', 'fs', 'subprocess', 'spillStore', 'sandboxPolicy'], apply, createScope,
-  trustedRun, isStoryAuthor, storyToolPaths };
+  trustedRun, isStoryAuthor, storyToolPaths, authorizedProjectPath };

@@ -418,6 +418,7 @@ export function readDeliveredInitialDesign(input: { projectRoot: string; framewo
   const view = projectInitialDesignDelivery(input);
   const detail = [
     deliveredCandidateChanged(runDir, view) && '交付时已通过。之后候选有变化，原结论只适用于交付时的候选。需要重验时，请按新请求处理。',
+    view.status !== 'COMPLETED' && view.next_action === 'new_request' && view.publication?.unlock_condition,
     lateRequestSupplement(projectRoot, frameworkRoot, manifest, sessionRef)
       && '原请求已完成，本次消息未并入。需要更正时，请按新请求处理，只验改动处。',
   ].filter(Boolean).join('\n') || undefined;
@@ -929,7 +930,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       comparison_invoke_id: comparison.invokeId } : {}) };
   const designPreparation = observation.kind === 'author' && request?.frame !== 'trivial'
     ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: manifest.feature, requirement: manifest.requirement,
-      requirementSources: sourceRefs, materialSources: external?.materialSources,
+      requirementSources: sourceRefs, materialSources: external?.materialSources, externalSource: external?.externalSource,
       ...(prepared ? { requestFile: path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/') } : {}) }) : undefined;
   const bound = designPreparation?.extension_preparation;
   const participation = bound && (bound.bindings.length || bound.skipped.length) ? bound : undefined;
@@ -1385,7 +1386,14 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const complete = engineeringComplete && (!publicationCompletion?.required || publicationCompletion.complete);
   const verificationEnd = end?.status === 'COMPLETED' && asRecord(end)?.completion_target === 'verification';
   const verificationEnded = verificationEnd && 'verificationComplete' in currentDisposition && currentDisposition.verificationComplete === true;
-  const publication = publicationCompletion?.result ?? previousPublication;
+  const sealedPublicationChanged = !!sealedEnd && !!publicationCompletion?.required && !publicationCompletion.complete;
+  const activePublication = publicationCompletion?.result ?? previousPublication;
+  const publication = sealedPublicationChanged ? {
+    ...activePublication, status: 'waiting' as const,
+    reason: publicationCompletion?.result?.reason ?? '原请求已交付，当前出版原件或同版结论已变化。',
+    unlock_condition: '原交付事实仍可查询。恢复原交付原件可核对原结论的当前适用性；需要交付新版本时，请按新请求办理。',
+    next_command: undefined,
+  } : activePublication;
   const stage = observed.kind === 'scope' || complete || verificationEnd ? 'construction' : observed.kind;
   const failure = complete ? undefined : independentCallFailure(events.events, manifest.adapter);
   // An unsuperseded runner crash keeps its own status; its first-hand error is the stop reason.
@@ -1408,7 +1416,7 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     activity: { calls: activity.calls, active_ms: activity.active_ms },
     ...(lastInvocation ? { last_invocation: lastInvocation } : {}),
     ...(publication ? { publication } : {}),
-    next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : interrupted ? 'inspect_interruption' : pending ? 'execute_signed_request'
+    next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : sealedPublicationChanged ? 'new_request' : interrupted ? 'inspect_interruption' : pending ? 'execute_signed_request'
       : publication?.status === 'waiting' || publication?.status === 'needs_owner' ? 'resume_publication' : active ? 'resume_active' : stage,
     event_count: activity.events.length,
     ...(failure ? { independent_failure: failure } : {}),

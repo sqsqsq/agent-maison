@@ -10,6 +10,7 @@ import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
 import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
 import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
+import { externalEngineeringImageAllowed } from './design-source-acquisition';
 import type { VerifiedScopeUserControlSource } from './execution-scope';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
@@ -503,7 +504,8 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const images = resolveRequirementReferenceImages(projectRoot, userText, {
     explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
   });
-  const imageRefs = new Set(images.map(file => relative(projectRoot, file)));
+  const imageRefs = new Set(images.map(file => relative(projectRoot, file)).filter(file =>
+    externalEngineeringImageAllowed(prepared?.externalSource, refs, file)));
   for (const source_ref of [...refs, ...imageRefs]) {
     if (sources.has(source_ref) || excluded.has(source_ref.split('#', 1)[0])) continue;
     try {
