@@ -23,10 +23,10 @@ todos:
     status: completed
   - id: maison-acceptance
     content: 核本轮联验矩阵、原请求 1–4 与 M2 直接回归，完成 Maison 全量、同 ZIP 校验及 consumer lifecycle smoke，交接新候选和证据。
-    status: in_progress
+    status: completed
   - id: paired-acceptance
     content: 取得同候选及配套版本的企业适用范围、弱模型实际纠错、工程独核和适用平台联验回交，按发布口径核 golden 和未验范围。
-    status: pending
+    status: in_progress
 ---
 
 # Story 收件续办与专业校验、成文原件和工程独核知识

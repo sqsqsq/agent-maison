@@ -1,6 +1,6 @@
 # Extension · 3.1.0 现状与联验依据
 
-> 2026-12-19 初稿，2026-12-21 更新 · 对应[分支范围与演进边界](../goals/Extension_3.1.0_交付范围与演进边界.md)。起因是 DevOps 适配者提供的《给Maison作者的DevOps接入问题与能力请求》。§1 保留首轮改造前的观察。已验范围以[分批收据](3.1.0_候选与历史构建收据.md)为准。《1221-1》新增 [M1](#story-correction-check)、[M3](#publication-source-check) 和 [M4](#independent-knowledge-check) 的预期与对照，真实企业平台联验仍待完成。
+> 2026-12-19 初稿，2026-12-21 更新 · 对应[分支范围与演进边界](../goals/Extension_3.1.0_交付范围与演进边界.md)。起因是 DevOps 适配者提供的《给Maison作者的DevOps接入问题与能力请求》。§1 保留首轮改造前的观察。已验范围以[分批收据](3.1.0_候选与历史构建收据.md)为准。《1221-1》新增 [M1](#story-correction-check)、[M3](#publication-source-check) 和 [M4](#independent-knowledge-check) 的预期与对照。`e9d1441d` 的执行证据和范围见[本轮记录](Extension_3.1.0_1221-1实施与验收_724fe91b.md)，真实企业平台联验仍待完成。
 
 ## 1. 现状为何不能靠改插件解决
 
