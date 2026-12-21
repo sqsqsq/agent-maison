@@ -12,6 +12,7 @@ import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scr
 import { tryAcquireLock, releaseLock } from '../../scripts/utils/goal-run-lock';
 import { STORY_LOCAL_TOOL_TIMING } from '../../scripts/utils/design-extension-action';
 import type { WorkUnitExecutionContext } from '../../scripts/utils/goal-phase-executor';
+import { constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
 const framework = path.resolve(__dirname, '../../..');
@@ -21,6 +22,9 @@ const source = outputRoot + '/AR/source/figure.json';
 const output = outputRoot + '/AR/figures/figure.svg';
 const other = 'doc/features/other/untouched.txt';
 const original = 'doc/material/requirement.md';
+const product = 'src/title.ts';
+const dependency = 'shared/catalog/value.ts';
+const excluded = 'src/locked.ts';
 const phase = 'design-publication-author';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const renderScript = `import fs from 'node:fs'; import path from 'node:path';
@@ -55,6 +59,9 @@ function fixture(root: string, mode: 'direct' | 'goal' | 'ordinary', remainingMs
   write(root, original, 'original requirement');
   write(root, source, 'WAIT FOR RECOVERY');
   write(root, other, 'another request');
+  write(root, product, 'old title');
+  write(root, dependency, 'old value');
+  write(root, excluded, 'protected product');
   const plugin = putPlugin(root, 'story-fixture', { declaration: { bindings: {
     render: { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'render.mjs' },
     slow: { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'slow.mjs' },
@@ -87,11 +94,17 @@ function fixture(root: string, mode: 'direct' | 'goal' | 'ordinary', remainingMs
       read_paths: [original], scratch_dir: scratch,
       bindings: ['render', 'slow'].map(id => ({ id, ref: id + '.mjs', sha256: hash(fs.readFileSync(path.join(plugin, id + '.mjs'))) })),
     } }) } } };
+  const ordinary = mode === 'ordinary';
   const boundary: PhaseWriteBoundaryResolution = { projectRoot: root, feature: 'story', phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
-    protectedRoots: ['doc'], executionRole: 'author', immutableInputPaths: [requestFile, original], extensionControlRoot: 'doc/extensions',
-    domains: [outputRoot + '/AR/source', outputRoot + '/AR/figures', scratch].map(file => ({ owner: currentPhase, kind: 'artifact',
-      path: file, match: 'prefix', source: 'signed Story output' })) };
-  const snapshotOptions = { wholeProject: true, runtimeExcluded: [path.relative(root, runDir)] };
+    protectedRoots: ['doc', 'src', 'shared'], executionRole: 'author', immutableInputPaths: [requestFile, original, ...(ordinary ? [excluded] : [])],
+    extensionControlRoot: 'doc/extensions',
+    ...(ordinary ? { observeNewPaths: true, unrestrictedDelivery: { requirementsRoot: 'doc/features', currentRequirement: outputRoot },
+      excludedWritePaths: [path.relative(root, runDir), outputRoot + '/goal-runs'] } : {}),
+    domains: ordinary ? constructionAuthorDomains(root, currentPhase, ['src'], ['src'], [], 'doc/features')
+      : [outputRoot + '/AR/source', outputRoot + '/AR/figures', scratch].map(file => ({ owner: currentPhase, kind: 'artifact',
+        path: file, match: 'prefix', source: 'signed Story output' })) };
+  const snapshotOptions = { wholeProject: true, runtimeExcluded: [path.relative(root, runDir)],
+    ...(ordinary ? { includeFiles: boundary.immutableInputPaths } : {}) };
   const material = writePhaseExecutionRequestMaterial({ context, invokeId, purpose: currentPhase, issuedAt: new Date().toISOString(),
     gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: capturePhaseInvocationSnapshot(boundary, snapshotOptions),
     writeBoundary: boundary, snapshotOptions });
@@ -132,9 +145,20 @@ const ctx={tools:{guard:g=>guards.push(g),register:t=>tools.set(t.name,t)},fs:{r
 subprocess:{spawn:()=>{throw Error('arbitrary native subprocess');}},spillStore:{root},on(){},provide(){}};
 (async()=>{await scope.apply(ctx);const exec={agent:{session},signal:new AbortController().signal};
 const denied=(name,args)=>guards.some(check=>Boolean(check({...exec,name,arguments:args})));
+const product=${JSON.stringify(product)}, dependency=${JSON.stringify(dependency)}, excluded=${JSON.stringify(excluded)}, requestFile=${JSON.stringify(requestFile)};
 assert.equal(denied('write',{file_path:source}),false);
-if(mode==='ordinary'){assert.equal(denied('write',{file_path:other}),false);assert(!tools.has('story_tool'));return;}
+if(mode==='ordinary'){
+  assert.equal(denied('write',{file_path:product}),false);
+  assert.equal(denied('write',{file_path:dependency}),false);
+  assert.equal(denied('write',{file_path:excluded}),true);
+  assert.equal(denied('write',{file_path:other}),true);
+  assert.equal(denied('write',{file_path:original}),true);
+  assert.equal(denied('write',{file_path:requestFile}),true);
+  assert(!tools.has('story_tool'));return;
+}
+assert.equal(denied('write',{file_path:product}),true);assert.equal(denied('write',{file_path:dependency}),true);
 assert.equal(denied('write',{file_path:other}),true);assert.equal(denied('write',{file_path:original}),true);
+assert.equal(denied('write',{file_path:requestFile}),true);
 assert.equal(denied('read',{file_path:original}),false);assert.equal(denied('write',{file_path:path.join(path.dirname(source),'new.json')}),false);
 const tool=tools.get('story_tool');assert(tool);
 if(mode==='cancel'){
@@ -154,7 +178,7 @@ const result=await tool.execute(args,exec);assert.equal(result.status,'success',
 
 export function runAll() {
   return runUnitCasesAsync([
-    { name: 'DSH guard 的专业作者完整域、未授权写入和具名工具沿真实 CLI，普通作者原逻辑保留', run: () => inFixture('direct', async direct => {
+    { name: 'DSH guard 的专业作者完整域、具名工具和普通作者实际施工授权沿真实 CLI 核对', run: () => inFixture('direct', async direct => {
       const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'story-native-sdk-'));
       try {
         const entry = stageManagedImageSdk(sdk);
