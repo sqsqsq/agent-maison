@@ -125,6 +125,33 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the entry MUST validate the returned materialization against the current request and validate all project paths before granting source trust
 - **AND** install, inspect, or a repeated read-only design check MUST NOT trigger platform I/O or establish a business result
 
+#### Scenario: A provider supplies read-only artifacts specifically for the Story
+
+- **WHEN** the provider has materialized formal requirement items, engineering auxiliary inputs and optional publication-only originals for the same request
+- **THEN** the source action MAY return `publication_sources` as project-relative file paths in its actual materialization batch, separately from `material_sources`
+- **AND** the original request MUST retain the verified actual paths and byte digests of those originals and their actual source batch; conflicting roles or paths outside the authorized batch MUST be rejected
+- **AND** publication-only originals MUST be available to the applicable Story author, independent reader and authorized local tool inputs, and MUST contribute their actual content to publication basis and applicability
+- **AND** publication-only originals MUST NOT by themselves produce engineering source items, engineering text requirements or archive attachments; the actual engineering input roles remain effective
+
+#### Scenario: An original publication-only artifact changes after acquisition
+
+- **WHEN** the original request's accepted publication-only file is missing or has changed
+- **THEN** the coordinator MUST withhold the stale publication result and retain the actual source gap; an active direct preparation or original managed request with an applicable publication duty MAY recover through the same authorized source action
+- **AND** read-only inspection MUST NOT invoke acquisition; when no publication is due, an ordinary engineering request MUST NOT trigger a publication-only recovery
+- **AND** the new acquisition MUST account for each previously accepted publication original at its stable batch-relative location, including an original moved to an actual verified engineering role; partial or total omission or an unrelated equal-size replacement set MUST retain a concrete continuation condition and the original publication identities, including while an engineering source is being recovered
+- **AND** a required publication or source-only request MUST retain the incomplete acquisition condition; an engineering-only request with no current publication duty MAY accept verified new engineering sources needed for its recovery while retaining the prior publication identities, batch and publication gap for any subsequent publication duty
+- **AND** if new acquisition confirms the same valid engineering content, source identities and roles, the original engineering source batch and its still-applicable results MUST remain usable while the actual publication batch is updated
+- **AND** if engineering sources or roles actually change, the existing engineering rebind and verification path MUST apply
+
+#### Scenario: A local native request identifies an actual reference image
+
+- **WHEN** a native user message and current accepted corrections explicitly identify a project-local reference image according to its actual path role and the existing reference-image resolution
+- **THEN** the applicable Story basis and signed author, reader and local tool inputs MUST include the actual authorized reference file and its current digest
+- **AND** the source and write targets within the same user instruction MUST retain their own purposes; an instruction to keep the reference unchanged MUST retain its read-only role, and an output within the adopted current Story write domains MUST remain an output after file creation; an explicitly referenced input overlapping that write scope MUST retain source protection and expose the conflict
+- **AND** an existing readable reference file whose format is unsupported for native image inputs such as SVG, GIF or BMP MUST retain its actual digest as a read-only original and MUST NOT be passed as an unsupported image input; a necessary visual observation that cannot be obtained MUST be reported as missing evidence by the applicable reader
+- **AND** unrelated sibling images and paths identified as output, excluded, private or unauthorized MUST NOT obtain publication input authority
+- **AND** a required or accepted image that becomes missing MUST retain its actual gap, and replacing the authorized image at the same path MUST invalidate the applicable old publication result
+
 #### Scenario: Host policy supplies a local Story obligation
 
 - **WHEN** the host has explicitly adopted a package's `story.publication_requirement@1` script binding and the original request has verified sources and engineering scale
@@ -162,6 +189,7 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the current draft MUST include the digest of each such actual editing source; unrelated production files and temporary previews MUST NOT automatically become part of the formal draft identity
 - **AND** the coordinator MUST derive the formal local resources and archival subset from the selected declaration and actual ordinary files, including required locations and actual local references; missing required files, unauthorized writes or absent ready handback MUST NOT create a successful artifact
 - **AND** an author-supplied list or remote name MUST NOT override the adopted declaration; production-only and local-only files MUST NOT become archival attachments
+- **AND** an ordinary link to an authorized current publication source MAY refer to that read-only original; an embedded or archived deliverable resource MUST satisfy the actual adopted declaration and authorization
 
 #### Scenario: A signed Story author invokes a professional local tool
 

@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: design-story-example
-version: "1.2.1"
+version: "1.3.0"
 framework_compat: ">=3.1.0"
 description: 从本地模拟单据取材，按宿主采用的规则成文并按本单授权归档读回。
 provides:

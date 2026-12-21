@@ -74,21 +74,25 @@ function graphInput(root: string, outputRoot: string, name: string) {
       { path: svg, match: 'exact' }], scratch_dir: `${outputRoot}/scratch` };
 }
 
-/** Decode the generated RGB PNG and compare it with every visible SVG rectangle. */
-function assertSameDrawing(root: string, svg: string, png: string) {
-  const image = fs.readFileSync(path.join(root, png));
-  const vector = fs.readFileSync(path.join(root, svg), 'utf8');
+function pngPixels(image: Buffer) {
   assert(image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
-  const width = image.readUInt32BE(16);
-  const height = image.readUInt32BE(20);
-  assert(vector.includes(`width="${width}" height="${height}"`));
   const parts: Buffer[] = [];
   for (let offset = 8; offset < image.length;) {
     const length = image.readUInt32BE(offset);
     if (image.toString('ascii', offset + 4, offset + 8) === 'IDAT') parts.push(image.subarray(offset + 8, offset + 8 + length));
     offset += length + 12;
   }
-  const actual = inflateSync(Buffer.concat(parts));
+  return inflateSync(Buffer.concat(parts));
+}
+
+/** Decode the generated RGB PNG and compare it with every visible SVG rectangle. */
+function assertSameDrawing(root: string, svg: string, png: string) {
+  const image = fs.readFileSync(path.join(root, png));
+  const vector = fs.readFileSync(path.join(root, svg), 'utf8');
+  const width = image.readUInt32BE(16);
+  const height = image.readUInt32BE(20);
+  assert(vector.includes(`width="${width}" height="${height}"`));
+  const actual = pngPixels(image);
   const stride = 1 + width * 3;
   const expected = Buffer.alloc(stride * height);
   const rectangles = [...vector.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="(#[a-f0-9]{6})"\/>/g)];
@@ -102,6 +106,27 @@ function assertSameDrawing(root: string, svg: string, png: string) {
     }
   }
   assert(actual.equals(expected), 'PNG must display the same figure as the actual SVG');
+}
+
+/** The official DOCX fixtures are stored OOXML packages. Read their actual parts. */
+function storedOfficeParts(bytes: Buffer) {
+  const files = new Map<string, Buffer>();
+  let offset = 0;
+  while (bytes.readUInt32LE(offset) === 0x04034b50) {
+    assert.equal(bytes.readUInt16LE(offset + 6) & 8, 0, 'fixture part has no deferred size');
+    assert.equal(bytes.readUInt16LE(offset + 8), 0, 'fixture part is stored');
+    const size = bytes.readUInt32LE(offset + 18);
+    const nameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    const name = bytes.toString('utf8', offset + 30, offset + 30 + nameLength);
+    const start = offset + 30 + nameLength + extraLength;
+    const end = start + size;
+    assert(end <= bytes.length && !files.has(name));
+    files.set(name, bytes.subarray(start, end));
+    offset = end;
+  }
+  assert.equal(bytes.readUInt32LE(offset), 0x02014b50, 'fixture has a ZIP central directory');
+  return files;
 }
 
 async function inHost(run: (root: string) => void | Promise<void>) {
@@ -258,6 +283,105 @@ const cases = [
     assert.equal(contract.operations.retry_recovery.initiates_payment, false);
     assert.equal(contract.operations.create_payment.initiates_payment, true);
     assert(!fs.existsSync(path.join(root, simulator, 'DEMO-43.json')));
+  }) },
+  { name: '显式 DEMO-43 成文原件取材保留工程身份、真实 Word 同路径换版及未映射原件零外写', run: () => inHost(async root => {
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
+    const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
+    const { archive, storyPath } = publicationBindings(root);
+    const input = { project_root: root, plugin_id: pluginId, locator: 'DEMO-43', request_ref: 'doc/request.json',
+      blueprint_id: 'payment-recovery', component_id: 'payment-recovery', material_dir: 'doc/source/default' };
+    const simulator = 'doc/design-story-example-simulator';
+    const controls = `${simulator}/controls.json`;
+    const ordinary = await runDesignExtensionAction(root, fetch, input);
+    assert(ordinary.status === 'success');
+    assert.equal(ordinary.publication_sources, undefined);
+    assert.deepEqual(ordinary.material_sources, ['doc/source/default/payment-recovery-interface.json']);
+    assert(!fs.existsSync(path.join(root, 'doc/source/default/enterprise-original.docx')));
+
+    write(root, controls, '{"publication_originals":"v1"}');
+    const micro = await runDesignExtensionAction(root, fetch, { ...input, locator: 'DEMO-8', material_dir: 'doc/micro-source' });
+    assert(micro.status === 'success');
+    assert.deepEqual(micro.material_sources, []);
+    assert.equal(micro.publication_sources, undefined);
+
+    const firstDir = 'doc/source/batch-v1';
+    const first = await runDesignExtensionAction(root, fetch, { ...input, material_dir: firstDir });
+    assert(first.status === 'success', JSON.stringify(first));
+    const originals = ['enterprise-original.docx', 'publication-reference.png'];
+    const engineering = ['payment-recovery-interface.json', 'publication-reading.md'];
+    assert.deepEqual(first.publication_sources, originals.map(name => `${firstDir}/${name}`));
+    assert.deepEqual(first.material_sources, engineering.map(name => `${firstDir}/${name}`));
+    const firstMaterialization = readJson(root, String(first.materialization));
+    assert.deepEqual(validateRequirementSourceMaterialization(firstMaterialization, {
+      projectRoot: root, blueprintId: input.blueprint_id, componentId: input.component_id,
+    }), []);
+    assert.equal(firstMaterialization.items[0].source_ref, `${firstDir}/original-requirement.md`);
+    const read = (dir: string, name: string) => fs.readFileSync(path.join(root, dir, name));
+    const firstWord = read(firstDir, originals[0]);
+    const reference = read(firstDir, originals[1]);
+    assert(firstWord.length > 256 * 1024, 'the actual original must exceed the engineering non-image text limit');
+    const firstParts = storedOfficeParts(firstWord);
+    assert.match(firstParts.get('[Content_Types].xml')!.toString('utf8'), /wordprocessingml\.document\.main\+xml/);
+    assert.match(firstParts.get('_rels/.rels')!.toString('utf8'), /Target="word\/document\.xml"/);
+    assert.match(firstParts.get('word/_rels/document.xml.rels')!.toString('utf8'), /Target="media\/reference\.png"/);
+    assert.match(firstParts.get('word/document.xml')!.toString('utf8'), /不得再次付款/);
+    assert.match(read(firstDir, 'publication-reading.md').toString('utf8'), /不得再次付款/);
+    assert(pngPixels(firstParts.get('word/media/reference.png')!).equals(pngPixels(reference)), 'Word and publication reference are the same actual drawing');
+
+    write(root, controls, '{"publication_originals":"v2","unavailable_materials":["enterprise-original.docx"]}');
+    const incompleteDir = 'doc/source/batch-incomplete';
+    const incomplete = await runDesignExtensionAction(root, fetch, { ...input, material_dir: incompleteDir });
+    assert(incomplete.status === 'success', JSON.stringify(incomplete));
+    assert.deepEqual(incomplete.publication_sources, [`${incompleteDir}/publication-reference.png`]);
+    assert.deepEqual(incomplete.missing_materials, [{ kind: 'enterprise-original.docx', reason: '演示平台当前未返回这份出版原件。' }]);
+    assert.deepEqual(incomplete.material_sources, engineering.map(name => `${incompleteDir}/${name}`));
+    assert(!fs.existsSync(path.join(root, incompleteDir, originals[0])));
+    assert(read(incompleteDir, originals[1]).equals(reference));
+    for (const name of ['original-requirement.md', ...engineering]) assert(read(firstDir, name).equals(read(incompleteDir, name)), name);
+    assert(read(firstDir, originals[0]).equals(firstWord), 'partial refetch must not write over the earlier original');
+
+    write(root, controls, '{"publication_originals":"v2"}');
+    const secondDir = 'doc/source/batch-v2';
+    const second = await runDesignExtensionAction(root, fetch, { ...input, material_dir: secondDir });
+    assert(second.status === 'success', JSON.stringify(second));
+    assert.deepEqual(second.publication_sources, originals.map(name => `${secondDir}/${name}`));
+    assert.deepEqual(second.material_sources, engineering.map(name => `${secondDir}/${name}`));
+    assert.deepEqual(second.remote_baseline, first.remote_baseline);
+    const secondMaterialization = readJson(root, String(second.materialization));
+    const firstItem = firstMaterialization.items[0], secondItem = secondMaterialization.items[0];
+    assert.equal(secondItem.item_id, firstItem.item_id);
+    assert.equal(secondItem.source_revision, firstItem.source_revision);
+    assert.equal(secondItem.source_sha256, firstItem.source_sha256);
+    assert.deepEqual(secondItem.authority, firstItem.authority);
+    assert.equal(secondItem.source_ref, `${secondDir}/original-requirement.md`);
+    for (const name of ['original-requirement.md', ...engineering, originals[1]]) assert(read(firstDir, name).equals(read(secondDir, name)), name);
+
+    const secondWord = read(secondDir, originals[0]);
+    assert(secondWord.length > 256 * 1024);
+    assert.notEqual(hash(firstWord), hash(secondWord));
+    const secondParts = storedOfficeParts(secondWord);
+    const ignoreTopMargin = (xml: Buffer) => xml.toString('utf8').replace(/<w:pgMar w:top="\d+"/, '<w:pgMar w:top="<layout>"');
+    assert.equal(ignoreTopMargin(firstParts.get('word/document.xml')!), ignoreTopMargin(secondParts.get('word/document.xml')!));
+    assert(firstParts.get('word/media/reference.png')!.equals(secondParts.get('word/media/reference.png')!));
+    assert(read(firstDir, originals[0]).equals(firstWord), 'new batch must not replace earlier original');
+
+    const originalPaths = second.publication_sources as string[];
+    const references = originalPaths.map(file => path.posix.relative(path.posix.dirname(storyPath), file));
+    const story = `# 本地业务稿\n[Word 原件](${references[0]})\n[成文参考图](${references[1]})\n`;
+    write(root, storyPath, story);
+    const payload = { locator: input.locator, subject_id: input.blueprint_id, request_file: input.request_ref,
+      basis: { kind: 'trivial', sha256: hash(read(secondDir, 'original-requirement.md')) }, document: { path: storyPath, sha256: hash(story) },
+      attachments: [], baseline: second.remote_baseline };
+    const delivery = archiveTransport(root, payload);
+    const blocked = await runDesignExtensionAction(root, archive, delivery);
+    assert.equal(blocked.reason, 'demo_reference_unavailable');
+    const attemptedUpload = { ...payload, attachments: [{ path: originalPaths[0], remote_name: 'enterprise-original.docx', sha256: hash(secondWord) }] };
+    const declined = await runDesignExtensionAction(root, archive, archiveTransport(root, attemptedUpload));
+    assert.equal(declined.reason, 'demo_document_path_mismatch');
+    assert(!fs.existsSync(path.join(root, simulator, 'DEMO-43.json')));
+    assert(!fs.existsSync(path.join(root, delivery.receipt_path)));
+    assert(!fs.existsSync(path.join(root, simulator, 'backups')));
+    assert(read(secondDir, originals[0]).equals(secondWord));
   }) },
   { name: '经安装和实际子进程取材、归档，并恢复读回且不复写或重新采纳归档稿', run: () => inHost(async root => {
     const options = { projectRoot: root, frameworkRoot };

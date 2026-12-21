@@ -12,6 +12,8 @@
 
 原请求需要 Story 时，受管流程使用前门按真实规模、宿主选择和用户原话准备的同一交付决定。微型请求保持微型，以实际改动依据成文；真实多 CU 请求按父层统一交付。纯本地稿和归档并行要求通常在实际工程收尾核对，只有原请求确有施工先决条件时才等待首次归档读回或批准。已有 Goal 的稿件及归档等待均沿原 Goal 续接。[本单 Story 交付](project-entry.md#本单-story-交付决定)
 
+尚在办理的原 Goal 中，已采用的 Story 原件发生缺失或换版时，沿原准备入口核实本地原件或重取对应外部批次；仅供成文的缺口不影响无依赖的已授权施工。只换出版原件且工程受理来源仍有效时，保留仍适用的工程独立预期、设计和实际检查结果，当前 Story 及其相关结论随新版原件重新核对。历史 Goal 已正式完成时，保留交付时的事实；当前出版结论不再适用时只读结果会返回 `next_action: new_request`。可恢复原交付原件后核对原结论的当前适用性；用户需要重新交付新版本时发起新需求，无须反复 `--resume` 历史 run。[成文原件的指定与续办](component-design-host-adaptation.md#成文原件的指定与续办)
+
 从宿主 `framework/harness` 调用 `npx ts-node scripts/goal-runner.ts --project-root <宿主根> --feature <原请求id> --requirement-file doc/requirements/request.md --adapter <当前adapter> --dry-run` 可先看同一入口的下一步、范围与已知缺口。需求路径相对宿主根；fresh 完整交付不要求先有 feature.yaml。dry-run 不签发设计、不创建真实 run、不启动模型或子进程；确认入口后沿原授权去掉 `--dry-run` 进入同一 runtime。
 
 ### 只核验

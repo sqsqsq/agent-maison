@@ -37,7 +37,7 @@ import { executionCompletionPhases, type ExecutionScope } from './utils/executio
 import { featureFilePath } from '../config';
 import { assertGoalDeliveryCliOptions, designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, isRequestVerificationPhase, prepareDesignDeliverySource } from './utils/design-delivery-entry';
 import { CompactBlueprintOwnershipConflict } from './check-component-blueprint';
-import { prepareDesignRequestWithSource,readDesignGoalOrigin } from './utils/automatic-request';
+import { prepareDesignRequestWithSource,publicationAcquisitionRequired,readDesignGoalOrigin } from './utils/automatic-request';
 // ============================================================================
 // Goal work-unit runtime — current obligations with fenced native sessions
 // ============================================================================
@@ -2821,7 +2821,7 @@ ${handback}` : instruction,
       emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [] });
       const source = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
       let external = source;
-      if (source?.originGap) {
+      if (source?.originGap || source?.publicationMaterialGap && publicationAcquisitionRequired(source)) {
         const existingControls = activeExecutionControls;
         activeExecutionControls = this.options.executionControls;
         try {
@@ -2831,7 +2831,7 @@ ${handback}` : instruction,
       }
       const sourceWait = designSourceFrontDoorResult(projectRoot, external);
       if (sourceWait) return conclude('executor_waiting', sourceWait.reason, { run_disposition: 'WAITING',
-        run_wait_kind: external?.originGap ? 'external' : 'human' });
+        run_wait_kind: external?.originGap || external?.publicationMaterialGap ? 'external' : 'human' });
       assertExistingCompactRequestBlueprint(projectRoot, frameworkRoot, manifest, external);
       await prepareDesignPublication(publicationRequest);
       const publicationPlan = describeDesignPublication(publicationRequest);

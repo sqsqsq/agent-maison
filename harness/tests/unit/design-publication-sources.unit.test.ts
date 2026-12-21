@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { clearFrameworkConfigCache } from '../../config';
+import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
+import { designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
+import { deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { publicationOriginalIdentity, publicationReferenceCandidates } from '../../scripts/utils/publication-originals';
+import { namedRequestPaths } from '../../scripts/utils/request-intake';
+import { runUnitCasesAsync } from '../utils/unit-cases';
+
+const frameworkRoot = path.resolve(__dirname, '../../..');
+const plugin = 'design-story-example';
+const sessionId = '11111111-2222-4333-8444-555555555555';
+const userId = 'm3-publication-original';
+const name = 'publication-source-test';
+const reference = 'doc/req/a.png';
+const controls = 'doc/design-story-example-simulator/controls.json';
+
+function write(root: string, relative: string, content: string | Buffer) {
+  const filename = path.join(root, relative);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, content);
+}
+
+const rel = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
+
+async function withFixture(run: (root: string) => Promise<void>) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-sources-')));
+  const oldHome = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+  try {
+    clearFrameworkConfigCache();
+    write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: name,
+      project_profile: { name: 'generic' }, paths: { features_dir: 'doc/features' } }));
+    write(root, 'src/title.ts', 'export const title = "new";\n');
+    await run(root);
+  } finally {
+    if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
+    clearFrameworkConfigCache();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function install(root: string, customize?: (source: string) => void) {
+  let source = path.join(frameworkRoot, 'extensions', plugin);
+  if (customize) {
+    const original = source;
+    source = path.join(root, 'provider-package');
+    fs.cpSync(original, source, { recursive: true });
+    customize(source);
+  }
+  withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
+}
+
+async function prepare(root: string, userText: string, external = false, publication: 'local' | 'none' | 'unspecified' = 'local', sourceOnly = false) {
+  const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+  write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+    uuid: userId, message: { role: 'user', content: userText } }) + '\n');
+  const options = { projectRoot: root, frameworkRoot, feature: name, sessionRef: path.join(root, nativeFile) + '#' + userId };
+  const prepared = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: userId, publication,
+    ...(external ? { source: { locator: 'DEMO-43' } } : {}), ...(sourceOnly ? { source_only: true } : {}) } });
+  assert(prepared && !prepared.originGap, prepared?.originGap);
+  const request = { projectRoot: root, frameworkRoot, blueprintId: name, requestFile: rel(root, prepared.requestFile) };
+  return { prepared, request, current: () => prepareDesignRequest({ ...request, readonly: true }),
+    refresh: () => prepareDesignRequestWithSource(request) };
+}
+
+function writerControls(root: string, mode: string) {
+  write(root, 'doc/m3-acquisition-control.txt', mode);
+}
+
+// The real source action writes its authorized material and returns a result;
+// the fixture changes just its declared role or the materialization authority.
+function customizedSource(source: string) {
+  const base = path.join(source, 'scripts/fetch-source.mjs');
+  fs.renameSync(base, path.join(source, 'scripts/fetch-base.mjs'));
+  fs.writeFileSync(base, `import fs from 'node:fs';
+import path from 'node:path';
+import run from './fetch-base.mjs';
+export default async (input) => {
+  const result = await run(input);
+  if (result.status !== 'success') return result;
+  const mode = fs.readFileSync(path.join(input.project_root, 'doc/m3-acquisition-control.txt'), 'utf8');
+  if (mode === 'empty') result.publication_sources = [];
+  if (mode === 'partial') {
+    result.publication_sources = result.publication_sources.filter(file => !file.endsWith('.docx'));
+    result.missing_materials = [{kind:'enterprise-original.docx',reason:'fixture missing'}];
+  }
+  if (mode === 'rename') {
+    const old = result.publication_sources.find(file => file.endsWith('.docx'));
+    const renamed = old.replace('enterprise-original.docx', 'renamed.docx');
+    fs.renameSync(path.join(input.project_root, old), path.join(input.project_root, renamed));
+    result.publication_sources = result.publication_sources.map(file => file === old ? renamed : file);
+  }
+  if (mode === 'outside') result.publication_sources = ['doc/m3-acquisition-control.txt'];
+  if (mode === 'conflict') result.publication_sources = [result.material_sources[0]];
+  if (mode === 'failed') return {status:'waiting',reason:'fixture_retry',unlock_condition:'retry original source'};
+  if (mode === 'authority' || mode === 'engineering-empty') {
+    const file = path.join(input.project_root, result.materialization);
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.items[0].authority.owner = 'other-product-authority';
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    if (mode === 'engineering-empty') result.publication_sources = [];
+  }
+  if (mode === 'role') {
+    result.material_sources.push(result.publication_sources[1]);
+    result.publication_sources = [result.publication_sources[0]];
+  }
+  return result;
+};\n`, 'utf8');
+}
+
+export function runAll() {
+  return runUnitCasesAsync([
+    { name: 'Publication reference roles reuse explicit image discovery without neighboring, output or modification files', run: () => withFixture(async root => {
+      for (const file of [reference, 'doc/req/b.png', 'src/assets/ref.png']) write(root, file, 'image bytes');
+      const paths = (text: string, explicit_targets: string[] = []) => publicationReferenceCandidates(root, [{ text }],
+        { targets: ['src/assets/ref.png'], explicit_targets }).map(item => item.path);
+      for (const text of ['参考图：doc/req/a.png', '布局参见 doc/req/a.png', '像素级还原 doc/req/a.png']) {
+        assert.deepEqual(paths(text), [reference]);
+      }
+      for (const text of ['修改 src/title.ts 布局参见 doc/req/a.png', 'Change src/title.ts to match doc/req/a.png',
+        '只修改 src/x.ts 参考 doc/req/a.png', '参考 doc/req/a.png，但不能修改 doc/req/a.png',
+        '参考 doc/req/a.png，但无需修改 doc/req/a.png', '参考 doc/req/a.png，do not modify doc/req/a.png',
+        "参考 doc/req/a.png，don't edit doc/req/a.png"]) {
+        assert.deepEqual(paths(text), [reference], text);
+      }
+      assert.deepEqual(paths('参考图：src/assets/ref.png'), ['src/assets/ref.png']);
+      assert.deepEqual(paths('参考图：src/assets/ref.png', ['src/assets/ref.png']), []);
+      assert.deepEqual(paths('修改 doc/req/a.png'), []);
+      assert.deepEqual(paths('修改 doc/req/a.png 和 doc/req/b.png'), []);
+      assert.deepEqual(paths('只修改 doc/req/a.png and doc/req/b.png'), []);
+      assert.deepEqual(paths('只修改 doc/req/a.png'), []);
+      assert.deepEqual(paths('输出到 doc/req/a.png'), []);
+      assert.deepEqual(paths('参考 doc/req/a.png。不要参考 doc/req/a.png'), []);
+      assert.deepEqual(paths('参考 doc/req/a.png。不要修改 doc/req/a.png'), [reference]);
+      assert.deepEqual(paths('参考 ../outside.png'), []);
+      assert.deepEqual(paths('参考图：doc/req/b.png，另外参考 doc/req/a.png'), ['doc/req/b.png', reference]);
+      assert.deepEqual(publicationReferenceCandidates(root, [{ text: '参考图：doc/req/missing.png' }]), [{ path: 'doc/req/missing.png', required: false, explicitReference: true }]);
+      assert.deepEqual(publicationReferenceCandidates(root, [{ text: '参考 doc/req/missing.png' }]), [{ path: 'doc/req/missing.png', required: true, explicitReference: true }]);
+    }) },
+    { name: 'Publication originals require authorized ordinary physical files and produce current byte identities', run: () => withFixture(async root => {
+      write(root, reference, 'original');
+      const before = publicationOriginalIdentity(root, reference);
+      write(root, reference, 'changed');
+      const after = publicationOriginalIdentity(root, reference);
+      assert.equal(before.path, after.path);
+      assert.notEqual(before.sha256, after.sha256);
+      write(root, 'doc/req/credentials.png', 'fictional');
+      assert.throws(() => publicationOriginalIdentity(root, 'doc/req/credentials.png'), /可读的普通文件/);
+      assert.throws(() => publicationOriginalIdentity(root, '../outside.png'), /安全路径|\.\./);
+      fs.linkSync(path.join(root, reference), path.join(root, 'doc/req/alias.png'));
+      assert.throws(() => publicationOriginalIdentity(root, 'doc/req/alias.png'), /普通文件/);
+      assert.throws(() => publicationOriginalIdentity(root, reference), /普通文件/);
+      fs.unlinkSync(path.join(root, 'doc/req/alias.png'));
+      fs.symlinkSync(path.join(root, 'doc/req'), path.join(root, 'doc/redirect'), 'junction');
+      assert.throws(() => publicationOriginalIdentity(root, 'doc/redirect/a.png'), /普通文件/);
+    }) },
+    { name: 'Publication source admission remembers a real image and optional missing mentions remain notices', run: () => withFixture(async root => {
+      install(root);
+      write(root, reference, 'original');
+      const { request } = await prepare(root, '修改 src/title.ts 提示，按特别简单处理。参考图：doc/req/a.png。参考图：doc/req/optional.png。参考图：doc/req/diagram.svg。要求本地 Story。');
+      const valid = describeDesignPublication(request);
+      assert(valid?.bindings_ready, valid?.reason);
+      assert(valid.source_notices?.some(notice => notice.includes('optional.png')));
+      assert(valid.source_notices?.some(notice => notice.includes('diagram.svg')));
+      const stateFile = path.join(root, path.dirname(request.requestFile), 'publication.json');
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).reference_images, [publicationOriginalIdentity(root, reference)]);
+      fs.unlinkSync(path.join(root, reference));
+      const deleted = describeDesignPublication(request);
+      assert.equal(deleted?.bindings_ready, false);
+      assert.match(deleted?.reason ?? '', /doc\/req\/a\.png/);
+      await prepareDesignPublication(request);
+      assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).reference_images[0].path, reference);
+      write(root, reference, 'fixed');
+      await prepareDesignPublication(request);
+      assert(describeDesignPublication(request)?.bindings_ready);
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).reference_images, [publicationOriginalIdentity(root, reference)]);
+    }) },
+    { name: 'Existing SVG GIF BMP reference originals bind bytes without native image attachment and revalidate a changed SVG', run: () => withFixture(async root => {
+      install(root);
+      const svg = 'doc/req/flow.svg', gif = 'doc/req/flow.gif', bmp = 'doc/req/flow.bmp';
+      write(root, svg, '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>');
+      write(root, gif, Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+      const bitmap = Buffer.alloc(58);
+      bitmap.write('BM'); bitmap.writeUInt32LE(58, 2); bitmap.writeUInt32LE(54, 10);
+      bitmap.writeUInt32LE(40, 14); bitmap.writeInt32LE(1, 18); bitmap.writeInt32LE(1, 22);
+      bitmap.writeUInt16LE(1, 26); bitmap.writeUInt16LE(24, 28); bitmap.writeUInt32LE(4, 34);
+      write(root, bmp, bitmap);
+      write(root, reference, fs.readFileSync(path.join(frameworkRoot, 'extensions', plugin, 'fixtures/publication-reference.png')));
+      const { request } = await prepare(root, '按特别简单处理。修改 src/title.ts。参考 doc/req/flow.svg、doc/req/flow.gif、doc/req/flow.bmp 和 doc/req/a.png。要求本地 Story。');
+      const valid = describeDesignPublication(request);
+      assert(valid?.bindings_ready, valid?.reason);
+      const document = valid.document!;
+      let authors = 0;
+      const deliver = () => deliverDesignPublication(request, 'direct', async (instruction, guard) => {
+        authors++;
+        for (const file of [svg, gif, bmp, reference]) {
+          assert(guard.resolution.immutableInputPaths?.includes(file), file);
+          assert(guard.storyScope.sources.includes(file), file);
+        }
+        assert.deepEqual(guard.imageInputs?.map(item => item.path), [reference]);
+        assert.match(instruction, /无法观察时报告实际缺证/);
+        write(root, document, '# Story\n');
+        return { started: true, ok: true, detail: 'controlled local result', output: '{"status":"ready"}',
+          invokeId: 'author-' + authors, preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+      });
+      assert.equal((await deliver()).status, 'local');
+      assert(readPublicationCompletion(request).complete);
+      write(root, svg, '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>');
+      assert(!readPublicationCompletion(request).complete);
+      assert.equal((await deliver()).status, 'local');
+      assert(readPublicationCompletion(request).complete);
+      assert.equal(authors, 2);
+    }) },
+    { name: 'An explicitly referenced input inside selected Story output directories remains protected and cannot be signed as writable', run: () => withFixture(async root => {
+      install(root);
+      withExtensionWrite(root, frameworkRoot, () => {
+        changeExtension('disable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing' });
+        changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing-figures' });
+      });
+      const reportId = createHash('sha256').update(sessionId + '\n' + userId).digest('hex').slice(0, 16);
+      const input = `doc/reports/request/${reportId}/component-design/AR/story-src/views/inside.png`;
+      write(root, input, 'original referenced bytes');
+      const { request } = await prepare(root, `修改 src/title.ts 提示，按特别简单处理。参考图：${input}。要求本地 Story。`);
+      const stateFile = path.join(root, path.dirname(request.requestFile), 'publication.json');
+      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).reference_images, [publicationOriginalIdentity(root, input)]);
+      const result = await deliverDesignPublication(request, 'direct', async () => assert.fail('reference overlapping a write declaration must not dispatch author'));
+      assert.equal(result.status, 'waiting', JSON.stringify(result));
+      assert.match(result.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+      assert.equal(fs.readFileSync(path.join(root, input), 'utf8'), 'original referenced bytes');
+    }) },
+    { name: 'A real user prohibits modifying either of two paths including a selected Story output, so no overlapping write domain is issued', run: () => withFixture(async root => {
+      install(root);
+      withExtensionWrite(root, frameworkRoot, () => {
+        changeExtension('disable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing' });
+        changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing-figures' });
+      });
+      const reportId = createHash('sha256').update(sessionId + '\n' + userId).digest('hex').slice(0, 16);
+      const output = `doc/reports/request/${reportId}/component-design/AR/story-src/views/flow.png`;
+      write(root, reference, 'existing reference');
+      write(root, output, 'existing protected output');
+      const { request } = await prepare(root, `不要修改 ${reference} 或 ${output}。按特别简单处理。交付本地 Story。`);
+      let authorCalls = 0;
+      const result = await deliverDesignPublication(request, 'direct', async () => {
+        authorCalls++;
+        return { started: false, ok: false, detail: 'unexpected author issuance; no file was changed' };
+      });
+      assert.equal(authorCalls, 0, JSON.stringify(result));
+      assert.equal(result.status, 'waiting', JSON.stringify(result));
+      assert.match(result.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+      assert.equal(fs.readFileSync(path.join(root, output), 'utf8'), 'existing protected output');
+      for (const connector of ['或', '或者', 'or', '以及明确要求保留的']) {
+        const restrictions = namedRequestPaths(root, `不要修改 ${reference} ${connector} ${output}`);
+        assert.equal(restrictions.get(reference)?.write, 'excluded');
+        assert.equal(restrictions.get(output)?.write, 'excluded', connector);
+      }
+      for (const connector of ['或', '或者', 'or']) {
+        const paths = publicationReferenceCandidates(root, [{ text: `修改 ${reference} ${connector} ${output}` }]);
+        assert.deepEqual(paths, [], connector);
+      }
+    }) },
+    { name: 'Reacquisition rejects missing roles, out-of-batch originals and engineering-role conflicts while preserving valid engineering', run: () => withFixture(async root => {
+      install(root, customizedSource);
+      write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
+      writerControls(root, 'valid');
+      const f = await prepare(root, '开发 DEMO-43。按小型处理。要求本地 Story，不上传。', true);
+      const original = f.prepared.externalSource!;
+      const word = original.publication_sources!.find(item => item.path.endsWith('.docx'))!;
+      assert(word && fs.statSync(path.join(root, word.path)).size > 256 * 1024);
+      fs.unlinkSync(path.join(root, word.path));
+      const firstRead = f.current();
+      assert(!firstRead.originGap);
+      assert.match(firstRead.publicationMaterialGap ?? '', /enterprise-original\.docx/);
+      assert.match(describeDesignPublication(f.request)?.command ?? '', /--prepare-source/);
+      assert.match(readPublicationCompletion(f.request).result?.next_command ?? '', /--prepare-source/);
+      for (const mode of ['empty', 'partial', 'engineering-empty', 'rename', 'outside', 'conflict']) {
+        writerControls(root, mode);
+        const rejected = await f.refresh();
+        assert(!rejected.originGap, rejected.originGap);
+        assert(rejected.publicationMaterialGap, JSON.stringify(rejected.externalSource));
+        assert.equal(rejected.externalSource?.materialization, original.materialization);
+        assert.deepEqual(rejected.currentScopeItems, f.prepared.currentScopeItems);
+        assert.deepEqual(rejected.externalSource?.publication_sources, original.publication_sources);
+        assert(rejected.externalSource?.waiting?.reason);
+      }
+      write(root, controls, JSON.stringify({ publication_originals: 'v2' }));
+      writerControls(root, 'valid');
+      const restored = await f.refresh();
+      assert(!restored.publicationMaterialGap, restored.publicationMaterialGap);
+      assert.equal(restored.externalSource?.materialization, original.materialization);
+      assert.equal(restored.externalSource?.materialization_sha256, original.materialization_sha256);
+      assert.deepEqual(restored.currentScopeItems, f.prepared.currentScopeItems);
+      assert.deepEqual(restored.materialSources, f.prepared.materialSources);
+      assert(restored.externalSource?.publication_batch);
+      assert.notEqual(restored.externalSource!.publication_sources!.find(item => item.path.endsWith('.docx'))!.sha256, word.sha256);
+      const same = await f.refresh();
+      assert.deepEqual(same.externalSource, restored.externalSource);
+    }) },
+    { name: 'An engineering source failure preserves publication identities across failed and incomplete acquisition attempts', run: () => withFixture(async root => {
+      install(root, customizedSource);
+      write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
+      writerControls(root, 'valid');
+      const f = await prepare(root, '开发 DEMO-43。按小型处理。要求本地 Story，不上传。', true);
+      const original = f.prepared.externalSource!;
+      const word = original.publication_sources!.find(item => item.path.endsWith('.docx'))!;
+      fs.unlinkSync(path.join(root, word.path));
+      fs.unlinkSync(path.join(root, original.material_sources![0]));
+      writerControls(root, 'failed');
+      const failed = await f.refresh();
+      assert(failed.originGap);
+      assert.deepEqual(failed.externalSource?.publication_sources, original.publication_sources);
+      assert.deepEqual(failed.externalSource?.publication_batch, { path: original.materialization, sha256: original.materialization_content_sha256 });
+      writerControls(root, 'empty');
+      const incomplete = await f.refresh();
+      assert.match(incomplete.originGap ?? '', /此前受理的出版来源.*enterprise-original\.docx/);
+      assert.deepEqual(incomplete.externalSource?.publication_sources, original.publication_sources);
+      assert.deepEqual(incomplete.externalSource?.publication_batch, failed.externalSource?.publication_batch);
+      writerControls(root, 'valid');
+      const restored = await f.refresh();
+      assert(!restored.originGap && !restored.publicationMaterialGap);
+      assert.notEqual(restored.externalSource?.materialization, original.materialization);
+      assert.equal(restored.externalSource!.publication_sources!.length, original.publication_sources!.length);
+    }) },
+    { name: 'An exempt Story obligation does not prevent repairing a real engineering batch when the provider misses a previously acquired Word', run: () => withFixture(async root => {
+      install(root);
+      write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
+      const f = await prepare(root, '开发 DEMO-43。按小型处理。不用本地 Story，不上传。', true, 'none');
+      const original = f.prepared.externalSource!;
+      const word = original.publication_sources!.find(item => item.path.endsWith('.docx'))!;
+      fs.unlinkSync(path.join(root, word.path));
+      fs.unlinkSync(path.join(root, original.material_sources![0]));
+      write(root, controls, JSON.stringify({ publication_originals: 'v2', unavailable_materials: ['enterprise-original.docx'] }));
+      const recovered = await f.refresh();
+      assert(!recovered.originGap, recovered.originGap);
+      assert.notEqual(recovered.externalSource?.materialization, original.materialization);
+      assert.match(recovered.publicationMaterialGap ?? '', /enterprise-original\.docx/);
+      assert.deepEqual(recovered.externalSource?.publication_sources, original.publication_sources);
+      assert.deepEqual(recovered.externalSource?.publication_batch, { path: original.materialization, sha256: original.materialization_content_sha256 });
+      assert.deepEqual(readPublicationCompletion(f.request), { required: false, complete: true });
+      assert.deepEqual((await f.refresh()).externalSource, recovered.externalSource);
+      // A subsequent real publication decision restores the original obligation,
+      // and the same incomplete provider return must never complete publication.
+      const nativeFile = path.join(root, '.claude-fixture/projects/test', sessionId + '.jsonl');
+      const newUser = 'm3-requires-publication';
+      fs.appendFileSync(nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: 'user',
+        uuid: newUser, message: { role: 'user', content: `继续 ${name} 原请求，DEMO-43 现在需要本地 Story，不上传。` } }) + '\n');
+      const publish = () => prepareDesignRequestWithSource({ ...f.request,
+        sessionRef: nativeFile + '#' + userId, designIntent: { user_id: newUser, publication: 'local' } });
+      const incomplete = await publish();
+      assert(!incomplete.originGap, incomplete.originGap);
+      assert(incomplete.publicationMaterialGap);
+      assert.deepEqual(incomplete.externalSource?.publication_sources, original.publication_sources);
+      await prepareDesignPublication(f.request);
+      assert(!readPublicationCompletion(f.request).complete);
+      write(root, controls, JSON.stringify({ publication_originals: 'v2' }));
+      const complete = await publish();
+      assert(!complete.originGap && !complete.publicationMaterialGap);
+      assert.equal(complete.externalSource?.materialization, recovered.externalSource?.materialization);
+      assert.notEqual(complete.externalSource?.publication_batch?.path, original.materialization);
+    }) },
+    { name: 'A source-only request still waits for its previously accepted publication original when a re-fetch is partial', run: () => withFixture(async root => {
+      install(root);
+      write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
+      const f = await prepare(root, '只拉取 DEMO-43 的材料。', true, 'unspecified', true);
+      const original = f.prepared.externalSource!;
+      fs.unlinkSync(path.join(root, original.publication_sources!.find(item => item.path.endsWith('.docx'))!.path));
+      write(root, controls, JSON.stringify({ publication_originals: 'v2', unavailable_materials: ['enterprise-original.docx'] }));
+      const incomplete = await f.refresh();
+      assert(!incomplete.originGap);
+      assert.match(incomplete.publicationMaterialGap ?? '', /enterprise-original\.docx/);
+      assert.deepEqual(incomplete.externalSource?.publication_sources, original.publication_sources);
+      assert.equal(designSourceFrontDoorResult(root, incomplete)?.type, 'design_source_waiting');
+      assert.deepEqual(readPublicationCompletion(f.request), { required: false, complete: true });
+    }) },
+    { name: 'Real authority or material role changes rebind engineering even when original text bytes are unchanged', run: () => withFixture(async root => {
+      install(root, customizedSource);
+      write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
+      writerControls(root, 'valid');
+      const f = await prepare(root, '开发 DEMO-43。按小型处理。要求本地 Story，不上传。', true);
+      const initial = f.prepared.externalSource!;
+      const firstWord = initial.publication_sources!.find(item => item.path.endsWith('.docx'))!;
+      fs.unlinkSync(path.join(root, firstWord.path));
+      writerControls(root, 'authority');
+      const authorityChanged = await f.refresh();
+      assert(!authorityChanged.originGap && !authorityChanged.publicationMaterialGap);
+      assert.notEqual(authorityChanged.externalSource?.materialization, initial.materialization);
+      assert.equal(authorityChanged.currentScopeItems[0].source_sha256, f.prepared.currentScopeItems[0].source_sha256);
+      const manifest = JSON.parse(fs.readFileSync(path.join(root, authorityChanged.externalSource!.materialization!), 'utf8'));
+      assert.equal(manifest.items[0].authority.owner, 'other-product-authority');
+      fs.unlinkSync(path.join(root, authorityChanged.externalSource!.publication_sources!.find(item => item.path.endsWith('.docx'))!.path));
+      writerControls(root, 'role');
+      const roleChanged = await f.refresh();
+      assert(!roleChanged.originGap && !roleChanged.publicationMaterialGap);
+      assert.notEqual(roleChanged.externalSource?.materialization, authorityChanged.externalSource?.materialization);
+      assert(roleChanged.materialSources?.some(ref => ref.endsWith('publication-reference.png')));
+      assert(!roleChanged.publicationMaterialSources?.some(ref => ref.endsWith('publication-reference.png')));
+    }) },
+  ]);
+}

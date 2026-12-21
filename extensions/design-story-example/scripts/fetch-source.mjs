@@ -10,6 +10,10 @@ export default async function fetchSource({
   if (!example) return waiting('demo_ticket_missing', '请核对本次请求中的演示单号 DEMO-7、DEMO-8、DEMO-42 或 DEMO-43。');
   const { controls, ticket } = simulator(projectRoot, locator);
   if (controls.read_credential === false) return waiting('demo_read_credential_missing', '请通过宿主替身启用取材访问，再续办原请求。');
+  const publicationVersion = locator === 'DEMO-43' ? controls.publication_originals : undefined;
+  if (publicationVersion !== undefined && !['v1', 'v2'].includes(publicationVersion)) {
+    return waiting('demo_publication_originals_invalid', '请将 DEMO-43 的演示出版原件版本设为 v1 或 v2，再沿原请求继续。');
+  }
   await simulatedLatency(controls, 'fetch_delay_ms');
 
   const relative = name => path.posix.join(materialDir, name);
@@ -19,13 +23,30 @@ export default async function fetchSource({
   const observedAt = new Date().toISOString();
   const missingMaterials = [];
   const materialSources = [];
-  for (const name of example.materials) {
+  const materialNames = publicationVersion ? [...example.materials, 'publication-reading.md'] : example.materials;
+  for (const name of materialNames) {
     if (controls.unavailable_materials?.includes(name)) {
       missingMaterials.push({ kind: name, reason: '演示平台当前未返回这份辅助材料。' });
       continue;
     }
     write(name, fixture(name));
     materialSources.push(relative(name));
+  }
+
+  const publicationSources = [];
+  if (publicationVersion) {
+    const originals = [
+      ['enterprise-original.docx', publicationVersion === 'v2' ? 'enterprise-original-v2.docx' : 'enterprise-original.docx'],
+      ['publication-reference.png', 'publication-reference.png'],
+    ];
+    for (const [name, source] of originals) {
+      if (controls.unavailable_materials?.includes(name)) {
+        missingMaterials.push({ kind: name, reason: '演示平台当前未返回这份出版原件。' });
+        continue;
+      }
+      write(name, fixture(source));
+      publicationSources.push(relative(name));
+    }
   }
 
   const materialization = relative('materialization.json');
@@ -47,6 +68,7 @@ export default async function fetchSource({
   });
   return {
     status: 'success', materialization, material_sources: materialSources,
+    ...(publicationSources.length ? { publication_sources: publicationSources } : {}),
     remote_baseline: versionOf(remoteTicket(ticket, example)),
     ...(missingMaterials.length ? { missing_materials: missingMaterials } : {}),
   };
