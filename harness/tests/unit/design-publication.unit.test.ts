@@ -796,7 +796,7 @@ const cases = [
   { name: '交付判词只引用产品目录文件，查询时根文件换版仍须报告失效', run: () => signedProductDelivery('query') },
   { name: '已签发新建根文件在普通 Git 工程可引用', run: () => signedProductDelivery('positive', true, 'collect_docs.py') },
   { name: '明确交付的根测试文件按产品判定，跳过实际测试', run: () => signedProductDelivery('positive', false, 'contract.test.ts') },
-  { name: 'Story 作者和读者仅承认整对象或唯一完整尾部业务 JSON 围栏', run: () => {
+  { name: 'Story 作者和读者承认整对象与唯一完整尾部业务 JSON 围栏', run: () => {
     const authorReady = { status: 'ready', document: 'doc/features/story/AR/story.md', resources: ['doc/features/story/AR/figure.svg'] };
     const readerReady = { status: 'ready', findings: [] };
     const finding = { kind: 'counterexample', problem: '业务图示与实际依据矛盾。', evidence: ['doc/story.md'], close_condition: '核对并纠正实际图示。' };
@@ -834,6 +834,34 @@ const cases = [
     assert.equal(parsePublicationVerdict(explained({ status: 'ready', findings: [finding] }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: ['needs_owner'], findings: [finding] }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: 'needs_owner', findings: [] }), 'author'), undefined);
+  } },
+  { name: 'Story 作者和读者承认说明后唯一独立末段 JSON，不猜取紧贴散文的对象', run: () => {
+    const finding = { kind: 'counterexample', problem: '实际结果与依据矛盾。', evidence: ['doc/story.md'], close_condition: '核实实际成果。' };
+    const cases = [
+      { parse: storyReadyReply, value: { status: 'ready', document: 'doc/story.md' } },
+      { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: { status: 'ready', findings: [] } },
+      { parse: (text: string) => parsePublicationVerdict(text, 'author'), value: { status: 'needs_owner', findings: [finding] } },
+    ];
+    const explanation = '已经核对实际成果。\n\n- 核实了当前正文。\n- 查看了当前资源。';
+    for (const { parse, value } of cases) {
+      const json = JSON.stringify(value);
+      assert.deepEqual(parse(`${explanation}\n\n${json}`), value);
+      assert.deepEqual(parse(`${explanation}\n \t\n${JSON.stringify(value, null, 2)}`), value);
+      assert.deepEqual(parse(`${explanation}\r\n\r\n${json}\r\n`), value);
+      const rejected = [
+        `${explanation}\n${json}`, // A nearby explanation is not a separate final paragraph.
+        `说明 ${json}`,
+        `${explanation}\n\n${json}\n尾部说明。`,
+        `${explanation}\n\n${json}\n\n尾部说明。`,
+        `${explanation}\n\n${json.slice(0, -1)}`,
+        `${explanation}\n\n${json}\n\n${json}`,
+        `旧回报为 {"status":"waiting"}。\n\n${json}`,
+        `说明\n\n{"partial":true}\n\n${json}`,
+        `说明\n\n\`\`\`json\n${JSON.stringify({ status: 'ready' })}\n\`\`\`\n\n${json}`,
+      ];
+      for (const text of rejected) assert.equal(parse(text), undefined, text);
+    }
+    assert.equal(parsePublicationVerdict(`${explanation}\n\n{"status":"ready"}`, 'verifier'), undefined);
   } },
   { name: '原稿待责任方处理后真实撤销可选成文，历史反馈保留不再派写或归档', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const finding = { kind: 'counterexample', problem: '待查明原始业务依据。', evidence: [source], close_condition: '原责任方查明实际情况。' };
@@ -1354,11 +1382,11 @@ const cases = [
         if (changed === 'derived') assert(fs.readFileSync(path.join(root, payment.source)).equals(originalSource!));
       }
       const ready = figureReady(document);
-      const reply = changed === 'source' && writes === 2
-        ? `修正已完成并核实：\n\n- 已核对实际图源。\n- 已重新生成并查看对应实物。\n\n\`\`\`json\n${JSON.stringify(ready, null, 2)}\n\`\`\``
+      const reply = writes === 2
+        ? `修正已完成并核实：\n\n- 已核对实际图源。\n- 已重新生成并查看对应实物。\n\n${changed === 'source' ? `\`\`\`json\n${JSON.stringify(ready, null, 2)}\n\`\`\`` : JSON.stringify(ready)}`
         : ready;
       const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, reply);
-      if (changed === 'source' && writes === 2) assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+      if (writes === 2) assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
       return outcome;
     };
     const verifier: PublicationExecutor = async (_instruction, guard) => {
@@ -1372,17 +1400,17 @@ const cases = [
       if (reads === 1) {
         assert.match(actualSvg, /PAY AGAIN/);
         const verdict = { status: 'needs_owner', findings: [{ kind: 'counterexample', problem: '实际付款图再次付款，和正文禁止重复付款矛盾。', evidence: [payment.resource, document, source], close_condition: '实际引用付款图显示已扣款待恢复，禁止重复付款。' }] };
-        const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, changed === 'source'
-          ? `已核对实际图与原始依据。\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : verdict);
-        if (changed === 'source') assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+        const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard,
+          `已核对实际图与原始依据。\n\n${changed === 'source' ? `\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : JSON.stringify(verdict)}`);
+        assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
         return outcome;
       }
       assert.doesNotMatch(actualSvg, /PAY AGAIN/);
       assert.match(actualSvg, /WAIT FOR RECOVERY/);
       const verdict = { status: 'ready', findings: [] };
-      const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, changed === 'source'
-        ? `实际复验已完成，图义与当前依据一致。\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : verdict);
-      if (changed === 'source') assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
+      const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard,
+        `实际复验已完成，图义与当前依据一致。\n\n${changed === 'source' ? `\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : JSON.stringify(verdict)}`);
+      assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
       return outcome;
     };
     const result = await finish(author, verifier);
