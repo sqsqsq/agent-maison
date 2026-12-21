@@ -4476,6 +4476,7 @@ ${handback}` : instruction,
           const invocationMaterial = { ...material, ...(knowledge ? { extension_verifier_knowledge: knowledge } : {}), ...authorKnowledgeFeedback };
           const instruction = [prompt, ...comparison?.findingProblems ?? [], ...unresolvedDesignCorrectionFeedback(scopedDesignProblems, comparisonFindings),
             ...extension?.instructions ?? [], ...(knowledge ? [renderExtensionVerifierKnowledge(knowledge)] : []),
+            ...(knowledge?.bindings.some(binding => binding.enabled) ? ['已签启用的工程知识可在 evidence 中引用原件的实际行号（#Lx-Ly）、逐字内容或 JSON Pointer，作为判断依据。产品判词还需当前候选源码或受管实跑原件的实际事实；扩展清单只供定位选择及来源。'] : []),
             ...(authorKnowledgeFeedback ? [`原设计独立方给出实际工程知识差距（按原有权责编修或有据回应，原用户编号不变）：\n${JSON.stringify(authorKnowledgeFeedback)}`] : [])].join('\n\n');
           const segments: unknown[] = [prompt, ...extension?.segments ?? [], invocationMaterial];
           const resources = author ? signedExtensionResourcePaths(label, segments) : knowledge ? extensionVerifierKnowledgeFiles(knowledge) : [];

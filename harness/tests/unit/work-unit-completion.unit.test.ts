@@ -4938,6 +4938,93 @@ const correctionCases = [{
     }, [], SOURCE);
   },
 }, {
+  name: 'M4 reads only current signed engineering knowledge citations as auxiliary rule evidence beside the actual product',
+  body() {
+    room([EXPECTED], root => {
+      putPlugin(root, 'recovery-guide', { declaration: { bindings: {
+        rule: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true },
+        off: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'off.md', enabled_by_default: false },
+        other: { at: 'feature.before_phase_work@1', phase: 'testing', kind: 'knowledge', ref: 'other.md', enabled_by_default: true },
+      } }, files: { 'rule.md': '# Recovery\nFailure retains retry eligibility.\nCurrent candidate must be checked.\n',
+        'off.md': 'Disabled rule.\n', 'other.md': 'Different verifier scope.\n' } });
+      const unit = run(root, 'demo-feature', 'root-1');
+      const basis = readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), ['coding', 'review']);
+      const rule = 'doc/extensions/recovery-guide/rule.md';
+      const line = `${rule}#L2-L3`;
+      const quote = `${rule}#Failure retains retry eligibility.`;
+      const invalid = `${rule}#L99`;
+      const off = 'doc/extensions/recovery-guide/off.md#L1';
+      const other = 'doc/extensions/recovery-guide/other.md#L1';
+      const host = `${basis.host_manifest}#L1`;
+      const plugin = 'doc/extensions/recovery-guide/manifest.yaml#L1';
+      const source = 'src/index.ets#L1';
+      const request = 'doc/requirement.md#L1';
+      const alias = 'doc/extensions/recovery-guide/../recovery-guide/rule.md#L2';
+      const signedRequest = `${path.relative(root, path.join(unit.dir, 'phases/work-unit-verifier/actual-source-and-rule/request-e1.json')).replace(/\\/g, '/')}#/context/phase`;
+      const rejected = { ...proven(EXPECTED, [source, line, quote, invalid, off, other, host, plugin, request, alias, signedRequest]),
+        status: 'counterexample' as const, actual: '候选未按要求恢复。' };
+      assert(basis.bindings.some(item => item.enabled && item.path === rule && item.resource_sha256));
+      verified(unit, 'actual-source-and-rule', [rejected], [], { extension_verifier_knowledge: basis });
+      const completion = readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      const result = completion.workUnitResults[0];
+      assert.equal(result.status, 'counterexample');
+      assert.equal(completion.completionEligible, false);
+      assert.deepEqual(result.evidence, ['phases/work-unit-verifier/actual-source-and-rule/construction-output.txt', source]);
+      assert.deepEqual(result.knowledge_evidence, [line, quote]);
+      assert.match(result.actual, /已读回本次签发的工程知识依据（辅助）/);
+      assert.match(result.actual, /rule\.md#L99 未能核实：定位与签发原件不匹配/);
+      assert(result.actual.includes(`${host} 仅供查找已签选择及来源`));
+      assert(result.actual.includes(`${plugin} 仅供查找已签选择及来源`));
+      assert(!result.actual.includes(request));
+      for (const unregistered of [off, other, alias, signedRequest]) assert(result.actual.includes(unregistered));
+      assert(!result.actual.includes(`${line}。未在本次登记为工具观测`));
+    });
+  },
+}, {
+  name: 'M4 engineering knowledge alone cannot supply product facts, actual tool evidence, or close an existing source counterexample',
+  body() {
+    room([EXPECTED], root => {
+      const plugin = putPlugin(root, 'recovery-guide', { declaration: { bindings: { rule: {
+        at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true,
+      } } }, files: { 'rule.md': 'Recovery required.\n' } });
+      const source = 'src/index.ets#L1';
+      const rule = 'doc/extensions/recovery-guide/rule.md#L1';
+      const basis = () => readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), ['coding', 'review']);
+      const issue = 'same-independent-owner';
+      const onlyRule = proven(EXPECTED, [rule]);
+      const unit = run(root, 'demo-feature', 'root-1');
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      verified(unit, 'rule-only-pass', [onlyRule], [], { extension_verifier_knowledge: basis(), session: issue });
+      assert.equal(read().workUnitResults[0].status, 'missing_evidence');
+      assert.equal(read().completionEligible, false);
+      assert.deepEqual(read().workUnitResults[0].knowledge_evidence, [rule]);
+      assert(!read().workUnitResults[0].evidence.includes(rule));
+      verified(unit, 'rule-only-fail', [{ ...onlyRule, status: 'counterexample' }], [], { extension_verifier_knowledge: basis(), session: issue });
+      assert.equal(read().workUnitResults[0].status, 'missing_evidence');
+      verified(unit, 'honest-gap', [{ ...onlyRule, status: 'missing_evidence', actual: '尚缺当前候选的实际复现。' }], [], { extension_verifier_knowledge: basis(), session: issue });
+      assert.equal(read().workUnitResults[0].status, 'missing_evidence');
+      assert.match(read().workUnitResults[0].actual, /尚缺当前候选的实际复现/);
+      verified(unit, 'source-counterexample', [{ ...proven(EXPECTED, [source, rule]), status: 'counterexample' }], [],
+        { extension_verifier_knowledge: basis(), session: issue });
+      const failure = read();
+      assert.equal(failure.workUnitResults[0].status, 'counterexample');
+      assert.deepEqual(failure.workUnitResults[0].knowledge_evidence, [rule]);
+      assert.deepEqual(readWorkUnitAuthorityObservations(root, unit.feature, unit.runId, failure.workUnitResults), []);
+      write(path.join(plugin, 'rule.md'), 'Recovery required; confirm actual current candidate.\n');
+      const stale = read();
+      assert.equal(stale.knowledgeRecheckNeeded, true);
+      assert.equal(stale.candidateSha256, failure.candidateSha256);
+      assert.equal(stale.workUnitResults[0].status, 'counterexample');
+      assert.equal(stale.workUnitResults[0].knowledge_evidence, undefined);
+      assert.match(stale.workUnitResults[0].actual, /工程知识依据 .*签发知识的当前选择、版本、路径或原件摘要已变化/);
+      const claimed = { ...proven(EXPECTED, [source, rule]), new_fact: '新版工程知识增加说明，产品源码未变化。' };
+      verified(unit, 'new-rule-old-product', [claimed], [], { extension_verifier_knowledge: basis(), session: issue });
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      assert.equal(read().completionEligible, false);
+      assert.match(read().judgmentIssues?.['new-rule-old-product']?.join('\n') ?? '', /未给出能关闭现有反例的新观察/);
+    });
+  },
+}, {
   name: 'M4 keeps the actual user correction and reconfirms a concrete counterexample on the same candidate after a knowledge change',
   body() {
     room([AS_WRITTEN], root => {

@@ -142,6 +142,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **THEN** the actual verifier request SHALL identify the current shared knowledge selected for its original project, design and applicable engineering phases, including the already required and actual selected checking scope
 - **AND** that independently signed knowledge SHALL be read under the existing authority, without importing author conclusions or executing extension author actions; the original first user-expectation signing SHALL preserve its actual scope
 - **AND** the verifier SHALL consider the actual relevance of the knowledge, keep existing user commitment identity and convey concrete evidence-backed differences and closing conditions through the existing independent feedback
+- **AND** a numbered engineering verdict MAY cite a current signed selected and enabled knowledge original in `evidence` using actual lines, a verbatim locator or a JSON Pointer; the coordinator SHALL verify its current selection, provider version, signed path, digest and locator and project verified references as auxiliary `knowledge_evidence`, which MUST NOT substitute for product observations, tool executions, test results or user commitment evidence; host and plugin manifest locations and selection information provide navigation only, and unsigned originals MUST NOT establish a formal observation
 
 #### Scenario: Current knowledge invalidates a previous independent completion result
 
