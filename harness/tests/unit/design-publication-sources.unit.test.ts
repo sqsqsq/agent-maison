@@ -7,10 +7,14 @@ import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { DESIGN_PUBLICATION_AUTHOR, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
+import type { AgentInvokeOptions, HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { publicationOriginalIdentity, publicationReferenceCandidates } from '../../scripts/utils/publication-originals';
-import { namedRequestPaths } from '../../scripts/utils/request-intake';
+import { namedRequestPaths, readRequestIntake } from '../../scripts/utils/request-intake';
+import { workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
+import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -285,6 +289,104 @@ export function runAll() {
         const paths = publicationReferenceCandidates(root, [{ text: `修改 ${reference} ${connector} ${output}` }]);
         assert.deepEqual(paths, [], connector);
       }
+    }) },
+    { name: 'A same-message file exception inside Story output directories remains denied when referenced again; a genuine later user correction authorizes it', run: () => withFixture(async root => {
+      install(root);
+      withExtensionWrite(root, frameworkRoot, () => {
+        changeExtension('disable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing' });
+        changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-writing-figures' });
+      });
+      const reportId = createHash('sha256').update(sessionId + '\n' + userId).digest('hex').slice(0, 16);
+      const outputRoot = `doc/reports/request/${reportId}/component-design/AR`;
+      const palette = `${outputRoot}/story-src/figures/palette.json`;
+      const sibling = `${outputRoot}/story-src/figures/next-figure.json`;
+      const bytes = '{"theme":"existing approved palette","color":"#335577"}\n';
+      write(root, palette, bytes);
+      const settings = path.join(root, '.claude-fixture/settings.json');
+      write(root, '.claude-fixture/settings.json', '{}');
+      const text = `按特别简单处理。更新本地 Story 及其配图。不要修改 ${palette}。只修改 ${outputRoot} 并参考 ${palette} 的原有样式。交付本地 Story，不上传。`;
+      const f = await prepare(root, text);
+      assert.equal(namedRequestPaths(root, text).get(palette)?.write, 'excluded');
+      assert.equal(namedRequestPaths(root, text).get(outputRoot)?.write, 'only');
+      const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+      const originalInvoke = native.invokeAgentHeadless;
+      const signed: SessionExecutionRequest[] = [];
+      Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
+        const reference = JSON.parse(options.extraEnv?.MAISON_MANAGED_WRITE_REQUEST ?? '{}');
+        const requestBytes = fs.readFileSync(reference.path);
+        assert.equal(createHash('sha256').update(requestBytes).digest('hex'), reference.sha256);
+        const request = JSON.parse(requestBytes.toString('utf8')) as SessionExecutionRequest;
+        assert.equal(request.context.phase, DESIGN_PUBLICATION_AUTHOR);
+        signed.push(request);
+        options.beforeSpawn?.();
+        return { exitCode: 1, stdout: '', stderr: 'fixture stopped before any write or model execution', command: plan.label };
+      } });
+      try {
+        const deliver = () => deliverDirectDesignPublication(f.request, { adapter: 'claude',
+          'adapter-model': 'fixture-model', 'adapter-provider': 'anthropic', 'adapter-model-config': settings });
+        const denied = await deliver();
+        assert.equal(denied.status, 'waiting', JSON.stringify(denied));
+        assert.match(denied.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+        assert.equal(signed.length, 0, 'must not issue write authority over the explicitly protected palette');
+        assert.equal(fs.readFileSync(path.join(root, palette), 'utf8'), bytes);
+
+        const nativeFile = path.join(root, '.claude-fixture/projects/test', sessionId + '.jsonl');
+        const referenceAgain = `继续 ${userId} 原请求，仍然只修改 ${outputRoot} 并参考 ${palette} 的原有样式。`;
+        const referenceId = 'later-palette-reference';
+        fs.appendFileSync(nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: 'user',
+          uuid: referenceId, message: { role: 'user', content: referenceAgain } }) + '\n');
+        const referenced = await f.refresh();
+        assert(!referenced.originGap, referenced.originGap);
+        assert(referenced.intake?.user_messages?.some(message => message.id === referenceId && message.text === referenceAgain));
+        const stillDenied = await deliver();
+        assert.equal(stillDenied.status, 'waiting');
+        assert.match(stillDenied.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+        assert.equal(signed.length, 0, 'repeating a directory grant and a read reference is not a revocation of the file denial');
+
+        const correctionId = 'later-palette-correction';
+        const correction = `继续 ${userId} 原请求。更正此前禁写限制，现在明确允许修改 ${palette}。只修改 ${palette} 和 ${outputRoot}。`;
+        fs.appendFileSync(nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:02:00Z', type: 'user',
+          uuid: correctionId, message: { role: 'user', content: correction } }) + '\n');
+        const corrected = await f.refresh();
+        assert(!corrected.originGap, corrected.originGap);
+        assert(corrected.intake?.user_messages?.some(message => message.id === correctionId && message.text === correction));
+        assert.equal(namedRequestPaths(root, correction).get(palette)?.write, 'only');
+        const allowed = await deliver();
+        assert.equal(allowed.status, 'waiting', JSON.stringify(allowed));
+        assert.equal(signed.length, 1, JSON.stringify(allowed));
+        const issued = signed[0];
+        assert(issued.write_boundary);
+        assert.equal(workUnitWriteDisposition(issued.write_boundary, palette, issued.snapshot_options), 'allowed');
+        assert.equal(workUnitWriteDisposition(issued.write_boundary, sibling, issued.snapshot_options), 'allowed');
+        assert.equal(fs.readFileSync(path.join(root, palette), 'utf8'), bytes, 'the probe must not actually write the palette');
+      } finally { Object.assign(native, { invokeAgentHeadless: originalInvoke }); }
+    }) },
+    { name: 'Ordinary request intake keeps a same-message read-only file exception and accepts a later explicit user correction', run: () => withFixture(async root => {
+      const palette = 'src/palette.json';
+      write(root, palette, '{"theme":"original"}\n');
+      const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+      const text = `按特别简单处理。更新 src/title.ts。不要修改 ${palette}。只修改 src 并参考 ${palette} 的原有样式。`;
+      write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
+        uuid: userId, message: { role: 'user', content: text } }) + '\n');
+      const options = { projectRoot: root, frameworkRoot, sessionRef: path.join(root, nativeFile) + '#' + userId };
+      const original = readRequestIntake(options);
+      assert(original.targets.includes('src/title.ts'));
+      assert(!original.targets.includes(palette));
+      const referenceId = 'refer-palette-again';
+      fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: 'user',
+        uuid: referenceId, message: { role: 'user', content: `继续 ${userId} 原请求。仍然只修改 src 并参考 ${palette} 的配置。` } }) + '\n');
+      const referenced = readRequestIntake({ ...options, previous: original });
+      assert(referenced.user_messages?.some(message => message.id === referenceId));
+      assert(!referenced.targets.includes(palette));
+      assert(referenced.targets.includes('src/title.ts'));
+      const correction = `继续 ${userId} 原请求。更正此前限制，现在明确允许修改 ${palette}。只修改 ${palette} 和 src/title.ts。`;
+      const correctionId = 'allow-palette-later';
+      fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:02:00Z', type: 'user',
+        uuid: correctionId, message: { role: 'user', content: correction } }) + '\n');
+      const corrected = readRequestIntake({ ...options, previous: referenced });
+      assert(corrected.user_messages?.some(message => message.id === correctionId));
+      assert(corrected.targets.includes(palette));
+      assert(corrected.targets.includes('src/title.ts'));
     }) },
     { name: 'Reacquisition rejects missing roles, out-of-batch originals and engineering-role conflicts while preserving valid engineering', run: () => withFixture(async root => {
       install(root, customizedSource);
