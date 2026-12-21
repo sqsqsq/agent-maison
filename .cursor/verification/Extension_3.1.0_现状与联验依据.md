@@ -129,6 +129,36 @@
 
 若没有真实平台读回条件，注明模拟器覆盖了哪一段、真实平台还缺什么。不能用本地文件存在替代远端结果，也不因远端暂时不可用而重写已通过的本地稿。
 
+<a id="dsh-check"></a>
+
+### 2.3 DSH 个性化配置冲突与联验（2026-12-21）
+
+对应[分支修复范围](../goals/Extension_3.1.0_交付范围与演进边界.md#dsh-managed)。来源为 DevOps 的《1221-给Maison作者的受管执行配置问题》。下表 D1–D7 追加到原业务场景，专门区分环境和授权问题，不改变 01–20 的业务预期。
+
+**反馈与复核。** DevOps 在 `dd32b9a0`、DSH 0.3.0-rc.2 上观察到作者在发起模型请求前被拒。其简化导出复算在禁用新增 settings 后从一项降至零项，尚未用 Maison 完整命令重跑，独审也未实跑。此前 [rc.4 的隔离实证](Extension_3.1.0_实施与验收_3f8a6c21.md)只覆盖当时组合。修复后，Maison 分别在 rc.2、rc.4 使用隔离配置运行原生 `--dump-config`。每版 28 组均符合预期，16 组通过预检，12 组按预期拒绝。模型进程启动前已拦截，实际成文和独审待同包联验。详见[实施与验收记录](DSH受管执行配置_实施与验收_26c14b9d.md)。
+
+**实际装配。** [基础启动](../../harness/scripts/utils/agent-invoke.ts#L842)固定 `--profile headless`。[受管装配](../../harness/scripts/utils/agent-invoke.ts#L545)在[前台来源](../../harness/scripts/utils/adapter-model.ts#L110)与 headless 为同一物理文件时去除重复加载。来源不同时，在显式加载前和角色补丁后分别覆盖已知设置。作者用 [managed-author](../../agents/deepseek-harness/managed-author-patch.yaml)，读者用 [visual-readonly](../../agents/deepseek-harness/visual-readonly-patch.yaml)，[读取守卫](../../agents/deepseek-harness/managed-read-patch.yaml)仅插入一次。直接交付和 Goal 都按最终有效配置核对[冻结模型和路由](../../harness/scripts/utils/adapter-model.ts#L908)及[角色权限](../../harness/scripts/utils/adapter-model.ts#L804)。
+
+**定向覆盖。** [managed-subagent-model-patch.yaml](../../agents/deepseek-harness/managed-subagent-model-patch.yaml) 只含以下精确项。找不到该 ID 时检查最终组合。同 ID 异名不误关，仍按活动组件的实际能力和许可判断。同名异 ID 的设置未获准时保持拒绝。
+
+```yaml
+- id: subagent-model-selection-settings
+  name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+  disabled: true
+```
+
+| 编号 | 谁操作、改变什么 | 如何判断 |
+|---|---|---|
+| D1 | Maison 对照默认配置与反馈两段配置，DevOps 保留实际宿主设置 | 逐角色记录真实启动的 profile、补丁来源与顺序、有效组件 ID、实际模型和角色权限。区分同源叠加和不同前台来源。若同一设置被重复引入，修后只保留有效配置 |
+| D2 | DevOps 在联验前后各用一次普通 headless 会话 | 原 profile 内容未变，仍能按原有授权显式选择子代理模型。不能仅以配置文件未变推断功能可用 |
+| D3 | 双方以启用含图能力的本地请求启动受管作者 | 能发起模型请求、在本单写域编辑、用已签 `story_tool` 渲染并读图。跨单或改来源被拒，无通用 Shell、无平台写入 |
+| D4 | 双方用同一请求启动独立读者 | 独立会话实际查看末版图，不能写稿、调用作者写工具或修改核验对象。有符合要求的正式判词才可签收；读不到必需实物时保留缺证 |
+| D5 | Maison 核实际委派，DevOps 对照目标版本 | 获准的 spawn/fork 仅用进程内提供方，子会话不能另选模型或扩大权限。核实际执行路由、原截止和取消。十项原生工具是许可上限，必要工具按角色核可用性 |
+| D6 | Maison 在隔离副本插入未获准组件或使用不符的角色配置 | 启动前保持拒绝，沿 `provider_authorization_unsupported` 给角色、安全可披露的 ID、名称、原因和可行处置。不得回显完整配置或秘密。解除冲突后同一请求可续，原始设置未被静默改写 |
+| D7 | 双方在修复后的同 ZIP、对应插件上走真实前门与交付 | 分别核直接与 Goal 的作者和读者。按原授权得到本地成果，无重复写入。自行代写或自报“未独审”不能替代正式独审。无关宿主调用保持原行为 |
+
+**分版记录。** 对 `0.3.0-rc.2`、`0.3.0-rc.4` 分别标明实际运行方、系统平台、Maison 构建提交及 ZIP 摘要、插件版本、角色、是否启动、实际工具和最终结果。优先由 Maison 复现，缺少 rc.2 环境时由 DevOps 在原环境补核。只提供脱敏差异和必要证据位置，令牌、服务地址、完整配置及真实单据留在宿主。配置检查、角色启动、完整交付分别记已通过、失败或未验。不能以其中一个版本代替另一个。
+
 ## 3. 如何解释结果
 
 Maison 先用官方示例、模拟平台和可控作者或读者核实正反结果。DevOps 在隔离宿主安装同一受验发布件及对应插件，准备脱敏单据、规则、图文样例和获准测试目标。双方沿正常入口核对原请求、实际稿件、授权内的动作次数和先后、意见送达、读回及恢复结果。注明构建提交、ZIP 摘要与配套插件版本，区分未验、失败及已通过范围。凭据和平台敏感原件留在宿主。
