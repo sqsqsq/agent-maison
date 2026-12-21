@@ -930,7 +930,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
       comparison_invoke_id: comparison.invokeId } : {}) };
   const designPreparation = observation.kind === 'author' && request?.frame !== 'trivial'
     ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: manifest.feature, requirement: manifest.requirement,
-      requirementSources: sourceRefs, materialSources: external?.materialSources, externalSource: external?.externalSource,
+      requirementSources: sourceRefs, materialSources: external?.materialSources, externalSource: external?.externalSource, preparedRequest: prepared,
       ...(prepared ? { requestFile: path.relative(projectRoot, prepared.requestFile).split(path.sep).join('/') } : {}) }) : undefined;
   const bound = designPreparation?.extension_preparation;
   const participation = bound && (bound.bindings.length || bound.skipped.length) ? bound : undefined;

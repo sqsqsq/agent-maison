@@ -40,13 +40,13 @@ const native = require('../../scripts/utils/agent-invoke') as typeof import('../
 const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-function write(root: string, file: string, bytes: string | Buffer) {
+export function write(root: string, file: string, bytes: string | Buffer) {
   const absolute = path.resolve(root, file);
   fs.mkdirSync(path.dirname(absolute), { recursive: true });
   fs.writeFileSync(absolute, bytes);
 }
 
-function png(red: number) {
+export function png(red: number) {
   const chunk = (type: string, body: Buffer) => {
     const name = Buffer.from(type);
     const size = Buffer.alloc(4);
@@ -129,7 +129,7 @@ export default async function({project_root, input, output}) {
 
 interface FixtureOptions { external?: boolean; dsh?: boolean; archive?: boolean; goal?: boolean; none?: boolean; engineeringWord?: boolean; reference?: string; outputImage?: boolean }
 
-async function withFixture(options: FixtureOptions, run: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>) {
+export async function withFixture(options: FixtureOptions, run: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-originals-')));
   const oldClaude = process.env.CLAUDE_CONFIG_DIR, oldDsh = process.env.DSH_HOME;
   const oldInvoke = native.invokeAgentHeadless;
@@ -201,7 +201,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     pin: { adapter, value: 'writer-fixture-model', provider, source: 'user' as const, config_source: settings } };
 }
 
-type Fixture = Awaited<ReturnType<typeof prepareFixture>>;
+export type Fixture = Awaited<ReturnType<typeof prepareFixture>>;
 
 function writeCompactDesign(root: string, request: PreparedDesignRequest) {
   const items = request.currentScopeItems;
@@ -216,7 +216,7 @@ function writeCompactDesign(root: string, request: PreparedDesignRequest) {
   assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, request.requestFile) }));
 }
 
-function nativeResult(plan: HeadlessInvokePlan, options: AgentInvokeOptions, sid: string, value: object): AgentInvokeResult {
+export function nativeResult(plan: HeadlessInvokePlan, options: AgentInvokeOptions, sid: string, value: object): AgentInvokeResult {
   const rows = plan.adapterName === 'deepseek-harness' ? [{ type: 'session', sessionId: sid },
     { type: 'final', sessionId: sid, reason: { kind: 'completed' }, text: JSON.stringify(value) }]
     : [{ type: 'system', subtype: 'init', session_id: sid, model: parseAdapterModelBinding('claude', plan.modelBinding)?.value },
@@ -274,7 +274,7 @@ function toolRead(f: Fixture, options: AgentInvokeOptions, input: string, output
 
 const link = (document: string, source: string) => path.posix.relative(path.posix.dirname(document), source);
 
-async function goalSession(f: Fixture) {
+export async function goalSession(f: Fixture) {
   const options = { ...f.entry, adapter: 'claude', runId: 'story-originals-goal' };
   const { manifest, runDir } = prepareGoalModeRun({ ...options, requirement: f.userText, externalRequest: f.prepared,
     requestedResults: [`目标文件 ${target}`], adapterModelPin: f.pin });

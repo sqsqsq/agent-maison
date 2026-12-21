@@ -41,6 +41,17 @@ bindings:
     kind: action
     ref: scripts/render-story.mjs
     enabled_by_default: false
+  story-acceptance-check:
+    at: story.local_tool@1
+    kind: action
+    ref: scripts/check-story.mjs
+    enabled_by_default: false
+  story-validation:
+    at: story.validate@1
+    kind: action
+    ref: scripts/validate-story.mjs
+    enabled_by_default: false
+    validation_inputs: [rules/checks.md, scripts/check-acceptance-coverage.mjs, scripts/simulator.mjs]
   story-review:
     at: story.review@1
     kind: knowledge

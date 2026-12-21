@@ -130,7 +130,8 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `bindings.<绑定ID>.write_paths[].required` | 仅正式成果可选 | — | 本次适用声明下需要实际存在的资源。 |
 | `bindings.<绑定ID>.write_paths[].editor_source_required` | 仅正式成果可选 | — | 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 |
 | `bindings.<绑定ID>.write_paths[].remote_name` | 仅 archive 精确文件可选 | — | 归档附件的确定名称，目录项使用目录内相对路径。 |
-| `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关，Story 成文规则必须由宿主显式启用。 |
+| `bindings.<绑定ID>.validation_inputs` | 仅 story.validate@1 可选 | — | 正式专业校验实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。 |
+| `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关，Story 成文规则和正式专业校验必须由宿主显式启用。 |
 | `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。 |
 | `activation` | 可选 | — | 由提供方定义准备、显式启用和退出的步骤。 |
 | `activation.steps` | 是 | — | 启用按声明顺序运行，退出按逆序撤回。 |
@@ -163,6 +164,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `story.publication_requirement@1` | 原请求来源与实际规模已核定、决定是否交付本地业务稿之前，由宿主显式启用的规则判断本单要求。 | 项目，省略 `phase` | 原请求出版协调器（直接或受管入口） | `hook_script` |
 | `component-design.after_design_completion@1` | 原请求需要业务稿时，以微型事实或适用正式设计为依据，按实际交付依赖写作和归档。 | 项目，省略 `phase` | `knowledge_file`：受限的 Story 写作作者；`hook_script`：出版协调器仅在本单明确归档获准时调用 | `knowledge_file`、`hook_script` |
 | `story.local_tool@1` | 本单受限 Story 作者在签发写入范围和原请求截止内按需调用专业本地工具。 | 项目，省略 `phase` | 本单受管 Story 写作作者 | `hook_script` |
+| `story.validate@1` | 本单显式采用的专业校验在原生收件及身份核对后、独审或正式签收前检查当前稿件和正式依据。 | 项目，省略 `phase` | 原请求出版协调器（直接或受管入口，只读） | `hook_script` |
 | `story.review@1` | 本单需要独审时，成稿的实际正文和必要资源交给独立方核验当前版本。 | 项目，省略 `phase` | 本单独立审读者 | `knowledge_file` |
 | `harness.pre_phase@1` | 普通检查分支开始时，阶段状态写为 running 之后。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.pre_check@1` | 普通检查开始时，在 checker 及其扩展产物检查之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
@@ -203,7 +205,7 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 
 所有上述 action 的 `ref` 指向包内普通 `.mjs`，Story 知识指向包内 Markdown 文件。专用时点只能由其相应的原请求消费者调用，宿主不得覆盖到其他时点。现有 `component-design.before_discovery@1` 继续在来源与写集绑定后向设计作者提供原有知识和适用动作。
 
-脚本通过默认导出接收标准输入的 JSON 对象，可以异步返回一个 JSON 对象。脚本工作目录为插件根，runner 设置 `MAISON_EXTENSION_ROOT`。取材及归档沿宿主环境取得本次获准的平台能力。成文规则和本地专业工具仅取得运行所需的系统环境变量，例如 PATH 和系统临时目录。作为受信任的宿主包代码，成文规则只读取本次事实并返回判断，不访问平台、不改项目文件。普通宿主进程的环境变量限制与文件变化检查不构成 OS 进程隔离。stdout 由 runner 写单个结果，脚本日志、原始异常与凭据不可进入项目材料和回执。
+脚本通过默认导出接收标准输入的 JSON 对象，可以异步返回一个 JSON 对象。脚本工作目录为插件根，runner 设置 `MAISON_EXTENSION_ROOT`。取材及归档沿宿主环境取得本次获准的平台能力。成文规则、本地专业工具和正式专业校验仅取得运行所需的系统环境变量，例如 PATH 和系统临时目录。作为受信任的宿主包代码，成文规则和正式专业校验只读取本次事实并返回判断，不访问平台、不改项目文件。普通宿主进程的环境变量限制与文件变化检查不构成 OS 进程隔离。stdout 由 runner 写单个结果，脚本日志、原始异常与凭据不可进入项目材料和回执。
 
 Maison 为每次此类脚本子进程设置 30 分钟（1,800,000 毫秒）的防挂死兜底。原请求有更早的绝对截止时以该截止为准，收到取消时中止脚本。默认兜底到期时返回 `waiting`，原因为 `action_timeout`。扩展宜为每次网络请求设置独立超时，远端平台不可达或缺少所需条件时，及时返回 `waiting`、脱敏的 `reason` 和 `unlock_condition` 并退出，由 Maison 从原请求恢复。管理器在脚本执行期间保留本包资源，脚本退出后可继续清理或升级。
 
@@ -211,6 +213,7 @@ Maison 为每次此类脚本子进程设置 30 分钟（1,800,000 毫秒）的�
 |---|---|---|
 | 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, publication_sources?, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
 | 成文规则 | `project_root`、`request_file`、`subject_id`、`source?`、`scale`、`intent`、`user_messages`、`source_refs`、`material_sources`、`publication_sources?` | `{status:"success", required, review_required, reason, rule_refs}` |
+| 正式专业校验 | 下方当前稿件、来源、实际适用范围及 `scope_sha256` | `{status:"success", scope_sha256, validation}`，其中 `validation` 是当前受验对象的实际业务检查结果 |
 | 回传 | 下方归档载荷及运输字段 `operation_id`、`project_root`、`output_root`、`receipt_path`、`recover_only` | `{status:"success", receipt}`，其中 `receipt` 指向指定路径的脱敏读回回执 |
 
 除 `project_root` 外，传输中的文件路径相对宿主项目。成文规则的 `scale` 可为 `trivial`、`small`、`medium`、`complex` 或 `unknown`。`intent.publication` 分为 `unspecified`（用户未提成文）、`none`（明确不要稿）、`local`（明确要本地稿）及 `archive`（请求同单归档）；`intent` 携带当前已核控制，`user_messages` 为真实原话 `{id,text}`。`source` 在外部请求中携带已核 `plugin_id` 和 `locator`。规则返回布尔值 `required`、`review_required`，以及说明和非空 `rule_refs`。`rule_refs` 指向包内相对路径或已核宿主项目相对路径，可含定位用 `#` 片段。`required:false` 表示本单适用规则且可免交。缺少规则事实或原件时返回明确待续条件。提供方不得改变档位或用户权限。
@@ -303,6 +306,73 @@ return {
 ```
 
 作者随结果回读实际 PNG、确认图义和正文引用，必要时编辑本单获准的唯一图源并再次调用。工具调用沿原请求截止和取消处置终止，插件脚本按实际授权操作且不继承平台凭据。
+
+### 原生收件纠错与正式专业终稿校验
+
+作者交回 `ready` 后，协调器核实际正文、资源、必要编辑关系、引用及本次授权写窗。由收件检查产生的缺正文、断链、声明内缺件、缺必要编辑关系等实际可修差距，保留问题、原件位置和可核关闭条件，沿原作者的真实调用接回。无效新稿不能成为有效 `draft`。已有稿件和资源保留；原会话不能恢复时携完整问题和仍有效的原件按原授权重建同角色。程序或运输故障、来源失效、实际越权或身份冲突按各自条件处理。此前独立反例仍须按原问题核实关闭。
+
+宿主需要对当前末版正式检验专业条件时，可在同一 Story 提供方声明 `story.validate@1`。该专用本地 action 默认关闭，须经宿主显式启用具体绑定；首装不得声明默认开启。真实已采用的同单检查不能因中途停用或缺文件而自动免除，按该义务的实际续办条件处理。多个已选校验绑定须澄清唯一正式入口；包可自行组合实际检查。未采纳、其它包、免稿和只取材不引入正式校验。
+
+```yaml
+story-validation:
+  at: story.validate@1
+  kind: action
+  ref: scripts/validate-story.mjs
+  enabled_by_default: false
+  validation_inputs: [rules/checks.md, scripts/check-acceptance-coverage.mjs, scripts/simulator.mjs]
+```
+
+可选 `validation_inputs` 仅供该时点声明影响实际检查的包根相对确切文件，例如规则、共享实现；要求可读普通单链接文件，不接受目录、链接、通配或越界路径。宿主核实际路径及摘要，提供方须声明全部影响结果的包内输入；自包含脚本可以省略。作者可通过既有专业工具按需自查。正式 action 由协调器在原生收件和实际身份核验通过后、整稿独审或正式本地签收前，对当前末版执行，并在恢复、最终签收和获准外写入口核结论适用性。作者漏调自查不会取消正式检查，也不会单独作为稿件错误。
+
+下面是短设计已正式绑定适用验收编号的输入形状。实际路径相对宿主工程，`S` 表示对应文件或范围的真实 64 位 SHA-256。
+
+```js
+const input = {
+  project_root, plugin_id, request_file,
+  basis,
+  scope_sha256,
+  rule_refs: [{path: 'doc/extensions/design-story-example/rules/story-policy.md', sha256: S}],
+  validation_inputs: [
+    {path: 'doc/extensions/design-story-example/rules/checks.md', sha256: S},
+    {path: 'doc/extensions/design-story-example/scripts/check-acceptance-coverage.mjs', sha256: S},
+    {path: 'doc/extensions/design-story-example/scripts/simulator.mjs', sha256: S}
+  ],
+  sources: [{path: 'doc/req/payment.png', sha256: S}],
+  acceptance: {kind: 'bound', ids: ['AC-1', 'AC-3']},
+  document: {path: 'doc/features/demo/AR/story.md', sha256: S},
+  resources: [{path: 'doc/features/demo/AR/figures/payment.svg', sha256: S}],
+  editor_sources,
+  view_paths: [{path: 'doc/features/demo/AR/story-src/views/payment.png', sha256: S}]
+};
+```
+
+输入的 `basis`、正文、资源、编辑关系和查看位置来自本单真实出版依据及当前实物。`sources` 含仍有效的责任方答复所指的可核实证，`rule_refs` 保留原件定位片段，`view_paths` 列当前实际存在的查看件及其摘要。微型无正式蓝图编号时为 `acceptance: {kind:'none', ids:[]}`；短设计使用原 request 正式绑定的实际适用编号；完整设计或原单仅具正式来源而无单独绑定编号集合时为 `kind:'from_sources'`，提供实际正式来源和 `current_scope_items` 供项目规则确定范围。应有依据缺失与经核实确无适用项是不同的结果。
+
+正式检查的程序运输与业务结果使用不同字段。收到有效的执行回报示例：
+
+```js
+return {
+  status: 'success', scope_sha256,
+  validation: {
+    status: 'findings',
+    applicable_acceptance_ids: ['AC-1', 'AC-3'],
+    checked: ['acceptance-number-coverage'],
+    evidence_refs: [rule_refs[0].path, document.path],
+    findings: [{
+      kind: 'counterexample',
+      problem: '末版正文缺正式 AC-3',
+      evidence: [document.path, rule_refs[0].path],
+      close_condition: '正式正文实际覆盖本次适用 AC-3'
+    }]
+  }
+};
+```
+
+业务 `validation.status:'pass'` 须有当前实际适用编号、检查项、可核依据和空 `findings`。`bound` 的适用编号与正式绑定集合一致，`none` 的编号为空；`from_sources` 用非空 `scope_reason` 说明实际确定的范围及来源。确无适用检查项时允许 `checked:[]`，须返回明确 `no_applicable_reason` 和实际 `evidence_refs`，例如规则只核正式编号时本次无蓝图的微型稿确无编号适用。编号、检查项及依据列表中的值应非空并去重；引用必须是已签的实际项目相对路径或其中可核片段。外层 `scope_sha256` 关联协调器的实际受验输入；字段回显本身不证明检查完成。脚本启动成功、退出 0、无效结果或空回报均不足以正式签收。
+
+业务的实际反例随具体 finding 交原作者调查、修正及重新收件；校验只发现 `missing_evidence` 时保留待证结果，先补实际原件。混合结果保留完整专业结论，将其中的实际反例交作者，修复后继续核尚缺证据。缺资料、超时、取消、异常或无法识别的返回沿现有 runner 待续方式报告真实条件。规则或适用依据确有问题时，作者可按原 `needs_owner` 及同单处理答复交有权责任方据原件订正，随后复核。已投递且给过实际处理机会后，差距、实物及有效事实均无变化的重复交回沿原有无进展处置；等待结果保留原作者调用 ID、实际 findings 和续办条件。新的有效事实或修订允许继续。旧独立图义问题不因专业检查通过而关闭。
+
+检查动作在本单当前正式只读范围运行，不取得业务写域、平台凭据或归档权限。协调器核实际输入与结果、脚本及已声明的依赖身份和保护文件变化；修改验收对象或越权后的结果不可使用。采用身份及正式检查结果（当前作用范围、脚本和实际依赖身份及业务判定）记录于原 `publication.json.validation`，由实际收件或专业校验产生的当前机器差距、作者关联和实际处理情况记录于 `correction`，均由协调器维护。规则仅要求结果时，提供方可核实际同版的等效证据后回报正式判断；规则指定必做程序动作时须取得该动作针对当前版本的实际执行结果。仍适用的同版结论可复用，稿件、必要资源、实际依据、采用规则、脚本或已声明依赖变化时重核受影响结果。普通查询不执行校验动作。正式专业检查和独立审读各按自己的实际判断范围核对，只有全部适用条件满足且有明确同单授权才能归档。已有远端结果未知时先对账原操作，应传集合及正文不变可保留仍有效的实际读回。
 
 ### 整稿独立审读与实际问题回送
 

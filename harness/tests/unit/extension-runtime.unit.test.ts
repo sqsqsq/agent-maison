@@ -43,10 +43,11 @@ const cases: Array<{ name: string; run: () => void }> = [
           story: { at: 'component-design.after_design_completion@1', kind: 'knowledge', ref: 'story.md', document: 'AR/story.md',
             write_paths: [{ path: 'AR/figures', match: 'directory', purpose: '本地图' }] },
           tool: { at: 'story.local_tool@1', kind: 'action', ref: 'tool.mjs' },
+          validator: { at: 'story.validate@1', kind: 'action', ref: 'validate.mjs', validation_inputs: ['checks.md'] },
           reader: { at: 'story.review@1', kind: 'knowledge', ref: 'reader.md' },
         } }, files: { 'knowledge/coding.md': '# coding', 'knowledge/review.md': '# review', 'knowledge/project.md': '# project',
           'policy.mjs': 'export default () => ({status:"success"})', 'story.md': '# story', 'reader.md': '# reader',
-          'tool.mjs': 'export default () => ({status:"success"})' } });
+          'tool.mjs': 'export default () => ({status:"success"})', 'validate.mjs': 'export default () => ({status:"success"})', 'checks.md': '# checks' } });
         const bundle = loadInstanceExtensions(root);
         assert.deepStrictEqual(bundle.errors, []);
         const coding = renderExtensionPhaseInputs(bundle, 'coding', root);
@@ -54,11 +55,16 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert(coding.includes('coding.md') && !coding.includes('review.md') && !coding.includes('project.md'));
         assert(review.includes('review.md') && !review.includes('coding.md') && !review.includes('project.md'));
         assert(!coding.includes('story.md') && !coding.includes('policy.mjs') && !review.includes('reader.md') && !review.includes('tool.mjs'));
+        assert(![coding, review].some(prompt => prompt.includes('validate.mjs') || prompt.includes('checks.md')));
         assert.strictEqual(renderExtensionPhaseInputs(bundle, 'catalog', root), '');
         assert.deepStrictEqual(checkExtensionBindingProduces({ bundle, projectRoot: root, phase: 'coding', at: FEATURE_AUTHOR_AT }), []);
         const story = inspectInstanceExtensions(root, FRAMEWORK_ROOT).rows.find(row => row.bindingId === 'story');
         assert.strictEqual(story?.document, 'AR/story.md');
         assert.deepStrictEqual(story?.writePaths, [{ path: 'AR/figures', match: 'directory', purpose: '本地图', delivery: 'local' }]);
+        const validator = inspectInstanceExtensions(root, FRAMEWORK_ROOT).rows.find(row => row.bindingId === 'validator');
+        assert.strictEqual(validator?.type, 'design_action');
+        assert.strictEqual(validator.state, 'scheduled');
+        assert.deepStrictEqual(validator.validationInputs, ['checks.md']);
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },

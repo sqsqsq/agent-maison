@@ -9,8 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inflateSync } from 'node:zlib';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { validateRequirementSourceMaterialization } from '../../scripts/utils/blueprint-host-seams';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING,
-  resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
+import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING, STORY_VALIDATE_TIMING,
+  resolveDesignExtensionBindings, runDesignExtensionAction, storyValidationInputs } from '../../scripts/utils/design-extension-action';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
@@ -283,6 +283,193 @@ const cases = [
     assert.equal(contract.operations.retry_recovery.initiates_payment, false);
     assert.equal(contract.operations.create_payment.initiates_payment, true);
     assert(!fs.existsSync(path.join(root, simulator, 'DEMO-43.json')));
+  }) },
+  { name: '官方正式编号检查显式采用，漏号末稿被发现，作者试查共用真实逻辑而图义仍须独审', run: () => inHost(async root => {
+    const render = installFigures(root);
+    const options = { projectRoot: root, frameworkRoot, ability: pluginId };
+    const formal = () => resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, pluginId)[0];
+    const trial = () => resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId).find(item => item.id === 'story-acceptance-check')!;
+    assert.equal(formal().id, 'story-validation');
+    assert.equal(formal().enabled, false);
+    assert.equal(trial().enabled, false);
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', options));
+    assert.equal(formal().enabled, false, 'enabling the package must not adopt formal validation');
+    assert.equal((await runDesignExtensionAction(root, formal(), {})).reason, 'binding_unavailable');
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-validation' }));
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-acceptance-check' }));
+    const binding = formal();
+    const selfCheck = trial();
+    assert(binding.enabled && selfCheck.enabled);
+    const validationInputs = storyValidationInputs(root, binding);
+    const rulePath = 'doc/extensions/design-story-example/rules/checks.md';
+    assert.deepEqual(validationInputs.map(item => item.path).sort(), [rulePath,
+      'doc/extensions/design-story-example/scripts/check-acceptance-coverage.mjs', 'doc/extensions/design-story-example/scripts/simulator.mjs'].sort());
+    const identity = (file: string) => ({ path: file, sha256: hash(fs.readFileSync(path.join(root, file))) });
+    assert(validationInputs.every(item => identity(item.path).sha256 === item.sha256));
+    const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
+    const outputRoot = 'doc/features/payment-recovery';
+    const requestFile = `${outputRoot}/request.json`;
+    const document = `${outputRoot}/AR/story.md`;
+    const fetched = await runDesignExtensionAction(root, fetch, { project_root: root, plugin_id: pluginId, locator: 'DEMO-43',
+      blueprint_id: 'payment-recovery', component_id: 'payment-recovery', request_ref: requestFile, material_dir: 'doc/source' });
+    assert(fetched.status === 'success');
+    const ids = ['AC-1', 'AC-3'];
+    // This is an action fixture for a formally bound short-design subset.
+    write(root, requestFile, JSON.stringify({ intake_context: { policy: { selected: 'small' } }, blueprint: { acceptance_ids: ids } }));
+    const finalFiles: ReturnType<typeof graphPaths>[] = [];
+    for (const [name, steps] of [['payment', ['PAID', 'PAY AGAIN', 'DONE']], ['exception', ['TIMEOUT', 'LOOK UP ORIGINAL']], ['state', ['PAID', 'PENDING']]] as const) {
+      const graph = graphPaths(outputRoot, name);
+      write(root, graph.sourcePath, JSON.stringify({ steps }));
+      const result = await runDesignExtensionAction(root, render, graphInput(root, outputRoot, name));
+      assert(result.status === 'success', JSON.stringify(result));
+      finalFiles.push(graph);
+    }
+    const body = '# 支付恢复\n- AC-1：已扣款等待恢复。\n- AC-3：查询原交易后补写。\n![付款](figures/payment.svg)\n![异常](figures/exception.svg)\n';
+    write(root, document, body);
+    const scratch = `${outputRoot}/scratch`;
+    const report = `${scratch}/acceptance-check.json`;
+    const selfInput = { project_root: root, request_file: requestFile, document, output_root: outputRoot,
+      scratch_dir: scratch, input: [requestFile, document], output: [report] };
+    const self = await runDesignExtensionAction(root, selfCheck, selfInput);
+    assert(self.status === 'success', JSON.stringify(self));
+    assert.deepEqual(self.outputs, [report]);
+    const checked = readJson(root, report);
+    assert.equal(checked.kind, 'story-acceptance-self-check');
+    assert.equal(checked.status, 'pass');
+    assert.deepEqual(checked.applicable_acceptance_ids, ids);
+    assert.equal(checked.document_sha256, hash(body));
+    assert.deepEqual(checked.checked, ['acceptance-number-coverage']);
+    assert.equal((await runDesignExtensionAction(root, selfCheck, { ...selfInput, output: [requestFile] })).reason, 'demo_self_check_unavailable');
+
+    const payload = () => ({ project_root: root, plugin_id: pluginId, request_file: requestFile,
+      basis: { kind: 'compact', sha256: hash('short design') }, rule_refs: [], validation_inputs: validationInputs,
+      sources: [identity('doc/source/original-requirement.md'), identity('doc/source/payment-recovery-interface.json')],
+      acceptance: { kind: 'bound', ids }, document: identity(document), resources: finalFiles.map(item => identity(item.svg)),
+      editor_sources: finalFiles.map(item => ({ resource: item.svg, source: item.sourcePath, sha256: identity(item.sourcePath).sha256 })),
+      view_paths: finalFiles.map(item => identity(item.png)) });
+    const signed = () => { const value = payload(); return { ...value, scope_sha256: hash(stableStringify(value)) }; };
+    const invoke = (input: ReturnType<typeof signed>) => runDesignExtensionAction(root, binding, input, {
+      expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedValidationInputs: validationInputs,
+    });
+    const previous = signed();
+    // The writer had genuinely checked the document before dropping an actual
+    // bound ID. A prefix match and a hidden comment cannot satisfy the rule.
+    const omitted = body.replace('AC-3：查询原交易后补写。', 'AC-30：查询原交易后补写。\n<!-- AC-3 -->');
+    write(root, document, omitted);
+    assert.equal((await invoke(previous)).reason, 'demo_validation_input_unavailable');
+    const latest = signed();
+    const result = await invoke(latest);
+    assert(result.status === 'success', JSON.stringify(result));
+    assert.equal(result.scope_sha256, latest.scope_sha256);
+    assert.notEqual(result.scope_sha256, previous.scope_sha256);
+    assert.deepEqual(result.validation, { status: 'findings', applicable_acceptance_ids: ids,
+      checked: ['acceptance-number-coverage'], evidence_refs: [document, rulePath], findings: [{ kind: 'counterexample',
+        problem: '末版正文缺正式 AC-3', evidence: [document, rulePath], close_condition: '正式正文实际覆盖本次适用 AC-3' }] });
+    assert.equal(readJson(root, report).document_sha256, hash(body), 'the old self-check still describes the former draft');
+
+    const corrected = omitted.replace('AC-30：', '`AC-3`：').replace('\n<!-- AC-3 -->', '');
+    write(root, document, corrected);
+    const current = signed();
+    const receipt = await invoke(current);
+    assert(receipt.status === 'success', JSON.stringify(receipt));
+    assert.deepEqual(receipt.validation, { status: 'pass', applicable_acceptance_ids: ids,
+      checked: ['acceptance-number-coverage'], evidence_refs: [document, rulePath], findings: [] });
+    assert.equal(receipt.scope_sha256, current.scope_sha256);
+    assert.deepEqual(signed(), current, 'formal checker must not alter its actual objects');
+    assert.match(fs.readFileSync(path.join(root, finalFiles[0].svg), 'utf8'), /PAY AGAIN/, 'a number-coverage pass is not a business diagram verdict');
+    assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
+
+    // The actual formal action checks a visible marker, not a link destination
+    // or its hidden reference identity. Keep ordinary displayed links valid.
+    const numberless = body.replace('- AC-3：查询原交易后补写。\n', '');
+    const linkCases = [
+      ['[查看说明][detail]\n\n[detail]: https://example.org/AC-3', 'findings'],
+      ['[查看说明][AC-3]\n\n[AC-3]: https://example.org/detail', 'findings'],
+      ['[查看说明][detail]\n\n[detail]: <https://example.org/page> "文档 AC-3"', 'findings'],
+      ['[查看说明][detail]\n\n[detail]:\n  https://example.org/AC-3', 'findings'],
+      ['[查看说明](https://example.org/AC-3)', 'findings'],
+      ['[查看说明](https://example.org/(guide)/AC-3)', 'findings'],
+      ['[查看付款图](figures/payment.svg#AC-3)', 'findings'],
+      ['[查看付款图][detail]\n\n[detail]: figures/payment.svg#AC-3', 'findings'],
+      ['<a href="https://example.org/AC-3">查看说明</a>', 'findings'],
+      ['[AC-3：查看说明][detail]\n\n[detail]: https://example.org/page', 'pass'],
+      ['[AC-3][]\n\n[AC-3]: https://example.org/page', 'pass'],
+      ['[AC-3]\n\n[AC-3]: https://example.org/page', 'pass'],
+      ['[AC-3：查看付款图](figures/payment.svg)', 'pass'],
+      ['<a href="https://example.org/page">AC-3：查看说明</a>', 'pass'],
+      ['`AC-3`：正常验收标记。', 'pass'],
+      ['`[查看说明][AC-3]`\n\n[AC-3]: https://example.org/page', 'pass'],
+      ['```text\n[detail]: https://example.org/AC-3\n```', 'pass'],
+      ['[查看说明](https://example.org/page "`AC-3`")', 'findings'],
+      ['[查看说明][AC-3]', 'pass'],
+      ['[AC-3]: 正常 业务 标记', 'pass'],
+    ] as const;
+    for (const [text, expected] of linkCases) {
+      write(root, document, numberless + '\n' + text + '\n');
+      const input = signed();
+      const response = await invoke(input);
+      assert(response.status === 'success', JSON.stringify(response));
+      const validation = response.validation as { status: string; findings: { problem: string }[] };
+      assert.equal(validation.status, expected, text);
+      assert.deepEqual(validation.findings.map(finding => finding.problem), expected === 'pass' ? [] : ['末版正文缺正式 AC-3'], text);
+      assert.deepEqual(signed(), input, 'formal checker must not alter a linked draft');
+    }
+    write(root, document, corrected);
+    const directReport = `${scratch}/direct-check.json`;
+    const direct = JSON.parse(execFileSync(process.execPath, [selfCheck.absPath!, '--request-file', requestFile, '--document', document,
+      '--scratch-dir', scratch, '--output', directReport], { cwd: root, encoding: 'utf8' }));
+    assert.deepEqual(direct.outputs, [directReport]);
+    assert.equal(readJson(root, directReport).document_sha256, hash(corrected));
+    assert.deepEqual(readJson(root, directReport).checked, ['acceptance-number-coverage']);
+  }) },
+  { name: '官方正式检查区分微型确无编号、真实外部适用范围与缺少范围依据', run: () => inHost(async root => {
+    const options = { projectRoot: root, frameworkRoot, ability: pluginId };
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-validation' }));
+    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, pluginId);
+    const validationInputs = storyValidationInputs(root, binding);
+    const rulePath = 'doc/extensions/design-story-example/rules/checks.md';
+    const identity = (file: string) => ({ path: file, sha256: hash(fs.readFileSync(path.join(root, file))) });
+    const requestFile = 'doc/request.json', document = 'doc/feature/AR/story.md';
+    const call = (value: object) => runDesignExtensionAction(root, binding, { project_root: root, plugin_id: pluginId, request_file: requestFile,
+      validation_inputs: validationInputs, rule_refs: [], resources: [], editor_sources: [], sources: [], ...value,
+      document: identity(document), scope_sha256: hash(stableStringify([value, identity(document)])) },
+    { expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedValidationInputs: validationInputs });
+    write(root, requestFile, JSON.stringify({ intake_context: { policy: { selected: 'trivial' } } }));
+    write(root, document, '# 微型说明\n现有提示修正一字。\n');
+    const micro = await call({ basis: { kind: 'trivial', sha256: hash('micro facts') }, acceptance: { kind: 'none', ids: [] } });
+    assert(micro.status === 'success');
+    assert.deepEqual(micro.validation, { status: 'pass', applicable_acceptance_ids: [], checked: [],
+      evidence_refs: [document, rulePath, requestFile], findings: [], no_applicable_reason: '本次微型请求无正式设计编号，本规则只检查正式适用编号。' });
+    const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
+    const grab = (locator: string, material_dir: string) => runDesignExtensionAction(root, fetch, { project_root: root, plugin_id: pluginId,
+      locator, blueprint_id: 'demo', component_id: 'demo', request_ref: requestFile, material_dir });
+    const fetched = await grab('DEMO-42', 'doc/full-source');
+    assert(fetched.status === 'success');
+    const sourceItems = readJson(root, String(fetched.materialization)).items;
+    const original = 'doc/full-source/original-requirement.md';
+    const sourceInput = { basis: { kind: 'full', sha256: hash('formal full scope') }, acceptance: { kind: 'from_sources', ids: [] },
+      sources: [identity(original)], current_scope_items: sourceItems };
+    const firstThree = '# 申请恢复\nAC-DEMO-42-ROLLBACK\nAC-DEMO-42-RECOVERY\nAC-DEMO-42-METRIC\n';
+    write(root, document, firstThree);
+    const missing = await call(sourceInput);
+    assert(missing.status === 'success', JSON.stringify(missing));
+    const actual = missing.validation as { status: string; applicable_acceptance_ids: string[]; scope_reason: string; evidence_refs: string[];
+      findings: { problem: string }[] };
+    assert.equal(actual.status, 'findings');
+    assert.deepEqual(actual.applicable_acceptance_ids, ['AC-DEMO-42-ROLLBACK', 'AC-DEMO-42-RECOVERY', 'AC-DEMO-42-METRIC', 'AC-DEMO-42-CLEANUP']);
+    assert(actual.scope_reason.includes(original) && actual.evidence_refs.includes(original));
+    assert.deepEqual(actual.findings.map(finding => finding.problem), ['末版正文缺正式 AC-DEMO-42-CLEANUP']);
+    write(root, document, firstThree + 'AC-DEMO-42-CLEANUP\n');
+    const full = await call(sourceInput);
+    assert(full.status === 'success', JSON.stringify(full));
+    assert.equal((full.validation as { status: string }).status, 'pass');
+    assert.equal((await call({ ...sourceInput, sources: [] })).reason, 'demo_validation_scope_unresolved');
+    const unnumbered = await grab('DEMO-43', 'doc/unknown-scope');
+    assert(unnumbered.status === 'success');
+    assert.equal((await call({ ...sourceInput, sources: [identity('doc/unknown-scope/original-requirement.md')],
+      current_scope_items: readJson(root, String(unnumbered.materialization)).items })).reason, 'demo_validation_scope_unresolved');
+    assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
   }) },
   { name: '显式 DEMO-43 成文原件取材保留工程身份、真实 Word 同路径换版及未映射原件零外写', run: () => inHost(async root => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
@@ -853,6 +1040,73 @@ const cases = [
 
     put(returnScript, false);
     assert.equal((await runDesignExtensionAction(root, binding, {})).reason, 'binding_unavailable');
+  }) },
+  { name: 'Story 正式动作底层运输按实际脚本及声明依赖身份重新核对', run: () => inHost(async root => {
+    const script = [
+      'import { readFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'export default input => ({ status: "success", scope_sha256: input.scope_sha256,',
+      '  observed: readFileSync(join(input.project_root, input.validation_inputs[0].path), "utf8") });',
+    ].join('\n');
+    const checker = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
+    const pack = putPlugin(root, 'sample', { declaration: { bindings: { validator: checker } },
+      selection: { bindings: { validator: true } }, files: { 'validate.mjs': script, 'rules/checks.md': '# ready' } });
+    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'sample');
+    const dependencies = storyValidationInputs(root, binding);
+    assert.deepEqual(dependencies, [{ path: 'doc/extensions/sample/rules/checks.md', sha256: hash('# ready') }]);
+    const input = { project_root: root, scope_sha256: hash('scope'), validation_inputs: dependencies };
+    const options = { expectedSha256: hash(script), expectedValidationInputs: dependencies };
+    assert.deepEqual(await runDesignExtensionAction(root, binding, input, options), {
+      status: 'success', scope_sha256: input.scope_sha256, observed: '# ready',
+    });
+    write(pack, 'rules/checks.md', '# changed');
+    assert.equal((await runDesignExtensionAction(root, binding, input, options)).reason, 'binding_unavailable');
+    const current = storyValidationInputs(root, binding);
+    assert.deepEqual(current, [{ path: dependencies[0].path, sha256: hash('# changed') }]);
+    assert.deepEqual(await runDesignExtensionAction(root, binding, { ...input, validation_inputs: current }, {
+      ...options, expectedValidationInputs: current,
+    }), { status: 'success', scope_sha256: input.scope_sha256, observed: '# changed' });
+    write(pack, 'validate.mjs', script + '\n');
+    assert.equal((await runDesignExtensionAction(root, binding, input, { ...options, expectedValidationInputs: current })).reason, 'binding_unavailable');
+    fs.unlinkSync(path.join(pack, 'rules/checks.md'));
+    assert.throws(() => storyValidationInputs(root, binding), /validation_inputs/);
+    assert.equal(resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'sample')[0].enabled, false);
+  }) },
+  { name: 'Story 正式动作在途期间保留本包依赖，按实际取消、超时与硬截止完成回收', run: () => inHost(async root => {
+    write(root, 'provider/manifest.yaml', [
+      'schema_version: "2.0"', 'kind: plugin', 'name: validator', 'version: "1"', 'bindings:',
+      '  check:', '    at: ' + STORY_VALIDATE_TIMING, '    kind: action', '    ref: check.mjs', '    enabled_by_default: false',
+      '    validation_inputs: [rule.md]',
+    ].join('\n'));
+    const script = 'export default async () => { await new Promise(resolve => setTimeout(resolve, 10_000)); return { status:"success" }; };';
+    write(root, 'provider/check.mjs', script);
+    write(root, 'provider/rule.md', '# validator rule');
+    const manage = (action: 'install' | 'disable' | 'enable' | 'uninstall', binding?: string) =>
+      withExtensionWrite(root, frameworkRoot, () => changeExtension(action, { projectRoot: root, frameworkRoot,
+        ability: 'validator', source: action === 'install' ? path.join(root, 'provider') : undefined, binding }));
+    manage('install');
+    manage('enable', 'check');
+    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'validator');
+    const validation_inputs = storyValidationInputs(root, binding);
+    const options = { expectedSha256: hash(script), expectedValidationInputs: validation_inputs };
+    const abort = new AbortController();
+    const active = runDesignExtensionAction(root, binding, { validation_inputs }, { ...options, signal: abort.signal });
+    try {
+      assert.equal(manage('disable', 'check').outcomes[0].state, 'pending');
+      assert.equal(manage('uninstall').outcomes[0].state, 'pending');
+      assert(fs.existsSync(path.join(root, 'doc/extensions/validator/rule.md')));
+    } finally {
+      abort.abort();
+      await active;
+    }
+    assert.equal((await active).reason, 'action_cancelled');
+    manage('enable');
+    manage('enable', 'check');
+    assert.equal((await runDesignExtensionAction(root, binding, { validation_inputs }, { ...options, timeoutMs: 100 })).reason, 'action_timeout');
+    const deadline = new Date(Date.now() + 300).toISOString();
+    assert.equal((await runDesignExtensionAction(root, binding, { validation_inputs }, { ...options, deadline })).reason, 'request_deadline');
+    assert.equal(manage('uninstall').outcomes[0].state, 'uninstalled');
+    assert(!fs.existsSync(path.join(root, 'doc/extensions/validator/rule.md')));
   }) },
 ];
 

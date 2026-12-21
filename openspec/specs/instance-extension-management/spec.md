@@ -173,7 +173,7 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 
 - **WHEN** the effective original-request decision requires a Story and its actual trivial, compact or full basis is available
 - **THEN** `component-design.after_design_completion@1` knowledge MUST provide the Story writing guide and declare the `document` path relative to the request's resolved output root
-- **AND** the local document MUST be deliverable without an archive action or platform credentials; the selected writing knowledge and any applicable resource and independent-review requirements govern local acceptance
+- **AND** the local document MUST be deliverable without an archive action or platform credentials; the selected writing knowledge and any applicable resource, professional-validation and independent-review requirements govern local acceptance
 - **AND** only the coordinator MAY invoke the selected package's `.mjs` action for authorized archival after verifying the handoff, original request and target baseline
 - **AND** the archive action and receipt MUST carry the actual request and basis, using `trivial`, `compact` or `full`. A trivial basis has no fabricated design revision or acceptance identifier
 - **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting archival success; activation and script exit alone MUST NOT count as delivery
@@ -199,10 +199,38 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the tool MUST NOT receive archival authorization or inherit platform credentials; unrelated bindings and other roles MUST NOT gain this writing capability
 - **AND** the host-trusted package script and its output observations MUST remain distinguishable from a model's actual inspection of the resulting image
 
+#### Scenario: The actual Story handback contains a repairable collection discrepancy
+
+- **WHEN** a verified actual Story author handback is ready but collection of its current document, formal resources, references or required editing relationships reveals a concrete repairable discrepancy
+- **THEN** the original publication coordinator MUST keep actual work and deliver the concrete finding, original invocation identity, evidence and closing condition to the original authorized author without accepting an invalid new draft
+- **AND** the actual author task MUST be continued using its applicable original native identity or an authorized reconstruction, including when the initial handback has no prior valid draft
+- **AND** missing inputs, transport failures, actual unauthorized writes, inconsistent identities or unstable reception MUST retain their actual condition; they MUST NOT be presented as confirmed writing defects
+- **AND** actual first-handback discrepancies uncovered before feedback was saved MUST remain recoverable from verified current invocation evidence, without accepting unverified output
+- **AND** unchanged repeated findings after actual delivery and opportunity to process them SHALL use the original no-progress behavior; new relevant facts or corrected artifacts SHALL permit continued work within the original deadline, cancellation and authorization
+
+#### Scenario: A host explicitly adopts a formal professional Story validator
+
+- **WHEN** the selected original-request Story provider has an explicitly adopted `story.validate@1` action and collection and identity checks have accepted the current draft
+- **THEN** the coordinator MUST use the unique applicable selected validation binding before applicable independent review, local acceptance or authorized new archival writing
+- **AND** the binding MUST default to disabled and MUST NOT be activated by install, an unrelated package or a source-only or no-Story request; an already adopted requirement that becomes unavailable MUST retain its specific continuation condition
+- **AND** the action input MUST use the coordinator-verified current basis, source and formal resource identities, applicable acceptance scope, actual rule references and any declared package-relative `validation_inputs`, not the author's assertion of coverage
+- **AND** the action MUST return actual transport status separately from a structured `validation` verdict for the current `scope_sha256`; an empty, malformed or unrelated return, execution failure, cancellation or missing required input MUST NOT create a professional pass
+- **AND** the verdict MUST establish actual checked items and evidence for the applicable acceptance range, distinguish bound numbers and no design numbers from scope requiring determination from the actual sources, and explain a genuinely inapplicable check with the actual supporting evidence
+- **AND** a concrete professional counterexample MUST be delivered to the actual Story author; missing-evidence findings MUST remain available and unresolved until the necessary observation is obtained; an evidence-supported challenge to the rule or applicable original source SHALL follow the existing original-owner response and re-evaluation path
+
+#### Scenario: A signed Story validator's result is used at final acceptance
+
+- **WHEN** an adopted professional validation runs or its result is considered for current acceptance or archival
+- **THEN** the action MUST use the original deadline, cancellation and applicable identity, with no publication write or platform authority; the coordinator MUST reject results of a validator that mutates protected inputs or violates the applicable write boundary
+- **AND** the result MUST remain bound to the actual current draft, required sources, applicable rules, selected binding, script and declared dependencies; a relevant change invalidates that result, while an unaffected independent judgment remains subject to its actual review scope
+- **AND** a result-only requirement MAY accept equivalent actual same-version evidence through the formal validator; a requirement for a particular action MUST obtain evidence of that actual action on the current version
+- **AND** a passing professional result MUST NOT itself close an independent counterexample or satisfy independent business judgment; the original acceptance and archival conditions retain their full effect
+- **AND** read-only inspection and unchanged valid results MUST NOT invoke duplicate work or create additional remote writes; existing unknown archival operations retain their original recovery path
+
 #### Scenario: The original request requires independent review of the current Story
 
 - **WHEN** the accepted user or adopted project rule requires review of an applicable Story and its actual document and necessary resources are ready
-- **THEN** the framework MUST issue the independent, read-only `design-publication-verifier` role for the current whole Story, supplying the original sources and effective corrections, applicable basis, actual document and required resources and source relationships, and applicable `story.review@1` knowledge
+- **THEN** after any applicable professional validation has been satisfied, the framework MUST issue the independent, read-only `design-publication-verifier` role for the current whole Story, supplying the original sources and effective corrections, applicable basis, actual document and required resources and source relationships, and applicable `story.review@1` knowledge
 - **AND** the selected package MUST provide a uniquely applicable enabled review-knowledge binding when required; missing or ambiguous required knowledge MUST retain the actual continuation condition
 - **AND** the actual independent role and invocation result MUST be verified, preserving its read-only scope and actual provider identity separate from the author
 - **AND** the result MUST distinguish a ready whole-story judgment, concrete counterexamples and missing necessary observations; a mixed result carries both kinds of findings with their original references and closing conditions

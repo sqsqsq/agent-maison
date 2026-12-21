@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { applyInstanceExtensions, DESIGN_PUBLICATION_TIMING, loadInstanceExtensions, readExtensionTimings,
-  STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING } from '../../extension-loader';
+  STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING, STORY_VALIDATE_TIMING } from '../../extension-loader';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { checkExtensionManifest } from '../../scripts/utils/extension-runtime';
 import { buildAgentsTemplateVars } from '../../scripts/utils/template-renderer';
@@ -222,6 +222,42 @@ const cases: { name: string; run(root: string): void }[] = [
     ]);
     assert.deepEqual(valid[0].writePaths, [source, { ...local, delivery: 'local' }, upload, { ...localWithSource, delivery: 'local' }]);
     assert(valid.every(row => row.hookEvent === undefined && row.phase === undefined));
+  } },
+  { name: 'Story 正式校验仅允许显式项目动作、确切包内依赖文件及原时点', run(root) {
+    const validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validator.mjs', validation_inputs: ['rules/checks.md', 'lib/check.mjs'] };
+    const bad = {
+      auto: { ...validator, enabled_by_default: true },
+      phase: { ...validator, phase: 'coding' },
+      knowledge: { ...validator, kind: 'knowledge', ref: 'rules/checks.md' },
+      format: { ...validator, ref: 'rules/checks.md' },
+      document: { ...validator, document: 'AR/story.md' },
+      writing: { ...validator, at: STORY_LOCAL_TOOL_TIMING },
+      scalar: { ...validator, validation_inputs: 'rules/checks.md' },
+      number: { ...validator, validation_inputs: [42] },
+      missing: { ...validator, validation_inputs: ['rules/missing.md'] },
+      directory: { ...validator, validation_inputs: ['rules'] },
+      escape: { ...validator, validation_inputs: ['../outside.md'] },
+      absolute: { ...validator, validation_inputs: [path.resolve(root, 'absolute.md')] },
+      glob: { ...validator, validation_inputs: ['rules/*.md'] },
+      linked: { ...validator, validation_inputs: ['rules/hard.md'] },
+      linked_dir: { ...validator, validation_inputs: ['alias/checks.md'] },
+      from: { ...validator },
+      to: { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'validator.mjs' },
+    };
+    const plugin = putPlugin(root, 'story', { declaration: { bindings: {
+      valid: validator, standalone: { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validator.mjs' }, ...bad,
+    } }, selection: { binding_overrides: { from: { at: 'harness.pre_phase@1', phase: 'coding' }, to: { at: STORY_VALIDATE_TIMING } } },
+    files: { 'validator.mjs': 'export default () => ({status:"success"})', 'rules/checks.md': '# checks', 'rules/linked.md': '# linked',
+      'lib/check.mjs': 'export const value = 1;' } });
+    fs.linkSync(path.join(plugin, 'rules/linked.md'), path.join(plugin, 'rules/hard.md'));
+    fs.symlinkSync(path.join(plugin, 'rules'), path.join(plugin, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+    const bundle = loadInstanceExtensions(root);
+    for (const id of Object.keys(bad)) assert(bundle.bindings.find(row => row.id === id)?.issue, id);
+    const valid = bundle.bindings.filter(row => row.enabled);
+    assert.deepEqual(valid.map(row => [row.id, row.resource, row.validationInputs]), [
+      ['valid', 'hook_script', ['rules/checks.md', 'lib/check.mjs']], ['standalone', 'hook_script', undefined],
+    ]);
+    assert(valid.every(row => row.phase === undefined && row.hookEvent === undefined));
   } },
   { name: '项目入口静态索引消费已登记的随仓知识，并标识插件', run(root) {
     putPlugin(root, 'index', { declaration: { bindings: { guide, shared: { at: projectEntry, kind: 'knowledge', ref: 'knowledge/shared.md', summary: '共享说明' } } },

@@ -382,7 +382,7 @@ async function main(): Promise<void> {
       const result = prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId, lookupOnly, requestFile: preparedRequest ?? requestFile,
         requirement: original?.intake?.user.text ?? (typeof request?.requested_result === 'string' ? request.requested_result : undefined),
         requirementSources: [...original?.sourceRefs ?? [], ...requirementSources],
-        materialSources: [...original?.materialSources ?? [], ...argumentList(args['material-source']) ?? []], externalSource: original?.externalSource,
+        materialSources: [...original?.materialSources ?? [], ...argumentList(args['material-source']) ?? []], externalSource: original?.externalSource, preparedRequest: original,
         skipActions: argumentList(args['skip-extension-action']) });
       const boundMaterial = original?.externalSource ? { component_id: original.componentId, request_scope_items: original.currentScopeItems,
         formal_requirement_items: original.formalRequirementItems } : undefined;

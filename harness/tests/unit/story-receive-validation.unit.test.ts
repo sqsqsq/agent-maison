@@ -1,0 +1,527 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as YAML from 'yaml';
+import type { AgentInvokeOptions, HeadlessInvokePlan, AgentInvokeResult } from '../../scripts/utils/agent-invoke';
+import { parseAdapterModelBinding } from '../../scripts/utils/adapter-model';
+import { readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
+import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
+import { projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
+import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
+import { runUnitCasesAsync } from '../utils/unit-cases';
+import { withFixture, write, png, nativeResult, goalSession, type Fixture } from './story-publication-originals.unit.test';
+
+const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+const authorSid = 'receive-author';
+const readerSid = 'receive-independent-reader';
+const ready = { status: 'ready' };
+const accepted = { status: 'ready', findings: [] };
+const missingLink = 'figures/flow.png';
+const badStory = '# 收款恢复\n![付款恢复图](figures/flow.png)\n';
+const body = (f: Fixture) => fs.readFileSync(path.join(f.root, f.document), 'utf8');
+const imagePath = (f: Fixture) => path.posix.join(path.posix.dirname(f.document), missingLink);
+const plugin = 'design-story-example';
+const rule = 'rules/m1-receive.json';
+const validator = 'story-validation';
+const script = 'scripts/validate-m1-receive.mjs';
+const marker = '核对：仅查原交易';
+const independentProblem = '恢复图仍指向第二次付款';
+const independentClose = '恢复图显示只查询原交易，不会再次扣款';
+const rulePath = 'doc/extensions/' + plugin + '/' + rule;
+
+interface ValidatorRule {
+  marker?: string;
+  outcome?: 'missing' | 'write';
+}
+
+// The installed fixture action reads and hashes actual signed file identities.
+// Its returned checked marker identifies the rule and source bytes it saw.
+const validatorScript = `import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+export default function(input) {
+  const {project_root, scope_sha256, request_file, basis, acceptance, document, resources,
+    editor_sources, sources, validation_inputs} = input;
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const bytes = ref => {
+    const content = fs.readFileSync(path.join(project_root, ref.path));
+    assert.equal(hash(content), ref.sha256, ref.path);
+    return content;
+  };
+  assert.equal(input.plugin_id, 'design-story-example');
+  assert.match(scope_sha256, /^[a-f0-9]{64}$/);
+  assert(sources.some(ref => ref.path === request_file));
+  const ruleRef = validation_inputs.find(ref => ref.path === 'doc/extensions/design-story-example/rules/m1-receive.json');
+  assert(ruleRef);
+  const ruleBytes = bytes(ruleRef);
+  const policy = JSON.parse(ruleBytes);
+  const sourceHashes = [...sources, ...resources].map(ref => hash(bytes(ref)));
+  for (const ref of editor_sources) bytes({path:ref.source.split('#')[0],sha256:ref.sha256});
+  const text = bytes(document).toString('utf8');
+  if (basis.kind === 'trivial') assert.deepEqual(acceptance, {kind:'none',ids:[]});
+  else {
+    assert.equal(basis.kind, 'compact');
+    assert.deepEqual(acceptance, {kind:'bound',ids:['AC-1']});
+  }
+  if (policy.outcome === 'missing') return {status:'waiting',reason:'fixture_evidence_missing',
+    unlock_condition:'由项目检查方恢复实际所需材料后重试'};
+  if (policy.outcome === 'write') fs.writeFileSync(path.join(project_root, document.path), text + '\\n未经授权写正文\\n');
+  const checked = [];
+  const findings = [];
+  const required = [...acceptance.ids, ...(policy.marker ? [policy.marker] : [])];
+  if (required.length) checked.push('final-coverage-' + hash(ruleBytes), ...new Set(sourceHashes));
+  for (const value of required) if (!text.includes(value)) findings.push({kind:'counterexample',
+    problem:'末版正文缺正式项 ' + value, evidence:[document.path,ruleRef.path],
+    close_condition:'当前正文实际写入 ' + value});
+  return {status:'success',scope_sha256,validation:{status:findings.length?'findings':'pass',
+    applicable_acceptance_ids:acceptance.ids,checked,evidence_refs:[request_file,ruleRef.path,document.path],
+    findings,...(!checked.length?{no_applicable_reason:'本单无蓝图编号，采用规则仅核正式编号'}:{})}};
+}`;
+
+function upgradeProvider(f: Fixture, ruleValue: ValidatorRule, version = '1.99.1', imageOutput = false) {
+  const source = path.join(f.root, 'fixture-validator-package');
+  const installed = path.join(f.root, 'doc/extensions', plugin);
+  fs.cpSync(installed, source, { recursive: true });
+  const manifest = YAML.parse(fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8'));
+  manifest.version = version;
+  manifest.bindings[validator] = { at: 'story.validate@1', kind: 'action', ref: script,
+    enabled_by_default: false, validation_inputs: [rule] };
+  if (imageOutput) manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory',
+    purpose: '本单正式配图', delivery: 'local' }];
+  write(source, 'manifest.yaml', YAML.stringify(manifest));
+  write(source, script, validatorScript);
+  write(source, rule, JSON.stringify(ruleValue));
+  const options = { projectRoot: f.root, frameworkRoot: f.request.frameworkRoot };
+  withExtensionWrite(f.root, options.frameworkRoot, () => changeExtension('install', { ...options, source }));
+  fs.rmSync(source, { recursive: true, force: true });
+}
+
+function setValidation(f: Fixture, enabled: boolean) {
+  withExtensionWrite(f.root, f.request.frameworkRoot, () => changeExtension(enabled ? 'enable' : 'disable', {
+    projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, ability: plugin, binding: validator,
+  }));
+}
+
+function installValidation(f: Fixture, ruleValue: ValidatorRule, enabled = true, imageOutput = false) {
+  upgradeProvider(f, ruleValue, '1.99.1', imageOutput);
+  if (enabled) setValidation(f, true);
+}
+
+const hashFile = (f: Fixture, relative: string) => createHash('sha256').update(fs.readFileSync(path.join(f.root, relative))).digest('hex');
+
+function assertFormalPass(f: Fixture, ref?: string) {
+  const result = f.state().validation?.result;
+  assert.equal(result?.validation?.status, 'pass', JSON.stringify(result));
+  if (ref) assert(result.validation.checked.some((check: string) => check.includes(hashFile(f, ref))), JSON.stringify(result));
+}
+
+type ControlledRole = (issued: SessionExecutionRequest, options: AgentInvokeOptions, plan: HeadlessInvokePlan, call: number) =>
+  object | Promise<object>;
+
+type Rebuild = { nativeFailure: AgentInvokeResult };
+
+function controlDirect(f: Fixture, author: ControlledRole, reader: ControlledRole) {
+  const calls = { author: 0, reader: 0 };
+  const deadline = new Date(Date.now() + 120_000).toISOString();
+  const request = { ...f.request, deadline };
+  Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, cwd: string, options: AgentInvokeOptions) => {
+    assert.equal(cwd, f.root);
+    const ref = JSON.parse(options.extraEnv?.MAISON_MANAGED_WRITE_REQUEST ?? '{}');
+    const issued = JSON.parse(fs.readFileSync(ref.path, 'utf8')) as SessionExecutionRequest;
+    assert.equal(issued.context.user_deadline_at, deadline);
+    assert.equal(options.userDeadlineAt, deadline);
+    assert.equal(issued.context.feature, request.blueprintId);
+    options.beforeSpawn?.();
+    if (options.executionRole === 'verifier') {
+      assert.equal(issued.write_boundary?.executionRole, 'verifier');
+      assert.deepEqual(issued.write_boundary?.domains, []);
+      assert.equal(options.readonlyInvocation, true);
+      assert.notEqual(options.providerSessionId, authorSid);
+      assert.notEqual(options.providerSessionId, authorSid + '-rebuilt');
+      const result = await reader(issued, options, plan, ++calls.reader);
+      return nativeResult(plan, options, readerSid, result);
+    }
+    assert.equal(issued.context.phase, 'design-publication-author');
+    assert.equal(issued.write_boundary?.executionRole, 'author');
+    assert.equal(parseAdapterModelBinding('claude', plan.modelBinding)?.value, 'writer-fixture-model');
+    const result = await author(issued, options, plan, ++calls.author);
+    if ('nativeFailure' in result) return (result as Rebuild).nativeFailure;
+    return nativeResult(plan, options, calls.author > 2 && !options.providerSessionId ? authorSid + '-rebuilt' : authorSid, result);
+  } });
+  const deliver = () => deliverDirectDesignPublication(request, f.argv);
+  return { calls, request, deliver };
+}
+
+function assertCorrection(issued: SessionExecutionRequest, location: string) {
+  const instruction = issued.context.instruction ?? '';
+  assert(instruction.includes(location), instruction);
+  assert.match(instruction, /close_condition/);
+}
+
+function assertMachineCorrection(f: Fixture, issued: SessionExecutionRequest, source: 'collector' | 'validator', location: string) {
+  assertCorrection(issued, location);
+  const correction = f.state().correction;
+  assert.equal(correction?.source, source);
+  const finding = correction.findings.find((item: { problem: string; evidence: string[] }) => item.problem.includes(location)
+    || item.evidence.some(ref => ref.includes(location)));
+  assert(finding?.close_condition, JSON.stringify(correction));
+  assert(issued.context.instruction?.includes(JSON.stringify(correction.findings)));
+}
+
+async function continueDirect(controlled: ReturnType<typeof controlDirect>) {
+  let result = await controlled.deliver();
+  if (result.status === 'waiting') result = await controlled.deliver();
+  return result;
+}
+
+export function runAll() {
+  return runUnitCasesAsync([
+    ...[false, true].map(rebuild => ({ name: rebuild
+      ? 'M1-03 direct first collection correction survives an actual native session-not-found and rebuild'
+      : 'M1-01 direct first ready with a missing image reaches the original author with the actual retained draft before review', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, {}, false, true);
+        const controlled = controlDirect(f, (issued, options, plan, call) => {
+          if (call === 1) {
+            assert.equal(options.providerSessionId, undefined);
+            write(f.root, f.document, badStory);
+          } else {
+            assert.equal(options.providerSessionId, call === 2 ? authorSid : undefined);
+            assertMachineCorrection(f, issued, 'collector', missingLink);
+            assert.equal(body(f), badStory);
+            assert(!f.state().draft, 'failed first collection must not mint an accepted draft');
+            assert.equal(controlled.calls.reader, 0);
+            assert(!readPublicationCompletion(controlled.request).complete);
+            if (rebuild && call === 2) return { nativeFailure: { exitCode: 1, stdout: '', stderr: 'fixture original session unavailable',
+              command: plan.label, nativeSessionRebuildReason: 'provider_session_not_found' } };
+            assert.equal(call, rebuild ? 3 : 2);
+            write(f.root, imagePath(f), png(130));
+          }
+          return ready;
+        }, () => {
+          assert.equal(controlled.calls.author, rebuild ? 3 : 2);
+          assert.equal(body(f), badStory);
+          assert(fs.existsSync(path.join(f.root, imagePath(f))));
+          return accepted;
+        });
+        const result = await continueDirect(controlled);
+        assert.equal(result.status, 'local', JSON.stringify(result));
+        assert.deepEqual(controlled.calls, { author: rebuild ? 3 : 2, reader: 1 });
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert(!fs.existsSync(f.ticket));
+        assert.equal((await controlled.deliver()).status, 'local');
+        assert.deepEqual(controlled.calls, { author: rebuild ? 3 : 2, reader: 1 });
+      }) })),
+    { name: 'M1-12 unchanged first ready receives a correction once, waits without empty redispatch, and resumes on new real evidence', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, {}, false, true);
+        const controlled = controlDirect(f, (issued, options, _, call) => {
+          if (call === 1) write(f.root, f.document, badStory);
+          else {
+            assert.equal(options.providerSessionId, authorSid);
+            assertMachineCorrection(f, issued, 'collector', missingLink);
+            assert.equal(body(f), badStory);
+            assert(!f.state().draft);
+          }
+          assert(call <= 3, 'unchanged rejected draft must not cause an unbounded author loop');
+          return ready;
+        }, () => {
+          assert.equal(controlled.calls.author, 3);
+          assert(fs.existsSync(path.join(f.root, imagePath(f))));
+          return accepted;
+        });
+        const stopped = await continueDirect(controlled);
+        assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
+        assert.match(stopped.reason ?? '', /no_progress_guard/);
+        assert(JSON.stringify(stopped).includes(missingLink));
+        assert(stopped.unlock_condition);
+        assert.deepEqual(controlled.calls, { author: 2, reader: 0 });
+        assert(!f.state().draft);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        write(f.root, 'fixture-unrelated.cache', 'changed outside the Story scope');
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert.equal((await controlled.deliver()).status, 'waiting');
+        assert.deepEqual(controlled.calls, { author: 2, reader: 0 });
+        write(f.root, imagePath(f), png(150));
+        const completed = await continueDirect(controlled);
+        assert.equal(completed.status, 'local', JSON.stringify(completed));
+        assert.deepEqual(controlled.calls, { author: 3, reader: 1 });
+        assert(readPublicationCompletion(controlled.request).complete);
+      }) },
+    { name: 'M1-04,05,06,07,15 actual Goal session hands back native and professional differences and completes the same short design', run: () =>
+      withFixture({ external: true, goal: true, outputImage: true, reference: '参考图：doc/req/a.png' }, async f => {
+        installValidation(f, {});
+        const { manifest, events, run, submit } = await goalSession(f);
+        let directCalls = 0;
+        Object.assign(native, { invokeAgentHeadless: async () => { directCalls++; assert.fail('attended Goal must not dispatch a direct model'); } });
+        const additionalFigure = path.posix.join(path.posix.dirname(f.document), 'figures/extra.png');
+        const engineeringSources = () => independentRequestSources(f.root, manifest);
+        const originalSources = engineeringSources();
+        const verifyEngineeringInputs = () => {
+          assert(!engineeringSources().some(source => source.source_ref === imagePath(f) || source.source_ref === additionalFigure),
+            'declared Story output must never appear as an engineering source, even before generation');
+          assert(engineeringSources().some(source => source.source_ref === 'doc/req/a.png' && !source.missing));
+          assert.deepEqual(engineeringSources(), originalSources);
+        };
+        verifyEngineeringInputs();
+        const actualSource = originalSources.find(source => source.source_ref.endsWith('/original-requirement.md'));
+        assert(actualSource);
+        const expected = { source_ref: actualSource.source_ref, initial_state: '已申请但客户端响应超时',
+          action: '恢复原申请', expected_result: '只查询原请求 ID 并显示权威结果', close_condition: '不发起第二次创建' };
+        let next = await run();
+        next = await submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [expected], interpretations: [] });
+        next = await submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [] });
+        const phases = () => events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase);
+        const writer = 'design-publication-author';
+        const verifier = 'design-publication-verifier';
+        const resumedAuthor = (issued: SessionExecutionRequest) => {
+          assert.equal(issued.context.runId, manifest.run_id);
+          assert.equal(issued.context.provider_session_id, 'fixture-' + writer);
+          assert.equal(issued.write_boundary?.executionRole, 'author');
+          assert(issued.write_boundary?.domains?.some(domain => domain.path === f.document));
+        };
+        next = await submit(next, writer, ready, () => write(f.root, f.document, badStory));
+        assert(!f.state().draft);
+        assert(!phases().includes(verifier));
+        const routed = await deliverDirectDesignPublication(f.request, f.argv);
+        assert(routed.next_command?.includes(manifest.run_id));
+        assert.equal(directCalls, 0);
+        next = await submit(next, writer, ready, issued => {
+          resumedAuthor(issued);
+          assertMachineCorrection(f, issued, 'collector', missingLink);
+          assert.equal(body(f), badStory);
+          write(f.root, imagePath(f), png(140));
+          write(f.root, additionalFigure, png(60));
+        });
+        verifyEngineeringInputs();
+        assert(!phases().includes(verifier), 'last draft still lacks the formally bound AC-1');
+        assert(!projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete);
+        const previousScope = f.state().validation.result.scope_sha256;
+        next = await submit(next, writer, ready, issued => {
+          resumedAuthor(issued);
+          assertMachineCorrection(f, issued, 'validator', '末版正文缺正式项 AC-1');
+          assert(!body(f).includes('AC-1'));
+          write(f.root, imagePath(f), png(70));
+          write(f.root, f.document, badStory + '\n![补充图](figures/extra.png)\nAC-1 最近使用状态。\n');
+        });
+        next = await submit(next, verifier, accepted, issued => {
+          assert.equal(issued.context.provider_session_id, undefined);
+          assert.equal(issued.write_boundary?.executionRole, 'verifier');
+          assert.deepEqual(issued.write_boundary?.domains, []);
+          assertFormalPass(f, imagePath(f));
+          assertFormalPass(f, additionalFigure);
+          assertFormalPass(f, 'doc/req/a.png');
+          assert.notEqual(f.state().validation.result.scope_sha256, previousScope);
+          assert.deepEqual(fs.readFileSync(path.join(f.root, imagePath(f))), png(70));
+          assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === imagePath(f)));
+          assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === additionalFigure));
+          assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === 'doc/req/a.png'));
+          assert(body(f).includes('AC-1'));
+        });
+        verifyEngineeringInputs();
+        const current = f.current();
+        const prepared = prepareDesignExtensions({ ...f.request, requirement: current.intake?.user.text,
+          preparedRequest: current, requirementSources: current.sourceRefs, materialSources: current.materialSources,
+          externalSource: current.externalSource }).extension_preparation;
+        assert(prepared);
+        assert(prepared.reference_images.includes('doc/req/a.png'));
+        assert(!prepared.reference_images.includes(imagePath(f)) && !prepared.reference_images.includes(additionalFigure));
+        assert.equal((next.result as { status?: string })?.status, 'completed', JSON.stringify(next));
+        const complete = () => projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete;
+        assert(complete());
+        assert.equal(directCalls, 0);
+        assert.equal(phases().filter(phase => phase === writer).length, 3);
+        assert.equal(phases().filter(phase => phase === verifier).length, 1);
+        assert.equal(phases().filter(phase => phase === REQUEST_EXPECTATIONS_PHASE).length, 1);
+        assert.equal(phases().filter(phase => phase === DESIGN_COMPARISON_PHASE).length, 1);
+        assert(!fs.existsSync(f.ticket));
+        const before = phases();
+        assert(complete());
+        await run();
+        assert.deepEqual(phases(), before);
+      }) },
+    { name: 'M1-06,09 passed formal coverage cannot overrule the independent reader; an ensuing machine correction preserves the real diagram feedback', run: () =>
+      withFixture({ external: true }, async f => {
+        installValidation(f, { marker }, true, true);
+        const recoverySource = f.current().materialSources?.find(ref => ref.endsWith('/publication-reading.md'));
+        assert(recoverySource);
+        assert.match(fs.readFileSync(path.join(f.root, recoverySource), 'utf8'), /不得再次付款/);
+        const diagram = path.posix.join(path.posix.dirname(f.document), 'figures/recovery.svg');
+        const story = '# 付款恢复\n![恢复图](figures/recovery.svg)\n';
+        const svg = (action: string) => '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="90">'
+          + '<rect x="10" y="10" width="140" height="60" fill="white" stroke="black"/>'
+          + '<text x="18" y="44">已扣款，待恢复</text><path d="M150 40 H180" stroke="black"/>'
+          + '<rect x="180" y="10" width="130" height="60" fill="white" stroke="black"/>'
+          + '<text x="190" y="44">' + action + '</text></svg>';
+        const correct = '查询原交易';
+        const wrong = '再次付款';
+        const controlled = controlDirect(f, (issued, options, _, call) => {
+          if (call === 1) {
+            write(f.root, f.document, story + marker + '\n');
+            write(f.root, diagram, svg(wrong));
+          } else {
+            assert.equal(options.providerSessionId, authorSid);
+            assertCorrection(issued, independentProblem);
+            assert(issued.context.instruction?.includes(independentClose));
+            if (call === 2) {
+              write(f.root, diagram, svg(correct));
+              // The author fixes the graphic but deletes the required marker.
+              write(f.root, f.document, story);
+            } else {
+              assert.equal(call, 3);
+              assertMachineCorrection(f, issued, 'validator', '末版正文缺正式项 ' + marker);
+              assert.equal(controlled.calls.reader, 1);
+              assert.equal(fs.readFileSync(path.join(f.root, diagram), 'utf8'), svg(correct));
+              write(f.root, f.document, story + marker + '\n');
+            }
+          }
+          return ready;
+        }, (issued, _, __, call) => {
+          assertFormalPass(f, diagram);
+          assert(issued.write_boundary?.immutableInputPaths?.includes(diagram));
+          assert(issued.write_boundary?.immutableInputPaths?.includes(recoverySource));
+          assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === diagram)?.sha256, hashFile(f, diagram));
+          const actual = fs.readFileSync(path.join(f.root, diagram), 'utf8');
+          if (call === 1) {
+            assert.equal(actual, svg(wrong));
+            return { status: 'needs_owner', findings: [{ kind: 'counterexample', problem: independentProblem,
+              evidence: [diagram], close_condition: independentClose }] };
+          }
+          assert.equal(actual, svg(correct));
+          assert(body(f).includes(marker));
+          return accepted;
+        });
+        const result = await continueDirect(controlled);
+        assert.equal(result.status, 'local', JSON.stringify(result));
+        assert.deepEqual(controlled.calls, { author: 3, reader: 2 });
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    { name: 'M1-07,13 unadopted validator leaves a micro Story unchanged; explicit adoption obtains a genuine no-number verdict and subsequent disable keeps the obligation pending', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, {}, false);
+        const controlled = controlDirect(f, () => {
+          write(f.root, f.document, '# 特别简单的真实修改\n最近使用提示。\n');
+          return ready;
+        }, () => accepted);
+        const first = await controlled.deliver();
+        assert.equal(first.status, 'local', JSON.stringify(first));
+        assert(!f.state().validation);
+        assert(readPublicationCompletion(controlled.request).complete);
+        setValidation(f, true);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        const adopted = await controlled.deliver();
+        assert.equal(adopted.status, 'local', JSON.stringify(adopted));
+        assertFormalPass(f);
+        const verdict = f.state().validation.result.validation;
+        assert.deepEqual(verdict.checked, []);
+        assert.deepEqual(verdict.applicable_acceptance_ids, []);
+        assert.match(verdict.no_applicable_reason, /无蓝图编号/);
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+        setValidation(f, false);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        const unavailable = await controlled.deliver();
+        assert.equal(unavailable.status, 'waiting', JSON.stringify(unavailable));
+        assert(unavailable.unlock_condition);
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+        setValidation(f, true);
+        assert.equal((await controlled.deliver()).status, 'local');
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    ...(['missing', 'write'] as const).map(outcome => ({ name: outcome === 'missing'
+      ? 'M1-08 formal action missing input retains the real draft without inventing an author counterexample, then resumes after the actual checker changes'
+      : 'M1-08 a successful formal action which writes the signed document cannot pass, dispatch review or invent an author counterexample', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, { outcome, marker });
+        const controlled = controlDirect(f, () => {
+          write(f.root, f.document, '# 业务 Story\n' + marker + '\n');
+          return ready;
+        }, () => accepted);
+        const result = await controlled.deliver();
+        assert.equal(result.status, 'waiting', JSON.stringify(result));
+        assert.deepEqual(controlled.calls, { author: 1, reader: 0 });
+        assert(!f.state().correction);
+        assert(!f.state().validation?.result?.validation || f.state().validation.result.validation.status !== 'pass');
+        assert(!result.findings?.some(finding => finding.kind === 'counterexample'));
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert(!fs.existsSync(f.ticket));
+        if (outcome === 'write') {
+          assert.match(result.reason ?? '', /只读.*实际改变/);
+          assert.equal(result.wait_kind, 'human');
+          assert.match(body(f), /未经授权写正文/);
+        } else {
+          assert.equal(result.reason, 'fixture_evidence_missing');
+          assert.equal(body(f), '# 业务 Story\n' + marker + '\n');
+          upgradeProvider(f, { marker }, '1.99.2');
+          const resumed = await controlled.deliver();
+          assert.equal(resumed.status, 'local', JSON.stringify(resumed));
+          assertFormalPass(f, rulePath);
+          assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+          assert(readPublicationCompletion(controlled.request).complete);
+        }
+      }) })),
+    { name: 'M1-10,11,14 original uncertain archive is read back first; changed source and validator rule renew only the affected checks without another remote write', run: () =>
+      withFixture({ external: true, archive: true, reference: '参考图：doc/req/a.png' }, async f => {
+        installValidation(f, { marker });
+        const original = 'doc/req/a.png';
+        const controls = 'doc/design-story-example-simulator/controls.json';
+        const revisedMarker = '异常未确认时继续等待';
+        const controlled = controlDirect(f, () => {
+          write(f.root, f.document, '# 归档业务 Story\n' + marker + '\n' + revisedMarker + '\n');
+          return ready;
+        }, issued => {
+          assertFormalPass(f, original);
+          assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === original && ref.sha256 === hashFile(f, original)));
+          return accepted;
+        });
+        write(f.root, controls, JSON.stringify({ disconnect_after_write: true }));
+        const pending = await controlled.deliver();
+        assert.equal(pending.status, 'waiting', JSON.stringify(pending));
+        const remote = () => JSON.parse(fs.readFileSync(f.ticket, 'utf8'));
+        assert.equal(remote().write_count, 1);
+        assert(f.state().pending);
+        assertFormalPass(f, original);
+        const documentHash = hashFile(f, f.document);
+        const previousValidation = f.state().validation.result.scope_sha256;
+        const pendingReceipt = f.state().pending.receipt;
+        write(f.root, original, png(180));
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+        write(f.root, controls, JSON.stringify({ write_credential: false }));
+        const recovered = await controlled.deliver();
+        assert.equal(recovered.status, 'archived', JSON.stringify(recovered));
+        assert.equal(recovered.receipt, pendingReceipt);
+        assert.equal(remote().write_count, 1);
+        assert.equal(hashFile(f, f.document), documentHash);
+        assertFormalPass(f, original);
+        assert.notEqual(f.state().validation.result.scope_sha256, previousValidation);
+        assert.deepEqual(controlled.calls, { author: 2, reader: 2 });
+
+        const secondScope = f.state().validation.result.scope_sha256;
+        const priorRuleHash = hashFile(f, rulePath);
+        write(f.root, rulePath, JSON.stringify({ marker: revisedMarker }));
+        assert.notEqual(hashFile(f, rulePath), priorRuleHash);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        const refreshed = await controlled.deliver();
+        assert.equal(refreshed.status, 'archived', JSON.stringify(refreshed));
+        assert.equal(refreshed.receipt, recovered.receipt);
+        assert.notEqual(f.state().validation.result.scope_sha256, secondScope);
+        assertFormalPass(f, rulePath);
+        assert.deepEqual(controlled.calls, { author: 2, reader: 2 });
+        assert.equal(remote().write_count, 1);
+        const stable = JSON.stringify(f.state().validation);
+        write(f.root, 'unrelated-cache.txt', 'updated');
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert.equal(JSON.stringify(f.state().validation), stable);
+        assert.equal((await controlled.deliver()).status, 'archived');
+        assert.deepEqual(controlled.calls, { author: 2, reader: 2 });
+        assert.equal(remote().write_count, 1);
+      }) },
+  ]);
+}

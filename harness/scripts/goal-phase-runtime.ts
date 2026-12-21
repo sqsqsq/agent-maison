@@ -905,6 +905,12 @@ function publicationVerifierHasAuthorSession(events: readonly GoalRunEvent[], se
       || event.phase === 'design-repair-author' || ('purpose' in event && event.purpose === 'author')));
 }
 
+function publicationRoleSessionConflict(events: readonly GoalRunEvent[], phase: unknown, session: string | undefined): boolean {
+  if (phase === DESIGN_PUBLICATION_VERIFIER) return publicationVerifierHasAuthorSession(events, session);
+  return phase === DESIGN_PUBLICATION_AUTHOR && !!session && events.some(event => event.type === 'agent_invoke_end'
+    && event.phase === DESIGN_PUBLICATION_VERIFIER && event.provider_session_id === session);
+}
+
 /** Prefer the actual canonical owner of a cited CU. Otherwise use its existing signed source domains. */
 function publicationUnitTarget(projectRoot: string, manifest: InitialDesignGoalManifest, feedback: PublicationFeedback): string | undefined {
   const units = enumerateCanonicalChangeUnits(projectRoot, manifest.feature);
@@ -3178,7 +3184,7 @@ ${handback}` : instruction,
               authorization: workUnitExecutionInputs(manifest, independent ? 'questioning' : 'author', projectRoot, resumedContext).authority })
             && !(resumed as Record<string, unknown>).model_binding_mismatch
             && !isRecoverableProviderSessionReason((resumed as Record<string, unknown>).nativeSessionRebuildReason)
-            && (!independent || !publicationVerifierHasAuthorSession(events, resumedSession))
+            && !publicationRoleSessionConflict(events, label, resumedSession)
             ? resumedSession : undefined;
           const withReport = (outcome: DesignRepairInvokeOutcome) => {
             if (!outcome.invokeId) return outcome;
@@ -3187,8 +3193,9 @@ ${handback}` : instruction,
             const report = returned?.handoff_report?.path ?? `phases/${label}/${outcome.invokeId}/design-result.json`;
             const absolute = path.resolve(runDir, report);
             const providerSessionId = returned?.provider_session_id;
-            const authorSession = independent && publicationVerifierHasAuthorSession(records, providerSessionId);
-            return { ...outcome, ...(authorSession ? { ok: false, detail: '独立 Story 审读实际使用了原作者会话，不能采信。' } : {}),
+            const roleConflict = publicationRoleSessionConflict(records, label, providerSessionId);
+            return { ...outcome, ...(roleConflict ? { ok: false, detail: independent ? '独立 Story 审读实际使用了原作者会话，不能采信。'
+              : 'Story 作者实际使用了独立审读会话，不能采信。' } : {}),
               ...(fs.existsSync(absolute) ? { reportRef: path.relative(projectRoot, absolute).replace(/\\/g, '/') } : {}), providerSessionId };
           };
           if (written && last && handbackInvocationCompleted(runDir, written, last, events)
