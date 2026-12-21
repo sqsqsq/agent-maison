@@ -33,6 +33,7 @@ export type { PublicationFeedback, PublicationFinding, PublicationInvocationOutc
 
 export const DESIGN_PUBLICATION_AUTHOR = 'design-publication-author';
 export const DESIGN_PUBLICATION_VERIFIER = 'design-publication-verifier';
+const STORY_REPLY_FORMAT = '最终只交一个完整 JSON 对象。若需先说明，将唯一回报作为空行隔开的完整末段 JSON 或唯一完整末尾 JSON 围栏，之后不附文字。';
 
 type Mode = 'none' | 'local' | 'archive';
 type RemoteVersion = { revision: string; sha256: string };
@@ -1353,6 +1354,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             '以本单实际依据与原请求写清业务目标、场景条件、用户可见结果、异常、恢复、验收和必要上线约束。未核完整的信息照实说明。',
             ...(scope.declarations.length ? ['正文和必要资源已实际就绪后，最终回报 JSON {"status":"ready","document":"<项目相对正文>","resources":["<实际正式资源>"],"editor_sources":[{"resource":"<实际成果>","source":"<唯一编辑源>"}],"view_paths":["<已有实际查看入口>"]}。标记需要编辑源的每份实际正式资源都须提供其唯一真实编辑源关系（可指正文内嵌源）。核对正式声明、实际引用和已产生文件；应传成员和名字由宿主声明决定。'] : ['正文及必需事实确实准备好后，最终回报 JSON {"status":"ready"}。']),
             '若发现需要原请求责任方处理的问题，可保留已有半稿，最终回报 JSON {"status":"needs_owner","findings":[{"kind":"counterexample","problem":"具体问题与实际影响","evidence":["原话/正式依据/可核原件路径"],"close_condition":"继续写作前需解决的问题或补充事实"}]}。缺实际证据时可用 kind:missing_evidence。',
+            STORY_REPLY_FORMAT,
             '不完整不得这样回报。不可调用外部平台、归档脚本、目标施工或其它委派，不读取凭据，不改设计、来源、配置和回执。'].join('\n\n');
           fs.mkdirSync(path.dirname(target), { recursive: true });
           const outcome = await author(instruction, guard, input.deadline);
@@ -1380,7 +1382,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             return feedbackResult(input, next, 'needs_owner');
           }
           const ready = storyReadyReply(outcome.output);
-          if (!ready) return waiting(input, '本单作者尚未交回明确的成稿结果。', '保留已完成实物，沿原请求补交唯一完整 ready 或 needs_owner JSON 对象；可在末尾唯一 JSON 围栏前附说明。');
+          if (!ready) return waiting(input, '本单作者尚未交回明确的成稿结果。', `保留已完成实物，沿原请求补交 ready 或 needs_owner 回报。${STORY_REPLY_FORMAT}`);
           const evidence = publicationInvocationEvidence(root, DESIGN_PUBLICATION_AUTHOR, outcome, runtimeDir);
           if (!evidence) return waiting(input, '本单实际作者交回身份不可核实。', '恢复本次准确原调用结果后继续。');
           if (currentBasis() !== basis) return waiting(input, '作者交回期间本单正式输入已变化。', '按当前真实依据核对本次作者成果后继续。');
@@ -1489,7 +1491,8 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
               ...feedbackMaterial(root, state.feedback),
               ...outstandingReviewMaterial(state),
               '核对业务含义、实际显示、事实与预期及授权范围。图义须取真实显示或可靠查看方式；只有图源文字、工具成功或摘要相符不足以证明实际图义。',
-              '全部满足返回 JSON {"status":"ready","findings":[]}。有具体反例返回 {"status":"needs_owner","findings":[{"kind":"counterexample","problem":"实际差距及后果","evidence":["实际原件或当前稿位置"],"close_condition":"怎样才算修好"}]}。只有缺必需证明时返回 {"status":"waiting","findings":[{"kind":"missing_evidence","problem":"缺哪份证据与当前所见","evidence":["原件位置"],"close_condition":"如何取得必要证明"}]}。混合同时一次交齐。不得修改正文、图形、设计、证据、状态或回执。'].join('\n\n');
+              '全部满足返回 JSON {"status":"ready","findings":[]}。有具体反例返回 {"status":"needs_owner","findings":[{"kind":"counterexample","problem":"实际差距及后果","evidence":["实际原件或当前稿位置"],"close_condition":"怎样才算修好"}]}。只有缺必需证明时返回 {"status":"waiting","findings":[{"kind":"missing_evidence","problem":"缺哪份证据与当前所见","evidence":["原件位置"],"close_condition":"如何取得必要证明"}]}。混合同时一次交齐。不得修改正文、图形、设计、证据、状态或回执。',
+              STORY_REPLY_FORMAT].join('\n\n');
             guard.material = [instruction, { story_review: { scope_sha256: material.scope_sha256, draft, sources, review_knowledge: material.knowledgePath, views: material.views } }];
             const outcome = await verifier(instruction, guard, input.deadline);
             if (outcome.handoff) return { status: 'handoff' };
@@ -1499,7 +1502,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             if (!outcome.ok) return publicationInvocationWaiting(input, outcome, true);
             const verdict = parsePublicationVerdict(outcome.output, 'verifier');
             const evidence = publicationInvocationEvidence(root, DESIGN_PUBLICATION_VERIFIER, outcome, runtimeDir, true);
-            if (!verdict || !evidence) return waiting(input, '本单独立审读的实际身份、报告或业务结论不可核实。', '保留现稿，恢复准确独立调用并交回唯一完整 status/findings JSON；可在末尾唯一 JSON 围栏前附说明。');
+            if (!verdict || !evidence) return waiting(input, '本单独立审读的实际身份、报告或业务结论不可核实。', `保留现稿，恢复准确独立调用并交回 status/findings。${STORY_REPLY_FORMAT}`);
             const selectedReview = reviewKnowledge(input, knowledge.ability);
             if (currentBasis() !== basis || !currentStoryDraft(scope, basis, draft) || !selectedReview
               || storyReviewScope(root, draft, selectedReview, state.feedback).scope_sha256 !== material.scope_sha256) {
