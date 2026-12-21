@@ -8,10 +8,10 @@ overview: >-
 todos:
   - id: m3-publication-originals
     content: M3 复用真实消息路径角色与现有取材签发，补齐正式成文原件、分用途身份和前门恢复。
-    status: pending
+    status: completed
   - id: m3-consumption
     content: M3 接通作者、审读、只读工具、普通链接与同版完成，核本地图片和外部出版原件变化、工程隔离及外写边界，同步本批示例、协议和文档。
-    status: pending
+    status: completed
   - id: m1-native-receive
     content: M1 首次收件识别可改差距，保留原调用和实物，续接或重建、回放、原反馈合并、证据订正与无进展恢复。
     status: pending
