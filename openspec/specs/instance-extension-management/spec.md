@@ -205,6 +205,7 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 - **AND** the current draft MUST include the digest of each such actual editing source; unrelated production files and temporary previews MUST NOT automatically become part of the formal draft identity
 - **AND** the coordinator MUST derive the formal local resources and archival subset from the selected declaration and actual ordinary files, including required locations and actual local references; missing required files, unauthorized writes or absent ready handback MUST NOT create a successful artifact
 - **AND** an author-supplied list or remote name MUST NOT override the adopted declaration; production-only and local-only files MUST NOT become archival attachments
+- **AND** when the author misclassifies an actual verified authorized production-only item as a formal resource and the remaining artifact, reference and handback checks succeed, the coordinator MUST retain the artifact and return the classification discrepancy to the original author for correction before acceptance; other discrepancies, including missing, invalid or unauthorized production items or out-of-scope references, MUST remain subject to their original handling
 - **AND** an ordinary link to an authorized current publication source MAY refer to that read-only original; an embedded or archived deliverable resource MUST satisfy the actual adopted declaration and authorization
 
 #### Scenario: A signed Story author invokes a professional local tool

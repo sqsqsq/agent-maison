@@ -190,13 +190,17 @@ export function collectStoryDraft(scope: StoryWriteScope, basis: string, ready: 
   if (!body.trim()) throw new StoryCollectionFinding('本单 Story 正文缺失。', [scope.document], '在本单签发的正文位置交付非空实际稿件。');
   if (hash(documentBytes) !== document.sha256) throw new Error('读取期间本单 Story 正文已变化。');
   const resources: StoryResource[] = [];
+  const productionFiles = new Map<string, string>();
   const requiredEditorSources = new Set<string>();
   for (const declaration of scope.declarations) {
     const files = storyFiles(root, declaration.path, declaration.match === 'directory');
     if (!files.length && (declaration.required || declaration.delivery === 'archive' && declaration.match === 'exact')) {
       throw new StoryCollectionFinding(`本单必需 Story 资源缺失：${declaration.path}`, [scope.document, declaration.path], '在本轮声明的正式成果位置补齐必需资源。');
     }
-    if (declaration.delivery === 'production') continue;
+    if (declaration.delivery === 'production') {
+      for (const file of files) productionFiles.set(comparable(file.path), file.path);
+      continue;
+    }
     for (const file of files) {
       if (declaration.editor_source_required) requiredEditorSources.add(file.path);
       resources.push({ ...file, ...(declaration.delivery === 'archive' ? {
@@ -207,9 +211,15 @@ export function collectStoryDraft(scope: StoryWriteScope, basis: string, ready: 
   resources.sort((a, b) => ordered(a.path, b.path));
   const names = resources.flatMap(resource => resource.remote_name ? [resource.remote_name] : []);
   if (new Set(names).size !== names.length) throw new Error('本单应传附件名称重复。');
+  const misplacedProduction = new Set<string>();
   for (const file of ready.resources ?? []) {
     const normalized = readyPath(root, file);
     if (!resources.some(resource => comparable(resource.path) === comparable(normalized))) {
+      const production = productionFiles.get(comparable(normalized));
+      if (production) {
+        misplacedProduction.add(production);
+        continue;
+      }
       if (isDeclaredStoryResource(scope, normalized)) {
         throw new StoryCollectionFinding(`Story 交回文件缺失：${file}`, [scope.document, normalized], '补齐实际正式资源或更正交回清单。');
       }
@@ -251,6 +261,11 @@ export function collectStoryDraft(scope: StoryWriteScope, basis: string, ready: 
   const views = [...new Set((ready.view_paths ?? []).map(file => readyPath(root, file)))].sort(ordered);
   for (const file of views) disclosedFile(scope, file, scratch);
   const view_paths = views.filter(file => !scratch || !within(file, scratch));
+  if (misplacedProduction.size) {
+    const files = [...misplacedProduction].sort(ordered);
+    throw new StoryCollectionFinding(`Story 已获准的制作件错列为正式成果：${files.join('、')}`, [scope.document, ...files],
+      '更正 resources，仅列本单正式成果；实际编辑源保留在 editor_sources，相应查看件保留在 view_paths，已正确的实物无需修改。');
+  }
   return { basis, document, resources, editor_sources, view_paths, ...(invokeId ? { author_invocation: invokeId } : {}) };
 }
 
