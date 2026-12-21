@@ -487,8 +487,8 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     ...(legacyBaseline?.base ? { base: legacyBaseline.base } : {}),
     detail: '内容影响另用当前 HEAD 比较；保留原请求已记录的身份', initial_dirty: 'unknown',
   };
-  const writeExclusions = [...namedRequestPaths(root, allUsers.filter(message => relatedUsers.has(message.id)).map(message => message.text).join('\n'))]
-    .filter(([, item]) => item.write === 'excluded').map(([file]) => file);
+  const userWritePaths = requestWritePaths(root, allUsers.filter(user => relatedUsers.has(user.id)));
+  const writeExclusions = [...userWritePaths].filter(([, write]) => write === 'excluded').map(([file]) => file);
   const comparable = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
   const targets = [...new Set([...explicit, ...projectReferences(root, origin.text).filter(file => {
     const value = comparable(file);
@@ -799,10 +799,28 @@ export function namedRequestPaths(projectRoot: string, text: string, options?: {
         const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : options?.preserveInputPath ? path.resolve(projectRoot, named) : exact;
         const ref = path.relative(projectRoot, file).split(path.sep).join('/');
         const prior = paths.get(ref);
-        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: write ?? prior?.write } : {}),
+        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: prior?.write === 'excluded' || write === 'excluded' ? 'excluded' : write ?? prior?.write } : {}),
           ...(writeTarget ? { writeTarget: true as const } : {}),
           ...(options?.preserveInputPath && role !== 'excluded' && (explicitReference || prior?.explicitReference) ? { explicitReference: true as const } : {}) });
       } catch { /* This is not a safe project path. */ }
+    }
+  }
+  return paths;
+}
+
+/** Merge already accepted user messages. A later explicit file selection may
+ * correct an older denial; mere reference to a file within a writable directory cannot. */
+export function requestWritePaths(projectRoot: string, messages: readonly { text: string }[]): Map<string, 'excluded' | 'only'> {
+  const paths = new Map<string, 'excluded' | 'only'>();
+  for (const message of messages) {
+    let exact: ReturnType<typeof namedRequestPaths> | undefined;
+    for (const [file, item] of namedRequestPaths(projectRoot, message.text)) {
+      if (!item.write) continue;
+      if (item.write === 'only' && paths.get(file) === 'excluded') {
+        exact ??= namedRequestPaths(projectRoot, message.text, { preserveInputPath: true });
+        if (exact.get(file)?.write !== 'only') continue;
+      }
+      paths.set(file, item.write);
     }
   }
   return paths;

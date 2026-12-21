@@ -20,7 +20,7 @@ import { selectBlueprintRequestContent } from './blueprint-skill-projection';
 import type { RequestIntake } from './request-intake';
 import type { ExternalDesignSource } from './design-source-acquisition';
 import type { ExtensionBinding } from './types';
-import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths } from './request-intake';
+import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, requestWritePaths } from './request-intake';
 import { publicationOriginalIdentity, type PublicationOriginalIdentity } from './publication-originals';
 import { workUnitExtensionControlRoot, workUnitWriteDisposition, type PhaseWriteBoundaryResolution } from './repair-responsibility';
 import { collectStoryDraft, resolveStoryWriteScope, storyArchiveAttachments, storyDeclaredOutputs, storyDraftFileIdentities, storyReadyReply, storyRequiresArchiveReferenceEvidence, StoryCollectionFinding, type StoryDraft, type StoryReadyReply, type StoryWriteScope } from './story-publication-artifacts';
@@ -752,10 +752,7 @@ function publicationToolGrant(input: DesignPublicationRequest, knowledge: Extens
 }
 
 function publicationPathRestrictions(root: string, outputRoot: string, original: Original) {
-  const paths = new Map<string, 'excluded' | 'only'>();
-  for (const user of originalUsers(original.prepared)) for (const [file, value] of namedRequestPaths(root, user.text)) {
-    if (value.write) paths.set(file, value.write);
-  }
+  const paths = requestWritePaths(root, originalUsers(original.prepared));
   return { excluded: [...paths].filter(([, role]) => role === 'excluded').map(([file]) => file),
     only: [...paths].filter(([file, role]) => role === 'only' && isInsideProjectRoot(outputRoot, path.resolve(root, file))).map(([file]) => file) };
 }
