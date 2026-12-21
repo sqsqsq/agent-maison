@@ -18,12 +18,15 @@ import { prepareDesignExtensions } from '../../scripts/utils/design-extension-pr
 import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING,
   resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
-import { inspectExtensionRequest } from '../../scripts/utils/extension-requests';
-import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { inspectExtensionRequest, recordExtensionManagementWrites } from '../../scripts/utils/extension-requests';
+import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, readSessionWriteWindows, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
+import { readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge, onlyExtensionVerifierKnowledgeDrift, type ExtensionVerifierKnowledge } from '../../scripts/utils/extension-runtime';
+import { publishExtensionVerifierRequest } from '../../scripts/utils/extension-author-issuance';
+import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
 import { isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { writeExtensionFileAtomic, type ExtensionFileChange } from '../../scripts/utils/extension-files';
-import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
+import { capturePhaseInvocationSnapshot, invocationWriteConflicts, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { deriveChangeUnitFeatureId } from '../../scripts/utils/change-unit-path';
@@ -213,7 +216,8 @@ function assertNoUpgradeResidue(root: string): void {
 const testRunId = '20261125T000000Z-abc123';
 
 function issueDesign(projectRoot: string, requestId: string, source: string | undefined, cu = false,
-  boundary: PhaseWriteBoundaryResolution | null = null, ownerKind: 'session' | 'process' = 'session', beforeBinding?: () => void) {
+  boundary: PhaseWriteBoundaryResolution | null = null, ownerKind: 'session' | 'process' = 'session', beforeBinding?: () => void,
+  verifierKnowledge?: ExtensionVerifierKnowledge) {
   const blueprint = 'opening';
   const feature = cu ? deriveChangeUnitFeatureId(blueprint, 'unit-1') : blueprint;
   const runId = testRunId;
@@ -233,7 +237,7 @@ function issueDesign(projectRoot: string, requestId: string, source: string | un
   }
   const reportDir = manifest.report_dir;
   const runDir = path.join(projectRoot, reportDir);
-  const phase = cu ? 'work-unit-author' : 'initial-design-author';
+  const phase = verifierKnowledge ? 'initial-design-comparison' : cu ? 'work-unit-author' : 'initial-design-author';
   const issuedAt = new Date().toISOString();
   const owner = { run_id: runId, owner_id: 'writer', epoch: 1, kind: ownerKind };
   const binding = { source, ability: source === 'different-source' ? 'other' : 'ux', id: 'fill', at, kind: 'action', ref: 'ux', delivery: 'action',
@@ -243,13 +247,15 @@ function issueDesign(projectRoot: string, requestId: string, source: string | un
   if (!control.current_epoch) {
     assert(casAcquireRunOwner(runDir, runId, 0, { kind: owner.kind, owner_id: owner.owner_id }).ok);
   }
-  const design = source === undefined ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: feature }) : undefined;
-  const segments = design ? [design] : cu ? [{ extension_feature_bindings: [binding] }]
+  const design = source === undefined && !verifierKnowledge ? prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId: feature }) : undefined;
+  const segments = verifierKnowledge ? [{ extension_verifier_knowledge: verifierKnowledge }] : design ? [design] : cu ? [{ extension_feature_bindings: [binding] }]
     : [{ extension_preparation: { at, role: 'author', blueprint_id: feature, bindings: [binding] } }];
+  const verifierOptions = verifierKnowledge && boundary ? { wholeProject: true, strictRead: true,
+    runtimeExcluded: [reportDir], includeFiles: boundary.immutableInputPaths } : undefined;
   const signing: Parameters<typeof writePhaseExecutionRequestMaterial>[0] = {
     invokeId: requestId, issuedAt, gateTimeoutMs: 60_000, cleanupReserveMs: 2000,
-    preSnapshot: boundary ? capturePhaseInvocationSnapshot(boundary) : null, writeBoundary: boundary,
-    ...(boundary && !cu ? { purpose: 'author', snapshotOptions: { ownedPrefixes: boundary.protectedRoots } } : {}),
+    preSnapshot: boundary ? capturePhaseInvocationSnapshot(boundary, verifierOptions) : null, writeBoundary: boundary,
+    ...(boundary && !cu ? { purpose: verifierKnowledge ? 'questioning' : 'author', snapshotOptions: verifierOptions ?? { ownedPrefixes: boundary.protectedRoots } } : {}),
     context: {
       projectRoot, frameworkRoot, feature, runId, runDir, reportDir, phase, workflowId: 'default',
       track: 'full', chain: [phase], attemptId: requestId, adapter: 'generic', owner, childEnv: {},
@@ -294,7 +300,74 @@ function issueInstalledDesign(projectRoot: string, requestId: string, source: st
   };
 }
 
-const cases = [
+export const cases = [
+  {
+    name: 'M4 independent knowledge signed empty is rechecked at issue and active selection protects real original through disable',
+    run: () => inProject(async (project, source, extensionDir) => {
+      const empty = readExtensionVerifierKnowledge(project, frameworkRoot, ['coding']);
+      assert.equal(empty.host_status, 'absent');
+      state(project, 'install', { source });
+      const controls = { assertOwner: () => undefined, selectionChanges: 0 };
+      const changed = await publishExtensionVerifierRequest(project, frameworkRoot, empty, () => assert.fail('stale empty request must not issue'), controls);
+      assert.equal(changed.kind, 'changed');
+      const knowledge = readExtensionVerifierKnowledge(project, frameworkRoot, ['coding']);
+      const original = path.join(extensionDir, 'ux/knowledge/intake.md');
+      const manifestPath = path.join(extensionDir, 'manifest.yaml');
+      const before = fs.readFileSync(original);
+      const boundary: PhaseWriteBoundaryResolution = { projectRoot: project, feature: 'opening', executionRole: 'verifier',
+        phaseOrder: [], domains: [], diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['doc/extensions'],
+        immutableInputPaths: [manifestPath, original] };
+      const current = await publishExtensionVerifierRequest(project, frameworkRoot, knowledge,
+        () => assert(fs.existsSync(path.join(extensionDir, '.manifest.lock')), 'selection is checked under the actual management mutex'), controls);
+      assert(current.kind === 'issued');
+      const signed = issueDesign(project, 'active-verifier', 'local-ux', false, boundary, 'session', undefined, knowledge);
+      const unrelated = withExtensionWrite(project, frameworkRoot, () => recordExtensionManagementWrites(project, observeWrite =>
+        changeExtension('disable', { projectRoot: project, frameworkRoot, ability: 'ux', binding: 'fill', observeWrite })));
+      assert.equal(unrelated.requestIds, undefined, 'unrelated author action is not occupied by the verifier');
+      assert(sameExtensionVerifierKnowledge(knowledge, readExtensionVerifierKnowledge(project, frameworkRoot, ['coding'])));
+      const disabled = withExtensionWrite(project, frameworkRoot, () => recordExtensionManagementWrites(project, observeWrite =>
+        changeExtension('disable', { projectRoot: project, frameworkRoot, ability: 'ux', binding: 'read', observeWrite })));
+      assert.deepEqual(disabled.requestIds, ['active-verifier']);
+      assert.equal(publishedBindings(project).find(binding => binding.id === 'read')?.enabled, false);
+      assert.deepEqual(fs.readFileSync(original), before, 'selection change must not remove the in-flight original');
+      assert(!sameExtensionVerifierKnowledge(knowledge, readExtensionVerifierKnowledge(project, frameworkRoot, ['coding'])));
+      const events = loadAuthoritativeEvents(path.join(signed.runDir, 'events.jsonl'));
+      const windows = readSessionWriteWindows(signed.runDir, signed.issued, capturePhaseInvocationSnapshot(boundary, signed.issued.request.snapshot_options), events);
+      assert(windows?.kind === 'checked');
+      assert.deepEqual(windows.returned, [], 'the known management-only hash chain is not a verifier write');
+      signed.append({ type: 'agent_invoke_end', phase: signed.phase, invoke_id: signed.issued.request.invoke_id, status: 'passed' });
+      assert.equal(state(project, 'uninstall').requestIds, undefined, 'released verifier no longer occupies package resources');
+    }),
+  },
+  {
+    name: 'M4 knowledge drift recheck requires the actual signed source change and excludes every other delta',
+    run: () => inProject((project, source, extensionDir) => {
+      state(project, 'install', { source });
+      const knowledge = readExtensionVerifierKnowledge(project, frameworkRoot, ['coding']);
+      const original = path.join(extensionDir, 'ux/knowledge/intake.md');
+      const before = fs.readFileSync(original, 'utf8');
+      const boundary: PhaseWriteBoundaryResolution = { projectRoot: project, feature: 'opening', executionRole: 'verifier',
+        phaseOrder: [], domains: [], diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['doc/extensions'], immutableInputPaths: [original] };
+      const signed = issueDesign(project, 'verifier-input-change', 'local-ux', false, boundary, 'session', undefined, knowledge);
+      const { issued, runDir } = signed;
+      const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+      const classify = (post = capturePhaseInvocationSnapshot(boundary, issued.request.snapshot_options)) => {
+        const windows = readSessionWriteWindows(runDir, issued, post, events);
+        assert(windows?.kind === 'checked');
+        const violations = invocationWriteConflicts(boundary, windows, issued.request.snapshot_options);
+        return { post, windows, violations, recheck: onlyExtensionVerifierKnowledgeDrift(issued.request, windows, post, violations) };
+      };
+      write(original, before + 'E2\n');
+      const actual = classify();
+      assert(actual.recheck);
+      assert(actual.violations.every(row => !row.authority_confirmed && row.violation === 'signed_input_drift'));
+      write(path.join(project, 'second-change.txt'), 'unrelated external change');
+      assert.equal(classify().recheck, false, 'a second non-knowledge delta cannot authorize automatic recovery');
+      fs.unlinkSync(path.join(project, 'second-change.txt'));
+      write(original, before);
+      assert.equal(classify(actual.post).recheck, false, 'an already reverted source does not prove current knowledge changed');
+    }),
+  },
   {
     name: '已选 Story 本地动作通过真实子进程运输且不继承平台凭据或授权控制',
     run: () => inProject(async (project, source) => {

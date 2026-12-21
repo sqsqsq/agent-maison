@@ -3,11 +3,14 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import assert from 'assert';
+import { createHash } from 'crypto';
 import * as YAML from 'yaml';
 import { putPlugin } from './extension-test-fixture';
 
 import { loadInstanceExtensions } from '../../extension-loader';
-import { checkExtensionBindingProduces, phaseExtensionMaterialFiles } from '../../scripts/utils/extension-runtime';
+import { checkExtensionBindingProduces, phaseExtensionMaterialFiles, readExtensionVerifierKnowledge,
+  sameExtensionVerifierKnowledge, readSignedExtensionVerifierKnowledge, extensionVerifierKnowledgeFiles } from '../../scripts/utils/extension-runtime';
+import { clearFrameworkConfigCache } from '../../config';
 import { assembleKnowledge, FEATURE_AUTHOR_AT, renderExtensionPhaseInputs } from '../../scripts/utils/knowledge-context';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { checkMaterializationOnly } from '../../scripts/check-component-blueprint';
@@ -30,6 +33,68 @@ function manifest(root: string, actionBlock: string, specs: Array<[string, strin
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 
 const cases: Array<{ name: string; run: () => void }> = [
+  {
+    name: 'M4 current independent knowledge follows actual host selection, scope, physical bytes and read authority',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-verifier-knowledge-'));
+      try {
+        write(path.join(root, 'framework.config.json'), JSON.stringify({ project_profile: { name: 'generic' }, paths: { extension_dir: 'custom/extensions' } }));
+        clearFrameworkConfigCache();
+        const read = (phases = ['coding']) => readExtensionVerifierKnowledge(root, FRAMEWORK_ROOT, phases);
+        const empty = read();
+        assert.equal(empty.host_status, 'absent');
+        assert(sameExtensionVerifierKnowledge(undefined, empty));
+        assert(sameExtensionVerifierKnowledge(empty, read(['coding', 'testing'])), 'a newly relevant phase without any knowledge adds no recheck');
+        const plugin = putPlugin(root, 'engineering', { extensionDir: 'custom/extensions', declaration: { bindings: {
+          guide: { at: FEATURE_AUTHOR_AT, phase: 'coding', kind: 'knowledge', ref: 'guide.md', enabled_by_default: false },
+          device: { at: FEATURE_AUTHOR_AT, phase: 'testing', kind: 'knowledge', ref: 'device.md' },
+          project: { at: 'project.entry@1', kind: 'knowledge', ref: 'common.md' },
+          design: { at: 'component-design.before_discovery@1', kind: 'knowledge', ref: 'design.md' },
+          secret: { at: FEATURE_AUTHOR_AT, phase: 'coding', kind: 'knowledge', ref: '.env' },
+          story: { at: 'story.review@1', kind: 'knowledge', ref: 'story.md' },
+        } }, files: { 'guide.md': 'approved rule E1', 'device.md': 'device rule', 'common.md': 'public terms',
+          'design.md': 'design rule', '.env': 'fictional hidden token', 'story.md': 'writer-only material' } });
+        const hostManifest = path.join(root, 'custom/extensions/manifest.yaml');
+        const select = (binding: string, enabled: boolean) => {
+          const manifest = YAML.parse(fs.readFileSync(hostManifest, 'utf8'));
+          manifest.plugins.engineering.bindings[binding] = enabled;
+          write(hostManifest, YAML.stringify(manifest));
+        };
+        const current = read();
+        assert.equal(current.host_manifest, 'custom/extensions/manifest.yaml');
+        assert.deepEqual(current.bindings.map(row => row.id), ['design', 'guide', 'project', 'secret']);
+        assert.deepEqual(extensionVerifierKnowledgeFiles(current), ['custom/extensions/engineering/common.md', 'custom/extensions/engineering/design.md']);
+        assert.equal(current.bindings.find(row => row.id === 'secret')?.enabled, false);
+        assert(!JSON.stringify(current).includes('.env') && !JSON.stringify(current).includes('fictional hidden token'));
+        assert(!sameExtensionVerifierKnowledge(empty, current));
+        select('story', false);
+        assert(sameExtensionVerifierKnowledge(current, read()), 'unrelated selected Story knowledge cannot invalidate engineering judgment');
+        select('guide', true);
+        const enabled = read();
+        assert(!sameExtensionVerifierKnowledge(current, enabled), 'actual activation despite unchanged guide bytes invalidates the prior selection');
+        const guide = enabled.bindings.find(row => row.id === 'guide');
+        assert.equal(guide?.resource_sha256, createHash('sha256').update('approved rule E1').digest('hex'));
+        assert.equal(guide?.version, '1.0.0');
+        write(path.join(plugin, 'guide.md'), 'approved rule E2');
+        assert(!sameExtensionVerifierKnowledge(enabled, read()));
+        write(path.join(plugin, 'guide.md'), 'approved rule E1');
+        select('guide', false);
+        assert(sameExtensionVerifierKnowledge(current, read()));
+        assert(!sameExtensionVerifierKnowledge(enabled, read()), 'physical knowledge remains but its actual selected state changed');
+        select('guide', true);
+        fs.unlinkSync(path.join(plugin, 'guide.md'));
+        const unavailable = read();
+        assert.equal(unavailable.bindings.find(row => row.id === 'guide')?.selected, true);
+        assert.equal(unavailable.bindings.find(row => row.id === 'guide')?.enabled, false);
+        assert(!sameExtensionVerifierKnowledge(enabled, unavailable));
+        assert.equal(readSignedExtensionVerifierKnowledge([{ extension_verifier_knowledge: current }]), current);
+        assert.throws(() => readSignedExtensionVerifierKnowledge([{ extension_verifier_knowledge: {} }]));
+        write(hostManifest, 'invalid yaml [');
+        assert.equal(read().host_status, 'unreadable');
+        assert(!sameExtensionVerifierKnowledge(empty, read()));
+      } finally { clearFrameworkConfigCache(); fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
   {
     name: 'Feature 阶段仅接收自己时点的知识，项目入口独立',
     run: () => {

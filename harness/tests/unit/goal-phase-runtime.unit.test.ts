@@ -27,6 +27,8 @@ import { loadBlueprintReviewSource, materializeBlueprintReview } from '../../scr
 import { clearFrameworkConfigCache } from '../../config';
 import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter-model';
 import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
+import { putPlugin } from './extension-test-fixture';
+import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 interface Case { name: string; run: () => void | Promise<void> }
@@ -1147,6 +1149,95 @@ const cases: Case[] = [                      {
           '--session-id', 'native-1', '--permission-mode', 'read-only', '--approval-policy', 'never',
         ]), JSON.stringify(resumed.argv));
         assert(!resumed.argv.slice(resumed.argv.indexOf('--json')).some(arg => arg === '--patch' || arg === '--profile'), 'a launcher option crossed into the app');
+      }
+    },
+  },
+  {
+    name: 'M4 process independent verification automatically re-signs only an external signed knowledge drift',
+    run: async () => {
+      const frameworkRoot = path.resolve(__dirname, '../../..');
+      const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+      const previousReader = observations.readIndependentRequestExpectations;
+      const source = 'src/result.ts';
+      const oldRule = 'Check the actual visible result (E1).';
+      const newRule = 'Check the actual visible result (E2).';
+      const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+      for (const confirmedWrite of [false, true]) {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm4-work-unit-drift-')));
+        const manifest = buildInitialDesignGoalManifest({ feature: 'knowledge-drift', run_id: 'knowledge-drift', adapter: 'codex',
+          requirement: '只核验现有结果是否正确', adapter_model_pin: { adapter: 'codex', value: 'gpt-5.4', source: 'user' },
+          initial_design: { completion_target: 'feature', requested_results: ['核验现有结果'], requested_phases: ['review'] } }, { projectRoot: root });
+        const runDir = path.resolve(root, manifest.report_dir);
+        let owner: WorkUnitExecutionContext['owner'] | undefined;
+        const write = (file: string, bytes: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes, 'utf8'); };
+        try {
+          write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'Knowledge drift fixture',
+            project_profile: { name: 'generic' }, active_workflow: 'obligation-driven', architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+          write(path.join(root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './src' }] }));
+          write(path.join(root, 'doc/requirement.md'), manifest.requirement!);
+          write(path.join(root, source), 'export const visible = true;\n');
+          const plugin = putPlugin(root, 'review-guide', { declaration: { bindings: { rule: {
+            at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true,
+          } } }, files: { 'rule.md': oldRule } });
+          const knowledgeFile = path.join(plugin, 'rule.md');
+          const knowledgePath = path.relative(root, knowledgeFile).replace(/\\/g, '/');
+          const expectation = { source_ref: 'doc/requirement.md', initial_state: '结果已有', action: '核对实际结果', expected_result: 'visible 为 true', close_condition: '读当前结果的有效导出' };
+          Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [expectation], sources: [], interpretations: [],
+            invokeId: 'original-expectations', providerSessionId: 'original-independent-source' }) });
+          clearFrameworkConfigCache();
+          createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
+          const control = ensureRunControl(runDir, manifest.run_id);
+          const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'process', owner_id: 'drift-fixture', pid: process.pid });
+          assert(acquired.ok, 'the real run requires its original active owner');
+          owner = { ...acquired.token, kind: 'process' };
+          const ledger = path.join(runDir, 'events.jsonl');
+          const emit = (event: Record<string, unknown>) => fs.appendFileSync(ledger, JSON.stringify({ ts: new Date().toISOString(), run_id: manifest.run_id,
+            owner_id: owner!.owner_id, owner_epoch: owner!.epoch, ...event }) + '\n');
+          const calls: string[] = [];
+          __testing_setInvokeAgent(async (plan, _cwd, transport) => {
+            const invokeId = transport?.extraEnv?.MAISON_GOAL_ATTEMPT;
+            assert(invokeId && transport?.extraEnv?.MAISON_GOAL_ATTEMPT_PHASE === 'work-unit-verifier', 'verification-only must keep the original independent role');
+            const issued = readExecutionRequestOriginal(runDir, invokeId);
+            assert(issued && issued.request.write_boundary?.executionRole === 'verifier' && issued.request.write_boundary.domains.length === 0, 'actual readonly signed request required');
+            const basis = readSignedExtensionVerifierKnowledge(issued.request.context.workInput!.material.segments);
+            const rule = basis?.bindings.find(item => item.id === 'rule');
+            const first = calls.length === 0;
+            assert(rule?.resource_sha256 === sha(first ? oldRule : newRule) && rule.path === knowledgePath, 'native role sees the exact current signed knowledge');
+            calls.push(invokeId);
+            transport?.beforeSpawn?.();
+            if (first) write(knowledgeFile, newRule);
+            const sid = 'original-independent-source';
+            const output = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: 'visible 为 true', evidence: [source + '#L1'] }] });
+            const stream = [{ type: 'thread.started', thread_id: sid }, ...(first && confirmedWrite
+              ? [{ type: 'item.completed', item: { type: 'file_change', status: 'completed', changes: [{ path: knowledgePath }] } }] : []),
+              { type: 'item.completed', item: { type: 'agent_message', text: output } }, { type: 'turn.completed' }].map(row => JSON.stringify(row)).join('\n') + '\n';
+            write(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stream);
+            return { exitCode: 0, stdout: stream, stderr: '', command: plan.label, provider_session_id: sid, completion_observed: true, readonly_enforced: true };
+          });
+          emit({ type: 'run_start' });
+          const result = await new GoalPhaseRuntime().constructWorkUnit(manifest, root, frameworkRoot, owner, emit);
+          assert(calls.length === (confirmedWrite ? 1 : 2), JSON.stringify({ calls, result }));
+          const events = fs.readFileSync(ledger, 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row));
+          const oldViolation = events.find(event => event.type === 'phase_write_violation' && event.invoke_id === calls[0]);
+          assert(oldViolation?.violations.some((row: { path: string; violation: string; authority_confirmed: boolean }) => row.path === knowledgePath
+            && row.violation === 'signed_input_drift' && row.authority_confirmed === false), 'old signed input drift must remain in the actual event history');
+          assert(fs.existsSync(path.join(runDir, 'phases', 'work-unit-verifier', calls[0], 'design-result.json')), 'rejected old native result must be preserved');
+          assert(!events.some(event => event.type === 'work_unit_evidence' && event.invoke_id === calls[0]), 'the rejected old judgement is not credited');
+          const current = readWorkUnitCompletion(root, manifest.feature, manifest.run_id);
+          if (confirmedWrite) {
+            assert(oldViolation.violations.some((row: { path: string; authority_confirmed: boolean }) => row.path === knowledgePath && row.authority_confirmed), 'confirmed native write is still a real authority violation');
+            assert(result.status === 'wait' && !current?.completionEligible, JSON.stringify({ result, current }));
+          } else {
+            assert(result.status === 'verified' && current?.verificationComplete === true, JSON.stringify({ result, current }));
+            assert(events.some(event => event.type === 'work_unit_evidence' && event.invoke_id === calls[1]), 'the new current judgement supplies actual evidence');
+          }
+        } finally {
+          __testing_setInvokeAgent(null);
+          if (owner) releaseRunOwner(runDir, owner);
+          Object.assign(observations, { readIndependentRequestExpectations: previousReader });
+          clearFrameworkConfigCache();
+          fs.rmSync(root, { recursive: true, force: true });
+        }
       }
     },
   },

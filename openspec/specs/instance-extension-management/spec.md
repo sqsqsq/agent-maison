@@ -59,16 +59,32 @@ The underlying inspection and validation routines MUST leave extension resources
 
 ### Requirement: Knowledge and actions route to their declared timings
 
-Extensions MUST declare knowledge through `kind: knowledge` bindings. `project.entry@1` MUST generate a static index of eligible versioned repository knowledge when materializing the project entry. `component-design.before_discovery@1` delivers applicable inputs to the directly invoked or managed design author. Feature bindings MUST use an active Feature phase and one of three versioned timings. `feature.before_phase_work@1` prepares knowledge and Skill or MCP instructions for the Feature author; the existing harness checks declared MCP outputs. `feature.before_phase_verify@1` checks MCP outputs before the phase checker. `feature.after_phase_verify_before_close@1` checks outputs at the existing receipt gate. Each consumer MUST retain provenance, established evidence, and severity.
+Extensions MUST declare knowledge through `kind: knowledge` bindings. `project.entry@1` MUST generate a static index of eligible versioned repository knowledge when materializing the project entry. `component-design.before_discovery@1` delivers applicable inputs to the directly invoked or managed design author. Feature work bindings MUST use an active Feature phase. `feature.before_phase_work@1` prepares knowledge and Skill or MCP instructions for the Feature author; the existing harness checks declared MCP outputs. The former `feature.before_phase_verify@1` and `feature.after_phase_verify_before_close@1` timings remain retired and visible for inspection. Each active consumer MUST retain provenance and established evidence.
 
-#### Scenario: A required MCP output is missing before close
-- **WHEN** a selected after-verify binding references a required MCP action whose declared output is absent
-- **THEN** the existing receipt check fails with the declared MAJOR or BLOCKER severity and preserves existing completion facts
+#### Scenario: A retired verifier timing remains recorded
+- **WHEN** a host retains a declaration at a retired Feature verification or close timing
+- **THEN** inspection reports its actual inactive timing and no current consumer is dispatched through that timing
 
 #### Scenario: Phase filtering is exact
 - **WHEN** knowledge bindings target different Feature phases
 - **THEN** each Feature author receives only the selected knowledge for that phase
 - **AND** inspect reports unknown phases and incompatible timing overrides on the affected plugin and binding
+
+#### Scenario: An existing independent engineering role receives current shared knowledge
+
+- **WHEN** an original request enters its applicable design comparison (including necessary re-evaluation of an actual published design repair) or engineering verification role, including an engineering request that does not require a Story
+- **THEN** the framework MUST project the actual host selection of `knowledge_file` bindings at existing `project.entry@1`, `component-design.before_discovery@1` and `feature.before_phase_work@1` for the actual relevant feature phases
+- **AND** the actual independent request MUST carry current role-specific `extension_verifier_knowledge` describing the host state, selection, available verified original paths and digests, binding and provider version, and effective timing or phase; actual authorized read-only access to those originals MUST be preserved
+- **AND** a selected but unavailable resource MUST retain a concrete diagnostic and remain distinguishable from a disabled binding or healthy empty selection
+- **AND** author actions, author handback, author-private instruction material, MCP and Story-specific bindings MUST NOT be issued as this shared engineering knowledge or executed through this projection
+- **AND** the initial independent user-expectation invocation MUST retain its original user-source boundary; project-default knowledge MUST NOT itself expand user commitment numbers, and an unrelated or optional knowledge item MUST NOT automatically introduce a verification action
+
+#### Scenario: A previously signed engineering knowledge selection changes
+
+- **WHEN** a relevant shared knowledge binding is newly selected, disabled, becomes unavailable, changes its actual source or version, or is changed while independent work is in flight
+- **THEN** the applicable current knowledge projection MUST be recomputed even if the previous projection was empty, and an old independent result MUST NOT establish current satisfaction beyond its actual applicable scope
+- **AND** the original invocation and its verified user rulings, actual counterexamples, current product identity and otherwise valid engineering evidence MUST remain available; the relevant independent role MUST re-evaluate its current findings on the original active request
+- **AND** unrelated binding or manifest changes and inactive timings MUST NOT cause duplicate engineering work; read-only query MUST NOT execute preparation, activation or independent invocation
 
 > **Enforced by:** `harness/extension-loader.ts`, `harness/harness-runner.ts`, `harness/scripts/check-receipt.ts`, contribution tests
 

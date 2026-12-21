@@ -532,6 +532,15 @@ Maison MUST dispatch an independent read of the original request, supplied refer
 
 The independent comparison uses the fixed expectations and the current YAML and eight-chapter projection. Findings record the original expectation, affected design location and closure condition. Formal CU ownership follows the corresponding design refs, providers and dependencies. Composition and unassigned expectations remain with the root request. Publication and read access SHALL use actual blueprint validation and exact source binding. Missing comparison, open findings and historical questioning records do not govern those reads.
 
+#### Scenario: An actual design difference is grounded in shared engineering knowledge
+
+- **WHEN** the existing independent design comparison receives the original user expectations, current design and applicable signed engineering knowledge, including after an actual design repair has been published
+- **THEN** the independent role SHALL directly consult the authorized current originals and judge their actual relevance; the first independent user-expectation signing retains its original source boundary
+- **AND** a concrete design difference SHOULD refer to the affected existing user commitment when one applies; an actual difference without such a number SHALL be handed back as `knowledge_findings` with a current signed `knowledge_ref` path and digest, affected `design_ref`, difference and closure condition
+- **AND** unsigned or mismatched knowledge references MUST NOT establish a current finding or create a user commitment or CU ownership assignment
+- **AND** the original authorized design writer SHALL receive the actual finding for investigation, correction or evidence-supported challenge; existing formal design repair authority and read boundaries SHALL remain effective
+- **AND** a relevant knowledge change or actual published repair affecting the prior comparison SHALL require applicable re-evaluation by the existing comparison role; the original user expectations, accepted user rulings, still-applicable delivered feedback and actual design work SHALL remain available, and historical full-design or repair questioning dispatch SHALL NOT be restored
+
 #### Scenario: The independent invocation is unavailable
 
 - **WHEN** the blueprint passes its applicable checks but a verified independent original is unavailable

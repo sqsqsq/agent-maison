@@ -136,6 +136,21 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **AND** a validator failure, missing evidence or unauthorized action SHALL use its actual continuation rather than invent a business counterexample; an adopted professional validation SHALL be checked on the current accepted draft before applicable independent review and final publication
 - **AND** unchanged repeated work after an actual corrective opportunity SHALL follow the original no-progress behavior, retaining the existing engineering and publication originals and their verified disposition
 
+#### Scenario: Current engineering knowledge becomes available to an existing verifier
+
+- **WHEN** a single-result, CU or parent composition obtains its applicable independent engineering judgment
+- **THEN** the actual verifier request SHALL identify the current shared knowledge selected for its original project, design and applicable engineering phases, including the already required and actual selected checking scope
+- **AND** that independently signed knowledge SHALL be read under the existing authority, without importing author conclusions or executing extension author actions; the original first user-expectation signing SHALL preserve its actual scope
+- **AND** the verifier SHALL consider the actual relevance of the knowledge, keep existing user commitment identity and convey concrete evidence-backed differences and closing conditions through the existing independent feedback
+
+#### Scenario: Current knowledge invalidates a previous independent completion result
+
+- **WHEN** an active original request has a previous independent judgment but the related effective knowledge selection, provider version, applicability scope or actual original changes
+- **THEN** the current completion readers SHALL withhold stale satisfactions and closures, and the existing original verifier role SHALL examine the affected candidate and knowledge again
+- **AND** the original verified user rulings and actual counterexamples SHALL remain available; knowledge selection changes alone SHALL neither change product candidate identity nor invalidate unrelated verified tool executions
+- **AND** if the affected result belongs to an existing CU or parent composition, the original unit or composition SHALL be re-evaluated on its actual scope, preserving unaffected siblings, actual engineering evidence and formal ownership
+- **AND** an already completed sealed historical Goal SHALL retain the earlier delivery facts, may report current inapplicability on read, and SHALL NOT be reopened by a later knowledge change
+
 #### Scenario: A required whole Story review returns a concrete finding
 
 - **WHEN** the managed original request requires an independent review of its current Story and the reader returns a concrete counterexample or missing necessary observation

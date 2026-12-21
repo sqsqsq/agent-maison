@@ -25,7 +25,12 @@ import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChan
 import { blueprintIdentityPointers, currentBlueprintIdentity } from '../../scripts/utils/change-unit-blueprint-identity';
 import { acceptChangeUnitDecomposition } from '../../scripts/utils/change-unit-design-preparation';
 import { ChangeUnitCandidateRejected, type ChangeUnitCandidateInput } from '../../scripts/utils/change-unit-provider-boundary';
-import { designRepairTarget, designRepairSignature, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
+import { designRepairTarget, designRepairSignature, designRepairPublicationKnowledgeBasis, runUnattendedDesignRepair, type DesignRepairBriefLike, type UnattendedDesignRepairInput } from '../../scripts/utils/design-repair-unattended';
+import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentComparisonMaterial, independentExpectationsInstruction,
+  independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations, requestSourceFiles } from '../../scripts/utils/independent-request-observations';
+import { extensionVerifierKnowledgeFiles } from '../../scripts/utils/extension-runtime';
+import { materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
+import { putPlugin } from './extension-test-fixture';
 import { blueprintDeclaredAcceptanceIssues, blueprintSourceRefFiles, deriveBlueprintSkillInput } from '../../scripts/utils/blueprint-skill-projection';
 import { initialDesignCandidateRejection, initialDesignRequestOptions, prepareInitialDesignDraft, readInitialDesignCompletionDisposition, readInitialDesignDelivery, readInitialDesignQuestioning } from '../../scripts/utils/initial-design-delivery';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
@@ -113,7 +118,7 @@ function fixtureBrief(basis: string, artifacts: string[]): DesignRepairBriefLike
     artifacts, basis, needs: ['在同一设计草稿补齐验收依据。'] }] };
 }
 
-async function scopedChildDesignHandoff(publish: boolean): Promise<void> {
+async function scopedChildDesignHandoff(publish: boolean, engineeringKnowledge = false): Promise<void> {
   const host = fixture();
   const frameworkRoot = path.resolve(__dirname, '../../..');
   const feature = 'ledger-app-blueprint';
@@ -144,6 +149,48 @@ async function scopedChildDesignHandoff(publish: boolean): Promise<void> {
     assert.equal(before.designRepair?.feature, child.manifest.feature);
     assert.deepEqual(before.designRepair?.brief.childHalt, { feature: child.manifest.feature, runId: child.manifest.run_id, eventIndex: haltedAt });
     assert.deepEqual(before.designRepair?.brief.items, brief.items);
+
+    const compare = async (first: boolean) => {
+      const control = ensureRunControl(runDir, manifest.run_id);
+      const owner = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'repair-knowledge-independent', lease_ms: 60_000 });
+      assert(owner.ok);
+      try {
+        const runtime = new GoalPhaseRuntime({ executor: { async execute(context) {
+          return independentRepairFixture(context.phase, context.adapter);
+        } } });
+        const invoke = async (phase: string, instruction: string, material: unknown[], files: string[], session?: string) => {
+          const resolution = { projectRoot: host.root, executionRole: 'verifier' as const, protectedRoots: fs.readdirSync(host.root), immutableInputPaths: files };
+          const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: files };
+          const pre = capturePhaseInvocationSnapshot(resolution, options);
+          const result = await runtime.invokeDesignOwner(manifest, host.root, frameworkRoot, owner.token, 'questioning', instruction,
+            { resolution, options, pre, material }, emit, false, undefined, phase, session);
+          assert(result.ok, result.detail);
+        };
+        if (first) {
+          const sources = independentRequestSources(host.root, manifest);
+          const instruction = independentExpectationsInstruction(sources);
+          await invoke(REQUEST_EXPECTATIONS_PHASE, instruction, [instruction], requestSourceFiles(host.root, sources));
+        }
+        const expected = readIndependentRequestExpectations(host.root, manifest)!;
+        assert(expected);
+        assert.notEqual(materializeBlueprintReview(host.root, feature).status, 'failed');
+        const comparison = independentComparisonMaterial(host.root, manifest, expected, [], frameworkRoot)!;
+        assert(comparison);
+        assert(extensionVerifierKnowledgeFiles(comparison.knowledge).includes('doc/extensions/engineering/guide.md'));
+        assert.equal(!!comparison.basis.design_repair_publication, !first);
+        await invoke(DESIGN_COMPARISON_PHASE, comparison.instruction,
+          [comparison.instruction, comparison.basis, { extension_verifier_knowledge: comparison.knowledge }],
+          [comparison.blueprint.canonicalPath, comparison.review.path, ...requestSourceFiles(host.root, expected.sources),
+            ...extensionVerifierKnowledgeFiles(comparison.knowledge)], expected.providerSessionId);
+        const result = readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot);
+        assert(result?.knowledgeCurrent, JSON.stringify(result));
+        return { comparison: result.invokeId, expected: expected.invokeId };
+      } finally { releaseRunOwner(runDir, owner.token); }
+    };
+    if (engineeringKnowledge) putPlugin(host.root, 'engineering', { declaration: { bindings: {
+      rule: { at: 'component-design.before_discovery@1', kind: 'knowledge', ref: 'guide.md' },
+    } }, files: { 'guide.md': '保存后重新打开仍应读回最新账目。' } });
+    const originalComparison = engineeringKnowledge ? await compare(true) : undefined;
 
     const canonical = fs.readFileSync(host.blueprintFile);
     const originalUnit = fs.readFileSync(host.cuFile);
@@ -193,6 +240,17 @@ async function scopedChildDesignHandoff(publish: boolean): Promise<void> {
     const revised = loadCanonicalBlueprint(host.root, feature);
     const edited = resolveBlueprintTarget(revised.blueprint, ref.target) as Document;
     assert.equal(edited.acceptance.criteria[0].expected_result, '再次打开可读回已保存的最新账目。');
+    if (originalComparison) {
+      assert.deepEqual(designRepairPublicationKnowledgeBasis(host.root, manifest, revised), { revision: revised.blueprint.revision,
+        artifact_sha256: revised.artifactSha256 });
+      const stale = readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot);
+      assert.equal(stale?.invokeId, originalComparison.comparison);
+      assert.equal(stale?.knowledgeCurrent, false, 'same knowledge and original source, but actual repair publication requires current design comparison');
+      const again = await compare(false);
+      assert.equal(again.expected, originalComparison.expected, 'no blind-expectation reissue');
+      assert.notEqual(again.comparison, originalComparison.comparison);
+      assert.equal(readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot)?.knowledgeCurrent, true);
+    }
     fs.appendFileSync(host.cuFile, '\n# stale publication identity\n');
     assert.equal(currentDesignPublication(host.root, child.manifest.feature, returned[0].result as Document), undefined);
   } finally {
@@ -1182,6 +1240,7 @@ function publishedQuestioningOfflineConsumption(): void {
 export function getCases() { return [
   { name: 'canonical blueprint and bound CU are readable without an old questioning original', run: publishedQuestioningOfflineConsumption },
   { name: 'scoped child design handoff publishes and resumes the original CU binding', run: () => scopedChildDesignHandoff(true) },
+  { name: 'M4 an actual scoped repair publication reopens its existing engineering design comparison', run: () => scopedChildDesignHandoff(true, true) },
   { name: 'scoped child design handoff awaiting authority preserves both canonical originals', run: () => scopedChildDesignHandoff(false) },
   { name: '523706 duplicate canonical contract blocks admission and the signed author repairs it before independent comparison', run: duplicateContractReturnsToAuthor },
   ...questioningRecoveryCases(),

@@ -158,7 +158,7 @@ function callSignedStoryTool(root: string, reference: string, input: string[], o
   });
 }
 
-function writeCompactDesign(root: string, request: PreparedDesignRequest, feature = blueprintId, targets?: string[]) {
+function writeCompactDesign(root: string, request: PreparedDesignRequest, feature = blueprintId, targets?: string[], acceptanceLayer: 'unit' | 'device' = 'unit') {
   const items = request.currentScopeItems;
   const provenance = items[0]!.provenance;
   const expected = targets ? '各目标标题均为 OriginValue' : '最近使用状态可见';
@@ -169,7 +169,7 @@ function writeCompactDesign(root: string, request: PreparedDesignRequest, featur
       target_state: targets ? expected : '钱包入口展示最近使用', provenance, verification_refs: ['AC-1'],
       acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: targets ? expected : '显示最近使用状态', testable: true,
         verification_steps: [targets ? '读取指定文件' : '打开钱包入口'], expected_result: expected,
-        ut_layer: 'unit', ut_focus: targets ? '文件标题' : '入口状态' }] },
+        ut_layer: acceptanceLayer, ...(acceptanceLayer === 'unit' ? { ut_focus: targets ? '文件标题' : '入口状态' } : { device_focus: '入口状态实际可见' }) }] },
       contracts: { files: targets ?? ['src/title.ts'] } }] }] };
   const canonical = relative(root, componentBlueprintPath(root, feature));
   const update = () => { refreshBlueprintFingerprints(blueprint); write(root, canonical, YAML.stringify(blueprint)); };
@@ -213,7 +213,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
-  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true } = {}) {
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; compactAcceptanceLayer?: 'device' } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -303,7 +303,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       assert(original.publicationSourceRefs?.every(file => !fs.existsSync(path.join(root, file))), '无插件 Goal 不另落业务原话副本');
     }
     if (!delivery.trivial) {
-      writeCompactDesign(root, original, blueprintId, delivery.candidateTargets);
+      writeCompactDesign(root, original, blueprintId, delivery.candidateTargets, delivery.compactAcceptanceLayer);
       prepareCanonicalBlueprintSource(root, blueprintId, { requestIntake: original.intake,
         requestSourceItems: original.currentScopeItems, requestExternalSource: external }, { requestFile: original.requestFile });
       assert(bindDesignRequestBlueprint({ projectRoot: root, frameworkRoot, blueprintId, requestFile }));

@@ -13,6 +13,9 @@ import type { PublicationFeedback, PublicationResponse } from '../../scripts/uti
 import { workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { putPlugin } from './extension-test-fixture';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
 
 const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
 const promises = ['open', 'save'].map(action => ({
@@ -86,6 +89,7 @@ function write(file: string, contents: string) {
 }
 
 async function exercise(body: (room: {
+  root: string;
   run(): ReturnType<typeof runWorkUnitConstruction>;
   current(): ReturnType<typeof readWorkUnitCompletion>;
   originRequest?: string;
@@ -205,7 +209,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
       testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }],
         ...(withFailure ? { failures: [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] } : {}) },
     }, !withFailure, [sourceFile]);
-    await body({ run, current, originRequest, events, calls, recordOldUt,
+    await body({ root: projectRoot, run, current, originRequest, events, calls, recordOldUt,
       invalidateOriginal: reference => fs.writeFileSync(path.join(projectRoot, reference), 'expired bytes'), acceptContinuation: (item, impact) => {
       additions.push(item);
       if (impact !== undefined) compared.add(item.source_ref);
@@ -321,6 +325,61 @@ export function runAll() {
       assert.match(calls[1].prompt, /当前候选尚缺必需实际检查：testing/);
     }, [{ reply: { deliver: true, tools: [{ operation: 'testing', observe: { from: 'current', steps: [] } }] } },
       { reply: { results: [satisfied(0), satisfied(1)] }, handoff: true }], false, false, false, true, ['testing'], true),
+  }, {
+    name: 'an original completed work unit rechecks newly enabled and disabled knowledge on the same candidate without another author',
+    run: async () => exercise(async room => {
+      assert.equal((await room.run()).status, 'complete');
+      const before = room.current();
+      const plugin = 'payment-checks';
+      const rule = 'Keep the existing recovery result; inspect actual source before accepting.';
+      putPlugin(room.root, plugin, { declaration: { bindings: {
+        coding: { at: 'feature.before_phase_work@1', kind: 'knowledge', phase: 'coding', ref: 'rule.md', enabled_by_default: true },
+        unrelated: { at: 'feature.before_phase_work@1', kind: 'knowledge', phase: 'testing', ref: 'device.md', enabled_by_default: false },
+      } }, files: { 'rule.md': rule, 'device.md': 'A different device phase.' } });
+      const stale = room.current();
+      assert.equal(stale?.completionEligible, false);
+      assert.equal(stale?.knowledgeRecheckNeeded, true);
+      assert.equal(stale?.candidateSha256, before?.candidateSha256);
+      assert.deepEqual(stale?.workUnitResults.map(item => item.status), ['missing_evidence', 'missing_evidence']);
+      assert.equal((await room.run()).status, 'complete');
+      assert.equal(room.current()?.knowledgeRecheckNeeded, undefined);
+      assert.deepEqual(room.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier']);
+      const enabled = readSignedExtensionVerifierKnowledge([room.calls[2].material]);
+      assert.equal(enabled?.bindings.find(item => item.id === 'coding')?.resource_sha256, createHash('sha256').update(rule).digest('hex'));
+      assert(!enabled?.bindings.some(item => item.id === 'unrelated'));
+      const change = (action: 'enable' | 'disable', binding: string) => withExtensionWrite(room.root, resolveProbeFrameworkRoot(room.root), () =>
+        changeExtension(action, { projectRoot: room.root, frameworkRoot: resolveProbeFrameworkRoot(room.root), ability: plugin, binding }));
+      change('enable', 'unrelated');
+      assert.equal(room.current()?.completionEligible, true);
+      assert.equal((await room.run()).status, 'complete');
+      assert.equal(room.calls.length, 3);
+      change('disable', 'coding');
+      assert.equal(room.current()?.completionEligible, false);
+      assert.equal(room.current()?.candidateSha256, before?.candidateSha256);
+      assert.equal((await room.run()).status, 'complete');
+      assert.equal(room.calls.length, 4);
+      const disabled = readSignedExtensionVerifierKnowledge([room.calls[3].material]);
+      assert.equal(disabled?.bindings.find(item => item.id === 'coding')?.selected, false);
+      assert.equal(room.current()?.completionEligible, true);
+    }, [{ reply: {} }, { reply: { results: [satisfied(0), satisfied(1)] } }, { reply: { results: [satisfied(0), satisfied(1)] } }, { reply: { results: [satisfied(0), satisfied(1)] } }]),
+  }, {
+    name: 'knowledge added during a real signed independent return retains the old original and rechecks automatically',
+    run: async () => {
+      let root = '';
+      await exercise(async room => {
+        root = room.root;
+        assert.equal((await room.run()).status, 'complete');
+        assert.deepEqual(room.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier']);
+        assert.equal(readSignedExtensionVerifierKnowledge([room.calls[1].material])?.bindings.length, 0);
+        assert.equal(readSignedExtensionVerifierKnowledge([room.calls[2].material])?.bindings.some(item => item.id === 'rule' && item.enabled), true);
+        assert.deepEqual(room.events().filter(event => event.type === 'work_unit_evidence').map(event => event.invoke_id),
+          ['work-unit-verifier-i2', 'work-unit-verifier-i3']);
+        assert.equal(room.current()?.completionEligible, true);
+      }, [{ reply: {} }, { reply: () => {
+        putPlugin(root, 'late-knowledge', { declaration: { bindings: { rule: { at: 'feature.before_phase_work@1', kind: 'knowledge', phase: 'coding', ref: 'rule.md', enabled_by_default: true } } }, files: { 'rule.md': 'Check the actual open/save behavior.' } });
+        return { results: [satisfied(0), satisfied(1)] };
+      } }, { reply: { results: [satisfied(0), satisfied(1)] } }]);
+    },
   }, {
     name: 'a resumed partial check returns a grounded satisfaction and rejects cross-scope rows before final coverage',
     run: () => exercise(async ({ run, current, calls, events }) => {
