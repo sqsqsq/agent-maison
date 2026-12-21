@@ -80,6 +80,7 @@ UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管�
 - 归档采用新的 `basis` 及对应操作和读回结构。适配脚本应接收 `trivial` 微型依据或 `compact` / `full` 正式设计依据，按实际版本和内容摘要核实远端基线及读回。微型无需虚构设计或验收编号。
 - 涉及独立图源或派生资源时，以写作知识的 `write_paths` 声明本单文件或专属目录的用途与交付范围，按需声明 `story.local_tool@1` 的专业工具；只写 Markdown 可以仅保留 `document`。本地作者交回当前正文和实际资源，归档 action 按协调器确认的应传附件名称及字节摘要条件写、逐项读回，并核实际远端引用。写作工具不取得平台凭据或归档权限。
 - 需要业务稿独审的项目由成文规则返回 `review_required: true`，或由用户明确提出本单要求。提供方可以贡献 `story.review@1` 的专业审读知识；Maison 使用独立只读角色核当前正文及必要真实资源。作者能在未成稿时以 `needs_owner` 交回实际问题；直接原请求责任方按完整反馈处理后使用 `--publication-response` 续同一交付，已受管请求沿原 Goal 自动运输和复核。原请求的已有授权、设计和施工职责保持有效。
+- 原项目入口、设计前及工程阶段动笔时点的启用知识可以作为已有独立工程核验的共同查阅原件。提供方应将公共工程事实、术语及已采纳规则与仅供作者操作的说明、Story 专用知识和私密输入分开；继续沿同一清单选择。当前知识身份或真实适用范围变化时，仍在办理的原请求重核受影响独立判断；已完成历史 Goal 保留交付时事实。[工程独立核验的共享知识](docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识)
 
 新结构、纯本地示例、安装选择和调用入口见 [Extension 接入协议](docs/evolution/extension-protocol-v1.md) 与 [宿主 Story 接入](docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 

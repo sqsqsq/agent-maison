@@ -40,6 +40,8 @@ import { fixture as typedBlueprintFixture } from './blueprint-skill-projection.u
 import { retainChangeUnitConstructionMapping } from '../../scripts/utils/blueprint-skill-projection';
 import { fixtureConstructionMapping, runtimeConstruction } from './component-closure.unit.test';
 import * as closureChecks from '../fixtures/component-blueprint/valid/test/ledger/closure.test';
+import { putPlugin } from './extension-test-fixture';
+import { readExtensionVerifierKnowledge } from '../../scripts/utils/extension-runtime';
 
 const OBSERVATIONS = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
 const EXPECTED: WorkUnitExpectation = {
@@ -65,6 +67,7 @@ export function verified(unit: ReturnType<typeof run>, id: string, results: Work
   available?: WorkUnitToolOperation['operation'][];
   authorUnavailable?: Array<{ expectation: number; attempted: string; reason: string }>;
   nativeContext?: { adapter: string; adapterModel?: string };
+  extension_verifier_knowledge?: unknown;
 }): void {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId);
   const expected = options?.expected ?? readWorkUnitExpectations(unit.root, unit.feature, unit.runId).expectations;
@@ -84,6 +87,7 @@ export function verified(unit: ReturnType<typeof run>, id: string, results: Work
       ...(options?.selection ? { selection: true } : {}),
       ...(options?.authorUnavailable ? { author_unavailable: options.authorUnavailable } : {}),
       ...(options?.expectationNumbers ? { expectation_numbers: options.expectationNumbers } : {}),
+      ...(options && 'extension_verifier_knowledge' in options ? { extension_verifier_knowledge: options.extension_verifier_knowledge } : {}),
       ...(options?.openDefects ? { open_defects: options.openDefects } : {}) }] } },
   }, write_boundary: { executionRole: 'verifier' } });
   if (options?.rebuiltFrom) {
@@ -147,7 +151,8 @@ function replaceAssemblyRefs(value: string): string {
   return value.replace(/test\/ledger\/closure\.test\.ts#(\w+)/g, (match, name) => caseIds.has(name) ? `${assemblyPlan}#${caseIds.get(name)}` : match);
 }
 
-export function typedAssembly(root: string, bindRequest?: (design: ReturnType<typeof YAML.parse>) => void) {
+export function typedAssembly(root: string, bindRequest?: (design: ReturnType<typeof YAML.parse>) => void,
+  adjustUnit?: (unit: ReturnType<typeof asChangeUnitArtifact>) => void) {
   const fixture = typedBlueprintFixture(root);
   const blueprint = 'ledger-app-blueprint';
   for (const id of ['ledger-recovery', 'ledger-summary']) fs.unlinkSync(path.join(root, 'doc/features', blueprint, id, 'change-unit.yaml'));
@@ -174,6 +179,7 @@ export function typedAssembly(root: string, bindRequest?: (design: ReturnType<ty
   for (const id of ['ledger-refresh', 'ledger-consumer']) {
     const loaded = artifact(id);
     const unit = asChangeUnitArtifact(loaded.changeUnit);
+    adjustUnit?.(unit);
     const feature = deriveChangeUnitFeatureId(blueprint, id);
     const mapping = YAML.parse(replaceAssemblyRefs(YAML.stringify(fixtureConstructionMapping(unit))));
     retainChangeUnitConstructionMapping(unit, canonical, mapping);
@@ -1899,6 +1905,41 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       verified(unit, 'raised-again', [green], ['testing'], { review: { defects: [DEFECT] } });
       assert.deepEqual(read().qualityDefects, [], 'no new fact on the same candidate does not reopen a closed claim');
       assert.equal(read().completionEligible, true);
+    });
+  },
+}, {
+  name: 'M4 an earlier independent read-through closure cannot hide the same defect after the governing knowledge changes',
+  body() {
+    room([EXPECTED], root => {
+      const plugin = putPlugin(root, 'review-guide', { declaration: { bindings: { rule: {
+        at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true,
+      } } }, files: { 'rule.md': 'Read the actual exported target page.' } });
+      const unit = run(root, 'demo-feature', 'root-1');
+      const trace = counterpart(unit, 'device', 'testing', 'tapped Complete and observed PageB');
+      const green = proven(EXPECTED, [fact(trace)]);
+      const coverage = { read: ['src/index.ets'], unread: [] };
+      const phases = ['coding', 'review', 'testing'];
+      const basis = () => readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), phases);
+      const original = basis();
+      verified(unit, 'first-knowledge-review', [green], ['testing'], { extension_verifier_knowledge: original,
+        review: { coverage, defects: [DEFECT] } });
+      verified(unit, 'known-closure', [green], ['testing'], { extension_verifier_knowledge: original, openDefects: [DEFECT], review: { coverage, closed: [0] } });
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.equal(read().completionEligible, true);
+      const candidate = read().candidateSha256;
+      write(path.join(plugin, 'rule.md'), 'Recheck the target page after the actual return transition.');
+      assert.equal(read().candidateSha256, candidate);
+      assert.equal(read().knowledgeRecheckNeeded, true);
+      assert.equal(read().completionEligible, false);
+      const current = basis();
+      verified(unit, 'current-knowledge-review', [green], ['testing'], { extension_verifier_knowledge: current,
+        openDefects: [DEFECT], review: { coverage, defects: [DEFECT] } });
+      assert.equal(read().knowledgeRecheckNeeded, undefined);
+      assert.deepEqual(read().qualityDefects, [DEFECT]);
+      assert.equal(read().completionEligible, false);
+      verified(unit, 'current-closure', [green], ['testing'], { extension_verifier_knowledge: current,
+        openDefects: [DEFECT], review: { coverage, closed: [0] } });
+      assert.equal(read().completionEligible, true, read().reasons.join('\n'));
     });
   },
 }, {
@@ -4022,6 +4063,34 @@ const correctionCases = [{
       assert.equal(result.completionEligible, true);
       assert.equal(result.workUnitResults[0].status, 'satisfied');
       assert(result.workUnitResults[0].evidence.includes(complete));
+    }, [], SOURCE);
+  },
+}, {
+  name: 'M4 keeps the actual user correction and reconfirms a concrete counterexample on the same candidate after a knowledge change',
+  body() {
+    room([AS_WRITTEN], root => {
+      const plugin = putPlugin(root, 'source-guide', { declaration: { bindings: { rule: {
+        at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true,
+      } } }, files: { 'rule.md': 'Preserve the selection on return.' } });
+      write(path.join(root, 'src/index.ets'), 'export const detailsVisible = true;\nexport const retainsFilter = false;\n');
+      const unit = run(root, 'demo-feature', 'root-1');
+      const basis = () => readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), ['coding', 'review']);
+      const initial = { ...proven(AS_WRITTEN, ['src/index.ets#L2']), status: 'counterexample' as const, actual: '保留筛选逻辑被关闭', source_requirements: ['保留当前筛选'] };
+      verified(unit, 'old-user-source-correction', [initial], [], { session: 'independent-source', corrections: [CORRECTION], extension_verifier_knowledge: basis() });
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      assert.deepEqual(readWorkUnitExpectations(root, unit.feature, unit.runId).expectations, [CORRECTED]);
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      const candidate = read().candidateSha256;
+      write(path.join(plugin, 'rule.md'), 'Check actual source for selection behavior; do not reuse the previous reading.');
+      assert.equal(read().knowledgeRecheckNeeded, true);
+      assert.equal(read().candidateSha256, candidate);
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      assert.deepEqual(readWorkUnitExpectations(root, unit.feature, unit.runId).expectations, [CORRECTED]);
+      verified(unit, 'current-confirmation', [{ ...initial, expectation: CORRECTED }], [], { session: 'independent-source', extension_verifier_knowledge: basis() });
+      assert.equal(read().knowledgeRecheckNeeded, undefined);
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      assert.equal(read().completionEligible, false);
+      assert.deepEqual(readWorkUnitExpectations(root, unit.feature, unit.runId).expectations, [CORRECTED]);
     }, [], SOURCE);
   },
 }, {

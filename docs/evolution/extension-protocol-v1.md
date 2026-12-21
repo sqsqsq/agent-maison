@@ -197,6 +197,63 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 
 `ability` 与 `binding` 使用本次发放的 ID。`status` 使用 `read`、`reused`、`generated`、`skipped` 或 `failed`。`artifacts` 填确已使用或生成的宿主根相对路径，无产物填写 `[]`。`reason` 说明实际动作、业务结果或具体缺口。准备输出列出本次已发放的输入，原签发请求及实际交回提供消费证据。由 checker 消费的贡献使用原 checker 报告。
 
+### 工程独立核验的共享知识
+
+宿主在现有 `project.entry@1`、`component-design.before_discovery@1` 或实际相关工程阶段的 `feature.before_phase_work@1` 中选择的 `kind: knowledge`、`knowledge_file` 可作为工程事实、术语和规则原件，在本单授权内供设计作者和独立工程角色查阅。提供方应把共享原件与仅供作者使用的写作和动作指导、私密输入分开；例如公共付款恢复规则放工程 knowledge，作者的执行方式留在相应 Skill，Story 专用审读方法沿 `story.review@1`。已有工程原件保持原来源权威，安装或启用知识本身不授予读写或平台权限。
+
+这项只读交接由原有角色在实际签发中消费，不增加时点或阶段：
+
+| 当前实际角色 | 共享知识范围 |
+|---|---|
+| 初次独立用户预期 | 只依据原用户来源、实际参考附件和用户明确指认的规范，维持原始承诺编号与权威链。宿主默认扩展知识不进入该首签 |
+| 同版设计独立对照（含实际设计修复发布后的必要复核） | 共同查阅项目入口、设计前知识及当前相关工程阶段的动笔知识。实际范围包含工作流中适用的 coding、review，按原请求选定阶段及正式设计验收等真实依据再确定相关 UT、testing 等 |
+| 单结果、CU 工程独核及父层组合 | 同样的项目/设计公共知识，加当前实际施工与检查所涉工程阶段的动笔知识。普通施工含 coding 与实际适用的 review；按已有工程义务和本次实际选择的工具纳入其关联阶段，允许调用的全部工具集合不直接决定检查范围。当前组合及只核验按各自实际职责判断，父组合不凭空附加 coding 或普通通读；免 Story 的工程请求也沿这一范围。原本无需独立调用的特别简单直改不额外增加核验角色 |
+
+独立签发由 loader 解析宿主实际启停、有效时点覆盖和当前资源，形成 `extension_verifier_knowledge` 只读材料。项目入口生成的静态索引用于导航，当前独核依据仍按真实宿主选择和签发确定。以下展示其中的可用条目，实际值由现有签发入口取得：
+
+```js
+{
+  extension_verifier_knowledge: {
+    phases: ['coding', 'review'],
+    host_manifest: 'doc/extensions/manifest.yaml',
+    host_status: 'usable',
+    bindings: [{
+      ability: 'finance-guidance', version: '2.0.0', id: 'coding-guidance',
+      plugin_manifest: 'doc/extensions/finance-guidance/manifest.yaml',
+      at: 'feature.before_phase_work@1', phase: 'coding',
+      selected: true, enabled: true,
+      path: 'doc/extensions/finance-guidance/rules.md',
+      resource_sha256: S,
+      summary: '付款恢复及错误码规则'
+    }]
+  }
+}
+```
+
+`S` 是当前实际原件的完整 SHA-256。`phases` 是实际签发范围，`host_status` 可为 `absent`（无清单）、`usable` 或 `unreadable`，可定位时带清单路径及实际诊断。`selected` 表示宿主真实选择，`enabled` 表示该项在本次核验中具备可用原件。启用且经原有读取界核准的知识附实际原件路径及摘要；已选但不可用的项保留实际诊断；停用项供辨别选择状态及原件是否仍纳入依据。无插件或有效空集合可以核实，与清单不可读或局部知识不可用不同。实际项目的共享原件按当前角色和阶段筛选，无须作者先在蓝图登记，无须扫描其它目录或把原有作者 `extension-result`、提示、自评、动作、MCP 声明及 Story 专用知识送给独立方。该交接不运行包激活、准备、清理或其它脚本。
+
+独立方沿真实只读能力回读原件并判断适用性、实际差距及关闭条件；知识索引只证明已提供实际查阅定位，不能证明已经理解或产品已满足。知识仅在确属实际要求或已有工程约束时影响核验。可选或不相关知识不增加门禁，确需而无法取得的原件按原核验缺证办理。已有用户承诺和真实反例保持原有事实依据。
+
+设计对照如发现具体工程规则差距，优先关联受影响的既有用户预期编号；确无该编号时，在该独立回报中以 `knowledge_findings` 提供当前已签原件和实际设计差距，例如：
+
+```js
+{
+  knowledge_findings: [{
+    knowledge_ref: {
+      path: 'doc/extensions/finance-guidance/rules.md',
+      sha256: S
+    },
+    design_ref: '<当前设计实际位置>',
+    difference: '恢复失败时缺少规则明确要求保留的错误码 E1。',
+    close_condition: '核对当前实际规则和适用范围，设计明确保留 E1 或给出可核实的不适用依据。'
+  }]
+}
+```
+
+该条真实发现沿原有权作者的反馈办理，实际签发与交回关联原独立对照的 `comparison_invoke_id`；不创建用户承诺编号、改变已有 CU 归属或赋予新的设计写权限。原作者可调查、修正或有据提出不适用。实际设计修复正式发布后，当前有关联已选工程知识时，将真实修复发布时的版本和产物摘要记录为既有 `basis.design_repair_publication` 的一部分，核当前设计与原对照的适用性，必要时由同一现役独立角色复核。普通作者交回不凭空产生新的正式修复发布事实；已送达且仍适用的意见沿其原处理结果消费，无真实新依据时不反复派评。旧设计质询原件继续按其实际历史身份和已签原件读取；本机制不恢复已退役的全卷或修复质询调度。施工核验仍使用原编号判词和通读缺陷的反馈形状。
+
+当前独立判断按实际角色范围、相关有效选择、包版本和原件摘要复用。同文件名换内容、从无相关知识到实际启用、从启用到停用、相关原件不可用或在途换版，都须复核受影响的旧结论。纯 Story 开关、无关阶段或绑定、清单的无关编辑不触发相关工程复核。真实在途管理继续遵守现有签发和占用约定，实际相关变化使旧交回不能代替当前判断；可核历史原件和用户订正仍保留。工程知识版本与产品候选身份分别核对，已有有效施工、测试及设备原件按实际适用范围复用。只读状态可报告当前知识适用性缺口，不签发新工作；尚在办理的原请求沿原有责任方重核，已正式完成的历史 Goal 保留当时事实，当前结论因知识变化失去适用性时返回 `next_action: new_request`。用户需要新交付时按新需求办理。
+
 ### 设计单据与 Story 的脚本接口
 
 通过 `/extension install <本地包目录>` 登记。取材提供方使用 `component-design.before_source_binding@1` 的 action。Story 写作用 `component-design.after_design_completion@1` 的 knowledge 声明本单 `document`，例如 `AR/story.md`。路径相对 Maison 按原请求确定的 `output_root`。知识指向包内 Markdown 写作说明，可链接包内模板。归档是同一时点的单独 action，纯本地稿只需写作知识。

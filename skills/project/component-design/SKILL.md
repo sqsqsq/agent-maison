@@ -90,7 +90,7 @@ current-facts-discovery 前解析 `paths.conventions`（缺失用框架默认值
 
 按 [P1 工作流 §2](../../reference/app-component-blueprint-workflow.md#2-写入同一蓝图) 完成 4+1、typed 设计和实际需要的图。作者在原会话按[作者预检](../../reference/app-component-blueprint-workflow.md#作者预检)检查草案与已有候选，随后按 [P1 §4](../../reference/app-component-blueprint-workflow.md#4-设计对照准入与调和)生成同版八章，给独立方对照其已从原始来源形成的预期。App lens 和设计对照用中文，代码和 API 名可保留。
 
-运行器用真实用户来源启动独立预期。在同版蓝图和八章可读后，同一独立职责对照设计，按原协议交回原承诺、位置和关闭条件。只需重建人读稿时，从原请求执行现有 checker。
+运行器用真实用户来源启动独立预期，首签只读原始用户材料及真实明确指认的规范。在同版蓝图和八章可读后，同一独立职责对照设计，并从本次实际签发的 `extension_verifier_knowledge` 中回读宿主当前选用的工程公共知识。按真实适用性处理，优先关联实际受影响的已有预期编号；设计差距确无对应编号时，交回 `knowledge_findings`，含本次已签知识原件 `knowledge_ref: {path,sha256}`、实际 `design_ref`、`difference` 和 `close_condition`。该发现交原有权作者核对、修正或据原件提出异议，原用户编号和正式设计权责保持。实际设计修复正式发布后，按受影响设计与已签知识重新核已有独立对照的适用性，需要时由现役独立对照角色复核；此前已送达并仍适用的意见不重复派发。只需重建人读稿时，从原请求执行现有 checker。[工程独核知识契约](../../../docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识)
 
 ```bash
 npm run check:component-blueprint -- --project-root "<宿主根>" --blueprint "<blueprint-id>" --request-file "<原请求路径>" --write-review --json

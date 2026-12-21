@@ -7,16 +7,19 @@ import { clearFrameworkConfigCache } from '../../config';
 import { __testing_setInvokeAgent, GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
 import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { recordExtensionManagementWrites } from '../../scripts/utils/extension-requests';
 import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { initialDesignAuthorInstruction, type InitialDesignObservation } from '../../scripts/utils/initial-design-delivery';
-import { independentComparisonMaterial, independentExpectationsInstruction, independentRequestSources,
+import { independentComparisonMaterial, independentExpectationsInstruction, independentRequestSources, initialDesignComparisonKnowledgePending,
   readIndependentDesignComparison, readIndependentRequestExpectations, type ExpectationCorrection,
   type IndependentRequestExpectation } from '../../scripts/utils/independent-request-observations';
 import { readExecutionRequestOriginal, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, readWorkUnitExpectations } from '../../scripts/utils/work-unit-completion';
 import { createBlueprintReviewDesignFixture } from '../fixtures/blueprint-review-design';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { putPlugin } from './extension-test-fixture';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const image = 'requirements/layout.svg';
@@ -111,11 +114,84 @@ function room(initial: IndependentRequestExpectation = criterion, revised: Expec
     record(id, 'work-unit-verifier', [{ expectations, expectation_numbers: numbers, tools: [], required_operations: [], selection,
       candidate_sha256: captureWorkUnitCandidate(root, manifest.feature, manifest.run_id) }], reply, true);
   };
-  return { ...fixture, root, frameworkRoot, manifest, runDir, owner, emit, problem, verdict };
+  return { ...fixture, root, frameworkRoot, manifest, runDir, owner, emit, problem, verdict, record };
 }
 
 export function runAll() {
   return runUnitCasesAsync([{
+    name: 'knowledge changes renew only the design opinion and retain an independently accepted image correction',
+    run() {
+      const f = room();
+      try {
+        const initial = readIndependentRequestExpectations(f.root, f.manifest)!;
+        const read = () => readIndependentDesignComparison(f.root, f.manifest)!;
+        assert.equal(read().knowledgeCurrent, true);
+        const file = putPlugin(f.root, 'engineering-recovery', { declaration: { bindings: {
+          recovery: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref: 'recovery.md' },
+        } }, files: { 'recovery.md': '错误 E1 的真实恢复规则。' } });
+        assert.equal(read().knowledgeCurrent, false);
+        const current = independentComparisonMaterial(f.root, f.manifest, initial)!;
+        const source = current.knowledge.bindings.find(binding => binding.enabled)!;
+        assert(source && source.path && source.resource_sha256);
+        const knowledgeFinding = { knowledge_ref: { path: source.path, sha256: source.resource_sha256 },
+          design_ref: finding.design_ref, difference: '错误恢复没有保留 E1', close_condition: '原始错误后可核 E1 并重试' };
+        f.record('knowledge-comparison', 'initial-design-comparison', [current.instruction, current.basis, { extension_verifier_knowledge: current.knowledge }], {
+          findings: [finding], ownership: [], corrections: [correction], knowledge_findings: [knowledgeFinding],
+        });
+        assert.equal(read().knowledgeCurrent, true);
+        assert.deepEqual(read().knowledgeFindings, [knowledgeFinding]);
+        const accepted = read().corrections;
+        assert.equal(accepted?.length, 1);
+        fs.writeFileSync(path.join(file, 'recovery.md'), '错误 E2 的真实恢复规则。');
+        assert.equal(read().knowledgeCurrent, false);
+        assert.deepEqual(read().knowledgeFindings, []);
+        assert.deepEqual(read().corrections, accepted);
+        assert.deepEqual(read().findings, [finding]);
+        const updated = independentComparisonMaterial(f.root, f.manifest, initial, accepted)!;
+        f.record('updated-knowledge-comparison', 'initial-design-comparison', [updated.instruction, updated.basis, { extension_verifier_knowledge: updated.knowledge }], {
+          findings: [], ownership: [], knowledge_findings: [knowledgeFinding],
+        });
+        assert.equal(read().knowledgeCurrent, true);
+        assert.deepEqual(read().corrections, accepted);
+        assert.deepEqual(read().knowledgeFindings, []);
+        assert(read().findingProblems?.some(problem => problem.includes('knowledge_findings[0]')));
+        const prior = read();
+        const ruleFile = path.join(file, 'recovery.md');
+        const ruleBytes = fs.readFileSync(ruleFile);
+        const disabled = withExtensionWrite(f.root, f.frameworkRoot, () => recordExtensionManagementWrites(f.root, observeWrite =>
+          changeExtension('disable', { projectRoot: f.root, frameworkRoot: f.frameworkRoot, ability: 'engineering-recovery', binding: 'recovery', observeWrite })));
+        assert(disabled.changed && !disabled.outcomes.some(outcome => outcome.state === 'failed'));
+        assert.deepEqual(fs.readFileSync(ruleFile), ruleBytes);
+        const empty = independentComparisonMaterial(f.root, f.manifest, initial, accepted)!;
+        assert(!empty.knowledge.bindings.some(binding => binding.selected));
+        const segments = [empty.instruction, empty.basis, { extension_verifier_knowledge: empty.knowledge }];
+        f.record('incomplete-knowledge-comparison', 'initial-design-comparison', segments, { knowledge_findings: [] });
+        const incomplete = read();
+        assert(incomplete, 'a malformed recheck must not obscure the effective historical comparison');
+        assert.equal(incomplete.invokeId, prior.invokeId);
+        assert.equal(incomplete.knowledgeCurrent, false);
+        assert.deepEqual(incomplete.corrections, accepted);
+        assert.deepEqual(incomplete.findings, prior.findings);
+        assert.deepEqual(incomplete.ownership, prior.ownership);
+        assert(initialDesignComparisonKnowledgePending(f.root, f.frameworkRoot, f.manifest));
+        assert.deepEqual(readWorkUnitExpectations(f.root, f.manifest.feature, f.manifest.run_id).expectations[0].source_requirements,
+          correction.source_requirements);
+        f.record('incomplete-again', 'initial-design-comparison', segments, { findings: [] });
+        assert.deepEqual(read().findingProblems, incomplete.findingProblems, 'the same incomplete shape supplies a stable retry reason');
+        f.record('complete-disabled-comparison', 'initial-design-comparison', segments, { findings: [], ownership: [], knowledge_findings: [] });
+        assert.equal(read().knowledgeCurrent, true);
+        assert.deepEqual(read().corrections, accepted);
+        assert.deepEqual(read().findings, prior.findings);
+        assert.deepEqual(read().ownership, prior.ownership);
+        assert.equal(readIndependentRequestExpectations(f.root, f.manifest)?.invokeId, initial.invokeId);
+        assert.deepEqual(readWorkUnitExpectations(f.root, f.manifest.feature, f.manifest.run_id).expectations[0].source_requirements,
+          correction.source_requirements);
+      } finally {
+        clearFrameworkConfigCache();
+        fs.rmSync(f.root, { recursive: true, force: true });
+      }
+    },
+  }, {
     name: 'signed same-image refusal reaches both normal dispatches without replacing the original criterion',
     async run() {
       const f = room();

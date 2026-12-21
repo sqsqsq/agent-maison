@@ -20,6 +20,9 @@ import { modelMismatchInEvents } from './adapter-model';
 import { supportsProviderSessionResume } from './agent-invoke';
 import { stableStringify } from './evidence-bytes';
 import { acceptedSessionReport, readExecutionRequestOriginal, readHandoffMaterial, readIndependentProcessOutcome, verifiedReadonlyReturn } from './session-execution-handoff';
+import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import { designVerifierKnowledgePhases, readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge } from './extension-runtime';
+import { readSignedExtensionVerifierKnowledge, renderExtensionVerifierKnowledge } from './knowledge-context';
 
 export const REQUEST_EXPECTATIONS_PHASE = 'initial-design-expectations';
 export const DESIGN_COMPARISON_PHASE = 'initial-design-comparison';
@@ -115,9 +118,18 @@ export interface IndependentRequestExpectations {
 
 type ExpectationOwner = 'combination' | 'unassigned' | { change_unit_id: string };
 
+export interface DesignKnowledgeFinding {
+  knowledge_ref: { path: string; sha256: string };
+  design_ref: string;
+  difference: string;
+  close_condition: string;
+}
+
 export interface IndependentDesignComparison {
   ownership: Array<{ expectation: number; owner: ExpectationOwner }>;
   findings: Array<{ expectation: number; design_ref: string; difference: string; close_condition: string }>;
+  knowledgeCurrent: boolean;
+  knowledgeFindings: DesignKnowledgeFinding[];
   invokeId: string;
   providerSessionId?: string;
   corrections?: ExpectationCorrection[];
@@ -686,7 +698,7 @@ export function readIndependentRequestExpectations(projectRoot: string, manifest
 
 /** Share the exact blueprint addresses and formal unit relationships with the comparison. */
 export function independentComparisonMaterial(projectRoot: string, manifest: InitialDesignGoalManifest, expectations: IndependentRequestExpectations,
-  priorCorrections: readonly ExpectationCorrection[] = []) {
+  priorCorrections: readonly ExpectationCorrection[] = [], frameworkRoot = resolveProbeFrameworkRoot(projectRoot)) {
   const blueprint = loadCanonicalBlueprint(projectRoot, manifest.feature);
   const inputs = collectBlueprintReviewInputs(projectRoot, blueprint);
   const review = { path: blueprintReviewPath(projectRoot, manifest.feature) };
@@ -694,22 +706,32 @@ export function independentComparisonMaterial(projectRoot: string, manifest: Ini
   const units = inputs.units.flatMap(unit => unit.binding === 'bound' && !unit.retiredBy && unit.unit && unit.loaded
     ? [unit.unit] : []);
   const userSources = continuationSourceBindings(expectations.sources);
-  const basis = { expectations: expectations.invokeId, ...(userSources.length ? { user_sources: userSources } : {}) };
   const items = [...expectations.items];
   const numbers = items.map((_, index) => index);
   applyExpectationCorrections(items, numbers, priorCorrections, new Set());
+  const knowledge = readExtensionVerifierKnowledge(projectRoot, frameworkRoot,
+    designVerifierKnowledgePhases(projectRoot, frameworkRoot, manifest, blueprint.blueprint));
+  // Only actual repair publication can renew this part of the design comparison. Ordinary author feedback edits
+  // are handled by the original once-delivered opinion and the existing design checks.
+  const repairPublication = knowledge.bindings.some(binding => binding.selected)
+    ? (require('./design-repair-unattended') as typeof import('./design-repair-unattended'))
+      .designRepairPublicationKnowledgeBasis(projectRoot, manifest, blueprint) : undefined;
+  const basis = { expectations: expectations.invokeId, ...(userSources.length ? { user_sources: userSources } : {}),
+    ...(repairPublication ? { design_repair_publication: repairPublication } : {}) };
   const instruction = [
     '从用户原始来源对照已有预期和同版设计。仅交回影响兑现的矛盾或遗漏，写明设计位置、差距和可观察关闭条件。已有明确归属的工作可继续。',
     interpretationGuidance,
     '多 CU 时依据真实设计地址、提供项、依赖和可单独验收的边界标明归属。共享契约由提供者证明，组合结果标成 combination。无法定位标成 unassigned 并指出遗漏。',
     '仅返回 JSON。findings 每项含 expectation（原数组从零起算位置）、design_ref、difference、close_condition。ownership 每项含 expectation、owner（combination、unassigned 或 {change_unit_id}）、design_ref；共享契约另给 provide_id；单需求可返回空 ownership。',
+    '可从本次签发的工程知识原件核对适用规则。知识证实的实际差距优先列入受影响的已有用户编号 findings。确无对应编号时，knowledge_findings 每项含 knowledge_ref: {path, sha256}（本次签发的已启用可读原件定位及摘要）、design_ref、difference、close_condition。请先实读原件、具体判断适用性，不新增用户承诺。无此差距可交回空数组。',
     expectationCorrectionInstruction,
     ...renderExpectationConditionProblems(remainingExpectationConditionProblems(expectations.conditionProblems, priorCorrections), numbers),
     ...(userSources.length ? ['逐条核对本次已签发的后续用户消息。可选数组 continuation_impacts 的每项用 source_ref 指向消息，affected_expectations 列全受影响的原承诺编号。裁决改动判据仍用 corrections。只有核明确实不改变任何承诺才返回空 affected_expectations。无法确定、消息新增要求但无适用编号、或原件不足时省略这一项，保留原核验。'] : []),
     JSON.stringify({ basis, expectations: items, sources: expectations.sources, interpretations: expectations.interpretations,
       blueprint: relative(projectRoot, blueprint.canonicalPath), review: relative(projectRoot, review.path), units }),
+    renderExtensionVerifierKnowledge(knowledge),
   ].join('\n\n');
-  return { instruction, blueprint, review, units, basis };
+  return { instruction, blueprint, review, units, basis, knowledge };
 }
 
 /** Prior rows only fill commitments omitted by a focused comparison. Current CU relations still decide ownership. */
@@ -736,16 +758,32 @@ export function resolveIndependentDesignOwnership(count: number, blueprint: Blue
   });
 }
 
-export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest): IndependentDesignComparison | undefined {
+export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest,
+  frameworkRoot = resolveProbeFrameworkRoot(projectRoot)): IndependentDesignComparison | undefined {
   const expectations = readIndependentRequestExpectations(projectRoot, manifest);
   if (!expectations) return;
   try {
-    const current = independentComparisonMaterial(projectRoot, manifest, expectations);
+    const current = independentComparisonMaterial(projectRoot, manifest, expectations, [], frameworkRoot);
     if (!current) return;
-    const originals = [...independentReturns(projectRoot, manifest, DESIGN_COMPARISON_PHASE, segments =>
-      asRecord(segments[1])?.expectations === expectations.invokeId, expectations.providerSessionId)].flatMap(item => item.output ? [{ ...item, output: item.output }] : []);
+    const returns = [...independentReturns(projectRoot, manifest, DESIGN_COMPARISON_PHASE, segments =>
+      asRecord(segments[1])?.expectations === expectations.invokeId, expectations.providerSessionId)];
+    const originals = returns.flatMap(item => item.output && Array.isArray(item.output.findings) && Array.isArray(item.output.ownership)
+      ? [{ ...item, output: item.output }] : []);
     const result = originals[0];
-    if (!result || !Array.isArray(result.output.findings) || !Array.isArray(result.output.ownership)) return;
+    if (!result) return;
+    // A later incomplete return did not establish a new comparison. Keep the last effective facts, but retry the
+    // current opinion rather than using that older return as confirmation of the new knowledge selection.
+    const incomplete = returns[0].invokeId !== result.invokeId;
+    let issuedKnowledge: ReturnType<typeof readSignedExtensionVerifierKnowledge>;
+    let knowledgeCurrent = false;
+    try {
+      issuedKnowledge = readSignedExtensionVerifierKnowledge(result.segments);
+      knowledgeCurrent = !incomplete && sameExtensionVerifierKnowledge(issuedKnowledge, current.knowledge);
+      if (knowledgeCurrent && !sameExtensionVerifierKnowledge(undefined, current.knowledge)) {
+        knowledgeCurrent = stableStringify(asRecord(result.segments[1])?.design_repair_publication)
+          === stableStringify(current.basis.design_repair_publication);
+      }
+    } catch { /* Malformed signed knowledge cannot establish a current application; original user facts still have their own evidence. */ }
     const inRange = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < expectations.items.length;
     const parseFindings = (raw: unknown) => {
       const problems: Array<{ index: number; expectation?: number; invalid: string[] }> = [];
@@ -768,6 +806,27 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const findingsByReturn = new Map(originals.map(original => [original.invokeId, parseFindings(original.output.findings)]));
     const findingProblems = findingsByReturn.get(result.invokeId)!.problems.map(({ index, expectation, invalid }) =>
       `设计对照 findings[${index}]${expectation === undefined ? '' : `（独立预期 ${expectation}）`} 未采信，缺失或无效字段 ${invalid.join('、')}。原件 ${result.originalPath}。`);
+    // The same format defect gets the same repair instruction across retries; the actual returned originals remain
+    // in the invocation ledger and do not turn each identical attempt into new work.
+    if (incomplete) findingProblems.push('最近一次独立设计对照未交回完整 JSON 对象中的 findings 与 ownership 两个数组，请补齐正式对照结果，保留已有有效事实。');
+    const knowledgeFindings: DesignKnowledgeFinding[] = [];
+    const rawKnowledgeFindings = result.output.knowledge_findings;
+    if (rawKnowledgeFindings !== undefined && !Array.isArray(rawKnowledgeFindings)) {
+      findingProblems.push(`设计对照 knowledge_findings 未采信，须为数组。原件 ${result.originalPath}。`);
+    }
+    for (const [index, value] of (Array.isArray(rawKnowledgeFindings) ? rawKnowledgeFindings : []).entries()) {
+      const row = asRecord(value);
+      const ref = asRecord(row?.knowledge_ref);
+      const signed = issuedKnowledge?.bindings.some(binding => binding.selected && binding.enabled
+        && binding.path === ref?.path && binding.resource_sha256 === ref?.sha256);
+      if (!signed || !nonEmptyString(ref?.path) || !nonEmptyString(ref?.sha256) || !nonEmptyString(row?.design_ref)
+        || !nonEmptyString(row.difference) || !nonEmptyString(row.close_condition)) {
+        findingProblems.push(`设计对照 knowledge_findings[${index}] 未采信，知识原件未于本次授权签发或差距字段无效。原件 ${result.originalPath}。`);
+        continue;
+      }
+      if (knowledgeCurrent) knowledgeFindings.push({ knowledge_ref: { path: ref.path, sha256: ref.sha256 },
+        design_ref: row.design_ref, difference: row.difference, close_condition: row.close_condition });
+    }
     const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
       originals.map(original => original.output.ownership));
     const numbers = expectations.items.map((_, index) => index);
@@ -862,11 +921,25 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const correctionProblems = rejectedRulings.map(({ expectation, source, reason }) => `独立预期 ${expectation}（${source.source_ref}）${reason}`);
     const imageCorrectionProblems = rejected.filter(item => !item.source.continuation)
       .map(({ expectation, source, reason }) => ({ expectation, source_ref: source.source_ref, reason }));
-    return { ownership, findings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
+    return { ownership, findings, knowledgeCurrent, knowledgeFindings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
       ...(correctionProblems.length ? { correctionProblems } : {}),
       ...(findingProblems.length ? { findingProblems } : {}),
       ...(imageCorrectionProblems.length ? { imageCorrectionProblems } : {}),
       ...(continuationImpacts.size ? { continuationImpacts: [...continuationImpacts.values()] } : {}),
       ...(pendingUserSources.length ? { pendingUserSources } : {}) };
   } catch { /* Current sources, review and formal CU relationships are all needed for comparison. */ }
+}
+
+/** No new design comparison for an original request whose ordinary entry has no such phase. */
+export function initialDesignComparisonKnowledgePending(projectRoot: string, frameworkRoot: string,
+  manifest: InitialDesignGoalManifest): boolean {
+  try {
+    const { initialDesignVerificationOnly, readInitialDesignRequest } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    if (initialDesignVerificationOnly(manifest) || readInitialDesignRequest(projectRoot, frameworkRoot, manifest)?.frame === 'trivial') return false;
+    const comparison = readIndependentDesignComparison(projectRoot, manifest, frameworkRoot);
+    if (comparison) return comparison.knowledgeCurrent === false;
+    const { blueprint } = loadCanonicalBlueprint(projectRoot, manifest.feature);
+    const knowledge = readExtensionVerifierKnowledge(projectRoot, frameworkRoot, designVerifierKnowledgePhases(projectRoot, frameworkRoot, manifest, blueprint));
+    return !sameExtensionVerifierKnowledge(undefined, knowledge);
+  } catch { return false; /* The ordinary design/source reader already accounts for an unreadable blueprint. */ }
 }
