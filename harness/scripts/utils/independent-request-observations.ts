@@ -723,13 +723,15 @@ export function independentComparisonMaterial(projectRoot: string, manifest: Ini
     interpretationGuidance,
     '多 CU 时依据真实设计地址、提供项、依赖和可单独验收的边界标明归属。共享契约由提供者证明，组合结果标成 combination。无法定位标成 unassigned 并指出遗漏。',
     '仅返回 JSON。findings 每项含 expectation（原数组从零起算位置）、design_ref、difference、close_condition。ownership 每项含 expectation、owner（combination、unassigned 或 {change_unit_id}）、design_ref；共享契约另给 provide_id；单需求可返回空 ownership。',
-    '可从本次签发的工程知识原件核对适用规则。知识证实的实际差距优先列入受影响的已有用户编号 findings。确无对应编号时，knowledge_findings 每项含 knowledge_ref: {path, sha256}（本次签发的已启用可读原件定位及摘要）、design_ref、difference、close_condition。请先实读原件、具体判断适用性，不新增用户承诺。无此差距可交回空数组。',
     expectationCorrectionInstruction,
     ...renderExpectationConditionProblems(remainingExpectationConditionProblems(expectations.conditionProblems, priorCorrections), numbers),
     ...(userSources.length ? ['逐条核对本次已签发的后续用户消息。可选数组 continuation_impacts 的每项用 source_ref 指向消息，affected_expectations 列全受影响的原承诺编号。裁决改动判据仍用 corrections。只有核明确实不改变任何承诺才返回空 affected_expectations。无法确定、消息新增要求但无适用编号、或原件不足时省略这一项，保留原核验。'] : []),
+    ...(knowledge.bindings.length || knowledge.host_status === 'unreadable' || knowledge.diagnostics?.length ? [
+      '可从本次签发的工程知识原件核对适用规则。知识证实的实际差距优先列入受影响的已有用户编号 findings。确无对应编号时，knowledge_findings 每项含 knowledge_ref: {path, sha256}（本次签发的已启用可读原件定位及摘要）、design_ref、difference、close_condition。请先实读原件、具体判断适用性，不新增用户承诺。无此差距可交回空数组。',
+      renderExtensionVerifierKnowledge(knowledge),
+    ] : []),
     JSON.stringify({ basis, expectations: items, sources: expectations.sources, interpretations: expectations.interpretations,
       blueprint: relative(projectRoot, blueprint.canonicalPath), review: relative(projectRoot, review.path), units }),
-    renderExtensionVerifierKnowledge(knowledge),
   ].join('\n\n');
   return { instruction, blueprint, review, units, basis, knowledge };
 }
