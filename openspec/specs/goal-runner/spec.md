@@ -128,6 +128,14 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **AND** an unchanged publication result SHALL NOT be reused on a changed applicable source; a read-only query or request with no publication duty SHALL NOT dispatch a publication-only acquisition
 - **AND** a completed historical Goal SHALL preserve its delivery-time facts and MAY report current inapplicability on read-only inspection; new delivery after such a change SHALL proceed through a new user request without automatically reopening the completed Goal
 
+#### Scenario: The managed original request recovers a failed Story collection or professional validation
+
+- **WHEN** the current Story author's actual handback contains a correctable collection discrepancy, or an adopted current formal professional validation establishes a writing counterexample
+- **THEN** the original Goal's publication coordinator SHALL deliver the actual structured finding and closing condition to the original authorized Story author, retain the existing work and require the affected current result to be corrected and rechecked
+- **AND** an original native author may resume or be reconstructed under the same role, actual request, deadline and authority; the current finding and still-open independent issues SHALL remain available across either transport
+- **AND** a validator failure, missing evidence or unauthorized action SHALL use its actual continuation rather than invent a business counterexample; an adopted professional validation SHALL be checked on the current accepted draft before applicable independent review and final publication
+- **AND** unchanged repeated work after an actual corrective opportunity SHALL follow the original no-progress behavior, retaining the existing engineering and publication originals and their verified disposition
+
 #### Scenario: A required whole Story review returns a concrete finding
 
 - **WHEN** the managed original request requires an independent review of its current Story and the reader returns a concrete counterexample or missing necessary observation

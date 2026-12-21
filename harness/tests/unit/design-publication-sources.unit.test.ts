@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
-import { deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { DESIGN_PUBLICATION_AUTHOR, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { publicationOriginalIdentity, publicationReferenceCandidates } from '../../scripts/utils/publication-originals';
@@ -197,9 +197,13 @@ export function runAll() {
       const valid = describeDesignPublication(request);
       assert(valid?.bindings_ready, valid?.reason);
       const document = valid.document!;
+      const reportDir = path.dirname(path.resolve(root, request.requestFile));
+      const runtimeDir = path.join(reportDir, 'publication-author');
+      const providerSessionId = 'svg-reference-fixture-author';
       let authors = 0;
       const deliver = () => deliverDesignPublication(request, 'direct', async (instruction, guard) => {
         authors++;
+        assert.equal(guard.resumeInvocationId, authors === 1 ? undefined : 'author-' + (authors - 1));
         for (const file of [svg, gif, bmp, reference]) {
           assert(guard.resolution.immutableInputPaths?.includes(file), file);
           assert(guard.storyScope.sources.includes(file), file);
@@ -207,15 +211,32 @@ export function runAll() {
         assert.deepEqual(guard.imageInputs?.map(item => item.path), [reference]);
         assert.match(instruction, /无法观察时报告实际缺证/);
         write(root, document, '# Story\n');
-        return { started: true, ok: true, detail: 'controlled local result', output: '{"status":"ready"}',
-          invokeId: 'author-' + authors, preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
-      });
-      assert.equal((await deliver()).status, 'local');
+        const invokeId = 'author-' + authors;
+        const reportRef = rel(root, path.join(runtimeDir, 'phases', DESIGN_PUBLICATION_AUTHOR, invokeId, 'design-result.json'));
+        const outcome = { started: true, ok: true, detail: 'controlled local result', output: '{"status":"ready"}',
+          invokeId, providerSessionId, reportRef, preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+        write(root, reportRef, JSON.stringify({ outcome }));
+        return outcome;
+      }, runtimeDir);
+      const assertAuthorReport = (number: number) => {
+        const stored = JSON.parse(fs.readFileSync(path.join(reportDir, 'publication.json'), 'utf8'));
+        const reportRef = rel(root, path.join(runtimeDir, 'phases', DESIGN_PUBLICATION_AUTHOR, 'author-' + number, 'design-result.json'));
+        assert.equal(stored.author.invoke_id, 'author-' + number);
+        assert.equal(stored.author.provider_session_id, providerSessionId);
+        assert.equal(stored.author.report_ref, reportRef);
+        assert.equal(stored.author.report_sha256, createHash('sha256').update(fs.readFileSync(path.join(root, reportRef))).digest('hex'));
+        assert.equal(stored.draft.author_invocation, 'author-' + number);
+      };
+      const first = await deliver();
+      assert.equal(first.status, 'local', JSON.stringify(first));
       assert(readPublicationCompletion(request).complete);
+      assertAuthorReport(1);
       write(root, svg, '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>');
       assert(!readPublicationCompletion(request).complete);
-      assert.equal((await deliver()).status, 'local');
+      const refreshed = await deliver();
+      assert.equal(refreshed.status, 'local', JSON.stringify(refreshed));
       assert(readPublicationCompletion(request).complete);
+      assertAuthorReport(2);
       assert.equal(authors, 2);
     }) },
     { name: 'An explicitly referenced input inside selected Story output directories remains protected and cannot be signed as writable', run: () => withFixture(async root => {

@@ -6,6 +6,7 @@ import { parseStoryReplyObject } from './story-publication-reply';
 import { isInsideProjectRoot, realProjectPath, validateProjectRelativePath } from './project-relative-path';
 import type { PhaseWriteDomain } from './repair-responsibility';
 import type { ExtensionBinding, ExtensionStoryWritePath } from './types';
+import type { PublicationFinding } from './story-publication-review';
 
 export interface StoryFile { path: string; sha256: string }
 export interface StoryResource extends StoryFile { remote_name?: string }
@@ -18,6 +19,16 @@ export interface StoryDraft {
   editor_sources: StoryEditorSource[];
   view_paths: string[];
   author_invocation?: string;
+}
+
+/** A receipt difference that the author can address within the issued scope. */
+export class StoryCollectionFinding extends Error {
+  readonly finding: PublicationFinding;
+
+  constructor(problem: string, evidence: string[], close_condition: string) {
+    super(problem);
+    this.finding = { kind: 'counterexample', problem, evidence, close_condition };
+  }
 }
 
 interface ScopedResource extends ExtensionStoryWritePath { path: string }
@@ -144,8 +155,11 @@ function storyReferences(text: string): { destination: string; image: boolean }[
 
 function resolveStoryLink(root: string, document: string, destination: string): string | undefined {
   if (/^(?:https?:|data:|mailto:|#)/i.test(destination)) return undefined;
-  const local = decodeURIComponent(destination.split(/[?#]/, 1)[0]);
-  if (!local || path.isAbsolute(local) || /^[a-z]:/i.test(local)) throw new Error(`Story 引用不是本单相对资源：${destination}`);
+  let local: string;
+  try { local = decodeURIComponent(destination.split(/[?#]/, 1)[0]); }
+  catch { throw new StoryCollectionFinding(`Story 引用格式无效：${destination}`, [document], '修正为实际获准的本单相对资源引用。'); }
+  if (!local || path.isAbsolute(local) || /^[a-z]:/i.test(local)) throw new StoryCollectionFinding(`Story 引用不是本单相对资源：${destination}`,
+    [document], '修正正文引用为实际获准的本单相对资源，不读取未经授权的位置。');
   return relative(root, path.resolve(path.dirname(path.resolve(root, document)), local));
 }
 
@@ -153,28 +167,34 @@ function disclosedFile(scope: StoryWriteScope, file: string, scratch?: string): 
   if (!scope.domains.some(domain => domain.match === 'exact' ? comparable(file) === comparable(domain.path) : within(file, domain.path))
     && !(scratch && within(file, scratch))) throw new Error(`Story 交回位置超出本单授权：${file}`);
   const found = storyFiles(scope.projectRoot, file, false)[0];
-  if (!found) throw new Error(`Story 交回文件缺失：${file}`);
+  if (!found && scratch && within(file, scratch)) throw new Error(`Story 临时查看文件缺失：${file}`);
+  if (!found) throw new StoryCollectionFinding(`Story 交回文件缺失：${file}`, [scope.document, file], '补齐本次授权内的实际文件，或更正交回关系。');
   return found;
 }
 
 const readyPath = (root: string, file: string): string => relative(root, physicalPath(root, file));
+
+function isDeclaredStoryResource(scope: StoryWriteScope, file: string): boolean {
+  return scope.declarations.some(declaration => declaration.delivery !== 'production' && (declaration.match === 'exact'
+    ? comparable(declaration.path) === comparable(file) : within(file, declaration.path)));
+}
 
 export function collectStoryDraft(scope: StoryWriteScope, basis: string, ready: StoryReadyReply,
   invokeId?: string, scratch?: string): StoryDraft {
   const root = scope.projectRoot;
   if (ready.document !== undefined && comparable(readyPath(root, ready.document)) !== comparable(scope.document)) throw new Error('Story 交回的正文与本单声明不一致。');
   const document = storyFiles(root, scope.document, false)[0];
-  if (!document) throw new Error('本单 Story 正文缺失。');
+  if (!document) throw new StoryCollectionFinding('本单 Story 正文缺失。', [scope.document], '在本单签发的正文位置交付非空实际稿件。');
   const documentBytes = fs.readFileSync(path.resolve(root, document.path));
   const body = documentBytes.toString('utf8');
-  if (!body.trim()) throw new Error('本单 Story 正文缺失。');
+  if (!body.trim()) throw new StoryCollectionFinding('本单 Story 正文缺失。', [scope.document], '在本单签发的正文位置交付非空实际稿件。');
   if (hash(documentBytes) !== document.sha256) throw new Error('读取期间本单 Story 正文已变化。');
   const resources: StoryResource[] = [];
   const requiredEditorSources = new Set<string>();
   for (const declaration of scope.declarations) {
     const files = storyFiles(root, declaration.path, declaration.match === 'directory');
     if (!files.length && (declaration.required || declaration.delivery === 'archive' && declaration.match === 'exact')) {
-      throw new Error(`本单必需 Story 资源缺失：${declaration.path}`);
+      throw new StoryCollectionFinding(`本单必需 Story 资源缺失：${declaration.path}`, [scope.document, declaration.path], '在本轮声明的正式成果位置补齐必需资源。');
     }
     if (declaration.delivery === 'production') continue;
     for (const file of files) {
@@ -189,31 +209,44 @@ export function collectStoryDraft(scope: StoryWriteScope, basis: string, ready: 
   if (new Set(names).size !== names.length) throw new Error('本单应传附件名称重复。');
   for (const file of ready.resources ?? []) {
     const normalized = readyPath(root, file);
-    if (!resources.some(resource => comparable(resource.path) === comparable(normalized))) throw new Error(`Story 交回的资源不在当前正式成果声明中：${file}`);
+    if (!resources.some(resource => comparable(resource.path) === comparable(normalized))) {
+      if (isDeclaredStoryResource(scope, normalized)) {
+        throw new StoryCollectionFinding(`Story 交回文件缺失：${file}`, [scope.document, normalized], '补齐实际正式资源或更正交回清单。');
+      }
+      throw new Error(`Story 交回的资源不在当前正式成果声明中：${file}`);
+    }
   }
   for (const { destination, image } of storyReferences(body)) {
     const resolved = resolveStoryLink(root, document.path, destination);
     if (!resolved) continue;
     if (resolved === document.path || resources.some(resource => resource.path === resolved)) continue;
     if (!image && scope.sources.includes(resolved) && storyFiles(root, resolved, false).length) continue;
-    throw new Error(`Story 正文引用的实际正式资源缺失或未经声明：${destination}`);
+    throw new StoryCollectionFinding(`Story 正文引用的实际正式资源缺失或未经声明：${destination}（解析为 ${resolved}）`,
+      [scope.document], '补齐本单获准的正式资源或修正正文引用；不得读取或写入未经授权的文件。');
   }
   const editor_sources: StoryEditorSource[] = [];
   for (const relation of ready.editor_sources ?? []) {
     const resourcePath = readyPath(root, relation.resource);
     const resource = resources.find(candidate => comparable(candidate.path) === comparable(resourcePath));
-    if (!resource || editor_sources.some(value => value.resource === resource.path)) {
+    if (!resource && !isDeclaredStoryResource(scope, resourcePath)) {
       throw new Error(`Story 图义编辑源的成果关系无效：${relation.resource}`);
     }
     const [file, ...fragment] = relation.source.split('#');
     const sourceFile = readyPath(root, file);
     const source = disclosedFile(scope, sourceFile);
+    if (!resource) throw new StoryCollectionFinding(`Story 编辑源关系的正式成果缺失：${resourcePath}`,
+      [scope.document, resourcePath, source.path], `补齐已声明的实际正式资源 ${resourcePath} 与编辑源关系，或移除不适用的交回关系。`);
+    const previous = editor_sources.find(value => value.resource === resource.path);
+    if (previous) throw new StoryCollectionFinding(`Story 图义编辑源的成果关系重复：${resource.path}`,
+      [...new Set([resource.path, previous.source, source.path])], `为 ${resource.path} 仅交回唯一真实编辑源关系。`);
     const sourceBytes = fs.readFileSync(path.resolve(root, source.path));
-    if (!sourceBytes.toString('utf8').trim() || hash(sourceBytes) !== source.sha256) throw new Error(`Story 编辑源无内容或核对期间已变化：${source.path}`);
+    if (hash(sourceBytes) !== source.sha256) throw new Error(`Story 编辑源核对期间已变化：${source.path}`);
+    if (!sourceBytes.toString('utf8').trim()) throw new StoryCollectionFinding(`Story 编辑源无内容：${source.path}`, [resource.path, source.path], '补齐对应实际编辑源或更正编辑源关系。');
     editor_sources.push({ resource: resource.path, source: sourceFile + (fragment.length ? '#' + fragment.join('#') : ''), sha256: source.sha256 });
   }
   const missingEditorSources = [...requiredEditorSources].filter(file => !editor_sources.some(relation => relation.resource === file));
-  if (missingEditorSources.length) throw new Error(`本单已声明需要编辑源的成果缺少真实编辑源关系：${missingEditorSources.join('、')}`);
+  if (missingEditorSources.length) throw new StoryCollectionFinding(`本单已声明需要编辑源的成果缺少真实编辑源关系：${missingEditorSources.join('、')}`,
+    [scope.document, ...missingEditorSources], '为每个对应实际正式资源交回唯一真实编辑源关系。');
   editor_sources.sort((a, b) => ordered(a.resource, b.resource));
   const views = [...new Set((ready.view_paths ?? []).map(file => readyPath(root, file)))].sort(ordered);
   for (const file of views) disclosedFile(scope, file, scratch);

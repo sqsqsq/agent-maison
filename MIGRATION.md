@@ -78,6 +78,7 @@ UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管�
 - 本地业务稿的 `document` 从归档 action 移至同包 `component-design.after_design_completion@1` 的 writing knowledge；纯本地包可以省略归档 action。
 - 项目需要对未提写稿的请求自动判断成文义务时，添加 `story.publication_requirement@1` 的本地规则 action，提供可核出处并由宿主明确启用。用户原意新增 `unspecified`，明确不要稿才用 `none`。
 - 取材 action 可用 `publication_sources` 返回仅供成文查阅的本单实际原件。提供方按真实用途区分正式需求、工程 `material_sources` 和出版专属原件，例如固定阅读件与仅供 Story 查阅的大 Word。框架核实际文件摘要及有关成文结论，普通链接不自动纳入应传附件。已有真正承担工程输入的来源仍按原用途交接。
+- 项目需要正式核实专业终稿条件时，可在同包声明 `story.validate@1` 的本地只读检查动作，宿主显式启用相应绑定，默认关闭；通过可选 `validation_inputs` 声明实际检查依赖文件。框架在实际收件通过后对当前版本执行，程序运输和业务检查结果分别核实，作者发现的稿件差距沿原写作任务处理。独审以及外写授权仍按原要求核实。
 - 归档采用新的 `basis` 及对应操作和读回结构。适配脚本应接收 `trivial` 微型依据或 `compact` / `full` 正式设计依据，按实际版本和内容摘要核实远端基线及读回。微型无需虚构设计或验收编号。
 - 涉及独立图源或派生资源时，以写作知识的 `write_paths` 声明本单文件或专属目录的用途与交付范围，按需声明 `story.local_tool@1` 的专业工具；只写 Markdown 可以仅保留 `document`。本地作者交回当前正文和实际资源，归档 action 按协调器确认的应传附件名称及字节摘要条件写、逐项读回，并核实际远端引用。写作工具不取得平台凭据或归档权限。
 - 需要业务稿独审的项目由成文规则返回 `review_required: true`，或由用户明确提出本单要求。提供方可以贡献 `story.review@1` 的专业审读知识；Maison 使用独立只读角色核当前正文及必要真实资源。作者能在未成稿时以 `needs_owner` 交回实际问题；直接原请求责任方按完整反馈处理后使用 `--publication-response` 续同一交付，已受管请求沿原 Goal 自动运输和复核。原请求的已有授权、设计和施工职责保持有效。

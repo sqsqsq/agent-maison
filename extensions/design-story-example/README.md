@@ -42,6 +42,20 @@
 
 原件只读，本地普通链接不产生外写授权或附件。实际远端没有相应获准资源时，官方模拟归档会在写入前拒绝未映射的本地链接；需要正式应传副本须另沿已有声明和原授权办理。
 
+## 正式末版的编号覆盖检查
+
+`story-validation` 默认关闭。宿主采纳 [编号覆盖规则](rules/checks.md) 后，通过 `/extension enable design-story-example story-validation` 明确选择正式检查。Maison 对已通过原生收件的当前实际末版执行包内 `scripts/validate-story.mjs`，使用其本次签入的实际正式编号及受验对象。该动作不写稿、不归档；具体缺号随原请求回给有权修正的作者。规则及实际共享检查依赖通过 `validation_inputs` 声明。
+
+可使用 DEMO-43 的小型设计作为对照，在本次真实短设计绑定的适用编号中包含例如 `AC-1`、`AC-3`。作者可先成文并试查覆盖，再在交回前删掉实际适用的 `AC-3`，正式检查应指出当前缺号。补齐后复验正文；如果实际付款图仍画成再次付款，编号检查可满足，但独立读者仍应按实际图义否决。未绑定到本次短设计的其他编号不要求随稿覆盖。微型 `none` 无正式设计编号，输出明确无适用项及真实依据；`from_sources` 按当前完整演示物化原件的显式编号确定实际范围，如 DEMO-42 原件。无法确定时报告具体续办条件。
+
+可选作者自查沿既有工具：`/extension enable design-story-example story-acceptance-check`，使用 `story_tool` 的 `story-acceptance-check` 绑定，`input` 为真实本单 `request_file` 和正文路径数组，`output` 为本调用签发 scratch 内的一个 JSON 文件。已有普通命令权限的作者可从宿主根运行同一脚本：
+
+```bash
+node <已安装包>/scripts/check-story.mjs --request-file <本单原请求> --document <实际正文> --scratch-dir <本调用已授权scratch> --output <scratch内报告.json>
+```
+
+试查读取本次短设计已绑定编号或实际微型事实，使用与正式检查共用的编号逻辑。试查报告随工作使用；如果后续改稿，正式检查仍以当前实物为准。
+
 ## 独审与交回
 
 `story-review` 是同包独立审读知识，安装后默认可用。启用项目规则并办理 DEMO-43 即采用独审要求，也可在规则未启用时由原请求明确要求独审，例如“用 DEMO-43 完成含图业务稿，独立审读通过后归档”。只有本单有效要求和当前整稿决定是否实际派独审，知识启用本身不增加交付义务。

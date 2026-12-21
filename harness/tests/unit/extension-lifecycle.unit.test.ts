@@ -15,7 +15,7 @@ import { loadInstanceExtensions } from '../../extension-loader';
 import { detectRepoLayout } from '../../repo-layout';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
-import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING,
+import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING,
   resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
 import { inspectExtensionRequest } from '../../scripts/utils/extension-requests';
@@ -303,6 +303,7 @@ const cases = [
       raw.bindings.policy = { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: false };
       raw.bindings.tool = { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
       raw.bindings.fetch = { at: DESIGN_SOURCE_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
+      raw.bindings.validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'probe.mjs' };
       write(manifest, YAML.stringify(raw));
       write(path.join(source, 'probe.mjs'), `export default input => ({status:'success', input,
         seesToken: Boolean(process.env.MAISON_TEST_STORY_TOKEN),
@@ -314,12 +315,15 @@ const cases = [
         resolveDesignExtensionBindings(project, timing, 'ux', frameworkRoot)[0];
       assert.equal(current(STORY_PUBLICATION_REQUIREMENT_TIMING).enabled, false);
       assert.equal((await runDesignExtensionAction(project, current(STORY_PUBLICATION_REQUIREMENT_TIMING), {})).status, 'waiting');
+      assert.equal(current(STORY_VALIDATE_TIMING).enabled, false);
+      assert.equal((await runDesignExtensionAction(project, current(STORY_VALIDATE_TIMING), {})).status, 'waiting');
       state(project, 'enable', { binding: 'policy' });
+      state(project, 'enable', { binding: 'validator' });
       const keys = ['MAISON_TEST_STORY_TOKEN', 'MAISON_TEST_STORY_ARCHIVE_AUTHORITY'];
       const original = keys.map(key => process.env[key]);
       try {
         for (const key of keys) process.env[key] = 'test-only-sentinel';
-        for (const timing of [STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, DESIGN_SOURCE_TIMING] as const) {
+        for (const timing of [STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_VALIDATE_TIMING, DESIGN_SOURCE_TIMING] as const) {
           const binding = current(timing);
           const result = await runDesignExtensionAction(project, binding, { value: timing });
           assert(result.status === 'success');
@@ -335,6 +339,35 @@ const cases = [
           else process.env[key] = original[index];
         });
       }
+    }),
+  },
+  {
+    name: 'Story 正式校验经 CLI 新增升级与整包启用保持关闭，显式采用及其他原选择随升级保留',
+    run: () => inProject((project, source) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      cli(project, 'install', source, 'ux');
+      state(project, 'disable', { binding: 'read' });
+      raw.version = '1.1.0';
+      raw.bindings.validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
+      write(manifest, YAML.stringify(raw));
+      write(path.join(source, 'validate.mjs'), 'export default () => ({status:"success"});');
+      write(path.join(source, 'rules/checks.md'), '# checks');
+      const upgraded = cli(project, 'install', source, 'ux');
+      const validatorRow = (result: { inspection: { rows: Array<{ bindingId: string; state: string; validationInputs?: string[] }> } }) =>
+        result.inspection.rows.find(row => row.bindingId === 'validator');
+      assert.deepEqual(validatorRow(upgraded)?.validationInputs, ['rules/checks.md']);
+      assert.equal(validatorRow(upgraded)?.state, 'available');
+      assert.deepEqual(upgraded.inspection.manifestErrors, []);
+      state(project, 'disable');
+      assert.equal(validatorRow(cli(project, 'enable', 'ux'))?.state, 'available');
+      assert.equal(validatorRow(cli(project, 'enable', 'ux', 'validator'))?.state, 'scheduled');
+      raw.version = '1.2.0';
+      write(manifest, YAML.stringify(raw));
+      write(path.join(source, 'rules/checks.md'), '# current checks');
+      assert.equal(validatorRow(cli(project, 'install', source, 'ux'))?.state, 'scheduled');
+      assert.deepEqual(publishedBindings(project).map(row => [row.id, row.selected]), [['read', false], ['fill', true], ['validator', true]]);
+      assert.equal(validatorRow(cli(project, 'disable', 'ux', 'validator'))?.state, 'available');
     }),
   },
   {

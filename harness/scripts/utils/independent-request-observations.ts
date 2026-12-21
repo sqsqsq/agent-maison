@@ -471,17 +471,33 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
     for (const [id, text] of related) if (id !== intake.user.id && containsRequestSupplement(text, intake)) addText(nativeRef(id), text, true);
   }
   const userText = [...sources.values()].map(source => source.text).filter(Boolean).join('\n');
-  const named = new Set<string>();
+  const namedPaths = namedRequestPaths(projectRoot, userText);
+  const named = new Set([...namedPaths].filter(([, item]) => item.role !== 'excluded').map(([ref]) => ref));
   const namedText: string[] = [];
   const excluded = new Set<string>();
   const textExtension = /\.(?:md|txt|rst|adoc|ya?ml|json)$/i;
   const siblingSources: string[] = [];
-  for (const [source_ref, { file, role }] of namedRequestPaths(projectRoot, userText)) {
+  const externalDir = prepared?.externalSource?.materialization && path.posix.dirname(prepared.externalSource.materialization);
+  // A front-door source survives a second natural-language parse when the user's own words still name it.
+  const primary = (ref: string) => named.has(ref.split('#', 1)[0]) || userText.includes(ref.split('#', 1)[0])
+    || Boolean(externalDir && ref.startsWith(externalDir + '/'));
+  const registered = (manifest.requirement_source_files ?? []).filter(ref => !intake || primary(ref));
+  const formalRefs = [...registered,
+    ...(prepared?.sourceRefs ?? []).filter(ref => !intake || ref !== original && primary(ref)),
+    ...(prepared?.materialSources ?? [])];
+  const isStoryOutput = prepared
+    ? (require('./design-publication') as typeof import('./design-publication')).engineeringPublicationOutputExclusion(
+      { projectRoot, frameworkRoot, blueprintId: manifest.feature }, prepared, userText, formalRefs)
+    : () => false;
+  for (const [source_ref, { file, role }] of namedPaths) {
     if (role === 'excluded') {
       excluded.add(source_ref);
       continue;
     }
-    named.add(source_ref);
+    if (isStoryOutput(source_ref)) {
+      named.delete(source_ref);
+      continue;
+    }
     const textInput = role === 'source' && textExtension.test(file);
     const stat = fs.statSync(file, { throwIfNoEntry: false });
     if (stat?.isFile() && textInput) namedText.push(source_ref);
@@ -491,21 +507,14 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
     // A document the user named as a source brings its one-level sibling images, whatever the wording and however the run was started.
     if (textInput && stat?.isFile()) siblingSources.push(file);
   }
-  const externalDir = prepared?.externalSource?.materialization && path.posix.dirname(prepared.externalSource.materialization);
-  // A front-door source survives a second natural-language parse when the user's own words still name it.
-  const primary = (ref: string) => named.has(ref.split('#', 1)[0]) || userText.includes(ref.split('#', 1)[0])
-    || Boolean(externalDir && ref.startsWith(externalDir + '/'));
-  const registered = (manifest.requirement_source_files ?? []).filter(ref => !intake || primary(ref));
-  const refs = [...registered,
-    ...(prepared?.sourceRefs ?? []).filter(ref => !intake || ref !== original && primary(ref)),
-    ...(prepared?.materialSources ?? []), ...namedText];
+  const refs = [...formalRefs, ...namedText];
   // A registered source brings its sibling images here as it does for the design author, so both read the same pictures.
   for (const ref of registered) if (!excluded.has(ref.split('#', 1)[0])) siblingSources.push(ref.split('#', 1)[0]);
   const images = resolveRequirementReferenceImages(projectRoot, userText, {
     explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
   });
   const imageRefs = new Set(images.map(file => relative(projectRoot, file)).filter(file =>
-    externalEngineeringImageAllowed(prepared?.externalSource, refs, file)));
+    !isStoryOutput(file) && externalEngineeringImageAllowed(prepared?.externalSource, refs, file)));
   for (const source_ref of [...refs, ...imageRefs]) {
     if (sources.has(source_ref) || excluded.has(source_ref.split('#', 1)[0])) continue;
     try {
