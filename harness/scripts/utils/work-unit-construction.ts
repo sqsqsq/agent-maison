@@ -13,7 +13,7 @@ import { accountOffered, authorCandidateChanged, authorChanges, captureWorkUnitC
   type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import type { PublicationFeedback, PublicationResponse } from './design-publication';
-import { currentWorkUnitVerificationTools, WORK_UNIT_PRODUCT_DRIFT, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
+import { currentWorkUnitVerificationTools, WORK_UNIT_PRODUCT_DRIFT, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitToolOutputPaths, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
 import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance,
   renderExpectationConditionProblems } from './independent-request-observations';
 import type { ExpectationCorrection, RequestSource } from './independent-request-observations';
@@ -911,9 +911,15 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const lastAuthor = authors.at(-1);
     const prior = lastAuthor?.material as AuthorInput | undefined;
     const publication = input.publicationFeedback;
-    const disputedTool = (tool: WorkUnitToolObservation) => !!publication && publication.findings.some(finding => finding.kind === 'counterexample'
-      && finding.evidence.some(reference => [...tool.evidence, ...tool.observations ?? []].some(original =>
-        path.relative(path.resolve(input.projectRoot, reference.split('#', 1)[0]), path.resolve(input.projectRoot, original.path)) === '')));
+    const disputedTool = (tool: WorkUnitToolObservation) => {
+      if (!publication) return false;
+      // A shared request or test plan can be cited by Story and every tool;
+      // only a reference to this execution's own output disputes this observation.
+      const outputs = workUnitToolOutputPaths(input.projectRoot, input.feature, input.runId, tool);
+      return publication.findings.some(finding => finding.kind === 'counterexample'
+        && finding.evidence.some(reference => outputs.some(original =>
+          path.relative(path.resolve(input.projectRoot, reference.split('#', 1)[0]), path.resolve(input.projectRoot, original)) === '')));
+    };
     const publicationReturned = publication && constructionPublicationResponse(input.projectRoot, authors, publication);
     const publicationReply = input.publicationResponse ?? publicationReturned?.response;
     if (publicationReturned?.designRequired && !input.publicationResponse && !input.direct) return {

@@ -41,7 +41,7 @@ export function runWorkUnitFixture(root: string, feature: string, runId: string,
 
 export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, invokeId: string, operation: 'compile' | 'ut' | 'testing', actual: string | object,
   successful = true, targets = ['src/index.ets'], packageFile?: string, authority?: {
-    plan?: string; tests?: string[]; selection?: WorkUnitToolOperation; conclusiveFailure?: boolean; observationComplete?: boolean; checks(original: string): object[];
+    plan?: string; originRequest?: string; tests?: string[]; selection?: WorkUnitToolOperation; conclusiveFailure?: boolean; observationComplete?: boolean; checks(original: string): object[];
   }, texts?: Record<string, string | Buffer>) {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId, authority?.plan ? [authority.plan] : authority?.tests);
   const filename = operation === 'testing' && successful && typeof actual === 'string' ? 'ui-dump.json' : 'actual.json';
@@ -51,9 +51,11 @@ export function recordFixtureTool(unit: ReturnType<typeof runWorkUnitFixture>, i
   const binding = readRequestExecutionInputs(unit.root, resolveProbeFrameworkRoot(unit.root), operation, targets);
   assert(binding, `no actual execution inputs for ${operation}: ${targets.join(', ')}`);
   const common = { invoke_id: invokeId, phase: operation, candidate_sha256: candidate, work_unit_evidence_tool: operation };
-  const inputs = authority?.plan ? [{ path: authority.plan, sha256: digest(fs.readFileSync(path.join(unit.root, authority.plan))) }] : [];
+  const inputs = [authority?.plan, authority?.originRequest].flatMap(file =>
+    file ? [{ path: file, sha256: digest(fs.readFileSync(path.join(unit.root, file))) }] : []);
   unit.emit({ type: 'harness_start', ...common, ...(authority ? { work_unit_subject: {
-    inputs, tests: authority.tests ?? [], selection: authority.selection ?? { test_plan: authority.plan },
+    inputs, ...(authority.originRequest ? { origin_request: authority.originRequest } : {}),
+    tests: authority.tests ?? [], selection: authority.selection ?? { test_plan: authority.plan },
   } } : {}) });
   const observing = authority?.selection?.observe !== undefined;
   const tool = { operation, invoke_id: invokeId, executed: true, successful, conclusive_failure: authority?.conclusiveFailure ?? (!observing && !successful), detail: bytes,

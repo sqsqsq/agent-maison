@@ -83,12 +83,15 @@ export function workUnitToolDir(projectRoot: string, feature: string, runId: str
 }
 
 /** Each execution's own issued outputs. Its inputs (author plans, cases) stay the author's; changing them only ends the evidence's currency. */
+export function workUnitToolOutputPaths(projectRoot: string, feature: string, runId: string, tool: WorkUnitToolObservation): string[] {
+  const own = path.relative(projectRoot, workUnitToolDir(projectRoot, feature, runId, tool.operation, tool.invoke_id)).split(path.sep).join('/') + '/';
+  return tool.evidence.map(file => file.path).filter(file => file.startsWith(own));
+}
+
 export function issuedToolOutputs(projectRoot: string, feature: string, runId: string, events: readonly GoalRunEvent[]): string[] {
   return events.flatMap(event => {
     const tool = event.type === 'harness_end' ? event.work_unit_tool_result : undefined;
-    if (!tool) return [];
-    const own = path.relative(projectRoot, workUnitToolDir(projectRoot, feature, runId, tool.operation, tool.invoke_id)).split(path.sep).join('/') + '/';
-    return tool.evidence.map(file => file.path).filter(file => file.startsWith(own));
+    return tool ? workUnitToolOutputPaths(projectRoot, feature, runId, tool) : [];
   });
 }
 

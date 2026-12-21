@@ -9,7 +9,7 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readWorkUnitCompletion, type WorkUnitEvidenceResult } from '../../scripts/utils/work-unit-completion';
 import type { ContinuationImpact, RequestSource } from '../../scripts/utils/independent-request-observations';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
-import type { PublicationFeedback } from '../../scripts/utils/design-publication';
+import type { PublicationFeedback, PublicationResponse } from '../../scripts/utils/design-publication';
 import { workUnitToolDir, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { recordFixtureTool, runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -88,6 +88,7 @@ function write(file: string, contents: string) {
 async function exercise(body: (room: {
   run(): ReturnType<typeof runWorkUnitConstruction>;
   current(): ReturnType<typeof readWorkUnitCompletion>;
+  originRequest?: string;
   events(): ReturnType<typeof loadAuthoritativeEvents>;
   recordOldUt(withFailure?: boolean): void;
   invalidateOriginal(reference: string): void;
@@ -117,12 +118,15 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
     write(path.join(projectRoot, sourceFile), 'export const open = true;\nexport const save = true;\n');
     if (allowUt) for (const file of [utFile, blockedUtFile, alternateUtFile, mixedUtFile]) write(path.join(projectRoot, file), 'export const checksRecords = true;\n');
     const fixture = runWorkUnitFixture(projectRoot, 'owner-fixture', 'root-1');
+    let originRequest: string | undefined;
     if (ordinaryFixture) {
       const { loadGoalRunManifestFromRun } = require('../../scripts/utils/goal-manifest') as typeof import('../../scripts/utils/goal-manifest');
       const { initialDesignRequestOptions } = require('../../scripts/utils/initial-design-delivery') as typeof import('../../scripts/utils/initial-design-delivery');
       const { prepareDesignRequest } = require('../../scripts/utils/automatic-request') as typeof import('../../scripts/utils/automatic-request');
       const manifest = loadGoalRunManifestFromRun(projectRoot, fixture.runId, { feature: fixture.feature }) as import('../../scripts/utils/goal-manifest').InitialDesignGoalManifest;
-      prepareDesignRequest(initialDesignRequestOptions(projectRoot, resolveProbeFrameworkRoot(projectRoot), manifest));
+      const request = initialDesignRequestOptions(projectRoot, resolveProbeFrameworkRoot(projectRoot), manifest);
+      prepareDesignRequest(request);
+      originRequest = request.requestFile;
     }
     const events = () => loadAuthoritativeEvents(path.join(fixture.dir, 'events.jsonl'));
     const calls: Array<{ label: string; prompt: string; material: Record<string, unknown>; previousSession?: string }> = [];
@@ -181,7 +185,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
             const observation = { actual: target === utFile ? 'requested page' : 'wrong page', expected: 'requested page', testPassed: !mixed && !error };
             const nativeSummary = error ? { total: 1, passed: 0, failure: 0, error: 1 } : undefined;
             recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests: error ? [] : passed_tests, failures, native_summary: nativeSummary }, observation }, !mixed && !error, [target], undefined,
-              { tests: [target], selection: tool, checks: () => [{ id: 'request_ut_native', status: mixed || error ? 'FAIL' : 'PASS', details: 'fixture actual execution',
+              { tests: [target], originRequest, selection: tool, checks: () => [{ id: 'request_ut_native', status: mixed || error ? 'FAIL' : 'PASS', details: 'fixture actual execution',
                 ...(nativeSummary ? { structured: { request_ut_native_summary: nativeSummary } } : {}) }] });
           } else recordFixtureTool(fixture, invokeId, 'ut', { testResult: { passed_tests, failures }, elapsed_ms: calls.length }, !mixed, [target]);
           return fixture.tools.get(invokeId)!;
@@ -201,7 +205,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
       testResult: { passed_tests: [{ suite: 'Records', test: 'readsOldValue' }],
         ...(withFailure ? { failures: [{ suite: 'Records', test: 'rejectsInvalidValue', message: 'observed a different value' }] } : {}) },
     }, !withFailure, [sourceFile]);
-    await body({ run, current, events, calls, recordOldUt,
+    await body({ run, current, originRequest, events, calls, recordOldUt,
       invalidateOriginal: reference => fs.writeFileSync(path.join(projectRoot, reference), 'expired bytes'), acceptContinuation: (item, impact) => {
       additions.push(item);
       if (impact !== undefined) compared.add(item.source_ref);
@@ -1058,6 +1062,49 @@ export function runAll() {
           assert(finding.evidence.includes(disputedOriginal + '#/observation/actual'));
           return { results: [0, 1].map(expectation => ({ ...satisfied(expectation), evidence: [utOriginal(material, utFile) + '#/observation/actual'] })) };
         } },
+      ], false, false, true, false, [], false, undefined, construction, true);
+    },
+  }, {
+    name: 'ordinary Story citing the shared request still offers a newly executed UT counterexample to the verifier',
+    async run() {
+      const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
+      let response: PublicationResponse;
+      let newTool: WorkUnitToolObservation;
+      let offeredNewOriginal = false;
+      await exercise(async ({ run, current, calls, events, originRequest }) => {
+        assert.equal((await run()).status, 'complete');
+        assert(current()?.completionEligible);
+        assert(originRequest);
+        const feedback: PublicationFeedback = { feedback_invoke_id: 'story-original-request', role: 'verifier', target: 'owner',
+          scope_sha256: 'c'.repeat(64), findings: [{ kind: 'counterexample', problem: 'Check the original request for the page that save should reach',
+            evidence: [originRequest + '#/requirement_sources'], close_condition: 'Observe the requested result' }] };
+        response = { feedback_invoke_id: feedback.feedback_invoke_id, explanation: 'Check the actual save result', evidence_refs: [sourceFile + '#L2'] };
+        construction.publicationFeedback = feedback;
+        const outcome = await run();
+        assert(offeredNewOriginal, `the new actual result was omitted from independent judgment; runtime returned ${outcome.status}`);
+        assert.equal(outcome.status, 'handoff', outcome.detail);
+        assert.equal(current()?.workUnitResults[1].status, 'counterexample');
+        assert.equal(current()?.completionEligible, false);
+        assert.match(calls.at(-1)!.prompt, /Observed wrong page/);
+        assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
+        assert(events().some(event => event.type === 'harness_start' && event.invoke_id === newTool.invoke_id
+          && 'work_unit_subject' in event && (event.work_unit_subject as { origin_request?: string }).origin_request === originRequest));
+      }, [
+        { reply: { deliver: true } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: () => ({ ...utSelection(alternateUtFile), publication_response: response }) },
+        { reply: material => {
+          newTool = (material.self_checks as WorkUnitToolObservation[]).find(tool => tool.binding?.targets.includes(alternateUtFile))!;
+          assert(newTool?.executed);
+          const finding = construction.publicationFeedback!.findings[0];
+          assert(newTool.evidence.some(ref => finding.evidence[0].split('#')[0] === ref.path), 'the fixture must carry the actual shared request in its evidence');
+          return { deliver: true };
+        } },
+        { reply: material => {
+          offeredNewOriginal = (material.tools as WorkUnitToolObservation[]).some(tool => tool.invoke_id === newTool.invoke_id);
+          return { results: [satisfied(0), offeredNewOriginal ? { expectation: 1, status: 'counterexample', actual: 'Observed wrong page',
+            evidence: [utOriginal(material, alternateUtFile) + '#/observation/actual'], author_action: true } : satisfied(1)] };
+        } },
+        { reply: { deliver: false }, handoff: true },
       ], false, false, true, false, [], false, undefined, construction, true);
     },
   }, {
