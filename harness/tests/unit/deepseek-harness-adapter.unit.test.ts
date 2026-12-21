@@ -15,7 +15,7 @@ import { __testing as checkInitTesting } from '../../scripts/check-init';
 import { buildAdapterCatalogOrThrow } from '../../scripts/utils/adapter-catalog';
 import {
   buildAgentSpawnEnv, defaultHeadlessInvokePlan, diagnoseAdapterForBinaryIssue,
-  invokeAgentHeadless, providerSessionRebuildReason, resolveHeadlessInvokePlan, validateHeadlessBinaryForPlan, withInvocationAuthorization,
+  invokeAgentHeadless, providerSessionRebuildReason, resolveHeadlessInvokePlan, validateHeadlessBinaryForPlan, withInvocationAuthorization, withNativeReadonlyPlan,
 } from '../../scripts/utils/agent-invoke';
 import { loadGoalCapability, routeGoalCapability } from '../../scripts/utils/goal-adapter-capability';
 import { resolveFinalModelPin } from '../../scripts/utils/goal-manifest-cli';
@@ -73,12 +73,21 @@ async function withRoot(run: (root: string) => void | Promise<void>): Promise<vo
   }
 }
 
-function invocation(root: string, prompt: string, binary: ResolvedHeadlessBinary) {
+function invocation(root: string, prompt: string, binary: ResolvedHeadlessBinary, source = path.join(root, 'profiles', 'desktop', 'cordis.patch.yml')) {
   return resolveHeadlessInvokePlan(ADAPTER, capability(), unattended, prompt, {
     PROMPT_FILE: '', PROMPT: prompt, PROJECT_ROOT: root, FRAMEWORK_ROOT,
     SKILL_PATH: '', FEATURE: 'demo', PHASE: 'coding',
-  }, adapterModelBinding(freezeModelPin({ adapter: ADAPTER, provider: 'fixture', value: 'fixture-model', config_source: path.join(root, 'profiles', 'desktop', 'cordis.patch.yml') })), binary);
+  }, adapterModelBinding(freezeModelPin({ adapter: ADAPTER, provider: 'fixture', value: 'fixture-model', config_source: source })), binary);
 }
+
+const settingsName = '@deepseek-ai/dsh-tool-subagent/model-selection-settings';
+const settingsId = 'subagent-model-selection-settings';
+const feedbackSettings = [
+  { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true } },
+  { insert: [{ id: settingsId, name: settingsName, config: { enabled: true, allowedModels: [
+    { provider: 'bailian', model: 'deepseek-v4.1-flash-1017' }, { provider: 'volcengine', model: 'deepseek-v4.1-flash' },
+  ] } }] },
+];
 
 // 受控进程只回显传输事实；不是 DSH 输出协议或模型调用。
 function fixtureBinary(root: string): ResolvedHeadlessBinary {
@@ -122,6 +131,33 @@ if (process.argv.includes('--dump-config')) {
   if (process.env.DSH_TEST_CHILD_PRESET === '1') entries.push(component('preset-spawn','tool-subagent',{provider:'spawn',allowedAgentPresets:['external']}));
   if (process.env.DSH_TEST_EXEC_ALIAS === '1') entries.push({id:'alternate-command',name:'@deepseek-ai/dsh-tool-pwsh'});
   if (process.env.DSH_TEST_EXTERNAL === '1') entries.push({id:'unknown-provider',name:'@fixture/no-native-tool'});
+  // Minimal fixture model of the reported insert/last-ID override only. Native composition is verified separately.
+  const fs = require('fs'), path = require('path'), YAML = require(${JSON.stringify(require.resolve('yaml'))});
+  const home = process.env.DSH_HOME;
+  const layers = [path.join(home,'profiles','headless','cordis.patch.yml'), path.join(home,'cordis.patch.yml'),
+    ...process.argv.flatMap((arg,i) => arg === '--patch' ? [process.argv[i+1]] : [])];
+  for (const file of layers.filter(file => fs.existsSync(file))) {
+    for (const patch of YAML.parse(fs.readFileSync(file,'utf8'), { customTags: [{ tag:'tag:yaml.org,2002:js', resolve:value=>value }] })) {
+      if (patch.insert && !file.endsWith('managed-read-patch.yaml')) entries.push(...patch.insert);
+      const target = entries.findLast(row => row.id === patch.id);
+      if (!target || patch.name && patch.name !== target.name) continue;
+      if (patch.id === 'tool-subagent') Object.assign(target.config, patch.config);
+      if (patch.id === '${settingsId}' && patch.disabled !== undefined) target.disabled = patch.disabled;
+    }
+  }
+  if (process.env.DSH_TEST_ENTRIES) entries.push(...JSON.parse(process.env.DSH_TEST_ENTRIES));
+  if (process.env.DSH_TEST_MUTATE) {
+    for (const [id, changes] of Object.entries(JSON.parse(process.env.DSH_TEST_MUTATE))) {
+      const target = entries.find(row => row.id === id);
+      Object.assign(target,changes);
+    }
+  }
+  fs.appendFileSync(path.join(home,'dump.jsonl'), JSON.stringify({args:process.argv.slice(2,-1), home, cwd:process.cwd(),
+    activeSettings:entries.filter(row=>row.name===${JSON.stringify(settingsName)} && row.disabled!==true).length,
+    activeKnownId:entries.filter(row=>row.id==='${settingsId}' && row.disabled!==true).length,
+    modelSelection:entries.find(row=>row.id==='tool-subagent').config?.modelSelection})+'\\n');
+  if (process.env.DSH_TEST_SLOW_DUMP === '1') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);
+  if (process.env.DSH_TEST_INVALID_DUMP) { console.log(process.env.DSH_TEST_INVALID_DUMP); process.exit(0); }
   console.log(JSON.stringify(entries));
   process.exit(0);
 }
@@ -137,6 +173,7 @@ process.stdin.on('end', () => {
   }
   process.stdout.write(JSON.stringify({
     input, cwd: process.cwd(), args: process.argv.slice(2),
+    home: process.env.DSH_HOME,
     permission: process.env.DSH_PERMISSION_MODE,
     permissionKeys: Object.keys(process.env).filter(k => k.toUpperCase() === 'DSH_PERMISSION_MODE'),
     opaqueKeys: Object.keys(process.env).filter(k => k.toUpperCase() === 'MAISON_DSH_OPAQUE_INPUTS'),
@@ -408,8 +445,9 @@ cases.push({
       assert.deepStrictEqual(spawn.permissionKeys, ['DSH_PERMISSION_MODE']);
       assert.deepStrictEqual(spawn.opaqueKeys, ['MAISON_DSH_OPAQUE_INPUTS']);
       assert(Array.isArray(JSON.parse(spawn.opaqueInputs).files));
-      assert.deepStrictEqual(spawn.args.slice(spawn.args.indexOf('--json') - 4), ['--patch',
+      assert.deepStrictEqual(spawn.args.slice(spawn.args.indexOf('--json') - 6), ['--patch',
         path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-author-patch.yaml'), '--patch',
+        path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-subagent-model-patch.yaml'), '--patch',
         path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-patch.yaml'), '--json',
         '--permission-mode', 'workspace-write', '--approval-policy', 'never',
         ...(providerSessionId ? ['--session-id', providerSessionId] : [])]);
@@ -422,8 +460,9 @@ cases.push({
     assert.strictEqual(verified.readonly_enforced, true);
     const readonlySpawn = JSON.parse(verified.stdout);
     assert.strictEqual(readonlySpawn.permission, 'read-only');
-    assert.deepStrictEqual(readonlySpawn.args.slice(readonlySpawn.args.indexOf('--json') - 4, readonlySpawn.args.indexOf('--json')),
+    assert.deepStrictEqual(readonlySpawn.args.slice(readonlySpawn.args.indexOf('--json') - 6, readonlySpawn.args.indexOf('--json')),
       ['--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/visual-readonly-patch.yaml'),
+        '--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-subagent-model-patch.yaml'),
         '--patch', path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness/managed-read-patch.yaml')]);
     const started = fs.readFileSync(count, 'utf8');
     for (const flag of ['BAD_MANAGED', 'EXTRA_TOOL', 'EXEC_ALIAS', 'EXTERNAL', 'CHILD_PRESET', 'CHILD_PROVIDER',
@@ -435,6 +474,243 @@ cases.push({
     assert.throws(() => withInvocationAuthorization({ ...author, adapterName: 'codex' }, { authorization }), /provider_authorization_unsupported/);
     assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: unattended }), 'provider_session_authorization_changed');
     assert.strictEqual(providerSessionRebuildReason(ADAPTER, { authorization, previousAuthorization: authorization }), undefined);
+  }),
+});
+
+const managedAuthorization = { ...unattended, managed_execution_only: true as const };
+const dshPatch = (file: string) => path.join(FRAMEWORK_ROOT, 'agents/deepseek-harness', file);
+const subagentPatch = dshPatch('managed-subagent-model-patch.yaml');
+function latestDump(root: string) {
+  return JSON.parse(fs.readFileSync(path.join(root, 'dump.jsonl'), 'utf8').trimEnd().split('\n').at(-1)!);
+}
+
+cases.push({
+  name: 'DSH managed same-source headless is loaded once, including physical profile aliases',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root);
+    const desktop = path.join(root, 'profiles', 'desktop', 'cordis.patch.yml');
+    const headless = path.join(root, 'profiles', 'headless', 'cordis.patch.yml');
+    write(headless, YAML.stringify([...YAML.parse(fs.readFileSync(desktop, 'utf8')), ...feedbackSettings]));
+    const before = fs.readFileSync(headless);
+    assert.deepStrictEqual(YAML.parse(fs.readFileSync(subagentPatch, 'utf8')), [{ id: settingsId, name: settingsName, disabled: true }]);
+    for (const readonly of [false, true]) {
+      const plan = withNativeReadonlyPlan(invocation(root, 'fixture', binary, headless), FRAMEWORK_ROOT, readonly);
+      const options = { authorization: managedAuthorization, readonlyInvocation: readonly };
+      const launcher = ['--profile', 'headless', '--patch', dshPatch('headless-patch.yaml'),
+        '--patch', dshPatch(readonly ? 'visual-readonly-patch.yaml' : 'managed-author-patch.yaml'),
+        '--patch', subagentPatch, '--patch', dshPatch('managed-read-patch.yaml')];
+      for (const providerSessionId of [undefined, 'session-original-role']) {
+        const result = await invokeAgentHeadless(plan, root, { ...options, providerSessionId });
+        assert.equal(result.exitCode, 0, result.stderr);
+        const actual = JSON.parse(result.stdout);
+        assert.deepStrictEqual(actual.args, [...launcher, '--json', '--permission-mode', readonly ? 'read-only' : 'workspace-write',
+          '--approval-policy', 'never', ...(providerSessionId ? ['--session-id', providerSessionId] : [])]);
+        const dump = latestDump(root);
+        assert.deepStrictEqual(dump.args, launcher);
+        assert.equal(dump.home, actual.home);
+        assert.equal(dump.cwd, actual.cwd);
+        assert.equal(dump.activeSettings, 0);
+        assert.equal(dump.modelSelection, false);
+      }
+      assert.deepStrictEqual(withInvocationAuthorization(plan, { authorization: unattended, readonlyInvocation: readonly }).argv, plan.argv);
+    }
+    const aliasDir = path.join(root, 'profiles', 'headless-alias');
+    fs.symlinkSync(path.dirname(headless), aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const linked = path.join(root, 'profiles', 'linked', 'cordis.patch.yml');
+    fs.mkdirSync(path.dirname(linked));
+    fs.linkSync(headless, linked);
+    for (const alias of [path.join(aliasDir, 'cordis.patch.yml'), linked, ...(process.platform === 'win32' ? [headless.toUpperCase()] : [])]) {
+      const plan = invocation(root, 'alias', binary, alias);
+      const authorized = withInvocationAuthorization(plan, { authorization: managedAuthorization });
+      assert(!authorized.argv.includes(alias));
+      assert.equal(authorized.argv.filter(arg => arg === subagentPatch).length, 1);
+      assert.equal(authorized.modelBinding, plan.modelBinding, 'keep the exact frozen source');
+    }
+    assert.deepStrictEqual(fs.readFileSync(headless), before);
+    const ordinary = await invokeAgentHeadless(invocation(root, 'ordinary', binary, headless), root, { authorization: unattended });
+    assert.equal(ordinary.exitCode, 0, ordinary.stderr);
+    assert.equal(latestDump(root).modelSelection, true);
+    assert(!JSON.parse(ordinary.stdout).args.includes(subagentPatch));
+  }),
+});
+
+cases.push({
+  name: 'DSH managed distinct frontend overlays use precise settings coverage on both sides',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root);
+    const desktop = path.join(root, 'profiles', 'desktop', 'cordis.patch.yml');
+    const headless = path.join(root, 'profiles', 'headless', 'cordis.patch.yml');
+    const model = YAML.parse(fs.readFileSync(desktop, 'utf8'));
+    write(headless, YAML.stringify([...model, ...feedbackSettings]));
+    write(desktop, YAML.stringify([...model, ...feedbackSettings]));
+    const original = [fs.readFileSync(headless), fs.readFileSync(desktop)];
+    for (const readonly of [false, true]) {
+      const plan = withNativeReadonlyPlan(invocation(root, 'two layers', binary), FRAMEWORK_ROOT, readonly);
+      const result = await invokeAgentHeadless(plan, root, { authorization: managedAuthorization, readonlyInvocation: readonly });
+      assert.equal(result.exitCode, 0, result.stderr);
+      const expected = ['--profile', 'headless', '--patch', subagentPatch, '--patch', desktop, '--patch', dshPatch('headless-patch.yaml'),
+        '--patch', dshPatch(readonly ? 'visual-readonly-patch.yaml' : 'managed-author-patch.yaml'),
+        '--patch', subagentPatch, '--patch', dshPatch('managed-read-patch.yaml')];
+      const actual = JSON.parse(result.stdout);
+      assert.deepStrictEqual(actual.args.slice(0, actual.args.indexOf('--json')), expected);
+      assert.deepStrictEqual(latestDump(root).args, expected);
+      assert.equal(latestDump(root).activeSettings, 0);
+      assert.equal(latestDump(root).modelSelection, false);
+      assert.equal(JSON.parse(plan.modelBinding!).config_source, desktop);
+      assert.equal(latestDump(root).home, root);
+    }
+    assert.deepStrictEqual([fs.readFileSync(headless), fs.readFileSync(desktop)], original);
+    write(headless, YAML.stringify(model));
+    const single = await invokeAgentHeadless(invocation(root, 'single', binary), root, { authorization: managedAuthorization });
+    assert.equal(single.exitCode, 0, single.stderr);
+    assert.equal(latestDump(root).activeSettings, 0);
+    // The two native layers are already combined by DSH before the first CLI patch.
+    write(headless, YAML.stringify([...model, ...feedbackSettings]));
+    write(path.join(root, 'cordis.patch.yml'), YAML.stringify(feedbackSettings));
+    const duplicate = await invokeAgentHeadless(invocation(root, 'overlap', binary), root, { authorization: managedAuthorization });
+    assert(duplicate.skipped && duplicate.exitCode !== 0);
+    assert.equal(latestDump(root).activeSettings, 1);
+    assert.match(duplicate.stderr, /subagent-model-selection-settings.*同一 ID 有多份/);
+    assert(!duplicate.stderr.includes('disabled: true'));
+  }),
+});
+
+cases.push({
+  name: 'DSH managed diagnostics distinguish actual component identity, active groups, and precise optional coverage',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root);
+    const source = path.join(root, 'profiles', 'desktop', 'cordis.patch.yml');
+    const model = YAML.parse(fs.readFileSync(source, 'utf8'));
+    write(source, YAML.stringify([...model, { insert: [{ id: settingsId, name: '@deepseek-ai/dsh-tool-todo' }] }]));
+    const author = invocation(root, 'valid same ID', binary);
+    const okay = await invokeAgentHeadless(author, root, { authorization: managedAuthorization });
+    assert.equal(okay.exitCode, 0, okay.stderr);
+    assert.equal(latestDump(root).activeKnownId, 1, 'exact name mismatch must leave an allowed component active');
+    write(source, YAML.stringify([...model, { insert: [{ id: settingsId, name: '@fixture/unrecognized-tool' }] }]));
+    const rejected = await invokeAgentHeadless(author, root, { authorization: managedAuthorization });
+    assert(rejected.skipped && rejected.exitCode !== 0);
+    assert.match(rejected.stderr, /subagent-model-selection-settings.*@fixture\/unrecognized-tool/);
+    assert(!rejected.stderr.includes('disabled: true'));
+    write(source, YAML.stringify(model));
+    const verifier = withNativeReadonlyPlan(author, FRAMEWORK_ROOT, true);
+    const entries = [
+      { id: 'extra-subagent-model-settings', name: settingsName },
+      { id: 'alternate-shell', name: '@deepseek-ai/dsh-tool-pwsh' },
+      { id: 'extra-mcp', name: '@deepseek-ai/dsh-mcp-manager' },
+      { id: 'configured-provider', name: '@fixture/new-provider' },
+      { id: 'inactive-tool', name: '@fixture/unused', disabled: true },
+      { id: 'enabled-group', group: true, config: [
+        { id: 'grouped-provider', name: '@fixture/group-provider' },
+        { id: 'inactive-group', group: true, disabled: true, config: [{ id: 'unreachable-item', name: '@fixture/ignored' }] },
+      ] },
+      { id: 'duplicate-shell', name: '@deepseek-ai/dsh-tool-pwsh' },
+      { id: 'duplicate-shell', name: '@deepseek-ai/dsh-tool-pwsh', disabled: true },
+    ];
+    const result = await invokeAgentHeadless(verifier, root, { authorization: managedAuthorization, readonlyInvocation: true,
+      extraEnv: { DSH_TEST_ENTRIES: JSON.stringify(entries), DSH_TEST_CHILD_ROUTE: '1', DSH_TEST_CHILD_PRESET: '1' } });
+    assert(result.skipped && result.exitCode !== 0 && result.stdout === '');
+    assert.match(result.stderr, /^provider_authorization_unsupported: DSH 受管执行（只读独审\/read-only）/);
+    for (const id of ['extra-subagent-model-settings', 'alternate-shell', 'extra-mcp', 'configured-provider', 'grouped-provider',
+      'duplicate-shell', 'extra-spawn', 'preset-spawn']) assert(result.stderr.includes(id), id);
+    for (const id of ['inactive-tool', 'unreachable-item', 'enabled-group']) assert(!result.stderr.includes(id), id);
+    assert.match(result.stderr, /id: extra-subagent-model-settings\r?\n\s+name: .*model-selection-settings/);
+    assert.match(result.stderr, /id: alternate-shell\r?\n\s+name: .*tool-pwsh/);
+    assert(!result.stderr.includes('id: configured-provider'));
+    assert(!result.stderr.includes('id: duplicate-shell'));
+    assert.match(result.stderr, /恢复为标准 ID subagent-model-selection-settings/);
+    assert.match(result.stderr, /modelSelection.*false/);
+    assert.match(result.stderr, /allowedAgentPresets.*未设置/);
+    assert.match(result.stderr, /未启动模型请求/);
+  }),
+});
+
+cases.push({
+  name: 'DSH managed diagnostics name the violated role fields and redact config, paths, endpoints and parse exceptions',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root);
+    const author = invocation(root, 'diagnostics', binary);
+    const count = path.join(root, 'requests.jsonl');
+    fs.appendFileSync(path.join(root, 'fixture.cjs'),
+      '\nif(!process.argv.includes("--dump-config"))require("fs").appendFileSync(' + JSON.stringify(count) + ',"started\\n");\n');
+    const badScope = 'C:/sensitive/hidden-location';
+    const secret = 'sk-fixture-private-12345';
+    const endpoint = 'https://sensitive-endpoint.invalid/provider';
+    const entries = [
+      { id: badScope, name: endpoint, config: { key: secret, marker: 'large-opaque-config-marker' } },
+      { id: secret, name: '@fixture/token-encoded-12345' },
+      { id: 'control\u0001identity', name: '@fixture/valid-provider' },
+      { id: 'approval', name: '@fixture/foreign-approval' },
+      { id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: { customSkillDirs: [badScope] } },
+    ];
+    const mutations = {
+      permission: { config: { defaultPreset: 'danger-full-access', presets: {} } },
+      'fs-sandbox': { disabled: true },
+      'sandbox-policy': { config: { mode: 'danger-full-access', workspaceRoot: badScope, additionalWritableRoots: [badScope] } },
+      'tool-fs': { config: { read: false, readImage: false, write: false, edit: false, applyPatch: false } },
+      'tool-subagent': { config: { provider: 'external', agentPreset: secret, agentOptions: { endpoint }, modelDiscovery: true } },
+    };
+    const result = await invokeAgentHeadless(author, root, { authorization: managedAuthorization, extraEnv: {
+      DSH_TEST_ENTRIES: JSON.stringify(entries), DSH_TEST_MUTATE: JSON.stringify(mutations), DSH_TEST_SCOPE_UNBOUND: '1',
+    } });
+    assert(result.skipped && result.exitCode !== 0);
+    assert.match(result.stderr, /^provider_authorization_unsupported: DSH 受管执行（作者\/workspace-write）/);
+    for (const field of ['permission.defaultPreset', 'permission.presets', 'approval', 'fs-sandbox',
+      'sandbox-policy.mode', 'sandbox-policy.workspaceRoot', 'sandbox-policy.additionalWritableRoots', 'tool-fs.read',
+      'tool-fs.readImage', 'tool-fs.write', 'headless-runner.inject', 'skill-filesystem', 'modelDiscovery', 'agentPreset', 'agentOptions']) {
+      assert(result.stderr.includes(field), field);
+    }
+    assert(!result.stderr.includes('disabled: true'));
+    const wrongRoute = await invokeAgentHeadless(author, root, { authorization: managedAuthorization, extraEnv: { DSH_TEST_MUTATE: JSON.stringify({
+      'llm-pi-ai': { config: { providers: { fixture: { baseURL: endpoint, apiKeyEnv: secret, models: [{ id: 'fixture-model', contextWindow: 1, input: ['text'] }] } } } },
+    }) } });
+    assert(wrongRoute.skipped);
+    assert.match(wrongRoute.stderr, /baseURL.*apiKeyEnv.*contextWindow/);
+    assert.match(wrongRoute.stderr, /headless\/home/);
+    const wrongModel = await invokeAgentHeadless(author, root, { authorization: managedAuthorization, extraEnv: {
+      DSH_TEST_MUTATE: JSON.stringify({ 'agent-default-model': { config: { provider: endpoint, model: secret, reasoningEffort: 'high' } } }),
+    } });
+    assert(wrongModel.skipped);
+    assert.match(wrongModel.stderr, /provider、model、reasoningEffort/);
+    const invalid = await invokeAgentHeadless(author, root, { authorization: managedAuthorization,
+      extraEnv: { DSH_TEST_INVALID_DUMP: 'invalid: [' + secret } });
+    assert(invalid.skipped);
+    assert.match(invalid.stderr, /最终配置无法与前台模型来源精确核对/);
+    const missing = await invokeAgentHeadless({ ...author, modelBinding: undefined }, root, { authorization: managedAuthorization });
+    assert(missing.skipped);
+    assert.match(missing.stderr, /原生模型来源配置无法核实/);
+    for (const failure of [result, wrongRoute, wrongModel, invalid, missing]) {
+      for (const marker of [badScope, secret, endpoint, 'large-opaque-config-marker', 'token-encoded-12345', 'control\u0001identity', root]) {
+        assert(!failure.stderr.includes(marker), 'private fixture data leaked');
+      }
+    }
+    assert(!fs.existsSync(count), 'all failures must stop before the model request');
+  }),
+});
+
+cases.push({
+  name: 'DSH managed precheck and actual launch honor existing cancellation and deadline',
+  run: () => withRoot(async root => {
+    const binary = fixtureBinary(root), author = invocation(root, 'cancel', binary);
+    const controls = { authorization: managedAuthorization, extraEnv: { DSH_TEST_SLOW_DUMP: '1' } };
+    let launches = 0;
+    const beforeSpawn = () => { launches++; };
+    const aborted = new AbortController();
+    aborted.abort();
+    const before = await invokeAgentHeadless(author, root, { ...controls, beforeSpawn, signal: aborted.signal });
+    assert(before.interrupted && before.exitCode !== 0);
+    const during = new AbortController();
+    const timer = setTimeout(() => during.abort(), 100);
+    const canceled = await invokeAgentHeadless(author, root, { ...controls, beforeSpawn, signal: during.signal });
+    clearTimeout(timer);
+    assert(canceled.interrupted && canceled.exitCode !== 0);
+    const expired = await invokeAgentHeadless(author, root, { ...controls, beforeSpawn, deadlineMs: Date.now() + 100 });
+    assert(expired.timed_out && expired.exitCode !== 0);
+    assert.equal(launches, 0);
+    const running = new AbortController();
+    const after = await invokeAgentHeadless(author, root, { ...controls, beforeSpawn, extraEnv: { DSH_TEST_WAIT: '1' },
+      signal: running.signal, onActiveChild: () => { setTimeout(() => running.abort(), 50); } });
+    assert(after.interrupted && after.exitCode !== 0);
+    assert.equal(launches, 1);
   }),
 });
 

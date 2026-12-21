@@ -213,10 +213,10 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
-  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true } = {}) {
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
-  const adapter = delivery.execute ? 'codeagent' : 'claude';
-  const configEnv = delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
+  const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute ? 'codeagent' : 'claude';
+  const configEnv = delivery.dsh ? 'DSH_HOME' : delivery.execute ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
   const oldHome = process.env[configEnv];
   const store = `.${adapter}-fixture`;
   process.env[configEnv] = path.join(root, store);
@@ -243,11 +243,16 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       write(root, 'src/value.js', 'exports.value = 0;\n');
       write(root, 'build-profile.json5', JSON.stringify({ app: { products: [{ name: 'fixture' }] }, modules: [{ name: 'fixture', srcPath: './src' }] }));
     }
-    const nativeFile = `${store}/projects/test/${sessionId}.jsonl`;
+    const nativeFile = delivery.dsh ? `${store}/sessions/project/session-goal-story/session.v4.jsonl.zstd` : `${store}/projects/test/${sessionId}.jsonl`;
     const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
       message: { role: 'user', content: requirement + (delivery.trivial ? '。按特别简单处理。有人在场。' : delivery.withoutIntent ? '。' : '。按小型处理。')
         + (delivery.scopedSource || delivery.ordinary ? '' : delivery.candidateTargets ? '只修改 ' + delivery.candidateTargets.join(' 和 ') + '。' : '目标文件 src/title.ts。') } };
-    write(root, nativeFile, JSON.stringify(record) + '\n');
+    if (delivery.dsh) {
+      const rows = [{ type: 'session', version: 4, id: 'session-goal-story', cwd: root, isSeeded: false, delegationDepth: 0 },
+        { type: 'user/message', seq: 0, time: Date.now(), data: { id: record.uuid, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: record.message.content }] } }];
+      fs.mkdirSync(path.dirname(path.join(root, nativeFile)), { recursive: true });
+      fs.writeFileSync(path.join(root, nativeFile), Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
+    } else write(root, nativeFile, JSON.stringify(record) + '\n');
     const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
     const ticketLocator = delivery.figures ? 'DEMO-43' : delivery.trivial ? 'DEMO-8' : locator;
     const external = requirement.includes(ticketLocator);
@@ -258,10 +263,12 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-policy' }));
     const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter,
       runId: 'managed-publication-endpoint', sessionRef };
-    const nativeSettings = path.join(root, store, 'settings.json');
+    const nativeSettings = path.join(root, store, delivery.dsh ? 'profiles/headless/cordis.patch.yml' : 'settings.json');
     const adapterModelPin = delivery.execute ? { adapter, value: 'fixture-model', source: 'user' as const,
-      provider: 'anthropic', config_source: nativeSettings } : undefined;
-    if (adapterModelPin) fs.writeFileSync(nativeSettings, '{}');
+      provider: delivery.dsh ? 'local-fixture' : 'anthropic', config_source: nativeSettings } : undefined;
+    if (delivery.dsh) write(root, relative(root, nativeSettings), JSON.stringify([{ id: 'llm-pi-ai', config: { providers: { 'local-fixture': { api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'FIXTURE_KEY',
+      models: [{ id: 'fixture-model', contextWindow: 100_000, input: ['text', 'image'] }] } } } }]));
+    else if (adapterModelPin) fs.writeFileSync(nativeSettings, '{}');
     const externalRequest = await prepareDesignDeliverySource({ ...options, ...(delivery.withoutIntent ? {} : { designIntent: {
       user_id: record.uuid, publication: delivery.archive ? 'archive' : delivery.figures || delivery.explicitLocal ? 'local' : 'unspecified',
       ...(delivery.reviewRequired ? { review_required: true } : {}),

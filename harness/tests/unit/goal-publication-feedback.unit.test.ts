@@ -588,6 +588,105 @@ async function completedComponentFeedback() {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'DSH Goal Story preflight preserves actual author SID and role-specific waiting results until the original run is delivered', run: () => withManagedCompact(
+      '用单号 DEMO-42 只做设计。交付本地 Story，要求独立审读。不上传。禁止再次付款。', async ({ root, manifest, ticket, events }) => {
+        const runDir = path.resolve(root, manifest.report_dir);
+        const requestFile = initialDesignRequestOptions(root, frameworkRoot, manifest).requestFile;
+        const publication = path.posix.join(path.posix.dirname(requestFile), 'publication.json');
+        const authorSid = 'session-story-author', readerSid = 'session-story-reader';
+        const diagnostic = (role: string) => `provider_authorization_unsupported: DSH 受管执行${role}配置存在未获准组件 id=fixture-tool；核正配置后沿原请求继续；未启动模型请求`;
+        const expected = { source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+          initial_state: '交易已扣款', action: '点击恢复入口', expected_result: '只查询原交易', close_condition: closeCondition };
+        let authors = 0, readers = 0;
+        let document: string | undefined;
+        let cancellation: AbortController | undefined;
+        try {
+          __testing_setInvokeAgent(async (plan, _cwd, options) => {
+            const signed = readExecutionRequestOriginal(runDir);
+            assert(signed && options);
+            const { context, write_boundary } = signed.request;
+            const phase = context.phase;
+            const refuse = (role: string) => ({ exitCode: 1, stdout: '', stderr: diagnostic(role), command: plan.label, skipped: true });
+            if (phase === storyAuthor || phase === storyVerifier) {
+              assert(context.authority?.managed_execution_only && options.authorization?.managed_execution_only);
+              assert(options.signal, 'the Goal publication cancellation must reach the native transport');
+              assert.equal(context.adapterModel, adapterModelBinding(manifest.adapter_model_pin));
+              assert.equal(context.user_deadline_at, manifest.user_deadline_at);
+            }
+            const rawReturn = (id: string, reply?: unknown, writeWork?: () => void) => {
+              options.beforeSpawn?.();
+              writeWork?.();
+              const stdout = [{ type: 'session', sessionId: id }, ...(reply === undefined ? [] :
+                [{ type: 'final', sessionId: id, reason: { kind: 'completed' }, text: JSON.stringify(reply) }])].map(row => JSON.stringify(row)).join('\n') + '\n';
+              write(root, path.join(runDir, path.dirname(signed.reference.path), 'agent-events.jsonl'), stdout);
+              return { exitCode: reply === undefined ? 1 : 0, stdout, stderr: '', command: plan.label, completion_observed: reply !== undefined,
+                provider_session_id: id, readonly_enforced: write_boundary?.executionRole === 'verifier' };
+            };
+            if (phase === REQUEST_EXPECTATIONS_PHASE) return rawReturn('session-expectations', { interpretations: [], items: [expected] });
+            if (phase === DESIGN_COMPARISON_PHASE) return rawReturn('session-comparison', { ownership: [], findings: [] });
+            if (phase === storyAuthor) {
+              authors++;
+              document = write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
+              assert(document);
+              if (authors === 1) {
+                assert.equal(options.providerSessionId, undefined);
+                return refuse('作者');
+              }
+              if (authors === 2) {
+                assert.equal(options.providerSessionId, undefined);
+                return rawReturn(authorSid, undefined, () => write(root, document!, '# 保留的半稿\n'));
+              }
+              assert.equal(options.providerSessionId, authorSid);
+              assert.equal(read(root, document), '# 保留的半稿\n');
+              if (authors === 3) return refuse('作者');
+              return rawReturn(authorSid, { status: 'ready' }, () => write(root, document!, storyBody));
+            }
+            assert.equal(phase, storyVerifier);
+            readers++;
+            assert.equal(options.providerSessionId, undefined);
+            assert(options.readonlyInvocation);
+            assert(document && read(root, document) === storyBody);
+            if (readers === 1) return refuse('只读独审');
+            if (cancellation) {
+              assert(!options.signal!.aborted);
+              cancellation.abort();
+              assert(options.signal!.aborted, 'the exact publication invocation must observe cancellation');
+              return { exitCode: 1, stdout: '', stderr: '', command: plan.label, skipped: true, interrupted: true };
+            }
+            return rawReturn(readerSid, { status: 'ready', findings: [] });
+          });
+          const resume = () => withRuntimeTest({ root }, () => new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot,
+            '--feature', manifest.feature, '--resume', manifest.run_id, '--foreground-ok'], ...(cancellation ? { executionControls: { signal: cancellation.signal } } : {}) }).run());
+          const halted = async (role?: string) => {
+            assert.equal(await resume(), 1, JSON.stringify(events().slice(-4)));
+            const last = events().filter(event => event.type === 'run_end').at(-1)!;
+            assert.equal(last.run_id, manifest.run_id);
+            assert.equal(last.halt_reason, 'executor_waiting', JSON.stringify(last));
+            if (role) {
+              assert.equal(last.run_wait_kind, 'external');
+              assert.equal(last.publication?.reason, diagnostic(role));
+              assert.equal(last.publication?.request_file, requestFile);
+              assert.match(last.publication?.next_command ?? '', new RegExp(manifest.run_id));
+            }
+            assert(!JSON.parse(read(root, publication)).success && !fs.existsSync(ticket));
+          };
+          await halted('作者');
+          await halted();
+          await halted('作者');
+          await halted('只读独审');
+          cancellation = new AbortController();
+          await halted();
+          assert(cancellation.signal.aborted);
+          cancellation = undefined;
+          assert.equal(await resume(), 0, JSON.stringify(events().slice(-4)));
+          const state = JSON.parse(read(root, publication));
+          assert.equal(state.review.provider_session_id, readerSid);
+          assert.equal(authors, 4);
+          assert.equal(readers, 3);
+          assert.equal(events().filter(event => event.type === 'run_end').at(-1)?.publication?.status, 'local');
+          assert(!fs.existsSync(ticket));
+        } finally { __testing_setInvokeAgent(null); }
+      }, { execute: true, dsh: true, designOnly: true, explicitLocal: true, reviewRequired: true }) },
     { name: 'N1 single-result engineering closeout receives whole-story counterexample and rechecks the changed product', run: () => managedFeedback('repair', 'process') },
     { name: 'N1 attended same-candidate clarification carries the actual facts to the author and rechecks the conflicting old verdict', run: () => managedFeedback('clarify', 'session') },
     { name: 'N1 design-only clarification returns to the existing designer without construction or a forced design revision', run: () => managedFeedback('design', 'process') },
