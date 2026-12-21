@@ -36,6 +36,7 @@ import { rebuildableSource, requestBuildInputRoots } from './request-execution-i
 import { isProductTarget } from './request-intake';
 import { readSignedExtensionVerifierKnowledge, type ExtensionVerifierKnowledge } from './knowledge-context';
 import { readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge } from './extension-runtime';
+import { ordinaryFile } from './extension-files';
 
 export { rebuildableSource } from './request-execution-inputs';
 
@@ -52,6 +53,8 @@ export interface WorkUnitEvidenceResult {
   status: 'satisfied' | 'counterexample' | 'missing_evidence';
   actual: string;
   evidence: string[];
+  /** Exact references in the current, signed knowledge originals; never product or tool observations. */
+  knowledge_evidence?: string[];
   author_action?: boolean;
 }
 
@@ -657,7 +660,7 @@ function addsNewSourceObservation(previous: Iterable<EvidenceObservation>, obser
 }
 
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
-  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map(), parsedOriginals?: Map<string, unknown>): EvidenceObservation | undefined {
+  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map(), parsedOriginals?: Map<string, unknown>, verifiedContent?: string): EvidenceObservation | undefined {
   const separator = ref.indexOf('#');
   const file = ref.slice(0, separator < 0 ? ref.length : separator).replace(/\\/g, '/');
   if (!files.has(file)) return;
@@ -672,7 +675,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     const original = path.resolve(projectRoot, file);
     if (!locator.startsWith('/')) {
       if (toolOriginal && path.extname(file) === '.json') return;
-      const content = fs.readFileSync(original, 'utf8');
+      const content = verifiedContent ?? fs.readFileSync(original, 'utf8');
       // A verifier quotes the original verbatim, or names lines `L12`/`L12-L14`, optionally with a wrapped quote such as
       // `L12 \`text\`` (spaces for tabs) and an unwrapped note after. A bare quote must appear in the file and a quote
       // after lines within those lines, whitespace aside; lines without a wrapped quote read back as written; a paraphrase
@@ -711,7 +714,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     let value: unknown;
     if (toolOriginal && parsedOriginals?.has(original)) value = parsedOriginals.get(original);
     else {
-      value = JSON.parse(fs.readFileSync(original, 'utf8'));
+      value = JSON.parse(verifiedContent ?? fs.readFileSync(original, 'utf8'));
       if (toolOriginal) parsedOriginals?.set(original, value);
     }
     const utCase = toolOriginal ? utCaseAt(value, locator) : undefined;
@@ -1011,6 +1014,48 @@ function parseIndependentResults(text: string): IndependentResult[] {
   return Array.isArray(rows) ? rows.filter(item => item && typeof item === 'object') : [];
 }
 
+interface KnowledgeReference {
+  evidence?: string;
+  note: string;
+  unread?: true;
+}
+
+/** Read only actual signed knowledge. Its locator is an auxiliary basis, never a product observation. */
+function readWorkUnitKnowledgeReferences(projectRoot: string, issued: ExtensionVerifierKnowledge | undefined,
+  current: boolean, output: string): { current: boolean; references: ReadonlyMap<string, KnowledgeReference> } {
+  const references = new Map<string, KnowledgeReference>();
+  if (!issued) return { current, references };
+  const rules = new Map(issued.bindings.flatMap(binding => binding.selected && binding.enabled && binding.path && binding.resource_sha256
+    ? [[binding.path, binding.resource_sha256] as const] : []));
+  const navigation = new Set([issued.host_manifest, ...issued.bindings.map(binding => binding.plugin_manifest)].filter(Boolean));
+  if (!rules.size && !navigation.size) return { current, references };
+  const originals = new Map<string, string | undefined>();
+  const ruleReferences = new Map<string, string>();
+  for (const row of parseIndependentResults(output)) for (const reference of Array.isArray(row.evidence) ? row.evidence : []) {
+    if (typeof reference !== 'string') continue;
+    const file = reference.split('#', 1)[0].replace(/\\/g, '/');
+    if (rules.has(file)) ruleReferences.set(reference, file);
+    else if (navigation.has(file)) references.set(reference, { note: `扩展清单定位 ${reference} 仅供查找已签选择及来源，未签其原文摘要。` });
+  }
+  if (current) for (const file of new Set(ruleReferences.values())) {
+    try {
+      const bytes = fs.readFileSync(ordinaryFile(projectRoot, file));
+      if (createHash('sha256').update(bytes).digest('hex') === rules.get(file)) originals.set(file, bytes.toString('utf8'));
+      else current = false;
+    } catch { current = false; }
+  }
+  for (const [reference, file] of ruleReferences) {
+    const content = originals.get(file);
+    const found = current && content !== undefined
+      ? observationAt(projectRoot, reference, new Set([file]), false, undefined, undefined, content) : undefined;
+    references.set(reference, found
+      ? { evidence: found.ref, note: `已读回本次签发的工程知识依据（辅助）：${found.ref}。` }
+      : { unread: true, note: `工程知识依据 ${reference} 未能核实：${current ? '定位与签发原件不匹配，请使用实际行号、逐字引用或 JSON Pointer。'
+        : '签发知识的当前选择、版本、路径或原件摘要已变化，或原件不可读取，须按当前依据重核。'}` });
+  }
+  return { current, references };
+}
+
 export function selectedWorkUnitToolRows(value: unknown): Array<Record<string, unknown> & Pick<WorkUnitToolOperation, 'operation'>> {
   const rows = Array.isArray(value) ? value : [value];
   return rows.filter((row): row is Record<string, unknown> & Pick<WorkUnitToolOperation, 'operation'> =>
@@ -1027,6 +1072,7 @@ interface WorkUnitJudgment {
   adapter: string;
   rebuiltFrom?: string;
   knowledgeCurrent: boolean;
+  knowledgeReferences: ReadonlyMap<string, KnowledgeReference>;
 }
 
 function readWorkUnitJudgments(projectRoot: string, manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], runDir: string,
@@ -1077,8 +1123,13 @@ function readWorkUnitJudgments(projectRoot: string, manifest: GoalRunManifest, e
       const rebuiltFrom = failedResume?.provider_session_id && failedResume.adapter === context.adapter && failedResume.adapterModel === context.adapterModel
         && failedResume.runId === context.runId && failedResume.feature === context.feature
         && stableStringify(failedResume.workInput?.material.segments.at(-1)) === stableStringify(saved) ? failedResume.provider_session_id : undefined;
+      const segments = issued.request.context.workInput!.material.segments;
+      let signedKnowledge: ExtensionVerifierKnowledge | undefined;
+      try { signedKnowledge = readSignedExtensionVerifierKnowledge(segments); } catch { /* The existing currentness check rejects malformed material. */ }
+      const citedKnowledge = readWorkUnitKnowledgeReferences(projectRoot, signedKnowledge,
+        knowledge.matches(segments, workUnitKnowledgePhases(verifierBasePhases, saved)), output);
       judgments.push({ id, index, original: event.original, output, material: saved, session: verifierSession, adapter: context.adapter,
-        rebuiltFrom, knowledgeCurrent: knowledge.matches(issued.request.context.workInput!.material.segments, workUnitKnowledgePhases(verifierBasePhases, saved)) });
+        rebuiltFrom, knowledgeCurrent: citedKnowledge.current, knowledgeReferences: citedKnowledge.references });
       handled.add(id);
     } catch { continue; }
   }
@@ -1239,7 +1290,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const pendingKnowledge = new Set<number>();
   const answeredKnowledge = new Set<number>();
   let pendingReviewKnowledge = false;
-  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued, knowledgeCurrent } of criteria.judgments) {
+  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued, knowledgeCurrent, knowledgeReferences } of criteria.judgments) {
     const sessionKey = stableStringify([adapter, session]);
     const previousSession = rebuiltFrom ? stableStringify([adapter, rebuiltFrom]) : sessionKey;
     const verifier = verifierContinuity.get(previousSession) ?? previousSession;
@@ -1369,7 +1420,12 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const canUseSource = judgingCurrentCandidate || needsDeviceFacts;
       // Request originals explain the acceptance criteria. Referencing them alongside
       // an observation does not introduce another candidate observation to read back.
-      const references = row.evidence.filter(reference => typeof reference !== 'string' || !sourceFiles.has(sourceFile(reference)));
+      const externalReferences = row.evidence.filter(reference => typeof reference !== 'string' || !sourceFiles.has(sourceFile(reference)));
+      const knowledge = externalReferences.flatMap(reference => typeof reference === 'string' ? knowledgeReferences.get(reference) ?? [] : []);
+      const knowledgeEvidence = [...new Set(knowledge.flatMap(reference => reference.evidence ?? []))];
+      const knowledgeNotes = [...new Set(knowledge.map(reference => reference.note))];
+      const unreadKnowledge = [...new Set(knowledge.filter(reference => reference.unread).map(reference => reference.note))];
+      const references = externalReferences.filter(reference => typeof reference !== 'string' || !knowledgeReferences.has(reference));
       const confirmed = row.source_requirements;
       const changedBasis = row.status === 'satisfied' ? rejectedBases.get(number) : undefined;
       const unconfirmed = rejectedCorrections.has(number) && row.status === 'satisfied' && Array.isArray(confirmed) && confirmed.length
@@ -1535,6 +1591,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         if (locators.length) referenceHelp.push(`当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。`);
       }
       const observationNotes = [
+        ...knowledgeNotes,
         ...referenceHelp,
         separateAssertions ? '已读回成功的原生断言，其结果可单独核对，不能替代对应操作后的画面。' : '',
         ...[...assertionAnchors].map(([screen, step]) => `${screen.ref} 采于第 ${step} 步操作前。第 ${step} 步及之后的结果需另核。`),
@@ -1586,7 +1643,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         else {
           const prefix = `独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：`;
           if (finalCurrent && temporalGap && gapReason === temporalGap) {
-            const issue = prefix + [temporalGap, ...referenceHelp].join('\n');
+            const issue = prefix + [temporalGap, ...referenceHelp, ...unreadKnowledge].join('\n');
             reject(issue);
             collectReadbackFacts?.(id, issue, timingCauses.map(reason => stableStringify([number, 'device-timing', reason])));
           } else {
@@ -1594,7 +1651,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
               ? '未给出能关闭现有反例的新观察' + (sourceCounterexample
                 ? '。复核同一份源码时，引用同文件此前未采用且足以推翻原判的事实，在 new_fact 说明原观察为何不能支撑反例。' : '')
               : missingDetail;
-            reject(prefix + [reason, ...referenceHelp].join('；'));
+            reject(prefix + [reason, ...referenceHelp, ...unreadKnowledge].join('；'));
           }
         }
         if (!prior || prior.result.status === 'missing_evidence' || withdrawsSatisfaction) results.set(number, { candidate: material.candidate_sha256,
@@ -1604,6 +1661,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           ...missingEvidence(current, [gap, ...observationNotes].filter(Boolean).join('\n')),
           ...(judgingCurrentCandidate && (keepEvidenceGap || observed.some(item => item.operation !== undefined))
             ? { evidence: evidencePaths(observed) } : {}),
+          ...(knowledgeEvidence.length ? { knowledge_evidence: knowledgeEvidence } : {}),
           ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
         continue;
@@ -1628,6 +1686,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           ? `${actual}\n新事实：${newFact}` : actual,
         ...(row.status === 'counterexample' && scopedAuthorDecision ? { author_action: row.author_action } : {}),
         evidence: evidencePaths(observed),
+        ...(knowledgeEvidence.length ? { knowledge_evidence: knowledgeEvidence } : {}),
       } });
     }
     if (coversUserBasis && needsNewJudgment.every(number => answeredOnUserBasis.has(number))) currentUserBasis = true;
