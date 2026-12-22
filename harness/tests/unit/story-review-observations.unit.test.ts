@@ -117,6 +117,25 @@ const cases = [
     }),
   },
   {
+    name: 'compound display corrections separate adversative actions and respect the immediate polarity of source-only instructions',
+    run: () => fixture((root, write) => {
+      const doc = draft(write(document, mermaids.join('\n')));
+      const projection = (...texts: string[]) => storyReviewProjection(root, doc, { userMessages: messages(...texts) });
+      const instructions = [
+        'Story 中的图必须目检裁切，不应该只核图义',
+        '不需要检查代码但要目检 Story 图裁切',
+        'Story 中的图必须目检裁切但不用查看代码',
+        'Story 中的图必须目检裁切，不能仅仅核图义',
+        'Story 中的图必须目检裁切，不应当只核图义',
+        'Story 中的图必须目检裁切，并非只核图义',
+        'Story 中的图不但要目检裁切，而且要核对遮挡',
+      ];
+      const initial = 'Story 中的图必须目检裁切';
+      assert.deepEqual(instructions.map(text => required(projection(text))), instructions.map(() => subjects));
+      assert.deepEqual(required(projection(initial, '更正：流程图和时序图分别只核图义')), []);
+    }),
+  },
+  {
     name: 'formal SVG source observations must cite the final SVG and its editor source; actual formal bitmap needs display of itself',
     run: () => fixture((root, write) => {
       const doc = draft(write(document, '# Story\n![付款流程图](figures/payment.svg)\n![结果图](figures/result.png)'));

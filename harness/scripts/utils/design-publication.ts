@@ -102,7 +102,7 @@ interface PublicationState {
 }
 
 /** A carried answer retains its original reader/author role even when feedback is forwarded to another role. */
-type StoryPublicationFeedback = PublicationFeedback & { response_role?: PublicationFeedback['role'] };
+type StoryPublicationFeedback = PublicationFeedback & { response_role?: PublicationFeedback['role']; response_draft_sha256?: string };
 
 interface StoryCorrection {
   source: 'collector' | 'validator';
@@ -423,6 +423,17 @@ function publicationNoObligation(original: Original, state: PublicationState): b
   return selected?.mode === 'none' && !selected.reason;
 }
 
+/** An accepted supplemental view belongs to the actual formal files present when it was submitted. */
+function publicationResponseDraftIdentity(root: string, draft?: StoryDraft): string | undefined {
+  if (!draft) return undefined;
+  try {
+    const files = storyDraftFileIdentities(root, { ...draft, view_paths: [] })
+      .map(file => publicationOriginalIdentity(root, file.path));
+    return sha(stableStringify({ files, resources: draft.resources.map(({ path, remote_name }) => ({ path, remote_name })),
+      editor_sources: draft.editor_sources.map(({ resource, source }) => ({ resource, source })) }));
+  } catch { return undefined; }
+}
+
 function storePublicationResponse(input: DesignPublicationRequest, state: PublicationState, response: PublicationResponse, stateFile: string,
   options: { pendingOwner?: true } = {}): void {
   const feedback = state.feedback;
@@ -430,8 +441,11 @@ function storePublicationResponse(input: DesignPublicationRequest, state: Public
   if (!publicationEvidenceCurrent(input.projectRoot, feedback)) throw new Error('本单实际问题交回原件尚不可核实。');
   let evidence = publicationResponseEvidence(input.projectRoot, response);
   const previous = feedback.response;
-  if (feedback.target === 'verifier' && feedback.role === 'verifier' && (feedback.response_role ?? feedback.role) === 'verifier' && previous) {
-    // Each supplement can address just the remaining display gap. Retain only previously submitted originals whose own bytes still match.
+  const readerSupplement = feedback.target === 'verifier' && feedback.role === 'verifier';
+  const draftIdentity = readerSupplement ? publicationResponseDraftIdentity(input.projectRoot, state.draft) : undefined;
+  if (readerSupplement && (feedback.response_role ?? feedback.role) === 'verifier' && previous
+    && draftIdentity && feedback.response_draft_sha256 === draftIdentity) {
+    // Keep previous still-valid originals only for the same formal draft.
     const retained = (feedback.response_evidence ?? []).filter(item => previous.evidence_refs.includes(item.ref) &&
       !!currentPublicationResponse(input.projectRoot, { ...feedback,
         response: { ...previous, evidence_refs: [item.ref] }, response_evidence: [item] }));
@@ -449,6 +463,7 @@ function storePublicationResponse(input: DesignPublicationRequest, state: Public
   feedback.response = { feedback_invoke_id: response.feedback_invoke_id, explanation: response.explanation, evidence_refs: response.evidence_refs };
   feedback.response_evidence = evidence;
   feedback.response_role = feedback.role;
+  feedback.response_draft_sha256 = draftIdentity;
   if (pendingOwner) feedback.response_pending_owner = true;
   else delete feedback.response_pending_owner;
   saveState(stateFile, state);
@@ -871,6 +886,7 @@ function retainPublicationResponse(root: string, feedback: StoryPublicationFeedb
   feedback.response = previous.response;
   feedback.response_evidence = previous.response_evidence;
   feedback.response_role = previous.response_role ?? previous.role;
+  feedback.response_draft_sha256 = previous.response_draft_sha256;
 }
 
 function distinctPublicationFindings(findings: PublicationFinding[]): PublicationFinding[] {
@@ -1291,6 +1307,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             delete state.feedback.response_evidence;
             delete state.feedback.response_pending_owner;
             delete state.feedback.response_role;
+            delete state.feedback.response_draft_sha256;
           } else state.feedback.target = 'owner';
           saveState(stateFile, state);
         }

@@ -354,6 +354,49 @@ export function runAll() {
           assert(!readPublicationCompletion(f.request).complete, 'the previous display conclusion cannot cover changed image bytes');
         }),
     })),
+    { name: 'issue5 a changed Mermaid draft between supplements cannot carry an earlier rendered view into the new reader scope', run: () =>
+      withFixture({ dsh: true, reference: displayRequest }, async f => {
+        const images: string[] = [];
+        const original = story(2);
+        const revised = original.replace('flowchart TD', 'flowchart LR');
+        const controlled = direct(f, (_, __, call) => {
+          if (call === 1) write(f.root, f.document, original);
+          else assert.equal(body(f), revised, 'the author confirms the changed candidate rather than writing it again');
+          return ready;
+        }, (issued, _, call) => {
+          const figures = assertSubjects(f, issued, 2, true);
+          const available = call === 1 ? [] : call === 2 ? [0] : [1];
+          for (let index = 0; index < images.length; index++) {
+            const image = images[index];
+            const expected = available.includes(index);
+            assert.equal(figures[index].displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
+              `reader ${call}, figure ${index + 1} current view`);
+            assert.equal(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image), expected);
+            assert.equal(issued.write_boundary?.immutableInputPaths?.includes(image), expected);
+          }
+          const observations = [...sourceObservations(f, 2), ...available.map(index => displayObservation(f, images[index], index))];
+          return { status: 'waiting', findings: [0, 1].filter(index => !available.includes(index)).map(index => missingDisplay(f, index)), observations };
+        });
+        const first = await controlled.deliver();
+        assert.equal(first.status, 'waiting', JSON.stringify(first));
+        images[0] = renderProof(f, 0);
+        const firstImageDigest = digest(f, images[0]);
+        const supplement = (feedback_invoke_id: string, index: number) => ({ feedback_invoke_id,
+          explanation: `当前 ${subject(f, index)} 的显示补证 ${images[index]}。`, evidence_refs: [subject(f, index), images[index]] });
+        const second = await controlled.deliver(supplement(first.feedback_invoke_id!, 0));
+        assert.equal(second.status, 'waiting', JSON.stringify(second));
+        assert.deepEqual(second.findings?.map(finding => finding.problem), [missingDisplay(f, 1).problem]);
+        write(f.root, f.document, revised);
+        assert.notEqual(original, revised);
+        assert.equal(digest(f, images[0]), firstImageDigest);
+        images[1] = renderProof(f, 1);
+        const result = await controlled.deliver(supplement(second.feedback_invoke_id!, 1));
+        assert.equal(result.status, 'waiting', JSON.stringify(result));
+        assertWaiting(f);
+        assert.deepEqual(result.findings?.map(finding => finding.problem), [missingDisplay(f, 0).problem], JSON.stringify(result));
+        assert.deepEqual(controlled.calls, { author: 2, reader: 3 });
+        assert.equal(body(f), revised);
+      }) },
     { name: 'issue5 a text-only independent reader may receive a valid display path but cannot sign necessary visual observation', run: () =>
       withFixture({ dsh: true, reference: '在 Story 正文内嵌受理流程 Mermaid 图，必须目视检查 Story 图的裁切和遮挡' }, async f => {
         setReaderInput(f, ['text']);
