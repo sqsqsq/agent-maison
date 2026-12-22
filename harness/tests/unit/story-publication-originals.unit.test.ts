@@ -140,7 +140,7 @@ export default async function({project_root, input, output}) {
 interface FixtureOptions {
   external?: boolean; dsh?: boolean; archive?: boolean; goal?: boolean; none?: boolean;
   engineeringWord?: boolean; reference?: string; outputImage?: boolean;
-  compactOnly?: boolean;
+  compactOnly?: boolean; reviewRequired?: false;
 }
 
 export async function withFixture(options: FixtureOptions, run: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>) {
@@ -172,7 +172,8 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   write(root, namedImage, png(50)); write(root, nearbyImage, png(60));
   write(root, controlsFile, JSON.stringify({ word: 'v1', engineeringWord: options.engineeringWord }));
   const locator = goal ? 'DEMO-42' : 'DEMO-8';
-  const userText = `${external ? `用单号 ${locator} ` : ''}${goal ? '只做设计。' : '修改 src/title.ts 提示文案，按特别简单处理。'}${reference ? reference + '。' : ''}目标文件 src/title.ts。${outputImage ? `输出流程图到 ${storyOutputImage} 并交 Story。` : ''}${none ? '不要写 Story，不上传。' : `交付 Story 并独立审读。${archive ? `归档到同一单 ${locator}。` : '仅本地，不上传。'}`}${goal ? '按小型处理。明确排除真机。' : ''}`;
+  const review = options.reviewRequired !== false;
+  const userText = `${external ? `用单号 ${locator} ` : ''}${goal ? '只做设计。' : '修改 src/title.ts 提示文案，按特别简单处理。'}${reference ? reference + '。' : ''}目标文件 src/title.ts。${outputImage ? `输出流程图到 ${storyOutputImage} 并交 Story。` : ''}${none ? '不要写 Story，不上传。' : `${review ? '交付 Story 并独立审读。' : '交付 Story，无需独立审读。'}${archive ? `归档到同一单 ${locator}。` : '仅本地，不上传。'}`}${goal ? '按小型处理。明确排除真机。' : ''}`;
   if (dsh) {
     process.env.DSH_HOME = path.join(root, store);
     const rows = [{ type: 'session', version: 4, id: 'session-fixture-originals', cwd: root, isSeeded: false, delegationDepth: 0 },
@@ -190,7 +191,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   fixturePlugin(root, !!external, !!dsh, !!outputImage);
   const sessionRef = path.join(root, nativeFile) + '#' + userId;
   const entry = { projectRoot: root, frameworkRoot, feature, sessionRef };
-  const prepared = await prepareDesignDeliverySource({ ...entry, designIntent: { user_id: userId, publication: none ? 'none' : archive ? 'archive' : 'local', ...(none ? {} : { review_required: true }),
+  const prepared = await prepareDesignDeliverySource({ ...entry, designIntent: { user_id: userId, publication: none ? 'none' : archive ? 'archive' : 'local', ...(none || !review ? {} : { review_required: true }),
     ...(external ? { source: { locator } } : {}), ...(archive ? { archive_locator: locator } : {}), ...(goal ? { design_only: true } : {}) } });
   assert(prepared && !prepared.originGap, prepared?.originGap);
   const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, prepared.requestFile) };
@@ -218,7 +219,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
 
 export type Fixture = Awaited<ReturnType<typeof prepareFixture>>;
 
-function writeCompactDesign(root: string, request: PreparedDesignRequest) {
+export function writeCompactDesign(root: string, request: PreparedDesignRequest) {
   const items = request.currentScopeItems;
   const blueprint = { artifact: 'component-blueprint@1', blueprint_id: feature, component_id: feature, revision: 1,
     discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },

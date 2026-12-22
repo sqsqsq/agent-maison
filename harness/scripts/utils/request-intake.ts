@@ -409,9 +409,17 @@ export function resolveRequestSessionReference(requested?: string, projectRoot?:
   return located.file ? { sessionRef: located.file } : { gap: located.gap };
 }
 
+/** Only the publication status reader uses this scope. It has no effect on request acceptance or execution. */
+export interface PublicationReviewReadScope {
+  omittedRelated: boolean;
+  sourceGaps: string[];
+}
+
 export function readRequestIntake(options: { projectRoot: string; frameworkRoot: string; sessionRef?: string; explicitTargets?: string[]; previous?: RequestIntake;
-  relatedUserAllowed?: (session: { id: string; file: string }, user: { id: string; text: string }) => boolean }): RequestIntake {
+  relatedUserAllowed?: (session: { id: string; file: string }, user: { id: string; text: string }) => boolean;
+  publicationReviewScope?: PublicationReviewReadScope }): RequestIntake {
   const root = fs.realpathSync(options.projectRoot);
+  if (options.publicationReviewScope && (!options.previous?.session_ref || !options.previous.user)) throw new Error('本单尚无可核的已受理原生用户定位。');
   const location = resolveRequestSessionReference(options.sessionRef ?? options.previous?.session_ref, root);
   if (!location.sessionRef) throw new Error(location.gap);
   const session = native.readNativeSession(location.sessionRef, root);
@@ -426,11 +434,34 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   const explicit = [...new Set((options.explicitTargets ?? options.previous?.explicit_targets ?? []).map(file =>
     path.relative(root, realProjectPath(root, file, 'target')).replace(/\\/g, '/')))].sort();
   const relatedUsers = new Set([origin.id]);
-  for (const user of allUsers) {
-    if (user.line > origin.line && refersToRequest(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), root, explicit)
-      && (!options.relatedUserAllowed || options.relatedUserAllowed({ id: session.sessionId, file: session.file }, user))) {
-      relatedUsers.add(user.id);
+  const acceptedUserIds = new Set<string>();
+  const acceptedIntentIds = new Set<string>();
+  if (options.publicationReviewScope) {
+    const previous = options.previous!;
+    for (const message of [previous.user, ...previous.user_messages ?? []]) {
+      const actual = allUsers.filter(user => user.id === message.id);
+      if (actual.length !== 1 || actual[0].line < origin.line || actual[0].text !== message.text) {
+        throw new Error('本单已受理的原生用户原件缺失或内容不一致。');
+      }
+      acceptedUserIds.add(message.id);
     }
+    for (const evidence of [previous.design_intent?.evidence, previous.design_intent?.archive_evidence, previous.design_intent?.review_evidence]) {
+      if (!evidence || evidence.session_ref !== `${session.file}#${evidence.user_id}`) continue;
+      const actual = allUsers.filter(user => user.id === evidence.user_id);
+      if (actual.length !== 1 || actual[0].text !== evidence.quote) throw new Error('本单已受理意图依据的原生用户原件不可核。');
+      acceptedIntentIds.add(evidence.user_id);
+    }
+  }
+  for (const user of allUsers) {
+    if (user.line <= origin.line) continue;
+    const related = refersToRequest(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), root, explicit);
+    const goalAllowed = (related || acceptedUserIds.has(user.id)) && (!options.relatedUserAllowed || options.relatedUserAllowed({ id: session.sessionId, file: session.file }, user));
+    if (!options.publicationReviewScope) {
+      if (goalAllowed) relatedUsers.add(user.id);
+      continue;
+    }
+    if (goalAllowed && (acceptedUserIds.has(user.id) || related && acceptedIntentIds.has(user.id))) relatedUsers.add(user.id);
+    else if (related && !acceptedIntentIds.has(user.id)) options.publicationReviewScope.omittedRelated = true;
   }
   const belongs = (record: NativeMessage | NativeTool | NativeAssociation): boolean => relatedUsers.has(record.origin?.store === 'opencode'
     ? record.origin.parentId ?? ('id' in record ? record.id : '') : allUsers.filter(user => user.line <= record.line).at(-1)?.id ?? '');
@@ -471,7 +502,7 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   const boundary = { origin_user_id: origin.id, explanation: '已定位原始真实用户请求及其明确指向的补充', source_line: origin.line };
   let control: RequestIntake['control'] = { exempt: false, scope: 'request', excluded: [], sources: [] };
   for (const message of allUsers.filter(message => session.userControlVerified !== false
-    && (!options.relatedUserAllowed || message.line <= origin.line || relatedUsers.has(message.id)))) {
+    && (!options.relatedUserAllowed && !options.publicationReviewScope || message.line <= origin.line || relatedUsers.has(message.id)))) {
     const change = native.userControl(message.text);
     const current = relatedUsers.has(message.id);
     if (current && change.transport) control.transport = { mode: change.transport, source: `${session.file}#${message.id}` };

@@ -29,10 +29,10 @@ const flows = [
   { from: 'REJECT', to: 'EXIT', meaning: '拒绝后退出' },
 ];
 const arrow = (index: number, wrong = false) => `${flows[index].from} --> ${wrong && index === 2 ? 'DONE' : flows[index].to}`;
-const story = (count = flows.length, wrong = false) => '# 交易状态\n\n' + flows.slice(0, count).map((flow, index) =>
+export const story = (count = flows.length, wrong = false) => '# 交易状态\n\n' + flows.slice(0, count).map((flow, index) =>
   `## ${flow.meaning}\n\n\`\`\`mermaid\nflowchart TD\n${arrow(index, wrong)}\n\`\`\`\n`).join('\n')
   + '\n```ts\nconst example = "flowchart TD; X --> Y";\n```\n';
-const subject = (f: Fixture, index: number) => `${f.document}#mermaid-${index + 1}`;
+export const subject = (f: Fixture, index: number) => `${f.document}#mermaid-${index + 1}`;
 const body = (f: Fixture) => fs.readFileSync(path.join(f.root, f.document), 'utf8');
 const digest = (f: Fixture, file: string) => createHash('sha256').update(fs.readFileSync(path.join(f.root, file))).digest('hex');
 
@@ -43,7 +43,7 @@ interface Observation {
   finding: string;
 }
 
-function sourceObservations(f: Fixture, count = flows.length): Observation[] {
+export function sourceObservations(f: Fixture, count = flows.length): Observation[] {
   return flows.slice(0, count).map((flow, index) => {
     assert(body(f).includes(arrow(index)), `the independent source reader cannot confirm ${flow.meaning}`);
     return { subject: subject(f, index), basis: 'source', evidence: [subject(f, index)],
@@ -93,7 +93,7 @@ function setReaderInput(f: Fixture, input: Array<'text' | 'image'>) {
 
 type Role = (issued: SessionExecutionRequest, options: AgentInvokeOptions, call: number) => object;
 
-function direct(f: Fixture, author: Role, reader: Role) {
+export function direct(f: Fixture, author: Role, reader: Role) {
   const calls = { author: 0, reader: 0 };
   Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, cwd: string, options: AgentInvokeOptions) => {
     assert.equal(cwd, f.root);
@@ -124,7 +124,7 @@ function direct(f: Fixture, author: Role, reader: Role) {
   return { deliver, calls };
 }
 
-function renderProof(f: Fixture, index: number) {
+export function renderProof(f: Fixture, index: number) {
   assert(body(f).includes(arrow(index)), 'proof must be based on the current actual Markdown relation');
   const dir = 'doc/figure-review-proof';
   const input = `${dir}/mermaid-${index + 1}.json`;
@@ -142,7 +142,7 @@ function renderProof(f: Fixture, index: number) {
   return output;
 }
 
-function displayObservation(f: Fixture, image: string, index = 0): Observation {
+export function displayObservation(f: Fixture, image: string, index = 0): Observation {
   return { subject: subject(f, index), basis: 'display', evidence: [subject(f, index), image],
     finding: `独立读者具体报告：同版显示入口 ${image} 显示 ${flows[index].from} 在上方、${flows[index].to} 在下方，向下箭头指向第二节点，两标签完整可读，无裁切遮挡。` };
 }
