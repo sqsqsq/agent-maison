@@ -937,7 +937,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const { applyExpectationCorrections, readIndependentRequestExpectations, readIndependentDesignComparison } =
     require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expectations = readIndependentRequestExpectations(projectRoot, manifest);
-  const comparison = readIndependentDesignComparison(projectRoot, manifest, frameworkRoot);
+  const comparison = readIndependentDesignComparison(projectRoot, manifest, undefined, frameworkRoot);
   const items = [...expectations?.items ?? []];
   applyExpectationCorrections(items, items.map((_item, number) => number), comparison?.corrections ?? [], new Set());
   const correctionProblems = comparison?.imageCorrectionProblems;

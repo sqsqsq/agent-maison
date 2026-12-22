@@ -182,7 +182,7 @@ async function scopedChildDesignHandoff(publish: boolean, engineeringKnowledge =
           [comparison.instruction, comparison.basis, { extension_verifier_knowledge: comparison.knowledge }],
           [comparison.blueprint.canonicalPath, comparison.review.path, ...requestSourceFiles(host.root, expected.sources),
             ...extensionVerifierKnowledgeFiles(comparison.knowledge)], expected.providerSessionId);
-        const result = readIndependentDesignComparison(host.root, manifest, frameworkRoot);
+        const result = readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot);
         assert(result?.knowledgeCurrent, JSON.stringify(result));
         return { comparison: result.invokeId, expected: expected.invokeId };
       } finally { releaseRunOwner(runDir, owner.token); }
@@ -243,13 +243,13 @@ async function scopedChildDesignHandoff(publish: boolean, engineeringKnowledge =
     if (originalComparison) {
       assert.deepEqual(designRepairPublicationKnowledgeBasis(host.root, manifest, revised), { revision: revised.blueprint.revision,
         artifact_sha256: revised.artifactSha256 });
-      const stale = readIndependentDesignComparison(host.root, manifest, frameworkRoot);
+      const stale = readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot);
       assert.equal(stale?.invokeId, originalComparison.comparison);
       assert.equal(stale?.knowledgeCurrent, false, 'same knowledge and original source, but actual repair publication requires current design comparison');
       const again = await compare(false);
       assert.equal(again.expected, originalComparison.expected, 'no blind-expectation reissue');
       assert.notEqual(again.comparison, originalComparison.comparison);
-      assert.equal(readIndependentDesignComparison(host.root, manifest, frameworkRoot)?.knowledgeCurrent, true);
+      assert.equal(readIndependentDesignComparison(host.root, manifest, undefined, frameworkRoot)?.knowledgeCurrent, true);
     }
     fs.appendFileSync(host.cuFile, '\n# stale publication identity\n');
     assert.equal(currentDesignPublication(host.root, child.manifest.feature, returned[0].result as Document), undefined);
