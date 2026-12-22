@@ -824,11 +824,12 @@ function feedbackResult(input: DesignPublicationRequest, feedback: PublicationFe
     feedback_invoke_id: feedback.feedback_invoke_id, findings: feedback.findings, ...(status === 'waiting' ? { wait_kind: 'external' as const } : {}) };
 }
 
-function feedbackMaterial(root: string, feedback?: PublicationFeedback): string[] {
+function feedbackMaterial(root: string, feedback?: PublicationFeedback, staleViews?: Set<string>): string[] {
   if (!feedback) return [];
   const response = currentPublicationResponse(root, feedback);
+  const evidence = response && { ...response, evidence_refs: response.evidence_refs.filter(ref => !staleViews?.has(ref.split('#', 1)[0])) };
   return [...(!feedback.closed ? [`当前实际交回问题（invocation ${feedback.feedback_invoke_id}，来源 ${feedback.role}）：\n${JSON.stringify(feedback.findings)}`] : []),
-    ...(response ? [`原请求责任方已核查的说明和实际事实原件：\n${JSON.stringify(response)}`] : [])];
+    ...(evidence ? [`原请求责任方已核查的说明和实际事实原件：\n${JSON.stringify(evidence)}`] : [])];
 }
 
 function outstandingReviewMaterial(state: PublicationState): string[] {
@@ -917,10 +918,19 @@ function storyReviewScope(root: string, draft: StoryDraft, knowledge: ExtensionB
   const actualSources = new Set(originalSources.map(file => file.path));
   const formalOutputs = new Set([draft.document.path, ...draft.resources.map(file => file.path), ...draft.editor_sources.map(relation => relation.source.split('#', 1)[0])]);
   const views = new Map(draftViews.map(file => [file.path, file]));
+  const readerResponse = (state.feedback?.response_role ?? state.feedback?.role) === 'verifier';
+  const responseDraft = state.feedback?.response_draft_sha256;
+  const currentResponseDraft = readerResponse && !!responseDraft && responseDraft === publicationResponseDraftIdentity(root, draft);
+  const staleViews = new Set<string>();
   for (const item of response ? state.feedback?.response_evidence ?? [] : []) {
     const file = item.ref.split('#', 1)[0];
+    const supplementalView = readerResponse && !actualSources.has(file) && !formalOutputs.has(file) && isRequirementReferenceImage(file);
+    if (supplementalView && !currentResponseDraft) {
+      staleViews.add(file);
+      continue;
+    }
     sourceIdentities.set(file, { path: file, sha256: item.sha256 });
-    if ((state.feedback?.response_role ?? state.feedback?.role) !== 'verifier' || actualSources.has(file) || formalOutputs.has(file) || !isRequirementReferenceImage(file)) continue;
+    if (!supplementalView) continue;
     try {
       const view = publicationOriginalIdentity(root, file);
       if (view.sha256 === item.sha256) views.set(file, view);
@@ -934,7 +944,7 @@ function storyReviewScope(root: string, draft: StoryDraft, knowledge: ExtensionB
   const scope_sha256 = sha(stableStringify({ basis: draft.basis, document: draft.document, resources: draft.resources, editor_sources: draft.editor_sources,
     views: viewIdentities, projection, knowledge: { plugin: knowledge.ability, binding: knowledge.id, sha256: sha(fileData(knowledge.absPath!)) },
     ...(response ? { explanation: response.explanation, facts: state.feedback?.response_evidence } : {}) }));
-  return { scope_sha256, knowledgePath, views: viewIdentities, actualViews, projection, sourcePaths: [...sourceIdentities.keys()] };
+  return { scope_sha256, knowledgePath, views: viewIdentities, actualViews, projection, sourcePaths: [...sourceIdentities.keys()], staleViews };
 }
 
 function currentReviewReady(root: string, review: PublicationReview | undefined, material: ReturnType<typeof storyReviewScope>): boolean {
@@ -1103,16 +1113,17 @@ function reviewGuard(input: DesignPublicationRequest, scope: StoryWriteScope, dr
   material: ReturnType<typeof storyReviewScope>, protectedInputs: string[], runtimeDir?: string, resumeInvocationId?: string): PublicationInvocationGuard {
   const root = input.projectRoot;
   const requestDir = relative(root, path.dirname(path.resolve(root, input.requestFile)));
-  const imageInputs = [...new Map([...sourceImageInputs(scope), ...draft.resources, ...material.actualViews]
+  const readerScope = { ...scope, sources: scope.sources.filter(file => !material.staleViews.has(file)) };
+  const imageInputs = [...new Map([...sourceImageInputs(readerScope), ...draft.resources, ...material.actualViews]
     .filter(file => /\.(?:png|jpe?g|webp|gif)$/i.test(file.path)).map(file => [file.path, file])).values()];
-  const inputs = [...new Set([...scope.sources, ...material.sourcePaths, ...protectedInputs, material.knowledgePath, draft.document.path,
+  const inputs = [...new Set([...readerScope.sources, ...material.sourcePaths, ...protectedInputs, material.knowledgePath, draft.document.path,
     ...draft.resources.map(file => file.path), ...draft.editor_sources.map(relation => relation.source.split('#', 1)[0]), ...material.actualViews.map(file => file.path)])];
   const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: input.blueprintId, phaseOrder: [DESIGN_PUBLICATION_VERIFIER],
     executionRole: 'verifier', protectedRoots: fs.readdirSync(root).filter(name => name !== '.git'), immutableInputPaths: inputs,
     extensionControlRoot: workUnitExtensionControlRoot(root), domains: [], diagnostics: [], unresolvedSourcePhases: [] };
   const options = { wholeProject: true, strictRead: true, ownedPrefixes: [requestDir],
     runtimeExcluded: [...(runtimeDir ? [runtimeDir] : []), `${requestDir}/publication.json.lock`], includeFiles: inputs };
-  return { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), storyScope: scope, runtimeDir,
+  return { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), storyScope: readerScope, runtimeDir,
     resumeInvocationId, ...(imageInputs.length ? { imageInputs } : {}) };
 }
 
@@ -1650,19 +1661,20 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             reviewedScopes.add(material.scope_sha256);
             const guard = reviewGuard(input, scope, draft, material, publicationProtectedInputs(root, stateFile, state), runtimeDir, previous?.invoke_id);
             if (guard.pre.failureReason) return waiting(input, '本单独立审读输入暂不可核实。', '恢复实际同版正文、资源或可读依据后续办。');
+            const readerSources = [...new Set([...guard.storyScope.sources, ...material.sourcePaths])];
             const instruction = ['你是本单专用独立 Story 审读者。当前仅有只读权限，直接核原始请求和当前实际整稿，不由作者或其委派签收。',
               `当前审读对象与依据摘要：${material.scope_sha256}。先读审读知识 ${material.knowledgePath}。`,
-              `原始业务、设计与已核事实原件：\n${[...new Set([...sources, ...material.sourcePaths])].map(file => '- ' + file).join('\n')}`,
+              `原始业务、设计与已核事实原件：\n${readerSources.map(file => '- ' + file).join('\n')}`,
               ...current.sourceNotices,
               `实际正文 ${draft.document.path}，必要正式资源、编辑源及当前查看入口：\n${JSON.stringify({ document: draft.document, resources: draft.resources, editor_sources: draft.editor_sources, views: material.views })}`,
               `本单实际图示对象及适用核验范围：\n${JSON.stringify(material.projection)}`,
-              ...feedbackMaterial(root, state.feedback),
+              ...feedbackMaterial(root, state.feedback, material.staleViews),
               ...outstandingReviewMaterial(state),
               ...(incomplete && sameReview ? [`原实际独立回件 ${sameReview.invoke_id} 的补交条件：${state.feedback?.feedback_invoke_id === sameReview.invoke_id ? '见上述反馈' : JSON.stringify(incomplete.findings)}。只补齐本次审读的对象、真实依据和所见；有反例或确实缺证时照实交回，不虚构已取得的图像。`] : []),
               '核对业务含义、适用的视觉呈现约束、事实与预期及授权范围。分别核各图的当前实际对象和关系。文本可证的 Mermaid、文本图及最终 SVG 关系可据源核清，注明未实看的范围，不因没有画面而拒绝已经完全核实的业务语义。若本单要求显示、实际关键关系必须看画面，或正式派生图与源可能不一致，核当前真实对象及必要的同版显示；编辑源正确不能代签旧派生物。已有实际图像就核所见、方向、裁切和遮挡，无法取得必需证据时照实报告。仅文件路径、作者说明和工具成功不能替代实际观察。',
               '有图的通过结论返回 JSON {"status":"ready","findings":[],"observations":[{"subject":"当前签入图对象","basis":"source","evidence":["当前实际原件定位"],"finding":"具体所核关系及未实看的范围与理由"}]}。实际核对显示时填 basis:"display"，并写明具体所见及实际依据。按签入对象逐项填报，必要时一个对象分别给 source 和 display；无图稿可沿 {"status":"ready","findings":[]}。有具体反例返回 {"status":"needs_owner","findings":[{"kind":"counterexample","problem":"实际差距及后果","evidence":["实际原件或当前稿位置"],"close_condition":"怎样才算修好"}]}。只有缺必需证明时返回 {"status":"waiting","findings":[{"kind":"missing_evidence","problem":"缺哪份证据与当前所见","evidence":["原件位置"],"close_condition":"如何取得必要证明"}]}。已核到的反例与必要显示缺证同时交齐；不得用未取得的画面填通过。不得修改正文、图形、设计、证据、状态或回执。',
               STORY_REPLY_FORMAT].join('\n\n');
-            guard.material = [instruction, { story_review: { scope_sha256: material.scope_sha256, draft, sources: [...new Set([...sources, ...material.sourcePaths])],
+            guard.material = [instruction, { story_review: { scope_sha256: material.scope_sha256, draft, sources: readerSources,
               ...(previous ? { previous_review_invoke_id: previous.invoke_id } : {}),
               review_knowledge: material.knowledgePath, views: material.views, projection: material.projection } }];
             const outcome = await verifier(instruction, guard, input.deadline);

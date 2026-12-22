@@ -397,6 +397,55 @@ export function runAll() {
         assert.deepEqual(controlled.calls, { author: 2, reader: 3 });
         assert.equal(body(f), revised);
       }) },
+    { name: 'issue5 a completed image-only supplement is not a current display after ordinary continuation on a changed Mermaid draft', run: () =>
+      withFixture({ dsh: true, reference: displayRequest }, async f => {
+        let image: string | undefined;
+        let revisedScope: { view: boolean; input: boolean; readonly: boolean; source: boolean } | undefined;
+        const original = story(1);
+        const revised = original.replace('flowchart TD', 'flowchart LR');
+        const controlled = direct(f, (_, __, call) => {
+          if (call === 1) write(f.root, f.document, original);
+          else assert.equal(body(f), revised);
+          return ready;
+        }, (issued, _, call) => {
+          const [figure] = assertSubjects(f, issued, 1, true);
+          const observations = sourceObservations(f, 1);
+          if (!image) return { status: 'waiting', findings: [missingDisplay(f)], observations };
+          const signed = issued.context.workInput?.material.segments[1] as { story_review: { sources: string[]; projection: { evidence: string[] } } };
+          const scope = {
+            view: figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image!)),
+            input: !!issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image),
+            readonly: !!issued.write_boundary?.immutableInputPaths?.includes(image),
+            source: signed.story_review.sources.includes(image) || signed.story_review.projection.evidence.includes(image),
+          };
+          if (call === 2) assert.deepEqual(scope, { view: true, input: true, readonly: true, source: true });
+          else revisedScope = scope;
+          return scope.view && scope.input ? { ...bare, observations: [...observations, displayObservation(f, image)] }
+            : { status: 'waiting', findings: [missingDisplay(f)], observations };
+        });
+        const first = await controlled.deliver();
+        assert.equal(first.status, 'waiting', JSON.stringify(first));
+        image = renderProof(f, 0);
+        const originalImage = digest(f, image);
+        const response = { feedback_invoke_id: first.feedback_invoke_id!,
+          explanation: `当前图的实际显示补证 ${image}。`, evidence_refs: [image] };
+        assert.equal((await controlled.deliver(response)).status, 'local');
+        assert(readPublicationCompletion(f.request).complete);
+        assert.equal((await controlled.deliver()).status, 'local');
+        assert.equal((await controlled.deliver(response)).status, 'local');
+        assert.deepEqual(controlled.calls, { author: 1, reader: 2 });
+        write(f.root, f.document, revised);
+        assert.notEqual(original, revised);
+        assert.equal(digest(f, image), originalImage);
+        assert(!readPublicationCompletion(f.request).complete);
+        const result = await controlled.deliver();
+        assert.deepEqual({ status: result.status, scope: revisedScope }, { status: 'waiting', scope: { view: false, input: false, readonly: false, source: false } }, JSON.stringify(result));
+        assertWaiting(f);
+        assert.deepEqual(result.findings?.map(finding => finding.problem), [missingDisplay(f).problem]);
+        assert.deepEqual(controlled.calls, { author: 2, reader: 3 });
+        assert.equal((await controlled.deliver()).status, 'waiting');
+        assert.deepEqual(controlled.calls, { author: 2, reader: 3 });
+      }) },
     { name: 'issue5 a text-only independent reader may receive a valid display path but cannot sign necessary visual observation', run: () =>
       withFixture({ dsh: true, reference: '在 Story 正文内嵌受理流程 Mermaid 图，必须目视检查 Story 图的裁切和遮挡' }, async f => {
         setReaderInput(f, ['text']);
