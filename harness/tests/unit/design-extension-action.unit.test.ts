@@ -209,6 +209,7 @@ const cases = [
       assert(outcome.status === 'success', JSON.stringify(outcome));
       assert.equal(outcome.required, required);
       assert.equal(outcome.review_required, false);
+      assert.equal(outcome.display_required, undefined);
       assert.deepEqual(outcome.rule_refs, ['rules/story-policy.md']);
       assert.equal(typeof outcome.reason, 'string');
       assert(fs.existsSync(path.join(binding().rootDir, 'rules/story-policy.md')));
@@ -220,6 +221,7 @@ const cases = [
       assert(outcome.status === 'success', JSON.stringify(outcome));
       assert.equal(outcome.required, true);
       assert.equal(outcome.review_required, locator === 'DEMO-43');
+      assert.equal(outcome.display_required, locator === 'DEMO-43' ? true : undefined);
       assert.deepEqual(outcome.rule_refs, ['rules/story-policy.md']);
     }
     assert.equal((await runDesignExtensionAction(root, binding(), { ...input, scale: 'unknown' })).reason, 'demo_policy_scale_unknown');
@@ -231,6 +233,7 @@ const cases = [
       source: { plugin_id: pluginId, locator: 'DEMO-43' } });
     assert(requiredWithoutReader.status === 'success');
     assert.equal(requiredWithoutReader.review_required, true, 'missing review knowledge must not silently withdraw project rule');
+    assert.equal(requiredWithoutReader.display_required, true);
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-review' }));
     assert.equal(review().enabled, true);
     assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
@@ -247,13 +250,27 @@ const cases = [
     const [review] = resolveDesignExtensionBindings(root, STORY_REVIEW_TIMING, pluginId);
     const examples = (file: string) => [...fs.readFileSync(file, 'utf8').matchAll(/^```json\n([\s\S]*?)\n```$/gm)]
       .map(match => JSON.parse(match[1]));
-    const [counterexample, missing, pass] = examples(review.absPath!);
+    const [counterexample, missing, pass, mermaidPass, figuresPass] = examples(review.absPath!);
     assert.equal(counterexample.status, 'needs_owner');
     assert.equal(counterexample.findings[0].kind, 'counterexample');
     assert.match(counterexample.findings[0].problem, /PAY AGAIN/);
     assert.equal(missing.status, 'waiting');
     assert.equal(missing.findings[0].kind, 'missing_evidence');
     assert.deepEqual(pass, { status: 'ready', findings: [] });
+    assert.equal(mermaidPass.status, 'ready');
+    assert.deepEqual(mermaidPass.findings, []);
+    assert.deepEqual(mermaidPass.observations.map((observation: { subject: string; basis: string }) => [observation.subject, observation.basis]),
+      [['doc/features/acceptance/AR/story.md#mermaid-1', 'source']]);
+    assert.match(mermaidPass.observations[0].finding, /未实看/);
+    assert.equal(figuresPass.status, 'ready');
+    assert.deepEqual(figuresPass.findings, []);
+    const output = 'doc/features/payment-recovery/AR';
+    assert.deepEqual(figuresPass.observations.map(({ subject, basis, evidence }: { subject: string; basis: string; evidence: string[] }) => ({ subject, basis, evidence })),
+      ['payment', 'exception', 'state'].map(name => ({
+      subject: `${output}/figures/${name}.svg`, basis: 'display',
+      evidence: [`${output}/figures/${name}.svg`, `${output}/story-src/figures/${name}.json`, `${output}/story-src/views/${name}.png`],
+    })));
+    assert(figuresPass.observations.every((observation: { finding: string }) => /箭头|指向/.test(observation.finding) && /裁切|遮挡/.test(observation.finding)));
     const [writerReturn] = examples(path.join(review.rootDir, 'story-writing.md'));
     assert.equal(writerReturn.status, 'needs_owner');
     assert.equal(writerReturn.findings[0].kind, 'counterexample');
