@@ -134,7 +134,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **THEN** the original Goal's publication coordinator SHALL deliver the actual structured finding and closing condition to the original authorized Story author, retain the existing work and require the affected current result to be corrected and rechecked
 - **AND** an original native author may resume or be reconstructed under the same role, actual request, deadline and authority; the current finding and still-open independent issues SHALL remain available across either transport
 - **AND** a validator failure, missing evidence or unauthorized action SHALL use its actual continuation rather than invent a business counterexample; an adopted professional validation SHALL be checked on the current accepted draft before applicable independent review and final publication
-- **AND** unchanged repeated work after an actual corrective opportunity SHALL follow the original no-progress behavior, retaining the existing engineering and publication originals and their verified disposition
+- **AND** repeated collection and professional validation discrepancies without relevant actual improvement SHALL follow the original machine-correction no-progress behavior, retaining the actual corrective opportunities across managed handbacks, re-entry and takeover, and the existing engineering and publication originals and their verified disposition; a genuine relevant improvement or verified new basis SHALL permit continuation on the original request, while replaying the same handback or continuing an unchanged paused publication SHALL NOT dispatch duplicate author work
 
 #### Scenario: Current engineering knowledge becomes available to an existing verifier
 

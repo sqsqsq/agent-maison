@@ -3852,9 +3852,18 @@ ${handback}` : instruction,
       try { return !sameExtensionVerifierKnowledge(readSignedExtensionVerifierKnowledge(segments ?? []), knowledge); }
       catch { return false; }
     };
-    const signedKnowledgeReturn = (segments: readonly unknown[] | undefined) => {
-      if (!knowledge) return false;
-      try { return !!readSignedExtensionVerifierKnowledge(segments ?? []); } catch { return false; }
+    const sameVerifierAction = (segments: readonly unknown[] | undefined) => {
+      if (!segments || !guard?.material) return false;
+      if (label !== CONSTRUCTION_VERIFIER) return stableStringify(segments) === stableStringify(guard.material);
+      // Construction signs the base prompt and the actual work material before appending transport instructions.
+      // Knowledge currentness is checked separately; it cannot identify an action or replace its tool evidence.
+      const previous = asRecord(segments.at(-1));
+      const next = asRecord(guard.material.at(-1));
+      if (!previous || !next) return false;
+      const { extension_verifier_knowledge: _previousKnowledge, ...previousWork } = previous;
+      const { extension_verifier_knowledge: _nextKnowledge, ...nextWork } = next;
+      return stableStringify(segments.slice(0, -1)) === stableStringify(guard.material.slice(0, -1))
+        && stableStringify(previousWork) === stableStringify(nextWork);
     };
     const mayResignKnowledge = (deadline: string | undefined) => !this.options.executionControls?.signal?.aborted
       && !backgroundSignal?.aborted && (!deadline || Date.now() < Date.parse(deadline));
@@ -3862,12 +3871,14 @@ ${handback}` : instruction,
     const attendedEvents = attended?.request.context.phase === label ? loadAuthoritativeEvents(path.join(runDir, 'events.jsonl')) : [];
     const attendedResult = attendedEvents.length && attended ? acceptedSessionReport(runDir, attended, attendedEvents) : null;
     const overflow = attendedResult && attended && isAcceptedContextOverflow(runDir, attended, attendedEvents) ? attended : undefined;
-    const retryTicket = overflow && !knowledgeChanged(overflow.request.context.workInput?.material.segments) ? overflow : undefined;
+    const sameAttendedAction = (issued: IssuedSessionExecution) => label !== CONSTRUCTION_VERIFIER
+      || sameVerifierAction(issued.request.context.workInput?.material.segments);
+    const retryTicket = overflow && sameAttendedAction(overflow) && !knowledgeChanged(overflow.request.context.workInput?.material.segments) ? overflow : undefined;
     if (overflow && acceptedInvokeId === overflow.request.invoke_id) {
       this.acceptedSessionInvokeId = undefined;
       acceptedInvokeId = undefined;
     }
-    if (attendedResult && attended && attendedResult.event.status !== 'passed' && !attended.request.context.provider_session_id
+    if (attendedResult && attended && sameAttendedAction(attended) && attendedResult.event.status !== 'passed' && !attended.request.context.provider_session_id
       && !knowledgeChanged(attended.request.context.workInput?.material.segments)) {
       const start = attendedEvents.findIndex(event => event.type === 'agent_invoke_start' && event.invoke_id === attended.request.invoke_id);
       const prior = [...attendedEvents.slice(0, Math.max(0, start))].reverse()
@@ -3901,8 +3912,8 @@ ${handback}` : instruction,
        if (request && received && (construction || story || guard.options?.ownedPrefixes?.length) && request.purpose === requestPurpose && request.context.phase === label
         && request.context.runId === manifest.run_id && request.context.feature === manifest.feature
         && path.resolve(request.context.projectRoot) === path.resolve(projectRoot) && path.resolve(request.context.runDir) === runDir
-         && (!labelOverride || request.context.workInput?.material.segments[0] === text
-           || signedKnowledgeReturn(request.context.workInput?.material.segments) || knowledgeChanged(request.context.workInput?.material.segments))
+         && (!labelOverride || (label === CONSTRUCTION_VERIFIER || knowledge
+           ? sameVerifierAction(request.context.workInput?.material.segments) : request.context.workInput?.material.segments[0] === text))
          && (!story || publicationInvocationMatches(request, guard))
         && request.context.owner.run_id === token.run_id && (request.context.owner.owner_id === token.owner_id && request.context.owner.epoch === token.epoch
           || this.options.args?.includes('--adopt-session-transport') && request.context.owner.kind === 'session' && request.context.owner.epoch + 1 === token.epoch)
@@ -3926,6 +3937,10 @@ ${handback}` : instruction,
            ...(recheckKnowledge ? { extensionSelectionChanged: true as const } : {}),
           ...(preflight ? { skipped: true } : {}), output: preflight ? undefined : received.report.details ?? '', preSnapshot: request.pre_snapshot, postSnapshot: saved.post_snapshot,
           bindingSnapshot: readPhaseBinding(runDir, issued!, events) ?? undefined };
+      }
+      // A verifier return already consumed by the work-unit reader must never answer a later selection or final check.
+      if (request?.context.phase === CONSTRUCTION_VERIFIER && this.acceptedSessionInvokeId === acceptedInvokeId) {
+        this.acceptedSessionInvokeId = undefined;
       }
       } catch (error) {
         return { started: false, ok: false, status: 'waiting', invokeId: acceptedInvokeId,
