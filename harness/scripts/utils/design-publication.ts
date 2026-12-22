@@ -29,6 +29,8 @@ import type { SessionExecutionRequest } from './session-execution-handoff';
 import { currentPublicationResponse, parsePublicationVerdict, publicationEvidenceCurrent, publicationInvocationEvidence, publicationResponseEvidence,
   type PublicationFeedback, type PublicationFinding, type PublicationInvocationEvidence, type PublicationInvocationOutcome, type PublicationResponse, type PublicationReview, type PublicationVerdict } from './story-publication-review';
 import { parseStoryValidationResult, selectStoryValidation, storyArtifactMaterial, storyValidationMaterial, type StoryValidationState, type StoryValidationAcceptance } from './story-publication-validation';
+import { consumeCorrectionFailure, currentCorrectionProgress, finishCorrectionCheck, observeCollectorFailure, observeCollectorPass,
+  observeValidation, rememberCollectorPass, type StoryCorrectionProgress } from './story-correction-progress';
 export type { PublicationFeedback, PublicationFinding, PublicationInvocationOutcome, PublicationResponse, PublicationReview } from './story-publication-review';
 
 export const DESIGN_PUBLICATION_AUTHOR = 'design-publication-author';
@@ -86,6 +88,7 @@ interface PublicationState {
   feedback?: PublicationFeedback;
   review?: PublicationReview;
   correction?: StoryCorrection;
+  correction_progress?: StoryCorrectionProgress;
   validation?: StoryValidationState;
   pending?: { payload: ArchivePayload; receipt: string; plugin: string; authorization: string; archive_binding: string; requires_reference_evidence?: true; correction?: string };
   success?: NonNullable<PublicationState['pending']>;
@@ -794,7 +797,7 @@ function correctionMaterial(state: PublicationState): string[] {
 }
 
 function correctionWaiting(input: DesignPublicationRequest, correction: StoryCorrection): DesignPublicationResult {
-  return { ...waiting(input, correction.paused ? 'no_progress_guard: 原作者已收到实际差距但当前稿件及事实仍未改变。' : correction.findings.map(finding => finding.problem).join('；'),
+  return { ...waiting(input, correction.paused ? 'no_progress_guard: 原作者已处理实际差距但仍无改善。' : correction.findings.map(finding => finding.problem).join('；'),
     '在本单获准写域内修正稿件或提供新增的可核事实后沿原请求继续。'), findings: correction.findings,
     feedback_invoke_id: correction.author.invoke_id, request_file: relative(input.projectRoot, path.resolve(input.projectRoot, input.requestFile)) };
 }
@@ -822,8 +825,9 @@ function receiptCorrectionReply(scope: StoryWriteScope, ready: StoryReadyReply, 
     view_paths: paths(ready.view_paths).filter(file => !scratch || !file.startsWith(scratch + '/')) };
 }
 
-function sameCorrection(previous: StoryCorrection | undefined, next: StoryCorrection): boolean {
-  return previous?.source === next.source && previous.scope_sha256 === next.scope_sha256 && equal(previous.findings, next.findings);
+function sameCorrection(previous: StoryCorrection | undefined, next: StoryCorrection, sameIssues = false): boolean {
+  const findings = (items: PublicationFinding[]) => items.map(stableStringify).sort();
+  return previous?.source === next.source && previous.scope_sha256 === next.scope_sha256 && (sameIssues || equal(findings(previous.findings), findings(next.findings)));
 }
 
 function publicationFeedback(role: PublicationFeedback['role'], target: PublicationFeedback['target'], scope_sha256: string,
@@ -1326,6 +1330,8 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           } catch { return false; }
         };
         const correctionResponse = response && { explanation: response.explanation, evidence: state.feedback?.response_evidence };
+        const correctionProgressBasis = sha(stableStringify({ basis, response: correctionResponse }));
+        const correctionProgress = () => state.correction_progress = currentCorrectionProgress(state.correction_progress, correctionProgressBasis);
         const existingDraft = currentStoryDraft(scope, basis, state.draft);
         const correction = state.correction;
         if (correction && !publicationEvidenceCurrent(root, correction.author)) return waiting(input, '本单机器差距关联的实际作者交回原件不可核实。', '恢复本次作者的实际交回原件后继续。');
@@ -1396,17 +1402,24 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             }
             const received = receiptCorrectionReply(scope, ready, publicationScratch(guard, outcome));
             const next: StoryCorrection = { source: 'collector', author: evidence,
-              scope_sha256: receiptCorrectionScope(basis, scope, received, observed, correctionResponse), findings: [error.finding], ready: received };
-            if (sameCorrection(correction, next)) next.paused = true;
+              scope_sha256: receiptCorrectionScope(basis, scope, received, observed, correctionResponse), findings: error.findings, ready: received };
+            const progress = correctionProgress();
+            const change = observeCollectorFailure(progress, error, scope, received, observed);
+            const consumed = consumeCorrectionFailure(progress, evidence.invoke_id, !!correction, change.improved, change.regression, sameCorrection(correction, next, change.sameIssues));
+            if (consumed.paused || consumed.replay && correction?.paused) next.paused = true;
             state.correction = next;
             saveState(stateFile, state);
-            if (next.paused) return correctionWaiting(input, next);
+            if (next.paused || consumed.replay) return correctionWaiting(input, next);
             continue;
           }
           if (!storyDraftFileIdentities(root, draft).every(file => outcome.postSnapshot?.entries.some(entry => entry.path === file.path && entry.kind === 'file' && entry.sha256 === file.sha256))
             || currentBasis() !== basis) return waiting(input, '本单实际成果或成文期间正式输入变化。', '按当前正式依据确认本单当前稿件和实际资源。');
           state.draft = draft;
           state.author = evidence;
+          if (state.correction_progress || correction) {
+            const progress = correctionProgress();
+            rememberCollectorPass(progress, evidence.invoke_id, !!correction, observeCollectorPass(progress));
+          }
           if (state.correction?.source === 'collector') delete state.correction;
           else if (state.correction) state.correction.author = evidence;
           if (state.feedback && !state.feedback.closed && authorFeedback) {
@@ -1448,6 +1461,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           const checked = parseStoryValidationResult(result, validation);
           if (!checked) return waiting(input, '本单专业校验的实际适用范围、原件或判定不可核实。', '由扩展维护方核正实际检查结果后续办。');
           state.validation = { adopted: validation.adopted, result: { scope_sha256: validation.scope_sha256, implementation: validation.implementation, validation: checked } };
+          const validationProgressScope = sha(stableStringify({ implementation: validation.implementation, acceptance: validation.input.acceptance, rule_refs: validation.input.rule_refs }));
           if (checked.status === 'findings') {
             const concrete = checked.findings.filter(finding => finding.kind === 'counterexample');
             if (!concrete.length) {
@@ -1457,13 +1471,27 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             }
             const next: StoryCorrection = { source: 'validator', author: state.author,
               scope_sha256: validation.scope_sha256, findings: concrete };
-            if (sameCorrection(correction, next)) next.paused = true;
+            const progress = correctionProgress();
+            // Formal validation can only assess an already valid native receipt; record that achieved baseline even on the first check.
+            observeCollectorPass(progress);
+            const change = observeValidation(progress, validationProgressScope, checked);
+            const consumed = consumeCorrectionFailure(progress, state.author.invoke_id, false, change.improved, change.regression, sameCorrection(correction, next, change.sameIssues));
+            if (consumed.paused || consumed.replay && correction?.paused) next.paused = true;
             state.correction = next;
             saveState(stateFile, state);
-            if (next.paused) return correctionWaiting(input, next);
+            if (next.paused || consumed.replay) return correctionWaiting(input, next);
             continue;
           }
+          if (state.correction_progress) {
+            const progress = correctionProgress();
+            observeCollectorPass(progress);
+            finishCorrectionCheck(progress, observeValidation(progress, validationProgressScope, checked).improved);
+          }
           if (state.correction?.source === 'validator') delete state.correction;
+          saveState(stateFile, state);
+        }
+        if (state.correction_progress?.pending) {
+          finishCorrectionCheck(state.correction_progress, false);
           saveState(stateFile, state);
         }
         if (decision?.review_required) {
@@ -1530,6 +1558,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           }
         }
         if (!deliveryCurrent()) return waiting(input, '本单实际成果、正式校验或独立审读的适用依据已变化。', '核对当前同版成果后沿原请求继续。');
+        if (state.correction_progress) { delete state.correction_progress; saveState(stateFile, state); }
         if (mode === 'local') return finish({ status: 'local', document: documentPath });
         if (!action || !authorization) return waiting(input, '本单归档动作或当前明确授权不可用。', '恢复本单归档动作与有效授权后续办。');
         const archive_binding = archiveBindingIdentity(action);

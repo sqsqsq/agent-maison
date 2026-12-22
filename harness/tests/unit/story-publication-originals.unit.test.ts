@@ -127,7 +127,11 @@ export default async function({project_root, input, output}) {
   fs.rmSync(source, { recursive: true, force: true });
 }
 
-interface FixtureOptions { external?: boolean; dsh?: boolean; archive?: boolean; goal?: boolean; none?: boolean; engineeringWord?: boolean; reference?: string; outputImage?: boolean }
+interface FixtureOptions {
+  external?: boolean; dsh?: boolean; archive?: boolean; goal?: boolean; none?: boolean;
+  engineeringWord?: boolean; reference?: string; outputImage?: boolean;
+  compactOnly?: boolean;
+}
 
 export async function withFixture(options: FixtureOptions, run: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-originals-')));
@@ -151,8 +155,9 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   const store = dsh ? '.dsh-fixture' : '.claude-fixture';
   const nativeFile = dsh ? `${store}/sessions/project/session-fixture-originals/session.v4.jsonl.zstd` : `${store}/projects/test/${sessionId}.jsonl`;
   const settings = path.join(root, store, dsh ? 'profiles/headless/cordis.patch.yml' : 'settings.json');
-  if (goal) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
-  else write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: feature, project_profile: { name: 'generic' }, paths: { features_dir: 'doc/features' } }));
+  if (goal) {
+    if (!options.compactOnly) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+  } else write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: feature, project_profile: { name: 'generic' }, paths: { features_dir: 'doc/features' } }));
   write(root, target, 'export const title = "最近使用";\n');
   write(root, namedImage, png(50)); write(root, nearbyImage, png(60));
   write(root, controlsFile, JSON.stringify({ word: 'v1', engineeringWord: options.engineeringWord }));

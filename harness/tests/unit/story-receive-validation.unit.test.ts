@@ -16,7 +16,9 @@ import { prepareDesignExtensions } from '../../scripts/utils/design-extension-pr
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
 import { projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
-import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
+import { readSessionExecution, type SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
+import { runRuntimeTestChild } from '../utils/runtime-test-control';
+import { testCliArgs } from '../utils/test-cli-args';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 import { withFixture, write, png, nativeResult, goalSession, type Fixture } from './story-publication-originals.unit.test';
 
@@ -88,19 +90,21 @@ export default function(input) {
     findings,...(!checked.length?{no_applicable_reason:'本单无蓝图编号，采用规则仅核正式编号'}:{})}};
 }`;
 
-function upgradeProvider(f: Fixture, ruleValue: ValidatorRule, version = '1.99.1', imageOutput = false) {
+function upgradeProvider(f: Fixture, ruleValue: ValidatorRule | undefined, version = '1.99.1', imageOutput = false) {
   const source = path.join(f.root, 'fixture-validator-package');
   const installed = path.join(f.root, 'doc/extensions', plugin);
   fs.cpSync(installed, source, { recursive: true });
   const manifest = YAML.parse(fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8'));
   manifest.version = version;
-  manifest.bindings[validator] = { at: 'story.validate@1', kind: 'action', ref: script,
-    enabled_by_default: false, validation_inputs: [rule] };
+  if (ruleValue) {
+    manifest.bindings[validator] = { at: 'story.validate@1', kind: 'action', ref: script,
+      enabled_by_default: false, validation_inputs: [rule] };
+    write(source, script, validatorScript);
+    write(source, rule, JSON.stringify(ruleValue));
+  }
   if (imageOutput) manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory',
     purpose: '本单正式配图', delivery: 'local' }];
   write(source, 'manifest.yaml', YAML.stringify(manifest));
-  write(source, script, validatorScript);
-  write(source, rule, JSON.stringify(ruleValue));
   const options = { projectRoot: f.root, frameworkRoot: f.request.frameworkRoot };
   withExtensionWrite(f.root, options.frameworkRoot, () => changeExtension('install', { ...options, source }));
   fs.rmSync(source, { recursive: true, force: true });
@@ -115,6 +119,24 @@ function setValidation(f: Fixture, enabled: boolean) {
 function installValidation(f: Fixture, ruleValue: ValidatorRule, enabled = true, imageOutput = false) {
   upgradeProvider(f, ruleValue, '1.99.1', imageOutput);
   if (enabled) setValidation(f, true);
+}
+
+function bindCompactFixture(f: Fixture, criterion: string) {
+  const original = f.current();
+  const items = original.currentScopeItems;
+  const feature = f.request.blueprintId;
+  const blueprint = { artifact: 'component-blueprint@1', blueprint_id: feature, component_id: feature, revision: 1,
+    discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },
+    design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner', current_state: '当前钱包入口',
+      target_state: '钱包入口展示最近使用', provenance: items[0]!.provenance, verification_refs: [criterion],
+      acceptance: { criteria: [{ id: criterion, priority: 'P1', description: '显示最近使用状态', testable: true,
+        verification_steps: ['打开钱包入口'], expected_result: '最近使用状态可见', ut_layer: 'unit', ut_focus: '入口状态' }] },
+      contracts: { files: ['src/title.ts'] } }] }] };
+  refreshBlueprintFingerprints(blueprint);
+  write(f.root, componentBlueprintPath(f.root, feature), YAML.stringify(blueprint));
+  prepareCanonicalBlueprintSource(f.root, feature, { requestIntake: original.intake, requestSourceItems: items,
+    requestExternalSource: true }, { requestFile: original.requestFile });
+  assert(bindDesignRequestBlueprint(f.request));
 }
 
 const hashFile = (f: Fixture, relative: string) => createHash('sha256').update(fs.readFileSync(path.join(f.root, relative))).digest('hex');
@@ -184,29 +206,306 @@ async function continueDirect(controlled: ReturnType<typeof controlDirect>) {
   return result;
 }
 
+function fixtureStop(plan: HeadlessInvokePlan): Rebuild {
+  return { nativeFailure: { exitCode: 1, stdout: '', stderr: 'fixture stopped repeated unproductive author dispatch',
+    command: plan.label, interrupted: true } };
+}
+
+const brokenBody = (target: string, title: string, criterion = '') => `# ${title}\n${criterion}\n![付款恢复图](${target})\n`;
+
+const badRound = (variant: 'title' | 'new-target' | 'alternating', round: number) => {
+  const target = variant === 'new-target' ? `figures/bad-${round}.png`
+    : variant === 'alternating' ? `figures/bad-${round % 2 ? 'a' : 'b'}.png` : 'figures/bad.png';
+  const title = variant === 'alternating' ? (round % 2 ? '甲稿' : '乙稿') : `业务稿版本 ${round}`;
+  return { target, title };
+};
+
 export function runAll() {
   return runUnitCasesAsync([
+    ...(['title', 'new-target', 'alternating'] as const).map(variant => ({ name: `c4a968f2 B direct ${variant} cannot buy extra corrective opportunities by changing bad drafts`, run: () =>
+      withFixture({}, async f => {
+        installValidation(f, {}, false, true);
+        let recover = false;
+        let lastTarget = '';
+        const controlled = controlDirect(f, (issued, options, plan, call) => {
+          if (call > 1) {
+            assert.equal(options.providerSessionId, authorSid);
+            assertMachineCorrection(f, issued, 'collector', lastTarget);
+          }
+          if (recover) return ready;
+          if (call > 3) return fixtureStop(plan);
+          const { target, title } = badRound(variant, call);
+          lastTarget = target;
+          write(f.root, f.document, brokenBody(target, title));
+          return ready;
+        }, () => {
+          assert(recover);
+          return accepted;
+        });
+        const stopped = await controlled.deliver();
+        assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
+        assert.match(stopped.reason ?? '', /no_progress_guard/, JSON.stringify({ stopped, calls: controlled.calls }));
+        assert.deepEqual(controlled.calls, { author: 3, reader: 0 });
+        assert(f.state().correction.paused);
+        assert(!f.state().draft);
+        const current = body(f);
+        assert(current.includes(lastTarget));
+        const paused = JSON.stringify(f.state().correction);
+        write(f.root, 'ignored-renewal-cache.txt', 'unrelated fact');
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert.equal((await controlled.deliver()).status, 'waiting');
+        assert.equal(JSON.stringify(f.state().correction), paused);
+        assert.deepEqual(controlled.calls, { author: 3, reader: 0 });
+        assert.equal(body(f), current);
+        const actual = path.posix.join(path.posix.dirname(f.document), lastTarget);
+        write(f.root, actual, png(150));
+        recover = true;
+        const local = await controlled.deliver();
+        assert.equal(local.status, 'local', JSON.stringify(local));
+        assert.deepEqual(controlled.calls, { author: 4, reader: 1 });
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert(!f.state().correction);
+      }) })),
+    { name: 'c4a968f2 B direct alternates native collection and actual formal validator but never resolves the two recurring failures', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, { marker }, true, true);
+        let lastSource: 'collector' | 'validator' | undefined;
+        const controlled = controlDirect(f, (issued, options, plan, call) => {
+          if (lastSource) {
+            assert.equal(options.providerSessionId, authorSid);
+            assertMachineCorrection(f, issued, lastSource, lastSource === 'collector' ? missingLink : marker);
+          }
+          if (call > 4) return fixtureStop(plan);
+          if (call % 2) {
+            write(f.root, f.document, brokenBody(missingLink, '甲稿', marker));
+            lastSource = 'collector';
+          } else {
+            write(f.root, f.document, '# 乙稿\n暂缺项目要求的恢复编号。\n');
+            lastSource = 'validator';
+          }
+          return ready;
+        }, () => assert.fail('an unresolved collector/validator cycle must never reach independent review'));
+        const waiting = await controlled.deliver();
+        assert.equal(waiting.status, 'waiting');
+        assert.match(waiting.reason ?? '', /no_progress_guard/, JSON.stringify({ waiting, calls: controlled.calls }));
+        assert(controlled.calls.author >= 3 && controlled.calls.author <= 4, JSON.stringify(controlled.calls));
+        assert.equal(controlled.calls.reader, 0);
+        assert(f.state().correction.paused);
+        const previous = { ...controlled.calls };
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert.equal((await controlled.deliver()).status, 'waiting');
+        assert.deepEqual(controlled.calls, previous);
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    { name: 'c4a968f2 B official AC-3 alternating with continually renamed collector targets still pauses within two unproductive rounds', run: () =>
+      withFixture({ goal: true, reference: '钱包入口展示最近使用状态' }, async f => {
+        // The official provider survives the upgrade unchanged; only the local
+        // fixture grants a directory for the optional Story illustrations.
+        upgradeProvider(f, undefined, '1.99.1', true);
+        setValidation(f, true);
+        bindCompactFixture(f, 'AC-3');
+        let lastSource: 'collector' | 'validator' | undefined;
+        let lastLink = '';
+        const controlled = controlDirect(f, (issued, options, plan, call) => {
+          if (lastSource) {
+            assert.equal(options.providerSessionId, authorSid);
+            assertMachineCorrection(f, issued, lastSource, lastSource === 'collector' ? lastLink : 'AC-3');
+          }
+          if (call > 4) return fixtureStop(plan);
+          if (call % 2) {
+            lastLink = `figures/bad-${Math.ceil(call / 2)}.png`;
+            write(f.root, f.document, brokenBody(lastLink, `甲类稿 ${call}`, 'AC-3 最近使用状态'));
+            lastSource = 'collector';
+          } else {
+            write(f.root, f.document, `# 乙类稿 ${call}\n仅写恢复说明，未列适用编号。\n`);
+            lastSource = 'validator';
+          }
+          return ready;
+        }, () => assert.fail('continually renamed missing images cannot resolve the formal acceptance finding'));
+        const waiting = await controlled.deliver();
+        assert.equal(waiting.status, 'waiting', JSON.stringify(waiting));
+        assert.match(waiting.reason ?? '', /no_progress_guard/, JSON.stringify({ waiting, calls: controlled.calls }));
+        assert(controlled.calls.author >= 3 && controlled.calls.author <= 4, JSON.stringify(controlled.calls));
+        assert.equal(controlled.calls.reader, 0);
+        const checked = f.state().validation.result.validation;
+        assert.equal(checked.status, 'findings');
+        assert.deepEqual(checked.applicable_acceptance_ids, ['AC-3']);
+        assert(f.state().correction.paused);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        const stopped = { ...controlled.calls };
+        assert.equal((await controlled.deliver()).status, 'waiting');
+        assert.deepEqual(controlled.calls, stopped);
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    { name: 'c4a968f2 C direct signed author receives every distinct broken link at once and can resolve them one at a time beyond two rounds', run: () =>
+      withFixture({ reference: '参考图：doc/req/a.png' }, async f => {
+        installValidation(f, { marker }, true, true);
+        const reference = 'doc/req/a.png';
+        const link = path.posix.relative(path.posix.dirname(f.document), reference);
+        const targets = ['figures/unavailable-one.png', 'figures/unavailable-two.png', 'figures/unavailable-three.png'];
+        const forbiddenImage = `![来源只获准普通链接，不能作为正式成果](${link})\n`;
+        const initial = `# 付款恢复\n${marker}\n![一](${targets[0]})\n![一重复](figures/./unavailable-one.png#detail)\n`
+          + `![二][second]\n[second]: ${targets[1]}\n<img src="${targets[2]}">\n`
+          + `[合法参考原件](${link})\n` + forbiddenImage + '[锚点](#付款恢复)\n[外部说明](https://example.invalid/notes)\n'
+          + '~~~md\n![代码中的示例](figures/ignored-example.png)\n~~~\n';
+        const obligations = [...targets, reference];
+        const actual = (relative: string) => path.posix.join(path.posix.dirname(f.document), relative);
+        const controlled = controlDirect(f, (issued, options, plan, call) => {
+          if (call === 1) {
+            write(f.root, f.document, initial);
+            return ready;
+          }
+          if (call > obligations.length + 1) return fixtureStop(plan);
+          assert.equal(options.providerSessionId, authorSid);
+          const remaining = obligations.slice(call - 2);
+          for (const target of remaining) assertMachineCorrection(f, issued, 'collector', target);
+          const correction = f.state().correction;
+          const observed = JSON.stringify(correction.findings);
+          for (const fixed of obligations.slice(0, call - 2)) assert(!observed.includes(fixed), observed);
+          assert.equal(correction.findings.length, remaining.length, observed);
+          assert(!observed.includes('ignored-example.png'));
+          assert(!observed.includes('example.invalid'));
+          assert(!f.state().draft);
+          assert(!f.state().validation?.result);
+          assert.equal(controlled.calls.reader, 0);
+          const next = remaining[0];
+          if (next === reference) write(f.root, f.document, body(f).replace(forbiddenImage, ''));
+          else write(f.root, actual(next), png(70 + call));
+          return ready;
+        }, issued => {
+          assert.equal(controlled.calls.author, obligations.length + 1);
+          assertFormalPass(f, reference);
+          assert(issued.write_boundary?.immutableInputPaths?.includes(reference));
+          const draft = f.state().draft;
+          assert.deepEqual(draft.resources.map((item: { path: string }) => item.path), targets.map(actual).sort());
+          assert(body(f).includes(`[合法参考原件](${link})`));
+          assert(!body(f).includes(forbiddenImage));
+          return accepted;
+        });
+        const completed = await controlled.deliver();
+        assert.equal(completed.status, 'local', JSON.stringify(completed));
+        assert.deepEqual(controlled.calls, { author: 5, reader: 1 });
+        assert(readPublicationCompletion(controlled.request).complete);
+        assert(!f.state().correction);
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    { name: 'c4a968f2 C hard rejection of an unauthorized editor source wins over repairable broken links at direct receipt', run: () =>
+      withFixture({}, async f => {
+        installValidation(f, {}, true, true);
+        const existing = imagePath(f);
+        const outside = 'src/title.ts';
+        const outsideBytes = hashFile(f, outside);
+        const controlled = controlDirect(f, (_, __, plan, call) => {
+          if (call > 1) return fixtureStop(plan);
+          write(f.root, existing, png(121));
+          write(f.root, f.document, '# 付款恢复\n![已备图](figures/flow.png)\n![缺一](figures/missing-1.png)\n![缺二](figures/missing-2.png)\n![缺三](figures/missing-3.png)\n');
+          return { status: 'ready', resources: [existing], editor_sources: [{ resource: existing, source: outside }] };
+        }, () => assert.fail('an unauthorized editor source must never reach independent review'));
+        const stopped = await controlled.deliver();
+        assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
+        assert.match(stopped.reason ?? '', /超出本单授权|越权|越界/, JSON.stringify({ stopped, calls: controlled.calls }));
+        assert(stopped.reason?.includes(outside));
+        assert.deepEqual(controlled.calls, { author: 1, reader: 0 });
+        assert(!f.state().correction);
+        assert(!f.state().draft);
+        assert(!f.state().validation?.result);
+        assert.equal(hashFile(f, outside), outsideBytes);
+        assert(!readPublicationCompletion(controlled.request).complete);
+        assert(!fs.existsSync(f.ticket));
+      }) },
+    { name: 'c4a968f2 B attended Goal retains real corrective opportunities across next, duplicate handback and a fresh process', run: () =>
+      withFixture({ goal: true, compactOnly: true, reference: '钱包入口展示最近使用状态' }, async f => {
+        installValidation(f, {}, true, true);
+        const { manifest, events, run, submit } = await goalSession(f);
+        Object.assign(native, { invokeAgentHeadless: async () => assert.fail('attended Goal must not start an in-process provider') });
+        const actualSource = independentRequestSources(f.root, manifest).find(source => source.source_ref.startsWith('native:'));
+        assert(actualSource);
+        const expected = { source_ref: actualSource.source_ref, initial_state: '尚未打开钱包入口',
+          action: '打开钱包入口', expected_result: '展示最近使用状态', close_condition: '实际可见最近使用状态' };
+        const writer = 'design-publication-author';
+        const verifier = 'design-publication-verifier';
+        const calls = () => events().filter(event => event.type === 'agent_invoke_start' && event.phase === writer).map(event => event.invoke_id);
+        const readerCalls = () => events().filter(event => event.type === 'agent_invoke_start' && event.phase === verifier).length;
+        const freshCli = (...args: string[]) => {
+          const entry = path.join(f.request.frameworkRoot, 'harness/scripts/goal-mode-entry.ts');
+          const launched = runRuntimeTestChild({ root: f.root }, () => spawnSync(process.execPath,
+            [...testCliArgs(entry), '--project-root', f.root, '--framework-root', f.request.frameworkRoot, '--feature', manifest.feature,
+              '--run-id', manifest.run_id, '--adapter', 'claude', '--run-mode', 'attended', ...args], { cwd: f.root,
+              env: { ...process.env, TS_NODE_PROJECT: path.join(f.request.frameworkRoot, 'harness/tsconfig.json') },
+              encoding: 'utf8', windowsHide: true, timeout: 12000 }));
+          assert.equal(launched.status, 0, launched.error?.message || launched.stderr || launched.stdout);
+          return JSON.parse(launched.stdout) as Record<string, unknown>;
+        };
+        const checkResumed = (issued: SessionExecutionRequest) => {
+          assert.equal(issued.context.runId, manifest.run_id);
+          assert.equal(issued.context.provider_session_id, 'fixture-' + writer);
+          assertMachineCorrection(f, issued, 'collector', missingLink);
+        };
+        let next = await run();
+        next = await submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [expected], interpretations: [] });
+        next = await submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [] });
+        const firstRequest = (next.request as { path: string }).path;
+        next = await submit(next, writer, ready, () => write(f.root, f.document, brokenBody(missingLink, '第一次', 'AC-1 最近使用状态')));
+        const firstCorrection = JSON.stringify(f.state().correction);
+        const firstInvocations = calls();
+        assert.equal(firstInvocations.length, 2);
+        // The identical accepted result is replayed through a fresh normal CLI
+        // process without issuing a second binding or rewriting the native stream.
+        const replay = freshCli('--request', firstRequest, '--report-result', JSON.stringify({ status: 'passed', phase: writer, details: JSON.stringify(ready) }));
+        assert.equal(replay.type, 'goal_session_report_received', JSON.stringify(replay));
+        assert.equal(replay.duplicate, true);
+        assert.deepEqual(calls(), firstInvocations);
+        assert.equal(JSON.stringify(f.state().correction), firstCorrection);
+        next = await submit(next, writer, ready, issued => {
+          checkResumed(issued);
+          write(f.root, f.document, brokenBody(missingLink, '第二次改文案', 'AC-1 最近使用状态'));
+        });
+        assert.equal(calls().length, 3, JSON.stringify(next));
+        next = await submit(next, writer, ready, issued => {
+          checkResumed(issued);
+          write(f.root, f.document, brokenBody(missingLink, '第三次改文案', 'AC-1 最近使用状态'));
+        });
+        assert.equal(next.type, 'goal_session_result', JSON.stringify({ next, calls: calls() }));
+        assert.notEqual((next.result as { status?: string })?.status, 'completed');
+        assert.equal(calls().length, 3);
+        assert.equal(readerCalls(), 0);
+        assert(f.state().correction.paused);
+        const paused = JSON.stringify(f.state().correction);
+        const resumed = await run();
+        assert.equal(resumed.type, 'goal_session_result', JSON.stringify(resumed));
+        assert.equal(calls().length, 3);
+        assert.equal(JSON.stringify(f.state().correction), paused);
+        assert(!readPublicationCompletion(f.request).complete);
+        assert(!f.state().draft);
+
+        write(f.root, imagePath(f), png(70));
+        next = await run();
+        next = await submit(next, writer, ready, issued => checkResumed(issued));
+        // The real resumed author has passed collection and the current official
+        // check. The next actual independent reader still owns semantic acceptance.
+        assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+        assert.equal(next.phase, verifier);
+        const reader = readSessionExecution(path.resolve(f.root, manifest.report_dir), (next.request as { path: string }).path)?.request;
+        assert(reader);
+        assert.equal(reader.context.runId, manifest.run_id);
+        assert.equal(reader.write_boundary?.executionRole, 'verifier');
+        assert.deepEqual(reader.write_boundary?.domains, []);
+        assertFormalPass(f, imagePath(f));
+        assert(reader.context.workInput?.material.imageInputs?.some(ref => ref.path === imagePath(f)));
+        assert.equal(calls().length, 4);
+        assert.equal(readerCalls(), 1);
+        assert(!readPublicationCompletion(f.request).complete);
+        assert(f.state().draft);
+        assert(!f.state().correction);
+        assert(!fs.existsSync(f.ticket));
+      }) },
     { name: 'M1 candidate07 ready with six signed production files mislisted in resources is corrected in one original-author continuation', run: () =>
       withFixture({ external: true, goal: true }, async f => {
         const selection = { projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, ability: plugin };
         for (const [operation, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', validator]] as const) {
           withExtensionWrite(f.root, selection.frameworkRoot, () => changeExtension(operation, { ...selection, binding }));
         }
-        const original = f.current();
-        const items = original.currentScopeItems;
-        const feature = f.request.blueprintId;
-        const blueprint = { artifact: 'component-blueprint@1', blueprint_id: feature, component_id: feature, revision: 1,
-          discovery: { inputs: { current_scope_items: items }, requirement_traceability: items.map(item => ({ item_id: item.item_id, blueprint_refs: ['view:development/node:change'] })) },
-          design_views: [{ view_id: 'development', nodes: [{ node_id: 'change', owner: 'wallet-owner', current_state: '当前钱包入口',
-            target_state: '钱包入口展示最近使用', provenance: items[0]!.provenance, verification_refs: ['AC-1'],
-            acceptance: { criteria: [{ id: 'AC-1', priority: 'P1', description: '显示最近使用状态', testable: true,
-              verification_steps: ['打开钱包入口'], expected_result: '最近使用状态可见', ut_layer: 'unit', ut_focus: '入口状态' }] },
-            contracts: { files: ['src/title.ts'] } }] }] };
-        refreshBlueprintFingerprints(blueprint);
-        write(f.root, componentBlueprintPath(f.root, feature), YAML.stringify(blueprint));
-        prepareCanonicalBlueprintSource(f.root, feature, { requestIntake: original.intake, requestSourceItems: items,
-          requestExternalSource: true }, { requestFile: original.requestFile });
-        assert(bindDesignRequestBlueprint(f.request));
+        bindCompactFixture(f, 'AC-1');
 
         const ar = path.posix.dirname(f.document);
         const diagrams = [
@@ -358,7 +657,7 @@ export function runAll() {
         assert(readPublicationCompletion(controlled.request).complete);
       }) },
     { name: 'M1-04,05,06,07,15 actual Goal session hands back native and professional differences and completes the same short design', run: () =>
-      withFixture({ external: true, goal: true, outputImage: true, reference: '参考图：doc/req/a.png' }, async f => {
+      withFixture({ external: true, goal: true, compactOnly: true, outputImage: true, reference: '参考图：doc/req/a.png' }, async f => {
         installValidation(f, {});
         const { manifest, events, run, submit } = await goalSession(f);
         let directCalls = 0;
@@ -366,13 +665,13 @@ export function runAll() {
         const additionalFigure = path.posix.join(path.posix.dirname(f.document), 'figures/extra.png');
         const engineeringSources = () => independentRequestSources(f.root, manifest);
         const originalSources = engineeringSources();
-        const verifyEngineeringInputs = () => {
-          assert(!engineeringSources().some(source => source.source_ref === imagePath(f) || source.source_ref === additionalFigure),
+        const verifyEngineeringInputs = (sources = engineeringSources()) => {
+          assert(!sources.some(source => source.source_ref === imagePath(f) || source.source_ref === additionalFigure),
             'declared Story output must never appear as an engineering source, even before generation');
-          assert(engineeringSources().some(source => source.source_ref === 'doc/req/a.png' && !source.missing));
-          assert.deepEqual(engineeringSources(), originalSources);
+          assert(sources.some(source => source.source_ref === 'doc/req/a.png' && !source.missing));
+          assert.deepEqual(sources, originalSources);
         };
-        verifyEngineeringInputs();
+        verifyEngineeringInputs(originalSources);
         const actualSource = originalSources.find(source => source.source_ref.endsWith('/original-requirement.md'));
         assert(actualSource);
         const expected = { source_ref: actualSource.source_ref, initial_state: '已申请但客户端响应超时',
@@ -436,17 +735,16 @@ export function runAll() {
         assert(prepared.reference_images.includes('doc/req/a.png'));
         assert(!prepared.reference_images.includes(imagePath(f)) && !prepared.reference_images.includes(additionalFigure));
         assert.equal((next.result as { status?: string })?.status, 'completed', JSON.stringify(next));
-        const complete = () => projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete;
-        assert(complete());
+        assert(projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete);
         assert.equal(directCalls, 0);
-        assert.equal(phases().filter(phase => phase === writer).length, 3);
-        assert.equal(phases().filter(phase => phase === verifier).length, 1);
-        assert.equal(phases().filter(phase => phase === REQUEST_EXPECTATIONS_PHASE).length, 1);
-        assert.equal(phases().filter(phase => phase === DESIGN_COMPARISON_PHASE).length, 1);
-        assert(!fs.existsSync(f.ticket));
         const before = phases();
-        assert(complete());
-        await run();
+        assert.equal(before.filter(phase => phase === writer).length, 3);
+        assert.equal(before.filter(phase => phase === verifier).length, 1);
+        assert.equal(before.filter(phase => phase === REQUEST_EXPECTATIONS_PHASE).length, 1);
+        assert.equal(before.filter(phase => phase === DESIGN_COMPARISON_PHASE).length, 1);
+        assert(!fs.existsSync(f.ticket));
+        const reused = await run();
+        assert.equal((reused.result as { status?: string })?.status, 'completed', JSON.stringify(reused));
         assert.deepEqual(phases(), before);
       }) },
     { name: 'M1-06,09 passed formal coverage cannot overrule the independent reader; an ensuing machine correction preserves the real diagram feedback', run: () =>
