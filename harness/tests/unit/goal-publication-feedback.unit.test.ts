@@ -374,7 +374,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
       Object.assign(observations, { readIndependentRequestExpectations: originalExpectations, readIndependentDesignComparison: originalComparison });
     }
   }, { execute: true, ...(sameSid ? { archive: true } : { explicitLocal: true }), reviewRequired: true,
-    ...(designOnly ? { designOnly: true } : {}), ...(micro ? { trivial: true } : {}) });
+    ...(designOnly ? { designOnly: true } : {}), ...(micro ? { trivial: true } : { compactOnly: true }) });
 }
 
 async function completedComponentFeedback() {

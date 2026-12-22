@@ -208,7 +208,7 @@ const developmentRequests = [
 export async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
-}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device' } = {}) {
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute && !delivery.claude ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : adapter === 'codeagent' ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -216,7 +216,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   const store = `.${adapter}-fixture`;
   process.env[configEnv] = path.join(root, store);
   try {
-    if (!delivery.trivial) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+    if (!delivery.trivial && !delivery.compactOnly) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
     write(root, 'src/title.ts', 'export const title = "";\n');
     if (delivery.trivial) {
       const ide = path.join(root, 'ide');
