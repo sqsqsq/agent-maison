@@ -4692,7 +4692,8 @@ ${handback}` : instruction,
   }
 
   private async continueInitialDesignConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs, observation: InitialDesignObservation, originalToken: RunFenceToken,
-    emit: (event: Record<string, unknown>) => InitialDesignDeliveryProjection | undefined, stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
+    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
+    stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     releaseOriginal: () => void, releaseController: () => void, externalChildWait?: DeliveryExternalWait,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>,
     publicationContext?: { feedback: PublicationFeedback; feature: string }): Promise<number | InitialDesignObservation> {
@@ -4729,7 +4730,11 @@ ${handback}` : instruction,
         closure = writeCanonicalComponentClosure(projectRoot, manifest.feature);
       } catch (error) { return stop('executor_waiting', `正式组装工具尚未交回可核验原件：${(error as Error).message}`,
         { run_disposition: 'WAITING', run_wait_kind: 'external' }); }
-      const current = readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest });
+      // The closure writer already re-read the canonical artifact and verified the same run's current construction facts.
+      const closureDisposition = closure.currentDisposition;
+      const currentCompletion = closureDisposition && 'runId' in closureDisposition && closureDisposition.runId === manifest.run_id
+        && 'workUnitResults' in closureDisposition ? closureDisposition as WorkUnitCompletion : undefined;
+      const current = readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest, currentCompletion });
       const closed = ['PASS', 'PASS_WITH_DEGRADATION'].includes(closure.closure.verdict)
         && closure.currentDisposition?.completionEligible !== false && !closure.issues.some(issue => issue.severity === 'BLOCKER');
       if (asRecord(current)?.knowledgeRecheckNeeded === true) return observation;
@@ -4748,9 +4753,11 @@ ${handback}` : instruction,
       if (typeof pendingPublication === 'number') return pendingPublication;
       if (pendingPublication?.status === 'needs_owner') return observation;
       if (finalizePublication && initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
-      if (pendingPublication && pendingPublication.status !== 'skipped' && readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id)?.knowledgeRecheckNeeded) return observation;
+      const afterPublication = pendingPublication && pendingPublication.status !== 'skipped'
+        ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : undefined;
+      if (afterPublication?.knowledgeRecheckNeeded) return observation;
       const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。',
-        ...(pendingPublication ? { publication: pendingPublication } : {}) });
+        ...(pendingPublication ? { publication: pendingPublication } : {}) }, afterPublication);
       const report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), report);
       return 0;
