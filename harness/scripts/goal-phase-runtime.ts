@@ -8,6 +8,7 @@ import { managedDshPreflightSession, observeWorkUnitProviderSession, rebuildWork
 import { launchStandaloneRequestWorker, spawnIndependentWorker } from './utils/goal-worker-launch';
 import { phaseBindingCapture } from './utils/session-execution-handoff';
 import { invocationCompleted,invocationEndFacts,invocationWaitingDetail,managedDshPreflightDetail } from './utils/invocation-completion';
+import { storyReviewAccessForInvocation, storyReviewCapability } from './utils/story-review-access';
 
 function recoverableProviderSessionFailure(context: WorkUnitExecutionContext, result: Pick<GoalPhaseExecutorResult, 'nativeSessionRebuildReason'>): boolean {
   return !!context.provider_session_id && isRecoverableProviderSessionReason(result.nativeSessionRebuildReason);
@@ -2710,6 +2711,9 @@ export class GoalPhaseRuntime {
     };
     const requestOptions = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
     const publicationRequest = { ...requestOptions, deadline: manifest.user_deadline_at, signal: this.options.executionControls?.signal };
+    const previousPublicationWait = asRecord(asRecord(resolveEffectiveRunEnd(history()))?.publication);
+    const publicationReviewRestart = previousPublicationWait?.status === 'waiting' && typeof previousPublicationWait.feedback_invoke_id === 'string'
+      ? previousPublicationWait.feedback_invoke_id : undefined;
     const requestFile = path.resolve(projectRoot, requestOptions.requestFile);
     try {
       if (explicitSessionRef) {
@@ -3231,7 +3235,13 @@ ${handback}` : instruction,
           assertFencedOwner(runDir, token!, 'design_publication');
             const cancellation = new AbortController();
             const signal = publicationRequest.signal ? AbortSignal.any([publicationRequest.signal, cancellation.signal]) : cancellation.signal;
-            const work = deliverDesignPublication({ ...publicationRequest, signal }, stage,
+            const reviewCapability = () => {
+              const events = history();
+              const end = [...events].reverse().find(event => event.type === 'agent_invoke_end' && event.phase === DESIGN_PUBLICATION_VERIFIER);
+              const reader = end?.invoke_id ? readExecutionRequestOriginal(runDir, end.invoke_id, events)?.request.context : undefined;
+              return reader && storyReviewCapability(reader.adapter, reader.adapterModel);
+            };
+           const work = deliverDesignPublication({ ...publicationRequest, signal, reviewRestart: publicationReviewRestart, reviewCapability }, stage,
               publicationExecutor(DESIGN_PUBLICATION_AUTHOR, signal), runDir, publicationExecutor(DESIGN_PUBLICATION_VERIFIER, signal));
             const cancel = async () => { cancellation.abort(); await work; };
             activeHarnessKill = cancel;
@@ -3931,10 +3941,20 @@ ${handback}` : instruction,
          const preflight = status === 'waiting' && managedDshPreflightDetail({ ...received.event, detail: received.report.details });
          const recheckKnowledge = !completed && !authorSession && !preflight && mayResignKnowledge(request.context.user_deadline_at)
            && rejectedExtensionVerifierKnowledgeDrift(runDir, issued!, received.event, received.report, saved.post_snapshot, events);
+         let storyReviewAccess: DesignRepairInvokeOutcome['storyReviewAccess'];
+         if (label === DESIGN_PUBLICATION_VERIFIER && completed) {
+           let raw = '';
+           try {
+             const log = sessionToolEventsLogPath(runDir, issued!);
+             if (log) raw = fs.readFileSync(log, 'utf8');
+           } catch { /* Without the exact archived native stream only the independent report can support a viewing claim. */ }
+           storyReviewAccess = storyReviewAccessForInvocation(request, received.event.provider_session_id, raw);
+         }
         return { started: true, ok: completed,
            invokeId: request.invoke_id, status, detail: authorSession ? '独立 Story 审读实际使用了原作者会话，不能采信。'
              : preflight || (readonly ? received.report.details ?? status : '独立交回缺少无写入的当前前后像，不能采信。'),
            ...(recheckKnowledge ? { extensionSelectionChanged: true as const } : {}),
+          ...(storyReviewAccess ? { storyReviewAccess } : {}),
           ...(preflight ? { skipped: true } : {}), output: preflight ? undefined : received.report.details ?? '', preSnapshot: request.pre_snapshot, postSnapshot: saved.post_snapshot,
           bindingSnapshot: readPhaseBinding(runDir, issued!, events) ?? undefined };
       }
@@ -4113,9 +4133,14 @@ ${handback}` : instruction,
       : undefined;
     const hardCli = resolveInvokeHardCliFailure(result);
     const preflight = managedDshPreflightDetail(result);
+    const storyReviewAccess = label === DESIGN_PUBLICATION_VERIFIER && original && nativeAnswer && invocationCompleted(result)
+      ? (executor instanceof DetachedGoalPhaseExecutor ? result.storyReviewAccess : undefined)
+        ?? storyReviewAccessForInvocation(original.request, result.provider_session_id, fs.existsSync(audit) ? fs.readFileSync(audit, 'utf8') : result.stdout)
+      : undefined;
     const outcome: DesignRepairInvokeOutcome = { started: true, invokeId,
       ok: invocationCompleted(result) && !containmentError && !hardCli && (!independentDesign || !!nativeAnswer), status: authorSession ? 'failed' : result.status,
       ...(preflight ? { skipped: true } : {}),
+      ...(storyReviewAccess ? { storyReviewAccess } : {}),
       ...(!result.skipped && (purpose === 'questioning' || construction || story || publicationInquiry) ? { output: independentDesign ? nativeAnswer ?? undefined
         : label === DESIGN_PUBLICATION_AUTHOR ? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? result.details ?? ''
           : result.details ?? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? '' } : {}),

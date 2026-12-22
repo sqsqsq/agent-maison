@@ -161,24 +161,36 @@ export function storyReadyReply(output: string | undefined): StoryReadyReply | u
   } catch { return undefined; }
 }
 
-function storyReferences(text: string): { destination: string; image: boolean }[] {
-  const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '')
-    .replace(/`[^`\r\n]*`/g, '');
-  const links: { destination: string; image: boolean }[] = [];
+const storyFence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)([\s\S]*?)(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
+
+export function storyMarkdownFences(text: string) {
+  return [...text.matchAll(storyFence)].map(match => ({ index: match.index!, info: match[2].trim(), body: match[3] }));
+}
+
+export function storyMarkdownProse(text: string, preservePositions = false): string {
+  const strip = (span: string) => preservePositions ? span.replace(/[^\r\n]/g, ' ') : '';
+  return text.replace(storyFence, strip).replace(/`[^`\r\n]*`/g, strip);
+}
+
+export function storyReferences(text: string): { destination: string; image: boolean; label: string }[] {
+  const prose = storyMarkdownProse(text);
+  const links: { destination: string; image: boolean; label: string }[] = [];
   const definitions = new Map<string, string>();
   for (const match of prose.matchAll(/^\s*\[([^\]]+)\]:\s*(?:<([^>]+)>|([^\s]+))/gm)) definitions.set(match[1].toLowerCase(), match[2] ?? match[3]);
-  for (const match of prose.matchAll(/(!?)\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)/g)) {
-    links.push({ destination: match[2] ?? match[3], image: !!match[1] });
+  for (const match of prose.matchAll(/(!?)\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)/g)) {
+    links.push({ destination: match[3] ?? match[4], image: !!match[1], label: match[2] });
   }
   for (const match of prose.matchAll(/(!?)\[([^\]]+)\]\[([^\]]*)\]/g)) {
     const destination = definitions.get((match[3] || match[2]).toLowerCase());
-    if (destination) links.push({ destination, image: !!match[1] });
+    if (destination) links.push({ destination, image: !!match[1], label: match[2] });
   }
-  for (const match of prose.matchAll(/<(img|a)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)) links.push({ destination: match[2], image: match[1].toLowerCase() === 'img' });
+  for (const match of prose.matchAll(/<(img|a)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+    links.push({ destination: match[2], image: match[1].toLowerCase() === 'img', label: /\balt\s*=\s*["']([^"']+)["']/i.exec(match[0])?.[1] ?? '' });
+  }
   return links;
 }
 
-function resolveStoryLink(root: string, document: string, destination: string, image: boolean): string | undefined {
+export function resolveStoryLink(root: string, document: string, destination: string, image: boolean): string | undefined {
   if (/^(?:https?:|data:|mailto:|#)/i.test(destination)) return undefined;
   const target = destination.split(/[?#]/, 1)[0];
   const issue: StoryReferenceIssue = { kind: image ? 'image' : 'link', target, reason: 'invalid_format' };
