@@ -110,8 +110,8 @@ export function observeCollectorFailure(progress: StoryCorrectionProgress, failu
     const group = nativeGroup(issue);
     const remaining = count(current, group);
     const priorBest = best[group] ?? count(previous, group);
-    // Returning from a newly introduced error to an already achieved state is not a new reduction.
-    return remaining < priorBest || priorBest > 0 && remaining === priorBest && receiptObjectSatisfied(issue, scope, ready, snapshot);
+    // A verified object can close a real obligation even when its group previously had no outstanding issues.
+    return remaining < priorBest || remaining <= count(previous, group) && receiptObjectSatisfied(issue, scope, ready, snapshot);
   });
   for (const group of nativeGroups) {
     const remaining = count(current, group);

@@ -1074,6 +1074,68 @@ const cases = [
     assert.equal(state().correction_progress, undefined);
     assert(readPublicationCompletion(request).complete);
   }) },
+  { name: '正式程序反例引入三处缺图引用后逐张补齐实际文件可继续完成', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+    const manifestFile = `doc/extensions/${pluginId}/manifest.yaml`;
+    const manifest = YAML.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'));
+    manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory', purpose: '本单实际正式图', delivery: 'local' }];
+    write(root, manifestFile, YAML.stringify(manifest));
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
+    write(root, `doc/extensions/${pluginId}/scripts/validate-story.mjs`, `export default function(input) {
+      const findings=input.resources.length<3?[{kind:'counterexample',problem:'本单实际正式配图不足三张',evidence:[input.document.path],close_condition:'补齐三张实际正式图'}]:[];
+      return {status:'success',scope_sha256:input.scope_sha256,validation:{status:findings.length?'findings':'pass',checked:['figure-count'],
+        applicable_acceptance_ids:input.acceptance.ids,evidence_refs:[input.document.path],findings}};
+    }`);
+    const figures = `${path.posix.dirname(document)}/figures`;
+    const flows = [
+      { name: 'payment.svg', from: 'PAID', to: 'WAIT FOR RECOVERY' },
+      { name: 'exception.svg', from: 'EXCEPTION', to: 'QUERY ORIGINAL' },
+      { name: 'state.svg', from: 'WAITING', to: 'DONE' },
+    ];
+    const svgFor = (flow: typeof flows[number]) => `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100"><title>${flow.from} → ${flow.to}</title><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><text x="20" y="20">${flow.from}</text><line x1="80" y1="27" x2="80" y2="64" stroke="black" marker-end="url(#arrow)"/><text x="20" y="85">${flow.to}</text></svg>`;
+    let attempts = 0;
+    let reviews = 0;
+    const result = await finish(async (instruction, guard) => {
+      attempts++;
+      assert(attempts <= 5);
+      if (attempts === 1) write(root, document, '# AC-1 最近使用状态可见。\n');
+      else if (attempts === 2) {
+        assert.match(instruction, /实际正式配图不足三张/);
+        assert.equal(state().correction_progress.native_best.references, 0);
+        write(root, document, '# AC-1 最近使用状态可见。\n\n' + flows.map(flow => `![${flow.from} → ${flow.to}](figures/${flow.name})`).join('\n'));
+      } else {
+        assert.equal(state().correction.findings.length, 6 - attempts);
+        const flow = flows[attempts - 3];
+        assert(instruction.includes(flow.name));
+        write(root, `${figures}/${flow.name}`, svgFor(flow));
+      }
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, { status: 'ready' });
+    }, async (_instruction, guard) => {
+      reviews++;
+      assert.equal(attempts, 5, '三张实际正式图补齐前不得送独审');
+      assert.deepEqual(state().draft.resources.map((resource: { path: string }) => path.posix.basename(resource.path)).sort(), flows.map(flow => flow.name).sort());
+      assert.equal(state().validation.result.validation.status, 'pass');
+      const signed = guard.material?.[1] as { story_review?: { projection?: { subjects: { subject: string; displayRequired: boolean }[] } } } | undefined;
+      assert.deepEqual(signed?.story_review?.projection?.subjects.map(item => item.subject).sort(), flows.map(flow => `${figures}/${flow.name}`).sort());
+      assert(signed?.story_review?.projection?.subjects.every(item => !item.displayRequired));
+      const observations = flows.map(flow => {
+        const subject = `${figures}/${flow.name}`;
+        const bytes = fs.readFileSync(path.join(root, subject));
+        assert.equal(bytes.toString('utf8'), svgFor(flow));
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        assert.equal(state().draft.resources.find((file: { path: string }) => file.path === subject).sha256, digest);
+        assert.equal(guard.pre.entries.find(entry => entry.path === subject)?.sha256, digest);
+        assert(guard.resolution.immutableInputPaths?.includes(subject));
+        return { subject, basis: 'source', evidence: [subject],
+          finding: `当前正式 SVG 上方节点 ${flow.from} 与下方节点 ${flow.to} 的实际文字、由上至下带箭头的连线均已核对，方向为 ${flow.from} → ${flow.to}。未实看画面。` };
+      });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviews, guard, { status: 'ready', findings: [], observations });
+    });
+    assert.equal(result.status, 'local', `attempts=${attempts}, result=${JSON.stringify(result)}`);
+    assert.equal(attempts, 5);
+    assert.equal(reviews, 1);
+    assert.equal(state().correction_progress, undefined);
+    assert(readPublicationCompletion(request).complete);
+  }) },
   { name: '同一正式程序差距的关闭文案与实际证据文件轮换不能刷新纠错机会', run: () => withReviewStory(true, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     write(root, `doc/extensions/${pluginId}/scripts/validate-story.mjs`, `import {readFileSync} from 'node:fs'; import path from 'node:path';
