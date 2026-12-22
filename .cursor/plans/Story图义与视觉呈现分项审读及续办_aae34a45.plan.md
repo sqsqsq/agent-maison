@@ -7,19 +7,19 @@ overview: >-
 todos:
   - id: review-scope
     content: 固定旧行为，明确本单图示、必要显示和实际可读材料的范围，在独立签发中落实。
-    status: in_progress
+    status: completed
   - id: review-verdict
     content: 核实独审回件与当前依据，防止读源冒充实看，打通正式完成、旧交回复用和首次外写。
-    status: in_progress
+    status: completed
   - id: resume
     content: 纯缺证保稿按实际条件补证续审，实错回作者，覆盖直接交付与原 Goal。
-    status: in_progress
+    status: completed
   - id: docs
     content: 同步现行协议、接入说明和行为规范，核对样例的派生图义与查看要求。
-    status: in_progress
+    status: completed
   - id: verification
     content: 完成针对性回归、独立检视、同源全量与新候选同包对照，记录适用范围及发布边界。
-    status: pending
+    status: completed
 ---
 
 # Story 图义与视觉呈现分项审读及续办
