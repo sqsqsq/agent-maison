@@ -292,6 +292,68 @@ export function runAll() {
         assert.deepEqual(controlled.calls, { author: 1, reader: 3 });
         assert.equal(remote().write_count, 1);
       }) },
+    ...[false, true].map(changed => ({
+      name: `issue5 successive two-figure display supplements retain only current previous evidence ${changed ? 'changed' : 'stable'}`, run: () =>
+        withFixture({ dsh: true, reference: displayRequest }, async f => {
+          const images: string[] = [];
+          const controlled = direct(f, () => {
+            write(f.root, f.document, story(2));
+            return ready;
+          }, (issued, _, call) => {
+            const figures = assertSubjects(f, issued, 2, true);
+            const available = call === 1 ? [] : call === 2 ? [0] : changed && call === 3 ? [1] : [0, 1];
+            for (let index = 0; index < 2; index++) {
+              const image = images[index];
+              if (!image) continue;
+              const expected = available.includes(index);
+              assert.equal(figures[index].displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
+                `reader ${call}, figure ${index + 1} display scope`);
+              assert.equal(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected);
+              assert.equal(issued.write_boundary?.immutableInputPaths?.includes(image), expected);
+            }
+            const observations = [...sourceObservations(f, 2), ...available.map(index => displayObservation(f, images[index], index))];
+            const missing = [0, 1].filter(index => !available.includes(index));
+            return missing.length ? { status: 'waiting', findings: missing.map(index => missingDisplay(f, index)), observations } : { ...bare, observations };
+          });
+          const first = await controlled.deliver();
+          assert.equal(first.status, 'waiting', JSON.stringify(first));
+          assertWaiting(f);
+          const original = digest(f, f.document);
+          const supplement = (feedback_invoke_id: string, index: number) => ({ feedback_invoke_id,
+            explanation: `同版 ${subject(f, index)} 的实际显示补证 ${images[index]}。`, evidence_refs: [subject(f, index), images[index]] });
+          images[0] = renderProof(f, 0);
+          const second = await controlled.deliver(supplement(first.feedback_invoke_id!, 0));
+          assert.equal(second.status, 'waiting', JSON.stringify(second));
+          assertWaiting(f);
+          assert.deepEqual(second.findings?.map(finding => finding.problem), [missingDisplay(f, 1).problem]);
+          assert.deepEqual(controlled.calls, { author: 1, reader: 2 });
+          const firstDigest = digest(f, images[0]);
+          images[1] = renderProof(f, 1);
+          if (changed) {
+            fs.copyFileSync(path.join(f.root, images[1]), path.join(f.root, images[0]));
+            assert.notEqual(digest(f, images[0]), firstDigest);
+          }
+          let latest = supplement(second.feedback_invoke_id!, 1);
+          let result = await controlled.deliver(latest);
+          if (changed) {
+            assert.equal(result.status, 'waiting', JSON.stringify(result));
+            assertWaiting(f);
+            assert.deepEqual(result.findings?.map(finding => finding.problem), [missingDisplay(f, 0).problem]);
+            images[0] = renderProof(f, 0);
+            latest = supplement(result.feedback_invoke_id!, 0);
+            result = await controlled.deliver(latest);
+          }
+          assert.equal(result.status, 'local', JSON.stringify(result));
+          const finalCalls = { author: 1, reader: changed ? 4 : 3 };
+          assert.deepEqual(controlled.calls, finalCalls);
+          assert.equal(digest(f, f.document), original);
+          assert(readPublicationCompletion(f.request).complete);
+          assert.equal((await controlled.deliver(latest)).status, 'local');
+          assert.deepEqual(controlled.calls, finalCalls, 'replaying the last incremental reply cannot redispatch or fail');
+          fs.copyFileSync(path.join(f.root, images[1]), path.join(f.root, images[0]));
+          assert(!readPublicationCompletion(f.request).complete, 'the previous display conclusion cannot cover changed image bytes');
+        }),
+    })),
     { name: 'issue5 a text-only independent reader may receive a valid display path but cannot sign necessary visual observation', run: () =>
       withFixture({ dsh: true, reference: '在 Story 正文内嵌受理流程 Mermaid 图，必须目视检查 Story 图的裁切和遮挡' }, async f => {
         setReaderInput(f, ['text']);

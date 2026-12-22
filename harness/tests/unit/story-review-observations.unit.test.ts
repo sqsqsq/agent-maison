@@ -98,6 +98,25 @@ const cases = [
     }),
   },
   {
+    name: 'negated source-only and unrelated code-check clauses preserve actual Story display requirements',
+    run: () => fixture((root, write) => {
+      const doc = draft(write(document, mermaids.join('\n')));
+      const projection = (...texts: string[]) => storyReviewProjection(root, doc, { userMessages: messages(...texts) });
+      const instructions = [
+        'Story 中的图必须目检裁切，不能只核图义',
+        'Story 中的图必须目检裁切，不要只检查图义',
+        '流程图不能只核图义，必须目检',
+        '不需要检查代码但必须目检 Story 图裁切',
+      ];
+      assert.deepEqual(instructions.map(text => required(projection(text))), [subjects, subjects, subjects.slice(0, 2), subjects]);
+      for (const text of ['不能只核图义', '不要只检查图义', '不得只核图义', '不应只核图义', '别只核图义']) {
+        assert.deepEqual(required(projection('Story 中的图必须目检裁切', text)), subjects, text);
+      }
+      const visual = projection(instructions[0]);
+      assert(publicationReviewObservationIssues(visual, pass(visual.subjects.map(item => observe(item.subject)))).length === subjects.length);
+    }),
+  },
+  {
     name: 'formal SVG source observations must cite the final SVG and its editor source; actual formal bitmap needs display of itself',
     run: () => fixture((root, write) => {
       const doc = draft(write(document, '# Story\n![付款流程图](figures/payment.svg)\n![结果图](figures/result.png)'));

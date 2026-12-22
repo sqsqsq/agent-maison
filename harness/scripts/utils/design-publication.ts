@@ -428,7 +428,16 @@ function storePublicationResponse(input: DesignPublicationRequest, state: Public
   const feedback = state.feedback;
   if (!feedback || feedback.feedback_invoke_id !== response.feedback_invoke_id) throw new Error('答复与本单当前未关闭的问题不一致。');
   if (!publicationEvidenceCurrent(input.projectRoot, feedback)) throw new Error('本单实际问题交回原件尚不可核实。');
-  const evidence = publicationResponseEvidence(input.projectRoot, response);
+  let evidence = publicationResponseEvidence(input.projectRoot, response);
+  const previous = feedback.response;
+  if (feedback.target === 'verifier' && feedback.role === 'verifier' && (feedback.response_role ?? feedback.role) === 'verifier' && previous) {
+    // Each supplement can address just the remaining display gap. Retain only previously submitted originals whose own bytes still match.
+    const retained = (feedback.response_evidence ?? []).filter(item => previous.evidence_refs.includes(item.ref) &&
+      !!currentPublicationResponse(input.projectRoot, { ...feedback,
+        response: { ...previous, evidence_refs: [item.ref] }, response_evidence: [item] }));
+    evidence = [...new Map([...retained, ...evidence].map(item => [item.ref, item])).values()];
+    response = { ...response, evidence_refs: evidence.map(item => item.ref) };
+  }
   const pendingOwner = options.pendingOwner && feedback.target === 'owner';
   const same = equal(feedback.response, response) && equal(feedback.response_evidence, evidence);
   if (same && (!feedback.response_pending_owner || pendingOwner)) return;

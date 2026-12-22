@@ -119,7 +119,8 @@ const visualAspects: [string, RegExp][] = [
 
 function displayDirective(text: string) {
   const aspects = visualAspects.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
-  const sourceOnly = /(?:只|仅)(?:需|要)?(?:核|检查|核对|确认)?(?:业务)?图义|(?:source|semantics) only/i.test(text);
+  const sourceOnly = [...text.matchAll(/(?:只|仅)(?:需|要)?(?:核|检查|核对|确认)?(?:业务)?图义|(?:source|semantics) only/gi)]
+    .some(match => !/(?:不能|不可以|不可|不要|不得|不应|别|不许|不用|无需|不需要|不必)\s*(?:再\s*)?$|\b(?:not|cannot|can't|don't|do not|must not|should not)\s*$/i.test(text.slice(0, match.index)));
   const negative = /(?:无需|不用|不必|不需要|不要求|取消|撤回|不要)\s*(?:(?:再|实际|额外|单独|做|进行|此前的|之前的|刚才的|上述)\s*)*(?:目检|目视|视觉|查看|看|检查|核对|核验|验证|显示|呈现)|(?:无需|不用|不必|不需要|不要求)\s*对[^，,。]{1,40}(?:目检|目视|视觉检查)|(?:do not|no need to)\s+(?:visually|inspect|view|check)/i.test(text);
   const action = /目检|目视|视觉(?:检查|核对|核验|复核|验收|还原)|visually (?:inspect|check|review)|visual inspection/i.test(text)
     || aspects.length > 0 && /看|查看|检查|核对|核验|验证|确认|inspect|check|review/i.test(text);
@@ -138,7 +139,8 @@ function requestedClauses(message: string, figures: Figure[]): string[] {
       target: explicitTargets(text, figures).length > 0, aspect: intent.aspects.length > 0 };
   };
   for (const sentence of unquotedDesignText(message).split(/[。！？!?；;\r\n]+|(?=更正[：:]|改为[：:])/u)) {
-    const [first, ...parts] = sentence.split(/[，,]/);
+    // Contrastive actions keep their own polarity, including a positive visual check after an unrelated denial.
+    const [first, ...parts] = sentence.split(/[，,]|(?:但(?:是)?|而是)(?=\s*(?:必须|务必|需要|仍|还|请|不要|无需|不需要|目检|目视|视觉|查看|核对|核验))|\bbut\b/iu);
     let current = first;
     for (const part of parts) {
       const left = shape(current);
