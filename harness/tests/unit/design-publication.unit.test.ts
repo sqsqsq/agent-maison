@@ -1094,6 +1094,45 @@ const cases = [
     assert.equal(state().correction_progress, undefined);
     assert(readPublicationCompletion(request).complete);
   }) },
+  { name: '正式程序反例引入三处缺图引用后逐张补齐实际文件可继续完成', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+    const manifestFile = `doc/extensions/${pluginId}/manifest.yaml`;
+    const manifest = YAML.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'));
+    manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory', purpose: '本单实际正式图', delivery: 'local' }];
+    write(root, manifestFile, YAML.stringify(manifest));
+    withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
+    write(root, `doc/extensions/${pluginId}/scripts/validate-story.mjs`, `export default function(input) {
+      const findings=input.resources.length<3?[{kind:'counterexample',problem:'本单实际正式配图不足三张',evidence:[input.document.path],close_condition:'补齐三张实际正式图'}]:[];
+      return {status:'success',scope_sha256:input.scope_sha256,validation:{status:findings.length?'findings':'pass',checked:['figure-count'],
+        applicable_acceptance_ids:input.acceptance.ids,evidence_refs:[input.document.path],findings}};
+    }`);
+    const figures = `${path.posix.dirname(document)}/figures`;
+    const names = ['payment.svg', 'exception.svg', 'state.svg'];
+    let attempts = 0;
+    const result = await finish(async (instruction, guard) => {
+      attempts++;
+      assert(attempts <= 5);
+      if (attempts === 1) write(root, document, '# AC-1 最近使用状态可见。\n');
+      else if (attempts === 2) {
+        assert.match(instruction, /实际正式配图不足三张/);
+        assert.equal(state().correction_progress.native_best.references, 0);
+        write(root, document, '# AC-1 最近使用状态可见。\n\n' + names.map(name => `![实图](figures/${name})`).join('\n'));
+      } else {
+        assert.equal(state().correction.findings.length, 6 - attempts);
+        assert.match(instruction, new RegExp(names[attempts - 3].replace('.', '\\.')));
+        write(root, `${figures}/${names[attempts - 3]}`, `<svg xmlns="http://www.w3.org/2000/svg"><text y="20">${names[attempts - 3]}</text></svg>`);
+      }
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, { status: 'ready' });
+    }, async (_instruction, guard) => {
+      assert.equal(attempts, 5);
+      assert.deepEqual(state().draft.resources.map((resource: { path: string }) => path.posix.basename(resource.path)).sort(), [...names].sort());
+      assert.equal(state().validation.result.validation.status, 'pass');
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] });
+    });
+    assert.equal(result.status, 'local', `attempts=${attempts}, result=${JSON.stringify(result)}`);
+    assert.equal(attempts, 5);
+    assert.equal(state().correction_progress, undefined);
+    assert(readPublicationCompletion(request).complete);
+  }) },
   ...([false, true] as const).map(fromValidation => ({
     name: `新增实际图逐项补编辑源关系不会被历史零义务误停 ${fromValidation ? 'validator' : 'native'}`, run: () => withReviewStory(!fromValidation, false, async ({ root, request, runtimeDir, document, state, finish }) => {
       if (fromValidation) {
