@@ -83,7 +83,7 @@ import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER, publicationOwnerResponse, r
 import { currentWorkUnitFiles, issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitToolCurrent, type WorkUnitToolOperation } from './utils/work-unit-tools';
 import { namedStepReportDir } from './utils/standalone-report-dir';
 import { releasedToolTargets, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, workUnitDeviceScreenshots,
-  workUnitKnowledgeBasePhases, workUnitKnowledgePhases } from './utils/work-unit-completion';
+  workUnitKnowledgeBasePhases, workUnitKnowledgePhases, type WorkUnitCompletion } from './utils/work-unit-completion';
 import { STEPS_FILE_CONTRACT } from './utils/adhoc-derive-helpers';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
@@ -2619,18 +2619,18 @@ export class GoalPhaseRuntime {
       eventLineRecorder?.(eventsPath, line);
       if (event.type === 'run_end') runConcluded = true;
     };
-    const refreshDesignProgress = (): InitialDesignDeliveryProjection | undefined => {
+    const refreshDesignProgress = (currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
       let snapshot: InitialDesignDeliveryProjection | undefined;
       try {
-        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
+        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest, currentCompletion });
         writeProgressSnapshotAtomic(projectRoot, manifest.report_dir, snapshot);
       }
       catch { /* A progress projection never replaces authoritative events or blocks recovery. */ }
       return snapshot;
     };
-    const emit = (event: Record<string, unknown>): InitialDesignDeliveryProjection | undefined => {
+    const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
       appendDesignEvent(event);
-      const snapshot = refreshDesignProgress();
+      const snapshot = refreshDesignProgress(currentCompletion);
       if (event.type === 'run_end') completedProjection = event.status === 'COMPLETED' && snapshot?.status === 'COMPLETED' ? snapshot : undefined;
       return snapshot;
     };
@@ -4540,7 +4540,7 @@ ${handback}` : instruction,
 
   private async continueRequestConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string,
     argv: minimist.ParsedArgs, observation: InitialDesignObservation, token: RunFenceToken,
-    emit: (event: Record<string, unknown>) => InitialDesignDeliveryProjection | undefined,
+    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>): Promise<number | InitialDesignObservation> {
     const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, Boolean(argv['force-resume']))
@@ -4566,9 +4566,11 @@ ${handback}` : instruction,
     const pendingPublication = result.status === 'verified' ? undefined : await finalizePublication?.();
     if (typeof pendingPublication === 'number') return pendingPublication;
     if (pendingPublication?.status === 'needs_owner') return observation;
-    if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest) || publishing && engineeringKnowledgePending()) return observation;
+    if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
+    const afterPublication = publishing ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : undefined;
+    if (afterPublication?.knowledgeRecheckNeeded) return observation;
     const view = emit({ type: 'run_end', status: 'COMPLETED', completion_target: result.status === 'verified' ? 'verification' : 'request', detail: result.detail,
-      ...(pendingPublication ? { publication: pendingPublication } : {}) });
+      ...(pendingPublication ? { publication: pendingPublication } : {}) }, afterPublication);
     if (view) writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), view);
     return 0;
   }
@@ -4639,7 +4641,8 @@ ${handback}` : instruction,
   }
 
   private async continueInitialDesignConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs, observation: InitialDesignObservation, originalToken: RunFenceToken,
-    emit: (event: Record<string, unknown>) => InitialDesignDeliveryProjection | undefined, stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
+    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
+    stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     releaseOriginal: () => void, releaseController: () => void, externalChildWait?: DeliveryExternalWait,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>,
     publicationContext?: { feedback: PublicationFeedback; feature: string }): Promise<number | InitialDesignObservation> {
@@ -4676,7 +4679,11 @@ ${handback}` : instruction,
         closure = writeCanonicalComponentClosure(projectRoot, manifest.feature);
       } catch (error) { return stop('executor_waiting', `正式组装工具尚未交回可核验原件：${(error as Error).message}`,
         { run_disposition: 'WAITING', run_wait_kind: 'external' }); }
-      const current = readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest });
+      // The closure writer already re-read and validated the canonical assembly for the same run.
+      const closureDisposition = closure.currentDisposition;
+      const currentCompletion = closureDisposition && 'runId' in closureDisposition && closureDisposition.runId === manifest.run_id
+        && 'workUnitResults' in closureDisposition ? closureDisposition as WorkUnitCompletion : undefined;
+      const current = readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest, currentCompletion });
       const closed = ['PASS', 'PASS_WITH_DEGRADATION'].includes(closure.closure.verdict)
         && closure.currentDisposition?.completionEligible !== false && !closure.issues.some(issue => issue.severity === 'BLOCKER');
       if (asRecord(current)?.knowledgeRecheckNeeded === true) return observation;
@@ -4695,9 +4702,11 @@ ${handback}` : instruction,
       if (typeof pendingPublication === 'number') return pendingPublication;
       if (pendingPublication?.status === 'needs_owner') return observation;
       if (finalizePublication && initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
-      if (pendingPublication && pendingPublication.status !== 'skipped' && readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id)?.knowledgeRecheckNeeded) return observation;
+      const afterPublication = pendingPublication && pendingPublication.status !== 'skipped'
+        ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : undefined;
+      if (afterPublication?.knowledgeRecheckNeeded) return observation;
       const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。',
-        ...(pendingPublication ? { publication: pendingPublication } : {}) });
+        ...(pendingPublication ? { publication: pendingPublication } : {}) }, afterPublication);
       const report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), report);
       return 0;
