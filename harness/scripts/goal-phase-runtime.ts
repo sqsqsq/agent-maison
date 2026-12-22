@@ -82,8 +82,9 @@ import { featureRelativePath,tryParseCuFeatureId } from './utils/feature-identit
 import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER, publicationOwnerResponse, readConstructionPublicationResponse, readConstructionPublicationVerification, runWorkUnitConstruction, type WorkUnitDesignFeedback } from './utils/work-unit-construction';
 import { currentWorkUnitFiles, issuedToolOutputs, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitToolCurrent, type WorkUnitToolOperation } from './utils/work-unit-tools';
 import { namedStepReportDir } from './utils/standalone-report-dir';
-import { releasedToolTargets, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, workUnitDeviceScreenshots,
+import { releasedToolTargets, readReplyObject, readWorkUnitCompletion, readWorkUnitConstructionEvidence, readWorkUnitExpectations, readWorkUnitOwnedRuns, workUnitDeviceScreenshots,
   workUnitKnowledgeBasePhases, workUnitKnowledgePhases, type WorkUnitCompletion } from './utils/work-unit-completion';
+import type { ChangeUnitReadySet } from './utils/change-unit-ready-set';
 import { STEPS_FILE_CONTRACT } from './utils/adhoc-derive-helpers';
 // d9e4b7c1 T2：device_test 缺陷进回修环——evidence schema/路径、权威 trace 二次核验、根/级联三分
 import {
@@ -2619,18 +2620,18 @@ export class GoalPhaseRuntime {
       eventLineRecorder?.(eventsPath, line);
       if (event.type === 'run_end') runConcluded = true;
     };
-    const refreshDesignProgress = (currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
+    const refreshDesignProgress = (currentCompletion?: WorkUnitCompletion, currentReadySet?: ChangeUnitReadySet): InitialDesignDeliveryProjection | undefined => {
       let snapshot: InitialDesignDeliveryProjection | undefined;
       try {
-        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest, currentCompletion });
+        snapshot = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest, currentCompletion, currentReadySet });
         writeProgressSnapshotAtomic(projectRoot, manifest.report_dir, snapshot);
       }
       catch { /* A progress projection never replaces authoritative events or blocks recovery. */ }
       return snapshot;
     };
-    const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
+    const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion, currentReadySet?: ChangeUnitReadySet): InitialDesignDeliveryProjection | undefined => {
       appendDesignEvent(event);
-      const snapshot = refreshDesignProgress(currentCompletion);
+      const snapshot = refreshDesignProgress(currentCompletion, currentReadySet);
       if (event.type === 'run_end') completedProjection = event.status === 'COMPLETED' && snapshot?.status === 'COMPLETED' ? snapshot : undefined;
       return snapshot;
     };
@@ -4641,7 +4642,7 @@ ${handback}` : instruction,
   }
 
   private async continueInitialDesignConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs, observation: InitialDesignObservation, originalToken: RunFenceToken,
-    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
+    emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion, currentReadySet?: ChangeUnitReadySet) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     releaseOriginal: () => void, releaseController: () => void, externalChildWait?: DeliveryExternalWait,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>,
@@ -4662,7 +4663,8 @@ ${handback}` : instruction,
     if (decision.action === 'ready_for_component_closure' && (!publicationContext || publicationResponse)) {
       const { expectations: combined, numbers: combinationNumbers } = readWorkUnitExpectations(projectRoot, manifest.feature, manifest.run_id);
       const publicationRecheck = !!publicationContext && !!publicationResponse && combined.length > 0;
-      const previous = !publicationRecheck && combined.length ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : undefined;
+      // The combination dispatch needs the current judgments; the formal assembly is checked below.
+      const previous = !publicationRecheck && combined.length ? readWorkUnitConstructionEvidence(projectRoot, manifest.feature, manifest.run_id) : undefined;
       const observedResults = previous?.workUnitResults ?? [];
       const knowledgeRecheck = previous?.knowledgeRecheckNumbers?.some(number => combinationNumbers.includes(number));
       if (publicationRecheck || knowledgeRecheck || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
@@ -4702,11 +4704,12 @@ ${handback}` : instruction,
       if (typeof pendingPublication === 'number') return pendingPublication;
       if (pendingPublication?.status === 'needs_owner') return observation;
       if (finalizePublication && initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
+      let afterPublicationReadySet: ChangeUnitReadySet | undefined;
       const afterPublication = pendingPublication && pendingPublication.status !== 'skipped'
-        ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : undefined;
+        ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined, readySet => { afterPublicationReadySet = readySet; }) : undefined;
       if (afterPublication?.knowledgeRecheckNeeded) return observation;
       const snapshot = emit({ type: 'run_end', status: 'COMPLETED', detail: '全部适用CU与正式组装原件已由同一当前完成事实核验。',
-        ...(pendingPublication ? { publication: pendingPublication } : {}) }, afterPublication);
+        ...(pendingPublication ? { publication: pendingPublication } : {}) }, afterPublication, afterPublicationReadySet);
       const report = snapshot ?? projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       writeInitialDesignGoalReport(projectRoot, path.resolve(projectRoot, manifest.report_dir), report);
       return 0;
