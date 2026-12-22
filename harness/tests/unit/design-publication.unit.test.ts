@@ -1172,7 +1172,14 @@ const cases = [
       assert.equal(attempts, 5);
       assert.deepEqual(state().draft.resources.map((resource: { path: string }) => path.posix.basename(resource.path)).sort(), [...names].sort());
       assert.equal(state().validation.result.validation.status, 'pass');
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] });
+      const body = fs.readFileSync(path.join(root, document), 'utf8');
+      const observations = names.map(name => {
+        const subject = `${figures}/${name}`;
+        assert(body.includes(`![实图](figures/${name})`));
+        assert.equal(fs.readFileSync(path.join(root, subject), 'utf8'), `<svg xmlns="http://www.w3.org/2000/svg"><text y="20">${name}</text></svg>`);
+        return { subject, basis: 'source', evidence: [subject], finding: `最终 SVG 实际文本为 ${name}，与正文的当前配图引用相符；未实看显示。` };
+      });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [], observations });
     });
     assert.equal(result.status, 'local', `attempts=${attempts}, result=${JSON.stringify(result)}`);
     assert.equal(attempts, 5);
