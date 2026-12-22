@@ -502,16 +502,31 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   }
   const boundary = { origin_user_id: origin.id, explanation: '已定位原始真实用户请求及其明确指向的补充', source_line: origin.line };
   let control: RequestIntake['control'] = { exempt: false, scope: 'request', excluded: [], sources: [] };
-  for (const message of allUsers.filter(message => session.userControlVerified !== false
-    && (!options.relatedUserAllowed && !options.publicationReviewScope || message.line <= origin.line || relatedUsers.has(message.id)))) {
-    const change = native.userControl(message.text);
+  const acceptedControl = options.publicationReviewScope ? options.previous!.control : undefined;
+  const acceptedControls = acceptedControl && new Set(acceptedControl.sources);
+  for (const message of allUsers) {
+    if (session.userControlVerified === false) continue;
     const current = relatedUsers.has(message.id);
+    const outsideRequest = message.line > origin.line && !current;
+    const change = native.userControl(message.text);
+    if (outsideRequest && options.publicationReviewScope) {
+      // A session-wide opt-out or its revocation can be accepted without becoming a business message of this request.
+      if (!change.session && !(change.revoke && control.scope === 'session')) continue;
+      if (!acceptedControls?.has(`${session.file}#${message.id}`)) {
+        options.publicationReviewScope.omittedRelated = true;
+        continue;
+      }
+    }
+    if (outsideRequest && options.relatedUserAllowed) continue;
     if (current && change.transport) control.transport = { mode: change.transport, source: `${session.file}#${message.id}` };
     if (current && change.fullDiffAttribution !== undefined) control.full_diff_attribution = change.fullDiffAttribution;
     if (change.revoke && (current || control.scope === 'session')) control = { ...control, exempt: false, sources: [...control.sources, `${session.file}#${message.id}`] };
     if (change.exempt && (change.session || current)) control = { ...control, exempt: true, scope: change.session ? 'session' : 'request', sources: [...control.sources, `${session.file}#${message.id}`] };
     if (current && (change.fixed || change.excluded.length)) control = { ...control, ...(change.fixed ? { fixed: scales[change.fixed] } : {}), excluded: [...new Set([...control.excluded, ...change.excluded])], sources: [...control.sources, `${session.file}#${message.id}`] };
     if (current && change.included.length) control = { ...control, excluded: control.excluded.filter(family => !change.included.includes(family)), sources: [...control.sources, `${session.file}#${message.id}`] };
+  }
+  if (acceptedControl?.scope === 'session' && (control.scope !== 'session' || control.exempt !== acceptedControl.exempt)) {
+    throw new Error('本单已受理的会话级控制原件尚不可核实。');
   }
   const legacyBaseline = options.previous?.baseline;
   const baseline: RequestIntake['baseline'] = {

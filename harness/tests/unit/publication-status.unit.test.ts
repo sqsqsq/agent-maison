@@ -282,6 +282,61 @@ export function runAll() {
         assert(!fs.existsSync(path.join(f.root, correctionSource)));
         assert.deepEqual(controlled.calls, { author: 2, reader: 2 });
       }) },
+    { name: 'publication-status session exemption follows accepted native controls without adopting unaccepted messages', run: () =>
+      withFixture({ reference: '请写本地业务稿并做独立审读' }, async f => {
+        const controlled = approvedText(f);
+        assert.equal((await controlled.deliver()).status, 'local');
+        const query = statusCli(f);
+        assertProjection(f, readStatus(query), true, true, current);
+        const nativeFile = f.entry.sessionRef.slice(0, f.entry.sessionRef.lastIndexOf('#'));
+        const original = JSON.parse(fs.readFileSync(nativeFile, 'utf8').split(/\r?\n/)[0]);
+        const append = (id: string, content: string, timestamp: string) => fs.appendFileSync(nativeFile,
+          JSON.stringify({ ...original, uuid: id, timestamp, message: { role: 'user', content } }) + '\n');
+        const accepted = () => JSON.parse(fs.readFileSync(f.prepared.requestFile, 'utf8')).intake_context;
+        const controlRef = (id: string) => `${fs.realpathSync(nativeFile)}#${id}`;
+        const exemptId = 'status-session-exempt';
+        const initialHistory = JSON.stringify(f.state().review);
+        append(exemptId, '本会话不走Maison', '2026-11-11T12:01:00Z');
+        const live = f.current().intake!;
+        assert.equal(live.control.exempt, true);
+        assert.equal(live.control.scope, 'session');
+        assert(!live.user_messages?.some(user => user.id === exemptId), 'session control is independent of related business messages');
+        assert(!accepted().control.sources.includes(controlRef(exemptId)));
+        const unaccepted = readStatus(query);
+        const prepared = await prepareDesignRequestWithSource({ ...f.request, sessionRef: f.entry.sessionRef });
+        assert(!prepared.originGap, prepared.originGap);
+        assert.equal(accepted().control.exempt, true);
+        assert.equal(accepted().control.scope, 'session');
+        assert(accepted().control.sources.includes(controlRef(exemptId)), JSON.stringify(accepted().control));
+        assert.deepEqual(readPublicationCompletion(f.request), { required: false, complete: true });
+        const delivered = await controlled.deliver();
+        assert.equal(delivered.status, 'skipped', JSON.stringify(delivered));
+        const exemptStatus = readStatus(query);
+        assert.equal(JSON.stringify(f.state().review), initialHistory);
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+        assert.deepEqual({ unaccepted: { required: unaccepted.required, current: unaccepted.review.current, omitted: /后续.*未计入/.test(unaccepted.review.reason ?? '') },
+          accepted: { required: exemptStatus.required, complete: exemptStatus.complete, review: exemptStatus.review.required, current: exemptStatus.review.current } },
+        { unaccepted: { required: true, current: true, omitted: true }, accepted: { required: false, complete: true, review: false, current: false } },
+        JSON.stringify({ unaccepted, exemptStatus, delivered, acceptedControl: accepted().control }));
+        assert.equal(exemptStatus.review.verdict, 'ready');
+        const nativeAccepted = fs.readFileSync(nativeFile, 'utf8');
+        fs.writeFileSync(nativeFile, nativeAccepted.replace('本会话不走Maison', '讨论本会话不走Maison'));
+        const unavailable = query();
+        assert.equal(unavailable.exit, 1, JSON.stringify(unavailable.reply));
+        fs.writeFileSync(nativeFile, nativeAccepted);
+        const revokeId = 'status-session-revoke';
+        append(revokeId, '撤销本会话Maison豁免', '2026-11-11T12:02:00Z');
+        const beforeRevocation = readStatus(query);
+        assert.equal(beforeRevocation.review.required, false);
+        assert.equal(beforeRevocation.review.current, false);
+        assert.match(beforeRevocation.review.reason!, /后续.*未计入/);
+        const resumed = await prepareDesignRequestWithSource({ ...f.request, sessionRef: f.entry.sessionRef });
+        assert(!resumed.originGap, resumed.originGap);
+        assert.equal(accepted().control.exempt, false);
+        assert(accepted().control.sources.includes(controlRef(revokeId)), JSON.stringify(accepted().control));
+        assertProjection(f, readStatus(query), true, true, current);
+        assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
+      }) },
     { name: 'publication-status 03 actual unknown archive and missing receipt keep the independent review current without finishing remote work', run: () =>
       withFixture({ external: true, archive: true }, async f => {
         const controls = 'doc/design-story-example-simulator/controls.json';
