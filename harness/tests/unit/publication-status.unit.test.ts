@@ -460,10 +460,34 @@ export function runAll() {
         assertProjection(f, readStatus(query), true, false, { required: true, verdict: 'needs_owner', current: false });
         assert.deepEqual(controlled.calls, { author: 2, reader: 1 });
       }) },
-    { name: 'publication-status 06 original completed Goal answers only its actual current Story without progressing or writing the run', run: () =>
+    ...[false, true].map(sessionControls => ({ name: sessionControls
+      ? 'publication-status 06 original completed Goal with accepted session exemption and revocation answers current Story'
+      : 'publication-status 06 original completed Goal answers only its actual current Story without progressing or writing the run', run: () =>
       withFixture({ goal: true, compactOnly: true, reference: '钱包入口展示最近使用状态' }, async f => {
         const { manifest, events, run, submit } = await goalSession(f);
         Object.assign(native, { invokeAgentHeadless: async () => assert.fail('attended Goal test may not dispatch a direct provider') });
+        const carrier = () => JSON.parse(fs.readFileSync(f.prepared.requestFile, 'utf8')).intake_context;
+        if (sessionControls) {
+          const nativeFile = f.entry.sessionRef.slice(0, f.entry.sessionRef.lastIndexOf('#'));
+          const original = JSON.parse(fs.readFileSync(nativeFile, 'utf8').split(/\r?\n/)[0]);
+          const append = (id: string, content: string, timestamp: string) => fs.appendFileSync(nativeFile,
+            JSON.stringify({ ...original, uuid: id, timestamp, message: { role: 'user', content } }) + '\n');
+          const prepare = () => prepareDesignRequestWithSource({ ...f.request, sessionRef: f.entry.sessionRef });
+          const exemption = 'goal-session-exemption', revocation = 'goal-session-revocation';
+          append(exemption, '本会话不走Maison', '2026-11-11T12:01:00Z');
+          const exempt = await prepare();
+          assert(!exempt.originGap, exempt.originGap);
+          assert.equal(carrier().control.exempt, true);
+          assert.equal(carrier().control.scope, 'session');
+          assert(carrier().control.sources.includes(`${fs.realpathSync(nativeFile)}#${exemption}`));
+          append(revocation, '撤销本会话Maison豁免', '2026-11-11T12:02:00Z');
+          const revoked = await prepare();
+          assert(!revoked.originGap, revoked.originGap);
+          assert.equal(carrier().control.exempt, false);
+          assert.equal(carrier().control.scope, 'session');
+          assert(carrier().control.sources.includes(`${fs.realpathSync(nativeFile)}#${revocation}`));
+          assert(!carrier().user_messages.some((message: { id: string }) => [exemption, revocation].includes(message.id)));
+        }
         const actual = independentRequestSources(f.root, manifest).find(source => source.source_ref.startsWith('native:'));
         assert(actual);
         const expected = { source_ref: actual.source_ref, initial_state: '尚未打开钱包入口', action: '打开钱包入口',
@@ -475,6 +499,11 @@ export function runAll() {
         next = await submit(next, reviewer, pass);
         assert.equal((next.result as { status?: string })?.status, 'completed', JSON.stringify(next));
         assert(projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete);
+        if (sessionControls) {
+          assert.equal(carrier().control.scope, 'session', JSON.stringify(carrier().control));
+          assert.equal(carrier().control.exempt, false);
+          assert.deepEqual(readPublicationCompletion(f.request).complete, true);
+        }
         const before = events();
         const query = statusCli(f);
         assertProjection(f, readStatus(query), true, true, current);
@@ -484,6 +513,6 @@ export function runAll() {
         assert.notEqual(rejected.exit, 0, JSON.stringify(rejected.reply));
         assert.deepEqual(events(), before);
         assert(!fs.existsSync(f.ticket));
-      }) },
+      }) })),
   ]);
 }

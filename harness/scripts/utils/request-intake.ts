@@ -525,7 +525,9 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     if (current && (change.fixed || change.excluded.length)) control = { ...control, ...(change.fixed ? { fixed: scales[change.fixed] } : {}), excluded: [...new Set([...control.excluded, ...change.excluded])], sources: [...control.sources, `${session.file}#${message.id}`] };
     if (current && change.included.length) control = { ...control, excluded: control.excluded.filter(family => !change.included.includes(family)), sources: [...control.sources, `${session.file}#${message.id}`] };
   }
-  if (acceptedControl?.scope === 'session' && (control.scope !== 'session' || control.exempt !== acceptedControl.exempt)) {
+  // A completed Goal has its own signed user scope, which can exclude previously seen session-wide controls.
+  if (!options.relatedUserAllowed && acceptedControl?.scope === 'session'
+    && (control.scope !== 'session' || control.exempt !== acceptedControl.exempt)) {
     throw new Error('本单已受理的会话级控制原件尚不可核实。');
   }
   const legacyBaseline = options.previous?.baseline;
