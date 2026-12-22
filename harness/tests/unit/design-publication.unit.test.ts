@@ -92,6 +92,44 @@ function figureReady(document: string) {
     editor_sources: figures.map(({ resource, source }) => ({ resource, source })), view_paths: figures.map(figure => figure.view) };
 }
 
+/** The controlled reader uses the exact rendered sample originals, including their signed display bytes. */
+export function renderedFixtureReview(root: string, document: string, imageInputs: readonly { path: string; sha256: string }[] | undefined) {
+  const observations = figureNames.flatMap(name => {
+    const figure = figurePaths(document, name);
+    const steps = correctSteps[name];
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, figure.source), 'utf8')).steps, steps);
+    const svg = fs.readFileSync(path.join(root, figure.resource), 'utf8');
+    assert(svg.includes(`<title>${steps.join(' → ')}</title>`), figure.resource);
+    const size = /<svg[^>]* width="(\d+)" height="(\d+)"/.exec(svg);
+    assert(size);
+    const [width, height] = size.slice(1).map(Number);
+    const png = fs.readFileSync(path.join(root, figure.view));
+    assert(imageInputs?.some(ref => ref.path === figure.view && ref.sha256 === createHash('sha256').update(png).digest('hex')), figure.view);
+    assert.equal(png.readUInt32BE(16), width);
+    assert.equal(png.readUInt32BE(20), height);
+    assert.equal(png.toString('ascii', 37, 41), 'IDAT');
+    const pixels = zlib.inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+    const stride = 1 + width * 3;
+    const actualSvgPixels = Buffer.alloc(stride * height);
+    // This sample renderer emits only filled integer rectangles in its SVG and unfiltered RGB in its PNG.
+    // Comparing their actual display content catches a stale preview even if its dimensions remain the same.
+    const rectangles = [...svg.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="#([a-f0-9]{6})"\/>/g)];
+    assert(rectangles.length > steps.length);
+    for (const [, xRaw, yRaw, wRaw, hRaw, color] of rectangles) {
+      const [x, y, w, h] = [xRaw, yRaw, wRaw, hRaw].map(Number);
+      const rgb = Buffer.from(color, 'hex');
+      assert(x + w <= width && y + h <= height);
+      for (let row = y; row < y + h; row++) for (let column = x; column < x + w; column++) rgb.copy(actualSvgPixels, row * stride + 1 + column * 3);
+    }
+    assert(pixels.equals(actualSvgPixels), `${figure.view} must show the current formal figure`);
+    return [{ subject: figure.resource, basis: 'source' as const, evidence: [figure.resource, figure.source],
+      finding: `最终 SVG 步骤 ${steps.join(' → ')} 与独立 JSON 图源相符。` },
+    { subject: figure.resource, basis: 'display' as const, evidence: [figure.resource, figure.source, figure.view],
+      finding: `同版查看图中 ${steps.length} 个完整节点自上而下排列，向下连接的实际步骤是 ${steps.join(' → ')}；节点与白边完整。` }];
+  });
+  return { status: 'ready', findings: [], observations };
+}
+
 const figureBody = '# 已扣款待恢复\n\n原交易号查询后补写订单，禁止再次付款。\n\n![付款处理](figures/payment.svg)\n\n![异常恢复](figures/exception.svg)\n\n本地另有状态图。\n';
 
 async function withReviewStory(figures: boolean, archive: boolean, run: (fixture: {
@@ -136,6 +174,8 @@ function reviewOutcome(root: string, runtimeDir: string, role: string, number: n
   const output = typeof reply === 'string' ? reply : JSON.stringify(reply);
   const reportRef = relative(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
   const outcome = { started: true, ok: true, detail: '实际受控交回', invokeId, output, reportRef, providerSessionId: `${role}-native-${number}`,
+    ...(role === DESIGN_PUBLICATION_VERIFIER && guard.imageInputs?.length
+      ? { storyReviewAccess: { capability: 'unknown' as const, signedImages: [...guard.imageInputs], images: [] } } : {}),
     preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
   write(root, reportRef, JSON.stringify({ outcome }));
   return outcome;
@@ -799,6 +839,8 @@ const cases = [
   { name: 'Story 作者和读者承认整对象与唯一完整尾部业务 JSON 围栏', run: () => {
     const authorReady = { status: 'ready', document: 'doc/features/story/AR/story.md', resources: ['doc/features/story/AR/figure.svg'] };
     const readerReady = { status: 'ready', findings: [] };
+    const observed = { subject: authorReady.resources[0], basis: 'source', evidence: [authorReady.resources[0]],
+      finding: '最终 SVG 的已扣款状态仅连接查询原交易节点，未实看显示。' };
     const finding = { kind: 'counterexample', problem: '业务图示与实际依据矛盾。', evidence: ['doc/story.md'], close_condition: '核对并纠正实际图示。' };
     const needsOwner = { status: 'needs_owner', findings: [finding] };
     const fence = (value: unknown, language = 'json') => `\`\`\`${language}\n${JSON.stringify(value, null, 2)}\n\`\`\``;
@@ -806,6 +848,7 @@ const cases = [
     const readers = [
       { parse: storyReadyReply, value: authorReady },
       { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: readerReady },
+      { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: { ...readerReady, observations: [observed] } },
       { parse: (text: string) => parsePublicationVerdict(text, 'author'), value: needsOwner },
     ];
     for (const { parse, value } of readers) {
@@ -834,6 +877,9 @@ const cases = [
     assert.equal(parsePublicationVerdict(explained({ status: 'ready', findings: [finding] }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: ['needs_owner'], findings: [finding] }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: 'needs_owner', findings: [] }), 'author'), undefined);
+    const incomplete = parsePublicationVerdict(explained({ ...readerReady, observations: [observed, { ...observed, finding: '' }] }), 'verifier');
+    assert.equal(incomplete?.invalid_observations, true);
+    assert.deepEqual(incomplete?.observations, [observed], '保留已有效的单项交回；缺失项须由同独立方补齐');
   } },
   { name: 'Story 作者和读者承认说明后唯一独立末段 JSON，不猜取紧贴散文的对象', run: () => {
     const finding = { kind: 'counterexample', problem: '实际结果与依据矛盾。', evidence: ['doc/story.md'], close_condition: '核实实际成果。' };
@@ -1174,7 +1220,7 @@ const cases = [
       }, async (_instruction, guard) => {
         assert.equal(attempts, 5);
         assert.equal(state().draft.editor_sources.length, 3);
-        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] });
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, renderedFixtureReview(root, document, guard.imageInputs));
       });
       assert.equal(result.status, 'local', JSON.stringify(result));
       assert.equal(attempts, 5);
@@ -1277,7 +1323,12 @@ const cases = [
       assert.equal(attempts, 5);
       assert.equal(state().draft.resources.length, 4);
       assert(state().correction_progress, '收件合格时仍须等本单实际独审才清理纠错事实');
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] });
+      const observations = Array.from({ length: 4 }, (_, at) => {
+        const subject = `${figures}/part-${at + 1}.svg`;
+        assert.equal(fs.readFileSync(path.join(root, subject), 'utf8'), `<svg xmlns="http://www.w3.org/2000/svg"><text y="20">Part ${at + 1}</text></svg>`);
+        return { subject, basis: 'source', evidence: [subject], finding: `最终 SVG 实际文本为 Part ${at + 1}，对应正文第 ${at + 1} 个资源；未实看显示。` };
+      });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [], observations });
     });
     assert.equal(result.status, 'local', JSON.stringify(result));
     assert.equal(attempts, 5);
@@ -1311,7 +1362,7 @@ const cases = [
     assert.equal(readPublicationCompletion(request).complete, false);
     write(root, document, '# AC-1 最近使用状态可见。\n');
     assert.equal((await finish(async (_instruction, guard) => reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, ++attempts, guard, figureReady(document)),
-      async (_instruction, guard) => reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] }))).status, 'local');
+      async (_instruction, guard) => reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, renderedFixtureReview(root, document, guard.imageInputs)))).status, 'local');
     assert.equal(state().correction_progress, undefined);
   }) },
   ...(['duplicate', 'missing-target', 'undeclared-target', 'outside-source', 'absolute-source'] as const).map(variant => ({
@@ -1353,7 +1404,7 @@ const cases = [
         assert(fixable, '声明或权限不符的交回不得送独审');
         assert.equal(attempts, 2);
         reviewed++;
-        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviewed, guard, { status: 'ready', findings: [] });
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviewed, guard, renderedFixtureReview(root, document, guard.imageInputs));
       });
       if (fixable) {
         assert.equal(result.status, 'local', JSON.stringify(result));
@@ -1430,7 +1481,7 @@ const cases = [
         assert.equal(attempts, wrongAt + 1, '作者纠正实际分类前不能送独审');
         assert.deepEqual(actualHashes(), beforeCorrection);
         if (afterReview) assert(instruction.includes(reviewProblem));
-        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviews, guard, { status: 'ready', findings: [] });
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reviews, guard, renderedFixtureReview(root, document, guard.imageInputs));
       });
       if (fixable) {
         assert.equal(result.status, 'archived', JSON.stringify(result));
@@ -1657,7 +1708,8 @@ const cases = [
   ...(['source', 'derived'] as const).map(changed => ({ name: `独审实际错误图返同作者、修图复看正确版 ${changed}`, run: () => withReviewStory(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const payment = figurePaths(document, 'payment');
     let writes = 0, reads = 0;
-    let originalBody: Buffer | undefined, originalSource: Buffer | undefined;
+    let originalBody: Buffer | undefined, originalSource: Buffer | undefined, originalView: Buffer | undefined;
+    let acceptedObservations: ReturnType<typeof renderedFixtureReview>['observations'] | undefined;
     const author: PublicationExecutor = async (instruction, guard) => {
       writes++;
       if (writes === 1) {
@@ -1670,6 +1722,7 @@ const cases = [
         }
         originalBody = fs.readFileSync(path.join(root, document));
         originalSource = fs.readFileSync(path.join(root, payment.source));
+        originalView = fs.readFileSync(path.join(root, payment.view));
       } else {
         assert.match(instruction, /实际付款图再次付款/);
         if (changed === 'source') renderFigure(root, payment, correctSteps.payment);
@@ -1703,7 +1756,8 @@ const cases = [
       }
       assert.doesNotMatch(actualSvg, /PAY AGAIN/);
       assert.match(actualSvg, /WAIT FOR RECOVERY/);
-      const verdict = { status: 'ready', findings: [] };
+      const verdict = renderedFixtureReview(root, document, guard.imageInputs);
+      acceptedObservations = verdict.observations;
       const outcome = reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard,
         `实际复验已完成，图义与当前依据一致。\n\n${changed === 'source' ? `\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\`` : JSON.stringify(verdict)}`);
       assert(reusablePublicationHandback(outcome, { ...guard, pre: outcome.postSnapshot }));
@@ -1713,26 +1767,40 @@ const cases = [
     assert.equal(result.status, 'archived', JSON.stringify(result));
     assert.equal(writes, 2); assert.equal(reads, 2);
     assert.equal(state().review.verdict.status, 'ready');
+    assert.deepEqual(state().review.verdict.observations, acceptedObservations);
     assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
     if (changed === 'source') assert(!fs.readFileSync(path.join(root, payment.source)).equals(originalSource!));
     write(root, `${path.posix.dirname(payment.source)}/unrelated-cache.json`, '{}');
     assert.equal((await finish(async () => assert.fail('无关缓存不写稿'), async () => assert.fail('无关缓存不审稿'))).status, 'archived');
     assert.equal(readPublicationCompletion(request).complete, true);
+    const currentView = fs.readFileSync(path.join(root, payment.view));
+    assert(!currentView.equals(originalView!));
+    fs.writeFileSync(path.join(root, payment.view), originalView!);
+    assert.equal(readPublicationCompletion(request).complete, false, '旧同名查看件不能作为实际通过版本继续签收');
+    assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+    fs.writeFileSync(path.join(root, payment.view), currentView);
+    assert.equal((await finish(async () => assert.fail('同版查看原件恢复无需写稿'), async () => assert.fail('原已审同版查看件恢复无需重复审读'))).status, 'archived');
+    assert.equal(readPublicationCompletion(request).complete, true);
+    assert.equal(reads, 2); assert.equal(writes, 2);
   }) })),
   ...([false, true] as const).map(mixed => ({ name: `独审${mixed ? '混合反例与' : '纯'}缺证等待，补证继续独立方不重复退稿`, run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     let writes = 0, reads = 0;
     const gap = { kind: 'missing_evidence', problem: '尚缺实际观察证据。', evidence: [source], close_condition: '独立方取得实际可读的事实原件。' };
+    const evidence = 'src/recovery-observation.json';
     const contradiction = { kind: 'counterexample', problem: '稿件省略业务结果。', evidence: [document, source], close_condition: '正文按实际来源写明业务结果。' };
     const author: PublicationExecutor = async (_instruction, guard) => {
       writes++;
       write(root, document, mixed && writes === 1 ? '# 标题稿\n' : '# 实际业务结果\n\n按来源说明钱包入口和可观察结果。\n');
       return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, writes, guard, { status: 'ready' });
     };
-    const verifier: PublicationExecutor = async (_instruction, guard) => {
+    const verifier: PublicationExecutor = async (instruction, guard) => {
       reads++;
       assert(!fs.existsSync(ticket));
       if (mixed && reads === 1) return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'needs_owner', findings: [contradiction, gap] });
       if (reads === (mixed ? 2 : 1)) return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'waiting', findings: [gap] });
+      assert(instruction.includes(evidence));
+      assert(guard.resolution.immutableInputPaths?.includes(evidence));
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, evidence), 'utf8')), { visible: '钱包入口', inspected: true });
       return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, reads, guard, { status: 'ready', findings: [] });
     };
     const paused = await finish(author, verifier);
@@ -1742,7 +1810,14 @@ const cases = [
     assert.equal(readPublicationFeedback(request), undefined);
     assert.equal(writes, mixed ? 2 : 1);
     assert.equal(readPublicationCompletion(request).complete, false);
-    const completed = await finish(async () => assert.fail('纯缺证不得退回已可用正文的作者'), verifier);
+    const noAuthor: PublicationExecutor = async () => assert.fail('纯缺证不得退回已可用正文的作者');
+    const suspendedReads = reads;
+    assert.equal((await finish(noAuthor, verifier)).status, 'waiting');
+    assert.equal(reads, suspendedReads, '无新事实，重复办理不能消耗独立审读');
+    assert(!fs.existsSync(ticket));
+    write(root, evidence, JSON.stringify({ visible: '钱包入口', inspected: true }));
+    const completed = await finish(noAuthor, verifier, { feedback_invoke_id: paused.feedback_invoke_id!,
+      explanation: '已取得本次当前入口的实际观察记录，独立读者须核对后判定。', evidence_refs: [evidence] });
     assert.equal(completed.status, 'archived', JSON.stringify(completed));
     assert.equal(writes, mixed ? 2 : 1);
     assert.equal(reads, mixed ? 3 : 2);

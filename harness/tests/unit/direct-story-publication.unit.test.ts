@@ -309,6 +309,7 @@ return {exitCode:0,stdout,stderr:'',command:plan.label,completion_observed:true,
     }) },
     { name: '直接审读拒绝作者会话冒充、实际只读越界及纯缺证，保持已有稿件不重复作者', run: () => withFixture(async f => {
       const missing = { kind: 'missing_evidence', problem: '本单实际查看材料不可读。', evidence: [f.document], close_condition: '取得必要原件再读。' };
+      const observed = 'src/reviewed-observation.json';
       let writer = 0, reader = 0;
       Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
         options.beforeSpawn?.();
@@ -325,7 +326,13 @@ return {exitCode:0,stdout,stderr:'',command:plan.label,completion_observed:true,
           write(f.root, 'outside-reader-write.txt', 'unauthorized');
           return nativeResult(plan, options, 'separate-reader-session', { status: 'ready', findings: [] });
         }
-        return nativeResult(plan, options, 'separate-reader-session', { status: 'waiting', findings: [missing] });
+        if (reader === 3) return nativeResult(plan, options, 'separate-reader-session', { status: 'waiting', findings: [missing] });
+        assert.equal(reader, 4);
+        const issued = signed(options);
+        assert(issued.write_boundary?.immutableInputPaths?.includes(observed));
+        assert(issued.context.instruction?.includes(observed));
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, observed), 'utf8')), { text: '新提示内容。', visible: true });
+        return nativeResult(plan, options, 'separate-reader-session', { status: 'ready', findings: [] });
       } });
       for (let attempt = 0; attempt < 2; attempt++) {
         const refused = await deliverDirectDesignPublication(f.request, f.argv);
@@ -339,6 +346,13 @@ return {exitCode:0,stdout,stderr:'',command:plan.label,completion_observed:true,
       assert.deepEqual(waiting.findings, [missing]);
       assert.equal(writer, 1);
       assert.notEqual(f.state().review?.verdict.status, 'ready');
+      assert.equal((await deliverDirectDesignPublication(f.request, f.argv)).status, 'waiting');
+      assert.equal(reader, 3, 'same missing original does not redispatch an independent reader');
+      write(f.root, observed, JSON.stringify({ text: '新提示内容。', visible: true }));
+      const completed = await deliverDirectDesignPublication({ ...f.request, publicationResponse: { feedback_invoke_id: waiting.feedback_invoke_id!,
+        explanation: '已取得当前提示的实际查看记录，请核对后续办。', evidence_refs: [observed] } }, f.argv);
+      assert.equal(completed.status, 'local', JSON.stringify(completed));
+      assert.equal(writer, 1); assert.equal(reader, 4);
     }) },
     { name: '直接半稿原 SID 无法恢复时，以同一授权和实际响应重建同角色上下文并自动续办', run: () => withFixture(async f => {
       const finding = { kind: 'counterexample', problem: '当前真实接口语义需原负责人确认。', evidence: [target], close_condition: '获可查说明。' };

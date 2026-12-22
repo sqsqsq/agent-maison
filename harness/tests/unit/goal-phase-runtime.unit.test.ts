@@ -29,12 +29,27 @@ import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter
 import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
 import { putPlugin } from './extension-test-fixture';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
+import { storyReviewProjection } from '../../scripts/utils/story-review-observations';
+import type { StoryDraft } from '../../scripts/utils/story-publication-artifacts';
+import { stableStringify } from '../../scripts/utils/evidence-bytes';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 interface Case { name: string; run: () => void | Promise<void> }
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+/** These transport-only fixtures still issue the same structured review material as the real role. */
+function storyTransportReviewMaterial(root: string, instruction: string, requirement: string, authorInvocation?: string) {
+  const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const document = { path: 'story.md', sha256: digest(fs.readFileSync(path.join(root, 'story.md'))) };
+  const reviewKnowledge = 'story-review.md';
+  const draft: StoryDraft = { basis: digest(requirement), document, resources: [], editor_sources: [], view_paths: [],
+    ...(authorInvocation ? { author_invocation: authorInvocation } : {}) };
+  const projection = storyReviewProjection(root, draft, { userMessages: [{ id: 'fixture-original', text: requirement }], knowledgePath: reviewKnowledge });
+  const scope_sha256 = digest(stableStringify({ draft, projection, knowledge_sha256: digest(fs.readFileSync(path.join(root, reviewKnowledge))) }));
+  return [instruction, { story_review: { scope_sha256, draft, sources: [document.path], review_knowledge: reviewKnowledge, views: [], projection } }];
 }
 
 function context(overrides: Partial<WorkUnitExecutionContext> = {}): WorkUnitExecutionContext {
@@ -1254,6 +1269,7 @@ const cases: Case[] = [                      {
         let owner: WorkUnitExecutionContext['owner'] | undefined;
         try {
           fs.writeFileSync(path.join(root, 'story.md'), '# Story\n');
+          fs.writeFileSync(path.join(root, 'story-review.md'), 'Inspect the actual current Story against the original requirement.');
           createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
           const control = ensureRunControl(runDir, manifest.run_id);
           const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'story-test' });
@@ -1281,18 +1297,21 @@ const cases: Case[] = [                      {
             return { phase: ctx.phase, status: 'passed', exitCode: 0, stdout: raw, stderr: '', command: 'controlled native final',
               provider_session_id: sid, completion_observed: true, readonly_enforced: verifier };
           } } });
-          const invoke = async (verifier: boolean) => {
+          const invoke = async (verifier: boolean, authorInvocation?: string) => {
             const label = verifier ? 'design-publication-verifier' : 'design-publication-author';
             const instruction = 'Current Story and original business inputs.';
+            const inputs = ['story.md', ...(verifier ? ['story-review.md'] : [])];
             const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [],
-              diagnostics: [], unresolvedSourcePhases: [], protectedRoots: ['story.md'], immutableInputPaths: ['story.md'],
+              diagnostics: [], unresolvedSourcePhases: [], protectedRoots: inputs, immutableInputPaths: inputs,
               executionRole: verifier ? 'verifier' : 'author', domains: [] };
-            const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: ['story.md'] };
-            const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: [instruction] };
+            const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: inputs };
+            const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: verifier
+              ? storyTransportReviewMaterial(root, instruction, manifest.requirement!, authorInvocation) : [instruction] };
             const result = await runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, verifier ? 'questioning' : 'author', instruction, guard, emit, true, undefined, label);
             if (!attended) return result;
             assert(result.handoff && issued, 'the attended role has a genuine signed request');
             const original = issued;
+            assert(stableStringify(original.request.context.workInput?.material.segments) === stableStringify(guard.material), 'the handback is associated with the actual signed role material');
             recordNative(original, verifier);
             acceptSessionExecution({ runDir, issued: original, report: { phase: label, status: 'passed', details: detail }, emit });
             return runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, verifier ? 'questioning' : 'author', instruction,
@@ -1300,7 +1319,7 @@ const cases: Case[] = [                      {
           };
           const author = await invoke(false);
           assert(author.ok && author.output === detail, JSON.stringify(author));
-          const reader = await invoke(true);
+          const reader = await invoke(true, author.invokeId);
           assert(!reader.ok && reader.detail.includes('实际使用了原作者会话'), JSON.stringify(reader));
         } finally {
           if (owner) releaseRunOwner(runDir, owner);
@@ -1331,6 +1350,7 @@ const cases: Case[] = [                      {
           requirement: 'Read the current Story.', initial_design: { completion_target: 'feature', requested_results: ['Story'], requested_phases: [] } }, { projectRoot: root });
         runDir = path.resolve(root, manifest.report_dir);
         fs.writeFileSync(path.join(root, 'story.md'), '# Actual Story\n');
+        fs.writeFileSync(path.join(root, 'story-review.md'), 'Inspect the actual current Story against the original requirement.');
         createGoalRun({ projectRoot: root, frameworkRoot, manifest, chain: [] });
         const control = ensureRunControl(runDir, manifest.run_id);
         const acquired = casAcquireRunOwner(runDir, manifest.run_id, control.current_epoch, { kind: 'session', owner_id: 'dsh-story-test' });
@@ -1339,16 +1359,18 @@ const cases: Case[] = [                      {
         const emit = (event: Record<string, unknown>) => fs.appendFileSync(path.join(runDir!, 'events.jsonl'), JSON.stringify({
           ts: new Date().toISOString(), run_id: manifest.run_id, owner_id: owner!.owner_id, owner_epoch: owner!.epoch, ...event }) + '\n');
         const instruction = 'Read current original Story.';
+        const inputs = ['story.md', 'story-review.md'];
         const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
-          protectedRoots: ['story.md'], immutableInputPaths: ['story.md'], executionRole: 'verifier', domains: [] };
-        const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: ['story.md'] };
-        const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: [instruction] };
+          protectedRoots: inputs, immutableInputPaths: inputs, executionRole: 'verifier', domains: [] };
+        const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: inputs };
+        const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: storyTransportReviewMaterial(root, instruction, manifest.requirement!) };
         const detail = 'provider_authorization_unsupported: DSH 受管执行只读独审配置存在未获准组件 id=fixture-tool；核正配置后继续；未启动模型请求';
         let issued: IssuedSessionExecution | undefined;
         const runtime = new GoalPhaseRuntime({ sessionHandoff: { onRequest: request => { issued = request; } } });
         const invoke = (accepted?: string) => runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, 'questioning', instruction, guard, emit, true, accepted, 'design-publication-verifier');
         const handoff = await invoke();
         assert(handoff.handoff && issued?.request.context.authority?.managed_execution_only, 'Story reader must retain the signed managed contract');
+        assert(stableStringify(issued.request.context.workInput?.material.segments) === stableStringify(guard.material), 'preflight belongs to the actual signed review scope');
         assert(issued.request.context.adapterModel !== adapterModelBinding(manifest.adapter_model_pin), 'fixture requires the independently authorized model');
         let calls = 0;
         Object.assign(native, { invokeAgentHeadless: async (_plan: HeadlessInvokePlan, _cwd: string, callOptions: import('../../scripts/utils/agent-invoke').AgentInvokeOptions) => {

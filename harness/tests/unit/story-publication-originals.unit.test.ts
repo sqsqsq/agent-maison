@@ -64,6 +64,16 @@ export function png(red: number) {
     chunk('IDAT', deflateSync(Buffer.from([0, red, 0, 0]))), chunk('IEND', Buffer.alloc(0))]);
 }
 
+/** Existing receipt fixtures use a real single-pixel RGB marker, not a business-flow depiction. */
+export function signedFixturePixelObservation(root: string, issued: SessionExecutionRequest, subject: string, red: number) {
+  const bytes = fs.readFileSync(path.join(root, subject));
+  assert.deepEqual(bytes, png(red));
+  assert(issued.write_boundary?.immutableInputPaths?.includes(subject));
+  assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === subject && ref.sha256 === hash(bytes)), subject);
+  return { subject, basis: 'display' as const, evidence: [subject],
+    finding: `同版正式图片实际显示一枚 RGB(${red}, 0, 0) 颜色标记，尺寸 1×1；已核对当前附件对象和像素，此测试夹具不包含业务流程文字或箭头。` };
+}
+
 // Reuse the actual sample's openable, larger-than-256-KiB Word artifacts.
 function word(version: string) {
   return fs.readFileSync(path.join(frameworkRoot, 'extensions', plugin, 'fixtures',
@@ -231,7 +241,7 @@ export function nativeResult(plan: HeadlessInvokePlan, options: AgentInvokeOptio
   return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, readonly_enforced: options.readonlyInvocation === true, provider_session_id: sid };
 }
 
-function directModels(f: Fixture, author: (issued: SessionExecutionRequest, options: AgentInvokeOptions) => void | Promise<void>, reader: (issued: SessionExecutionRequest) => void) {
+function directModels(f: Fixture, author: (issued: SessionExecutionRequest, options: AgentInvokeOptions) => void | Promise<void>, reader: (issued: SessionExecutionRequest) => void | object) {
   const calls = { author: 0, reader: 0 };
   Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
     const ref = JSON.parse(options.extraEnv?.MAISON_MANAGED_WRITE_REQUEST ?? '{}');
@@ -242,8 +252,8 @@ function directModels(f: Fixture, author: (issued: SessionExecutionRequest, opti
       assert.equal(issued.write_boundary?.executionRole, 'verifier');
       assert.deepEqual(issued.write_boundary?.domains, []);
       assert.equal(options.readonlyInvocation, true);
-      reader(issued);
-      return nativeResult(plan, options, 'originals-reader', { status: 'ready', findings: [] });
+      const review = reader(issued);
+      return nativeResult(plan, options, 'originals-reader', review ?? { status: 'ready', findings: [] });
     }
     calls.author++;
     await author(issued, options);
@@ -396,6 +406,7 @@ export function runAll() {
         assertSigned(f, issued, namedImage);
         assertSigned(f, issued, storyOutputImage);
         assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === storyOutputImage && ref.sha256 === hash(bytes)));
+        return { status: 'ready', findings: [], observations: [signedFixturePixelObservation(f.root, issued, storyOutputImage, 170)] };
       });
       const first = await controlled.deliver();
       assert.equal(first.status, 'local', JSON.stringify(first));

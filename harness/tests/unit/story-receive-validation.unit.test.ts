@@ -20,7 +20,8 @@ import { readSessionExecution, type SessionExecutionRequest } from '../../script
 import { runRuntimeTestChild } from '../utils/runtime-test-control';
 import { testCliArgs } from '../utils/test-cli-args';
 import { runUnitCasesAsync } from '../utils/unit-cases';
-import { withFixture, write, png, nativeResult, goalSession, type Fixture } from './story-publication-originals.unit.test';
+import { withFixture, write, png, nativeResult, goalSession, signedFixturePixelObservation, type Fixture } from './story-publication-originals.unit.test';
+import { renderedFixtureReview } from './design-publication.unit.test';
 
 const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
 const authorSid = 'receive-author';
@@ -238,9 +239,10 @@ export function runAll() {
           lastTarget = target;
           write(f.root, f.document, brokenBody(target, title));
           return ready;
-        }, () => {
+        }, issued => {
           assert(recover);
-          return accepted;
+          const subject = path.posix.join(path.posix.dirname(f.document), lastTarget);
+          return { ...accepted, observations: [signedFixturePixelObservation(f.root, issued, subject, 150)] };
         });
         const stopped = await controlled.deliver();
         assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
@@ -380,7 +382,7 @@ export function runAll() {
           assert.deepEqual(draft.resources.map((item: { path: string }) => item.path), targets.map(actual).sort());
           assert(body(f).includes(`[合法参考原件](${link})`));
           assert(!body(f).includes(forbiddenImage));
-          return accepted;
+          return { ...accepted, observations: targets.map((target, index) => signedFixturePixelObservation(f.root, issued, actual(target), 72 + index)) };
         });
         const completed = await controlled.deliver();
         assert.equal(completed.status, 'local', JSON.stringify(completed));
@@ -566,7 +568,7 @@ export function runAll() {
             assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === file)?.sha256, hashFile(f, file));
           }
           for (const file of views) assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === file));
-          return accepted;
+          return renderedFixtureReview(f.root, f.document, issued.context.workInput?.material.imageInputs);
         });
         const delivered = await controlled.deliver();
         assert.equal(delivered.status, 'local', JSON.stringify(delivered));
@@ -606,11 +608,11 @@ export function runAll() {
             write(f.root, imagePath(f), png(130));
           }
           return ready;
-        }, () => {
+        }, issued => {
           assert.equal(controlled.calls.author, rebuild ? 3 : 2);
           assert.equal(body(f), badStory);
           assert(fs.existsSync(path.join(f.root, imagePath(f))));
-          return accepted;
+          return { ...accepted, observations: [signedFixturePixelObservation(f.root, issued, imagePath(f), 130)] };
         });
         const result = await continueDirect(controlled);
         assert.equal(result.status, 'local', JSON.stringify(result));
@@ -633,10 +635,10 @@ export function runAll() {
           }
           assert(call <= 3, 'unchanged rejected draft must not cause an unbounded author loop');
           return ready;
-        }, () => {
+        }, issued => {
           assert.equal(controlled.calls.author, 3);
           assert(fs.existsSync(path.join(f.root, imagePath(f))));
-          return accepted;
+          return { ...accepted, observations: [signedFixturePixelObservation(f.root, issued, imagePath(f), 150)] };
         });
         const stopped = await continueDirect(controlled);
         assert.equal(stopped.status, 'waiting', JSON.stringify(stopped));
@@ -712,7 +714,11 @@ export function runAll() {
           write(f.root, imagePath(f), png(70));
           write(f.root, f.document, badStory + '\n![补充图](figures/extra.png)\nAC-1 最近使用状态。\n');
         });
-        next = await submit(next, verifier, accepted, issued => {
+        const signedReader = readSessionExecution(path.resolve(f.root, manifest.report_dir), (next.request as { path: string }).path)?.request;
+        assert(signedReader);
+        const observed = { ...accepted, observations: [signedFixturePixelObservation(f.root, signedReader, imagePath(f), 70),
+          signedFixturePixelObservation(f.root, signedReader, additionalFigure, 60)] };
+        next = await submit(next, verifier, observed, issued => {
           assert.equal(issued.context.provider_session_id, undefined);
           assert.equal(issued.write_boundary?.executionRole, 'verifier');
           assert.deepEqual(issued.write_boundary?.domains, []);
@@ -796,7 +802,8 @@ export function runAll() {
           }
           assert.equal(actual, svg(correct));
           assert(body(f).includes(marker));
-          return accepted;
+          return { ...accepted, observations: [{ subject: diagram, basis: 'source', evidence: [diagram, recoverySource],
+            finding: '当前最终 SVG 从已扣款待恢复左节点以实际连线通向查询原交易右节点；与源文不得再次付款一致，未实看显示布局。' }] };
         });
         const result = await continueDirect(controlled);
         assert.equal(result.status, 'local', JSON.stringify(result));
