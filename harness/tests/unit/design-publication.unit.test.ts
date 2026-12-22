@@ -2631,6 +2631,44 @@ const cases = [
       } finally { Object.assign(construction, { runWorkUnitConstruction: real }); }
     }, { scopedSource: true });
   } },
+  ...(['only', 'excluded'] as const).map(last => ({
+    name: `原请求后续三条真实改选即使末次重复原文也按最新单文件裁决签发 ${last}`,
+    run: () => withManagedCompact('完成设计和开发。不要改 src/value.js。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, run }) => {
+      const runDir = path.resolve(root, manifest.report_dir);
+      const first = await run();
+      assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
+      const requestPath = (first.request as { path: string }).path;
+      const issued = readSessionExecution(runDir, requestPath)!;
+      assert.equal(issued.request.context.phase, 'work-unit-author');
+      assert.equal(workUnitWriteDisposition(issued.request.write_boundary!, 'src/value.js'), 'denied');
+      const native = path.join(root, '.claude-fixture', 'projects', 'test', `${sessionId}.jsonl`);
+      const origin = JSON.parse(fs.readFileSync(native, 'utf8'));
+      const other = last === 'only' ? 'excluded' : 'only';
+      const messages = [last, other, last].map((role, index) => ({ ...origin, uuid: `later-file-correction-${index}`,
+        timestamp: `2026-11-11T12:0${index + 1}:00Z`, message: { role: 'user',
+          content: `更正原请求 ${origin.uuid}。${role === 'only' ? '只改 src/value.js。参考 src/title.ts。' : '不要改 src/value.js。'}` } }));
+      for (const message of messages) fs.appendFileSync(native, JSON.stringify(message) + '\n');
+      const userId = messages.at(-1)!.uuid;
+      const details = JSON.stringify({ deliver: false });
+      write(runDir, path.posix.join(path.posix.dirname(issued.reference.path), 'agent-events.jsonl'),
+        JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fixture-scope-author' }) + '\n'
+        + JSON.stringify({ type: 'result', subtype: 'success', session_id: 'fixture-scope-author', result: details }) + '\n');
+      fs.appendFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({ type: 'agent_process_settled', phase: 'work-unit-author',
+        invoke_id: issued.request.invoke_id, completion_observed: true, exit_code: 0 }) + '\n');
+      const handback = await run({ requestPath, report: { status: 'passed', phase: 'work-unit-author', details }, sessionRef: `${native}#${userId}` });
+      let next = handback.type === 'phase_execute_request' ? handback : await run({ sessionRef: `${native}#${userId}` });
+      if (next.type === 'phase_execute_request' && readSessionExecution(runDir, (next.request as { path: string }).path)?.request.context.phase === DESIGN_COMPARISON_PHASE) next = await run();
+      const accepted = readInitialDesignSource(root, frameworkRoot, manifest)?.intake?.user_messages?.filter(message => messages.some(item => item.uuid === message.id));
+      assert.deepEqual(accepted?.map(message => message.id), messages.map(message => message.uuid));
+      assert.equal(accepted?.[0].text, accepted?.[2].text);
+      assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+      const signed = readSessionExecution(runDir, (next.request as { path: string }).path)!.request;
+      if (last === 'only') assert.equal(signed.context.phase, 'work-unit-author');
+      assert.equal(workUnitWriteDisposition(signed.write_boundary!, 'src/value.js'), last === 'only' ? 'allowed' : 'denied',
+        'the latest accepted file-specific correction controls the next real signature');
+      assert.equal(workUnitWriteDisposition(signed.write_boundary!, 'src/title.ts'), 'denied');
+    }, { scopedSource: true }),
+  })),
   { name: 'negative paths in a native request leave other product files writable and positive only paths still limit the author', run: async () => {
     for (const limited of [false, true]) await withManagedCompact(`完成设计和开发。不要改 src/value.js。${limited ? '只改 src/title.ts。' : ''}`,
       async ({ root, manifest, run }) => {

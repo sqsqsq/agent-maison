@@ -105,7 +105,7 @@ import { type FeaturePhase, type GoalRunStatus, type HarnessVerdict } from './ut
 import { stableStringify } from './utils/evidence-bytes';
 import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './utils/change-unit-path';
 import { blueprintRefAddress } from './utils/change-unit-model';
-import { deliveryToolExclusions, isProductTarget, namedRequestPaths, readInstalledVerificationTarget, readBuiltCandidateInstallationGrant } from './utils/request-intake';
+import { deliveryToolExclusions, isProductTarget, namedRequestPaths, requestWritePaths, readInstalledVerificationTarget, readBuiltCandidateInstallationGrant } from './utils/request-intake';
 import { phaseRequiresDevice } from './utils/phase-device-requirement';
 import type { ToolSubject } from './utils/work-unit-tools';
 import { readRequestExecutionInputs, requestBuildInputRoots } from './utils/request-execution-inputs';
@@ -243,10 +243,10 @@ function workUnitControlPaths(projectRoot: string): string[] {
     ...agentInstructionFiles, ...(configuredBundle ? [configuredBundle] : [])];
 }
 
-function authorRequestPaths(projectRoot: string, text: string) {
-  const named = [...namedRequestPaths(projectRoot, text)];
-  return { excluded: named.filter(([, item]) => item.write === 'excluded').map(([file]) => file),
-    only: named.filter(([, item]) => item.write === 'only').map(([file]) => file) };
+function authorRequestPaths(projectRoot: string, text: string | readonly { text: string }[]) {
+  const named = [...requestWritePaths(projectRoot, typeof text === 'string' ? [{ text }] : text)];
+  return { excluded: named.filter(([, write]) => write === 'excluded').map(([file]) => file),
+    only: named.filter(([, write]) => write === 'only').map(([file]) => file) };
 }
 
 interface BacktrackProcessLocations {
@@ -3477,8 +3477,9 @@ ${handback}` : instruction,
           try { boundBlueprint = initialDesignRevisionBound(projectRoot, manifest.feature, asRecord(YAML.parse(beforeBlueprint))?.revision); }
           catch (error) { if (!(error instanceof YAML.YAMLParseError)) throw error; }
         }
-        const userPaths = authorRequestPaths(projectRoot, (observed.request?.prepared.intake?.user_messages ?? []).map(message => message.text)
-          .concat(manifest.requirement ?? '').join('\n'));
+        const intake = observed.request?.prepared.intake;
+        const userPaths = authorRequestPaths(projectRoot, [{ text: manifest.requirement ?? '' },
+          ...(intake?.user_control_verified !== false ? intake?.user_messages ?? [] : [])]);
         let originalFiles = (manifest.requirement_source_files ?? []).map(file => file.split('#', 1)[0]);
         try { originalFiles = [...new Set([...originalFiles, ...requestSourceFiles(projectRoot, independentRequestSources(projectRoot, manifest))])]; }
         catch { /* Explicitly recorded sources still remain protected if broader intake cannot currently be read. */ }
@@ -4215,10 +4216,15 @@ ${handback}` : instruction,
     const userTexts = sources?.flatMap(source => !source.continuation && source.text ? [source.text] : []);
     const userText = userTexts?.join('\n') ?? (original ?? manifest).requirement ?? '';
     const userPaths = authorRequestPaths(projectRoot, userText);
-    const subsequentTexts = [...new Set([...(sources ?? []).flatMap(item => item.continuation && item.text ? [item.text] : []),
-      ...(request?.intake?.user_control_verified !== false ? request?.intake?.user_messages?.filter(message => message.id !== request?.intake?.user.id).map(message => message.text) ?? [] : [])])];
+    const acceptedMessages = request?.intake?.user_control_verified !== false
+      ? request?.intake?.user_messages?.filter(message => message.id !== request?.intake?.user.id) ?? [] : [];
+    const acceptedRefs = new Set(acceptedMessages.map(message => `native:${request!.intake!.session_id}#${message.id}`));
+    const historicalContinuations = (sources ?? []).flatMap(item => item.continuation && item.text && !acceptedRefs.has(item.source_ref) ? [item.text] : []);
+    // Merge the same actual user message across sources by its identity. A later user message
+    // can repeat the earlier wording to change a file restriction back.
+    const subsequentTexts = [...historicalContinuations, ...acceptedMessages.map(message => message.text)];
     const subsequentPaths = subsequentTexts.map(text => authorRequestPaths(projectRoot, text));
-    userPaths.excluded.push(...subsequentPaths.flatMap(item => item.excluded));
+    userPaths.excluded = authorRequestPaths(projectRoot, [userText, ...subsequentTexts].map(text => ({ text }))).excluded;
     // A verification-only queue can belong to a delivery whose implementation is already satisfied or temporarily blocked.
     const completionPhases = scope ? executionCompletionPhases(scope) : phases;
     const verifyOnly = combination || (completionPhases.length > 0

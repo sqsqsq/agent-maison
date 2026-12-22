@@ -381,6 +381,53 @@ export function runAll() {
       } }, { reply: { results: [satisfied(0), satisfied(1)] } }]);
     },
   }, {
+    name: 'ordinary knowledge recheck covers a new locally judged UT receipt across the original promises without repeating execution',
+    async run() {
+      let room: Parameters<Parameters<typeof exercise>[0]>[0];
+      let original: string;
+      let candidate: string | undefined;
+      const contrary = (number: number) => ({ expectation: number, status: 'counterexample', actual: 'Observed wrong page',
+        evidence: [original + '#/observation/actual'], author_action: true });
+      await exercise(async currentRoom => {
+        room = currentRoom;
+        const outcome = await room.run();
+        assert.equal(outcome.status, 'handoff', outcome.detail);
+        const verifier = room.calls.filter(call => call.label === 'work-unit-verifier');
+        assert.deepEqual(verifier.map(call => call.material.expectation_numbers), [[0, 1], [0], [0], [0, 1]]);
+        assert.equal(utOriginal(verifier[2].material, alternateUtFile), utOriginal(verifier[3].material, alternateUtFile));
+        assert.equal(room.events().filter(event => event.type === 'harness_start').length, 1);
+        assert.equal(room.current()?.candidateSha256, candidate);
+        assert.deepEqual(room.current()?.workUnitResults.map(result => result.status), ['counterexample', 'counterexample']);
+        assert.equal(room.current()?.completionEligible, false);
+        assert.match(room.calls.at(-1)!.prompt, /Observed wrong page/);
+      }, [
+        { reply: { verify: 'all' } }, { reply: { results: [satisfied(0), satisfied(1)] } },
+        { reply: { verify: [0] } }, { reply: utSelection(alternateUtFile) },
+        { reply: material => {
+          original = utOriginal(material, alternateUtFile);
+          return { results: [contrary(0)] };
+        } },
+        { reply: () => {
+          candidate = room.current()?.candidateSha256;
+          assert.equal(room.current()?.workUnitResults[0].status, 'counterexample');
+          putPlugin(room.root, 'new-engineering-knowledge', { declaration: { bindings: {
+            rule: { at: 'feature.before_phase_work@1', kind: 'knowledge', phase: 'coding', ref: 'rule.md', enabled_by_default: true },
+          } }, files: { 'rule.md': 'Confirm the actual page both operations will reach.' } });
+          const stale = room.current()!;
+          assert.equal(stale.candidateSha256, candidate);
+          assert.equal(stale.knowledgeRecheckNeeded, true);
+          assert.equal(stale.workUnitResults[0].status, 'counterexample', 'knowledge changes do not erase the actual previous counterexample');
+          return { deliver: true };
+        } },
+        { reply: material => {
+          assert.equal(utOriginal(material, alternateUtFile), original);
+          assert(readSignedExtensionVerifierKnowledge([material])?.bindings.some(item => item.id === 'rule' && item.selected));
+          return { results: [contrary(0), contrary(1)] };
+        } },
+        { reply: { deliver: false }, handoff: true },
+      ], false, false, true, false, [], false, undefined, {}, true);
+    },
+  }, {
     name: 'a resumed partial check returns a grounded satisfaction and rejects cross-scope rows before final coverage',
     run: () => exercise(async ({ run, current, calls, events }) => {
       assert.equal((await run()).status, 'handoff');
