@@ -360,12 +360,22 @@ async function exerciseMultipleUnits(consumerTesting: boolean) {
     assert.deepEqual(readIndependentDesignComparison(root, manifest)?.ownership, expectedOwners);
     const terminal = history(parent).trim().split('\n').map(line => JSON.parse(line)).filter(event => event.type === 'run_end').at(-1);
     assert.equal(terminal?.status, 'COMPLETED');
-    assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(loadCanonicalComponentClosure(root, feature).closure.verdict));
-    checkRoot(true);
+    const currentClosure = loadCanonicalComponentClosure(root, feature);
+    assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(currentClosure.closure.verdict));
+    // The normal runtime has already produced the final current-state projection in this call. Check that original
+    // instead of evaluating the unchanged CU/assembly evidence a second time in the test.
+    const report = read(root, path.join(parent.dir, 'goal-report.json'));
+    const delivered = JSON.parse(report) as { run_id: string; status: string; complete: boolean; current_disposition: WorkUnitCompletion };
+    assert.equal(delivered.run_id, rootRun);
+    assert.equal(delivered.status, 'COMPLETED');
+    assert.equal(delivered.complete, true);
+    assert.equal(delivered.current_disposition.completionEligible, true, delivered.current_disposition.reasons.join('\n'));
+    assert.equal(delivered.current_disposition.candidateSha256, candidates.get(rootRun));
+    assert.deepEqual(delivered.current_disposition.workUnitResults.map(result => [result.expectation_number, result.status]),
+      [[0, 'satisfied'], [1, 'satisfied'], [2, 'satisfied']]);
     if (!consumerTesting) {
       const sealedHistories = new Map(all.map(unit => [unit.runId, history(unit)]));
-      const report = read(root, path.join(parent.dir, 'goal-report.json'));
-      const closed = loadCanonicalComponentClosure(root, feature).artifactSha256;
+      const closed = currentClosure.artifactSha256;
       const count = calls.length;
       setBinding(root, guide, true);
       const now = projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest });
@@ -559,11 +569,11 @@ async function knowledgeChangesAtPublicationCloseout() {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: 'M4 optional UT knowledge changed during actual Story closeout is rechecked before the original single-result Goal seals',
+      run: knowledgeChangesAtPublicationCloseout },
     { name: 'M4 completed consumer and parent recheck newly enabled relevant knowledge on their original candidates without reopening its sibling',
       run: () => exerciseMultipleUnits(true) },
     { name: 'M4 parent-only knowledge changes invalidate current combination, retain both valid CUs, and never reopen a sealed request',
       run: () => exerciseMultipleUnits(false) },
-    { name: 'M4 optional UT knowledge changed during actual Story closeout is rechecked before the original single-result Goal seals',
-      run: knowledgeChangesAtPublicationCloseout },
   ]);
 }
