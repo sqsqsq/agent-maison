@@ -7,19 +7,19 @@ overview: >-
 todos:
   - id: status-read
     content: 复用正式只读判定，分开投影当前独审有效性、历史判词、出版完成度和可解释原因。
-    status: in_progress
+    status: completed
   - id: status-entry
     content: 在蓝图检查命令提供独立只读模式，从原请求核主体，明确输入、输出、互斥和错误语义。
-    status: in_progress
+    status: completed
   - id: status-regression
     content: 在真实原请求及同版文件上验证失效、恢复、免稿、缺证、回执分离、无写入及无派发。
-    status: in_progress
+    status: completed
   - id: status-docs
     content: 同步现行协议、宿主操作手册、前门说明和适用规范，给出插件可直接采用的示例。
-    status: in_progress
+    status: completed
   - id: acceptance
     content: 核独立检视、分支门禁及同包消费结果，分开记录受测源码、交付物、外部待验事项。
-    status: pending
+    status: completed
 ---
 
 # Story 原请求只读查询与同版独审适用性
