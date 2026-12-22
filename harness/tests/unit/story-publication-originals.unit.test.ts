@@ -546,7 +546,7 @@ export function runAll() {
       assert.deepEqual(controlled.calls, { author: 2, reader: 2 });
       assert(readPublicationCompletion(f.request).complete);
     }) },
-    { name: 'an unfinished Goal re-fetches a deleted Word after reader evidence wait while retaining blind expectations and design comparison', run: () => withFixture({ external: true, goal: true, reference: '像素级还原 doc/req/a.png' }, async f => {
+    { name: 'an unfinished Goal re-fetches a deleted Word after reader evidence wait while retaining blind expectations and design comparison', run: () => withFixture({ external: true, goal: true, compactOnly: true, reference: '像素级还原 doc/req/a.png' }, async f => {
       const wordRef = f.sourceFile('enterprise.docx');
       const pictureRef = f.sourceFile('publication.png');
       const { manifest, events, run, submit } = await goalSession(f);
@@ -622,7 +622,7 @@ export function runAll() {
       assert(events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
       assert(!fs.existsSync(f.ticket));
     }) },
-    { name: 'an explicit no-Story design Goal never re-fetches a missing publication-only original', run: () => withFixture({ external: true, goal: true, none: true }, async f => {
+    { name: 'an explicit no-Story design Goal never re-fetches a missing publication-only original', run: () => withFixture({ external: true, goal: true, compactOnly: true, none: true }, async f => {
       const source = f.sourceFile('enterprise.docx');
       const before = f.batches();
       const { manifest, events, run, submit } = await goalSession(f);
