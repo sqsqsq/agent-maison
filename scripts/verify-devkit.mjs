@@ -67,6 +67,8 @@ export const gitConfig = entries => Object.fromEntries([['GIT_CONFIG_COUNT', Str
 function shell(command, cwd, { env = {}, capture = false, expectFailure = false, powershell = false, label = `$ ${command}` } = {}) {
   console.log(`\n[devkit:verify] ${label}`);
   const options = { cwd, maxBuffer: 64 * 1024 * 1024, stdio: capture || expectFailure ? 'pipe' : 'inherit', env: { ...baseEnv, ...env } };
+  // Windows PowerShell must discover its own modules, even when the caller is PowerShell 7.
+  if (powershell) for (const key of Object.keys(options.env)) if (key.toLowerCase() === 'psmodulepath') delete options.env[key];
   const run = powershell ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], options) : spawnSync(command, { ...options, shell: true });
   const [stdout, stderr] = [run.stdout, run.stderr].map(decode);
   if (run.error || (run.status !== 0) !== expectFailure) throw new Error(`${expectFailure ? '本该被拒绝' : '失败'}：${label}\n${run.error?.message ?? stdout + stderr}`);
