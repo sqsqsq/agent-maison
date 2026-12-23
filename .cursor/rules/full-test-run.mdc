@@ -1,0 +1,37 @@
+---
+description: 根全量、候选构建或正式发布没过时按原因处理，不一律整轮重来；末尾有会读文档和记录的测试清单
+alwaysApply: false
+---
+
+# 全量没过怎么处理
+
+什么时候跑、怎么排队，见 `AGENTS.md`「开发验收」。这里写没过怎么办，Claude、Codex、Cursor 和其他代理都适用。
+
+## 没过先看原因
+
+几种原因同时出现的，各按各的处理。
+
+- **断言失败、套件加载失败或别的错误。** 先查清，不能靠重跑过关。
+  - 这次改出来的，修好并跑过受影响的套件，再补一次全量。
+  - 环境造成的，排除后重跑那个套件。
+  - 本来就有的，附上改动前也失败的证据照常交回，不顺手修；它挡住候选包的，算原任务，直接修。
+- **用例超时。** 一例超时，整个套件的结果都会丢，所以先核对没跑完的用例、缺的结果和套件错误都出在超时的那些套件里。然后代码不变、时限不变，把这些套件整个单独重跑。全部通过，又没有迹象说明是这次改慢的，就可以作开发验收。迹象指这次改动让这例多做了事（比如多起进程、多读文件、多跑一轮），或者单独跑比手头已有的记录明显慢；不为此专门去测。
+- **单独跑仍超时、同一件任务里同一例第二次超时，或者有上面说的迹象。** 先查明原因。这次改慢的，修好再交；环境造成的，排除后再单独重跑；本来就这么慢的，附上改动前的耗时交回，不在这次提速；它挡住候选包的，算原任务，直接提速。
+- **运行期间仓库文件变了。** 只动了 `.cursor/` 下的计划或记录的，另跑一次 `node scripts/check-plan-version.mjs` 和会读那份文件的套件，错在别人文件里的写明即可。动了别的文件，或者说不清有没有影响的，在自己的隔离克隆里重跑全量。
+
+这样补验只算开发验收。那一轮的报告仍是失败，不能用作候选或发布证明。交回时写明原来怎么没过、补验了什么；单独重跑仍超过 25 秒的用例也列出来，留作以后提速。
+
+## 会读文档和记录的测试
+
+| 改到 | 再跑 |
+|---|---|
+| `skills/` | `ui-kit-revocation`、`unlock-wording`、`no-numbered-skill`、`docs-authoring-lint`、`confirmation-ux`、`root-zero-host-name` |
+| `templates/` | `ui-kit-revocation`、`no-numbered-skill`、`docs-authoring-lint`、`confirmation-ux` |
+| `profiles/`、`agents/shared/` | `ui-kit-revocation`、`unlock-wording`、`no-numbered-skill`、`confirmation-ux` |
+| `docs/` 等其他随发布件发出的文档 | `ui-kit-revocation`、`unlock-wording`、`no-numbered-skill` |
+| `AGENTS.md`、`openspec/` | `ui-kit-revocation`、`no-numbered-skill` |
+| `.cursor/` 里计划以外的记录 | `ui-kit-revocation` |
+| `.cursor/plans/` 里的 P1 蓝图计划 | `blueprint-release-governance` |
+| `.cursor/plans/` 里的其他计划 | 不用，`check-plan-version` 已经覆盖 |
+
+表里是扫描整个目录的测试，可能不全。另外拿文件名搜一下测试目录，有点名读它的也跑。

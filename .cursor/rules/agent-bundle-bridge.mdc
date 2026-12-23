@@ -30,7 +30,7 @@ alwaysApply: false
 - `config-builder.unit.test.ts`：`buildProjectConfigForWrite` 把 config inline 归一为 bridge（含 active 非 generic）
 - `adapter-bridge.unit.test.ts`：config inline 下 `emitInstanceSkillBridge` 仍产出 bridge 薄跳板
 - `legacy-skill-bridge-cleanup.unit.test.ts`：`readGenericBundlePathsFromConfigPaths` 恒 `bridge`
-- 改 init/bundle 逻辑后：`cd harness && npm test`
+- 改 init/bundle 逻辑后先跑上面四个套件（`npm test -- --filter <套件名>`），什么时候跑全量见 `AGENTS.md`「开发验收」
 
 ## 勿再犯
 
