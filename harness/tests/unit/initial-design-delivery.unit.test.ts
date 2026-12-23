@@ -6,6 +6,7 @@ import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { execFile, execFileSync, spawn, spawnSync, type ExecFileException } from 'child_process';
 import * as YAML from 'yaml';
 import { provisionFrameworkUnder, git, writeHostFile } from '../utils/real-chain-host';
@@ -522,6 +523,56 @@ const cases: Array<{ name: string; run(): void | Promise<void> }> = [{
       const manifest = JSON.parse(fs.readFileSync(prepared.manifest, 'utf8'));
       assert.deepEqual(manifest.adapter_model_pin, { adapter: 'opencode', value: 'fixture/model', source: 'frontend', provider: 'fixture', reasoning_effort: 'high', config_source: config });
       assert(!fs.readFileSync(path.join(path.dirname(prepared.manifest), 'events.jsonl'), 'utf8').includes('agent_invoke_start'));
+    });
+  },
+}, {
+  name: 'DSH 新任务预览按最终选定模型核对真实来源，已有任务不受无关前台模型影响',
+  async run() {
+    await withProject(project => {
+      const home = path.join(project.root, '.dsh-fixture'), profile = path.join(home, 'profiles/desktop'), source = path.join(profile, 'cordis.patch.yml');
+      const configFile = path.join(project.root, 'framework.config.json');
+      fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(configFile, 'utf8')), materialized_adapters: ['claude', 'deepseek-harness'] }));
+      writeLocalConfig(project.root, { schema_version: '1.0', agent_adapter: 'deepseek-harness' });
+      fs.copyFileSync(path.join(project.root, 'CLAUDE.md'), path.join(project.root, 'AGENTS.md'));
+      fs.mkdirSync(profile, { recursive: true });
+      fs.writeFileSync(source, '[]\n');
+      fs.writeFileSync(path.join(home, 'cordis.patch.yml'), YAML.stringify([{ id: 'llm-pi-ai', config: { providers: { fixture: {
+        api: 'openai-completions', baseURL: 'https://fixture.invalid/v1', apiKeyEnv: 'FIXTURE_KEY', models: [{ id: 'vendor/home-model', contextWindow: 1000, input: ['text'] }] } } } }]));
+      const session = 'session-preview', file = path.join(home, 'sessions/project', session, 'session.v4.jsonl.zstd');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const select = (model: string) => fs.writeFileSync(file, Buffer.concat([{ type: 'session/header', data: { id: session, cwd: project.root } },
+        { type: 'request/header', seq: 1, data: { header: { config: { provider: 'fixture', model } } } }]
+        .map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
+      const env = { DSH_SESSION_ID: session, DSH_HOME: home, DSH_PROFILE_DIR: profile };
+      const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+      Object.assign(process.env, env);
+      try {
+        const request = ['--adapter', 'deepseek-harness', '--requirement-file', 'doc/requirement.md'];
+        const explicit = (model: string) => ['--adapter-model', model, '--adapter-provider', 'fixture', '--adapter-model-config', source];
+        const refused = (args: string[]) => {
+          const result = spawnSync(process.execPath, [...testCliArgs(path.join(project.harnessDir, 'scripts/goal-runner.ts')), '--project-root', project.root,
+            '--framework-root', project.frameworkRoot, '--feature', project.feature, '--dry-run', ...request, ...args], { cwd: project.harnessDir, encoding: 'utf8', timeout: 30_000 });
+          assert.notEqual(result.status, 0, result.stdout);
+          assert.match(result.stderr, /已声明该 provider，但其中没有该模型/);
+        };
+        select('vendor/home-model');
+        const implicit = publicCli(project, 'goal-runner', ['--dry-run', ...request]);
+        assert.equal(implicit.adapter_model_pin.value, 'vendor/home-model');
+        assert.equal(implicit.adapter_model_pin.config_source, source);
+        assert.match(implicit.adapter_model_pin.route_identity, /^[a-f0-9]{64}$/);
+        select('undeclared-model');
+        assert.equal(publicCli(project, 'goal-runner', ['--dry-run', ...request, ...explicit('vendor/home-model')]).adapter_model_pin.route_identity,
+          implicit.adapter_model_pin.route_identity, '显式选定的模型不受前台无效模型影响');
+        refused([]);
+        select('vendor/home-model');
+        refused(explicit('undeclared-model'));
+        assert.deepEqual(fs.readdirSync(path.join(project.root, 'doc/features')), [], '预览不写入任务');
+        const prepared = publicCli(project, 'goal-mode-entry', ['--prepare-run', '--run-mode', 'attended', ...request]);
+        const pin = JSON.parse(fs.readFileSync(prepared.manifest, 'utf8')).adapter_model_pin;
+        assert.equal(pin.route_identity, implicit.adapter_model_pin.route_identity);
+        select('undeclared-model');
+        assert.deepEqual(publicCli(project, 'goal-runner', ['--dry-run', ...request]).adapter_model_pin, pin, '已有任务沿用原绑定');
+      } finally { for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     });
   },
 },  {
