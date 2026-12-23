@@ -1,0 +1,11 @@
+schema_version: "1.0"
+modules:
+  - name: Orders
+    format: service
+    one_liner: 订单合计
+    responsibilities: [计算订单合计]
+    NOT_responsible_for: [发送邮件]
+    typical_business_terms: [订单]
+    easily_confused_with: []
+    key_exports: [total]
+    entry_file: worker/index.cjs

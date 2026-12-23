@@ -8,6 +8,8 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { __testing } from '../../scripts/check-init';
+import { renderEntry } from '../../scripts/utils/managed-entry';
+import { legacyRenderEnvToTemplateVars } from '../../scripts/utils/template-renderer';
 
 export interface UnitCaseResult {
   name: string;
@@ -164,7 +166,7 @@ const cases: Case[] = [
     run: () => withTmpProject(root => {
       const env = makeInspectorEnv(root);
       const template = fs.readFileSync(path.join(FRAMEWORK_ROOT, 'templates/AGENTS.md.template'), 'utf-8');
-      const rendered = __testing.renderTemplate(template, env.renderEnv!);
+      const rendered = renderEntry(template, legacyRenderEnvToTemplateVars(env.renderEnv!));
       writeFile(path.join(root, 'CLAUDE.md'), withOppositeEol(rendered));
 
       const inspection = __testing.inspect02(env);

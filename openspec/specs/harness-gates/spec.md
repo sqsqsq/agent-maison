@@ -26,7 +26,12 @@ fail at 30 minutes if work remains.
 - **THEN** it SHALL run all cases in suites whose names contain that literal string
 - **AND** no matches SHALL fail and filtered runs MUST leave the full report untouched
 
-> **Enforced by:** `AGENTS.md`, `package.json`, `harness/package.json`, `harness/tests/`
+#### Scenario: Profile selects one platform by file location
+- **WHEN** `npm test -- --profile <id>` runs
+- **THEN** it SHALL run every unit and fixture suite located under `profiles/<id>/`, and no other suite
+- **AND** an unknown profile or one without tests SHALL fail and the run MUST leave the full report untouched
+
+> **Enforced by:** `AGENTS.md`, `package.json`, `harness/package.json`, `harness/tests/`, `harness/tests/unit/test-infrastructure.unit.test.ts`
 
 ### Requirement: Consumer release npm test uses check global phases
 
@@ -51,6 +56,35 @@ The harness SHALL execute global checks from the active workflow. Review, busine
 #### Scenario: Run a named device request
 - **WHEN** a consumer passes `--phase testing --request-file <request> --report-dir <reports>`
 - **THEN** the runner SHALL use the profile request provider, retain the original tool results, and stop at the named request endpoint
+
+### Requirement: Architecture judgement never passes what it could not decide
+
+The architecture check SHALL read the actual references of the applicable source files
+through the active profile, resolve each one to a real module first and then to its
+declared layer, and apply the declared outer, same-layer and inner rules. A violation
+SHALL be `FAIL`. Source that no reader could analyse, a reference whose target is
+unknown, a file outside every known module, a module without a verifiable layer, and a
+same-layer `dag` walk that met any of these SHALL be `WARN` with the file named, even
+when other files were analysed cleanly. Without a declared `architecture` the check
+SHALL be `SKIP` and state that constraints are not enabled. Only a check that decided
+every applicable reference SHALL be `PASS`.
+
+#### Scenario: A static require breaks the layer rule
+- **WHEN** `ui` may not depend on `service` and a `ui` module's `.cjs` file contains `require("../other/index.js")` into a `service` module
+- **THEN** `inter_module_dependency` SHALL be `FAIL`, the same as for a static import
+
+#### Scenario: One of two named sources cannot be read
+- **WHEN** `compile --architecture-only` names a JavaScript file and a Java file and the active profile reads only the former
+- **THEN** both checks SHALL be `WARN` and name the Java file, and the command SHALL NOT report success
+- **AND** images, documents and an ordinary build SHALL NOT be affected
+
+#### Scenario: A same-layer dag cannot be fully walked
+- **WHEN** Pay imports Other in a `dag` layer and Other contains `import(name)`
+- **THEN** the check SHALL report that absence of a cycle is unproven instead of `PASS`
+
+> **Enforced by:** `harness/scripts/utils/architecture-checks.ts`, `harness/scripts/utils/source-imports.ts`,
+> `harness/scripts/compile.ts`, `harness/tests/unit/generic-coding-host.unit.test.ts`,
+> `profiles/hmos-app/harness/tests/unit/project-structure.unit.test.ts`
 
 ### Requirement: Validation follows the changed development boundary
 

@@ -121,6 +121,7 @@ function buildCodingCtx(root: string): CheckContext {
 }
 
 function seedHspModule(root: string): ModuleCatalog {
+  writeFile(path.join(root, 'build-profile.json5'), '{"modules":[{"name":"DynamicLib","srcPath":"./02-Feature/DynamicLib"}]}');
   writeFile(path.join(root, '02-Feature/DynamicLib/oh-package.json5'), `{
   "main": "index.ets"
 }`);

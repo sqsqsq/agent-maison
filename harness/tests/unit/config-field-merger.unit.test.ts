@@ -5,7 +5,6 @@ import { beginUnitCase, discoveryResult } from '../utils/unit-cases';
 
 import assert from 'assert';
 import {
-  BACKFILL_FIELDS,
   CONFIRM_FIELDS,
   MIGRATION_RULES,
   applyMigrations,
@@ -25,6 +24,8 @@ export interface UnitCaseResult {
   ok: boolean;
   error?: string;
 }
+
+const BACKFILL_FIELDS = getEffectiveBackfillFields('hmos-app');
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
@@ -347,15 +348,13 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'default_sub_variant_app：无 project_type、无 sub_variant → 补 app',
+    name: '没写子型就保持没有，不替任何平台补 app',
     run: () => {
-      const raw = { project_profile: { name: 'hmos-app' } };
-      assert(detectPendingMigrations(raw).some(p => p.id === 'default_sub_variant_app'));
-      const { merged } = applyMigrations(raw);
-      assert.strictEqual(
-        (merged as { project_profile: { sub_variant: string } }).project_profile.sub_variant,
-        'app',
-      );
+      for (const name of ['hmos-app', 'generic']) {
+        const raw = { project_profile: { name } };
+        assert.deepStrictEqual(detectPendingMigrations(raw), []);
+        assert.deepStrictEqual(applyMigrations(raw).merged, raw);
+      }
     },
   },
   {

@@ -117,7 +117,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     write(ctx.projectRoot, `doc/features/${feature}/contracts.yaml`, YAML.stringify(ctx.featureSpec.contracts));
     const boundary = resolvePhaseWriteBoundary({ projectRoot: ctx.projectRoot, frameworkRoot, feature,
       phaseOrder: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], track: 'full', profileDir: path.join(frameworkRoot, 'profiles/hmos-app'),
-      productLayerDirs: ['02-Feature'], resolveUtSourceRoots: (_root, modules) => modules.map(module => path.join(ctx.projectRoot, module.package_path, 'src/ohosTest')) });
+      resolveUtSourceRoots: (_root, modules) => modules.map(module => path.join(ctx.projectRoot, module.package_path, 'src/ohosTest')) });
     assert.equal(resolvePhasePathOwnership(boundary, '02-Feature/AccountManager/src/main/ets/New.ets').owner, 'coding');
     assert.equal(resolvePhasePathOwnership(boundary, `${modulePath}/src/ohosTest/Test.ets`).owner, 'ut');
     assert.notEqual(resolvePhasePathOwnership(boundary, `doc/features/${feature}/spec/acceptance.yaml`).owner, 'coding');

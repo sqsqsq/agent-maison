@@ -1,0 +1,17 @@
+# 虚构平台：用 acme.project.json 声明模块的 Node 服务端工程
+name: acme-node
+display_name: Acme 服务端样例
+
+catalog_allowed_module_formats:
+  - service
+
+detect:
+  signature_files: [acme.project.json]
+
+phases_disabled: []
+
+capabilities:
+  coding.compile: { provider: acme-compile, severity: BLOCKER }
+  ut.run: { provider: acme-ut, severity: BLOCKER }
+
+personal_prerequisites: {}

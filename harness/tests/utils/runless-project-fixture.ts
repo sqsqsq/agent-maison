@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, featureFilePath } from '../../config';
 import * as os from 'os';
+import { oneLayer } from './architecture-fixture';
 
 export function setupRunlessProject(options?: { chain?: string[]; uiFile?: boolean; completionTarget?: 'feature' | 'request' }): { root: string; frameworkRoot: string; feature: string } {
   const repo = path.resolve(__dirname, '../../..');
@@ -24,7 +25,7 @@ export function setupRunlessProject(options?: { chain?: string[]; uiFile?: boole
     // personal 字段（agent_adapter）必须落在 framework.local.json，不能留在 project config。
     materialized_adapters: ['generic'],
     paths: { features_dir: 'doc/features' },
-    architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared', 'data', 'domain', 'presentation'] },
+    architecture: oneLayer('src', 'forbid'),
   }));
   fs.writeFileSync(path.join(root, 'framework.local.json'), JSON.stringify({ schema_version: '1.0', agent_adapter: 'generic' }));
   // adapter 入口产物（AGENTS.md）——preflight 要求已物化，否则走不到冻结入口。

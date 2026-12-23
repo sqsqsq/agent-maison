@@ -12,7 +12,7 @@ import {
   checkArkuiPushWithoutGuard,
 } from '../../arkui-static-rules';
 import type { CheckContext } from '../../../../../harness/scripts/utils/types';
-import type { FileAnalysis } from '../../../../../harness/scripts/utils/ast-analyzer';
+import type { FileAnalysis } from '../../ast-analyzer';
 import type { UnitCaseResult } from '../../../../../harness/tests/run-unit';
 
 const CASES: Array<{ name: string; run: () => void }> = [];

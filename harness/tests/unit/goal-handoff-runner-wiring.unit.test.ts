@@ -21,6 +21,7 @@ import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowle
 import { readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
 import { putPlugin } from './extension-test-fixture';
 import { withManagedCompact } from './design-publication.unit.test';
+import { oneLayer } from '../utils/architecture-fixture';
 
 async function acceptedSelectionContinues(transport: 'process' | 'session', knowledge: boolean,
   handback: 'selection' | 'final' | 'stale' | 'correction' | 'failed' = 'selection',
@@ -43,7 +44,7 @@ async function acceptedSelectionContinues(transport: 'process' | 'session', know
   try {
     if (!compact) {
       write('framework.config.json', JSON.stringify({ schema_version: '1.1', project_name: 'Verifier transport', project_profile: { name: 'generic' },
-        active_workflow: 'obligation-driven', architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        active_workflow: 'obligation-driven', architecture: oneLayer() }));
       write('framework.local.json', JSON.stringify({ schema_version: '1.0', agent_adapter: 'codex' }));
       write('build-profile.json5', JSON.stringify({ modules: [{ name: 'main', srcPath: './src' }] }));
       write('doc/requirement.md', requirement);
@@ -51,7 +52,7 @@ async function acceptedSelectionContinues(transport: 'process' | 'session', know
       // The real compact request has a device acceptance and explicitly excludes device/compile operations;
       // UT is selected by its verifier, not an initial design requirement.
       write('framework.config.json', JSON.stringify({ schema_version: '1.1', project_name: 'Verifier transport', project_profile: { name: 'hmos-app' },
-        active_workflow: 'obligation-driven', architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        active_workflow: 'obligation-driven', architecture: oneLayer() }));
       write('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'main', srcPath: './src' }] }));
       write('src/src/ohosTest/module.json5', JSON.stringify({ module: { name: 'main_test' } }));
     }

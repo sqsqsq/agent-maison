@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  PRODUCT_SOURCE_SNAPSHOT_NO_LAYERS,
+  PRODUCT_SOURCE_SNAPSHOT_NO_SOURCE_DIRS,
   PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE,
   __testing_setSnapshotReadFile,
   computeProductSourceSnapshotDetail,
@@ -200,11 +200,11 @@ export function runAll(): UnitCaseResult[] {
     assert(!!fileTarget.failureReason?.includes(layer), JSON.stringify(fileTarget));
   });
 
-  run(results, 'F2 fail-closed：无产品层声明 → no-layers；文件持续不可读 → unverifiable', () => {
+  run(results, 'F2 fail-closed：没有产品源码目录 → no-source-dirs；文件持续不可读 → unverifiable', () => {
     const root = mkHost();
     assert(
-      computeProductSourceSnapshotSha256(root, [], FEATURE) === PRODUCT_SOURCE_SNAPSHOT_NO_LAYERS,
-      '空层须 no-layers',
+      computeProductSourceSnapshotSha256(root, [], FEATURE) === PRODUCT_SOURCE_SNAPSHOT_NO_SOURCE_DIRS,
+      '没有源码目录须 no-source-dirs',
     );
     try {
       __testing_setSnapshotReadFile(() => { throw new Error('EACCES'); });

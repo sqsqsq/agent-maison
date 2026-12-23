@@ -198,7 +198,7 @@ const cases: Case[] = [
       try {
         const cfg = loadFrameworkConfig(root);
         assert(cfg.project_profile.name === 'hmos-app', 'missing profile should normalize to hmos-app');
-        assert(cfg.architecture.outer_layers.length === 5, 'hmos-app profile defaults should supply architecture');
+        assert(cfg.architecture === undefined, 'a project that declares no architecture gets none from its profile');
       } finally {
         console.warn = oldWarn;
         clearFrameworkConfigCache();
@@ -251,7 +251,7 @@ const cases: Case[] = [
     },
   },
   {
-    name: 'config defaults: generic profile uses generic architecture defaults',
+    name: 'config defaults: generic profile is preserved and declares no architecture for the project',
     run: () => {
       const root = mkTmp('profile-config-generic-');
       writeFile(path.join(root, 'framework.config.json'), JSON.stringify({
@@ -264,9 +264,7 @@ const cases: Case[] = [
       try {
         const cfg = loadFrameworkConfig(root);
         assert(cfg.project_profile.name === 'generic', 'explicit generic profile should be preserved');
-        assert(cfg.architecture.outer_layers.length === 1, 'generic profile should not inherit hmos 5-layer defaults');
-        assert(cfg.architecture.outer_layers[0].id === 'app', 'generic profile should use generic layer id');
-        assert(cfg.architecture.module_inner_layers[0] === 'content', 'generic profile should use generic inner layer');
+        assert(cfg.architecture === undefined, 'no layer is invented for a project that wrote none');
       } finally {
         clearFrameworkConfigCache();
         fs.rmSync(root, { recursive: true, force: true });

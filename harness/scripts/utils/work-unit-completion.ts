@@ -32,6 +32,8 @@ import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, imageRequirementReplacement, sourcesForIssuedUserBindings,
   type ContinuationImpact, type ExpectationCorrection, type IndependentDesignComparison, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
+import { EXCLUDED_DIR_NAMES } from './product-source-files';
+import { isProgramSource, readProjectStructure, type ProjectStructure } from './project-structure';
 import { isOpaqueRequestInput, readOpaqueRequestBuildInputs, rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
 import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath, workUnitWriteDisposition, isAgentInstructionPath } from './repair-responsibility';
@@ -261,9 +263,10 @@ function gitMayHaveRepository(projectRoot: string): boolean {
 }
 
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
-function singleRequestProductRoots(projectRoot: string, roots: string[], mayHaveGit: boolean, wholeProduct = false) {
+function singleRequestProductRoots(projectRoot: string, roots: string[], mayHaveGit: boolean, wholeProduct: boolean,
+  flat: boolean, product: (file: string) => boolean) {
   // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
-  const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
+  const productDirs = !flat && roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
   let listed: string[] | undefined;
   if (mayHaveGit) {
     const pathspecs = productDirs && !wholeProduct ? roots : [];
@@ -272,8 +275,7 @@ function singleRequestProductRoots(projectRoot: string, roots: string[], mayHave
     });
     if (git.status === 0) listed = git.stdout.split('\0').filter(Boolean);
   }
-  return { roots: wholeProduct ? listed : productDirs ? listed ?? roots : listed?.filter(file => roots.includes(file)
-    || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file)), knownNonIgnored: listed && new Set(listed) };
+  return { roots: wholeProduct ? listed : productDirs ? listed ?? roots : listed?.filter(product), knownNonIgnored: listed && new Set(listed) };
 }
 
 function canonicalProductPath(root: string, file: string): string {
@@ -286,7 +288,7 @@ function canonicalProductPath(root: string, file: string): string {
 
 /** The issued file targets accumulate within one run, independently of later repair write authority. */
 function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature: string, runId: string, runDir: string,
-  declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[],
+  structure: ProjectStructure, declaredProduct: (file: string) => boolean, events: readonly WorkUnitRunEvent[],
   ignore: (files: readonly string[]) => Set<string>, observedPaths: readonly string[], progressInvokeId?: string,
   readIssued = (id: string) => readExecutionRequestOriginal(runDir, id, events)) {
   const files = new Map<string, { first: number; userOnly?: number }>();
@@ -346,7 +348,7 @@ function issuedProductFiles(projectRoot: string, frameworkRoot: string, feature:
     if (isIgnored && (userOnly === undefined || !readable(file))) continue;
     const canonical = canonicalProductPath(root, file);
     if (!isIgnored && declaredProduct(canonical) && !fs.existsSync(path.resolve(root, canonical))) continue;
-    if (!canonicalFiles.has(canonical) && !isProductTarget(projectRoot, frameworkRoot, canonical, [canonical])) continue;
+    if (!canonicalFiles.has(canonical) && !isProductTarget(projectRoot, frameworkRoot, canonical, [canonical], structure)) continue;
     if (!canonicalFiles.has(canonical)) canonicalFiles.set(canonical, first);
     if (userOnly !== undefined) explicitFiles.set(canonical, Math.min(explicitFiles.get(canonical) ?? userOnly, userOnly));
     if (isIgnored) ignoredProducts.add(canonical);
@@ -428,10 +430,22 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
     ...testInputDirs.map(dir => `${dir}/trace.json`)];
   const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
   const framework = resolveProbeFrameworkRoot(projectRoot);
-  const declared = requestBuildInputRoots(projectRoot, framework);
+  const structure = readProjectStructure(projectRoot, { frameworkRoot: framework });
+  const declared = requestBuildInputRoots(projectRoot, framework, structure);
   const mayHaveGit = !unit && gitMayHaveRepository(projectRoot);
   const ordinary = !unit && ordinaryRequestProduct(projectRoot, feature, runId);
-  const listing = unit ? undefined : singleRequestProductRoots(projectRoot, declared, mayHaveGit, ordinary);
+  const events = eventsForRun(runDir);
+  const observedRows = unit ? [] : authorChangeRows(projectRoot, events, 0, ordinary);
+  const observedPaths = observedRows.map(write => write.path);
+  const changed = new Set(observedPaths);
+  const unplaced = !declared.some(file => structure.holds(file));
+  const declaredProduct = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'));
+  // Ordinary requests separately compare actual out-of-scope changes with their original bytes. Other
+  // single requests also recognize source their author actually changed and source in an unplaced project.
+  const product = (file: string) => declaredProduct(file)
+    || isProductTarget(projectRoot, framework, file, isProgramSource(file) && (!ordinary && changed.has(file)
+      || unplaced && !file.split('/').some(part => EXCLUDED_DIR_NAMES.has(part))) ? [file] : [], structure);
+  const listing = unit ? undefined : singleRequestProductRoots(projectRoot, declared, mayHaveGit, ordinary, structure.flat, product);
   if (ordinary) {
     runtimeExcluded.push('doc/reports', 'doc/runs', '.dsh', '.agents', '.cac', '.opencode',
       path.relative(projectRoot, componentIndexPath(projectRoot)).replace(/\\/g, '/'));
@@ -454,20 +468,15 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
   const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
     : listing?.roots;
   const ignore = (paths: readonly string[]) => gitIgnored(projectRoot, paths, mayHaveGit, listing?.knownNonIgnored);
-  const declaredProduct = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'));
-  const product = (file: string) => declaredProduct(file) || isProductTarget(projectRoot, framework, file);
-  const events = eventsForRun(runDir);
-  const observedRows = unit ? [] : authorChangeRows(projectRoot, events, 0, ordinary);
   const originals = new Map<string, ReturnType<typeof readExecutionRequestOriginal>>();
   const readIssued = (id: string) => {
     if (!originals.has(id)) originals.set(id, readExecutionRequestOriginal(runDir, id, events));
     return originals.get(id) ?? null;
   };
   const preimages = ordinary ? constructionPreimages(events, readIssued) : undefined;
-  const observedPaths = observedRows.map(write => write.path);
   const signed = !unit && events.some(event => event.type === 'agent_invoke_start' && event.phase === 'work-unit-author')
     && !enumerateCanonicalChangeUnitIds(projectRoot, feature).length ? issuedProductFiles(projectRoot, framework, feature, runId, runDir,
-      declaredProduct, events, ignore, observedPaths, authorProgress?.invokeId, readIssued)
+      structure, declaredProduct, events, ignore, observedPaths, authorProgress?.invokeId, readIssued)
     : undefined;
   // Ignored exact products enter only through signedRoots; an observed file must not become a recursive ignored directory.
   const observedProduct = filterAuthorChanges(projectRoot, observedRows, signed?.ignored ?? ignore(observedPaths)).map(write => write.path)

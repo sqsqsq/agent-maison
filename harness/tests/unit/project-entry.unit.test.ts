@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { spawnSync } from 'child_process';
 import { fixture, tree } from './request-entry.unit.test';
+import { oneLayer } from '../utils/architecture-fixture';
 import { clearFrameworkConfigCache } from '../../config';
 import { resolveGraphModule } from '../../code-graph/module-graph-probe';
 import { resolveExecutionScope } from '../../scripts/utils/execution-scope';
@@ -60,6 +61,38 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.equal(checks.find(c => c.id === 'seed_no_technical_words')?.status, 'PASS');
     write(f.root, 'doc/glossary.yaml', { schema_version: '1.0', terms: [term, { ...term, term: '无关' }] });
     assert((await glossaryChecker.check(ctx)).some(c => c.id === 'alias_unique_across_terms' && c.status === 'FAIL'));
+  } },
+  { name: 'catalog and glossary hold every module to where it really is, and ask for a layer only when the project declares layers', async run(f) {
+    write(f.root, 'packages/pay/index.js', 'exports.pay = 1;\n'); write(f.root, 'packages/other/index.js', 'exports.other = 1;\n');
+    const { layer: _, ...bare } = card('');
+    const module = (name: string, extra: object = {}) => ({ ...bare, name, package_path: `packages/${name.toLowerCase()}`, entry_file: `packages/${name.toLowerCase()}/index.js`, ...extra });
+    const term = { term: '余额', aliases: ['钱'], canonical_module: 'Pay', easily_confused_with: [], disambiguation: '账户剩余金额' };
+    const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+    let architecture: object | undefined;
+    const verdict = async (modules: object[], owned: object = term) => {
+      write(f.root, 'framework.config.json', JSON.stringify({ ...config, ...(architecture ? { architecture } : {}) }));
+      write(f.root, 'doc/module-catalog.yaml', { schema_version: '1.0', modules });
+      write(f.root, 'doc/glossary.yaml', { schema_version: '1.0', terms: [owned] });
+      clearFrameworkConfigCache();
+      const checks = [...await catalogChecker.check(context(f, 'catalog')), ...await glossaryChecker.check(context(f, 'glossary'))];
+      return { failed: checks.filter(c => c.status === 'FAIL' || c.status === 'WARN').map(c => c.status === 'WARN' ? `warn:${c.id}` : c.id), unconfigured: checks.filter(c => c.status === 'SKIP' && c.details?.includes('未启用架构约束')).map(c => c.id) };
+    };
+    const layerRules = ['layer_value_valid', 'layer_matches_path', 'owner_layer_value_valid'];
+    const expect = async (failed: string[], modules: object[], owned?: object) => assert.deepEqual(await verdict(modules, owned), { failed, unconfigured: architecture ? [] : layerRules }, JSON.stringify(modules));
+    await expect([], [module('Pay'), module('Other')]);
+    await expect(['entry_file_on_disk'], [module('Pay', { entry_file: 'packages/other/index.js' }), module('Other')]);
+    await expect(['warn:entry_file_on_disk'], [module('Pay', { entry_file: 'packages/pay/planned.js' }), module('Other')]);
+    await expect(['name_unique'], [module('Pay'), module('Pay')]);
+    await expect(['canonical_module_exists_in_catalog'], [module('Pay')], { ...term, canonical_module: 'Ghost' });
+    await expect([], [module('Pay', { layer: 'ui' })]);
+    await expect(['owner_layer_matches_catalog'], [module('Pay', { layer: 'ui' })], { ...term, owner_layer: 'service' });
+    // The same records under declared layers whose names say nothing about directories.
+    const [ui] = oneLayer('ui').outer_layers;
+    architecture = { ...oneLayer(), outer_layers: [{ ...ui, can_depend_on: ['service'] }, { ...ui, id: 'service' }] };
+    await expect([], [module('Pay', { layer: 'ui' }), module('Other', { layer: 'service' })], { ...term, owner_layer: 'ui' });
+    await expect(['module_required_fields', 'layer_value_valid', 'term_required_fields', 'owner_layer_value_valid'], [module('Pay')]);
+    await expect(['layer_value_valid'], [module('Pay', { layer: 'ui' }), module('Other', { layer: 'packages' })], { ...term, owner_layer: 'ui' });
+    await expect(['owner_layer_matches_catalog'], [module('Pay', { layer: 'ui' })], { ...term, owner_layer: 'service' });
   } },
   { name: 'docs selection checks only requested inventory paths and reports missing targets', async run(f) {
     const isolated = path.join(f.root, 'isolated-framework');

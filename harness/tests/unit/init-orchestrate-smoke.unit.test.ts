@@ -185,8 +185,9 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(!deveco?.installPath, 'DevEco installPath 应从 project config 外迁');
 
       const local = JSON.parse(fs.readFileSync(path.join(root, 'framework.local.json'), 'utf-8'));
-      assert.strictEqual(local.agent_adapter, 'claude');
-      assert.strictEqual(local.toolchain?.devEcoStudio?.installPath, 'C:/DevEco/Studio');
+      // 运行时一直是本机值优先；外迁只补本机没有的，不把正在用的客户端和路径换掉
+      assert.strictEqual(local.agent_adapter, 'cursor');
+      assert.strictEqual(local.toolchain?.devEcoStudio?.installPath, 'C:/old');
       // t1 交叉保真：migrate-config 只合并 agent_adapter + toolchain.devEcoStudio，其余不得丢
       assert.strictEqual(local.toolchain?.devEcoStudio?.hvigorBin, 'C:/hvigor/bin', '既有 hvigorBin 应保留');
       assert.strictEqual(local.toolchain?.probe?.project_compile?.status, 'verified', 'toolchain.probe 应保留');

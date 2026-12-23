@@ -280,6 +280,20 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
+    name: '下游开发树：自有平台的阻断检查不进官方登记，改动上游文件仍受守卫',
+    run: () => {
+      const root = mkTmp('downstream');
+      write(root, 'harness/scripts/check-old.ts', BLOCKER_FAIL_LITERAL('old_gate'));
+      const baseline = buildBaseline(readProductionSources(root));
+      write(root, 'DEVKIT-MANIFEST.json', JSON.stringify({ files: [{ path: 'harness/scripts/check-old.ts' }] }));
+      write(root, 'profiles/web-app/harness/coding-host-rules.ts', BLOCKER_FAIL_LITERAL('web_gate'));
+      assert.deepStrictEqual(guardNewLiteralIds(readProductionSources(root), baseline, []), []);
+      write(root, 'harness/scripts/check-old.ts', BLOCKER_FAIL_LITERAL('patched_gate'));
+      const red = guardNewLiteralIds(readProductionSources(root), baseline, []);
+      assert(red.length === 1 && red[0].includes('patched_gate'), red.join('\n'));
+    },
+  },
+  {
     name: 'A2 守卫二反例：某文件非字面量阻断构造数超过基线变红',
     run: () => {
       const root = mkTmp('g2');

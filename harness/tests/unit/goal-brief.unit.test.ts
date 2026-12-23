@@ -115,7 +115,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
     run: () => withTmp(root => {
       put(root, 'framework.config.json', JSON.stringify({ schema_version: '1.1', project_name: 'brief', paths: { features_dir: 'doc/features' } }));
       put(root, 'req/source.md', 'SOURCE_FILE_BODY_ONLY_IN_FILE\n');
-      const requirement = mergeSuccessorRequirement('首页展示余额', '修复：余额位数');
+      const requirement = mergeSuccessorRequirement('首页展示余额\n\n## Scope\n```yaml\nout_of_scope_modules: [payment]\n```', '修复：余额位数');
       const manifest = buildGoalManifestFromInput({
         feature: 'demo', run_id: 'brief-run', requirement, requirement_source_files: ['req/source.md'],
         unattended: { write_mode: 'workspace-write', approval_mode: 'on-request' },
@@ -124,6 +124,7 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const brief = assembleGoalBrief(root, 'demo', { runId: 'brief-run' });
       assert(brief.requirement === requirement.trim(), `须取冻结的 manifest.requirement，实得 ${JSON.stringify(brief.requirement)}`);
       assert(brief.requirement.includes('本轮修复增量'), '后继增量随冻结文本进入简报');
+      assert(brief.exclusions?.out_of_scope_modules?.join() === 'payment', `只写了排除的 Scope 也要列进明确不做，实得 ${JSON.stringify(brief.exclusions)}`);
       assert(!renderGoalBrief(brief).includes('SOURCE_FILE_BODY_ONLY_IN_FILE'), '简报不重读需求源文件');
       assert(brief.permissions?.write_mode === 'full-access' && brief.permissions.approval_mode === 'never',
         `权限栏取 effectiveHeadlessUnattended，实得 ${JSON.stringify(brief.permissions)}`);

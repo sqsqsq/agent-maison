@@ -67,7 +67,7 @@ const CASE_REGISTRY = [
     name: '旧发布件 HEAD → 完整新发布件 M/D/?? 覆盖，不提交仍可通过 framework-init UPDATE',
     status: 'covered',
     coveredBy: 'upgradeOverlay',
-    note: '临时 consumer 合成旧 HEAD，镜像恢复当前完整发布件，断言 M/D/?? 后执行真实 init-orchestrate UPDATE，并保留五态 catalog 矩阵',
+    note: '临时 consumer 合成旧 HEAD，用包内 init-deploy 换成当前发布件，断言 M/D/?? 后执行真实 init-orchestrate UPDATE，并保留五态 catalog 矩阵',
   },
 ];
 
@@ -173,8 +173,8 @@ const FRAMEWORK_CONFIG_JSON = `{
 
 function run(cmd, args, opts = {}) {
   const isWin = process.platform === 'win32';
-  // Windows 上 npm/git 走 shim，直接 spawn 会找不到；统一经 cmd /c
-  const r = isWin && /^(npm|npx)$/.test(cmd)
+  // Windows 上 npm 是 .cmd，直接 spawn 会找不到，只能经 cmd /c 拼成一行：不要给它传路径，带空格就断了
+  const r = isWin && cmd === 'npm'
     ? spawnSync('cmd.exe', ['/d', '/s', '/c', [cmd, ...args].join(' ')], {
         encoding: 'utf-8', ...opts, shell: false,
       })
@@ -201,6 +201,14 @@ function git(cwd, ...args) {
 // 生命周期各段
 // ---------------------------------------------------------------------------
 
+/** 新装和升级都走文档里的同一条命令；清单取 zip 旁边同批的那一份。 */
+function deployInto(ctx, projectRoot) {
+  mustRun('init-deploy', process.execPath, [
+    path.join(ctx.releaseRoot, 'framework', 'harness', 'scripts', 'init-deploy.mjs'), '--project-root', projectRoot,
+    '--manifest', ctx.zipPath.replace(/\.zip$/, '.manifest.json'), '--zip', ctx.zipPath, '--execute',
+  ]);
+}
+
 /**
  * S1 install —— 把**发布件**装进一个临时宿主工程。
  *
@@ -219,24 +227,18 @@ async function stageInstall(ctx) {
   // 仅为 fixture 自身服务的最小忽略规则（不是 Maison / init 产物，见常量注释）
   fs.writeFileSync(path.join(consumerRoot, '.gitignore'), TEST_ONLY_GITIGNORE, 'utf8');
 
-  const frameworkDest = path.join(consumerRoot, 'framework');
-  if (zipPath) {
-    // **zip 自带顶层 `framework/`**（pack-release 的 archive.directory(stagingRoot,
-    // FRAMEWORK_DIR_NAME)）——所以解到 consumerRoot，不是解到 consumerRoot/framework。
-    // 初版解错了一层，`--zip` 这条路**从来没跑通过**，而我只跑了 repack 就宣称支持
-    // candidate 同字节（codex 第七批 P1，用真 candidate 实跑复现）。
-    ctx.log(`install：解包 candidate zip（同一字节）${path.basename(zipPath)}`);
-    const { default: extract } = await import('extract-zip');
-    await extract(zipPath, { dir: consumerRoot });
-  } else {
+  if (!zipPath) {
     ctx.log('install：就地重 pack（快速回归模式，**不构成发布证据**）');
     const { packRelease } = await import('./pack-release.mjs');
-    const { stagingRoot } = await packRelease({ dryRun: false, stageOnly: true, outDir: tmpOut });
-    if (!stagingRoot || !fs.existsSync(stagingRoot)) throw new Error('packRelease --stage-only 未产出 stagingRoot');
-    // stagingRoot 本身就是 `<out>/release-staging/framework`，故拷成 consumer/framework
-    fs.cpSync(stagingRoot, frameworkDest, { recursive: true });
+    ctx.zipPath = (await packRelease({ dryRun: false, stageOnly: false, outDir: tmpOut })).zipPath;
   }
-  // **两条路径必须落到同一形状**——上面那个 bug 正是两路布局不一致且只跑了其中一条。
+  ctx.log(`install：解压 ${path.basename(ctx.zipPath)} 到工程外，由包里的部署入口放进工程`);
+  ctx.releaseRoot = path.join(ctx.workRoot, 'release');
+  const { default: extract } = await import('extract-zip');
+  await extract(ctx.zipPath, { dir: ctx.releaseRoot });
+  deployInto(ctx, consumerRoot);
+
+  const frameworkDest = path.join(consumerRoot, 'framework');
   const pkg = path.join(frameworkDest, 'harness', 'package.json');
   if (!fs.existsSync(pkg)) {
     throw new Error(
@@ -353,7 +355,6 @@ function stageClone(ctx) {
 function stageUpgradeOverlay(ctx) {
   const repo = ctx.cloneRoot;
   const targetFramework = ctx.clonedFrameworkRoot;
-  const currentFramework = ctx.frameworkRoot;
   const modifiedRel = 'README.md';
   const addedRel = 'MIGRATION.md';
   const legacyRel = 'legacy-only-from-old-release.txt';
@@ -370,23 +371,8 @@ function stageUpgradeOverlay(ctx) {
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'smoke: synthetic old framework release');
 
-  // 镜像恢复当前发布件声明的全部文件；runtime node_modules 不参与。
-  const manifest = JSON.parse(fs.readFileSync(path.join(currentFramework, 'RELEASE-MANIFEST.json'), 'utf8'));
-  const files = Array.isArray(manifest.files) ? manifest.files : [];
-  if (files.length === 0) throw new Error('upgradeOverlay 当前发布件 manifest.files 为空');
-  for (const entry of files) {
-    const rel = String(entry.path ?? '');
-    if (!rel) continue;
-    const src = path.join(currentFramework, rel);
-    const dst = path.join(targetFramework, rel);
-    if (!fs.existsSync(src)) throw new Error(`upgradeOverlay 当前发布件缺 manifest 文件：${rel}`);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
-  }
-  for (const rel of ['RELEASE-MANIFEST.json', 'RELEASE-MANIFEST.sha256']) {
-    fs.copyFileSync(path.join(currentFramework, rel), path.join(targetFramework, rel));
-  }
-  fs.rmSync(path.join(targetFramework, legacyRel));
+  // 换成当前发布件：旧目录整个进备份，装好的依赖沿用
+  deployInto(ctx, repo);
 
   const status = git(repo, 'status', '--porcelain=v1', '--untracked-files=all', '--', 'framework').stdout
     .split(/\r?\n/)
@@ -401,9 +387,9 @@ function stageUpgradeOverlay(ctx) {
   const beforeRuns = new Set(fs.existsSync(initRunsRoot) ? fs.readdirSync(initRunsRoot) : []);
   mustRun(
     'upgradeOverlay framework-init UPDATE',
-    'npx',
+    process.execPath,
     [
-      'ts-node', 'scripts/init-orchestrate.ts', '--execute', '--smart-auto',
+      'node_modules/ts-node/dist/bin.js', 'scripts/init-orchestrate.ts', '--execute', '--smart-auto',
       '--scope', 'project', '--project-root', repo, '--materialized-adapters', 'generic',
     ],
     { cwd: path.join(targetFramework, 'harness') },

@@ -16,6 +16,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 import { putPlugin } from './extension-test-fixture';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
+import { oneLayer } from '../utils/architecture-fixture';
 
 const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
 const promises = ['open', 'save'].map(action => ({
@@ -116,7 +117,7 @@ construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {}, ordin
     pendingUserSources: pending(), continuationImpacts: impacts } : undefined });
   try {
     write(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Owner fixture',
-      project_profile: { name: allowObservation ? 'hmos-app' : 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+      project_profile: { name: allowObservation ? 'hmos-app' : 'generic' }, architecture: oneLayer() }));
     write(path.join(projectRoot, 'build-profile.json5'), JSON.stringify({ ...(allowObservation ? { app: { products: [{ name: 'phone' }] } } : {}), modules: [{ name: 'main', srcPath: './src/main' }] }));
     write(path.join(projectRoot, 'doc/request.md'), source);
     write(path.join(projectRoot, sourceFile), 'export const open = true;\nexport const save = true;\n');

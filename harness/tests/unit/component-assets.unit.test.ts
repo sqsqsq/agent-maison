@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { execFileSync } from 'child_process';
 import { clearFrameworkConfigCache, componentIndexPath, componentCatalogPath, loadFrameworkConfig, relComponentIndex } from '../../config';
-import { scanComponentIndex, serializeComponentIndex, readComponentIndex, mergeComponentCatalog, selectionShapeIssues, resolveAdmittedModules, componentDependencyAllowed } from '../../scripts/utils/component-assets';
+import { scanComponentIndex, serializeComponentIndex, readComponentIndex, mergeComponentCatalog, selectionShapeIssues, resolveAdmittedModules, componentDependencyPermission } from '../../scripts/utils/component-assets';
 import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { validateComponentClosureKnowledge } from '../../scripts/utils/component-closure-knowledge';
 import { extractExportSurface } from '../../scripts/utils/export-surface';
@@ -16,6 +16,7 @@ import { checkComponentSelections, componentProjectionErrors } from '../../scrip
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { CheckContext, ContractsSpec } from '../../scripts/utils/types';
 import { DEFAULT_LAYOUT, ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
+import { fiveLayers } from '../utils/architecture-fixture';
 import { prepareConfigWriteForTask } from '../../scripts/utils/config-builder';
 import { mergeBackfillFields } from '../../scripts/utils/config-field-merger';
 import { generateScriptReport, resolveVerdictFromChecks } from '../../scripts/utils/report-generator';
@@ -70,7 +71,7 @@ function setup(run: (root: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-assets-'));
   try {
     clearFrameworkConfigCache(); ensureConsumerFrameworkTree(root);
-    write(root, 'framework.config.json', JSON.stringify({ project_profile: { name: 'hmos-app' }, paths: { component_index: 'knowledge/components.yaml', component_catalog: 'knowledge/curated.yaml' } }));
+    write(root, 'framework.config.json', JSON.stringify({ project_profile: { name: 'hmos-app' }, architecture: fiveLayers(), paths: { component_index: 'knowledge/components.yaml', component_catalog: 'knowledge/curated.yaml' } }));
     write(root, 'doc/module-catalog.yaml', YAML.stringify({ schema_version: '1.0', modules: [
       { name: 'SharedUi', layer: '04-BusinessBase', format: 'HAR' }, { name: 'Feature', layer: '02-Feature', format: 'HAP' }, { name: 'OtherUi', layer: '04-BusinessBase', format: 'HSP' },
     ] }));
@@ -194,6 +195,13 @@ test('index shape / ID / module checks reject invalid persisted facts', () => se
     assert.throws(() => readComponentIndex(root));
     assert(checkComponentCatalog(root).some(r => r.status === 'FAIL'));
   }
+  // The record can outlive the directory: it stays readable, and is still held to the place its card names.
+  fs.rmSync(path.join(root, '04-BusinessBase'), { recursive: true });
+  const elsewhere = JSON.parse(JSON.stringify(index)); elsewhere.components[0].file = 'packages/' + elsewhere.components[0].file;
+  write(root, relComponentIndex(root), YAML.stringify(elsewhere));
+  assert.throws(() => readComponentIndex(root), /稳定 ID 与定义位置不一致/);
+  write(root, relComponentIndex(root), serializeComponentIndex(index));
+  assert.deepEqual(readComponentIndex(root), index);
 }));
 test('named source exports and historical main use the same export resolver', () => setup(root => {
   write(root, '04-BusinessBase/SharedUi/src/SettingRow.ets', SOURCE.replace('export struct', 'struct') + '\nexport { SettingRow };\n');
@@ -564,8 +572,8 @@ test('a3c7e9d1 正例：add_module 声明的新模块同源放行节点 module�
   assert.deepEqual(ids, []);
   const admitted = resolveAdmittedModules(root, bp);
   assert.equal(admitted.declared.get('NewFeature'), '02-Feature');
-  assert(componentDependencyAllowed(root, 'NewFeature', 'SharedUi', admitted.declared));
-  assert(!componentDependencyAllowed(root, 'NewFeature', 'SharedUi'), 'catalog 外 consumer 未传声明时仍按旧语义拒绝');
+  assert.equal(componentDependencyPermission(root, 'NewFeature', 'SharedUi', admitted.declared).state, 'allowed');
+  assert.equal(componentDependencyPermission(root, 'NewFeature', 'SharedUi').state, 'unresolved', '未获准的模块名不能当成已核实的一端');
   const closure = validateComponentClosureKnowledge(root, { blueprint: { blueprint: bp } } as any);
   assert(closure.issues.some(i => i.id === 'component_closure_knowledge_conclusion_unplaced' && i.path === 'decision:add-new-feature'), JSON.stringify(closure.issues));
 }));
@@ -653,7 +661,29 @@ test('a3c7e9d1 返修1 retire_module：退役前合法；closure 归位删 catal
   assert(warn?.severity === 'WARN' && warn.message.includes('OtherUi'), JSON.stringify(warn));
   const cu = bindCuToBlueprint(root, bp, file);
   assert.doesNotThrow(() => resolveComponentBlueprintRef(root, cu.component_blueprint_ref), 'closure 复核走同一完整校验，退役归位后不得判蓝图非法');
-  assert(!componentDependencyAllowed(root, 'Feature', 'OtherUi', resolveAdmittedModules(root, bp).declared), '已退役模块不参与依赖许可');
+  assert.equal(componentDependencyPermission(root, 'Feature', 'OtherUi', resolveAdmittedModules(root, bp).declared).state, 'unresolved', '已退役模块不参与依赖许可');
+}));
+
+test('f2e6b1e7 没有架构约束时组件与蓝图只免去层许可：模块仍须建档并有唯一位置，改层没有可依据的规则', () => setup(root => {
+  const file = path.join(root, 'framework.config.json');
+  const { architecture: _, ...config } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify(config)); clearFrameworkConfigCache();
+  const placed = CATALOG.map(({ layer, ...card }) => ({ ...card, package_path: `${layer}/${card.name}` }));
+  writeCatalog(root, placed); generate(root);
+  const { bp, view } = blueprintFixture(root);
+  assert.deepEqual(blockerIds(bp, root), []);
+  assert(!checkComponentSelections(context(root)).some(c => c.status === 'FAIL'));
+  const ghost = contracts(); ghost.components[0].module = 'Ghost';
+  assert(checkComponentSelections(context(root, ghost)).some(c => c.status === 'FAIL' && c.details?.includes('Ghost')));
+  view.nodes[0].module = 'NewFeature';
+  assert(blockerIds(bp, root).includes('blueprint_asset_dependency_illegal'), '没建档也没声明的一端不能当作许可');
+  bp.decisions_and_gaps.decisions.push(architectureDecision('add-new-feature', { change: 'add_module', module: 'NewFeature' }, 'decided_with_authority', bp));
+  refingerprint(bp);
+  assert.deepEqual(blockerIds(bp, root), [], '新模块只需名字和决策依据');
+  bp.decisions_and_gaps.decisions.push(architectureDecision('move', { change: 'move_module', module: 'Feature', from_layer: '02-Feature', to_layer: '04-BusinessBase' }, 'decided_with_authority', bp));
+  assert(validateEvolutionDecisions(bp, root).some(i => i.id === 'blueprint_architecture_impact_invalid' && i.message.includes('move_module')));
+  writeCatalog(root, placed.map(({ package_path: _place, ...card }) => card));
+  assert.throws(() => readComponentIndex(root), /在工程中没有唯一位置/);
 }));
 
 test('a3c7e9d1 返修2 CU-bound plan 组件检查消费蓝图获准层级：已批准 move 放行；未获准改层 / contracts 层级不一致仍拒绝', () => setup(root => {

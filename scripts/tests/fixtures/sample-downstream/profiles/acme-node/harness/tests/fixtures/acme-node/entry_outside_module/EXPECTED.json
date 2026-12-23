@@ -1,0 +1,5 @@
+{
+  "rules": [
+    { "id": "entry_file_on_disk", "status": "FAIL", "details_includes": "Orders → worker/index.cjs" }
+  ]
+}

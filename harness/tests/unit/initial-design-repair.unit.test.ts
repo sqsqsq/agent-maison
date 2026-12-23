@@ -1,3 +1,4 @@
+import { fiveLayers } from '../utils/architecture-fixture';
 import { beginUnitCase } from '../utils/unit-cases';
 import '../utils/transpile-only-env';
 import { questioningRecoveryCases } from '../utils/questioning-recovery-cases';
@@ -8,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as YAML from 'yaml';
-import { clearFrameworkConfigCache, loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
+import { clearFrameworkConfigCache, loadArchitectureDsl, resolveFeatureArtifact } from '../../config';
 import { resolveChangeUnitConstructionInputs } from '../../scripts/utils/blueprint-skill-projection';
 import { buildInitialDesignGoalManifest, isInitialDesignManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
@@ -44,6 +45,7 @@ import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing
 import { DISPOSITIONS } from '../../scripts/utils/component-blueprint-model';
 import { questioningRepairTargets, renderQuestioningResultInstructions, validateBlueprintQuestioning } from '../../scripts/utils/blueprint-questioning';
 import { checkCanonicalComponentBlueprint } from '../../scripts/check-component-blueprint';
+import { architectureImpactIssues } from '../../scripts/utils/change-unit-feature-projection';
 import { changeUnitQuestioningPlanHandoff } from '../../scripts/utils/design-questioning-construction';
 import { validateChangeUnit } from '../../scripts/utils/change-unit-validator';
 import { validateChangeUnitDesign } from '../../scripts/utils/change-unit-design-gate';
@@ -82,10 +84,9 @@ function removeCanonicalUnitDirectories(root: string, feature: string) {
 }
 
 function configureRepairHost(root: string) {
-  const architecture = loadFrameworkConfig(root).architecture;
   fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0',
     project_name: 'InitialDesignRepair', project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven',
-    features_dir: 'doc/features', architecture }));
+    features_dir: 'doc/features' }));
   clearFrameworkConfigCache();
 }
 
@@ -365,9 +366,10 @@ async function candidateWriteContract(): Promise<void> {
     const host = fixture();
     let release: (() => void) | null = null;
     try {
-      const architecture = loadFrameworkConfig(host.root).architecture;
+      // Only a project that declares architecture rules gets a candidate for them.
+      const layered = mode === 'cu';
       fs.writeFileSync(path.join(host.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'CandidateContract',
-        project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
+        project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', ...(layered ? { architecture: fiveLayers() } : {}) }));
       clearFrameworkConfigCache();
       if (mode === 'blueprint' || mode === 'legacy') {
         const missingBusiness = read(host.blueprintFile); missingBusiness.design_views[0].purpose = '';
@@ -450,10 +452,11 @@ async function candidateWriteContract(): Promise<void> {
           assert(guard);
           const expected = [path.join(draftDir, 'component-blueprint.yaml'), ...(hasCu ? [path.join(draftDir, 'change-unit.yaml')] : []),
             ...(mode === 'legacy' ? [] : [path.join(draftDir, 'change-unit-candidates.json')]),
-            ...(mode === 'legacy' ? [] : [path.join(draftDir, 'architecture.json')])];
+            ...(layered ? [path.join(draftDir, 'architecture.json')] : [])];
           const list = prompt.split('本次唯一可写候选集合')[1].split('canonical 蓝图')[0];
           assert.deepEqual(list.split('\n').filter(line => line.startsWith('- ')).map(line => line.slice(2)), expected);
           for (const file of expected) assert(fs.existsSync(file), 'every advertised candidate must be prepared by the transaction');
+          assert.equal(fs.existsSync(path.join(draftDir, 'architecture.json')), layered);
           assert(prompt.includes('canonical Change Unit') && prompt.includes('机器运行记录均只读'));
           assert(prompt.includes(`本事务真实基线：blueprint_id=ledger-app-blueprint；revision=${String(blueprint.blueprint.revision)}`));
           assert(prompt.includes(blueprint.artifactSha256) && prompt.includes('不豁免错蓝图、错目标') && prompt.includes('实际内容缺陷'));
@@ -890,9 +893,8 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false, mana
   const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
   try {
     process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, '.trust');
-    const architecture = loadFrameworkConfig(f.root).architecture;
     fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'FirstClaim',
-      project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture }));
+      project_profile: { name: 'hmos-app' }, active_workflow: 'obligation-driven', features_dir: 'doc/features', architecture: fiveLayers() }));
     clearFrameworkConfigCache();
     const doc = read(f.blueprintFile);
     const development = doc.design_views.find((view: Document) => view.view_id === 'development');
@@ -1018,6 +1020,116 @@ async function initialCandidateClaimAfterRepair(introduceCollision = false, mana
     if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
     clearFrameworkConfigCache();
     assert(fs.realpathSync(f.root).startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+}
+
+/** Real repair transactions on one run; only the author's hand is played by the test. */
+async function architectureRules(): Promise<void> {
+  const f = fixture();
+  const frameworkRoot = path.resolve(__dirname, '../../..');
+  const feature = 'ledger-app-blueprint';
+  const configFile = path.join(f.root, 'framework.config.json');
+  const active: { release?: () => void } = {};
+  const priorTrust = process.env.MAISON_GOAL_CHECKPOINT_DIR;
+  try {
+    process.env.MAISON_GOAL_CHECKPOINT_DIR = path.join(f.root, '.trust');
+    configureRepairHost(f.root);
+    const manifest = buildInitialDesignGoalManifest({ feature, run_id: 'architecture-rules', adapter: 'claude', requirement, requirement_source_files: ['requirements/ledger.md'],
+      initial_design: { completion_target: 'feature', requested_results: [requirement], requested_phases: [] } }, { projectRoot: f.root });
+    const born = createGoalRun({ projectRoot: f.root, manifest, chain: [] });
+    const request = prepareDesignRequest(initialDesignRequestOptions(f.root, frameworkRoot, manifest));
+    const doc = read(f.blueprintFile);
+    const development = (blueprint: Document) => blueprint.design_views.find((view: Document) => view.view_id === 'development');
+    const purpose = development(doc).purpose;
+    bindOriginalFixtureSources(doc, request); write(f.blueprintFile, doc);
+    removeCanonicalUnitDirectories(f.root, feature);
+    const runDir = path.dirname(born.manifestPath);
+    const draft = path.join(runDir, 'design-repair', 'component-blueprint.yaml');
+    const rulesDraft = path.join(runDir, 'design-repair', 'architecture.json');
+    const recorder = fixtureEvents(born.eventsPath, manifest.run_id);
+    let turns = 0;
+    /** `propose` returns what the author leaves in the rules draft; undefined leaves the draft alone. */
+    const repair = async (propose: (draftBefore: unknown) => unknown, suspended = false) => {
+      // A real gap only the author can close; without one the transaction has nobody to call.
+      const gap = read(f.blueprintFile);
+      development(gap).purpose = ''; write(f.blueprintFile, gap);
+      const before = { config: fs.readFileSync(configFile), blueprint: fs.readFileSync(f.blueprintFile) };
+      const started = turns;
+      const result = await runUnattendedDesignRepair({ projectRoot: f.root, frameworkRoot, feature, phase: 'initial-design', runId: manifest.run_id,
+        reportDir: manifest.report_dir, requirement, requestSource: request, brief: { class: 'B2', items: [] },
+        signature: designRepairSignature(feature, 'initial-design', []), runtimeWrites: [manifest.report_dir], heldFeatureLock: null,
+        emit: recorder.emit, recordEventLines: recorder.recordEventLines, registerLockRelease: release => { active.release = release ?? undefined; },
+        recheckReadiness: () => ({ ready: true }),
+        async invoke(role, prompt) {
+          assert.equal(role, 'author');
+          const offered = fs.existsSync(rulesDraft);
+          assert.equal(prompt.split('本次唯一可写候选集合')[1].split('canonical 蓝图')[0].includes('- ' + rulesDraft), offered, '列出的候选就是实际准备的候选');
+          const phase = 'design-repair-author', invokeId = `${phase}-i${++turns}`;
+          const proposal = propose(offered ? JSON.parse(fs.readFileSync(rulesDraft, 'utf8')) : 'not offered');
+          if (proposal !== undefined) fs.writeFileSync(rulesDraft, JSON.stringify(proposal));
+          if (suspended) return { started: false, ok: false, status: 'waiting', detail: 'the host stopped here' };
+          fs.mkdirSync(path.join(runDir, 'phases', phase, invokeId), { recursive: true });
+          recorder.emit({ type: 'agent_invoke_start', phase, invoke_id: invokeId });
+          const authored = read(draft);
+          development(authored).purpose = purpose;
+          write(draft, authored);
+          recorder.emit({ type: 'agent_invoke_end', phase, invoke_id: invokeId, status: 'passed', exit_code: 0 });
+          return { started: true, ok: true, invokeId, detail: 'controlled execution' };
+        } });
+      active.release?.(); active.release = undefined; clearFrameworkConfigCache();
+      assert.equal(turns, started + 1, JSON.stringify(result));
+      return { result, step: 'step' in result ? result.step : undefined, reason: 'reason' in result ? result.reason : '',
+        configKept: fs.readFileSync(configFile).equals(before.config), blueprintKept: fs.readFileSync(f.blueprintFile).equals(before.blueprint) };
+    };
+    const reported = (outcome: Awaited<ReturnType<typeof repair>>) => JSON.stringify(outcome);
+    const published = (outcome: Awaited<ReturnType<typeof repair>>) => outcome.result.outcome === 'published' && outcome.result.recovered && !outcome.blueprintKept;
+
+    // Without rules, and without a decision that needs them, a design revision never meets the question.
+    const plain = await repair(offered => { assert.equal(offered, 'not offered'); });
+    assert(published(plain) && plain.configKept, reported(plain));
+
+    // Rules in force: the author may see them; changing them takes a decision with authority.
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, architecture: fiveLayers() })); clearFrameworkConfigCache();
+    const loosened = fiveLayers(); loosened.outer_layers.push({ id: '06-Extra', can_depend_on: [], intra_layer_deps: 'forbid' });
+    const unauthorized = await repair(offered => { assert.deepEqual(offered, fiveLayers()); return loosened; });
+    assert(unauthorized.result.outcome === 'failed' && unauthorized.step === 'architecture' && unauthorized.configKept && unauthorized.blueprintKept, reported(unauthorized));
+
+    // No rules yet, and the approved design decides to adopt them.
+    fs.writeFileSync(configFile, JSON.stringify(config)); clearFrameworkConfigCache();
+    const decided = read(f.blueprintFile);
+    decided.decisions_and_gaps.decisions.push({ decision_id: 'adopt-layers', kind: 'architecture_impact', change: 'dependency_edge', from: '02-Feature', to: '04-BusinessBase', direction: 'add',
+      rationale: '原请求要求账目功能只能向下依赖', status: 'decided_with_authority', owner: 'design-owner', verification_refs: ['view:development'], provenance: structuredClone(decided.provenance) });
+    refreshBlueprintFingerprints(decided); write(f.blueprintFile, decided);
+    const pending = () => architectureImpactIssues(f.root, loadCanonicalBlueprint(f.root, feature).blueprint, ['02-Feature']).issues.map(issue => issue.message);
+    assert.match(pending().join(), /adopt-layers.*无从生效/, 'a decision is not yet a rule');
+
+    const partial = await repair(offered => { assert.equal(offered, null, '初值就是没有约束'); return { outer_layers: fiveLayers().outer_layers }; });
+    assert(partial.result.outcome === 'failed' && partial.step === 'architecture' && /缺少 module_inner_layers/.test(partial.reason) && partial.configKept && partial.blueprintKept, reported(partial));
+
+    // A failed attempt starts over from the original absence; an interrupted one goes on with its own draft.
+    const interrupted = await repair(offered => { assert.equal(offered, null); return fiveLayers(); }, true);
+    assert(interrupted.result.outcome === 'waiting' && interrupted.configKept, reported(interrupted));
+    const inTheWay = `${f.blueprintFile}.tmp-${process.pid}`;
+    fs.mkdirSync(inTheWay);
+    assert(!fs.existsSync(path.join(f.root, '.framework-backup')));
+    const unpublished = await repair(offered => { assert.deepEqual(offered, fiveLayers()); });
+    fs.rmdirSync(inTheWay);
+    assert(unpublished.result.outcome === 'failed' && unpublished.configKept && unpublished.blueprintKept, reported(unpublished));
+    assert(fs.existsSync(path.join(f.root, '.framework-backup')), 'the rules had been written before the blueprint could not be');
+    assert.equal(loadArchitectureDsl(f.root), undefined, 'the project is back to having no rules');
+
+    const adopted = await repair(offered => { assert.equal(offered, null); return fiveLayers(); });
+    assert(published(adopted), reported(adopted));
+    const { architecture, ...rest } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.deepEqual(architecture, fiveLayers());
+    assert.equal(rest.project_name, config.project_name);
+    assert.deepEqual(pending(), [], 'the same decision now holds against the published rules');
+  } finally {
+    active.release?.();
+    if (priorTrust === undefined) delete process.env.MAISON_GOAL_CHECKPOINT_DIR; else process.env.MAISON_GOAL_CHECKPOINT_DIR = priorTrust;
+    clearFrameworkConfigCache();
     fs.rmSync(f.root, { recursive: true, force: true });
   }
 }
@@ -1258,6 +1370,7 @@ export function getCases() { return [
   { name: '9f6c2e41 repair candidate sets use actual transaction authority and reject canonical foreign CU and product writes', run: candidateWriteContract },
   { name: '9f54a0c7 first pending CU claim follows blueprint repair publication through original decomposition', run: initialCandidateClaimAfterRepair },
   { name: 'managed-only design repair leaves pending candidates to decomposition without a terminal precheck', run: () => initialCandidateClaimAfterRepair(false, true) },
+  { name: 'f2e6b1e7 a design revision offers architecture rules only where they exist or are decided, and publishes or restores them whole', run: architectureRules },
   { name: '523706 design repair sends an introduced authority collision back to the writer before decomposition', run: () => initialCandidateClaimAfterRepair(true) },
   { name: 'd18f6c42 machine admission preserves old IDs real gaps and public Q without false admission', run: machineAdmissionCompatibility },
   { name: 'd18f6c42 actual candidate comparison ignores machine metadata and preserves known missing files', run: actualWorkComparison },

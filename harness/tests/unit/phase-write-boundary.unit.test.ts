@@ -27,7 +27,9 @@ import { freezeFeatureExecutionScope } from '../../scripts/utils/feature-executi
 import type { ExecutionScope } from '../../scripts/utils/execution-scope';
 import { fixture as blueprintFixture } from './blueprint-skill-projection.unit.test';
 import { emitHarnessPreflightGap, harnessPreflightPath } from '../../scripts/utils/capability-preflight';
-import { readRepairResponsibilityContracts, workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { registerExtensionActionUse } from '../../scripts/utils/extension-requests';
+import { releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
+import { readRepairResponsibilityContracts, resolveRepairResponsibility, workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
 import { resolveInitialDesignWriteRecovery } from '../../scripts/utils/initial-design-delivery';
 import type { InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
@@ -112,7 +114,6 @@ function resolve(root: string, phaseOrder: readonly string[] = CHAIN, executionR
     phaseOrder,
     track: 'full',
     profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'),
-    productLayerDirs: ['02-Feature'],
     executionRole,
     executionScope,
     resolveUtSourceRoots: (projectRoot, modules) =>
@@ -314,11 +315,58 @@ export function runAll(): UnitCaseResult[] {
       'testing workspace must be testing-owned');
   });
 
+  run(results, 'a shared packages directory: an original Scope of Pay opens only that package, and its product and test writers stay apart', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'phase-packages-')));
+    const packages = { Pay: 'packages/checkout', Core: 'packages/checkout/core', Card: 'packages/card' };
+    const source = (name: keyof typeof packages) => `${packages[name]}/src/main/ets/Added.ets`;
+    const test = (name: keyof typeof packages) => `${packages[name]}/src/ohosTest/ets/test/Added.test.ets`;
+    try {
+      write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.1', project_name: 'packages', project_profile: { name: 'hmos-app' } }));
+      write(root, 'build-profile.json5', JSON.stringify({ modules: Object.entries(packages).map(([name, srcPath]) => ({ name, srcPath: './' + srcPath })) }));
+      for (const name of Object.keys(packages) as Array<keyof typeof packages>) { write(root, source(name), ''); write(root, test(name), ''); }
+      write(root, 'packages/deploy/run.ets', '');
+      // The contract names a sibling and moves Pay onto it; neither may widen what the original request left open.
+      write(root, `doc/features/${FEATURE}/contracts.yaml`, 'modules:\n  - { name: Card, package_path: packages/card }\n  - { name: Pay, package_path: packages/card }\n');
+      clearFrameworkConfigCache();
+      const options = (scope: string) => ({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phaseOrder: CHAIN,
+        track: 'full' as const, profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'), executionRole: 'author' as const, executionScope: constructionScope(),
+        originalRequirement: scope && `# Scope\n\`\`\`yaml\n${scope.includes(':') ? scope : `in_scope_modules: [${scope}]\nout_of_scope_modules: []\nrationale: 只改结算`}\n\`\`\`\n` });
+      const boundary = (scope: string) => resolvePhaseWriteBoundary(options(scope));
+      const owners = (resolution: PhaseWriteBoundaryResolution, files: string[]) => JSON.stringify(files.map(file => resolvePhasePathOwnership(resolution, file).owner));
+      const pay = boundary('Pay');
+      assert(owners(pay, [source('Pay'), test('Pay')]) === '["coding","ut"]', `Pay: ${owners(pay, [source('Pay'), test('Pay')])}`);
+      const outside = [source('Core'), test('Core'), source('Card'), test('Card'), 'packages/deploy/run.ets', 'build-profile.json5'];
+      assert(outside.every(file => resolvePhasePathOwnership(pay, file).owner === null && !workUnitMayWritePath(pay, file)), `outside: ${owners(pay, outside)}`);
+      const open = boundary('');
+      const all = Object.keys(packages) as Array<keyof typeof packages>;
+      assert(owners(open, all.map(source)) === '["coding","coding","coding"]' && owners(open, all.map(test)) === '["ut","ut","ut"]', 'without a Scope every real package keeps its own two writers');
+      assert(resolvePhasePathOwnership(open, 'packages/deploy/run.ets').owner === null, 'an undeclared directory beside them has no product writer');
+      const writable = (scope: string) => all.map(name => [source(name), test(name)].map(file => workUnitMayWritePath(boundary(scope), file) ? 1 : 0).join('')).join(' ');
+      const lost = boundary('Ghost');
+      assert(['coding', 'ut'].every(phase => lost.unresolvedSourcePhases.includes(phase)) && lost.diagnostics.some(row => row.includes('Ghost'))
+        && writable('Ghost') === '00 00 00', 'a name with no place opens neither writer and says so: ' + writable('Ghost'));
+      for (const [scope, expected] of [['out_of_scope_modules: [Card]', '11 11 00'], ['in_scope_modules: []\nout_of_scope_modules: [Card]\nrationale: request', '00 00 00'],
+        ['in_scope_modules: [Pay]\nout_of_scope_modules: [Card]\nrationale: request', '11 00 00'], ['note: unrelated', '11 11 11']]) {
+        assert(writable(scope) === expected, `${scope}: product and test writers of Pay, Core, Card are ${writable(scope)}`);
+      }
+      // Reading who produces a file is not limited by the request; repairing it is.
+      const graph = readRepairResponsibilityContracts(options('Pay'));
+      assert(owners(graph, all.map(test)) === '["ut","ut","ut"]' && !graph.unresolvedSourcePhases.includes('ut'), `graph: ${owners(graph, all.map(test))}`);
+      const repair = (file: string) => resolveRepairResponsibility({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, contracts: graph,
+        executionScope: constructionScope(), target: { files: [file] } });
+      const [open_, closed] = [repair(test('Pay')), repair(test('Card'))];
+      assert(open_.owner === 'ut' && open_.action === 'current' && closed.owner === 'ut' && closed.action === 'unavailable', JSON.stringify([open_, closed]));
+      // A profile whose tests sit anywhere in a package: the package nested in Pay still answers for itself.
+      const wide = resolvePhaseWriteBoundary({ ...options('Pay'), resolveUtSourceRoots: (projectRoot, modules) => modules.map(module => path.join(projectRoot, module.package_path)) });
+      assert(workUnitMayWritePath(wide, test('Pay')) && !workUnitMayWritePath(wide, test('Core')) && !workUnitMayWritePath(wide, test('Card')), 'a wide test root stops at the nested package');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+  });
+
   run(results, 'ownership never grants source writes without approved duties and completed duties retain their original domains', () => {
     const root = makeHost();
     const source = '02-Feature/Card/src/main/ets/Card.ets', test = '02-Feature/Card/src/ohosTest/ets/test/Card.test.ets';
     const options = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: FEATURE, phaseOrder: ['review'], track: 'full' as const,
-      profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'), productLayerDirs: [], executionRole: 'author' as const,
+      profileDir: path.join(FRAMEWORK_ROOT, 'profiles', 'hmos-app'), executionRole: 'author' as const,
       resolveUtSourceRoots: (projectRoot: string) => [path.join(projectRoot, '02-Feature/Card/src/ohosTest')] };
     try {
       const graph = readRepairResponsibilityContracts(options);
@@ -661,6 +709,69 @@ export function runAll(): UnitCaseResult[] {
       'independent read-only Q still cannot alter these files');
   });
 
+  run(results, '只有本工程扩展目录根层的框架协作锁不进快照；别处、插件内和显式输入里的同名文件照常核对', () => {
+    const native = require('fs') as { linkSync: typeof fs.linkSync; readdirSync: typeof fs.readdirSync };
+    const { linkSync, readdirSync } = native;
+    for (const [extensionDir, other] of [['doc/extensions', 'custom/plugins'], ['custom/plugins', 'doc/extensions']]) {
+      const root = makeHost();
+      const configFile = path.join(root, 'framework.config.json');
+      if (extensionDir !== 'doc/extensions') {
+        const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+        config.paths.extension_dir = extensionDir;
+        fs.writeFileSync(configFile, JSON.stringify(config));
+        clearFrameworkConfigCache();
+      }
+      const lockRel = `${extensionDir}/.manifest.lock`;
+      const input = 'src/.manifest.lock.json';
+      const kept = [input, `${other}/.manifest.lock`, `${extensionDir}/ux/.manifest.lock`, `${extensionDir}/.manifest.lock.json`];
+      for (const file of kept) write(root, file, 'original\n');
+      const boundary = resolve(root, CHAIN, 'author');
+      for (const role of [undefined, 'author', 'verifier'] as const) {
+        const where = `${extensionDir} ${role}`;
+        const snap = (includeFiles: string[] = []) => capturePhaseInvocationSnapshot(
+          { ...boundary, executionRole: role, immutableInputPaths: [input, extensionDir] }, { wholeProject: true, strictRead: true, includeFiles });
+        const before = snap();
+        const clean = (after: ReturnType<typeof snap>, moment: string) => {
+          assert(after.failureReason === null, `${where} ${moment}: ${after.failureReason}`);
+          assert(diffPhaseInvocationSnapshots(before, after).kind === 'clean', `${where} ${moment}: 协作锁不是工程变化`);
+        };
+        // 名字都由真实的锁函数生成：占锁途中临时锁和主锁同时在盘上。
+        let temporary = '';
+        native.linkSync = ((from: string, to: string) => {
+          linkSync(from, to);
+          temporary = path.basename(from);
+          clean(snap(), '占锁途中');
+        }) as typeof fs.linkSync;
+        let lock: ReturnType<typeof tryAcquireLock> = null;
+        let releaseAction = () => {};
+        try {
+          lock = tryAcquireLock(path.join(root, lockRel), {});
+          releaseAction = registerExtensionActionUse(path.join(root, extensionDir, 'ux'), 'ux', 'guide', process.pid);
+        } finally { native.linkSync = linkSync; }
+        assert(!!lock && temporary.startsWith('.manifest.lock.action.'), `${where}: 夹具应真的占到两把锁，实际 ${temporary}`);
+        // 列目录时还在，去读时已被等锁的进程删掉；同样的事发生在插件里仍是读取失败。
+        const vanishIn = (directory: string) => {
+          native.readdirSync = ((dir: string, ...rest: []) => path.relative(path.join(root, directory), dir) === ''
+            ? [...readdirSync(dir, ...rest), temporary] : readdirSync(dir, ...rest)) as typeof fs.readdirSync;
+          try { return snap(); } finally { native.readdirSync = readdirSync; }
+        };
+        clean(vanishIn(extensionDir), '临时锁列出后消失');
+        assert(!!vanishIn(`${extensionDir}/ux`).failureReason?.includes(`${extensionDir}/ux/${temporary}`), `${where}: 插件里的同名文件读不到仍要报失败`);
+        assert(snap([lockRel]).entries.some(entry => entry.path === lockRel), `${where}: 点名要核的文件一律照核`);
+        for (const file of kept) fs.appendFileSync(path.join(root, file), `${role}\n`);
+        const changed = diffPhaseInvocationSnapshots(before, snap());
+        assert(changed.kind === 'changed' && changed.changes.map(change => change.path).sort().join() === [...kept].sort().join(),
+          `${where}: 四处同名文件的修改都要看得见，实际 ${JSON.stringify(changed)}`);
+        releaseAction();
+        releaseLock(path.join(root, lockRel), lock!.ownerId);
+      }
+      fs.writeFileSync(configFile, '{');
+      const broken = capturePhaseInvocationSnapshot({ ...boundary, executionRole: 'verifier' }, { wholeProject: true, strictRead: true });
+      assert(broken.failureReason === null, `配置被改坏时快照照常完成，这样才看得见是谁改坏的：${broken.failureReason}`);
+      clearFrameworkConfigCache();
+    }
+  });
+
   run(results, 'author preflight excludes only the existing machine writer location and explicit protected inputs still win', () => {
     const root = makeHost();
     const file = harnessPreflightPath(root);
@@ -743,7 +854,7 @@ export function runAll(): UnitCaseResult[] {
       blueprint.design_views.find((view: { view_id: string }) => view.view_id === 'logical').nodes[0].current_state_ref = source;
       fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint)); f.bind();
       const resolution = resolvePhaseWriteBoundary({ projectRoot: f.root, frameworkRoot: FRAMEWORK_ROOT, feature: f.feature,
-        phaseOrder: CHAIN, track: 'full', profileDir: path.join(FRAMEWORK_ROOT, 'profiles/generic'), productLayerDirs: ['src'],
+        phaseOrder: CHAIN, track: 'full', profileDir: path.join(FRAMEWORK_ROOT, 'profiles/generic'),
         executionRole: 'author', executionScope: constructionScope(), constructionModules: [{ name: 'ledger', package_path: 'src/ledger' }] });
       const files = [f.blueprintFile, f.cuFile].map(file => path.relative(f.root, file).replace(/\\/g, '/'));
       const boundary = { ...resolution, observedWritePaths: files, immutableInputPaths: resolution.immutableInputPaths?.filter(file => !files.includes(file)) };

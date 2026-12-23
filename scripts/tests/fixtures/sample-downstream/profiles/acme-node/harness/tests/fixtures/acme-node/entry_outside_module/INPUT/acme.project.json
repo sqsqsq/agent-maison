@@ -1,0 +1,1 @@
+{ "name": "acme-shop", "modules": [{ "name": "Orders", "path": "server" }, { "name": "Mail", "path": "worker" }] }

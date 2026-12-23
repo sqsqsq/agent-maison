@@ -245,6 +245,25 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
+    name: 'validateProfileSkillAssetsForProject: 随包平台都通过；只有提供组件发现的平台才要备组件目录模板',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'psa-shipped-'));
+      const framework = path.join(root, 'framework');
+      const shipped = DEFAULT_LAYOUT.frameworkRoot;
+      fs.cpSync(path.join(shipped, 'profiles'), path.join(framework, 'profiles'), { recursive: true, filter: file => !/[\\/](tests|vendor)$/.test(file) });
+      for (const dir of ['skills', 'harness', 'docs', 'specs', 'templates', 'agents', 'workflows']) fs.symlinkSync(path.join(shipped, dir), path.join(framework, dir), 'junction');
+      const check = (name: string) => {
+        fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'shipped', project_profile: { name } }), 'utf-8');
+        clearFrameworkConfigCache();
+        return validateProfileSkillAssetsForProject(root).errors;
+      };
+      for (const name of ['hmos-app', 'generic']) assert(check(name).length === 0, `${name}: ${check(name).join('; ')}`);
+      const manifest = path.join(framework, 'profiles/hmos-app/skills/skill-assets.yaml');
+      fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf-8').replace(/^  component-catalog-bootstrap:$/m, '  component-catalog-renamed:'), 'utf-8');
+      assert(check('hmos-app').some(error => error.includes('component-catalog-bootstrap/component_card_template')), '有组件发现的平台缺模板仍要报');
+    },
+  },
+  {
     name: 'resolveSkillAssetPath: code-graph 资产 hmos-app 与 generic 均可解析',
     run: () => {
       const root = repoRoot();

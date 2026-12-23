@@ -2586,7 +2586,8 @@ cases.push({
       const command = goalStatusWaitCommand(root, FRAMEWORK_ROOT, feature, runId);
       assert(command.startsWith('node '), 'a quoted executable expression is not a portable shell command');
       const ps = path.join(root, 'original-command.ps1'), sh = path.join(root, 'original-command.sh');
-      fs.writeFileSync(ps, command + '\n'); fs.writeFileSync(sh, command + '\n');
+      // PowerShell 5.1 按本机代码页读不带 BOM 的脚本，仓库路径里有中文就会读坏。
+      fs.writeFileSync(ps, '\uFEFF' + command + '\n'); fs.writeFileSync(sh, command + '\n');
       const check = (file: string, args: string[]) => {
         const result = spawnSync(file, args, { windowsHide: true, encoding: 'utf8', timeout: 30_000 });
         assert(result.status === 0, result.stderr + result.stdout);

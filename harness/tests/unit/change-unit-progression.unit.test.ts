@@ -6,7 +6,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { execFileSync, spawnSync } from 'child_process';
-import { ArchitectureDsl, LEGACY_DEFAULT_DSL, clearFrameworkConfigCache, featureDir } from '../../config';
+import { ArchitectureDsl, clearFrameworkConfigCache, featureDir } from '../../config';
+import { fiveLayers } from '../utils/architecture-fixture';
 import { checkChangeUnitFeatureProjection, deriveModifiableModules } from '../../scripts/utils/change-unit-feature-projection';
 import { fingerprintBlueprintSources } from '../../scripts/utils/blueprint-discovery';
 import { loadCanonicalBlueprint, resolveBlueprintCandidateRefFromLoaded } from '../../scripts/utils/component-blueprint-path';
@@ -1639,7 +1640,7 @@ function deriveModifiableModulesThrows(projectRoot: string): boolean {
 }
 
 function writeArchitecture(projectRoot: string, mutate?: (dsl: ArchitectureDsl) => void): void {
-  const architecture = clone(LEGACY_DEFAULT_DSL);
+  const architecture = fiveLayers();
   mutate?.(architecture);
   fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ project_profile: { name: 'hmos-app' }, architecture }), 'utf8');
   clearFrameworkConfigCache();

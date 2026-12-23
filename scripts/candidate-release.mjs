@@ -1,31 +1,17 @@
 #!/usr/bin/env node
-// 候选构建先通过根全量，再打包并用同一 zip 校验及冒烟。
-// 晋升只核查原构建证据、同一 zip、consumer golden 和当前版本的发布 plan 门禁。
-import { spawnSync } from 'child_process';
+// 候选构建先通过根全量，再打包并用同一 zip 校验及冒烟，然后从同一来源打 DevKit 并独立验证。
+// 晋升只核查原构建证据、两份原 zip、consumer golden 和当前版本的发布 plan 门禁，两件一起晋升。
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import extractZip from 'extract-zip';
+import { buildDevkit } from './release-all.mjs';
+import { assertBuildDependencies, assertCleanWorktree, buildSteps, readVersion, replaceInDist, REPO_ROOT, stepRunner } from './release-build.mjs';
 import { assertInZipManifest } from './verify-release-pack.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
-
-/** @param {string} cmd @param {string[]} args @param {string} cwd */
-function run(cmd, args, cwd, { capture = false } = {}) {
-  const rel = path.relative(REPO_ROOT, cwd) || '.';
-  console.log(`\n[candidate] $ ${path.basename(cmd)} ${args.join(' ')}  (cwd=${rel})`);
-  const r = spawnSync(cmd, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit', encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: false });
-  if (r.error) throw new Error(`spawn 失败：${cmd} — ${r.error.message}`);
-  if (r.status !== 0) throw new Error(`FAIL at: ${path.basename(cmd)} ${args.join(' ')} (exit=${r.status})`);
-  return r.stdout;
-}
-
-function readVersion(root = REPO_ROOT) {
-  return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-}
+const run = stepRunner('candidate');
 
 /** @param {string} abs */
 function sha256File(abs) {
@@ -37,13 +23,13 @@ function candidatesDir(root = REPO_ROOT) {
 }
 
 function candidatePaths(version, root = REPO_ROOT) {
-  return {
-    zip: path.join(candidatesDir(root), `framework-${version}-candidate.zip`),
-    manifest: path.join(candidatesDir(root), `framework-${version}-candidate.manifest.json`),
-  };
+  const at = name => ({
+    zip: path.join(candidatesDir(root), `${name}-${version}-candidate.zip`),
+    manifest: path.join(candidatesDir(root), `${name}-${version}-candidate.manifest.json`),
+  });
+  return { ...at('framework'), devkit: at('framework-devkit') };
 }
 
-const npmCli = () => process.env.npm_execpath ?? path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
 const fullReportPath = root => path.join(root, 'harness', 'reports', 'test-run', 'full.json');
 const isSha256 = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 
@@ -116,10 +102,10 @@ async function assertMatchingReleaseSource(root, cand, manifest, runCommand) {
 // ---------------------------------------------------------------------------
 
 export function buildCandidate({ root = REPO_ROOT, runCommand = run } = {}) {
-  const harness = path.join(root, 'harness');
-  for (const [name, p] of [['ts-node', path.join(harness, 'node_modules/ts-node/dist/bin.js')], ['typescript', path.join(harness, 'node_modules/typescript/bin/tsc')]]) {
-    if (!fs.existsSync(p)) throw new Error(`缺少 ${name}：${p}（先在 harness 下 npm install）`);
-  }
+  assertBuildDependencies(root);
+  // 两件要同源：Framework 取工作区字节，DevKit 取已提交内容，只有干净树才是同一份。
+  assertCleanWorktree(root);
+  const steps = buildSteps(root, runCommand);
   const version = readVersion(root);
   const stagingDir = path.join(candidatesDir(root), '.staging');
   const zipName = `framework-${version}.zip`;
@@ -127,40 +113,31 @@ export function buildCandidate({ root = REPO_ROOT, runCommand = run } = {}) {
   const stagedManifest = path.join(stagingDir, `framework-${version}.manifest.json`);
   const finalPaths = candidatePaths(version, root);
 
-  console.log(`[candidate] build version=${version}（根全量、打包和同 zip 校验及冒烟）`);
+  console.log(`[candidate] build version=${version}（根全量、打包和同 zip 校验及冒烟、DevKit 独立验证）`);
 
   const reportPath = fullReportPath(root);
   fs.rmSync(reportPath, { force: true });
-  runCommand(process.execPath, [npmCli(), 'test'], root);
+  steps.test();
   const result = readPassingRun(reportPath);
   const testedSnapshot = result.inputSnapshot;
   assertSnapshotUnchanged(root, testedSnapshot, '全量结束至打包', runCommand);
   if (readVersion(root) !== version) throw new Error('测试期间候选版本改变，需重新构建');
 
-  // 2–4. pack → verify（跳过发布 plan 门禁）→ 持久化 candidate（staging 生命周期 try/finally 兜住）
+  // 2–4. pack → verify → 持久化 candidate（staging 生命周期 try/finally 兜住）；发布 plan 门禁留给 promote
   fs.rmSync(stagingDir, { recursive: true, force: true });
   try {
-    runCommand(process.execPath, ['scripts/pack-release.mjs', '--out', stagingDir], root);
+    steps.pack(stagingDir);
     const manifest = JSON.parse(fs.readFileSync(stagedManifest, 'utf8'));
     assertReleaseInputs(testedSnapshot, root, manifest.includedFiles);
     const zipSha = manifest.sha256;
     assertZipUnchanged(stagedZip, zipSha);
 
-    runCommand(
-      process.execPath,
-      [
-        'scripts/verify-release-pack.mjs', '--skip-typecheck', '--skip-plan-release-gate',
-        '--zip', stagedZip, '--manifest', stagedManifest,
-      ],
-      root,
-    );
+    steps.verify(stagedZip, stagedManifest);
     assertZipUnchanged(stagedZip, zipSha);
     assertSnapshotUnchanged(root, testedSnapshot, '打包与校验', runCommand);
     // 持久化：同一字节 zip 改名落 candidates/（rename 不改字节；sha 落 manifest 供 promote 验身份）
     fs.mkdirSync(candidatesDir(root), { recursive: true });
-    for (const p of [finalPaths.zip, finalPaths.manifest]) {
-      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
-    }
+    for (const p of [finalPaths, finalPaths.devkit].flatMap(({ zip, manifest: file }) => [zip, file])) fs.rmSync(p, { force: true });
     fs.renameSync(stagedZip, finalPaths.zip);
     manifest.zipPath = `dist/candidates/framework-${version}-candidate.zip`;
     manifest.candidate = {
@@ -194,20 +171,29 @@ export function buildCandidate({ root = REPO_ROOT, runCommand = run } = {}) {
     // lifecycle；repack 快速模式不能替代这条证据。smoke 失败时保留 complete=false
     // 的 candidate，promote 永远不能把它当作可发布产物。
     console.log('\n[candidate] consumer lifecycle smoke（同一字节 zip）...');
-    runCommand(
-      process.execPath,
-      ['scripts/smoke-consumer-lifecycle.mjs', '--zip', finalPaths.zip],
-      root,
-    );
+    steps.smoke(finalPaths.zip);
     assertZipUnchanged(finalPaths.zip, zipSha);
     assertSnapshotUnchanged(root, testedSnapshot, '冒烟', runCommand);
-    manifest.candidate.complete = true;
     manifest.candidate.smoke_checked_at = new Date().toISOString();
+
+    console.log('\n[candidate] DevKit 打包与独立验证（同一来源）...');
+    const devkitName = buildDevkit({ root, run: runCommand, outDir: stagingDir, framework: finalPaths.zip });
+    const devkit = JSON.parse(fs.readFileSync(path.join(stagingDir, `${devkitName}.manifest.json`), 'utf8'));
+    assertZipUnchanged(path.join(stagingDir, `${devkitName}.zip`), devkit.sha256);
+    assertZipUnchanged(finalPaths.zip, zipSha);
+    assertSnapshotUnchanged(root, testedSnapshot, 'DevKit 验证', runCommand);
+    fs.renameSync(path.join(stagingDir, `${devkitName}.zip`), finalPaths.devkit.zip);
+    devkit.zipPath = `dist/candidates/${devkitName}-candidate.zip`;
+    fs.writeFileSync(finalPaths.devkit.manifest, `${JSON.stringify(devkit, null, 2)}\n`, 'utf8');
+    // 由 Framework 的候选清单绑定同批 DevKit，晋升时缺了或换了都会被认出来。
+    manifest.candidate.devkit = { zip_sha256: devkit.sha256, in_zip_manifest_sha256: devkit.inZipManifest.sha256, checked_at: new Date().toISOString() };
+    manifest.candidate.complete = true;
     fs.writeFileSync(finalPaths.manifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
     console.log(`\n[candidate] BUILT → ${path.relative(root, finalPaths.zip)}`);
     console.log(`[candidate] zip sha256          = ${zipSha}`);
     console.log(`[candidate] in-zip manifest sha = ${manifest.inZipManifest.sha256}`);
+    console.log(`[candidate] devkit zip sha256   = ${devkit.sha256}  （${path.relative(root, finalPaths.devkit.zip)}）`);
     console.log('[candidate] 安装同一 zip，用原请求在隔离宿主完成回归。');
     console.log('[candidate] 独立方交回后，从宿主 framework 目录运行包内 evaluator；场外契约只交给 evaluator。');
     console.log('  npx ts-node harness/scripts/consumer-golden/evaluate.ts');
@@ -262,8 +248,14 @@ export async function promoteCandidate(argv, { root = REPO_ROOT, runCommand = ru
   // ② consumer golden evaluator PASS（G3：evaluator PASS → promote 同一 candidate）
   if (manifest.candidate?.complete !== true) {
     throw new Error(
-      'candidate complete !== true：必须先用同一字节 zip 通过 consumer lifecycle smoke，禁止 promote',
+      'candidate complete !== true：必须先用同一字节 zip 通过 consumer lifecycle smoke 和 DevKit 独立验证，禁止 promote',
     );
+  }
+  const { zip_sha256: devkitSha, in_zip_manifest_sha256: devkitIdentity } = manifest.candidate.devkit ?? {};
+  const devkit = [cand.devkit.zip, cand.devkit.manifest].every(file => fs.existsSync(file)) && JSON.parse(fs.readFileSync(cand.devkit.manifest, 'utf8'));
+  if (![devkitSha, devkitIdentity].every(isSha256) || !devkit || devkit.version !== version || devkit.sha256 !== devkitSha
+    || devkit.inZipManifest?.sha256 !== devkitIdentity || sha256File(cand.devkit.zip) !== devkitSha) {
+    throw new Error('候选缺少与这份 Framework 同次构建并验证过的 DevKit，需重新构建候选');
   }
 
   if (!evalReportPath) {
@@ -319,26 +311,22 @@ export async function promoteCandidate(argv, { root = REPO_ROOT, runCommand = ru
     throw new Error('发布 plan 门禁未过，candidate 保留 eligible');
   }
 
-  // 晋升移动原 zip，保持宿主验收过的字节。
+  // 晋升只搬原 zip，保持宿主验收过的字节。全部就位后才删候选，中途失败可以拿同一份候选重试。
   assertZipUnchanged(cand.zip, zipSha);
-  const distDir = path.join(root, 'dist');
-  const finalZip = path.join(distDir, `framework-${version}.zip`);
-  const finalManifest = path.join(distDir, `framework-${version}.manifest.json`);
-  fs.mkdirSync(distDir, { recursive: true });
-  fs.renameSync(cand.zip, finalZip);
-  const promotedSha = sha256File(finalZip);
-  if (promotedSha !== zipSha) {
-    throw new Error(`promote 后 zip sha 变化（${promotedSha} vs ${zipSha}）——移动非同一字节对象，立即人工核查`);
-  }
-  manifest.zipPath = `dist/framework-${version}.zip`;
+  assertZipUnchanged(cand.devkit.zip, devkitSha);
   manifest.candidate.status = 'promoted';
   manifest.candidate.skipped_gates = [];
   manifest.candidate.promoted_at = new Date().toISOString();
   manifest.candidate.evaluator_report = path.resolve(evalReportPath).replace(/\\/g, '/');
-  fs.writeFileSync(finalManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  fs.rmSync(cand.manifest, { force: true });
+  replaceInDist(path.join(root, 'dist'), [
+    { name: `framework-${version}`, zip: cand.zip, manifest },
+    { name: `framework-devkit-${version}`, zip: cand.devkit.zip, manifest: devkit },
+  ]);
+  for (const file of [cand.zip, cand.manifest, cand.devkit.zip, cand.devkit.manifest]) {
+    try { fs.rmSync(file, { force: true }); } catch (error) { console.warn(`[candidate] 两件已经晋升，这份候选没删掉，可以手工删除：${file}（${error.message}）`); }
+  }
 
-  console.log(`\n[candidate] PROMOTED（同一字节 zip，sha=${promotedSha.slice(0, 12)}…）→ dist/framework-${version}.zip`);
+  console.log(`\n[candidate] PROMOTED（两份原 zip，sha=${zipSha.slice(0, 12)}…、${devkitSha.slice(0, 12)}…）→ dist/framework-${version}.zip、dist/framework-devkit-${version}.zip`);
 }
 
 // ---------------------------------------------------------------------------

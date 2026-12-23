@@ -1,3 +1,4 @@
+import { oneLayer } from '../utils/architecture-fixture';
 import { testCliArgs } from '../utils/test-cli-args';
 import { beginUnitCase } from '../utils/unit-cases';
 import assert from 'assert';
@@ -1456,6 +1457,9 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert(failed.checks.some(check => check.id === 'coding_compile' && check.status === 'FAIL'));
     fs.mkdirSync(path.join(f.root, 'src/data'), { recursive: true });
     fs.writeFileSync(path.join(f.root, 'src/data/bad.ts'), "import { Bad } from '../presentation/bad';\nexport const bad = Bad;\n");
+    const configFile = path.join(f.root, 'framework.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(configFile, 'utf8')), architecture: oneLayer() }));
+    clearFrameworkConfigCache();
     const architecture = runCompile({ projectRoot: f.root, frameworkRoot: f.framework, targets: ['src/data/bad.ts'], architectureOnly: true });
     assert.equal(architecture.execution?.executed, false);
     assert(architecture.checks.some(check => check.id === 'layer_compliance' && check.status === 'FAIL'), JSON.stringify(architecture.checks));

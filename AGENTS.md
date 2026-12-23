@@ -14,6 +14,8 @@
 
 **可独立分发的可选实例扩展（不进主包）**：仓根 `extensions/<插件ID>/` 按提供方插件组织，与宿主的 `doc/extensions/<插件ID>/` 同形。每个包的清单和资源一起发布，完整 Skill 子目录也可单独分发。宿主以 `/extension install` 选装。
 
+**下游开发包（官方的另一份产物）**：`framework-devkit-<semver>.zip`，从已提交的开发输入正向选取，选材 SSOT 是 [`scripts/pack-devkit.mjs`](scripts/pack-devkit.mjs)，用法见 [`DEVKIT.md`](DEVKIT.md)。两者的说明和身份清单不进消费者包。
+
 **开发工具（不进发布件）**：`.cursor/` `.claude/` `.codex/` `openspec/`、根 `scripts/`、`AGENTS.md`、`RELEASE-NOTES-v*.md`、`.gitignore`、`.npmignore`
 
 **排除规则 SSOT**：[`scripts/release-excludes.json`](scripts/release-excludes.json)
@@ -113,10 +115,10 @@ git status   # 确认 diff 仅为 CRLF→LF 时可提交
 
 ```bash
 npm install              # 根目录，拉取 archiver / extract-zip
-npm run release:all      # check-plans → npm test（完整全量）→ pack(staging) → verify(--zip) → promote 到 dist/
+npm run release:all      # check-plans → npm test（完整全量）→ pack(staging) → verify(--zip) → smoke → DevKit 打包与独立验证 → 两件一起 promote 到 dist/
 ```
 
-> ⚠️ 请**前台**跑 `release:all`。耗时以当前机器与完整测试范围实测为准；测试与打包、校验、consumer smoke 分项报告。发布链已执行一次完整全量，无需人为预跑 `npm test`。任一步失败即中止、不产出 dist 产物。
+> ⚠️ 请**前台**跑 `release:all`。耗时以当前机器与完整测试范围实测为准；测试与打包、校验、consumer smoke 分项报告。发布链已执行一次完整全量，无需人为预跑 `npm test`；DevKit 验证在独立目录另跑一次，证明包本身能独立开发和构建。任一步失败即中止、不产出 dist 产物。
 
 分步命令（调试/单跑时用）：
 
@@ -129,9 +131,9 @@ staging 时会对 zip 内 `package.json` **sanitize**：移除 `release:*` scrip
 
 ## 开发验收（BLOCKER）
 
-每轮开发和 plan 收口在仓根执行 `npm test`，一次 typecheck 后并行执行全部 unit、profile、有效 fixture 与根 `scripts/tests/*.unit.mjs`，逐例核对登记和实跑。单例 30 秒到期失败，整轮上限 30 分钟。本地排错可用 `npm test -- --filter <套件名>`，筛选不写全量证明。纯计划和文字改动按验证比例处理。
+每轮开发和 plan 收口在仓根执行 `npm test`，一次 typecheck 后并行执行全部 unit、profile、有效 fixture 与根 `scripts/tests/*.unit.mjs`，逐例核对登记和实跑。单例 30 秒到期失败，整轮上限 30 分钟。本地排错可用 `npm test -- --filter <套件名>`，只跑一个平台用 `npm test -- --profile <平台>`，筛选不写全量证明。纯计划和文字改动按验证比例处理。
 
-`candidate:build` 在稳定来源运行一次根全量，随后打包、同 zip 校验与消费者 lifecycle smoke，将受测输入和全量证明绑定到该候选。`candidate:promote` 核对构建时的全量通过、zip 与包内 manifest 身份、consumer golden 和发布 plan 门禁。旧候选缺少同源全量证明时重新构建。主干进入下一版本后可用 `--source-root <保留来源>` 选择候选版本及其发布门禁。只有全量、同 zip smoke、包身份和 golden 均通过，且仅 plan 门禁未过时才标记 eligible。`release:all` 也从仓根运行一次全量。
+`candidate:build` 要求来源已全部提交，运行一次根全量，随后打包、同 zip 校验与消费者 lifecycle smoke，再从同一提交打 DevKit 并独立验证，将受测输入、全量证明和 DevKit 摘要绑定到该候选。两件一起晋升。`candidate:promote` 核对构建时的全量通过、zip 与包内 manifest 身份、consumer golden 和发布 plan 门禁。旧候选缺少同源全量证明时重新构建。主干进入下一版本后可用 `--source-root <保留来源>` 选择候选版本及其发布门禁。只有全量、同 zip smoke、包身份和 golden 均通过，且仅 plan 门禁未过时才标记 eligible。`release:all` 也从仓根运行一次全量。
 
 maison 自身不走 feature phase skill 管线；`harness-runner` 在消费者实例工程内跑 phase 集成测试。
 

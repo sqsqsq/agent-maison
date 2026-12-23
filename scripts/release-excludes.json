@@ -2,6 +2,7 @@
   "excludeRootDirs": [".cursor", ".claude", ".codex", "openspec", ".git", "dist", "scripts", "extensions", "temp", "framework"],
   "excludeGlobs": [
     "AGENTS.md",
+    "DEVKIT*",
     "RELEASE-NOTES-v*.md",
     "MAINTAINER-CHANGELOG.md",
     ".editorconfig",

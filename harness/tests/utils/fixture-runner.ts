@@ -181,7 +181,7 @@ export async function runFixture(fixtureDir: string): Promise<FixtureRunResult> 
       process.env[k] = v;
     }
 
-    // framework.config.json 可能在 INPUT 中提供；否则走 LEGACY_DEFAULT_DSL
+    // framework.config.json 可能在 INPUT 中提供；否则就是没有启用架构约束的工程
     clearFrameworkConfigCache();
 
     // 5. 构造 SpecLoader 与 CheckContext

@@ -32,6 +32,48 @@ Standalone phase tools SHALL still resolve writable artifacts from their tool co
 - **AND** the handback SHALL evaluate actual observed mutations across all issued domains, including document changes and resource additions or deletions
 - **AND** a trusted script's process privileges and after-call snapshots SHALL be described as actual runtime capabilities, and SHALL NOT be represented as operating-system isolation
 
+### Requirement: Project structure locates source without granting writes
+
+Packages and source directories SHALL come from one reading of the current project: the platform's build declaration first, then a module card, then a directory of the legacy layered layout. A weaker record MAY select one of the known places and SHALL NOT move one. Module name, location, entry file and logical layer are separate facts; none SHALL stand in for another. A layer name, module card or contract that only the working tree states SHALL NOT by itself turn a directory into product source. Build inputs take part in the candidate and its evidence and SHALL NOT thereby become writable.
+
+When the original request states a Scope, product and test writers alike SHALL stay inside the packages it names, and a unit test the request lists by path is no exception. What a Scope writes about modules SHALL hold even when the declaration is incomplete: a positive list that is blank or cannot be read opens nothing, and exclusions written on their own still close those packages and any package nested in them. A name without exactly one established place, or a declaration that cannot be read, SHALL hold the dispatch and state what is missing; it SHALL NOT widen to other directories. A Scope that writes neither list limits nothing.
+
+Knowing which phase produces a file covers every package and SHALL NOT by itself grant a write.
+
+A project that states no package at all SHALL be read as flat: `src`, `app` and the source files at its root are its source, and a directory below them SHALL NOT be taken for a module. Source the author was allowed to change SHALL count in the candidate wherever it lies, and a project that does not say where its source is SHALL have every source file counted. Neither SHALL open a write.
+
+Enforcement: `harness/scripts/utils/project-structure.ts`, `harness/scripts/utils/diff-scope.ts`, `harness/scripts/utils/repair-responsibility.ts`, `harness/scripts/utils/request-execution-inputs.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/goal-phase-runtime.ts`
+
+#### Scenario: Packages share one directory
+
+- **WHEN** the original Scope names only `Pay`, which the build declares at `packages/pay`, and another package under `packages/` takes part in the same build
+- **THEN** the author SHALL be able to write `packages/pay` only, and a change to the other package SHALL still invalidate compile evidence and the candidate
+
+#### Scenario: The authorized file lies outside the known source
+
+- **WHEN** the original request opens only `tools/run.js` in a project whose source is `src`, the author changes it, and it changes again after verification
+- **THEN** the earlier conclusion SHALL NOT hold for the new candidate, and a file beside it SHALL stay closed to the author
+
+#### Scenario: Only exclusions are written
+
+- **WHEN** the original Scope writes `out_of_scope_modules: [Secrets]` and no positive list
+- **THEN** the source and unit tests of `Secrets` SHALL NOT be writable, and every other package SHALL keep the authority it had
+
+#### Scenario: The positive list is blank
+
+- **WHEN** the original Scope writes `in_scope_modules: []` beside its exclusions
+- **THEN** no package SHALL be writable and no author SHALL be dispatched
+
+#### Scenario: A Scope names no single place
+
+- **WHEN** a named module is missing, has two places, or the Scope declaration cannot be read
+- **THEN** no author SHALL be dispatched, and the reason SHALL name the module and the places found
+
+#### Scenario: A record appears only in the working tree
+
+- **WHEN** an uncommitted layer name or module card claims a directory that neither the build declaration nor existing source supports
+- **THEN** the directory SHALL NOT be treated as product source, and a diagnostic SHALL name the record
+
 ### Requirement: Invocation attribution excludes pre-existing and runner-owned writes
 
 The runner SHALL retain signed input identity and available content observations for the original invocation. A time window establishes when bytes differ. A known write requires a bound native operation and result or another authoritative observation of that specific action. Missing snapshots or unrelated workspace changes SHALL NOT reject an otherwise valid handback. Completion consumers SHALL check freshness against the inputs and execution evidence of the specific obligation. Runtime-generated output retains its existing producer and binding. Actual ordinary product changes SHALL be accounted for in the current candidate even when the changed path has no declared layer or its writer cannot be attributed. The session handback SHALL compare against the issued originals before refreshing derived request material.

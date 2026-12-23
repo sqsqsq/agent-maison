@@ -5,8 +5,11 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runUnitCases } from '../utils/unit-cases';
 import { snapshotTestInputs } from '../utils/test-input-snapshot';
-import { filterSuites } from '../utils/unit-suite-registry';
+import { fixtureDisplayName } from '../utils/fixture-registry';
+import { collectSuites, filterSuites, profileSuites } from '../utils/unit-suite-registry';
 import { verifyCaseResults } from '../utils/unit-suite-processes';
+
+const FRAMEWORK = path.resolve(__dirname, '../../..');
 
 export function runAll() {
   return runUnitCases([
@@ -14,6 +17,22 @@ export function runAll() {
       const suites = ['a[1]', 'aX1'].map(id => ({ id, kind: 'unit' as const, modulePath: id }));
       assert.deepEqual(filterSuites(suites, '[1]').map(suite => suite.id), ['a[1]']);
       assert.throws(() => filterSuites(suites, 'missing'), /no test suites match/);
+    } },
+    { name: 'profile selection follows file location, so fixtures come along and other platforms stay out', run() {
+      const suites = collectSuites();
+      const profiles = path.join(FRAMEWORK, 'profiles');
+      for (const id of ['hmos-app', 'generic']) {
+        const selected = profileSuites(suites, id);
+        const home = path.join(profiles, id) + path.sep;
+        assert.deepEqual(selected, suites.filter(suite => suite.modulePath.startsWith(home)));
+        const fixtures = selected.filter(suite => suite.kind === 'fixture').map(suite => suite.id);
+        assert(fixtures.length > 0, id);
+        for (const suite of selected) if (suite.kind === 'fixture') assert.equal(suite.id, `fixture:${fixtureDisplayName(suite.modulePath)}`);
+      }
+      // 名称筛选看不到这些 fixture，这正是需要按归属选的原因。
+      assert.equal(filterSuites(suites, 'hmos-app').filter(suite => suite.kind === 'fixture').length, 0);
+      assert.throws(() => profileSuites(suites, 'no-such'), /no profile "no-such"; available: .*hmos-app/);
+      assert.throws(() => profileSuites([], 'generic'), /has no tests/);
     } },
     { name: 'case copies cannot stand in for a distinct registered case', run() {
       const a = { name: 'a', ok: true };

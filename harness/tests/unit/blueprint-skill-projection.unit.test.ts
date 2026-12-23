@@ -11,6 +11,7 @@ import { seedHistoricalProjection } from '../utils/blueprint-projection-fixture'
 import { resolveBlueprintTarget } from '../../scripts/utils/blueprint-addressing';
 import { asRecord, asRecords, type BlueprintRecord, type ComponentBlueprintRef } from '../../scripts/utils/component-blueprint-model';
 import { resolveFeatureArtifact, clearFrameworkConfigCache, loadArchitectureDsl } from '../../config';
+import { fiveLayers } from '../utils/architecture-fixture';
 import { SpecLoader } from '../../scripts/utils/spec-loader';
 import { architectureImpactIssues } from '../../scripts/utils/change-unit-feature-projection';
 import type { CheckContext, ContractsSpec } from '../../scripts/utils/types';
@@ -218,6 +219,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const catalog = YAML.parse(fs.readFileSync(catalogFile, 'utf8'));
     Object.assign(catalog.modules[0], { format: 'HAR', entry_file: '02-Feature/ledger/src/main/ets/index.ets' });
     fs.writeFileSync(catalogFile, YAML.stringify(catalog));
+    fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify({ architecture: fiveLayers() }));
     const save = () => { fs.writeFileSync(f.blueprintFile, YAML.stringify(doc)); f.bind(); clearFrameworkConfigCache(); };
     save();
     const read = () => deriveBlueprintSkillInput(f.root, f.feature, frameworkRoot, 'contracts');
@@ -410,8 +412,9 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));
     const cu = asChangeUnitArtifact(YAML.parse(fs.readFileSync(f.cuFile, 'utf8')));
     const configFile = path.join(f.root, 'framework.config.json');
-    const before = fs.existsSync(configFile) ? fs.readFileSync(configFile) : undefined;
-    const architecture = structuredClone(loadArchitectureDsl(f.root));
+    const architecture = fiveLayers();
+    fs.writeFileSync(configFile, JSON.stringify({ project_profile: { name: 'hmos-app' }, architecture })); clearFrameworkConfigCache();
+    const before = fs.readFileSync(configFile);
     architecture.outer_layers.push({ id: '05-Candidate', can_depend_on: [], intra_layer_deps: 'forbid' });
     blueprint.decisions_and_gaps.decisions.push({ decision_id: 'new-layer-owner', kind: 'architecture_impact', change: 'add_module',
       module: 'new-owner-module', layer: '05-Candidate', status: 'decided_with_authority', rationale: '原请求中明确的恢复职责',
@@ -426,9 +429,8 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.equal(proposed.state, 'resolved', proposed.detail);
     assert(architectureImpactIssues(f.root, blueprint, ['ledger'], ['new-layer-owner']).issues.some(issue => issue.id === 'cu_architecture_impact_not_effective'),
       'construction must still reject an unpublished layer');
-    assert(!loadArchitectureDsl(f.root).outer_layers.some(layer => layer.id === '05-Candidate'));
-    assert.equal(fs.existsSync(configFile), before !== undefined);
-    if (before) assert(fs.readFileSync(configFile).equals(before), 'candidate diagnostics cannot publish the DSL');
+    assert(!loadArchitectureDsl(f.root)!.outer_layers.some(layer => layer.id === '05-Candidate'));
+    assert(fs.readFileSync(configFile).equals(before), 'candidate diagnostics cannot publish the DSL');
   } },
   { name: 'design ownership: a dependent contract later gaining delivery content stays with its explicit owner', run(f) {
     const blueprint = YAML.parse(fs.readFileSync(f.blueprintFile, 'utf8'));

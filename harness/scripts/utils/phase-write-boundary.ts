@@ -79,6 +79,12 @@ const SNAPSHOT_EXCLUDED_SEGMENTS = new Set([
   '.git', '.idea', '.hvigor', 'node_modules', 'oh_modules', 'build', 'dist',
 ]);
 
+/**
+ * 框架自己的扩展协作锁：清单锁、动作占用锁，以及两者的临时文件和损坏备份。
+ * 命名来自 extension-lifecycle、extension-requests 和 goal-run-lock；只是同样开头的文件不算。
+ */
+const EXTENSION_LOCK_NAME = /^\.manifest\.lock(?:\.action\..+\.[\da-f-]{36})?(?:\.[\da-f-]{36}\.tmp|\.corrupt\.\d+)?$/;
+
 /** Runner-owned/shared facts are deliberately outside the agent attribution window. */
 function isRunnerOwnedOrSharedPath(rel: string): boolean {
   const normalized = `/${rel}/`;
@@ -141,6 +147,12 @@ export function capturePhaseInvocationSnapshot(
   const readFailure = (rel: string, operation: string, error: unknown): string | null =>
     options.strictRead || !resolution.executionRole || explicitlyIncluded(rel) || prefixMatches(rel, 'framework')
       ? `${operation} failed: ${rel}: ${(error as Error).message}` : null;
+  // 协作锁随时被别的进程建删，不是工程内容。只跳过本工程扩展目录根层的；显式列出的文件照核。
+  let extensionRoot: string | undefined;
+  try { extensionRoot = normalizeRelative(resolution.projectRoot, workUnitExtensionControlRoot(resolution.projectRoot)); }
+  catch { /* 配置读不出或不指向工程内的目录：没有可认的扩展根，一个也不跳过。 */ }
+  const isExtensionLock = (rel: string): boolean => extensionRoot !== undefined && !included.has(rel)
+    && EXTENSION_LOCK_NAME.test(path.posix.basename(rel)) && path.relative(extensionRoot, path.posix.dirname(rel)) === '';
   const excludedByRuntime = (rel: string): boolean =>
     (runtimeExcluded.some(prefix => prefixMatches(rel, prefix)) && !(resolution.executionRole && explicitlyIncluded(rel)))
     || (!explicitlyIncluded(rel) && !ownedPrefixes.some(prefix => prefixMatches(rel, prefix))
@@ -148,8 +160,9 @@ export function capturePhaseInvocationSnapshot(
         : isRunnerOwnedOrSharedPath(rel) || rel === runnerPreflightPath));
   const visit = (abs: string, requiredRoot: boolean, exact = false): string | null => {
     const rel = normalizeRelative(resolution.projectRoot, abs);
-    const excluded = () => options.excludePath?.(rel) || rel.split('/').some(segment => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment)) || excludedByRuntime(rel);
-    if (exact && excluded()) return null;
+    // Static exclusions precede lstat: a collaboration lock may disappear after directory enumeration.
+    if (rel.split('/').some(segment => SNAPSHOT_EXCLUDED_SEGMENTS.has(segment)) || isExtensionLock(rel) || excludedByRuntime(rel)) return null;
+    if (exact && options.excludePath?.(rel)) return null;
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(abs);
@@ -160,7 +173,7 @@ export function capturePhaseInvocationSnapshot(
       }
       return readFailure(rel, 'lstat', error);
     }
-    if (excluded()) return null;
+    if (!exact && options.excludePath?.(rel)) return null;
     options.onObservedPath?.(rel);
     if (stat.isSymbolicLink()) {
       try {

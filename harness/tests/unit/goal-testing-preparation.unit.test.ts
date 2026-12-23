@@ -8,6 +8,7 @@ import * as YAML from 'yaml';
 import { clearFrameworkConfigCache, enumerateFeatures } from '../../config';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { GoalPhaseRuntime, __testing_setInvokeAgent, constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
+import { oneLayer } from '../utils/architecture-fixture';
 import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { blockerIssues, validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
@@ -226,6 +227,7 @@ function harAuthorRoom(f: DeviceRoom) {
   f.write(module + '/hvigorfile.ts', fs.readFileSync(path.join(sampleHar, 'hvigorfile.ts'), 'utf8'));
   f.write(module + '/oh-package.json5', '{"name":"ledger","version":"1.0.0"}');
   f.write(module + '/src/main/module.json5', '{"module":{"name":"ledger","type":"har"}}');
+  f.write(module + '/index.ets', 'export const ledger = 42;\n');
   // The host ignores the UT build tree; the generated build profile is left to the profile hook.
   f.write('.gitignore', '**/.test\nframework/\n.trust/\nnative/\n');
   execFileSync('git', ['init', '-q'], { cwd: f.root });
@@ -666,6 +668,38 @@ exports.runRequestTests = ctx => {
           Object.assign(observations, { readIndependentRequestExpectations: previousRead });
         }
       }, provider, original),
+    })),
+    ...([['', '当前授权范围 src/ledger。'], ['in_scope_modules: [ledger]', '当前授权范围 src/ledger。'], ['in_scope_modules: [card]', undefined],
+      ['out_of_scope_modules: [ledger]', undefined]] as const).map(([scope, granted]) => ({
+      name: 'a change unit writes only where it is registered and the original Scope allows, never a package that merely takes part in the build: Scope ' + (scope || 'absent'),
+      run: () => withDeviceTool(async f => {
+        const text = '提交账目并保留余额。' + (scope && `\n## Scope\n\`\`\`yaml\n${scope}\nrationale: 本次只改它\n\`\`\`\n`);
+        f.write('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'default' }] }, modules: ['ledger', 'card'].map(name => ({ name, srcPath: './src/' + name })) }));
+        f.write('src/card/src/main/ets/Card.ets', 'export const card = 1;\n');
+        const construction = require('../../scripts/utils/work-unit-construction') as typeof Construction;
+        const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
+        const previousConstruct = construction.runWorkUnitConstruction, previousRead = observations.readIndependentRequestExpectations;
+        const previousComparison = observations.readIndependentDesignComparison;
+        let issued: Parameters<typeof previousConstruct>[0] | undefined;
+        Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md', initial_state: '账页已打开',
+          action: '提交账目', expected_result: '余额保留', close_condition: '重新打开仍显示余额' }], sources: [{ source_ref: 'requirements/ledger.md', text,
+            sha256: createHash('sha256').update(text).digest('hex') }], interpretations: [], invokeId: 'original-observations', providerSessionId: 'expectation-witness' }),
+          readIndependentDesignComparison: () => ({ ownership: [{ expectation: 0, owner: { change_unit_id: 'ledger-refresh' } }], findings: [], corrections: [],
+            invokeId: 'original-comparison', providerSessionId: 'expectation-witness' }) });
+        Object.assign(construction, { runWorkUnitConstruction: async (options: Parameters<typeof previousConstruct>[0]) => {
+          issued = options;
+          return { status: 'wait', detail: 'fixture complete' };
+        } });
+        try {
+          const outcome = await new GoalPhaseRuntime({}).constructWorkUnit(loadGoalRunManifestFromRun(f.root, f.runId, { feature: f.feature }), f.root, f.framework, f.owner, () => {});
+          assert.equal(outcome.status, 'wait');
+          if (granted) assert(issued?.allowAuthor && issued.writeScope.startsWith(granted), `${outcome.detail}\n${issued?.writeScope}`);
+          else assert(!issued && /当前 CU 登记的改动位置（src\/ledger[^）]*）都不在原请求 Scope 许可的模块内/u.test(outcome.detail), outcome.detail);
+        } finally {
+          Object.assign(construction, { runWorkUnitConstruction: previousConstruct });
+          Object.assign(observations, { readIndependentRequestExpectations: previousRead, readIndependentDesignComparison: previousComparison });
+        }
+      }),
     })),
     { name: 'the original testing-only request must explicitly authorize covering the scoped candidate and cannot gain it on rejoin', run: () => withDeviceTool(async f => {
       const bundle = 'com.example.ledger';
@@ -1463,6 +1497,8 @@ exports.runRequestTests = ctx => {
     { name: '0dad87e7 a managed compile judges the architecture of what the candidate changed; the untouched layer an unchanged author hands over keeps what it had', run: () => withDeviceTool(async f => {
       // Real shape (quick check after dev5): the author changed nothing, the whole layer reached compile and baseline code
       // with a long-standing layering violation failed the candidate.
+      f.write('framework.config.json', JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8')), architecture: oneLayer() }));
+      clearFrameworkConfigCache();
       const room = harAuthorRoom(f);
       f.write(room.generated, room.debug);
       execFileSync('git', ['add', '-A'], { cwd: f.root });

@@ -20,6 +20,7 @@ import { readRequestExecutionInputs } from '../../scripts/utils/request-executio
 import { setupMinimalHost, writeFile } from '../utils/existing-goal-delivery-fixture';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { oneLayer } from '../utils/architecture-fixture';
 
 const framework = path.resolve(__dirname, '../../..');
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGOQTT/6brsmAAotAxgxmiBPAAAAAElFTkSuQmCC', 'base64');
@@ -57,8 +58,7 @@ export function runAll() {
           fs.copyFileSync(path.join(framework, profile), path.join(root, 'framework', profile));
           const config = JSON.parse(fs.readFileSync(path.join(root, 'framework.config.json'), 'utf8'));
           writeFile(root, 'framework.config.json', JSON.stringify({ ...config, active_workflow: 'obligation-driven',
-            project_profile: { name: 'hmos-app' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }],
-              module_inner_layers: ['shared'] } }));
+            project_profile: { name: 'hmos-app' }, architecture: oneLayer('src', 'forbid') }));
           const requirement = '从 doc/material/reference.png 制作工程内的图片资源。';
           const reference = 'doc/material/reference.png';
           writeFile(root, 'doc/requirement.md', requirement);
