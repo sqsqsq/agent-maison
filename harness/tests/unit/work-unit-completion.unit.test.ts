@@ -1202,7 +1202,8 @@ async function verifierRound(replies: string[], author = false, files: Record<st
   firstAuthorMaterial?: (material: object) => object;
   /** Reads the finished room before it is removed. */
   after?: (root: string, unit: ReturnType<typeof run>) => void;
-  resumeTerminal?: boolean;
+  /** Resumes once after the final judgement was handed off; a function first changes what the project holds. */
+  resumeTerminal?: true | ((unit: ReturnType<typeof run>) => void);
   toolResult?: (unit: ReturnType<typeof run>, tool: WorkUnitToolOperation, invokeId: string, candidate: string,
     explicitSelection?: boolean) => WorkUnitToolObservation | undefined;
   promises?: { items: WorkUnitExpectation[]; sourceText: string };
@@ -1263,6 +1264,7 @@ async function verifierRound(replies: string[], author = false, files: Record<st
     let outcome = await runWorkUnitConstruction(construction);
     if (options.resumeTerminal) {
       assert.equal(outcome.status, 'handoff', outcome.detail);
+      if (options.resumeTerminal !== true) options.resumeTerminal(unit);
       outcome = await runWorkUnitConstruction(construction);
     }
     options.after?.(root, unit);
@@ -1618,6 +1620,29 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert.equal(calls.length, 2, 'resume must consume the returned terminal judgment');
       assert.deepEqual(ran.map(tool => tool.operation), ['compile']);
     }
+  },
+}, {
+  name: '5a1317dd a returned verdict on one compile run cannot settle a resume whose compile had to run again',
+  async body() {
+    const verdict = JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: 'PageB', evidence: ['src/index.ets#L1'] }] });
+    const { calls, ran, outcome } = await verifierRound([JSON.stringify({ tools: [{ operation: 'compile' }] }), verdict, verdict], false,
+      { 'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'hmos-app' } }) }, {
+        resumeTerminal(unit) {
+          const report = [...unit.tools.values()][0].evidence.find(ref => ref.path.endsWith('/script-report.json'))!;
+          write(path.join(unit.root, report.path), '{"checks":[],"edited":true}');
+        },
+        construction: { requestedTools: ['compile'], allowedTools: ['compile'], verifyOnly: true },
+        toolResult(unit, tool, invokeId) {
+          const id = unit.tools.has(invokeId) ? `${invokeId}-2` : invokeId;
+          counterpart(unit, id, tool.operation, 'current build', true, undefined, undefined, { checks: () => [] });
+          return unit.tools.get(id);
+        },
+        after: (_root, unit) => assert(!loadAuthoritativeEvents(path.join(unit.dir, 'events.jsonl')).some(event => event.type === 'work_unit_evidence')),
+      });
+    assert.equal(outcome.status, 'handoff', outcome.detail);
+    assert.deepEqual(ran.map(tool => tool.operation), ['compile', 'compile']);
+    assert.deepEqual(calls.slice(1).map(call => (call.material as { tools: WorkUnitToolObservation[] }).tools.map(tool => tool.invoke_id)),
+      [['work-unit-verifier-i1-tool-1'], ['work-unit-verifier-i1-tool-1-2']], 'the new run gets its own judgement');
   },
 }, {
   name: '6766f16d the author receives formal device and UT results and the independent party reuses both without rerunning mandatory checks',

@@ -253,7 +253,8 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute && !delivery.claude ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : adapter === 'codeagent' ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
   const oldHome = process.env[configEnv];
-  const store = `.${adapter}-fixture`;
+  // As on a real machine, the DSH home is outside the project: its growing session is not a project file.
+  const store = delivery.dsh ? `../${path.basename(root)}-dsh` : `.${adapter}-fixture`;
   process.env[configEnv] = path.join(root, store);
   try {
     if (!delivery.trivial && !delivery.compactOnly) fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
@@ -350,7 +351,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   } finally {
     if (oldHome === undefined) delete process.env[configEnv];
     else process.env[configEnv] = oldHome;
-    fs.rmSync(root, { recursive: true, force: true });
+    for (const dir of [root, path.join(root, store)]) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

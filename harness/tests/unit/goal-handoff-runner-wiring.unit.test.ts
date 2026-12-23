@@ -2,6 +2,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -19,9 +20,12 @@ import { createGoalRun } from '../../scripts/utils/goal-run-creation';
 import { DESIGN_COMPARISON_PHASE, independentRequestSources, REQUEST_EXPECTATIONS_PHASE } from '../../scripts/utils/independent-request-observations';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
 import { readWorkUnitCompletion } from '../../scripts/utils/work-unit-completion';
+import { workUnitToolCurrent } from '../../scripts/utils/work-unit-tools';
 import { putPlugin } from './extension-test-fixture';
 import { withManagedCompact } from './design-publication.unit.test';
 import { oneLayer } from '../utils/architecture-fixture';
+import { provisionFrameworkUnder } from '../utils/real-chain-host';
+import { testCliArgs } from '../utils/test-cli-args';
 
 async function acceptedSelectionContinues(transport: 'process' | 'session', knowledge: boolean,
   handback: 'selection' | 'final' | 'stale' | 'correction' | 'failed' = 'selection',
@@ -254,6 +258,133 @@ async function acceptedSelectionContinues(transport: 'process' | 'session', know
   }
 }
 
+/** The host resumes from inside its own tool call, so each step reads a session whose newest `--next` has no result yet. */
+async function reviewedDefectReachesAuthor() {
+  const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+  const { invokeAgentHeadless, spawnHeadlessChild } = native;
+  await withManagedCompact('完成设计和开发。跳过单测。', async ({ root, manifest, run, events }) => {
+    const home = process.env.DSH_HOME!, runDir = path.resolve(root, manifest.report_dir), executed = path.join(home, 'executed.log');
+    const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+    // Linked into the project, so signing a request does not hash a whole framework copy.
+    const installed = provisionFrameworkUnder(home, { linkDependencies: true }).frameworkRoot, frameworkRoot = path.join(root, 'framework');
+    fs.symlinkSync(installed, frameworkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    // Only the compiler and the absent device are stand-ins: selection, signing, child processes, originals and acceptance are real.
+    const profile = path.join(installed, 'profiles/hmos-app'), count = (check: string) => `require('fs').appendFileSync(${JSON.stringify(executed)}, '${check}\\n');`;
+    write(path.join(profile, 'profile.yaml'), 'name: hmos-app\nphases_disabled: []\ncapabilities:\n  device_test.run: {provider: native-request, severity: BLOCKER}\npersonal_prerequisites: {}\n');
+    write(path.join(profile, 'harness/coding-host-rules.js'), `exports.profileCodingHost = {...require('./coding-host-rules.ts').profileCodingHost, compileProject() {
+  ${count('compile')}
+  return {checks: [], execution: {executed: true, exitCode: 0, command: 'fixture compiler'}};
+}};\n`);
+    write(path.join(profile, 'harness/providers/native-request.js'), `exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests']};
+exports.runRequestTests = () => {
+  ${count('testing')}
+  return {executed: false, checks: [{id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: 'SKIP',
+    description: '设备状态', details: '没有可用测试设备', failure_kind: 'device_blocked', blocking_class: 'externalBlocked'}]};
+};\n`);
+    write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'Resumed delivery', project_profile: { name: 'hmos-app' }, architecture: oneLayer() }));
+    write(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'main', srcPath: './src' }] }));
+    clearFrameworkConfigCache();
+    let seq = 0;
+    const record = (type: string, data: object, extra = {}) => fs.appendFileSync(path.join(home, 'sessions/project/session-goal-story/session.v4.jsonl.zstd'),
+      (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify({ type, seq: ++seq, time: Date.now(), data, ...extra }) + '\n')));
+    const call = (callId: string) => record('tool/call', { callId, name: 'pwsh', arguments: JSON.stringify({ command: 'npx ts-node scripts/goal-mode-entry.ts --next' }) });
+    const step = async (extra: Parameters<typeof run>[0] = {}) => {
+      const callId = `resume-${seq + 1}`, sourceEventSeqs = [seq + 1];
+      call(callId);
+      const result = await run({ frameworkRoot, ...extra });
+      record('tool/result', { message: { id: `result-${callId}`, role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId,
+        content: [{ type: 'text', text: 'returned' }], isError: false } }, { sourceEventSeqs });
+      return result;
+    };
+    const defect = { location: 'src/title.ts:1 title', consequence: 'correctness', counterexample: '打开钱包入口后仍显示旧标题',
+      close_condition: 'title 为最近使用', evidence: ['src/title.ts#L1'] };
+    let judged: { id: string; tools?: string[] } | undefined;
+    const reply: typeof invokeAgentHeadless = async (plan, _cwd, options) => {
+      const { request, reference } = readExecutionRequestOriginal(runDir)!, { phase } = request.context;
+      const material = request.context.workInput?.material.segments.at(-1) as { selection?: true; tools?: Array<{ invoke_id: string }> } | undefined;
+      options?.beforeSpawn?.();
+      let answer: object = {};
+      if (phase === REQUEST_EXPECTATIONS_PHASE) answer = { interpretations: [], items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+        initial_state: '打开钱包入口前', action: '打开钱包入口', expected_result: '最近使用状态可见', close_condition: '入口显示最近使用' }] };
+      else if (phase === DESIGN_COMPARISON_PHASE) answer = { ownership: [], findings: [] };
+      else if (phase === 'work-unit-author') write(path.join(root, 'src/title.ts'), 'export const title = "旧标题";\n');
+      else if (material?.selection) answer = { tools: [{ operation: 'compile' }, { operation: 'testing', device_plan: [{ id: 'TC-1', name: '入口', precondition: '已登录',
+        steps: [{ touch: { by_id: 'wallet' } }, { wait_for: { by_id: 'recent' } }], expected: '看到最近使用', acceptance: ['AC-1'] }] }] };
+      else {
+        judged = { id: request.invoke_id, tools: material?.tools?.map(tool => tool.invoke_id) };
+        answer = { results: [{ expectation: 0, status: 'missing_evidence', actual: '没有可用测试设备，未能实看入口', evidence: [] }],
+          review: { coverage: { read: ['src/title.ts'], unread: [] }, defects: [defect], suggestions: [] } };
+      }
+      const sessionId = `session-${phase}`;
+      const stdout = [{ type: 'session', sessionId }, { type: 'final', sessionId, reason: { kind: 'completed' }, text: JSON.stringify(answer) }].map(row => JSON.stringify(row)).join('\n') + '\n';
+      write(path.join(runDir, path.dirname(reference.path), 'agent-events.jsonl'), stdout);
+      return { exitCode: 0, stdout, stderr: '', command: plan.label, provider_session_id: sessionId, completion_observed: true, readonly_enforced: phase !== 'work-unit-author' };
+    };
+    // The same check script in a real child, on the already compiled test runtime when there is one.
+    const spawnCheck: typeof spawnHeadlessChild = (plan, cwd, options) =>
+      spawnHeadlessChild({ ...plan, argv: [plan.argv[0]!, ...testCliArgs(plan.argv[3]!), ...plan.argv.slice(4)] }, cwd, options);
+    // Each step looks up its own process for the liveness record; here that is always this test, so ask Windows once.
+    const processes = require('../../scripts/utils/device-session') as typeof import('../../scripts/utils/device-session');
+    const { defaultProcessProbe } = processes, probe = defaultProcessProbe(), self = probe.identify(process.pid);
+    Object.assign(native, { invokeAgentHeadless: reply, spawnHeadlessChild: spawnCheck });
+    Object.assign(processes, { defaultProcessProbe: () => ({ ...probe, identify: (pid: number) => pid === process.pid ? self : probe.identify(pid) }) });
+    try {
+      const requestOptions = initialDesignRequestOptions(root, frameworkRoot, manifest), requestFile = path.join(root, requestOptions.requestFile);
+      const saved = () => fs.readFileSync(requestFile, 'utf8');
+      let next = await step();
+      const answered = async (phase: string) => {
+        assert.equal(next.phase, phase, JSON.stringify(next));
+        const returned = await step({ action: 'execute', requestPath: (next.request as { path: string }).path });
+        assert.equal(returned.status, 'passed', JSON.stringify(events().at(-1)));
+        next = await step();
+      };
+      for (const phase of [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'work-unit-author']) await answered(phase);
+      const original = saved();
+      await answered('work-unit-verifier');
+      const issued = next.request;
+      next = await step();
+      assert.deepEqual(next.request, issued, 'resuming again waits for the same judgement');
+      await answered('work-unit-verifier');
+
+      const rows = (type: string) => events().filter(row => row.type === type);
+      assert.deepEqual(fs.readFileSync(executed, 'utf8').trim().split('\n'), ['compile', 'testing'], 'resuming never runs a finished check again');
+      assert.deepEqual(judged!.tools, rows('harness_start').map(row => row.invoke_id), 'the judgement reads the original two invocations');
+      assert.deepEqual(rows('work_unit_evidence').map(row => row.invoke_id), [judged!.id], 'the original return is accepted once');
+      assert.equal(saved(), original);
+
+      assert.equal(next.phase, 'work-unit-author', JSON.stringify(next));
+      const author = readExecutionRequestOriginal(runDir)!.request.context;
+      assert.equal(author.provider_session_id, 'session-work-unit-author', 'the original author continues');
+      assert.deepEqual((author.workInput!.material.segments.at(-1) as { quality_feedback?: object[] }).quality_feedback, [defect]);
+      for (const fact of [defect.location, defect.counterexample, defect.close_condition, ...defect.evidence]) assert(author.instruction!.includes(fact), fact);
+      const current = readWorkUnitCompletion(root, manifest.feature, manifest.run_id)!;
+      assert.deepEqual([current.completionEligible, current.workUnitResults?.map(item => item.status)], [false, ['missing_evidence']], 'the missing device stays an open gap');
+      assert(!rows('run_end').some(row => row.status === 'COMPLETED'));
+
+      // Live tool state stays visible where it is read: in the check's own report and in each fresh reading.
+      const report = rows('harness_end').at(-1)!.work_unit_tool_result.evidence.find((item: { path: string }) => item.path.endsWith('/script-report.json')).path;
+      const { checks, request_file: managed } = JSON.parse(fs.readFileSync(path.join(root, report), 'utf8'));
+      assert.match(checks.find((check: { id: string }) => check.id === 'request_intake_reconciliation').details, /ID=resume-\d+ 工具结果尚未配对/);
+      for (const file of [requestFile, path.join(root, managed)]) {
+        const { intake_context: intake } = JSON.parse(fs.readFileSync(file, 'utf8'));
+        assert.deepEqual([intake.user.id, intake.source_results], ['user-publication', undefined], file);
+      }
+      call('still-open');
+      const open = [`pwsh seq=${seq} ID=still-open 工具结果尚未配对`], compiled = rows('harness_end')[0]!.work_unit_tool_result;
+      assert.deepEqual(prepareDesignRequest(requestOptions).intake?.source_results?.map(item => item.detail), open);
+      assert(workUnitToolCurrent(root, frameworkRoot, compiled), 'a newer unfinished call leaves the finished check current');
+      record('user/message', { id: 'user-supplement', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '补充原请求 user-publication。跳过编译。' }] });
+      assert.deepEqual(prepareDesignRequest(requestOptions).intake?.source_results?.map(item => item.detail), open);
+      assert(!workUnitToolCurrent(root, frameworkRoot, compiled), 'what the user adds is real input and still ends it');
+    } finally {
+      Object.assign(native, { invokeAgentHeadless, spawnHeadlessChild });
+      Object.assign(processes, { defaultProcessProbe });
+      fs.unlinkSync(path.join(installed, 'harness/node_modules'));
+      clearFrameworkConfigCache();
+    }
+  }, { execute: true, dsh: true, compactOnly: true, compactAcceptanceLayer: 'device' });
+}
+
 export function runAll() {
   return runUnitCasesAsync([{ name: 'accepted verifier selection crosses to the process and obtains a fresh final judgement (empty knowledge)', run: () => acceptedSelectionContinues('process', false) },
     { name: 'accepted verifier selection crosses to the process and obtains a fresh final judgement (enabled knowledge)', run: () => acceptedSelectionContinues('process', true) },
@@ -265,6 +396,7 @@ export function runAll() {
     { name: 'an accepted optional UT selection enters the actual new knowledge scope only in its final judgement', run: () => withManagedCompact(
       '把现有钱包入口的 result 改为 true。按小型处理。跳过编译。明确排除真机。不成文，不上传。',
       fixture => acceptedSelectionContinues('process', true, 'selection', fixture), { execute: true, claude: true, withoutIntent: true, compactAcceptanceLayer: 'device', scopedSource: true }) },
+    { name: '5a1317dd resuming from an unfinished native tool call keeps one managed check and one signed return, and the author receives the defect', run: reviewedDefectReachesAuthor },
     { name: 'a work-unit handback yields the old owner and public next accepts the target before native continuation', async run() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'construction-transport-')));
     const frameworkRoot = path.resolve(__dirname, '../../..');
