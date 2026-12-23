@@ -44,7 +44,7 @@ For each supported project-level `materialized_adapters[]`, bridge materializati
 
 ### Requirement: Inspect and reconciliation derive facts from the active worktree
 
-The underlying inspection and validation routines MUST leave extension resources untouched. The management entry may collect a deleted plugin’s attributable local leftovers before reporting. `/extension inspect` MUST derive machine JSON and a human table from the manifest, loaded bundle, project adapter declarations, generated bridges, and produced files. Each row MUST include type, source, effective timing, consumer, strength (`available|scheduled|evidenced`), and status. A timing with no real consumer MUST report its cause and remain unscheduled. Evidence of a previous artifact on disk MUST be distinguished from the delivery and result of a specific request. Directory/manifest drift, missing/stale/orphan bridges, bad references, action visibility source, and M7 seam consumers MUST be shown. Bridge rows and adapter support and drift findings MUST use actual plugin attribution. Findings with no attributable plugin MUST appear only in unfiltered inspection. Reconciliation findings MUST flow through the existing `check-extensions` CheckResult channel and MUST NOT create a second ledger or checker framework.
+The underlying inspection and validation routines MUST leave extension resources untouched. The management entry may collect a deleted plugin’s attributable local leftovers before reporting. `/extension inspect --readonly` MUST return the same inspection structure while leaving the host project unchanged: it MUST NOT collect leftovers, remove expired action records or run a plugin’s `ready.check` program. Facts readable without execution stay definite. When no step has failed and readiness depends on a program that was not run, the step, activation, installation and the contributions that would otherwise be `scheduled` MUST be `unverified`. In either inspection, contributions of a plugin whose preparation failed MUST NOT be `scheduled`, and same-named actions of different plugins MUST be reported independently. `--readonly` MUST be refused for every other operation. `/extension inspect` MUST derive machine JSON and a human table from the manifest, loaded bundle, project adapter declarations, generated bridges, and produced files. Each row MUST include type, source, effective timing, consumer, strength (`available|scheduled|evidenced`, plus `unverified` in a read-only query), and status. A timing with no real consumer MUST report its cause and remain unscheduled. Evidence of a previous artifact on disk MUST be distinguished from the delivery and result of a specific request. Directory/manifest drift, missing/stale/orphan bridges, bad references, action visibility source, and M7 seam consumers MUST be shown. Bridge rows and adapter support and drift findings MUST use actual plugin attribution. Findings with no attributable plugin MUST appear only in unfiltered inspection. Reconciliation findings MUST flow through the existing `check-extensions` CheckResult channel and MUST NOT create a second ledger or checker framework.
 
 #### Scenario: M7 consumer is explicit
 - **WHEN** an action produces a requirement materialization or blueprint feedback artifact
@@ -54,6 +54,16 @@ The underlying inspection and validation routines MUST leave extension resources
 - **WHEN** unfiltered inspect runs against a target release with no installed extensions
 - **THEN** both text and JSON show the complete supported timing catalog, including actual trigger, scope, phase requirement, consumer and resources
 - **AND** those timings produce no scheduled or evidenced contribution rows; a missing or unsupported catalog identifies the target release and cause
+
+#### Scenario: A read-only query keeps a deleted plugin's leftovers
+- **WHEN** `inspect --readonly` runs while an unregistered plugin directory holds only managed ignored output
+- **THEN** it returns the actual instance state and every project file and directory stays as it was
+- **AND** a later ordinary inspect still collects that directory under the existing rules
+
+#### Scenario: A read-only query meets a custom readiness program
+- **WHEN** an enabled plugin has all declared outputs and one step can only be confirmed by `ready.check`
+- **THEN** the program is not started, and the plugin and its selected contributions are `unverified` rather than ready, failed or scheduled
+- **AND** a missing output is still a definite failure, disabled bindings stay `available`, and other plugins keep their own state
 
 > **Enforced by:** `harness/scripts/utils/extension-inspect.ts`, `harness/scripts/check-extensions.ts`, `/extension inspect`
 

@@ -15,9 +15,11 @@ import { inspectExtensionActivation, isExtensionActivationOutput, type Extension
 import { extensionFingerprintMatcher, ordinaryFile } from './extension-files';
 import { extensionActivationContext, pendingExtensionUpgrades } from './extension-lifecycle';
 import { extensionRequestsUsingAbility } from './extension-requests';
+import { isInsideProjectRoot } from './project-relative-path';
 import type { DeliveryPurpose, ExtensionBinding, ExtensionBundle, ExtensionKnowledgeIndex, ExtensionPublicationWritePath, ExtensionValidationError } from './types';
 
-export type ExtensionStrength = 'available' | 'scheduled' | 'evidenced';
+/** `unverified` replaces `scheduled` in a read-only inspection while the plugin's readiness is unverified. */
+export type ExtensionStrength = 'available' | 'scheduled' | 'evidenced' | 'unverified';
 
 export interface ExtensionInspectRow {
   type: string;
@@ -68,7 +70,7 @@ interface InspectedInstallation {
   ability: string;
   source?: string;
   version?: string;
-  state: 'installed' | 'enabled' | 'failed' | 'pending_cleanup';
+  state: 'installed' | 'enabled' | 'failed' | 'pending_cleanup' | 'unverified';
   /** 逐文件核对安装记录的结果。没有逐文件记录时为 unrecorded，不能当作完整。 */
   content?: 'verified' | 'changed' | 'unrecorded';
   /** 目录或清单不可读时的登记缺口。 */
@@ -96,6 +98,8 @@ export interface ExtensionInspection {
 export interface ExtensionInspectOptions {
   toolVisibility?: Record<string, boolean>;
   ability?: string;
+  /** Never runs plugin programs or removes expired locks. What only a program could confirm stays `unverified`. */
+  readonly?: boolean;
 }
 
 function rel(root: string, target: string): string {
@@ -207,12 +211,13 @@ export function inspectInstanceExtensions(
     if (options.ability && options.ability !== ability) continue;
     const { source, version, enabled } = installation;
     const steps = bundle.activations[ability] ?? [];
-    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability) : undefined;
+    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability, undefined, options.readonly) : undefined;
     const pendingCleanup = use?.requestIds.length ? use : undefined;
     const pendingUpgrade = upgrades.get(ability);
     const activation = enabled && !pendingUpgrade && steps.length
-      ? inspectExtensionActivation(extensionActivationContext(projectRoot, installation), steps) : undefined;
-    const state = pendingCleanup || pendingUpgrade ? 'pending_cleanup' : activation?.failure ? 'failed' : enabled ? 'enabled' : 'installed';
+      ? inspectExtensionActivation(extensionActivationContext(projectRoot, installation), steps, options.readonly) : undefined;
+    const state = pendingCleanup || pendingUpgrade ? 'pending_cleanup' : activation?.failure ? 'failed'
+      : activation?.status === 'unverified' ? 'unverified' : enabled ? 'enabled' : 'installed';
     installations.push({ ability, source, version, state, bindingOverrides: installation.binding_overrides,
       activation, pendingCleanup, pendingUpgrade });
     for (const step of activation?.steps ?? []) {
@@ -234,29 +239,36 @@ export function inspectInstanceExtensions(
   const installed = inspectInstalledContent(projectRoot, bundle, options.ability);
   findings.push(...installed.findings);
   for (const item of installations) item.content = installed.content.get(item.ability);
+  // Delivery leaves out everything a plugin contributes when its preparation failed.
+  const readyStrength = (ability?: string): ExtensionStrength => {
+    const state = installations.find(item => item.ability === ability)?.state;
+    return state === 'failed' ? 'available' : state === 'unverified' ? 'unverified' : 'scheduled';
+  };
+  const contributor = (file?: string) => file && Object.values(effective.plugins).find(plugin => isInsideProjectRoot(plugin.rootDir, file))?.id;
   for (const [id, capability] of Object.entries(effective.extensionCapabilities)) rows.push({
     type: 'capability', source: capability.provider ? rel(projectRoot, capability.provider) : id,
-    timing: 'capability resolution', consumer: 'harness capability registry', state: 'scheduled', status: id,
+    timing: 'capability resolution', consumer: 'harness capability registry', ability: contributor(capability.provider), state: readyStrength(contributor(capability.provider)), status: id,
   });
   for (const [skillId, assets] of Object.entries(effective.skillAssetAbsPaths)) {
     for (const [assetKey, file] of Object.entries(assets)) rows.push({
       type: 'skill_asset', source: rel(projectRoot, file), timing: `/${skillId} 执行时`,
       consumer: skillId === 'component-design' && assetKey === 'knowledge'
         ? 'assembleKnowledge → component-design/SKILL.md · P1 discovery 前读取' : `/${skillId} 的已声明 asset 消费者`,
-      state: skillId === 'component-design' && assetKey !== 'knowledge' ? 'available' : 'scheduled', status: assetKey,
+      state: skillId === 'component-design' && assetKey !== 'knowledge' ? 'available' : readyStrength(contributor(file)), ability: contributor(file), status: assetKey,
     });
   }
   for (const [phase, file] of Object.entries(effective.phaseRuleOverlayPaths)) rows.push({
     type: 'phase_rules_overlay', source: rel(projectRoot, file), timing: `${phase} 规则合并`,
-    consumer: `harness ${phase} checker`, state: 'scheduled', status: 'declared',
+    consumer: `harness ${phase} checker`, ability: contributor(file), state: readyStrength(contributor(file)), status: 'declared',
   });
-  const scheduledActions = new Set<string>();
+  // Keyed by the declared action itself, since different plugins may use the same action name.
+  const boundActions = new Map<unknown, ExtensionStrength>();
   for (const binding of effective.bindings) {
     const action = binding.action;
     const missingTool = !!action && options.toolVisibility?.[action.id] === false;
     const readiness = installations.find(item => item.ability === binding.ability)?.activation?.failure;
-    const scheduled = binding.enabled && !missingTool && !readiness;
-    if (action && scheduled) scheduledActions.add(action.id);
+    const state = binding.enabled && !missingTool ? readyStrength(binding.ability) : 'available';
+    if (action && state !== 'available') boundActions.set(action, state);
     const identity = `${binding.source} · ${binding.ability}/${binding.id}`;
     const resource = binding.absPath ? rel(projectRoot, binding.absPath) : binding.ref;
     const where = [binding.phase, binding.at, binding.timingDescription].filter(Boolean).join(' · ');
@@ -264,8 +276,8 @@ export function inspectInstanceExtensions(
       type: binding.kind === 'knowledge' ? 'knowledge' : binding.hookEvent && binding.resource?.startsWith('hook_')
         ? 'hook' : binding.resource === 'hook_script' ? 'design_action' : 'binding',
       source: [identity, resource].filter(Boolean).join(' · '), timing: where || '时点未声明',
-      consumer: binding.consumer ?? '无已识别消费者', state: scheduled ? 'scheduled' : 'available',
-      status: scheduled ? 'declared' : `未启用：${readiness ?? binding.reason ?? `工具 ${action?.tool} 当前不可见（agent 自报）`}`,
+      consumer: binding.consumer ?? '无已识别消费者', state,
+      status: state === 'scheduled' ? 'declared' : state === 'unverified' ? '未核实：就绪须由插件检查程序确认，只读查询未执行' : `未启用：${readiness ?? binding.reason ?? `工具 ${action?.tool} 当前不可见（agent 自报）`}`,
       ability: binding.ability, bindingId: binding.id, at: binding.at, phase: binding.phase, packageSource: binding.source,
       ...(binding.purpose ? { purpose: binding.purpose } : {}),
       ...(binding.indexes ? { indexes: binding.indexes } : {}),
@@ -279,16 +291,17 @@ export function inspectInstanceExtensions(
     const validations = existing.map(target => inspectExtensionProduce(projectRoot, target));
     const seam = validations.find(item => item.seam && item.issues.length === 0)?.seam ?? null;
     const visibility = options.toolVisibility?.[action.id];
+    const bound = boundActions.get(action);
     rows.push({
       type: 'mcp_action', source: action.produces.join(', '),
-      timing: scheduledActions.has(action.id) ? 'phase binding 槽位' : 'extension skill 自身流程',
+      timing: bound ? 'phase binding 槽位' : 'extension skill 自身流程',
       consumer: seam === 'requirement-source-materialization'
         ? '/component-design · requirement-source-materialization seam'
         : seam === 'blueprint-review-feedback'
           ? '/component-design reconciliation · blueprint-review-feedback seam'
           : 'manifest 声明的下游',
       state: existing.length === action.produceAbsPaths.length && validations.every(item => item.issues.length === 0)
-        ? 'evidenced' : scheduledActions.has(action.id) ? 'scheduled' : 'available',
+        ? 'evidenced' : bound ?? 'available',
       ability: plugin,
       status: `produces=${existing.length}/${action.produceAbsPaths.length}; invalid=${validations.reduce((sum, item) => sum + item.issues.length, 0)}; tool_visibility=${visibility === undefined ? 'not-reported' : visibility ? 'visible' : 'missing'}; source=agent_self_report; evidence_scope=filesystem_only`,
     });
@@ -350,7 +363,8 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
   }
   if (inspection.installations.length) {
     lines.push('', '安装状态');
-    const states = { installed: '已安装未启用', enabled: '已启用', failed: '启用失败', pending_cleanup: '已停止目标的新调度，待清理' };
+    const states = { installed: '已安装未启用', enabled: '已启用', failed: '启用失败', pending_cleanup: '已停止目标的新调度，待清理',
+      unverified: '已启用，就绪未核实（只读查询不执行插件检查程序）' };
     for (const item of inspection.installations) {
       lines.push(`- ${item.ability}${item.version ? ` ${item.version}` : ''}：${states[item.state]}`);
       const failure = item.reason ?? item.activation?.failure;
