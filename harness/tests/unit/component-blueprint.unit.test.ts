@@ -726,9 +726,14 @@ export function runAll(): UnitCaseResult[] {
     assert(stale instanceof ComponentBlueprintResolutionError && stale.message.includes('revision'), String(stale));
     const staleRequest = cli(['--request-file', output.request_file]);
     assert(staleRequest.status === 1 && /revision/.test(staleRequest.stdout), staleRequest.stdout + staleRequest.stderr);
+    const older = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+    older.intake_context.source_results = [{ detail: '旧轮次 seq=7 工具结果尚未配对', paths: [] }];
+    fs.writeFileSync(requestPath, JSON.stringify(older, null, 2) + '\n');
     const bound = bindDesignRequestBlueprint(requestOptions);
     assert(bound?.ref.revision === ref.revision + 1, '同一有效蓝图修订后立即重绑');
-    assert(JSON.parse(fs.readFileSync(requestPath, 'utf8')).blueprint.ref.revision === ref.revision + 1, '原请求绑定已更新');
+    const rebound = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+    assert(rebound.blueprint.ref.revision === ref.revision + 1, '原请求绑定已更新');
+    assert(rebound.intake_context.user.id === older.intake_context.user.id && rebound.intake_context.source_results === undefined, '重绑不带回旧轮次的工具诊断');
   })));
   for (const mode of ['other-request', 'admitted', 'cu', 'completed']) {
     results.push(test(`R2 public source preparation preserves ${mode} byte-for-byte`, () => withPublicSmallBlueprint(f => {

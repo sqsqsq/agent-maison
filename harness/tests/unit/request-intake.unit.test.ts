@@ -557,6 +557,108 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert(report.checks.some((check: { id: string; status: string }) => check.id === 'request_intake_reconciliation' && check.status === 'PASS'));
     assert.equal(fs.readFileSync(calls, 'utf8'), 'test-execution\n');
   } },
+  { name: '5a1317dd a tool call still in flight moves only the live diagnostics; saved requests keep their bytes and are not written again', run(f) {
+    const s = setup(f);
+    const call = (id: string, command: string) => s.add({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+    const settle = (id: string, failed = false) => s.add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'returned', ...(failed ? { is_error: true } : {}) }] } });
+    const resume = 'npx ts-node scripts/goal-mode-entry.ts --next';
+    const writes: string[] = [];
+    const design = () => prepareDesignRequest({ projectRoot: f.root, frameworkRoot: f.framework, blueprintId: 'resumed-request', sessionRef: s.ref, targets: ['src/value.js'],
+      write: (file, text) => { writes.push(path.basename(file)); fs.writeFileSync(file, text); } });
+    const automatic = () => prepareAutomaticRequest(f.root, f.framework, { phase: 'ut', 'session-ref': s.ref, target: 'src/value.js', 'test-target': 'tests/value.test.cjs' });
+    const report = (request: ReturnType<typeof automatic>) => automaticRequestChecks(
+      prepareExplicitRequest({ projectRoot: f.root, frameworkRoot: f.framework, phase: 'ut', ...request }).intake_context, f.root)[0];
+    call('resume-1', resume); s.flush();
+    const files = [design().requestFile, path.join(f.root, automatic().requestFile)];
+    const saved = files.map(file => fs.readFileSync(file, 'utf8'));
+    for (const text of saved) assert.equal(JSON.parse(text).intake_context.source_results, undefined, 'a saved request holds no live tool state');
+    const long = new Date('2001-01-01T00:00:00Z');
+    for (const file of files) fs.utimesSync(file, long, long);
+    writes.length = 0;
+    for (const [step, visible, gone] of [
+      [() => { settle('resume-1'); call('resume-2', resume); }, [['resume-2', '尚未配对']], 'resume-1'],
+      [() => { settle('resume-2', true); call('lint-1', 'npm run lint'); }, [['resume-2', '执行失败'], ['lint-1', '尚未配对']], 'resume-1'],
+      [() => settle('unknown-call'), [['unknown-call', '无唯一对应调用'], ['lint-1', '尚未配对']], 'resume-1'],
+      [() => settle('lint-1'), [['resume-2', '执行失败'], ['unknown-call', '无唯一对应调用']], 'lint-1'],
+    ] as Array<[() => void, Array<[string, string]>, string]>) {
+      step(); s.flush();
+      const live = design().intake?.source_results ?? [], check = report(automatic());
+      for (const [id, state] of visible) {
+        assert(live.some(item => item.detail.includes(id) && item.detail.includes(state)), `${id} ${state}: ${JSON.stringify(live)}`);
+        assert(check.details.includes(id), 'the report shows the same live state');
+      }
+      assert(!live.some(item => item.detail.includes(gone)));
+      assert.equal(check.status, 'WARN');
+      assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), saved);
+      assert.deepEqual(files.map(file => fs.statSync(file).mtimeMs), files.map(() => long.getTime()), 'the same request is not written again');
+    }
+    assert.deepEqual(writes, []);
+    // What the user adds is real input and still reaches both saved requests.
+    s.add({ type: 'user', uuid: 'user-2', message: { role: 'user', content: '补充原请求 user-1。跳过编译。' } }); call('resume-3', resume); s.flush();
+    assert.deepEqual(design().intake?.control.excluded, ['compile']); automatic();
+    assert(writes.includes('request.json'));
+    for (const file of files) {
+      const { intake_context: intake } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.deepEqual(intake.control.excluded, ['compile']);
+      assert.deepEqual(intake.user_messages.map((message: { id: string }) => message.id), ['user-1', 'user-2']);
+      assert.equal(intake.source_results, undefined);
+    }
+  } },
+  { name: '5a1317dd a failed preparation puts back only what it wrote, and an older carrier is normalized once', run(f) {
+    const s = setup(f);
+    const entry = require('../../scripts/utils/capability-resolution-entry-input') as typeof import('../../scripts/utils/capability-resolution-entry-input');
+    const { prepareRequestInput: input, prepareExplicitRequest: explicit } = entry;
+    const options = { projectRoot: f.root, frameworkRoot: f.framework, blueprintId: 'refused-request', sessionRef: s.ref, targets: ['src/value.js'] };
+    const design = () => prepareDesignRequest(options).requestFile;
+    const automatic = () => path.join(f.root, prepareAutomaticRequest(f.root, f.framework, { phase: 'ut', 'session-ref': s.ref, target: 'src/value.js', 'test-target': 'tests/value.test.cjs' }).requestFile);
+    const entries = [design, automatic].map(prepare => { const file = prepare(); return { prepare, file, saved: fs.readFileSync(file) }; });
+    const refuse = (file: string, during?: string) => {
+      const check = () => { if (during) fs.writeFileSync(file, during); throw new Error('request refused'); };
+      Object.assign(entry, { prepareRequestInput: check, prepareExplicitRequest: check });
+    };
+    try {
+      for (const { prepare, file, saved } of entries) {
+        const newer = saved.toString('utf8').replace('"head": "WORKTREE"', '"head": "HEAD"');
+        assert.notEqual(newer, saved.toString('utf8'));
+        refuse(file, newer);
+        assert.throws(prepare, /request refused/);
+        assert.equal(fs.readFileSync(file, 'utf8'), newer, 'nothing was rewritten here, so an input written meanwhile stays');
+        fs.writeFileSync(file, saved);
+      }
+      // A publication can fail after it wrote all or part of its text or removed the file. What someone else wrote stays.
+      const { file } = entries[0], saved = entries[0].saved.toString('utf8'), newer = saved.replace('"head": "WORKTREE"', '"head": "HEAD"');
+      for (const [interrupt, expected] of [
+        [text => fs.writeFileSync(file, text), saved], [text => fs.writeFileSync(file, text.slice(0, 60)), saved],
+        [() => fs.unlinkSync(file), saved], [() => fs.writeFileSync(file, newer), newer],
+      ] as Array<[(text: string) => void, string]>) {
+        assert.throws(() => prepareDesignRequest({ ...options, userDeadlineAt: '2030-01-01T00:00:00Z', write: (target, text) => {
+          assert.equal(target, file); assert.equal(JSON.parse(text).user_deadline_at, '2030-01-01T00:00:00.000Z');
+          interrupt(text); throw new Error('publication failed');
+        } }), /publication failed/);
+        assert.equal(fs.readFileSync(file, 'utf8'), expected);
+      }
+      fs.writeFileSync(file, saved);
+      s.add({ type: 'user', uuid: 'user-2', message: { role: 'user', content: '补充原请求 user-1。跳过编译。' } }); s.flush();
+      for (const { prepare, file, saved } of entries) {
+        refuse(file);
+        assert.throws(prepare, /request refused/);
+        assert(fs.readFileSync(file).equals(saved), 'a rewritten request goes back to its original bytes');
+      }
+    } finally { Object.assign(entry, { prepareRequestInput: input, prepareExplicitRequest: explicit }); }
+    for (const { prepare, file } of entries) {
+      prepare();
+      const current = fs.readFileSync(file, 'utf8'), raw = JSON.parse(current);
+      assert.deepEqual(raw.intake_context.control.excluded, ['compile']);
+      const older = JSON.stringify({ ...raw, intake_context: { ...raw.intake_context, source_results: [{ detail: '旧轮次 seq=7 工具结果尚未配对', paths: [] }] } }, null, 2) + '\n';
+      fs.writeFileSync(file, older);
+      if (prepare === design) {
+        prepareDesignRequest({ ...options, requestFile: path.relative(f.root, file), readonly: true });
+        assert.equal(fs.readFileSync(file, 'utf8'), older, 'a read-only query never touches the carrier');
+      }
+      prepare();
+      assert.equal(fs.readFileSync(file, 'utf8'), current);
+    }
+  } },
   { name: '3ec91fa7 transport follows the native user choice and cannot come from assistant text or autonomy alone', run(f) {
     const session = setup(f);
     session.add({ type: 'assistant', message: { role: 'assistant', content: '用户希望无人值守，后台继续。' } });
@@ -1242,6 +1344,9 @@ for (let i=0;i<11;i++) test('case ' + i, () => assert.equal(require('../src/valu
     assert.deepEqual(mismatch.gaps, []);
     assert(mismatch.source_results?.some(item => item.detail.includes('wrong-codex')));
     assert(mismatch.source_results?.some(item => item.detail.includes('pending-codex')));
+    const carrier = prepareDesignRequest({ projectRoot: f.root, frameworkRoot: f.framework, blueprintId: 'codex-request' });
+    assert.deepEqual(carrier.intake?.source_results, mismatch.source_results);
+    assert.equal(JSON.parse(fs.readFileSync(carrier.requestFile, 'utf8')).intake_context.source_results, undefined, 'the saved request holds no live tool state');
     records.splice(-2); flush();
     const source = native.readNativeSession(file, f.root);
     assert.deepEqual(source.messages.filter((message: { role: string }) => message.role === 'user').map((message: { id: string }) => message.id), ['native-user']);
