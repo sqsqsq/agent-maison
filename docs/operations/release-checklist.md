@@ -16,7 +16,7 @@
    npm run release:all
    ```
 
-   发布链从仓根运行一次 `npm test`，执行 typecheck、全部 unit、profile、有效 fixture 和根工具测试。每轮开发和 plan 收口使用同一入口。本地排错可按套件名筛选，例如 `npm test -- --filter runner-layout-smoke`，筛选不写全量证明。下面的 pack/verify 命令用于分步诊断，完整发布链已经包含它们。
+   发布链从仓根运行一次 `npm test`，执行 typecheck、全部 unit、profile、有效 fixture 和根工具测试。开发任务第一次完整交回前也用同一入口跑一次；要出候选包的，用候选构建自带的那次，不另跑。本地排错可按套件名筛选，例如 `npm test -- --filter runner-layout-smoke`，筛选不写全量证明。下面的 pack/verify 命令用于分步诊断，完整发布链已经包含它们。
 
    Framework 通过校验和冒烟后，发布链从同一提交打出 DevKit，再到临时的普通 Git 仓里当一次下游：只用这份 ZIP，原样执行 `DEVKIT.md` 的命令（只给变量赋值）建仓、克隆、开发样例平台、跑一次完整构建，然后装进业务工程编译，并单独升级插件。这些命令按 Windows 自带的 PowerShell 写，正式发布在 Windows 上跑。其他系统会改走等价步骤，并提示手册的命令未验证。产出的 Framework 除样例平台外须与官方逐字节一致。两件都通过才一起写入 `dist/`。这一段另含一次独立全量，总时长约为单次全量的两到三倍。
 
