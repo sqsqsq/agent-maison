@@ -1898,12 +1898,15 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
   name: 'an initial or repeated product signature with unchanged bytes counts no author progress',
   async body() {
     const investigating = JSON.stringify({ deliver: false });
-    for (const changed of [false, true]) {
-      const result = await verifierRound(Array(5).fill(investigating), true, { 'first.py': 'ready\n', 'another.py': 'ready\n' }, {
+    // A flat project's root-level Python files are known source from the outset. A file in an
+    // unclaimed directory becomes a candidate input only when that exact product is signed.
+    for (const [prefix, known] of [['', true], ['extras/', false]] as const) for (const changed of [false, true]) {
+      const first = `${prefix}first.py`, another = `${prefix}another.py`;
+      const result = await verifierRound(Array(5).fill(investigating), true, { [first]: 'ready\n', [another]: 'ready\n' }, {
         promises: { items: [EXPECTED], sourceText: '核对静态产品。' },
         construction: { allowedTools: [], requestedTools: [] },
-        authorTargets: { 1: ['first.py'], 2: ['another.py'], 3: ['another.py'] },
-        ...(changed ? { authorWrites: { 1: { 'first.py': 'changed\n' } } } : {}),
+        authorTargets: { 1: [first], 2: [another], 3: [another] },
+        ...(changed ? { authorWrites: { 1: { [first]: 'changed\n' } } } : {}),
       });
       const calls = result.calls.filter(call => call.label === 'work-unit-author').map(call => call.material as {
         candidate_sha256: string; no_progress: number;
@@ -1911,7 +1914,8 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       assert.equal(result.outcome.status, 'wait', result.outcome.detail);
       assert.equal(result.outcome.noProgress, true);
       assert.deepEqual(calls.map(call => call.no_progress), changed ? [0, 0, 1] : [0, 1]);
-      assert.notEqual(calls[1].candidate_sha256, calls[0].candidate_sha256);
+      if (known && !changed) assert.equal(calls[1].candidate_sha256, calls[0].candidate_sha256);
+      else assert.notEqual(calls[1].candidate_sha256, calls[0].candidate_sha256);
     }
   },
 }, {
