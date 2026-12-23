@@ -2566,7 +2566,8 @@ export class GoalPhaseRuntime {
     const source = argv.manifest ? loadGoalManifestFile(String(argv.manifest), projectRoot) : prior ?? undefined;
     const { adapter, pin } = resolveDesignLaunchModel(argv, projectRoot, source);
     if (argv['dry-run']) {
-      console.log(JSON.stringify({ ...next, adapter, ...(pin ? { adapter_model_pin: pin } : {}) }, null, 2));
+      const adapter_model_pin = freezeModelPin(pin, projectRoot);
+      console.log(JSON.stringify({ ...next, adapter, ...(adapter_model_pin ? { adapter_model_pin } : {}) }, null, 2));
       return 0;
     }
     const prepared = prepareInitialDesignRun({ projectRoot, frameworkRoot, feature, adapter, requirement,

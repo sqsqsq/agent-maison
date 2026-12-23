@@ -466,7 +466,7 @@ Enforcement: `agents/adapter-schema.yaml`, `harness/scripts/check-init.ts`, `har
 
 ### Requirement: Complete model binding across adapters
 
-Every framework-dispatched responsibility SHALL replay its frozen provider, complete native model ID and applicable reasoning settings, or wait before a paid request. DSH SHALL load its foreground native model-source layer before the framework patch, remain headless, and validate final --dump-config source metadata without reading/copying credentials. Native auxiliary models SHALL retain foreground behavior. An observable main-model mismatch SHALL cancel the invocation immediately through the existing lifecycle.
+Every framework-dispatched responsibility SHALL replay its frozen provider, complete native model ID and applicable reasoning settings, or wait before a paid request. DSH SHALL resolve its model source from the foreground profile layer overridden by the optional home layer, make the headless background use that same effective declaration, load the remaining foreground profile configuration before the framework patch, remain headless, and validate final --dump-config source metadata without reading/copying credentials. Native auxiliary models SHALL retain foreground behavior. An observable main-model mismatch SHALL cancel the invocation immediately through the existing lifecycle.
 
 DSH startup SHALL capture its exact session/home/profile from the foreground shell, use that session's last request header at launch, and freeze the actual profile source plus a non-secret route identity in the existing model pin. Manual request identifiers remain overrides. A same-path endpoint change SHALL require an authorized selection change. Native records that omit reasoning metadata SHALL not be treated as contradicting an explicit header. OpenCode user messages SHALL read the variant from their native nested model structure.
 
@@ -478,6 +478,11 @@ Enforcement: `harness/scripts/utils/adapter-model.ts`, `harness/scripts/utils/ag
 
 - **WHEN** the selected volcengine route exists only in the foreground source layer
 - **THEN** headless SHALL compose that layer, validate complete source metadata, and let native MISSING_CREDENTIAL reach the existing hard-failure classifier without trying another model
+
+#### Scenario: DSH home layer overrides an older foreground declaration
+
+- **WHEN** both native layers declare the selected route and the home layer names a different endpoint or credential reference
+- **THEN** the frozen identity and the background launch SHALL use the home declaration, and a combination that cannot be proven equal, including one that differs only in request headers or declares its endpoint, credential reference or headers through an unevaluated expression, SHALL be refused before a model request without persisting or printing header values
 
 ### Requirement: Adapters share source-bound intake and disclose write-time limits
 
