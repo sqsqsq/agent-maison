@@ -38,7 +38,7 @@ import { executionCompletionPhases, type ExecutionScope } from './utils/executio
 import { featureFilePath } from '../config';
 import { assertGoalDeliveryCliOptions, designDeliveryNextStep, designSourceFrontDoorResult, explicitRequestVerificationPhases, isRequestVerificationPhase, prepareDesignDeliverySource } from './utils/design-delivery-entry';
 import { CompactBlueprintOwnershipConflict } from './check-component-blueprint';
-import { prepareDesignRequestWithSource,publicationAcquisitionRequired,readDesignGoalOrigin } from './utils/automatic-request';
+import { prepareDesignRequestWithSource,publicationAcquisitionRequired,readDesignGoalOrigin,type PreparedDesignRequest } from './utils/automatic-request';
 // ============================================================================
 // Goal work-unit runtime — current obligations with fenced native sessions
 // ============================================================================
@@ -67,7 +67,7 @@ import { blueprintReviewPath,materializeBlueprintReview,verifiedBlueprintReviewP
 import {
 REQUEST_EXPECTATIONS_PHASE,DESIGN_COMPARISON_PHASE,independentRequestSources,independentExpectationsInstruction,independentExpectationProblems,
 independentComparisonMaterial,independentNativeFinal,readIndependentRequestExpectations,readIndependentDesignComparison,requestImageInputs,requestSourceFiles,
-continuationSourceBindings,isRelatedUserContinuation,initialDesignComparisonKnowledgePending
+continuationSourceBindings,isRelatedUserContinuation,initialDesignComparisonKnowledgePending,type RequestSource
 } from './utils/independent-request-observations';
 import { bindDesignRequestBlueprint } from './utils/automatic-request';
 import { acceptChangeUnitDecomposition,deriveDesignPreparationReadiness } from './utils/change-unit-design-preparation';
@@ -106,12 +106,13 @@ import { type FeaturePhase, type GoalRunStatus, type HarnessVerdict } from './ut
 import { stableStringify } from './utils/evidence-bytes';
 import { asChangeUnitArtifact, deriveChangeUnitFeatureId, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './utils/change-unit-path';
 import { blueprintRefAddress } from './utils/change-unit-model';
-import { deliveryToolExclusions, isProductTarget, namedRequestPaths, requestWritePaths, readInstalledVerificationTarget, readBuiltCandidateInstallationGrant } from './utils/request-intake';
+import { deliveryToolExclusions, isProductTarget, namedRequestPaths, requestWritePaths, readInstalledVerificationTarget, readBuiltCandidateInstallationGrant, type RequestIntake } from './utils/request-intake';
 import { phaseRequiresDevice } from './utils/phase-device-requirement';
 import type { ToolSubject } from './utils/work-unit-tools';
 import { readRequestExecutionInputs, requestBuildInputRoots } from './utils/request-execution-inputs';
 import { readProjectStructure } from './utils/project-structure';
 import { limitToScope, requestedScope } from './utils/diff-scope';
+import { parseScope, type StatedModules } from './utils/scope-parser';
 import { collectDeviceScopeIds, collectUnitScopeIds } from './utils/acceptance-layering';
 import { BlueprintContentError, selectBlueprintRequestContent, selectBlueprintSkillContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
@@ -237,22 +238,102 @@ function workUnitControlPaths(projectRoot: string): string[] {
     ...agentInstructionFiles, ...(configuredBundle ? [configuredBundle] : [])];
 }
 
-/** The paths and Scope restrictions the actual user messages give this author. */
-function authorRequestPaths(projectRoot: string, frameworkRoot: string, text: string | readonly { text: string }[], blueprintId: string) {
-  const messages = typeof text === 'string' ? [{ text }] : text;
-  const named = [...requestWritePaths(projectRoot, messages)];
-  const stated = messages.flatMap(message => requestedScope(message.text) ?? []);
-  const designedModules = () => {
-    try {
-      return asRecords(selectBlueprintRequestContent(loadCanonicalBlueprint(projectRoot, blueprintId).blueprint,
-        () => { /* Unreadable design content names no place. */ }).contracts?.modules);
-    } catch { return []; }
-  };
-  const structure = stated.length ? readProjectStructure(projectRoot, { frameworkRoot, hints: designedModules() }) : undefined;
-  const scopes = structure ? stated.map(scope => limitToScope(structure, scope)) : [];
-  return { excluded: [...named.filter(([, write]) => write === 'excluded').map(([file]) => file),
-      ...scopes.flatMap(scope => scope.excludedPrefixes.map(dir => dir.replace(/\/$/, '')))],
-    only: named.filter(([, write]) => write === 'only').map(([file]) => file), scopes };
+function authorRequestPaths(projectRoot: string, text: string | readonly { text: string }[]) {
+  const named = [...requestWritePaths(projectRoot, typeof text === 'string' ? [{ text }] : text)];
+  return { excluded: named.filter(([, write]) => write === 'excluded').map(([file]) => file),
+    only: named.filter(([, write]) => write === 'only').map(([file]) => file) };
+}
+
+/** Only explicitly written, valid lists in a user's direct correction can replace earlier lists. */
+function correctedModuleLists(text: string, parsed: ReturnType<typeof parseScope>): Partial<StatedModules> | undefined {
+  if (!/^[ \t]*(?:请\s*)?(?:明确\s*)?(?:(?:更正|纠正|修正|调整|修改|变更|更新)\s*(?:原请求|本请求|本单|本次|Scope|模块范围)|(?:Scope|模块范围)\s*(?:更正|改为|调整|更新))/iu.test(text)
+    || !parsed.rawYaml || parsed.error?.kind === 'invalid_yaml') return undefined;
+  const declared = asRecord(YAML.parse(parsed.rawYaml));
+  if (!declared) return undefined;
+  const result: Partial<StatedModules> = {};
+  for (const field of ['in_scope_modules', 'out_of_scope_modules'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(declared, field)) continue;
+    const value = declared[field];
+    if (!Array.isArray(value) || !value.every(name => typeof name === 'string' && name.trim())) return undefined;
+    result[field] = value.map(name => name.trim());
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+/** The two writers consume the same actual original sources and accepted native module corrections. */
+function authorModuleScopes(projectRoot: string, frameworkRoot: string, blueprintId: string,
+  requirement: string, request?: PreparedDesignRequest, original?: InitialDesignGoalManifest, sources?: readonly RequestSource[]) {
+  const intake = request?.intake?.user_control_verified !== false ? request?.intake : undefined;
+  const nativeRef = (id: string) => `native:${intake?.session_id}#${id}`;
+  const nativeOriginal = intake && { source_ref: nativeRef(intake.user.id), text: intake.user.text };
+  const originalSources = sources?.filter(source => !source.continuation)
+    ?? [ ...(nativeOriginal ? [nativeOriginal] : []),
+      ...(!nativeOriginal || stableStringify(requestedScope(requirement)) !== stableStringify(requestedScope(nativeOriginal.text))
+        ? [{ source_ref: 'manifest', text: requirement }] : []) ];
+  let sameRequest: StatedModules[] = [];
+  const independent: StatedModules[] = [];
+  for (const source of originalSources) {
+    const stated = source.text && requestedScope(source.text);
+    if (!stated) continue;
+    (nativeOriginal && source.source_ref === nativeOriginal.source_ref && source.text === nativeOriginal.text ? sameRequest : independent).push(stated);
+  }
+  const messages = intake?.user_messages?.filter(message => message.id !== intake.user.id) ?? [];
+  const nativePrefix = intake && `native:${intake.session_id}#`;
+  const currentIds = new Set(messages.map(message => message.id));
+  const historical = (sources ?? []).flatMap(source => {
+    if (!source.continuation || !source.text || !nativePrefix || !source.source_ref.startsWith(nativePrefix)) return [];
+    const id = source.source_ref.slice(nativePrefix.length);
+    return currentIds.has(id) ? [] : [{ id, text: source.text, historical: true as const }];
+  });
+  const scopeMessages = [...historical, ...messages.map(message => ({ ...message, historical: false as const }))]
+    .map(message => ({ ...message, parsed: parseScope(message.text) }))
+    .filter(message => message.parsed.stated || message.parsed.rawYaml !== undefined);
+  if (scopeMessages.length && intake) {
+    // A live native read can see a new message before the request has accepted it. Match only the saved
+    // request's actual user messages or a verified source already accepted in the original Goal's history.
+    let retained: RequestIntake | undefined;
+    try { retained = JSON.parse(fs.readFileSync(request!.requestFile, 'utf8')).intake_context; }
+    catch { /* A missing accepted carrier cannot enlarge the original Scope. */ }
+    const saved = retained && retained.session_id === intake.session_id && retained.session_ref === intake.session_ref
+      && retained.user.id === intake.user.id && retained.user.text === intake.user.text ? retained.user_messages ?? [] : [];
+    const controls = original ? readDesignGoalOrigin(projectRoot, initialDesignRequestOptions(projectRoot, frameworkRoot, original).originRequest).controls : [];
+    const session = (ref: string) => ref.slice(0, ref.lastIndexOf('#'));
+    for (const message of scopeMessages) {
+      const accepted = message.historical ? controls.some(control => session(control.session_ref) === session(intake.session_ref)
+        && control.user.id === message.id && control.user.text === message.text && !control.fixed && !control.excluded.length && !control.included.length)
+        : saved.some(user => user.id === message.id && user.text === message.text)
+        || controls.some(control => control.user.id === message.id && control.user.text === message.text && isRelatedUserContinuation(intake, control));
+      if (!accepted) {
+        // A previously accepted historical source may still constrain the request, even if its original
+        // relation cannot currently be verified sufficiently to authorize replacement of another list.
+        if (message.historical && message.parsed.stated) independent.push(message.parsed.stated);
+        continue;
+      }
+      const correction = correctedModuleLists(message.text, message.parsed);
+      if (correction) {
+        // Replace only the fields the same actual user explicitly corrected. Other restrictions,
+        // including those in other originals, still constrain this request.
+        sameRequest = sameRequest.map(scope => ({ in_scope_modules: correction.in_scope_modules !== undefined ? undefined : scope.in_scope_modules,
+          out_of_scope_modules: correction.out_of_scope_modules !== undefined ? [] : scope.out_of_scope_modules }))
+          .filter(scope => scope.in_scope_modules !== undefined || scope.out_of_scope_modules.length);
+        sameRequest.push({ ...correction, out_of_scope_modules: correction.out_of_scope_modules ?? [] });
+      } else if (message.parsed.stated) sameRequest.push(message.parsed.stated);
+    }
+  }
+  for (const source of sources ?? []) {
+    if (!source.continuation || !source.text || nativePrefix && source.source_ref.startsWith(nativePrefix)) continue;
+    const stated = requestedScope(source.text);
+    if (stated) independent.push(stated);
+  }
+  const stated = [...independent, ...sameRequest];
+  if (!stated.length) return [];
+  let hints: Array<{ name?: string; package_path?: string }> = [];
+  try {
+    hints = asRecords(selectBlueprintRequestContent(loadCanonicalBlueprint(projectRoot, blueprintId).blueprint,
+      () => { /* Unreadable design content names no place. */ }).contracts?.modules);
+  } catch { /* The physical project is still available. */ }
+  const structure = readProjectStructure(projectRoot, { frameworkRoot, hints });
+  return stated.map(scope => limitToScope(structure, scope));
 }
 
 interface BacktrackProcessLocations {
@@ -3494,11 +3575,17 @@ ${handback}` : instruction,
           catch (error) { if (!(error instanceof YAML.YAMLParseError)) throw error; }
         }
         const intake = observed.request?.prepared.intake;
-        const userPaths = authorRequestPaths(projectRoot, frameworkRoot, [{ text: manifest.requirement ?? '' },
-          ...(intake?.user_control_verified !== false ? intake?.user_messages ?? [] : [])], path.basename(path.dirname(path.dirname(observed.blueprintPath))));
+        const userPaths = authorRequestPaths(projectRoot, [{ text: manifest.requirement ?? '' },
+          ...(intake?.user_control_verified !== false ? intake?.user_messages ?? [] : [])]);
         let originalFiles = (manifest.requirement_source_files ?? []).map(file => file.split('#', 1)[0]);
-        try { originalFiles = [...new Set([...originalFiles, ...requestSourceFiles(projectRoot, independentRequestSources(projectRoot, manifest))])]; }
-        catch { /* Explicitly recorded sources still remain protected if broader intake cannot currently be read. */ }
+        let scopeSources: RequestSource[] | undefined;
+        try {
+          scopeSources = independentRequestSources(projectRoot, manifest);
+          originalFiles = [...new Set([...originalFiles, ...requestSourceFiles(projectRoot, scopeSources)])];
+        } catch { /* Explicitly recorded sources still remain protected if broader intake cannot currently be read. */ }
+        const scopes = authorModuleScopes(projectRoot, frameworkRoot, path.basename(path.dirname(path.dirname(observed.blueprintPath))),
+          manifest.requirement ?? '', observed.request?.prepared, manifest, scopeSources);
+        userPaths.excluded.push(...scopes.flatMap(scope => scope.excludedPrefixes.map(dir => dir.replace(/\/$/, ''))));
         const resolution = { projectRoot, executionRole: workUnitExecutionRole({ phase: label }, purpose),
           extensionControlRoot: workUnitExtensionControlRoot(projectRoot),
           immutableInputPaths: [...signedExtensionResourcePaths(label, segments),
@@ -4262,7 +4349,7 @@ ${handback}` : instruction,
     const userTexts = sources?.flatMap(source => !source.continuation && source.text ? [source.text] : []);
     const userText = userTexts?.join('\n') ?? (original ?? manifest).requirement ?? '';
     const originalMessages = userTexts?.map(text => ({ text })) ?? [{ text: userText }];
-    const userPaths = authorRequestPaths(projectRoot, frameworkRoot, originalMessages, rootName);
+    const userPaths = authorRequestPaths(projectRoot, originalMessages);
     const acceptedMessages = request?.intake?.user_control_verified !== false
       ? request?.intake?.user_messages?.filter(message => message.id !== request?.intake?.user.id) ?? [] : [];
     const acceptedRefs = new Set(acceptedMessages.map(message => `native:${request!.intake!.session_id}#${message.id}`));
@@ -4270,8 +4357,8 @@ ${handback}` : instruction,
     // Merge the same actual user message across sources by its identity. A later user message
     // can repeat the earlier wording to change a file restriction back.
     const subsequentTexts = [...historicalContinuations, ...acceptedMessages.map(message => message.text)];
-    const subsequentPaths = subsequentTexts.map(text => authorRequestPaths(projectRoot, frameworkRoot, text, rootName));
-    const requestScopes = [userPaths, ...subsequentPaths].flatMap(paths => paths.scopes);
+    const subsequentPaths = subsequentTexts.map(text => authorRequestPaths(projectRoot, text));
+    const requestScopes = authorModuleScopes(projectRoot, frameworkRoot, rootName, (original ?? manifest).requirement ?? '', request, original, sources);
     const currentNamedPaths = [...requestWritePaths(projectRoot, [...originalMessages, ...subsequentTexts.map(text => ({ text }))])];
     userPaths.excluded = [...new Set([...currentNamedPaths.filter(([, write]) => write === 'excluded').map(([file]) => file),
       ...requestScopes.flatMap(scope => scope.excludedPrefixes.map(dir => dir.replace(/\/$/, '')))])];

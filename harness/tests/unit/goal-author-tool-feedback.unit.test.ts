@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
 import { GoalPhaseRuntime } from '../../scripts/goal-phase-runtime';
-import { prepareAutomaticRequest, prepareDesignRequest } from '../../scripts/utils/automatic-request';
+import { prepareAutomaticRequest, prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { buildInitialDesignGoalManifest, type InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
@@ -21,7 +21,8 @@ interface Issued { label?: string; prompt: string; boundary?: PhaseWriteBoundary
 interface Prepared { root: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation }
 
 /** Takes a real project to its first construction call and stops there, before any native invocation. */
-async function launch(input: { files: Record<string, string>; config: object; requirement: string; phases: string[]; targets?: string[]; tests?: string[]; managed?: boolean },
+async function launch(input: { files: Record<string, string>; config: object; requirement: string; phases: string[]; targets?: string[]; tests?: string[]; managed?: boolean;
+  scopeMessages?: Array<{ text: string; accepted: boolean }>; independentScope?: string },
   check: (result: Awaited<ReturnType<GoalPhaseRuntime['constructWorkUnit']>>, issued: Issued | undefined) => void, prepared?: (state: Prepared) => void): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'goal-author-tool-feedback-')));
   const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -40,13 +41,27 @@ async function launch(input: { files: Record<string, string>; config: object; re
     const runDir = path.dirname(born.manifestPath);
     const { blueprintPath } = prepareInitialDesignDraft({ projectRoot: root, blueprintId: manifest.feature,
       sourceRefs: [`${manifest.report_dir}/manifest.json#requirement`], observedAt: manifest.created_at });
-    const session = 'native/projects/project/native.jsonl', sessionRef = input.tests && `${path.join(root, session)}#source-user`;
+    const session = 'native/projects/project/native.jsonl', sessionRef = (input.tests || input.scopeMessages) && `${path.join(root, session)}#source-user`;
+    const original = { type: 'user', uuid: 'source-user', cwd: root, sessionId: 'native', timestamp: new Date().toISOString(), message: { role: 'user', content: requirement } };
     if (sessionRef) {
       process.env.CLAUDE_CONFIG_DIR = path.join(root, 'native');
-      writeHostFile(root, session, JSON.stringify({ type: 'user', uuid: 'source-user', cwd: root, sessionId: 'native',
-        timestamp: new Date().toISOString(), message: { role: 'user', content: requirement } }) + '\n');
+      writeHostFile(root, session, JSON.stringify(original) + '\n');
     }
-    const design = prepareDesignRequest({ ...initialDesignRequestOptions(root, frameworkRoot, manifest), sessionRef, targets: input.targets });
+    const options = { ...initialDesignRequestOptions(root, frameworkRoot, manifest), sessionRef, targets: input.targets };
+    let design = prepareDesignRequest(options);
+    for (const [index, message] of (input.scopeMessages ?? []).entries()) {
+      const id = `scope-message-${index}`;
+      fs.appendFileSync(path.join(root, session), JSON.stringify({ ...original, uuid: id, message: { role: 'user', content: message.text } }) + '\n');
+      if (message.accepted) {
+        design = await prepareDesignRequestWithSource(options);
+        const stored = JSON.parse(fs.readFileSync(design.requestFile, 'utf8')).intake_context;
+        assert(stored?.user_messages.some((user: { id: string; text: string }) => user.id === id && user.text === message.text), `正常准备已受理 ${id}`);
+      } else {
+        design = prepareDesignRequest({ ...options, readonly: true });
+        assert(design.intake?.user_messages?.some(user => user.id === id && user.text === message.text), `只读原生可见 ${id}`);
+        assert(!JSON.parse(fs.readFileSync(design.requestFile, 'utf8')).intake_context.user_messages.some((user: { id: string }) => user.id === id));
+      }
+    }
     if (input.tests) {
       prepareAutomaticRequest(root, frameworkRoot, { phase: 'ut', 'session-ref': sessionRef, 'test-target': input.tests, 'allow-test-write': input.tests,
         'prepare-request': true, 'report-dir': path.relative(root, path.join(design.reportDir, 'ut')) }, { ...design, requestedResult: requirement });
@@ -55,10 +70,15 @@ async function launch(input: { files: Record<string, string>; config: object; re
     const observation: InitialDesignObservation = { kind: 'author', blueprintPath,
       candidatesPath: path.join(path.dirname(blueprintPath), 'change-unit-candidates.json'), issues: [],
       request: { frame: input.tests ? 'trivial' : 'small', prepared: design, implementation: true } };
+    const scopeSources = input.scopeMessages ? observations.independentRequestSources(root, manifest) : undefined;
+    if (input.independentScope) {
+      writeHostFile(root, 'doc/independent-scope.md', input.independentScope);
+      scopeSources!.push({ source_ref: 'doc/independent-scope.md', text: input.independentScope, sha256: createHash('sha256').update(input.independentScope).digest('hex') });
+    }
     Object.assign(observations, {
-      readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'doc/request.md', initial_state: '已进入应用', action: '查看提示',
+      readIndependentRequestExpectations: () => ({ items: [{ source_ref: scopeSources?.[0]?.source_ref ?? 'doc/request.md', initial_state: '已进入应用', action: '查看提示',
         expected_result: '显示就绪', close_condition: '可以看到就绪提示' }], interpretations: [], invokeId: 'source', providerSessionId: 'independent',
-        sources: [{ source_ref: 'doc/request.md', text: requirement, sha256: createHash('sha256').update(requirement).digest('hex') }] }),
+        sources: scopeSources ?? [{ source_ref: 'doc/request.md', text: requirement, sha256: createHash('sha256').update(requirement).digest('hex') }] }),
       readIndependentDesignComparison: () => undefined,
     });
     prepared?.({ root, frameworkRoot, manifest, observation });
@@ -187,6 +207,34 @@ export function runAll() {
         assert.equal(result.status, 'wait', JSON.stringify(result));
         assert.equal(issued, undefined, '没有启动作者');
       });
+    },
+  }, {
+    name: '已受理的明确模块 Scope 更正逐字段生效，不扩大文件限制或独立来源',
+    run: async () => {
+      const files = ['packages/pay/src/main/ets/Pay.ets', 'packages/pay/core/src/main/ets/Core.ets', 'packages/card/src/main/ets/Card.ets'];
+      const correction = (body: string, accepted = true) => ({ text: '更正原请求 source-user 的 Scope。' + stated(body), accepted });
+      const broader = 'in_scope_modules: [Pay, Card]';
+      const both = broader + '\nout_of_scope_modules: [Card]';
+      const clear = correction('out_of_scope_modules: []');
+      const contexts: Array<{ requirement: string; scopeMessages: Array<{ text: string; accepted: boolean }>; open: boolean[]; independentScope?: string }> = [
+        { requirement: stated(both), scopeMessages: [clear], open: [true, false, true] },
+        { requirement: stated(both), scopeMessages: [clear, correction('out_of_scope_modules: [Card]')], open: [true, false, false] },
+        { requirement: scoped('Pay'), scopeMessages: [correction(broader)], open: [true, false, true] },
+        { requirement: scoped('Pay'), scopeMessages: [{ text: '继续原请求 source-user，补充：' + stated(broader), accepted: true }], open: [true, false, false] },
+        { requirement: scoped('Pay'), scopeMessages: [correction(broader, false)], open: [true, false, false] },
+        { requirement: scoped('Pay'), scopeMessages: [correction(broader)], independentScope: stated('out_of_scope_modules: [Card]'), open: [true, false, false] },
+        { requirement: stated(both), scopeMessages: [correction('out_of_scope_modules: null')], open: [true, false, false] },
+        { requirement: scoped('Pay') + '\n只修改 packages/pay/src/main/ets/Pay.ets。', scopeMessages: [correction(broader)], open: [true, false, false] },
+        { requirement: stated(both), scopeMessages: [{ text: '更正原请求 source-user。参考 packages/card/src/main/ets/Card.ets。', accepted: true }], open: [true, false, false] },
+      ];
+      for (const { requirement, scopeMessages, open, independentScope } of contexts) {
+        await launch({ requirement, phases: ['coding'], files: nestedPackages, config: hmos, scopeMessages, independentScope }, (result, issued) => {
+          const why = JSON.stringify({ requirement, scopeMessages, result });
+          assert.equal(issued?.label, 'work-unit-author', why);
+          assert.deepEqual(writes(issued, files), open, why);
+          assert.deepEqual(files.map(file => workUnitWriteDisposition(issued!.boundary!, file)), open.map(value => value ? 'allowed' : 'denied'), why);
+        });
+      }
     },
   }, {
     name: '施工授权：平铺目录和根级单文件工程各自可写，旁边的脚本不带入；仅核验时任何产品文件都不可写',
