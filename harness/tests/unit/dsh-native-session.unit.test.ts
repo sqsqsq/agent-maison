@@ -17,11 +17,13 @@ const dsh = require('../../../agents/shared/dsh-native-session.cjs');
 const repo = path.resolve(__dirname, '../../..');
 
 function setup(f: ReturnType<typeof fixture>) {
-  const keys = ['DSH_HOME', 'DSH_SESSION_ID', 'DSH_PROFILE_DIR', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID'];
+  // 在其他 AI 客户端的 shell 里跑测试时，外层会话信号会与本夹具的 DSH 会话并存。
+  const outer = ['CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'OPENCODE_PID', 'MAISON_OPENCODE_SESSION_ID', 'MAISON_OPENCODE_CALL_ID'];
+  const keys = ['DSH_HOME', 'DSH_SESSION_ID', 'DSH_PROFILE_DIR', ...outer];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const home = path.join(f.root, '.native-dsh'), sessionId = 'session-intake-test';
   Object.assign(process.env, { DSH_HOME: home, DSH_SESSION_ID: sessionId, DSH_PROFILE_DIR: path.join(home, 'profiles/headless') });
-  delete process.env.CODEX_THREAD_ID; delete process.env.CODEX_SESSION_ID;
+  for (const key of outer) delete process.env[key];
   const file = path.join(home, 'sessions', 'project', sessionId, 'session.v4.jsonl.zstd');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const rows: any[] = [{ type: 'session', version: 4, id: sessionId, cwd: f.root, isSeeded: false, delegationDepth: 0 }];

@@ -533,6 +533,17 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
       assert.equal(invalid.verdict, 'FAIL');
       assert.equal(invalid.architecture.status, 'FAIL');
       assert.deepEqual(invalid.architecture.affected_files, [parallel]);
+      // Every named source counts, not only the ones the platform lists first: a violation in one is found, an unreadable one is said.
+      const plain = 'common/Filter/bad.ts', native = 'common/Filter/native.cpp';
+      write(plain, 'const search = require("../../entry/Search/index.ets"); export const bad = search.value;');
+      write(native, 'int answer() { return 1; }');
+      init(`修正 \`${product}\` 和 \`${plain}\``);
+      const mixed = (await check()).architecture;
+      assert.deepEqual([mixed.status, mixed.affected_files], ['FAIL', [plain]], mixed.details);
+      init(`修正 \`${product}\` 和 \`${native}\``);
+      const partly = await check();
+      assert.deepEqual([partly.exit, partly.architecture.status], [0, 'WARN'], partly.architecture.details);
+      assert.match(partly.architecture.details, /native\.cpp/);
     },
   },
   {

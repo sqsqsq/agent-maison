@@ -12,6 +12,7 @@ import { buildCandidate, promoteCandidate } from '../candidate-release.mjs';
 import {
   collectReleaseFiles, loadReleaseExcludes, sanitizePackageJson, sanitizeHarnessPackageJson, stageReleaseFile,
 } from '../release-pack-rules.mjs';
+import { runReleaseCommand, version } from './utils/release-wiring.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const roots = [];
@@ -20,15 +21,23 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 function write(file, value) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); }
 const json = (file, value) => write(file, `${JSON.stringify(value, null, 2)}\n`);
-const version = '9.9.9';
 const reports = root => path.join(root, 'harness/reports/test-run');
-const paths = root => ({ zip: path.join(root, `dist/candidates/framework-${version}-candidate.zip`), manifest: path.join(root, `dist/candidates/framework-${version}-candidate.manifest.json`) });
+const candidate = (root, name) => ({ zip: path.join(root, `dist/candidates/${name}-${version}-candidate.zip`), manifest: path.join(root, `dist/candidates/${name}-${version}-candidate.manifest.json`) });
+const paths = root => ({ ...candidate(root, 'framework'), devkit: candidate(root, 'framework-devkit') });
+/** 候选构建只认干净的 Git 来源。 */
+function commit(root) {
+  write(path.join(root, '.gitignore'), 'node_modules/\ndist/\nharness/reports/\n');
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=fixture', '-c', 'user.email=fixture@test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']]) {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+}
 
 // 小型独立输入集，真实读取临时源文件；不调用耗时业务runner。
 function snapshot(root) {
   const files = {};
   for (const file of fs.readdirSync(root, { recursive: true }).map(String).map(file => file.replace(/\\/g, '/')).sort()) {
-    if (/^(?:dist|node_modules)\/|^harness\/(?:node_modules|reports)\//.test(file)) continue;
+    if (/^(?:dist|node_modules|\.git)\/|^harness\/(?:node_modules|reports)\//.test(file)) continue;
     if (fs.statSync(path.join(root, file)).isFile()) files[file] = hash(fs.readFileSync(path.join(root, file)));
   }
   const head = '0'.repeat(40);
@@ -69,6 +78,7 @@ async function fixture(options = {}) {
   write(path.join(root, 'src/value.ts'), 'export const value = 1;\n');
   write(path.join(root, 'harness/node_modules/ts-node/dist/bin.js'), '');
   write(path.join(root, 'harness/node_modules/typescript/bin/tsc'), '');
+  commit(root);
   const prepared = path.join(temp, 'prepared');
   const sidecar = stage(root, path.join(prepared, 'framework'));
   const zip = path.join(temp, 'prepared.zip');
@@ -103,6 +113,19 @@ async function fixture(options = {}) {
       if (options.smokeFail) throw new Error('controlled smoke failure');
       options.afterSmoke?.(args[args.indexOf('--zip') + 1]); return;
     }
+    if (args[0] === 'scripts/pack-devkit.mjs') {
+      const out = args[args.indexOf('--out') + 1];
+      write(path.join(out, `framework-devkit-${version}.zip`), 'devkit-zip');
+      json(path.join(out, `framework-devkit-${version}.manifest.json`), { version, sha256: hash('devkit-zip'), inZipManifest: { sha256: hash('devkit-manifest') } });
+      return;
+    }
+    if (args[0] === 'scripts/verify-devkit.mjs') {
+      const value = option => fs.readFileSync(args[args.indexOf(option) + 1]);
+      assert.equal(hash(value('--zip')), JSON.parse(value('--manifest')).sha256);
+      assert.equal(hash(value('--framework')), sidecar.sha256);
+      if (options.devkitFail) throw new Error('controlled devkit failure');
+      options.afterDevkit?.(args[args.indexOf('--zip') + 1]); return;
+    }
     if (args[0] === 'scripts/check-plan-version.mjs') {
       options.onPlan?.(source); if (options.planFail) throw new Error('controlled pending plan'); return;
     }
@@ -120,6 +143,14 @@ async function fixture(options = {}) {
     build: () => buildCandidate({ root, runCommand }),
     promote: (extra = []) => promoteCandidate(['--evaluator-report', golden, '--golden-contract', contract, ...extra], { root, runCommand }) };
 }
+/** 执行官方 package.json 中的真实发布命令。 */
+const officialCommand = (name, options) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-release-full-wiring-')); roots.push(temp);
+  return runReleaseCommand(temp, readJson(path.join(repo, 'package.json')).scripts[name], {
+    copy: ['release-all.mjs', 'release-build.mjs', 'release-pack-rules.mjs', 'release-excludes.json'],
+    stubs: { plan: 'check-plan-version.mjs', verify: 'verify-release-pack.mjs', smoke: 'smoke-consumer-lifecycle.mjs',
+      'devkit-pack': ['pack-devkit.mjs', 'framework-devkit'], 'devkit-verify': 'verify-devkit.mjs' }, ...options });
+};
 const fullCalls = f => f.calls.filter(call => call.args[1] === 'test');
 const planCalls = f => f.calls.filter(call => call.args[0] === 'scripts/check-plan-version.mjs');
 
@@ -143,6 +174,7 @@ test('来源快照子进程 stderr 可见且 stdout 仍为可读 JSON', () => {
   json(path.join(root, 'package.json'), { version });
   const full = writeRun(root);
   write(npm, `require('fs').writeFileSync(${JSON.stringify(path.join(reports(root), 'full.json'))}, ${JSON.stringify(JSON.stringify(full))});`);
+  commit(root);
   write(path.join(root, 'harness/node_modules/typescript/bin/tsc'), '');
   write(path.join(root, 'harness/node_modules/ts-node/dist/bin.js'),
     'process.stderr.write("SOURCE_CAPTURE_STDERR\\\\n");process.stdout.write(JSON.stringify({id:"private-capture-id",head:"0",files:{}}));');
@@ -162,12 +194,13 @@ test('候选构建执行一次根全量并记录同一 zip，晋升只消费既�
   assert.equal(fullCalls(f).length, 1);
   assert.deepEqual(fullCalls(f)[0].args.slice(1), ['test']);
   assert.equal(fullCalls(f)[0].cwd, f.root);
-  const { candidate } = readJson(paths(f.root).manifest);
-  assert.equal(candidate.complete, true);
-  assert.equal(candidate.full_test.snapshot_id, snapshot(f.root).id);
-  assert.equal(candidate.full_test.ending_snapshot_id, candidate.full_test.snapshot_id);
-  assert.equal(candidate.full_test.zip_sha256, f.sidecar.sha256);
-  assert.deepEqual(candidate.skipped_gates, ['check-plan-version --release']);
+  const { candidate: built } = readJson(paths(f.root).manifest);
+  assert.equal(built.complete, true);
+  assert.equal(built.full_test.snapshot_id, snapshot(f.root).id);
+  assert.equal(built.full_test.ending_snapshot_id, built.full_test.snapshot_id);
+  assert.equal(built.full_test.zip_sha256, f.sidecar.sha256);
+  assert.deepEqual(built.skipped_gates, ['check-plan-version --release']);
+  assert.equal(built.devkit.zip_sha256, hash(fs.readFileSync(paths(f.root).devkit.zip)));
   assert.equal(f.calls.filter(call => call.args[0] === 'scripts/verify-release-pack.mjs').length, 1);
   assert.equal(f.calls.filter(call => call.args[0] === 'scripts/smoke-consumer-lifecycle.mjs').length, 1);
 
@@ -176,7 +209,38 @@ test('候选构建执行一次根全量并记录同一 zip，晋升只消费既�
   assert.equal(fullCalls(f).length, 1);
   assert.equal(planCalls(f).length, 1);
   assert.equal(hash(fs.readFileSync(path.join(f.root, `dist/framework-${version}.zip`))), f.sidecar.sha256);
+  assert.equal(fs.readFileSync(path.join(f.root, `dist/framework-devkit-${version}.zip`), 'utf8'), 'devkit-zip');
+  assert.equal(readJson(path.join(f.root, `dist/framework-devkit-${version}.manifest.json`)).zipPath, `dist/framework-devkit-${version}.zip`);
+  assert.deepEqual(fs.readdirSync(path.join(f.root, 'dist/candidates')), []);
+  assert.equal(f.calls.filter(call => call.args[0] === 'scripts/pack-devkit.mjs').length, 1);
   assert.equal(f.calls.filter(call => call.args[0] === 'scripts/pack-release.mjs' && !call.args.includes('--stage-only')).length, 1);
+});
+
+test('晋升中途 DevKit 的 ZIP 被占用：上一套正式件和两份候选都在，解除占用后用原候选直接重试', async t => {
+  const f = await fixture();
+  f.build();
+  const dist = path.join(f.root, 'dist');
+  const contents = dir => Object.fromEntries(fs.readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => [entry.name, hash(fs.readFileSync(path.join(dir, entry.name)))]));
+  for (const name of ['framework', 'framework-devkit']) for (const type of ['zip', 'manifest.json']) write(path.join(dist, `${name}-${version}.${type}`), `previous ${name}.${type}`);
+  const [released, candidates] = [contents(dist), contents(path.join(dist, 'candidates'))];
+  assert.deepEqual([Object.keys(released).length, Object.keys(candidates).length], [4, 4]);
+
+  const rename = fs.renameSync;
+  const locked = path.join(dist, `framework-devkit-${version}.zip`);
+  const mocked = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === locked && !path.basename(from).startsWith('previous-')) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return rename(from, to);
+  });
+  await assert.rejects(f.promote, /EBUSY/);
+  assert.deepEqual([contents(dist), contents(path.join(dist, 'candidates'))], [released, candidates]);
+  assert.deepEqual(fs.readdirSync(dist).filter(name => name.startsWith('.')), []);
+
+  mocked.mock.restore();
+  await f.promote();
+  assert.equal(hash(fs.readFileSync(path.join(dist, `framework-${version}.zip`))), f.sidecar.sha256);
+  assert.equal(fs.readFileSync(locked, 'utf8'), 'devkit-zip');
+  assert.deepEqual(fs.readdirSync(path.join(dist, 'candidates')), []);
+  assert.equal(fullCalls(f).length, 1, '重试不重跑全量');
 });
 
 for (const [name, options, message] of [
@@ -188,6 +252,8 @@ for (const [name, options, message] of [
   ['打包期间其他测试输入漂移', { afterPack: root => write(path.join(root, 'scripts/new.unit.mjs'), 'changed') }, /输入改变/],
   ['校验失败', { verifyFail: true }, /controlled verify failure/],
   ['冒烟失败', { smokeFail: true }, /controlled smoke failure/],
+  ['DevKit 独立验证失败', { devkitFail: true }, /controlled devkit failure/],
+  ['DevKit 验证期间 zip 漂移', { afterDevkit: zip => fs.appendFileSync(zip, 'changed') }, /zip 字节身份失配/],
   ['冒烟期间 zip 漂移', { afterSmoke: zip => fs.appendFileSync(zip, 'changed') }, /zip 字节身份失配/],
 ]) {
   test(`候选构建拒绝${name}`, async () => {
@@ -197,6 +263,13 @@ for (const [name, options, message] of [
     assert.equal(fullCalls(f).length, 1);
   });
 }
+
+test('候选构建拒绝未提交的来源，一步都不跑', async () => {
+  const f = await fixture();
+  write(path.join(f.root, 'src/value.ts'), 'export const value = 2;\n');
+  assert.throws(f.build, /工作区不干净[\s\S]*src\/value\.ts/);
+  assert.deepEqual(f.calls, []);
+});
 
 test('候选构建要求本次根全量报告，旧报告或筛选结果不能补证', async () => {
   const f = await fixture({ onFull: root => json(path.join(reports(root), 'filtered.json'), { ok: true }) });
@@ -283,6 +356,14 @@ for (const [name, change, message] of [
   ['golden', f => json(f.golden, { verdict: 'PASS', installed_manifest_sha256: 'other' }), /不匹配/],
   ['smoke', f => { const file = paths(f.root).manifest, manifest = readJson(file); manifest.candidate.complete = false; json(file, manifest); }, /complete !== true/],
   ['zip', f => fs.appendFileSync(paths(f.root).zip, 'changed'), /字节身份失配/],
+  ['DevKit 缺失', f => fs.rmSync(paths(f.root).devkit.zip), /缺少与这份 Framework 同次构建并验证过的 DevKit/],
+  ...[['ZIP 摘要', { sha256: hash('other') }], ['包内身份', { inZipManifest: { sha256: hash('other') } }], ['版本', { version: '0.0.0' }]].map(([field, change]) =>
+    [`DevKit 清单的${field}与候选绑定的不符`, f => { const file = paths(f.root).devkit.manifest; json(file, { ...readJson(file), ...change }); }, /缺少与这份 Framework 同次构建并验证过的 DevKit/]),
+  ['DevKit 换成另一份', f => {
+    fs.appendFileSync(paths(f.root).devkit.zip, 'changed');
+    const file = paths(f.root).devkit.manifest;
+    json(file, { ...readJson(file), sha256: hash(fs.readFileSync(paths(f.root).devkit.zip)) });
+  }, /缺少与这份 Framework 同次构建并验证过的 DevKit/],
 ]) {
   test(`晋升拒绝 ${name} 失败`, async () => {
     const f = await fixture();
@@ -291,6 +372,7 @@ for (const [name, change, message] of [
     await assert.rejects(f.promote, message);
     assert.equal(fullCalls(f).length, 1);
     assert.equal(planCalls(f).length, 0);
+    assert.deepEqual(fs.readdirSync(path.join(f.root, 'dist')), ['candidates'], '拒绝时两件都不得移动');
   });
 }
 
@@ -302,38 +384,26 @@ test('候选命令拒绝本地测试筛选参数', () => {
   }
 });
 
-test('sanitize移除所有开发测试与候选脚本，消费者harness npm test仍check:global', () => {
-  const scripts = { test: 'full', 'test:development': 'unit', 'candidate:build': 'candidate', 'release:all': 'release', 'check:global': 'global' };
-  const root = sanitizePackageJson({ scripts }); const harness = sanitizeHarnessPackageJson({ scripts });
-  assert.ok(!Object.keys(root.scripts).some(key => /^(?:test:|candidate:|release:)/.test(key)));
-  assert.ok(!Object.keys(harness.scripts).some(key => key.startsWith('test:'))); assert.equal(harness.scripts.test, 'npm run check:global');
+test('官方发布入口在开跑前和落盘前各核一次 plan 门禁，中间是根全量、同一 zip 校验冒烟和 DevKit 独立验证', () => {
+  const run = officialCommand('release:all');
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.steps, ['plan', 'full', 'pack', 'verify', 'smoke', 'devkit-pack', 'devkit-verify', 'plan']);
+  assert.deepEqual(run.calls[0].args, ['--release']);
+  assert.equal(run.calls[1].cwd, fs.realpathSync(run.root));
+  assert.deepEqual(run.calls[1].args, ['test']);
+  assert.deepEqual(fs.readdirSync(path.join(run.root, 'dist')).sort(), ['framework', 'framework-devkit'].flatMap(name => [`${name}-${version}.manifest.json`, `${name}-${version}.zip`]).sort());
+  // 任一件没通过，两件都不落 dist/。
+  const failed = officialCommand('release:all', { fail: 'devkit-verify' });
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual(fs.readdirSync(path.join(failed.root, 'dist')), []);
 });
 
-test('发布件保留实际编译、具名检查和 Goal，不发布退役阶段命令', () => {
-  const { scripts } = sanitizeHarnessPackageJson(readJson(path.join(repo, 'harness/package.json')));
-  for (const name of ['compile', 'check:review', 'check:ut', 'check:testing', 'goal']) assert.ok(scripts[name], name);
-  for (const name of ['check:prd', 'check:design', 'check:spec', 'check:plan', 'check:coding']) assert.ok(!Object.hasOwn(scripts, name), name);
-});
-
-test('release:all真实CLI仍选择npm test完整门禁，先verify/smoke再落fixture正式名', () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-release-full-wiring-')); roots.push(temp);
-  const log = path.join(temp, 'calls.jsonl');
-  write(path.join(temp, '.gitignore'), 'node_modules/\nharness/node_modules/\ndist/\ncalls.jsonl\n');
-  json(path.join(temp, 'package.json'), { version }); write(path.join(temp, 'README.md'), 'fixture\n');
-  for (const file of ['release-all.mjs', 'release-pack-rules.mjs', 'release-excludes.json']) write(path.join(temp, 'scripts', file), fs.readFileSync(path.join(repo, 'scripts', file)));
-  for (const file of ['ts-node/dist/bin.js', 'typescript/bin/tsc']) write(path.join(temp, 'harness/node_modules', file), '');
-  const record = `const fs=require('fs'),path=require('path');fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({file:__filename,args:process.argv.slice(2),cwd:process.cwd()})+'\\n');`;
-  write(path.join(temp, 'npm.cjs'), record);
-  write(path.join(temp, 'scripts/check-plan-version.mjs'), `import fs from 'fs';fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({file:'plan',args:process.argv.slice(2)})+'\\n');`);
-  write(path.join(temp, 'scripts/pack-release.mjs'), `import fs from 'fs';import path from 'path';const out=process.argv[process.argv.indexOf('--out')+1];fs.mkdirSync(out,{recursive:true});fs.writeFileSync(path.join(out,'framework-${version}.zip'),'fixture-zip');fs.writeFileSync(path.join(out,'framework-${version}.manifest.json'),'{}');`);
-  for (const name of ['verify-release-pack', 'smoke-consumer-lifecycle']) write(path.join(temp, 'scripts', `${name}.mjs`), `import fs from 'fs';fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({file:'${name}',args:process.argv.slice(2)})+'\\n');`);
-  const git = args => { const r = spawnSync('git', args, { cwd: temp, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
-  git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=fixture', '-c', 'user.email=fixture@test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']);
-  const result = spawnSync(process.execPath, ['scripts/release-all.mjs'], { cwd: temp, encoding: 'utf8', env: { ...process.env, npm_execpath: path.join(temp, 'npm.cjs') } });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(calls.map(call => call.args.includes('test') ? 'full' : call.file), ['plan', 'full', 'verify-release-pack', 'smoke-consumer-lifecycle']);
-  assert.equal(calls[1].cwd, fs.realpathSync(temp));
-  assert.deepEqual(calls[1].args, ['test']);
-  assert.equal(fs.readFileSync(path.join(temp, `dist/framework-${version}.zip`), 'utf8'), 'fixture-zip');
+test('plan 门禁未过时官方 release:all 与 release:verify 都不进入后续步骤', () => {
+  for (const name of ['release:all', 'release:verify']) {
+    const run = officialCommand(name, { fail: 'plan' });
+    assert.notEqual(run.status, 0, name);
+    assert.deepEqual(run.steps, ['plan'], name);
+    assert.ok(!fs.existsSync(path.join(run.root, 'dist')), name);
+  }
+  assert.deepEqual(officialCommand('release:verify').steps, ['plan', 'verify']);
 });

@@ -26,6 +26,7 @@ import { readExecutionRequestOriginal } from '../../scripts/utils/session-execut
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { releaseLock, tryAcquireLock } from '../../scripts/utils/goal-run-lock';
 import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { oneLayer } from '../utils/architecture-fixture';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const UNIT_READ_INSTRUCTION =
@@ -70,7 +71,7 @@ async function driveWorkUnit(
     fs.copyFileSync(path.join(REPO_ROOT, 'profiles/hmos-app/profile.yaml'), path.join(hmos, 'profile.yaml'));
     write(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), active_workflow: 'obligation-driven',
       project_profile: { name: 'hmos-app' },
-      architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared'] } }));
+      architecture: oneLayer('src', 'forbid') }));
     for (const [file, body] of Object.entries({ [original]: requirement, 'src/demo/value.ts': 'export const value = 1;\n', ...extFiles })) {
       const absolute = path.join(root, file);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });

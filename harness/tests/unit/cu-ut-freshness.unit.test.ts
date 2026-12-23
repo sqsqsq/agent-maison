@@ -6,6 +6,7 @@ import { loadAuthoritativeEvents, type GoalRunEvent } from '../../scripts/utils/
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 import { runWorkUnitTool, workUnitToolCurrent, workUnitToolDir } from '../../scripts/utils/work-unit-tools';
+import { oneLayer } from '../utils/architecture-fixture';
 
 
 
@@ -31,7 +32,7 @@ async function withActualUt(run: (f: ReturnType<typeof requestFixture> & {
   };
   try {
     fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')),
-      architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared'] } }));
+      architecture: oneLayer('src', 'forbid') }));
     // Keep a physical CLI entry so the installed runner resolves the fixture profile.
     for (const folder of ['harness', 'skills', 'specs', 'docs', 'agents']) fs.unlinkSync(path.join(f.framework, folder));
     fs.rmSync(path.join(f.framework, 'workflows'), { recursive: true, force: true });

@@ -572,7 +572,7 @@ Whole-batch acceptance, content revision and design readiness SHALL require an e
 
 ### Requirement: Architecture impact decisions are effective before construction
 
-For architecture_impact decisions relevant to a CU (referenced by its design_refs, or whose module or dependency endpoint touches the CU's modifiable modules or their layers), the shared `validateChangeUnitFeatureProjection` SHALL require `add_module`, `move_module` and `dependency_edge` decisions to be `decided_with_authority` and consistent with the current DSL; otherwise it reports `cu_architecture_impact_not_effective`. A `dependency_edge` SHALL be checked by operation using the existing `isOuterDepAllowed` / `isIntraLayerDepAllowed` helpers: `add` fails when the current DSL does not allow the edge, `remove` fails when the current DSL still allows it, and an endpoint that resolves to neither an admitted module nor a current outer layer id fails. `dsl_other` decisions SHALL never block; the phase checker surfaces them as the WARN `cu_architecture_dsl_other` for manual verification (direct projection, completion, ready-set and closure have no warning channel and only consume the blocking issues).
+For architecture_impact decisions relevant to a CU (referenced by its design_refs, or whose module or dependency endpoint touches the CU's modifiable modules or their layers), the shared `validateChangeUnitFeatureProjection` SHALL require `add_module`, `move_module` and `dependency_edge` decisions to be `decided_with_authority` and consistent with the current DSL; otherwise it reports `cu_architecture_impact_not_effective`. A `dependency_edge` SHALL be checked by operation using the shared dependency permission: `add` takes effect only when the current DSL clearly allows the edge, `remove` only when it clearly forbids it, and an endpoint that resolves to neither an admitted module nor a current outer layer id fails. A project without `architecture` has no rule for the edge to change, so neither operation takes effect. `dsl_other` decisions SHALL never block; the phase checker surfaces them as the WARN `cu_architecture_dsl_other` for manual verification (direct projection, completion, ready-set and closure have no warning channel and only consume the blocking issues).
 
 #### Scenario: Edge addition not yet applied to the DSL
 - **WHEN** a decided dependency_edge with direction add names endpoints whose current DSL relation is not allowed
@@ -582,6 +582,10 @@ For architecture_impact decisions relevant to a CU (referenced by its design_ref
 - **WHEN** a decided dependency_edge with direction remove is already disallowed by the DSL
 - **THEN** the projection SHALL pass
 - **AND WHEN** the DSL still allows that edge, the projection SHALL fail as an unapplied removal
+
+#### Scenario: Edge decision without architecture constraints
+- **WHEN** a decided dependency_edge is relevant to the CU and the project declares no `architecture`
+- **THEN** the projection SHALL fail and state that constraints must be adopted first, for `add` and `remove` alike
 
 #### Scenario: Undecided architecture impact
 - **WHEN** a relevant dependency_edge decision is still open_decision
@@ -647,5 +651,10 @@ If bindings remain valid, the same run SHALL continue; otherwise the existing co
 #### Scenario: A repair changes architecture permission
 - **WHEN** a necessary original-scope dependency or module decision requires a new DSL value
 - **THEN** the design owner SHALL provide the decision and candidate DSL, the existing init writer SHALL publish the validated configuration before construction, and the design owner shall record the changed constraint, original request and evidence on the resulting candidate
+
+#### Scenario: The project declares no architecture constraints
+- **WHEN** a design revision runs without a declared `architecture` and without an authorized decision to change architecture rules
+- **THEN** no architecture candidate SHALL be offered, and the configuration bytes SHALL stay unchanged
+- **AND WHEN** an authorized decision adopts rules, the candidate SHALL start empty, publish only as a complete valid constraint set, and a cancelled or failed publication SHALL restore the configuration to having none
 
 Enforcement: `harness/scripts/utils/design-repair-unattended.ts`, `harness/scripts/utils/change-unit-design-preparation.ts`, `harness/scripts/utils/init-task-executor.ts`, `harness/scripts/goal-phase-runtime.ts`

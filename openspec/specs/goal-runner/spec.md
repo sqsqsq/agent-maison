@@ -301,7 +301,7 @@ Enforcement: harness/scripts/utils/agent-invoke.ts, harness/scripts/utils/codex-
 
 ### Requirement: Conditional early validation of declared product layers
 
-当 phase chain 含 testing（或确需 product snapshot）时，goal-runner MUST 在 run/manifest 创建之后、**整个 run 的第一个 phase agent invocation 之前**用 `computeProductSourceSnapshotDetail` 检查产品层快照。至少一个声明层存在且快照可读时，缺失层按空层处理；全部缺失时快照不可核实。校验失败 MUST 写 `phase_halt` 与 `run_end=HALTED`（MUST NOT 在建 run 前裸退，否则无可监控 run 且无法表达 resume）。`--resume` MUST 重检。调用前后的写界快照 MUST 继续覆盖全部声明层路径，以发现新增和删除的源码。
+当 phase chain 含 testing（或确需 product snapshot）时，goal-runner MUST 在 run/manifest 创建之后、**整个 run 的第一个 phase agent invocation 之前**用 `computeProductSourceSnapshotDetail` 检查产品源码目录快照。目录取自工程结构（平台构建声明的包、旧分层目录或平台源码目录）。至少一个目录存在且快照可读时，缺失目录按空目录处理；全部缺失时快照不可核实。校验失败 MUST 写 `phase_halt` 与 `run_end=HALTED`（MUST NOT 在建 run 前裸退，否则无可监控 run 且无法表达 resume）。`--resume` MUST 重检。调用前后的写界快照 MUST 继续覆盖全部产品源码目录，以发现新增和删除的源码。
 
 #### Scenario: 部分声明层缺失
 - **WHEN** chain 含 testing，五个声明层中一个目录缺失，其余四个可读取

@@ -44,7 +44,10 @@ function listTsFiles(dir: string, out: string[]): string[] {
   return out;
 }
 
-/** 生产源文件（仓库相对路径 → 源码）。 */
+/**
+ * 生产源文件（仓库相对路径 → 源码）。下游开发树带上游身份清单，只看清单里的文件：
+ * 自有平台的检查由自己的团队负责，不必为它改上游的去向表和基线。
+ */
 export function readProductionSources(root: string = FRAMEWORK_ROOT): Map<string, string> {
   const files: string[] = [];
   if (fs.existsSync(path.join(root, 'harness'))) listTsFiles(path.join(root, 'harness'), files);
@@ -55,9 +58,13 @@ export function readProductionSources(root: string = FRAMEWORK_ROOT): Map<string
       if (ent.isDirectory() && fs.existsSync(h)) listTsFiles(h, files);
     }
   }
+  const identity = path.join(root, 'DEVKIT-MANIFEST.json');
+  const upstream = fs.existsSync(identity)
+    ? new Set<string>(JSON.parse(fs.readFileSync(identity, 'utf-8')).files.map((file: { path: string }) => file.path)) : undefined;
   const out = new Map<string, string>();
   for (const abs of files.sort()) {
-    out.set(path.relative(root, abs).replace(/\\/g, '/'), fs.readFileSync(abs, 'utf-8'));
+    const rel = path.relative(root, abs).replace(/\\/g, '/');
+    if (!upstream || upstream.has(rel)) out.set(rel, fs.readFileSync(abs, 'utf-8'));
   }
   return out;
 }

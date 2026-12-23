@@ -16,7 +16,7 @@ import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { scanNamedBusinessHandler } from '../../../profiles/hmos-app/harness/named-handler';
 import { buildUiEntryBindings } from '../../scripts/utils/testing-trace-gates';
 import { auditSchemaSupport, validateLiteSchema } from '../../scripts/utils/lite-json-schema';
-import { clearFrameworkConfigCache, resolveFeatureArtifact } from '../../config';
+import { clearFrameworkConfigCache, loadFrameworkConfig, resolveFeatureArtifact } from '../../config';
 import { selectBlueprintSkillContent } from '../../scripts/utils/blueprint-skill-projection';
 import { componentLocation } from '../../scripts/utils/component-assets';
 
@@ -128,7 +128,9 @@ const cases: Array<{ name: string; run(): void }> = [
   { name: 'fe4512 historical split and trim errors remain reproducible; unchanged originals pass current production consumers', run() {
     const raw = original();
     const oldNamedFile = path.join(frameworkRoot, 'profiles/hmos-app/harness/named-handler.ts');
-    const oldNamed = loadedModule(oldNamedFile, fs.readFileSync(path.join(history, 'framework/profiles/hmos-app/harness/named-handler.ts'), 'utf8'));
+    // The helper that listed layer directories for this old module is gone; it gets the same answer here.
+    const oldNamed = loadedModule(oldNamedFile, fs.readFileSync(path.join(history, 'framework/profiles/hmos-app/harness/named-handler.ts'), 'utf8'), {
+      '../../../harness/scripts/utils/ut-business-src-scope': { deriveNamedHandlerSearchRoots: (root: string) => loadFrameworkConfig(root).architecture!.outer_layers.map(layer => layer.id) } });
     assert.throws(() => oldNamed.scanNamedBusinessHandler(context(history, raw)), /split/);
     const oldTraceFile = path.join(frameworkRoot, 'harness/scripts/utils/testing-trace-gates.ts');
     const oldTrace = loadedModule(oldTraceFile, fs.readFileSync(path.join(history, 'framework/harness/scripts/utils/testing-trace-gates.ts'), 'utf8'));

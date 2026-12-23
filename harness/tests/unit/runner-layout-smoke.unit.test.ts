@@ -168,6 +168,8 @@ if (process.env.HARNESS_LAYOUT_SMOKE === '1') {
           assert(r.status === 0, `consumer docs failed: ${r.stderr ?? r.stdout}`);
           const report = path.join(fwDest, 'harness', 'reports', '_global', 'docs', 'script-report.json');
           assert(fs.existsSync(report), `missing consumer report ${report}`);
+          const failed = JSON.parse(fs.readFileSync(report, 'utf8')).checks.filter((check: { status: string }) => check.status === 'FAIL');
+          assert(failed.length === 0, `发布件自带文档的检查不应有 FAIL：${JSON.stringify(failed)}`);
         } finally {
           rmDirBestEffort(host);
         }

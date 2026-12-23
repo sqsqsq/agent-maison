@@ -65,7 +65,7 @@ tests/
 
 **v2.3 UT（可测性 + mock-plan + spy_preset）fixture 示例**：`profiles/hmos-app/harness/tests/fixtures/v2_2/ut_v23_audit_missing_fail`、`ut_v23_l3_option_a_untracked_fail`、`ut_v23_l3_option_b_no_auth_fail`、`ut_v23_mock_plan_contract_orphan_fail`、`ut_v23_mock_plan_method_orphan_fail`、`ut_v23_mock_plan_missing_fail`、`ut_v23_mock_plan_untyped_fail`、`ut_v23_spy_preset_unknown_fail`。
 
-如果你的规则需要 `framework.config.json`（自定义架构 DSL），把它放到 `INPUT/framework.config.json`。否则走 `LEGACY_DEFAULT_DSL`。
+如果你的规则需要 `framework.config.json`（自定义架构 DSL），把它放到 `INPUT/framework.config.json`。否则就是没有启用架构约束的工程。
 
 ### `CMD.json`
 ```json

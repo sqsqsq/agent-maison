@@ -995,6 +995,39 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
+    name: '文档任务按配置里的目录写；已有资料不会被空骨架盖掉，也不会被没预告过的内容替换；同意替换的先备份',
+    run: () => {
+      const root = mkTmp();
+      const put = (rel: string, text: string) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+      const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+      const paths = { architecture_md: 'design/architecture.md', module_catalog: 'design/modules.yaml', glossary: 'doc/glossary.yaml' };
+      put('framework.config.json', JSON.stringify({ project_name: 'docs', project_profile: { name: 'generic' }, paths }));
+      const run = (id: string, planned: string, docWritePayload?: InitExecutionContext['docWritePayload']) => executeInitTask(
+        { id, title: planned, category: 'docs', scope: 'project', deps: [], status: 'needed', default_action: 'run', skippable: true, allowed_actions: ['run', 'skip'], target_path: planned }, 'run',
+        { projectRoot: root, harnessRoot: harnessRootFromLayout(detectRepoLayout(path.join(__dirname, '../..'))), docWritePayload,
+          plan: { schema_version: '1.0', scope: 'project', mode: 'create', generated_at: '', tasks: [] } }).message;
+
+      // 目录是这一轮才改的：S1 看的还是默认位置，写入要落在新位置
+      assert.match(run('write-architecture', 'doc/architecture.md', { architecture_md: '# 我们的架构' }), /design\/architecture\.md/);
+      assert.equal(read('design/architecture.md'), '# 我们的架构\n');
+      assert(!fs.existsSync(path.join(root, 'doc/architecture.md')));
+
+      const cards = 'schema_version: "1.0"\nmodules: [] # 团队维护\n';
+      put('design/modules.yaml', cards);
+      put('doc/glossary.yaml', cards);
+      assert.match(run('ensure-catalog', 'doc/module-catalog.yaml'), /保留不动/);
+      assert.match(run('ensure-glossary', 'doc/glossary.yaml'), /保留不动/);
+      assert.match(run('ensure-catalog', 'doc/module-catalog.yaml', { module_catalog: 'modules: []' }), /保留不动/);
+      assert.deepEqual([read('design/modules.yaml'), read('doc/glossary.yaml')], [cards, cards]);
+
+      assert.match(run('ensure-glossary', 'doc/glossary.yaml', { glossary_yaml: 'terms: [新]' }), /备份/);
+      assert.equal(read('doc/glossary.yaml'), 'terms: [新]\n');
+      const saved = fs.readdirSync(path.join(root, '.framework-backup')).map(stamp => read(`.framework-backup/${stamp}/doc/glossary.yaml`));
+      assert.deepEqual(saved, [cards]);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  },
+  {
     name: 'executeInitTask materialize-adapter:generic 无 agent_bundle_root 且 local active claude 物化 .agents/bridge',
     run: () => {
       const root = mkTmp();

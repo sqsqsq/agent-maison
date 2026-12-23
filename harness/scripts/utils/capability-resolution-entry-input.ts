@@ -685,7 +685,7 @@ function resolveFactsWriteBoundary(options: { projectRoot: string; frameworkRoot
     authorityReaders: options.authorityReaders, executionScope: scope, executionRole: 'author', pendingOwnerPhase: options.phase, phaseOrder: [...new Set([...executionCompletionPhases(scope),
       ...(constructionModules ? scope.obligations.filter(obligation => obligation.applicability === 'required').map(obligation => obligation.owner_phase) : [])])], track: 'full',
     ...(constructionModules ? { constructionModules } : {}),
-    profileDir: profile.profileDir, productLayerDirs: (config.architecture?.outer_layers ?? []).map(layer => layer.id),
+    profileDir: profile.profileDir,
     resolveUtSourceRoots: tryLoadUtSourceRootResolver(profile.profileDir) ?? undefined });
 }
 

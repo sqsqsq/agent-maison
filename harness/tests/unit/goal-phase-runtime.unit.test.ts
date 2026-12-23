@@ -32,6 +32,7 @@ import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowle
 import { storyReviewProjection } from '../../scripts/utils/story-review-observations';
 import type { StoryDraft } from '../../scripts/utils/story-publication-artifacts';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
+import { oneLayer } from '../utils/architecture-fixture';
 
 export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 interface Case { name: string; run: () => void | Promise<void> }
@@ -411,7 +412,7 @@ const cases: Case[] = [                      {
             fs.writeFileSync(file, bytes);
           };
           write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Static workspace',
-            project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'app', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+            project_profile: { name: 'generic' }, architecture: oneLayer('app') }));
           write(path.join(root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './app' }] }));
           write(path.join(root, 'doc/request.md'), requirement);
           write(path.join(root, 'app/state.ts'), 'export const state = "ready";\n');
@@ -1187,7 +1188,7 @@ const cases: Case[] = [                      {
         const write = (file: string, bytes: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes, 'utf8'); };
         try {
           write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'Knowledge drift fixture',
-            project_profile: { name: 'generic' }, active_workflow: 'obligation-driven', architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+            project_profile: { name: 'generic' }, active_workflow: 'obligation-driven', architecture: oneLayer() }));
           write(path.join(root, 'build-profile.json5'), JSON.stringify({ modules: [{ name: 'main', srcPath: './src' }] }));
           write(path.join(root, 'doc/requirement.md'), manifest.requirement!);
           write(path.join(root, source), 'export const visible = true;\n');

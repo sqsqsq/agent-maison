@@ -45,6 +45,7 @@ import * as YAML from 'yaml';
 import type { UnitCaseResult } from '../run-unit';
 import { clearFrameworkConfigCache } from '../../config';
 import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-run-control';
+import { oneLayer } from '../utils/architecture-fixture';
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
@@ -57,7 +58,7 @@ function settlementProject() {
   fs.writeFileSync(path.join(root, 'src/demo/value.ts'), 'export const value: number = 1;\n');
   fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'Settlement fixture',
     project_profile: { name: 'generic' }, materialized_adapters: ['codex'],
-    architecture: { outer_layers: [{ id: 'src', can_depend_on: [] }], module_inner_layers: ['shared', 'data', 'domain', 'presentation'] } }));
+    architecture: oneLayer('src', 'forbid') }));
   return { root, frameworkRoot: path.resolve(__dirname, '../../..'), feature: 'settlement' };
 }
 
@@ -826,9 +827,10 @@ process.stdin.on('end',()=>{
     run: async () => {
       const first = { type: 'status', phase: 'turn_end', reason: { kind: 'completed' } };
       const final = { type: 'final', sessionId: 'session-fixture', text: 'helper result', reason: { kind: 'completed' } };
-      const source = `console.log(${JSON.stringify(JSON.stringify(first))}); setTimeout(() => console.log(${JSON.stringify(JSON.stringify(final))}), 250);`;
+      const source = `console.log(${JSON.stringify(JSON.stringify(first))}); setTimeout(() => console.log(${JSON.stringify(JSON.stringify(final))}), 1000);`;
       const plan = { argv: [process.execPath, '-e', source], label: 'dsh-native-helper-fixture' };
-      const options = { terminalEventParser: 'deepseek_run_jsonl' as const, completionGraceMs: 20, timeoutMs: 3000 };
+      // 宽限要比子进程自然退出宽裕，又远早于最终结果：把 turn_end 误当完成时，进程会在结果之前被结束。
+      const options = { terminalEventParser: 'deepseek_run_jsonl' as const, completionGraceMs: 500, timeoutMs: 5000 };
       const completed = await nativeInvokeAgentHeadless(plan, process.cwd(), options);
       assert(completed.completion_observed === true && !completed.kill_attempted
         && extractProviderFinalText(completed.stdout, 'deepseek-harness') === 'helper result', 'retain the delayed final result');

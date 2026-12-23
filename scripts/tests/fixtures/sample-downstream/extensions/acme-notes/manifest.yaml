@@ -1,0 +1,14 @@
+schema_version: "2.0"
+kind: plugin
+name: acme-notes
+version: "1.0.0"
+description: 样例插件，给设计作者提供团队的接口约定
+provides:
+  skills:
+    acme-notes: skills/acme-notes/SKILL.md
+bindings:
+  conventions:
+    at: component-design.before_discovery@1
+    kind: knowledge
+    ref: skills/acme-notes/SKILL.md
+    enabled_by_default: true

@@ -297,14 +297,12 @@ export function runSyntheticRuleTests(repoRoot, rules) {
   if ((excludedCountsByRule['excludeRootDirs:scripts'] ?? 0) < 1) {
     errors.push('collect: excludeRootDirs:scripts count missing');
   }
-  if ((excludedCountsByRule['excludeRootDirs:.cursor'] ?? 0) < 1) {
-    errors.push('collect: excludeRootDirs:.cursor count missing');
-  }
-  if (fs.existsSync(path.join(repoRoot, 'temp'))) {
-    const { include } = classifyPath('temp/.gitkeep', rules);
-    if (include) errors.push('temp/ must be excluded from release (dev-only scratch)');
-    if ((excludedCountsByRule['excludeRootDirs:temp'] ?? 0) !== excluded.filter(p => p.startsWith('temp/')).length) {
-      errors.push('collect: excludeRootDirs:temp count mismatch');
+  // 这两个目录是否存在取决于开发树（官方仓有 .cursor/，下游开发树没有）：规则恒须排除，存在时其下文件全部计入。
+  for (const dir of ['.cursor', 'temp']) {
+    const { include } = classifyPath(`${dir}/.gitkeep`, rules);
+    if (include) errors.push(`${dir}/ must be excluded from release (dev-only)`);
+    if ((excludedCountsByRule[`excludeRootDirs:${dir}`] ?? 0) !== excluded.filter(p => p.startsWith(`${dir}/`)).length) {
+      errors.push(`collect: excludeRootDirs:${dir} count mismatch`);
     }
   }
 

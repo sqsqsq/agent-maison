@@ -281,8 +281,8 @@ const cases: Array<{ name: string; run: () => void }> = [
       assert(materializer.includes('resolveSkillDescription'), 'materializer must consume skills index description');
       const executor = read('harness/scripts/utils/init-task-executor.ts');
       assert(
-        /renderBridgeSkillStubMarkdown\([\s\S]*?resolved\.skillMdRepoRel,[\s\S]*?fwRoot,/.test(executor),
-        'goal-mode special materialization must pass the current fwRoot explicitly',
+        /renderBridgeSkillStubMarkdown\([^;]*?\.skillMdRepoRel, root\)/.test(executor) && executor.includes('const wanted = render(fwRoot);'),
+        'goal-mode special materialization must pass the framework root being rendered explicitly',
       );
     },
   },

@@ -244,7 +244,7 @@ compile/request 准备上下文时按最终实际内容派生专项，不新增�
 
 | Skill / global phase | 本次输入与原生入口 | 产出与停止点 |
 |---|---|---|
-| framework-init / init | 现有 config、安装版本、选中 adapters；`init-orchestrate.ts` | 只完成明确安装/更新/配置；UPDATE 保留无关知识，next-steps 是建议 |
+| framework-init / init | 发布件与同批清单、现有 config、选中 adapters；`init-deploy.mjs`、`init-orchestrate.ts` | 只完成明确安装/更新/配置；UPDATE 保留无关知识，next-steps 是建议 |
 | catalog-bootstrap / catalog | 请求模块、当前源码与已有 catalog；`harness-runner.ts --phase catalog --module <name>` | 合并该模块画像，保留其他条目；不继续 glossary/Graph |
 | catalog-bootstrap / glossary | 请求词条、上下文、已有术语与 semantic owner；`--phase glossary --term <term>`（可按 `--module` 选择） | 合并选中词条；跨条目消歧仍校验，不要求整个 catalog 完整 |
 | code-graph / module-graph | 模块源码、有效 catalog 或显式 package-path；`bootstrap-code-graph.ts --project-root <root> --module <name> [--package-path <path>]` | 只刷新该模块 derived、保留 nodes；仅策展请求进入策展确认，完成不启动 UT |

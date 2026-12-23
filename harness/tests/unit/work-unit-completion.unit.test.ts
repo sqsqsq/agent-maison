@@ -42,6 +42,7 @@ import { fixtureConstructionMapping, runtimeConstruction } from './component-clo
 import * as closureChecks from '../fixtures/component-blueprint/valid/test/ledger/closure.test';
 import { putPlugin } from './extension-test-fixture';
 import { readExtensionVerifierKnowledge } from '../../scripts/utils/extension-runtime';
+import { oneLayer } from '../utils/architecture-fixture';
 
 const OBSERVATIONS = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
 const EXPECTED: WorkUnitExpectation = {
@@ -1287,7 +1288,7 @@ function authorReceiptRound(replies: string[], mode: 'pass' | 'failure' | 'error
   const executions: string[] = [];
   const round = verifierRound(replies, true, {
     'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Records',
-      project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+      project_profile: { name: 'generic' }, architecture: oneLayer() }),
     [receiptSource]: 'export const value = 14;',
     ...Object.fromEntries(Object.values(receiptTests).map(file => [file, 'export const observesRecord = true;'])),
   }, {
@@ -1415,7 +1416,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const wasExplicit: Array<boolean | undefined> = [];
     const round = await verifierRound([selected, selected, selected], true, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record',
-        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        project_profile: { name: 'generic' }, architecture: oneLayer() }),
       [source]: 'export const current = 1;', [test]: 'export const checks = true;',
     }, {
       construction: { requestedTools: [], allowedTools: ['ut'], managedExecutionOnly: true },
@@ -1460,7 +1461,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const round = await verifierRound([selected, unobserved, selected, unobserved, changeScope ? chosenSubset : selected,
         changeScope ? partiallyObserved : unobserved, '{"deliver":true}', partiallyObserved], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record',
-          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          project_profile: { name: 'generic' }, architecture: oneLayer() }),
         'doc/requirement.md': sourceText, [source]: 'export const current = 14;',
         [test]: 'export const expected = 14;', [second]: 'export const expected = 27;',
       }, {
@@ -1509,7 +1510,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const wasExplicit: Array<boolean | undefined> = [];
     const round = await verifierRound([first, report, report], false, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Verifier record',
-        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        project_profile: { name: 'generic' }, architecture: oneLayer() }),
       [source]: 'export const current = 1;', [test]: 'export const checks = true;',
       [other]: 'export const another = true;', [outside]: 'export const unapproved = true;',
     }, {
@@ -1752,7 +1753,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const { outcome, calls, ran } = await verifierRound(['{}', select, a, '{}', select, b, JSON.stringify({ verify: [1] }),
       verdict([{ expectation: 1, status: 'missing_evidence', actual: '具名测试未返回提交值', evidence: [] }])], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Proof fixture', project_profile: { name: 'generic' },
-          architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          architecture: oneLayer() }),
         [implementation]: 'export const target = "selectedFirst";\n',
       }, {
       promises: { items: [EXPECTED, SEARCH], sourceText: '点选后标记和提交值都应更新。' },
@@ -1799,7 +1800,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const supplement = JSON.stringify({ results: claims.slice(0, 3) });
       const tested = await verifierRound(['{}', select, verdict, request, supplement], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Proof fixture', project_profile: { name: 'generic' },
-          architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          architecture: oneLayer() }),
         [implementation]: 'export const target = "WrongPage";\n',
       }, {
         promises: { items: [figure, SEARCH, reporting, ...(withProductFailure ? [product] : [])], sourceText: '核对候选并汇报结果' },
@@ -2254,7 +2255,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const fixtureFiles = {
       'framework.config.json': JSON.stringify({
         schema_version: '1.0', project_name: 'Work unit', project_profile: { name: 'generic' },
-        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] },
+        architecture: oneLayer(),
       }),
       [implementation]: 'export const target = "WrongPage";',
     };
@@ -2395,7 +2396,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     ], false, {
       'framework.config.json': JSON.stringify({
         schema_version: '1.0', project_name: 'Readback fixture', project_profile: { name: 'generic' },
-        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] },
+        architecture: oneLayer(),
       }),
       [product]: 'export const target = "PageB";',
     }, {
@@ -2608,7 +2609,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const result = await verifierRound([JSON.stringify({ verify: [0] }), pick('TC-1'), verdict(0),
       JSON.stringify({ verify: [1] }), pick('TC-2'), verdict(1)], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Feedback fixture',
-          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          project_profile: { name: 'generic' }, architecture: oneLayer() }),
         'src/example/product.ts': 'export const ready = true;\n',
       }, {
         promises: { items: [EXPECTED, SEARCH], sourceText: '核对候选的两项不同业务行为。' },
@@ -2659,7 +2660,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const next = changed ? JSON.stringify({ deliver: false }) : '{}';
       const result = await verifierRound([check, selection, verdict(0), '{}', verdict(0, 1), check, verdict(0), next], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Progress fixture',
-          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          project_profile: { name: 'generic' }, architecture: oneLayer() }),
         [product]: 'export const ready = true;\n',
       }, {
         promises: { items: [EXPECTED, SEARCH], sourceText: '核对候选的两项不同业务行为。' },
@@ -2707,7 +2708,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
       const round = await verifierRound([request, JSON.stringify({ tools: [{ operation: 'ut', test_targets: [tests] }] }),
         verdict(bad), request, verdict(fixed), '{}'], true, {
         'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Reference fixture',
-          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+          project_profile: { name: 'generic' }, architecture: oneLayer() }),
         [product]: 'export const initial = 7;\n',
         [tests]: 'export const recordRoundTrip = () => true;\nexport const keepsIdentity = () => true;\n',
       }, {
@@ -2901,7 +2902,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const round = await verifierRound([JSON.stringify({ verify: 'all' }), JSON.stringify({ tools: [{ operation: 'testing', device_plan: selections }] }),
       JSON.stringify(verdict), '{"deliver":false}', '{"deliver":false}', '{"deliver":false}'], true, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Record observations', project_profile: { name: 'generic' },
-        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        architecture: oneLayer() }),
       'doc/requirement.md': sourceText, [product]: 'export const title = "Record";\n',
     }, {
       construction: { requestedTools: ['testing'], allowedTools: ['testing'] }, promises: { items, sourceText },
@@ -2975,7 +2976,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     ] });
     const round = await verifierRound([JSON.stringify({ verify: 'all' }), pick, verdict], true, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Observation fixture',
-        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        project_profile: { name: 'generic' }, architecture: oneLayer() }),
       [product]: 'export const selected = 1;\n',
     }, {
       construction: { requestedTools: [], allowedTools: ['testing'] },
@@ -3421,7 +3422,7 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
     const executions = new Map<string, { candidate: string; id: string }>();
     const round = await verifierRound(replies, false, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Records', project_profile: { name: 'generic' },
-        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        architecture: oneLayer() }),
       [source]: 'export const record = 1;', [first]: 'export const test = 1;', [second]: 'export const test = 2;',
       [plan]: renderRequestDevicePlan([deviceCase('TC-1')]),
     }, {
@@ -4726,7 +4727,7 @@ const toolRecoveryCases = [{
     try {
       const source = 'src/example/record.ts', tests = ['src/example/first.test.ts', 'src/example/second.test.ts'];
       write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Record',
-        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        project_profile: { name: 'generic' }, architecture: oneLayer() }));
       for (const file of [source, ...tests]) write(path.join(root, file), 'export const current = true;');
       const unit = run(root, 'record-tool', 'root-1');
       const frameworkRoot = resolveProbeFrameworkRoot(root);

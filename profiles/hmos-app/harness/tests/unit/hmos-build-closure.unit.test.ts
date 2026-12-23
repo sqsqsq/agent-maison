@@ -21,6 +21,7 @@ import { evaluateUtReuseEligibility, utBuildCollectorKey } from '../../ut-host-i
 import { compileProject } from '../../coding-host-rules';
 import { recordBinaryAndCliStartsProbe, recordHvigorBuildOutcome } from '../../toolchain-probe';
 import { runEnsureHumanReprobe } from '../../../../../harness/scripts/utils/personal-setup-gate';
+import { oneLayer } from '../../../../../harness/tests/utils/architecture-fixture';
 
 export const layer = 'capability' as const;
 
@@ -49,7 +50,7 @@ function fixture(run: (root: string, install: string) => void): void {
       'HARNESS_SKIP_DEVICE_TEST_BUILD', 'HARNESS_SKIP_HVIGOR']) delete process.env[key];
     write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.1', project_name: 'HMOSFixture',
       project_profile: { name: 'hmos-app', sub_variant: 'app' }, paths: { features_dir: 'doc/features' },
-      architecture: { outer_layers: [{ id: 'entry', can_depend_on: [], intra_layer_deps: 'forbid' }] },
+      architecture: oneLayer('entry', 'forbid'),
       toolchain: { hvigor: { coding: { driver: 'node_hvigorw_js' }, daemon: true, incremental: true } } }));
     write(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'demo' }, { name: 'other' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
     write(path.join(root, 'entry/src/main/module.json5'), '{"module":{"type":"entry"}}');

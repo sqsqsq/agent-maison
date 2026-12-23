@@ -17,6 +17,78 @@ writing to disk and outputs an `InitTaskPlan` JSON with tasks, dependencies,
 > **Enforced by:** `harness/scripts/utils/init-task-planner.ts`,
 > `harness/tests/unit/init-task-planner.unit.test.ts`
 
+### Requirement: Init asks only what the project cannot answer
+
+`InitTaskPlan` for project scope SHALL report the profile and project name it will use
+with their source, every file the run would change (`changes`), and the questions that
+need a user answer (`questions`). `questions` MUST be limited to an undetermined
+profile, an unrecorded client list, and files whose content matches neither the current
+template nor any earlier release kept in `.framework-backup/`. Profile options MUST come
+from the `profiles/*/profile.yaml` present in the running framework. A profile that is
+missing, duplicated or unreadable MUST be reported by name and MUST NOT be replaced by
+another one. `changes` MUST be empty when nothing would be written.
+
+#### Scenario: A new profile needs no init change
+- **WHEN** a directory with a valid `profile.yaml` and matching `detect.signature_files` is added
+- **THEN** S1 MUST offer it and MUST select it when it is the only match
+- **AND** the written config MUST NOT contain another platform's layers, products or toolchain settings
+
+#### Scenario: No match or several matches ask once
+- **WHEN** no profile matches the project, or more than one does
+- **THEN** `questions` MUST contain `init.project_profile` with every available profile
+- **AND** `--execute --smart-auto` without an answer MUST exit non-zero without writing
+
+#### Scenario: A repeated run is a no-op
+- **WHEN** an initialized project is probed again with an unchanged framework
+- **THEN** `questions` and `changes` MUST both be empty and S3 MUST NOT modify any project file
+
+#### Scenario: Host edits are kept
+- **WHEN** a managed file was edited by the host, or an entry file has host text around the Maison section
+- **THEN** the edited file MUST be reported as a conflict and left unchanged unless its exact path is passed to `--overwrite`
+- **AND** the entry file MUST be updated only inside the Maison section
+- **AND** every replaced or removed file MUST be backed up first
+
+#### Scenario: Existing documents survive a step-by-step run
+- **WHEN** a document task resolves to `run`, including when its directory is changed in the same run
+- **THEN** it MUST write to the path in the resulting config and MUST NOT replace an existing document with an empty skeleton
+- **AND** supplied content MUST replace an existing document only at the path S1 reported, after a backup
+
+> **Enforced by:** `harness/scripts/utils/init-project-facts.ts`,
+> `harness/scripts/utils/init-task-planner.ts`, `harness/scripts/utils/init-task-executor.ts`,
+> `harness/scripts/utils/managed-entry.ts`, `harness/tests/unit/init-host-journey.unit.test.ts`,
+> `harness/tests/unit/init-task-executor.unit.test.ts`
+
+### Requirement: A release is deployed from its own extracted directory
+
+`harness/scripts/init-deploy.mjs` SHALL place an extracted release into the project's
+`framework/` using only Node built-ins. It MUST verify the outer manifest, the in-package
+manifest and every file before writing, and MUST decide by content, never by version
+number. Without `--execute` it MUST NOT write. An existing `framework/` MUST be moved as a
+whole to a directory newly created by that run under `.framework-backup/`. Host
+configuration, entries, documents and plugins MUST NOT be touched. A failed or refused
+deployment MUST exit non-zero and MUST NOT be reported as deployed.
+
+`.framework-backup/` is shared with init and with the host. The tool MUST remove only
+staging it can attribute to itself: the directory created by the current run, or one whose
+`init-deploy.unfinished` record equals the manifest digest of the staged release beside it.
+Directory names alone MUST NOT be used to clean up or to recover.
+
+#### Scenario: Same version, different build
+- **WHEN** the installed and the extracted release carry the same version but different content
+- **THEN** the preview MUST show both identities and the host's own edits, and `--execute` MUST replace the directory
+
+#### Scenario: Unrelated backups are left alone
+- **WHEN** `.framework-backup/` contains host directories named `next` or `framework` without a matching record
+- **THEN** a deployment MUST neither delete, move nor restore from them
+
+#### Scenario: An interrupted replacement is resumed
+- **WHEN** a previous run stopped after moving the old directory and before the new one was in place
+- **THEN** the next run MUST restore the old directory first and then replace it
+- **AND** a blocked rename MUST leave the original `framework/` in place
+
+> **Enforced by:** `harness/scripts/init-deploy.mjs`,
+> `harness/tests/unit/init-deploy.unit.test.ts`
+
 ### Requirement: Orchestrator accepts enum decision JSON only
 
 The system SHALL provide `init-orchestrate.ts` that executes approved task plans
@@ -165,7 +237,7 @@ that report directory is the host's decision and is not an init concern.
 
 #### Scenario: Invalid configWritePayload blocked before any project write
 - **WHEN** preflight resolves `ensure-config` to a write action and
-  `configWritePayload.architecture` fails `validateArchitectureDsl`
+  `configWritePayload.architecture` is present but is not a complete valid constraint set
 - **THEN** preflight MUST fail before `executeInitPlan`
 - **AND** `framework.config.json` MUST NOT be created or modified
 
@@ -189,7 +261,7 @@ Executor guards remain as defense-in-depth when preflight passes.
 
 #### Scenario: ensure-config fails on invalid architecture before write
 - **WHEN** preflight resolves `ensure-config` with `configWritePayload.architecture`
-  that fails `validateArchitectureDsl` (e.g. `can_depend_on` references missing layer)
+  that is present but is not a complete valid constraint set (e.g. `can_depend_on` references missing layer)
 - **THEN** preflight MUST fail with `ensure-config` marked `failed` in the blocked run-log
 - **AND** MUST NOT write or backup `framework.config.json`
 - **AND** MUST NOT write any other independent mechanism task target
@@ -361,13 +433,13 @@ state applies.
 > `harness/tests/unit/skills-index-init-steps.unit.test.ts`,
 > `harness/tests/unit/component-blueprint.unit.test.ts`
 
-### Requirement: Init proposes project_scale with user confirmation
+### Requirement: Init keeps the recorded project_scale
 
-framework-init MUST 按 catalog 模块数（≤3）与代码量估算建议 `project_scale: small|standard`，经用户确认后写入 config；缺省（未声明）MUST 为 standard 且行为与引入前一致。确认点 MUST 登记 confirmation-registry。
+framework-init MUST 沿用 config 里已有的 `project_scale` 和 `phases_disabled`，MUST NOT 因为 catalog 为空或模块数少而主动建议、降级或关闭阶段。用户主动要求调整时经 `init.project_scale` 确认后写入。缺省（未声明）MUST 为 standard。
 
-#### Scenario: 单模块小工程建议 small
-- **WHEN** init 扫描到 catalog 模块数 ≤3
-- **THEN** 建议 small 档并停等用户确认，确认后写入 config
+#### Scenario: 空目录不降级
+- **WHEN** 新工程的 catalog 还没有模块
+- **THEN** init MUST NOT 写入 `project_scale` 或 `phases_disabled`，也不为此提问
 
 #### Scenario: 缺省零变化
 - **WHEN** 消费者 config 无 project_scale 字段
@@ -395,7 +467,8 @@ shared module (`harness/scripts/utils/template-renderer.ts`) for both the
 
 The architecture summary placeholder `ARCHITECTURE_SUMMARY` MUST use DSL reference
 wording (referencing `cross_module_exports_file`) and MUST NOT inline the config
-file value (e.g. `Index.ets`) as the summary text.
+file value (e.g. `Index.ets`) as the summary text. When the project declares no
+`architecture`, the summary MUST say that architecture constraints are not enabled.
 
 #### Scenario: No unreplaced placeholders after init materialize
 - **WHEN** init S3 materializes `CLAUDE.md` or `AGENTS.md` from the shared template
@@ -417,23 +490,24 @@ For `--execute`, the orchestrator SHALL derive execution context in two phases:
    then `syncDecisionAdaptersIntoContext` from `decision.materialized_adapters`
    (decision is SSOT); then `withInitContextDefaults`.
 2. **Execution phase** (`deriveContextForExecution`): after `InitTaskPlan` is known,
-   if `plan.mode` is `update` and `configWritePayload` is absent, derive minimal
-   payload from disk (`project_name`, `project_profile`, `architecture` only);
-   `materialized_adapters` MUST come from `decision.materialized_adapters` via sync.
+   if `configWritePayload` is absent, derive it from the config on disk plus the
+   profile and project name reported by the plan. No payload is derived while the
+   profile is undetermined. `materialized_adapters` MUST come from
+   `decision.materialized_adapters` via sync.
 
 Preflight and `executeInitPlan` MUST receive the same `finalContext` object from
 phase 2.
 
-#### Scenario: UPDATE execute without S2 configWritePayload uses disk minimal payload
+#### Scenario: UPDATE execute without S2 configWritePayload keeps the config on disk
 - **WHEN** `--execute` runs in UPDATE mode with legal decision and empty
   `context.configWritePayload`
-- **THEN** preflight MUST pass when disk `framework.config.json` contains required
-  architecture fields
+- **THEN** preflight MUST pass when disk `framework.config.json` either has no
+  `architecture` or declares a complete valid one
 - **AND** executor MUST write config using the same derived payload as preflight
 
-#### Scenario: CREATE missing configWritePayload still blocked
-- **WHEN** `--execute` runs in CREATE mode without `configWritePayload` and
-  `ensure-config` resolves to a write action
+#### Scenario: CREATE without a determined profile is blocked
+- **WHEN** `--execute` runs in CREATE mode without `configWritePayload`, the profile is
+  undetermined, and `ensure-config` resolves to a write action
 - **THEN** preflight MUST fail atomically without project business writes
 
 #### Scenario: Adapter cross-check before sync
@@ -442,28 +516,55 @@ phase 2.
 - **THEN** execute MUST fail with blocked run-log before `executeInitPlan`
 - **AND** MUST NOT overwrite context adapters silently
 
+### Requirement: Architecture constraints are absent or complete
+
+`framework.config.json` SHALL either omit `architecture` or declare a complete valid
+constraint set. An omitted key means the project has not enabled architecture
+constraints. No reader, profile default, template or UPDATE write SHALL supply one.
+When the key is present, null, an empty object, a wrong type, a missing field, an empty
+layer list, an undeclared reference, a cycle or an incomplete sublayer MUST be reported
+as a configuration error and MUST NOT be read as "not enabled" or completed from an
+example.
+
+#### Scenario: UPDATE keeps an omitted declaration omitted
+- **WHEN** UPDATE runs on a readable project config that has no `architecture`
+- **THEN** the written config MUST still have no `architecture`
+- **AND** the init check MUST state that constraints are not enabled and that earlier
+  versions applied the profile's default layers implicitly
+
+#### Scenario: A partial declaration is not completed
+- **WHEN** `architecture` is present without `module_inner_layers` or `cross_module_exports_file`
+- **THEN** loading and writing the config MUST fail and name the missing fields
+- **AND** the existing `framework.config.json` MUST remain unchanged
+
+> **Enforced by:** `harness/config.ts`, `harness/scripts/utils/config-builder.ts`,
+> `harness/scripts/check-init.ts`, `harness/tests/unit/config-builder.unit.test.ts`
+
 ### Requirement: UPDATE emit staging prefill
 
-The system SHALL pre-fill emitted `context.configWritePayload` with minimal semantic
-fields from disk (`project_name`, `project_profile`, `architecture` only) when
-`--emit-staging-template` runs for `plan.mode === update`. The emitted payload MUST
-NOT include `materialized_adapters` from disk. `decision.materialized_adapters` MUST
-remain `[]` until S2 user selection; execute phase `syncDecisionAdaptersIntoContext`
-MUST apply `decision.materialized_adapters` as SSOT.
+The system SHALL pre-fill emitted `context.configWritePayload` with a copy of the config
+on disk when `--emit-staging-template` runs for `plan.mode === update`, so that unchanged
+and unknown fields survive a round trip. `decision.materialized_adapters` MUST be the
+recorded client list, and MUST be `[]` only while no client has been recorded or chosen.
+Execute phase `syncDecisionAdaptersIntoContext` MUST apply
+`decision.materialized_adapters` as SSOT.
 
-#### Scenario: Emit includes minimal payload without framework defaults
+#### Scenario: Emit carries the config on disk without framework defaults
 - **WHEN** emit runs against an UPDATE project with existing `framework.config.json`
-- **THEN** stdout `context.configWritePayload` MUST include `project_name`,
-  `architecture`, and `project_profile` when present on disk
-- **AND** MUST NOT include `state_machine` or `toolchain` keys from disk-only defaults
-  unless explicitly present in minimal extraction (they are excluded by derive)
-- **AND** MUST NOT include `materialized_adapters` from disk in emit prefill
+- **THEN** stdout `context.configWritePayload` MUST contain every key present on disk,
+  including keys the framework does not know
+- **AND** MUST NOT add keys that only come from template or profile defaults
+
+#### Scenario: Recorded clients are carried over
+- **WHEN** emit runs against a project whose config lists `materialized_adapters`
+- **THEN** `decision.materialized_adapters` MUST equal that list without asking again
 
 ### Requirement: Project init decision records materialized adapter evidence
 
 For `scope: project`, the decision JSON (`schema_version` `1.0`) SHALL include
-`materialized_adapters` as a non-empty `string[]` representing the user's
-S2 `init.materialized_adapters` selection for the current run. For
+`materialized_adapters` as a non-empty `string[]`: the list recorded in the project
+config, or the user's `init.materialized_adapters` answer when none is recorded or the
+user asked to change it. For
 `scope: personal`, `materialized_adapters` on the decision object MUST NOT be
 required.
 
@@ -572,8 +673,8 @@ run `npm install` automatically.
 ### Requirement: Run-log entries carry optional skip reason
 
 The orchestrator SHALL allow `InitRunLogEntry` to include optional `reason` with values
-`satisfied`, `drift_default_keep`, `decision_skip`, `keep`, `preflight_blocked`,
-or `dependency_blocked`. `schema_version` on the run-log MUST remain `"1.0"`.
+`satisfied`, `drift_default_keep`, `conflict`, `decision_skip`, `keep`,
+`preflight_blocked`, or `dependency_blocked`. `schema_version` on the run-log MUST remain `"1.0"`.
 Human-facing `message` MUST reflect the skip category; `buildRunSummary` MAY
 continue to display `message` only.
 
@@ -585,7 +686,7 @@ continue to display `message` only.
 - **WHEN** a doc task has `status: drift`, `default_action: skip`, and resolved
   action `skip`
 - **THEN** the entry MUST have `reason: drift_default_keep` and message
-  `drift 默认保留，跳过`
+  `已有内容，保留不动`
 
 #### Scenario: Preflight and dependency blocks carry reason
 - **WHEN** `buildPreflightBlockedLog` marks tasks skipped after a violation
@@ -630,10 +731,15 @@ is built. Execution payloads (`configWritePayload`, `docWritePayload`,
 
 The system SHALL ensure that when `decision_mode` is `smart` and no explicit
 decision entry exists for a task, `resolveTaskAction` MUST choose only actions
-listed in `allowed_actions`, using
-drift priority `overwrite` then `keep` then `skip`, and MUST throw when no action
-is allowed (e.g. never return `overwrite` for doc drift tasks that only allow
-`run` and `skip`).
+listed in `allowed_actions`. A task that is not `needed`, or whose default action is
+`skip`, MUST resolve to `skip` or `keep`, so host content is never overwritten without an
+explicit decision. Other tasks MUST resolve to `run`, then `overwrite`. It MUST throw when
+no action is allowed.
+
+#### Scenario: A conflicting file is kept in smart mode
+- **WHEN** a managed file differs from the template and cannot be matched to an earlier release
+- **THEN** smart mode MUST keep it and MUST list it in the summary
+- **AND** passing its path to `--overwrite` MUST back it up and replace it
 
 #### Scenario: Doc drift without explicit entry resolves to skip
 - **WHEN** `resolveTaskAction` runs in smart mode for a doc task with

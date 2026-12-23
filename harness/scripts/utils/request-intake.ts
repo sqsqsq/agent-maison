@@ -6,7 +6,7 @@ import { diffChangedFilesWithStatus } from './git-diff';
 import { resolveDeliveryPolicy, type DeliveryFacts, type DeliveryPolicy, type DeliveryScale } from './execution-scope';
 import { realProjectPath, isInsideProjectRoot } from './project-relative-path';
 import { loadFrameworkConfig, featuresDirPath, relFeaturesDir } from '../../config';
-import { projectImplementationModules } from './diff-scope';
+import { readProjectStructure } from './project-structure';
 import { featureRelativePath } from './feature-identity';
 
 interface NativeMessage { id: string; role: string; text: string; at?: string; line: number; origin?: { store?: string; parentId?: string } }
@@ -25,7 +25,7 @@ const native = require('../../../agents/shared/native-request.cjs') as {
     transport?: 'attended' | 'unattended'; fullDiffAttribution?: boolean };
   editedPaths(tools: NativeTool[], candidates?: boolean): string[];
   toolInput(tool: NativeTool): string;
-  productTarget(root: string, frameworkRoot: string, file: string, roots?: string[], explicit?: boolean): boolean;
+  productTarget(root: string, frameworkRoot: string, file: string, known?: boolean): boolean;
 };
 
 export interface RequestIntake {
@@ -289,16 +289,15 @@ function toolLocation(tool: NativeTool): string {
   return `${tool.name} ${start}${tool.origin?.callId ? ` ID=${tool.origin.callId}` : ''}${end}`;
 }
 
-export function isProductTarget(root: string, frameworkRoot: string, file: string, explicit: string[] = []): boolean {
+/** A caller that asks about many files reads the structure once and passes it in. */
+export function isProductTarget(root: string, frameworkRoot: string, file: string, explicit: string[] = [],
+  structure = readProjectStructure(root, { frameworkRoot })): boolean {
   const abs = realProjectPath(root, file, 'product target');
   const rel = path.relative(root, abs).replace(/\\/g, '/');
   if (isInsideProjectRoot(frameworkRoot, abs) || isInsideProjectRoot(path.join(root, '.git'), abs)
     || isInsideProjectRoot(featuresDirPath(root), abs) || /^(?:\.cursor|\.codex|\.claude|\.cac|\.opencode)\//.test(rel)) return false;
   if (/^doc\/(?:reports|runs)\//.test(rel)) return false;
-  const config = loadFrameworkConfig(root);
-  const roots = config.architecture.outer_layers.map(layer => layer.id);
-  for (const card of projectImplementationModules(root)) if (card.package_path) roots.push(card.package_path);
-  return native.productTarget(root, frameworkRoot, file, roots, explicit.includes(rel));
+  return native.productTarget(root, frameworkRoot, file, explicit.includes(rel) || structure.holds(rel));
 }
 
 /** Reconstruct only from this worktree's complete raw HEAD reflog. */
@@ -378,10 +377,11 @@ function compareFullAttribution(root: string, frameworkRoot: string, origin: Nat
   const diff = diffChangedFilesWithStatus({ projectRoot: root, baseRef: base });
   if (!diff.executed) return { unresolved: [], gaps: [`完整 diff 归属缺少可核比较范围：${diff.error}`] };
   const disclosures: NonNullable<RequestIntake['attribution_disclosures']> = [];
+  const structure = readProjectStructure(root, { frameworkRoot });
   const unresolved = diff.entries.filter(entry => {
     const file = entry.path;
     try {
-      if (!isProductTarget(root, frameworkRoot, file, targets)) return false;
+      if (!isProductTarget(root, frameworkRoot, file, targets, structure)) return false;
       const writes = tools.filter(tool => native.editedPaths([tool], true).some(candidate => {
         try { return nativePath(root, candidate) === nativePath(root, file); } catch { return false; }
       }));
@@ -521,10 +521,11 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   const userWritePaths = requestWritePaths(root, allUsers.filter(user => relatedUsers.has(user.id)));
   const writeExclusions = [...userWritePaths].filter(([, write]) => write === 'excluded').map(([file]) => file);
   const comparable = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
+  const structure = readProjectStructure(root, { frameworkRoot: options.frameworkRoot });
   const targets = [...new Set([...explicit, ...projectReferences(root, origin.text).filter(file => {
     const value = comparable(file);
     if (writeExclusions.some(excluded => value === comparable(excluded) || value.startsWith(comparable(excluded) + '/'))) return false;
-    try { return isProductTarget(root, options.frameworkRoot, file) && fs.statSync(nativePath(root, file)).isFile(); } catch { return false; }
+    try { return isProductTarget(root, options.frameworkRoot, file, [], structure) && fs.statSync(nativePath(root, file)).isFile(); } catch { return false; }
   })])].sort();
   const rejectedAssociations = (session.associations ?? []).filter(record => record.line >= origin.line && belongs(record));
   const source_results = [

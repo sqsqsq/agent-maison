@@ -15,7 +15,7 @@ import {
   buildRunSummary,
   deriveBaseContextForPlanning,
   deriveContextForExecution,
-  deriveUpdateConfigWritePayload,
+  deriveConfigWritePayload,
   executeInitPlan,
   normalizeDecisionMaterializedAdapters,
   normalizeStagingContext,
@@ -1707,7 +1707,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'deriveUpdateConfigWritePayload 完整磁盘 baseline：保留全部字段，canonicalize 收敛在写盘侧',
+    name: 'deriveConfigWritePayload 完整磁盘 baseline：保留全部字段，canonicalize 收敛在写盘侧',
     run: () => {
       const root = mkTmp();
       const cfg = {
@@ -1738,7 +1738,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         path.join(root, 'framework.config.json'),
         JSON.stringify(cfg, null, 2),
       );
-      const payload = deriveUpdateConfigWritePayload(root, ['generic']);
+      const payload = deriveConfigWritePayload(root, ['generic']);
       assert(payload);
       assert.strictEqual(payload!.project_name, 'Wallet');
       assert(payload!.architecture);
@@ -1780,7 +1780,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'deriveUpdateConfigWritePayload 自定义 cross_module_exports_file 不被重置',
+    name: 'deriveConfigWritePayload 自定义 cross_module_exports_file 不被重置',
     run: () => {
       const root = mkTmp();
       fs.writeFileSync(
@@ -1799,7 +1799,7 @@ const cases: Array<{ name: string; run: () => void }> = [
           2,
         ),
       );
-      const payload = deriveUpdateConfigWritePayload(root, []);
+      const payload = deriveConfigWritePayload(root, []);
       assert.strictEqual(
         (payload!.architecture as { cross_module_exports_file: string }).cross_module_exports_file,
         'exports.ets',
@@ -1808,7 +1808,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'deriveUpdateConfigWritePayload emit 路径 = 完整磁盘 baseline（不含 decision 覆盖，保留磁盘 adapters）',
+    name: 'deriveConfigWritePayload emit 路径 = 完整磁盘 baseline（不含 decision 覆盖，保留磁盘 adapters）',
     run: () => {
       const root = mkTmp();
       fs.writeFileSync(
@@ -1830,14 +1830,14 @@ const cases: Array<{ name: string; run: () => void }> = [
       );
       // t2a：emit 预填 = 完整磁盘 baseline（"AI 看到的"与"授权基准"同源）——
       // 磁盘已有的 materialized_adapters 原样保留；decision 覆盖只在 execute 侧注入。
-      const payload = deriveUpdateConfigWritePayload(root, []);
+      const payload = deriveConfigWritePayload(root, []);
       assert(payload);
       assert.deepStrictEqual(payload!.materialized_adapters, ['claude', 'generic']);
       assert.strictEqual(
         (payload!.architecture as { cross_module_exports_file: string }).cross_module_exports_file,
         'Index.ets',
       );
-      const withDecision = deriveUpdateConfigWritePayload(root, ['cursor']);
+      const withDecision = deriveConfigWritePayload(root, ['cursor']);
       assert.deepStrictEqual(withDecision!.materialized_adapters, ['cursor']);
       fs.rmSync(root, { recursive: true, force: true });
     },
@@ -2036,6 +2036,7 @@ const cases: Array<{ name: string; run: () => void }> = [
             // 白名单 payload（不含 builder 自动注入字段，如 schema_version）
             configWritePayload: {
               project_name: 'context-root-guard',
+              project_profile: { name: 'generic' },
               materialized_adapters: ['generic'],
               architecture: {
                 outer_layers: [{ id: 'L1', can_depend_on: [], intra_layer_deps: 'forbid' }],

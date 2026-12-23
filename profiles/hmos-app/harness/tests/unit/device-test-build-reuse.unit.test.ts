@@ -11,6 +11,7 @@ import {
 import { runDeviceTestAppBuild } from '../../providers/device-test-build';
 import { computeHapSha256Full } from '../../build-fingerprint';
 import { clearFrameworkConfigCache } from '../../../../../harness/config';
+import { oneLayer } from '../../../../../harness/tests/utils/architecture-fixture';
 
 export interface UnitCaseResult {
   name: string;
@@ -29,9 +30,7 @@ function mkReuseFixture(): string {
     path.join(root, 'framework.config.json'),
     JSON.stringify({
       schema_version: '1.1',
-      architecture: {
-        outer_layers: [{ id: '02-Feature', can_depend_on: [], intra_layer_deps: 'dag' }],
-      },
+      architecture: oneLayer('02-Feature'),
     }),
     'utf-8',
   );

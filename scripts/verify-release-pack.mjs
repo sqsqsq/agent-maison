@@ -8,7 +8,6 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { packRelease } from './pack-release.mjs';
 import { checkStaleInitRefs, formatStaleInitRefHits } from './check-stale-init-refs.mjs';
-import { checkPlanVersions, formatPlanVersionHits } from './check-plan-version.mjs';
 import {
   checkNoNumberedSkillRelease,
   formatNoNumberedSkillHits,
@@ -33,6 +32,16 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 /** @param {string} msg */
 function fail(msg) {
   throw new Error(msg);
+}
+
+/** 在 harness 下跑一个检查脚本。直接用 node，不经 shell：开发树和临时目录的路径可以带空格。 */
+function runHarnessCheck(label, script, frameworkRoot) {
+  console.log(`[release:verify] ${label}...`);
+  const r = spawnSync(process.execPath,
+    ['node_modules/ts-node/dist/bin.js', '--transpile-only', `scripts/${script}.ts`, '--framework-root', frameworkRoot],
+    { cwd: path.join(REPO_ROOT, 'harness'), stdio: 'inherit' });
+  if (r.status !== 0) fail(`${label} failed`);
+  console.log(`[release:verify] ${label} PASS`);
 }
 
 /** @param {string} root @param {string} rel */
@@ -78,6 +87,9 @@ function assertReleaseTextUsesLf(frameworkRoot) {
 function assertZipContents(frameworkRoot) {
   const mustNotExist = [
     'AGENTS.md',
+    'DEVKIT.md',
+    'DEVKIT-MANIFEST.json',
+    'DEVKIT-MANIFEST.sha256',
     '.editorconfig',
     '.gitattributes',
     '.gitignore',
@@ -303,13 +315,14 @@ export function validateReleaseIdentityFields(manifest) {
  * c1: 校验包内 RELEASE-MANIFEST.json —— 存在性 + 逐文件哈希自洽 + 覆盖完整 + sidecar 链式引用。
  * （导出供 G3b 单测直接驱动——release:verify 主流程的 plan 门禁在本断言之前，源仓有 open plan
  * 时走不到这里，测试需要独立入口。）
- * @param {string} frameworkRoot 解包后的 framework/ 根
+ * @param {string} frameworkRoot 解包后的 framework/ 根（或 DevKit 的 devkit/）
  * @param {string} sidecarManifestPath dist sidecar manifest 绝对路径
+ * @param {string} [name] 包内清单名（不含扩展名）
  */
-export function assertInZipManifest(frameworkRoot, sidecarManifestPath) {
-  const manifestRel = 'RELEASE-MANIFEST.json';
+export function assertInZipManifest(frameworkRoot, sidecarManifestPath, name = 'RELEASE-MANIFEST') {
+  const manifestRel = `${name}.json`;
   const manifestAbs = path.join(frameworkRoot, manifestRel);
-  if (!fs.existsSync(manifestAbs)) fail('in-zip RELEASE-MANIFEST.json missing');
+  if (!fs.existsSync(manifestAbs)) fail(`in-zip ${manifestRel} missing`);
   const manifest = JSON.parse(fs.readFileSync(manifestAbs, 'utf8'));
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
     fail('in-zip manifest has no files[]');
@@ -333,8 +346,8 @@ export function assertInZipManifest(frameworkRoot, sidecarManifestPath) {
   }
 
   // 覆盖完整（G3b 排除集扩为双元素——包内 sidecar 不入 files[]，防 manifest↔sidecar 循环依赖）：
-  // manifest.files 恰好 == 解包全部文件 \ {RELEASE-MANIFEST.json, RELEASE-MANIFEST.sha256}
-  const inZipSidecarRel = 'RELEASE-MANIFEST.sha256';
+  // manifest.files 恰好 == 解包全部文件 \ {<name>.json, <name>.sha256}
+  const inZipSidecarRel = `${name}.sha256`;
   const shipped = new Set(
     listAllFiles(frameworkRoot).filter(f => f !== manifestRel && f !== inZipSidecarRel),
   );
@@ -346,33 +359,31 @@ export function assertInZipManifest(frameworkRoot, sidecarManifestPath) {
 
   // G3b 包内 sidecar：存在 + 格式（一行 64 位小写 hex + 末尾 LF）+ 内容 = manifest 原始字节 sha256
   const inZipSidecarAbs = path.join(frameworkRoot, inZipSidecarRel);
-  if (!fs.existsSync(inZipSidecarAbs)) fail('in-zip RELEASE-MANIFEST.sha256 sidecar missing');
+  if (!fs.existsSync(inZipSidecarAbs)) fail(`in-zip ${inZipSidecarRel} sidecar missing`);
   const sidecarText = fs.readFileSync(inZipSidecarAbs, 'utf8');
   if (!/^[0-9a-f]{64}\n$/.test(sidecarText)) {
     fail(`in-zip sidecar malformed (expect single 64-hex line + LF): ${JSON.stringify(sidecarText.slice(0, 80))}`);
   }
   if (sidecarText.trim() !== sha256File(manifestAbs)) {
-    fail('in-zip RELEASE-MANIFEST.sha256 does not match manifest bytes');
+    fail(`in-zip ${inZipSidecarRel} does not match manifest bytes`);
   }
 
   // sidecar 链式引用：dist manifest.inZipManifest.sha256 == 包内 manifest 自身 hash
   const sidecar = JSON.parse(fs.readFileSync(sidecarManifestPath, 'utf8'));
   if (!sidecar.inZipManifest || sidecar.inZipManifest.sha256 !== sha256File(manifestAbs)) {
-    fail('dist sidecar inZipManifest.sha256 mismatch with in-zip RELEASE-MANIFEST.json');
+    fail(`dist sidecar inZipManifest.sha256 mismatch with in-zip ${manifestRel}`);
   }
   console.log(`[release:verify] in-zip manifest integrity PASS (${manifest.files.length} files, sidecar ok)`);
 }
 
 /**
- * @param {{ skipTypecheck?: boolean, externalZip?: string | null, externalManifest?: string | null, skipPlanReleaseGate?: boolean }} [opts]
+ * @param {{ skipTypecheck?: boolean, externalZip?: string | null, externalManifest?: string | null }} [opts]
  *   skipTypecheck：聚合链路（release:all）已单独跑 typecheck 时跳过，避免重复；
- *   externalZip/externalManifest：校验「已 pack 的产物」而非自 pack→extract（pack→verify 只打一次 zip）；
- *   skipPlanReleaseGate：candidate 模式（c4e8b1d3 Todo 4）**唯一**允许跳过的门——
- *     「最终发布 plan 完成门禁」；promote 时必须补跑（candidate-release.mjs promote 强制）。
- *     其余校验（zip 内容/manifest 链/文本 EOL/stale 扫描）一律照跑。
+ *   externalZip/externalManifest：校验「已 pack 的产物」而非自 pack→extract（pack→verify 只打一次 zip）。
+ * 只校验发布件本身。发布 plan 门禁是官方专用检查，由官方的 release:verify、release:all 和候选晋升入口调用。
  */
 export async function verifyReleasePack(opts = {}) {
-  const { skipTypecheck = false, externalZip = null, externalManifest = null, skipPlanReleaseGate = false } = opts;
+  const { skipTypecheck = false, externalZip = null, externalManifest = null } = opts;
   const rules = loadReleaseExcludes();
 
   if (skipTypecheck) {
@@ -388,23 +399,8 @@ export async function verifyReleasePack(opts = {}) {
     console.log('[release:verify] typecheck PASS');
   }
 
-  console.log('[release:verify] adapter catalog consistency (source root)...');
-  const catalogSrc = spawnSync(
-    'npx',
-    ['ts-node', '--transpile-only', 'scripts/check-adapter-catalog-consistency.ts', '--framework-root', REPO_ROOT],
-    { cwd: path.join(REPO_ROOT, 'harness'), stdio: 'inherit', shell: true },
-  );
-  if (catalogSrc.status !== 0) fail('adapter catalog consistency (source root) failed');
-  console.log('[release:verify] adapter catalog consistency (source root) PASS');
-
-  console.log('[release:verify] skills.index init_next_steps lint (source root)...');
-  const skillsIndexLint = spawnSync(
-    'npx',
-    ['ts-node', '--transpile-only', 'scripts/check-skills-index-init-steps.ts', '--framework-root', REPO_ROOT],
-    { cwd: path.join(REPO_ROOT, 'harness'), stdio: 'inherit', shell: true },
-  );
-  if (skillsIndexLint.status !== 0) fail('skills.index init_next_steps lint (source root) failed');
-  console.log('[release:verify] skills.index init_next_steps lint (source root) PASS');
+  runHarnessCheck('adapter catalog consistency (source root)', 'check-adapter-catalog-consistency', REPO_ROOT);
+  runHarnessCheck('skills.index init_next_steps lint (source root)', 'check-skills-index-init-steps', REPO_ROOT);
 
   console.log('[release:verify] synthetic rule tests...');
   const synthErrors = runSyntheticRuleTests(REPO_ROOT, rules);
@@ -437,18 +433,6 @@ export async function verifyReleasePack(opts = {}) {
     fail(`stale deveco project-guidance: ${devecoGuidance.hits.length} hit(s) in release content`);
   }
   console.log('[release:verify] stale deveco project-guidance PASS');
-
-  if (skipPlanReleaseGate) {
-    console.log('[release:verify] plan version (--release) SKIPPED (--skip-plan-release-gate；candidate 模式，promote 时补跑)');
-  } else {
-    console.log('[release:verify] plan version (--release)...');
-    const planVer = checkPlanVersions({ mode: 'release' });
-    if (!planVer.ok) {
-      console.error('[release:verify] plan version FAIL:\n' + formatPlanVersionHits(planVer.hits));
-      fail(`plan version: ${planVer.hits.length} hit(s)`);
-    }
-    console.log('[release:verify] plan version PASS');
-  }
 
   // 复用「已 pack 的产物」（externalZip，聚合链路 pack→verify 只打一次 zip），或自 pack 到临时目录（默认自包含）
   const tmpOut = externalZip ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'am-release-verify-'));
@@ -499,25 +483,8 @@ export async function verifyReleasePack(opts = {}) {
       }
       console.log('[release:verify] numbered skill path/prose PASS');
 
-      console.log('[release:verify] adapter catalog consistency (extracted framework root)...');
-      const catalogZip = spawnSync(
-        'npx',
-        ['ts-node', '--transpile-only', 'scripts/check-adapter-catalog-consistency.ts', '--framework-root', frameworkRoot],
-        { cwd: path.join(REPO_ROOT, 'harness'), stdio: 'inherit', shell: true },
-      );
-      if (catalogZip.status !== 0) fail('adapter catalog consistency (extracted framework root) failed');
-      console.log('[release:verify] adapter catalog consistency (extracted framework root) PASS');
-
-      console.log('[release:verify] skills.index init_next_steps lint (extracted framework root)...');
-      const skillsIndexZip = spawnSync(
-        'npx',
-        ['ts-node', '--transpile-only', 'scripts/check-skills-index-init-steps.ts', '--framework-root', frameworkRoot],
-        { cwd: path.join(REPO_ROOT, 'harness'), stdio: 'inherit', shell: true },
-      );
-      if (skillsIndexZip.status !== 0) {
-        fail('skills.index init_next_steps lint (extracted framework root) failed');
-      }
-      console.log('[release:verify] skills.index init_next_steps lint (extracted framework root) PASS');
+      runHarnessCheck('adapter catalog consistency (extracted framework root)', 'check-adapter-catalog-consistency', frameworkRoot);
+      runHarnessCheck('skills.index init_next_steps lint (extracted framework root)', 'check-skills-index-init-steps', frameworkRoot);
 
       console.log('[release:verify] zip content assertions PASS');
     } finally {
@@ -532,7 +499,7 @@ export async function verifyReleasePack(opts = {}) {
 
 /** @param {string[]} argv */
 function parseVerifyArgs(argv) {
-  const opts = { skipTypecheck: false, externalZip: null, externalManifest: null, skipPlanReleaseGate: false };
+  const opts = { skipTypecheck: false, externalZip: null, externalManifest: null };
   /** 取 flag 的值参数；缺值或下一个又是 flag 时 fail-fast（避免 `--zip --manifest x` 把 `--manifest` 误当路径） */
   const takeValue = (flag, i) => {
     const v = argv[i + 1];
@@ -546,8 +513,6 @@ function parseVerifyArgs(argv) {
     const a = argv[i];
     if (a === '--skip-typecheck') {
       opts.skipTypecheck = true;
-    } else if (a === '--skip-plan-release-gate') {
-      opts.skipPlanReleaseGate = true;
     } else if (a === '--zip') {
       opts.externalZip = takeValue('--zip', i);
       i += 1;

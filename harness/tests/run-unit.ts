@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import * as path from 'node:path';
-import { collectSuites, filterSuites } from './utils/unit-suite-registry';
+import { collectSuites, filterSuites, profileSuites } from './utils/unit-suite-registry';
 import type { InputSnapshot } from './utils/test-input-snapshot';
 import { discoverCases, mapQueued, ProcessSupervisor, runDiscoveredSuite, summarizeCaseTimings, superviseProcess } from './utils/unit-suite-processes';
 
@@ -25,10 +25,11 @@ async function snapshot(supervisor: ProcessSupervisor): Promise<InputSnapshot> {
 }
 
 export async function main(args: string[]): Promise<void> {
-  if (args.length && (args.length !== 2 || args[0] !== '--filter' || !args[1])) {
-    throw new Error('usage: npm test [-- --filter <suite name>]');
+  if (args.length && (args.length !== 2 || !['--filter', '--profile'].includes(args[0]) || !args[1])) {
+    throw new Error('usage: npm test [-- --filter <suite name> | --profile <profile id>]');
   }
-  const filter = args[1];
+  // 只有不带筛选的整轮才写全量证明。
+  const full = !args.length;
   const started = BigInt(process.env.MAISON_TEST_STARTED_NS ?? process.hrtime.bigint());
   const wallMs = () => Number(process.hrtime.bigint() - started) / 1e6;
   const control = new AbortController();
@@ -38,13 +39,13 @@ export async function main(args: string[]): Promise<void> {
   process.on('SIGTERM', interrupted);
   let root: string | undefined;
   try {
-    if (filter === undefined) await fs.rm(REPORT, { force: true });
+    if (full) await fs.rm(REPORT, { force: true });
     const workers = Math.min(6, os.availableParallelism());
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'maison-tests-'));
     const supervisor = { signal: control.signal, root };
     process.env.MAISON_TEST_BUILD_DIR = path.join(root, 'build');
-    const inputSnapshot = filter === undefined ? await snapshot(supervisor) : undefined;
-    const suites = filterSuites(collectSuites(), filter);
+    const inputSnapshot = full ? await snapshot(supervisor) : undefined;
+    const suites = args[0] === '--profile' ? profileSuites(collectSuites(), args[1]) : filterSuites(collectSuites(), args[1]);
     const build = await superviseProcess([path.join(__dirname, 'build-test-runtime.cjs')], { supervisor, label: 'typecheck and compile' });
     const discoveries = await mapQueued(suites, workers, async suite => {
       const discoveryStarted = performance.now();
@@ -95,7 +96,7 @@ export async function main(args: string[]): Promise<void> {
       workMs: discoveryMs + executionMs, discoveryMs, executionMs,
       longestCaseMs: slowestCases[0]?.elapsedMs ?? 0, caseTimingCount: ranked.length, slowestCases, additionalCasesOver10s,
     };
-    if (filter === undefined) {
+    if (full) {
       await fs.mkdir(path.dirname(REPORT), { recursive: true });
       const pending = path.join(path.dirname(REPORT), `full.${process.pid}.tmp`);
       try {
@@ -110,7 +111,7 @@ export async function main(args: string[]): Promise<void> {
         await fs.rm(pending, { force: true });
       }
     }
-    const visibleTimings = filter === undefined ? [...slowestCases, ...additionalCasesOver10s] : ranked;
+    const visibleTimings = full ? [...slowestCases, ...additionalCasesOver10s] : ranked;
     for (const timing of visibleTimings) console.log(`[CASE-TIMING] ${JSON.stringify(timing)}`);
     console.log(`[RESULT] ${ok ? 'PASS' : 'FAIL'}; ${registered} registered, ${executed} completed, ${passed} passed, ${failed} failed, ${missed} incomplete, ${missingResults} missing results, ${timedOut} timed out, ${infrastructureFailed} suite errors; wall=${(report.wallMs / 1000).toFixed(3)}s`);
     if (!ok) process.exitCode = 1;

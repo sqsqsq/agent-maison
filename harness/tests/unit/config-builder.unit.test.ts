@@ -11,7 +11,7 @@ import {
   prepareConfigWriteForTask,
   readExistingConfigFromDisk,
 } from '../../scripts/utils/config-builder';
-import { deriveUpdateConfigWritePayload } from '../../scripts/init-orchestrate';
+import { deriveConfigWritePayload } from '../../scripts/init-orchestrate';
 import { getEffectiveBackfillFields } from '../../scripts/utils/config-field-merger';
 import { preflightExecute, buildRunLogAuditMeta } from '../../scripts/init-orchestrate';
 import { probeInitTaskPlan } from '../../scripts/utils/init-task-planner';
@@ -95,7 +95,7 @@ const cases: Array<{ name: string; run: () => void }> = [
         spec: { visual_handoff_enforcement: 'strict' },
       };
       fs.writeFileSync(path.join(root, 'framework.config.json'), JSON.stringify(existing));
-      const payload = deriveUpdateConfigWritePayload(root, ['cursor']);
+      const payload = deriveConfigWritePayload(root, ['cursor']);
       assert(payload);
       const out = prepareConfigWriteForTask({ projectRoot: root, configWritePayload: payload }, 'overwrite');
       const spec = out.spec as Record<string, unknown>;
@@ -105,20 +105,42 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'buildProjectConfigForWrite 仅 outer_layers 时落盘完整 architecture DSL',
+    name: 'architecture 写了就须完整：点名缺项，不代补，也不把错形当成没写',
     run: () => {
-      const out = buildProjectConfigForWrite({
+      const write = (architecture: unknown) => buildProjectConfigForWrite({
         project_name: 'demo',
-        project_profile: { name: 'generic' },
+        project_profile: { name: 'hmos-app' },
         materialized_adapters: ['cursor'],
-        architecture: {
-          outer_layers: [{ id: 'L1', can_depend_on: [], intra_layer_deps: 'forbid' }],
-        },
+        architecture,
       });
-      const arch = out.architecture as Record<string, unknown>;
-      assert(Array.isArray(arch.module_inner_layers) && arch.module_inner_layers.length > 0);
-      assert.strictEqual(arch.inner_dependency_direction, 'upward');
-      assert(typeof arch.cross_module_exports_file === 'string' && arch.cross_module_exports_file.length > 0);
+      assert.throws(() => write({ outer_layers: minimalArch().outer_layers }), /缺少 module_inner_layers、cross_module_exports_file/);
+      const [layer] = minimalArch().outer_layers as Array<Record<string, unknown>>;
+      for (const broken of [null, {}, [], 'five-layer', { ...minimalArch(), outer_layers: [] }, { ...minimalArch(), outer_layers: [{ ...layer, can_depend_on: ['L9'] }] },
+        { ...minimalArch(), outer_layers: [{ ...layer, can_depend_on: ['L2'] }, { id: 'L2', can_depend_on: ['L1'], intra_layer_deps: 'dag' }] }]) {
+        assert.throws(() => write(broken), /architecture|outer layer|layer 依赖/, JSON.stringify(broken));
+      }
+    },
+  },
+  {
+    name: '没有 architecture 的工程新建和更新后都没有；平台没定或不可用不写；读不成 JSON 的配置不当新工程重建',
+    run: () => {
+      const root = mkTmp();
+      const file = path.join(root, 'framework.config.json');
+      const existing = { project_name: 'demo', project_profile: { name: 'hmos-app' }, materialized_adapters: ['cursor'] };
+      try {
+        fs.writeFileSync(file, JSON.stringify(existing));
+        const payload = deriveConfigWritePayload(root, ['cursor']);
+        assert(payload);
+        const updated = prepareConfigWriteForTask({ projectRoot: root, configWritePayload: payload }, 'overwrite');
+        assert(!('architecture' in updated), JSON.stringify(updated));
+        fs.rmSync(file);
+        const create = (over: Record<string, unknown>) => prepareConfigWriteForTask({ projectRoot: root, configWritePayload: { ...existing, ...over } }, 'run');
+        assert(!('architecture' in create({})), '首次写入没给架构约束就不写，不代填');
+        assert.throws(() => create({ project_profile: undefined }), /须明确 project_profile\.name/);
+        assert.throws(() => create({ project_profile: { name: 'no-such-platform' } }), /no-such-platform/);
+        fs.writeFileSync(file, '{ "project_name": ');
+        assert.throws(() => prepareConfigWriteForTask({ projectRoot: root, configWritePayload: { ...existing, architecture: minimalArch() } }, 'overwrite'), /读不成 JSON 对象/);
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },
   {
@@ -226,7 +248,7 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
-    name: 'probeInitTaskPlan 缺 project_name 时 ensure-config 为 needed+prompt 非 skip',
+    name: 'probeInitTaskPlan 缺 project_name 时补上根目录名，不为它提问',
     run: () => {
       const root = mkTmp();
       fs.writeFileSync(
@@ -243,9 +265,9 @@ const cases: Array<{ name: string; run: () => void }> = [
       const cfg = plan.tasks.find(t => t.id === 'ensure-config');
       assert(cfg, '应有 ensure-config');
       assert.strictEqual(cfg.status, 'needed');
-      assert.strictEqual(cfg.default_action, 'prompt');
-      assert.strictEqual(cfg.skippable, false);
-      assert.deepStrictEqual(cfg.allowed_actions, ['overwrite']);
+      assert.strictEqual(cfg.default_action, 'run');
+      assert.strictEqual(plan.project_name?.value, path.basename(root));
+      assert.deepStrictEqual(plan.questions, []);
       fs.rmSync(root, { recursive: true, force: true });
     },
   },
@@ -395,7 +417,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, ['claude', 'generic']);
+      const payload = deriveConfigWritePayload(root, ['claude', 'generic']);
       assert(payload);
       const out = prepareConfigWriteForTask(
         { projectRoot: root, configWritePayload: payload! },
@@ -414,7 +436,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, ['claude', 'generic']);
+      const payload = deriveConfigWritePayload(root, ['claude', 'generic']);
       const out = prepareConfigWriteForTask(
         { projectRoot: root, configWritePayload: payload! },
         'overwrite',
@@ -437,7 +459,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       (payload.toolchain as Record<string, unknown>).preferredProduct = 'rom';
       assert.throws(
         () =>
@@ -460,7 +482,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       ((payload.toolchain as Record<string, unknown>).hvigor as Record<string, unknown>).x_vendor_ext = {
         hacked: true,
       };
@@ -481,7 +503,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       payload.project_name = 'Wallet-renamed';
       (payload.paths as Record<string, unknown>).features_dir = 'custom/docs';
       const out = prepareConfigWriteForTask(
@@ -520,7 +542,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
         { id: '02-Feature', can_depend_on: [], intra_layer_deps: 'forbid' },
       ];
       writeDiskConfig(root, disk);
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       const out = prepareConfigWriteForTask({ projectRoot: root, configWritePayload: payload }, 'overwrite');
       assert.deepStrictEqual(out.architecture, disk.architecture, '手工编辑的 DSL 必须原样落盘');
       fs.rmSync(root, { recursive: true, force: true });
@@ -532,7 +554,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       const baseline = JSON.parse(
         fs.readFileSync(path.join(root, 'framework.config.json'), 'utf-8'),
       );
@@ -554,7 +576,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
     run: () => {
       const root = mkTmp();
       writeDiskConfig(root, fullDiskConfig());
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       (payload.state_machine as Record<string, unknown>).grace_period_minutes = 999;
       assert.throws(
         () =>
@@ -639,7 +661,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
         { key: 'spec', patch: { spec: { visual_handoff_enforcement: 'strict' } } },
       ];
       for (const m of mutations) {
-        const payload = deriveUpdateConfigWritePayload(root, [])!;
+        const payload = deriveConfigWritePayload(root, [])!;
         for (const [k, v] of Object.entries(m.patch)) payload[k] = v;
         const out = prepareConfigWriteForTask(
           { projectRoot: root, configWritePayload: payload },
@@ -660,7 +682,7 @@ const t2a2bCases: Array<{ name: string; run: () => void }> = [
       (disk as Record<string, unknown>).project_type = 'app';
       (disk.toolchain as Record<string, unknown>).devEcoStudio = { installPath: 'C:/DevEco' };
       writeDiskConfig(root, disk);
-      const payload = deriveUpdateConfigWritePayload(root, [])!;
+      const payload = deriveConfigWritePayload(root, [])!;
       // AI 额外提交的 personal 字段同样剥离（不因白名单抛错）
       (payload as Record<string, unknown>).agent_adapter = 'claude';
       (payload as Record<string, unknown>).project_type = 'app';
