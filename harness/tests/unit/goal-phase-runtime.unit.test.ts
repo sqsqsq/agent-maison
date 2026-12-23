@@ -1546,7 +1546,7 @@ const cases: Case[] = [                      {
           fs.mkdirSync(path.dirname(path.join(projectRoot, file)), { recursive: true });
           fs.writeFileSync(path.join(projectRoot, file), 'export const value = 2;\n');
           fs.writeFileSync(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Archive closeout',
-            project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+            project_profile: { name: 'generic' }, architecture: oneLayer() }));
           clearFrameworkConfigCache();
           const unit = runWorkUnitFixture(projectRoot, 'demo', 'run-1', undefined, false);
           unit.emit({ type: 'work_unit_start', phase: 'work-unit-author', completion_target: 'direct', required_operations: ['compile'] });

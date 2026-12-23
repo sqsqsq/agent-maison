@@ -249,7 +249,7 @@ const cases = [{
     room([EXPECTED], root => {
       const fixture = (projectRoot: string) => {
         write(path.join(projectRoot, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
-          project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+          project_profile: { name: 'generic' }, architecture: oneLayer() }));
         write(path.join(projectRoot, 'src/visible.ts'), 'ready\n');
         write(path.join(projectRoot, 'src/ignored.ts'), 'ready\n');
         write(path.join(projectRoot, '.gitignore'), '/src/ignored.ts\n');
@@ -307,7 +307,7 @@ const cases = [{
   body() {
     room([EXPECTED, SEARCH], root => {
       write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
-        project_profile: { name: 'generic' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        project_profile: { name: 'generic' }, architecture: oneLayer() }));
       clearFrameworkConfigCache();
       const unit = run(root, 'ignored-scope', 'root-1');
       const target = 'src/module/title.ts';
@@ -385,7 +385,7 @@ const cases = [{
   body() {
     room([EXPECTED], root => {
       write(path.join(root, 'framework.config.json'), JSON.stringify({ schema_version: '1.0', project_name: 'Fixture',
-        project_profile: { name: 'hmos-app' }, architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }));
+        project_profile: { name: 'hmos-app' }, architecture: oneLayer() }));
       clearFrameworkConfigCache();
       const module = 'src/module';
       const generated = module + '/BuildProfile.ets';
@@ -2488,7 +2488,7 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     const toolIds: string[] = [];
     const round = await verifierRound(['{}', select, verdict([oldStep, wrongText, wrongJson, input]), '{}', select, verdict([newScreen, newStep])], true, {
       'framework.config.json': JSON.stringify({ schema_version: '1.0', project_name: 'Screen proof', project_profile: { name: 'generic' },
-        architecture: { outer_layers: [{ id: 'src', can_depend_on: [], intra_layer_deps: 'dag' }] } }),
+        architecture: oneLayer() }),
       [product]: 'export const version = 1;\n',
     }, {
       promises: { items: [expected], sourceText: '完成记录操作后显示结果。' },
