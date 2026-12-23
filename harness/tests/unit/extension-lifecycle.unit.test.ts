@@ -18,9 +18,10 @@ import { prepareDesignExtensions } from '../../scripts/utils/design-extension-pr
 import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING,
   resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
+import { formatExtensionInspection, inspectInstanceExtensions, type ExtensionInspection } from '../../scripts/utils/extension-inspect';
 import { inspectExtensionRequest, recordExtensionManagementWrites } from '../../scripts/utils/extension-requests';
 import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, readSessionWriteWindows, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
-import { readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge, onlyExtensionVerifierKnowledgeDrift, type ExtensionVerifierKnowledge } from '../../scripts/utils/extension-runtime';
+import { preparePhaseExtensionInputs, readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge, onlyExtensionVerifierKnowledgeDrift, type ExtensionVerifierKnowledge } from '../../scripts/utils/extension-runtime';
 import { publishExtensionVerifierRequest } from '../../scripts/utils/extension-author-issuance';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
@@ -101,6 +102,26 @@ function cli(projectRoot: string, ...words: string[]) {
   const child = runCli(projectRoot, ...words);
   assert.equal(child.status, 0, child.stderr);
   return JSON.parse(child.stdout);
+}
+
+/** Every file and directory with its bytes and change time, so a file created and removed again also shows. */
+function projectFiles(projectRoot: string): Record<string, string> {
+  const found: Record<string, string> = {};
+  const visit = (file: string): void => {
+    const stat = fs.lstatSync(file);
+    found[path.relative(projectRoot, file)] = `${stat.mtimeMs} ${stat.isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : ''}`;
+    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) visit(path.join(file, name));
+  };
+  visit(projectRoot);
+  return found;
+}
+
+function inspectReadonly(projectRoot: string, ...words: string[]): ExtensionInspection {
+  const before = projectFiles(projectRoot);
+  const { cleaned, inspection } = cli(projectRoot, 'inspect', ...words, '--readonly');
+  assert.deepEqual(projectFiles(projectRoot), before, 'a read-only query leaves the project as it was');
+  assert.deepEqual(cleaned, []);
+  return inspection;
 }
 
 function publishedBindings(projectRoot: string) {
@@ -663,10 +684,12 @@ export const cases = [
         report: { phase: signed.phase, status: 'passed', details: `[旧说明](${old}) · [其他任务](${unrelated}) · [本次作者交回](${encodedPath})` },
       });
 
+      const before = projectFiles(project);
       assert.deepEqual(inspectExtensionRequest(project, signed.path, 'ux').results, [{
         ability: 'ux', binding: 'fill', status: 'generated', evidence: 'author-report',
         reportedArtifacts: ['from-linked-report.ux.yaml'], reportPath: linked,
       }]);
+      assert.deepEqual(projectFiles(project), before, 'inspect --readonly --request reads the signed originals only');
       write(path.join(project, linked), report('modified-after-acceptance.ux.yaml'));
       const changed = inspectExtensionRequest(project, signed.path, 'ux');
       assert.deepEqual(changed.results, []);
@@ -1587,6 +1610,223 @@ export const cases = [
       assert(removed.retained.some(item => item.path === `${plugin}/data.dat`));
       assert.equal(fs.readFileSync(hostEdited, 'utf8'), 'host text edit\r\n');
       assert.equal(fs.readFileSync(data, 'utf8'), bytes);
+    }),
+  },
+  {
+    name: '只读检视保留已取消登记插件的本地残留并拒绝用于其他操作，普通检视仍按原规则清理',
+    run: () => inProject((project, _source, root) => {
+      git(project, 'init', '-q');
+      write(path.join(root, 'manifest.yaml'), 'schema_version: "2.0"\nkind: host\nplugins: {}\n');
+      write(path.join(root, '.gitignore'), ['# BEGIN AgentMaison extension management', '/.manifest.lock*', '/.manifest-upgrades/',
+        '# plugin: retired', '/retired/cache', '# END AgentMaison extension management', ''].join('\n'));
+      const residual = path.join(root, 'retired/cache/sample.txt');
+      write(residual, 'local only\n');
+      const { extensionRoot, manifest, installations, findings, manifestErrors } = inspectReadonly(project);
+      assert.deepEqual({ extensionRoot, manifest, installations, findings, manifestErrors },
+        { extensionRoot: 'doc/extensions', manifest: 'doc/extensions/manifest.yaml', installations: [], findings: [], manifestErrors: [] });
+      const before = projectFiles(project);
+      for (const action of ['verify', 'materialize']) {
+        const refused = runCli(project, action, '--readonly');
+        assert.equal(refused.status, 1, action);
+        assert.match(refused.stderr, /参数与用法不匹配/);
+      }
+      assert.deepEqual(projectFiles(project), before);
+      assert.deepEqual(cli(project, 'inspect').cleaned, [{ plugin: 'retired', path: 'doc/extensions/retired', state: 'removed' }]);
+      assert(!fs.existsSync(path.join(root, 'retired')));
+    }),
+  },
+  {
+    name: '只读检视区分启用、单条停用、整包停用及桥缺失和改写，结果与普通检视逐字段相同',
+    run: () => inProject((project, source) => {
+      git(project, 'init', '-q');
+      state(project, 'install', { source });
+      const other = path.join(path.dirname(project), 'other');
+      write(path.join(other, 'SKILL.md'), '---\nname: other\n---\n# Other\n');
+      cli(project, 'install', other);
+      cli(project, 'disable', 'ux', 'fill');
+      const facts = (...words: string[]) => {
+        const inspection = inspectReadonly(project, ...words);
+        const plain = inspectInstanceExtensions(project, frameworkRoot, { ability: words[0] });
+        assert.deepEqual(inspection, JSON.parse(JSON.stringify(plain)));
+        return {
+          installations: Object.fromEntries(inspection.installations.map(item => [item.ability, item.state])),
+          bindings: Object.fromEntries(inspection.rows.filter(row => row.bindingId).map(row => [row.bindingId, row.state])),
+          bridges: Object.fromEntries(inspection.rows.filter(row => row.type === 'bridge').map(row => [row.source, row.status])),
+          findings: inspection.findings.map(item => item.code).sort(),
+        };
+      };
+      const [skill, command] = ['.agents/skills/ux/SKILL.md', '.claude/commands/ux.md'];
+      const otherBridges = { '.agents/skills/other/SKILL.md': 'present', '.claude/commands/other.md': 'present' };
+      assert.deepEqual(facts(), { installations: { ux: 'enabled', other: 'enabled' }, bindings: { read: 'scheduled', fill: 'available' },
+        bridges: { [skill]: 'present', [command]: 'present', ...otherBridges }, findings: [] });
+      fs.unlinkSync(path.join(project, skill));
+      fs.appendFileSync(path.join(project, command), 'host edit\n');
+      assert.deepEqual(facts('ux'), { installations: { ux: 'enabled' }, bindings: { read: 'scheduled', fill: 'available' },
+        bridges: { [skill]: 'missing', [command]: 'drifted' }, findings: ['extension_bridge_drifted', 'extension_bridge_missing'] });
+      fs.unlinkSync(path.join(project, command));
+      cli(project, 'disable', 'ux');
+      assert.deepEqual(facts(), { installations: { ux: 'installed', other: 'enabled' }, bindings: { read: 'available', fill: 'available' },
+        bridges: otherBridges, findings: [] });
+    }),
+  },
+  {
+    name: '只读检视不启动自定义就绪程序，未核实状态不报就绪、失败或已调度',
+    run: () => inProject((project, source, root) => {
+      git(project, 'init', '-q');
+      cli(project, 'install', source);
+      // A readiness program may write where no project snapshot can see it.
+      const log = path.join(path.dirname(project), 'probe.log');
+      const probe = path.join(path.dirname(project), 'probe');
+      write(path.join(probe, 'manifest.yaml'), YAML.stringify({
+        schema_version: '2.0', kind: 'plugin', name: 'probe', version: '1.0.0',
+        provides: {
+          mcp_actions: { fetch: { tool: 'host.fetch', required: false, produces: ['doc/fetched.json'], usage: 'fetch' } },
+          capabilities: { 'coding.compile': { provider: 'provider.mjs', severity: 'MAJOR' } },
+          phase_rules_overlays: { review: 'overlay.yaml' },
+          skill_assets: { 'business-ut': { sample_flow_dir: 'templates' } },
+        },
+        bindings: {
+          guide: { at, kind: 'knowledge', ref: 'guide.md', enabled_by_default: true },
+          fetch: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'action', ref: 'fetch', enabled_by_default: true },
+          later: { at, kind: 'knowledge', ref: 'guide.md', enabled_by_default: false },
+        },
+        activation: { steps: [{ id: 'make', scope: 'local', cwd: '.', run: ['node', 'make.cjs'], outputs: ['generated'], ready: { check: ['node', 'check.cjs'] } }] },
+      }));
+      for (const [file, text] of Object.entries({ 'guide.md': '# guide\n', 'provider.mjs': '', 'overlay.yaml': 'checks: []\n', 'templates/flow.md': 'flow\n',
+        'make.cjs': "require('fs').mkdirSync('generated', { recursive: true });\n",
+        'check.cjs': `require('fs').appendFileSync(${JSON.stringify(log)}, 'run\\n');\n` })) write(path.join(probe, file), text);
+      assert.equal(state(project, 'install', { ability: 'probe', source: probe }).outcomes[0].state, 'enabled');
+      const runs = () => fs.readFileSync(log, 'utf8').trim().split('\n').length;
+      const contributions = ['capability', 'mcp_action', 'phase_rules_overlay', 'skill_asset'];
+      const facts = (inspection: ExtensionInspection) => {
+        const { state: installed, activation } = inspection.installations.find(item => item.ability === 'probe')!;
+        return { installed, activation: activation!.status, steps: activation!.steps.map(step => step.status), failure: activation!.failure,
+          bindings: Object.fromEntries(inspection.rows.filter(row => row.bindingId && row.ability === 'probe').map(row => [row.bindingId, row.state])),
+          contributions: contributions.map(type => inspection.rows.find(row => row.type === type)?.state) };
+      };
+      const started = runs();
+      const unverified = inspectReadonly(project);
+      assert.equal(runs(), started, 'the readiness program did not start');
+      assert.deepEqual(facts(unverified), { installed: 'unverified', activation: 'unverified', steps: ['unverified'], failure: undefined,
+        bindings: { guide: 'unverified', fetch: 'unverified', later: 'available' }, contributions: contributions.map(() => 'unverified') });
+      assert.deepEqual(unverified.findings, []);
+      assert.equal(unverified.rows.find(row => row.type === 'mcp_action')!.timing, 'phase binding 槽位');
+      assert.match(unverified.rows.find(row => row.bindingId === 'guide')!.status, /^未核实：/);
+      assert.match(formatExtensionInspection(unverified), /probe 1\.0\.0：已启用，就绪未核实/);
+      // What can be read without running anything stays definite.
+      assert.equal(unverified.installations.find(item => item.ability === 'ux')!.state, 'enabled');
+      assert.deepEqual(unverified.rows.filter(row => row.bindingId && row.ability === 'ux').map(row => row.state), ['scheduled', 'scheduled']);
+      const only = inspectReadonly(project, 'probe');
+      assert.deepEqual(only.installations, unverified.installations.filter(item => item.ability === 'probe'));
+      assert.deepEqual(only.rows, unverified.rows.filter(row => row.ability === 'probe'));
+
+      const plain = cli(project, 'inspect').inspection;
+      assert.equal(runs(), started + 1, 'ordinary inspection still runs the declared check once');
+      assert.deepEqual(facts(plain), { installed: 'enabled', activation: 'enabled', steps: ['ready'], failure: undefined,
+        bindings: { guide: 'scheduled', fetch: 'scheduled', later: 'available' }, contributions: contributions.map(() => 'scheduled') });
+      assert(!JSON.stringify(plain).includes('unverified'));
+
+      fs.rmdirSync(path.join(root, 'probe/generated'));
+      const missing = facts(inspectReadonly(project));
+      assert.equal(runs(), started + 1);
+      assert.deepEqual([missing.installed, missing.activation, missing.steps], ['failed', 'failed', ['pending']]);
+      assert.match(missing.failure!, /缺少有效产物/);
+      assert.deepEqual(missing.bindings, { guide: 'available', fetch: 'available', later: 'available' });
+      assert.deepEqual(missing.contributions, contributions.map(() => 'available'));
+    }),
+  },
+  {
+    name: '不同插件的同名动作各按自己的绑定报告，全量与指定插件检视一致',
+    run: () => inProject(project => {
+      git(project, 'init', '-q');
+      const plugin = (name: string, activation: object) => {
+        const dir = path.join(path.dirname(project), name);
+        write(path.join(dir, 'manifest.yaml'), YAML.stringify({
+          schema_version: '2.0', kind: 'plugin', name, version: '1.0.0',
+          provides: { mcp_actions: { fetch: { tool: `${name}.fetch`, required: false, produces: [`doc/${name}.json`], usage: 'fetch' } } },
+          bindings: { fetch: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'action', ref: 'fetch', enabled_by_default: true } },
+          ...activation,
+        }));
+        write(path.join(dir, 'make.cjs'), "require('fs').mkdirSync('generated', { recursive: true });\n");
+        write(path.join(dir, 'check.cjs'), '');
+        assert.equal(state(project, 'install', { ability: name, source: dir }).outcomes[0].state, 'enabled');
+      };
+      plugin('alpha', { activation: { steps: [{ id: 'make', scope: 'local', cwd: '.', run: ['node', 'make.cjs'], outputs: ['generated'], ready: { check: ['node', 'check.cjs'] } }] } });
+      plugin('beta', {});
+      state(project, 'disable', { ability: 'beta', binding: 'fetch' });
+      const actions = (readonly: boolean) => {
+        const all = inspectInstanceExtensions(project, frameworkRoot, { readonly });
+        for (const ability of ['alpha', 'beta']) {
+          assert.deepEqual(inspectInstanceExtensions(project, frameworkRoot, { readonly, ability }).rows,
+            all.rows.filter(row => row.ability === ability), `${ability} readonly=${readonly}`);
+        }
+        return Object.fromEntries(all.rows.filter(row => row.type === 'mcp_action').map(row => [row.ability, [row.state, row.timing]]));
+      };
+      const idle = ['available', 'extension skill 自身流程'];
+      assert.deepEqual(actions(true), { alpha: ['unverified', 'phase binding 槽位'], beta: idle });
+      assert.deepEqual(actions(false), { alpha: ['scheduled', 'phase binding 槽位'], beta: idle });
+      fs.rmdirSync(path.join(project, 'doc/extensions/alpha/generated'));
+      for (const readonly of [true, false]) assert.deepEqual(actions(readonly), { alpha: idle, beta: idle });
+    }),
+  },
+  {
+    name: '准备步骤确定失败的插件不报已调度资源，与真实阶段投递一致',
+    run: () => inProject((project, _source, root) => {
+      git(project, 'init', '-q');
+      const pack = path.join(path.dirname(project), 'pack');
+      write(path.join(pack, 'manifest.yaml'), YAML.stringify({
+        schema_version: '2.0', kind: 'plugin', name: 'pack', version: '1.0.0',
+        provides: {
+          capabilities: { 'review.scan': { provider: 'provider.mjs', severity: 'MAJOR' } },
+          phase_rules_overlays: { review: 'overlay.yaml' },
+          skill_assets: { 'business-ut': { sample_flow_dir: 'templates' } },
+        },
+        bindings: { guide: { at, kind: 'knowledge', ref: 'guide.md', enabled_by_default: true } },
+        activation: { steps: [{ id: 'share', scope: 'repo', cwd: '.', run: ['node', 'share.cjs'], undo: ['node', 'undo.cjs'],
+          outputs: ['shared.json'], ready: { version_file: 'shared.json' } }] },
+      }));
+      for (const [file, text] of Object.entries({ 'guide.md': '# guide\n', 'provider.mjs': '', 'overlay.yaml': 'checks: []\n', 'templates/flow.md': 'flow\n',
+        'share.cjs': "require('fs').writeFileSync('shared.json', JSON.stringify({ plugin_version: process.env.MAISON_EXTENSION_VERSION }));\n",
+        'undo.cjs': "require('fs').rmSync('shared.json', { force: true });\n" })) write(path.join(pack, file), text);
+      assert.equal(state(project, 'install', { ability: 'pack', source: pack }).outcomes[0].state, 'enabled');
+      const delivered = () => {
+        const bundle = preparePhaseExtensionInputs(project, frameworkRoot, ['review', 'ut'], 'check');
+        return { capability: Object.keys(bundle.extensionCapabilities), phase_rules_overlay: Object.keys(bundle.phaseRuleOverlayPaths),
+          skill_asset: Object.keys(bundle.skillAssetAbsPaths), unavailable: bundle.errors.filter(error => error.code === 'plugin_unavailable').length };
+      };
+      const reported = (inspection: ExtensionInspection) => ({ installed: inspection.installations[0].state,
+        rows: Object.fromEntries(inspection.rows.map(row => [row.type, row.state])) });
+      const every = (value: string) => ({ knowledge: value, capability: value, phase_rules_overlay: value, skill_asset: value });
+      assert.deepEqual(reported(inspectReadonly(project)), { installed: 'enabled', rows: every('scheduled') });
+      assert.deepEqual(delivered(), { capability: ['review.scan'], phase_rules_overlay: ['review'], skill_asset: ['business-ut'], unavailable: 0 });
+
+      write(path.join(root, 'pack/shared.json'), '{"plugin_version":"0.9.0"}');
+      const failed = inspectReadonly(project);
+      assert.deepEqual(reported(failed), { installed: 'failed', rows: every('available') });
+      assert.deepEqual(failed.findings.map(item => item.code), ['extension_activation_readiness']);
+      assert.deepEqual(reported(inspectInstanceExtensions(project, frameworkRoot)), reported(failed));
+      assert.deepEqual(delivered(), { capability: [], phase_rules_overlay: [], skill_asset: [], unavailable: 1 });
+    }),
+  },
+  {
+    name: '只读检视保留停用插件的失效动作锁且不误报占用，普通检视照旧删除',
+    run: () => inProject((project, source, root) => {
+      state(project, 'install', { source });
+      state(project, 'disable');
+      const lock = (pid: number, id: string) => {
+        const file = path.join(root, `.manifest.lock.action.ux.fill.${id}`), now = new Date().toISOString();
+        write(file, JSON.stringify({ ownerId: id, pid, hostname: os.hostname(), started_at: now, updated_at: now }));
+        return file;
+      };
+      const ended = lock(spawnSync(process.execPath, ['-e', '']).pid, '00000000-0000-4000-8000-000000000001');
+      const [idle] = inspectReadonly(project).installations;
+      assert.deepEqual([idle.state, idle.pendingCleanup], ['installed', undefined]);
+      const held = lock(process.pid, '00000000-0000-4000-8000-000000000002');
+      const [busy] = inspectReadonly(project).installations;
+      assert.deepEqual([busy.state, busy.pendingCleanup?.requestIds],
+        ['pending_cleanup', ['action:ux.fill.00000000-0000-4000-8000-000000000002']]);
+      assert.equal(inspectInstanceExtensions(project, frameworkRoot).installations[0].state, 'pending_cleanup');
+      assert.deepEqual([fs.existsSync(ended), fs.existsSync(held)], [false, true]);
     }),
   },
 ];
