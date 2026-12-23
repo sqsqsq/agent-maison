@@ -8,8 +8,14 @@ Define the acceptance gates that MUST pass when AgentMaison publishable content
 
 ### Requirement: Source repository uses one complete test gate
 
-Development acceptance, candidate build and formal release SHALL use the source
-repository root `npm test` without selection. It MUST typecheck once, discover
+Candidate build and formal release SHALL use the source repository root
+`npm test` without selection. Development SHALL have one accepted full run when
+the whole task is first handed over, or rely on the run inside the candidate
+build when the task includes one. Work in progress and narrow changes after that
+run use filtered runs of the affected suites. Another full run follows a fix for
+a regression that a full run exposed, a change to shared contracts, runtime,
+build or test infrastructure that those suites do not cover, or a change whose
+reach is unclear. A full run MUST typecheck once, discover
 every valid unit, profile, fixture and root tool test, and execute every
 registered case in one global worker budget. A parent watchdog MUST enforce
 30,000 ms for each case, including its preparation and cleanup. A full run MUST
@@ -20,6 +26,18 @@ fail at 30 minutes if work remains.
 - **THEN** it SHALL match registered and completed identities by name and count
 - **AND** loading and worker errors, missing, duplicate, skipped, failed or timed-out cases SHALL preclude a passing report
 - **AND** a passing report requires equal start and end input snapshots
+
+#### Scenario: Cases time out in a development run
+- **WHEN** cases time out in a full run
+- **THEN** every unfinished case, missing result and suite error put down to the timeouts SHALL belong to a suite where a case timed out
+- **AND** for development acceptance each of those suites MAY be rerun in full, on the same tested content and under the same limits, when nothing indicates that the change slowed them down
+- **AND** a case that still times out alone, or times out again within the same task, SHALL be investigated before hand-over, and a slowdown caused by the change SHALL be fixed
+- **AND** any other failure SHALL be handled on its own, and the full report SHALL stay failed and MUST NOT serve as candidate or release evidence
+
+#### Scenario: Only development records change during a run
+- **WHEN** the only tested inputs that change during a full run are plans or records under `.cursor/`
+- **THEN** for development acceptance that change is covered by `check-plan-version` and filtered runs of every suite that reads a changed file
+- **AND** any other failure SHALL be handled on its own, and the full report SHALL stay failed and MUST NOT serve as candidate or release evidence
 
 #### Scenario: Filter selects suites for local diagnosis
 - **WHEN** `npm test -- --filter <suite-name>` runs
