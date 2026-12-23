@@ -23,7 +23,7 @@ import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { workUnitExecutionInputs } from '../../scripts/utils/goal-phase-executor';
-import { workUnitMayWritePath } from '../../scripts/utils/repair-responsibility';
+import { workUnitMayWritePath, workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import { adapterModelBinding, launchModelPin } from '../../scripts/utils/adapter-model';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { initialDesignRequestOptions, prepareInitialDesignRun, projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
@@ -248,7 +248,8 @@ const developmentRequests = [
 export async function withManagedCompact(requirement: string, behavior: (fixture: {
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
-}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true } = {}) {
+}) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true | ((root: string) => void);
+  draft?: boolean; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute && !delivery.claude ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : adapter === 'codeagent' ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -274,7 +275,8 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       write(root, 'framework.local.json', JSON.stringify({ schema_version: '1.0', toolchain: { devEcoStudio: { installPath: ide, hvigorBin: path.join(root, driver) } } }));
       write(root, 'build-profile.json5', JSON.stringify({ app: { products: [{ name: 'default' }] }, modules: [{ name: 'src', srcPath: './src' }] }));
     }
-    if (delivery.scopedSource) {
+    if (typeof delivery.scopedSource === 'function') delivery.scopedSource(root);
+    else if (delivery.scopedSource) {
       write(root, 'src/value.js', 'exports.value = 0;\n');
       write(root, 'build-profile.json5', JSON.stringify({ app: { products: [{ name: 'fixture' }] }, modules: [{ name: 'fixture', srcPath: './src' }] }));
     }
@@ -336,7 +338,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       assert.equal(original.intake?.design_intent, undefined);
       assert(original.publicationSourceRefs?.every(file => !fs.existsSync(path.join(root, file))), '无插件 Goal 不另落业务原话副本');
     }
-    if (!delivery.trivial) {
+    if (!delivery.trivial && !delivery.draft) {
       writeCompactDesign(root, original, blueprintId, delivery.compactAcceptanceLayer);
       prepareCanonicalBlueprintSource(root, blueprintId, { requestIntake: original.intake,
         requestSourceItems: original.currentScopeItems, requestExternalSource: external }, { requestFile: original.requestFile });
@@ -2752,6 +2754,48 @@ const cases = [
         assert.match(String(end?.error), /找不到锚点 "面板只放在左侧"/u);
       } finally { __testing_setInvokeAgent(null); }
     }, { designOnly: true, execute: true }) },
+  ...[false, true].map(draft => ({
+    name: draft ? '真实原请求模块 Scope 更正后，设计作者不能在限定模块外新增文件' : '真实原请求模块 Scope 笔误更正后原 Goal 能重派给作者',
+    run: () => {
+      const scope = (fields: string) => `\n\n## Scope\n\`\`\`yaml\n${fields}\nrationale: 本次范围\n\`\`\`\n`;
+      const pay = 'packages/pay/src/main/ets/Pay.ets', card = 'packages/card/src/main/ets/Card.ets';
+      const initial = draft ? 'out_of_scope_modules: [Pay]' : 'in_scope_modules: [Payy]\nout_of_scope_modules: []';
+      return withManagedCompact('完成设计和开发。跳过编译。跳过单测。明确排除真机。' + scope(initial), async ({ root, manifest, run, events }) => {
+        const runDir = path.resolve(root, manifest.report_dir);
+        if (!draft) {
+          const first = await run();
+          assert.equal(first.type, 'goal_session_result', JSON.stringify(first));
+          assert.match(JSON.stringify(first), /Payy.*未找到/u);
+        }
+        const native = path.join(root, '.claude-fixture', 'projects', 'test', `${sessionId}.jsonl`);
+        const origin = JSON.parse(fs.readFileSync(native, 'utf8'));
+        const corrected = { ...origin, uuid: 'correct-module-scope', timestamp: '2026-11-11T12:01:00Z', message: {
+          role: 'user', content: `更正原请求 ${origin.uuid} 的 Scope。` + scope('in_scope_modules: [Pay]\nout_of_scope_modules: []') } };
+        fs.appendFileSync(native, JSON.stringify(corrected) + '\n');
+        let next = await run({ sessionRef: `${native}#${corrected.uuid}` });
+        if (next.type === 'phase_execute_request') {
+          const phase = readSessionExecution(runDir, (next.request as { path: string }).path)?.request.context.phase;
+          if (phase === DESIGN_COMPARISON_PHASE || phase === REQUEST_EXPECTATIONS_PHASE) next = await run();
+        }
+        const accepted = readInitialDesignSource(root, frameworkRoot, manifest)?.intake?.user_messages?.find(message => message.id === corrected.uuid);
+        assert.equal(accepted?.text, corrected.message.content);
+        assert(events().some(event => event.type === 'run_start' && event.user_control?.user?.id === corrected.uuid
+          && event.user_control.user.text === corrected.message.content), 'the original Goal accepted the exact native correction');
+        assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
+        const issued = readSessionExecution(runDir, (next.request as { path: string }).path)!.request;
+        assert.equal(issued.context.phase, draft ? 'initial-design-author' : 'work-unit-author');
+        if (draft) {
+          assert(!issued.write_boundary!.excludedWritePaths?.includes('packages/pay'));
+          assert.equal(workUnitWriteDisposition(issued.write_boundary!, 'packages/card/src/main/ets/New.ets', undefined, true), 'denied');
+        } else assert.equal(workUnitWriteDisposition(issued.write_boundary!, pay), 'allowed');
+        assert.equal(workUnitWriteDisposition(issued.write_boundary!, card), 'denied');
+      }, { draft, scopedSource: root => {
+        write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'Scope fixture', project_profile: { name: 'hmos-app' } }));
+        write(root, 'build-profile.json5', JSON.stringify({ app: { products: [{ name: 'default' }] }, modules: [{ name: 'Pay', srcPath: './packages/pay' }, { name: 'Card', srcPath: './packages/card' }] }));
+        write(root, pay, 'export const pay = 1;\n'); write(root, card, 'export const card = 1;\n');
+      } });
+    },
+  })),
   { name: 'negative paths in a native request leave other product files writable and positive only paths still limit the author', run: async () => {
     for (const limited of [false, true]) await withManagedCompact(`完成设计和开发。不要改 src/value.js。${limited ? '只改 src/title.ts。' : ''}`,
       async ({ root, manifest, run }) => {
