@@ -14,7 +14,7 @@
 
 **可独立分发的可选实例扩展（不进主包）**：仓根 `extensions/<插件ID>/` 按提供方插件组织，与宿主的 `doc/extensions/<插件ID>/` 同形。每个包的清单和资源一起发布，完整 Skill 子目录也可单独分发。宿主以 `/extension install` 选装。
 
-**下游开发包（官方的另一份产物）**：`framework-devkit-<semver>.zip`，从已提交的开发输入正向选取，选材 SSOT 是 [`scripts/pack-devkit.mjs`](scripts/pack-devkit.mjs)，用法见 [`DEVKIT.md`](DEVKIT.md)。两者的说明和身份清单不进消费者包。
+**下游开发包（官方的另一份产物）**：`framework-devkit-<semver>.zip`，从已提交的开发输入正向选取，选材 SSOT 是 [`scripts/pack-devkit.mjs`](scripts/pack-devkit.mjs)。用法见包内 `devkit/DEVKIT.md`，打包素材是 [`scripts/devkit-guide.md`](scripts/devkit-guide.md)。手册和 DevKit 身份清单不进消费者包。
 
 **开发工具（不进发布件）**：`.cursor/` `.claude/` `.codex/` `openspec/`、根 `scripts/`、`AGENTS.md`、`RELEASE-NOTES-v*.md`、`.gitignore`、`.npmignore`
 

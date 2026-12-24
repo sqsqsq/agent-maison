@@ -171,7 +171,7 @@ push. A question about versions or impact SHALL NOT count as permission to run o
 - **WHEN** the repository holds at most those initial files
 - **THEN** the import SHALL NOT initialize it again and SHALL commit only `devkit/`, with other staged and unstaged changes left as they were
 
-> **Enforced by:** `DEVKIT.md`, `scripts/tests/devkit.unit.mjs`
+> **Enforced by:** `scripts/devkit-guide.md`, `scripts/tests/devkit.unit.mjs`
 
 ### Requirement: A downstream replaces its upstream baseline as a whole
 
@@ -208,4 +208,4 @@ colleague's clone.
 - **THEN** the upgrade SHALL find the import in that history and check official files against it
 - **AND** a shallow clone MUST be refused with the command that completes it
 
-> **Enforced by:** `DEVKIT.md`, `scripts/release-build.mjs`, `scripts/tests/devkit.unit.mjs`, `scripts/tests/release-build.unit.mjs`
+> **Enforced by:** `scripts/devkit-guide.md`, `scripts/release-build.mjs`, `scripts/tests/devkit.unit.mjs`, `scripts/tests/release-build.unit.mjs`
