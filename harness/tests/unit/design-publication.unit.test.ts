@@ -2685,6 +2685,69 @@ const cases = [
       }
     }, { trivial: true, execute: true, ...(archive ? { archive: true, intent: { archive_before_construction: true } } : {}) });
   } })),
+  { name: '外部单等待解除后，DSH 短答后的本批七项判断可沿原请求和受管续办触发成文', run: async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-source-answer-')));
+    const home = root + '-dsh';
+    const oldHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = home;
+    try {
+      fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
+      const source = path.join(root, 'provider');
+      fs.cpSync(path.join(frameworkRoot, 'extensions', pluginId), source, { recursive: true });
+      const rule = path.join(source, 'rules/story-policy.md');
+      const policy = path.join(source, 'scripts/story-policy.mjs');
+      fs.writeFileSync(policy, fs.readFileSync(policy, 'utf8').replace('if (source) {', 'if (source && source.locator !== "DEMO-42") {'));
+      const context = { projectRoot: root, frameworkRoot };
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...context, source }));
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...context, ability: pluginId, binding: 'story-policy' }));
+      const file = path.join(home, 'sessions/project/session-answer/session.v4.jsonl.zstd');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const append = (row: object) => fs.appendFileSync(file, (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')));
+      append({ type: 'session', version: 4, id: 'session-answer', cwd: root, isSeeded: false, delegationDepth: 0 });
+      let seq = 0;
+      const message = (role: 'user' | 'assistant', id: string, text: string) => {
+        const body = { id, role, content: [{ type: 'text', text }] };
+        append({ type: role + '/message', seq: seq++, time: Date.now(), data: role === 'user'
+          ? { ...body, source: { kind: 'user' } } : { message: body } });
+      };
+      const requirement = '请开发 DEMO-42 支付需求。';
+      message('user', 'u1', requirement);
+      const input = { ...context, feature: blueprintId, sessionRef: file + '#u1' };
+      const controls = 'doc/design-story-example-simulator/controls.json';
+      write(root, controls, '{"read_credential":false}');
+      const waiting = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: 'u1', source: { locator }, publication: 'unspecified' } });
+      assert(waiting?.externalSource?.waiting && !waiting.externalSource.materialization);
+      message('assistant', 'menu', '材料盘点已完成。\n1. 补充材料\n2. 使用现有材料');
+      message('user', 'u2', '本单的材料就这些。');
+      write(root, controls, '{}');
+      const ready = await prepareDesignDeliverySource(input);
+      assert(ready?.externalSource?.materialization && !ready.originGap);
+      const request = { ...context, blueprintId, requestFile: relative(root, ready.requestFile) };
+      const decision = () => JSON.parse(fs.readFileSync(path.join(ready.reportDir, 'publication.json'), 'utf8')).decision;
+      const judgment = (ref: string) => 'Q1=是，Q2=是，Q3=否，依赖结果=否，跨部件=否，预期明确=是，做法唯一=否。依据：' + ref + '。';
+      assert.equal(ready.intake?.policy.selected, 'unknown');
+      assert.equal(decision().mode, 'none');
+      message('assistant', 'other', judgment(relative(root, rule)));
+      assert.equal(prepareDesignRequest({ ...request, readonly: true }).intake?.policy.selected, 'unknown');
+      const goal = { ...input, adapter: 'deepseek-harness', runId: 'source-answer', runMode: 'attended' as const };
+      const { manifest } = prepareGoalModeRun({ ...goal, requirement, externalRequest: ready });
+      assert(isInitialDesignManifest(manifest));
+      message('assistant', 'judgment', judgment(ready.externalSource.materialization));
+      const original = readInitialDesignSource(root, frameworkRoot, manifest);
+      assert.equal(original?.intake?.policy.selected, 'medium');
+      assert.deepEqual(original?.intake?.user_messages?.map(user => user.id), ['u1']);
+      assert.equal(original?.intake?.design_intent?.publication, 'unspecified');
+      for (let turn = 0; turn < 2; turn++) {
+        await withRuntimeTest({ root }, () => runGoalModeSessionStep(goal));
+        assert.equal(decision().mode, 'local');
+        assert.equal(decision().rule.required, true);
+      }
+    } finally {
+      if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  } },
   { name: '无显式意图的本地微型通过异步原入口选规则，局部稿不要求归档绑定', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-rule-trivial-')));
     const oldHome = process.env.CLAUDE_CONFIG_DIR;

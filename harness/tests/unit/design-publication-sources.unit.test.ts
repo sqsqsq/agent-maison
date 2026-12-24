@@ -121,6 +121,48 @@ export default async (input) => {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: '外部单按本批可读出处识别短答后的调研，旧批和其他请求不能替代本批', run: () => withFixture(async root => {
+      install(root, source => {
+        const simulator = path.join(source, 'scripts/simulator.mjs');
+        fs.writeFileSync(simulator, fs.readFileSync(simulator, 'utf8').replace("'DEMO-43'].includes", "'DEMO-43', 'DEMO-44'].includes"));
+        fs.copyFileSync(path.join(source, 'fixtures/DEMO-43.md'), path.join(source, 'fixtures/DEMO-44.md'));
+      });
+      const f = await prepare(root, '请开发 DEMO-43。', true, 'unspecified');
+      const sessionRef = f.prepared.intake!.session_ref;
+      const file = sessionRef.split('#')[0];
+      const append = (role: 'user' | 'assistant', uuid: string, content: string) => fs.appendFileSync(file,
+        JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: role, uuid, message: { role, content } }) + '\n');
+      const judgment = (ref: string) => 'Q1=是；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=否。依据：' + ref + '。';
+      const old = f.prepared.externalSource!.materialization!;
+      append('user', 'answer', '2');
+      append('assistant', 'partial', 'Q1=是。依据：' + old);
+      assert.equal(f.current().intake?.policy.selected, 'unknown');
+      append('assistant', 'original', judgment(old));
+      const same = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: name, sessionRef });
+      assert.equal(same?.intake?.policy.selected, 'medium');
+      assert.equal(f.current().intake?.policy.selected, 'medium');
+      const sealed = () => prepareDesignRequest({ ...f.request, readonly: true, publicationReviewScope: { omittedRelated: false, sourceGaps: [] } });
+      append('assistant', 'merge', judgment(old).replace('Q1=是', 'Q1=否').replace('Q2=否', 'Q2=否，已核依赖'));
+      await f.refresh();
+      assert.equal(sealed().intake?.policy.selected, 'medium', '独审可重验逐项合并的判断');
+      append('assistant', 'late', judgment(old).replace('跨部件=否', '跨部件=是'));
+      assert.equal(sealed().intake?.policy.selected, 'medium');
+      fs.appendFileSync(path.join(root, old), '\n');
+      assert.equal(f.current().intake?.policy.selected, 'unknown');
+      const latest = await f.refresh();
+      assert(latest.externalSource?.materialization && !latest.originGap);
+      assert.notEqual(latest.externalSource.materialization, old);
+      assert.equal(latest.intake?.policy.selected, 'unknown');
+      append('user', 'supplement', '已放入，另外补了一份接口文档。');
+      append('assistant', 'new', judgment(latest.sourceRefs[0]));
+      assert.equal(f.current().intake?.policy.selected, 'medium', '材料答复里的“另外”不切断本批调研');
+      append('user', 'independent', '请开发 DEMO-44。');
+      const other = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: 'another-ticket',
+        sessionRef: file + '#independent', designIntent: { user_id: 'independent', source: { locator: 'DEMO-44' }, publication: 'unspecified' } });
+      assert(other?.externalSource?.materialization);
+      append('assistant', 'unrelated', judgment(other.sourceRefs[0]).replace('Q1=是', 'Q1=否').replace('依赖结果=否', '依赖结果=否，依赖说明见 ' + latest.sourceRefs[0]));
+      assert.equal(f.current().intake?.policy.selected, 'medium', '另一单引用本单材料不能改写本单');
+    }) },
     { name: 'Publication reference roles reuse explicit image discovery without neighboring, output or modification files', run: () => withFixture(async root => {
       for (const file of [reference, 'doc/req/b.png', 'src/assets/ref.png']) write(root, file, 'image bytes');
       const paths = (text: string, explicit_targets: string[] = []) => publicationReferenceCandidates(root, [{ text }],

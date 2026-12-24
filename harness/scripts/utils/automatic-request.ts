@@ -23,7 +23,7 @@ import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
 import { parseUserDeadlineAt } from './goal-manifest';
 import { resolveDesignExtensionBindings } from './design-extension-action';
-import { acquireExternalDesignSource, checkDesignSourceTransport, parseSourceInteraction, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource, type SourceInteractionInput } from './design-source-acquisition';
+import { acquireExternalDesignSource, checkDesignSourceTransport, currentSourceReferences, parseSourceInteraction, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource, type SourceInteractionInput } from './design-source-acquisition';
 import { publicationReferenceCandidates, type PublicationReferenceCandidate } from './publication-originals';
 
 /** Project original request obligations from the same acceptance and current product impact. */
@@ -391,6 +391,24 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
   return prepareDesignRequestInternal(options);
 }
 
+export function readDesignIntake(options: Parameters<typeof readRequestIntake>[0], requestFile?: string, source?: ExternalDesignSource,
+  blueprintId = options.previous?.design_intent?.blueprint_id) {
+  let material: ReturnType<typeof verifyExternalDesignSource> | undefined;
+  let gap: string | undefined;
+  if (!requestFile || !source || !blueprintId) return { intake: readRequestIntake(options) };
+  const intake = readRequestIntake({ ...options, currentSources: intent => {
+    try {
+      material = verifyExternalDesignSource({ ...options, blueprintId, requestFile, reportDir: path.dirname(requestFile),
+        intake: { design_intent: intent } }, source);
+      return currentSourceReferences(source, material);
+    } catch (error) {
+      gap = (error as Error).message;
+      return undefined;
+    }
+  } });
+  return { intake: applyExternalJudgments(intake, source, material), material, gap };
+}
+
 function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: AcceptedDesignIntent): PreparedDesignRequest {
   const root = fs.realpathSync(options.projectRoot);
   if (options.publicationReviewScope && !options.readonly) throw new Error('已受理独审范围仅可用于原请求只读查询。');
@@ -410,11 +428,18 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   const sessionRef = options.sessionRef ?? (previous?.intake_context as RequestIntake | undefined)?.session_ref;
   const location = origin && !sessionRef ? {} : resolveRequestSessionReference(sessionRef, root);
   let intake: RequestIntake | undefined, originGap = location.gap;
+  let externalSource = options.externalSource ?? readExternalDesignSource(previous?.external_source);
+  let checked: ReturnType<typeof readDesignIntake> | undefined;
+  const readIntake = (file: string | undefined, sessionRef: string, retained?: RequestIntake) => {
+    checked = readDesignIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef,
+      explicitTargets: options.targets ?? retained?.explicit_targets ?? (!retained ? (previous?.targets as { files?: string[] } | undefined)?.files : undefined),
+      previous: retained, relatedUserAllowed: origin?.relatedUserAllowed, publicationReviewScope: options.publicationReviewScope },
+      file, externalSource, options.blueprintId);
+    return checked.intake;
+  };
   if (location.sessionRef) try {
-    intake = readonlyIntake?.session_ref === location.sessionRef ? readonlyIntake : readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: location.sessionRef,
-      explicitTargets: options.targets ?? (previous?.intake_context as RequestIntake | undefined)?.explicit_targets ?? (!previous?.intake_context ? (previous?.targets as { files?: string[] } | undefined)?.files : undefined),
-      previous: previous?.intake_context as RequestIntake | undefined, relatedUserAllowed: origin?.relatedUserAllowed,
-      publicationReviewScope: options.publicationReviewScope });
+    intake = readonlyIntake?.session_ref === location.sessionRef ? readonlyIntake
+      : readIntake(existingFile, location.sessionRef, previous?.intake_context as RequestIntake | undefined);
   } catch (error) { originGap = String(error); }
   const fallbackId = crypto.createHash('sha256').update(options.blueprintId).digest('hex').slice(0, 16);
   const requestedDir = options.reportDir ?? (existingFile ? path.relative(root, path.dirname(existingFile)) : `doc/reports/request/${origin ? 'goal-' + crypto.createHash('sha256').update(origin.reference).digest('hex').slice(0, 16) : intake ? intakeIdentity(intake) : 'unverified-' + fallbackId}/component-design`);
@@ -424,11 +449,10 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     previous = JSON.parse(fs.readFileSync(requestFile, 'utf8')) as Record<string, unknown>;
     if (previous.phase !== 'component-design') throw new Error('design request path belongs to another subject');
     const retained = previous.intake_context as RequestIntake | undefined;
+    externalSource = options.externalSource ?? readExternalDesignSource(previous.external_source);
     if (retained && !intake) throw new Error('existing design request origin cannot be replaced by an unverified request');
     if (intake && retained) {
-      intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: intake.session_ref,
-        explicitTargets: options.targets ?? retained.explicit_targets,
-         previous: retained, relatedUserAllowed: origin?.relatedUserAllowed, publicationReviewScope: options.publicationReviewScope });
+      intake = readIntake(requestFile, intake.session_ref, retained);
     }
   }
   if (!origin && typeof previous?.origin_request === 'string') origin = readDesignGoalOrigin(root, previous.origin_request);
@@ -442,7 +466,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   const retained = previous?.intake_context as RequestIntake | undefined;
   const retainedIntentUnverified = Boolean(retained?.design_intent && !intake);
   if (retainedIntentUnverified) options = { ...options, readonly: true };
-  if (intake?.policy.selected === 'unknown' && previous?.blueprint && retained?.policy.blueprint === 'compact'
+  if (!externalSource && intake?.policy.selected === 'unknown' && previous?.blueprint && retained?.policy.blueprint === 'compact'
     && !Object.values(intake.facts).some(fact => fact.value === 'unknown' && fact.sources.length)
     && retained.session_id === intake.session_id && retained.user.id === intake.user.id) {
     intake = { ...intake, policy: { ...intake.policy, selected: 'small', blueprint: 'compact' } };
@@ -452,17 +476,18 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   if (retainedIntentUnverified) sourceGaps.push(`已受理意图的原生用户原件暂不可核，保留原请求：${originGap ?? '原话不可用'}`);
   const nativeUsers = intake ? intake.user_messages ?? [intake.user] : [];
   const nativeSourceName = (message: RequestIntake['user']) => `user-${crypto.createHash('sha256').update(message.id + '\n' + message.text).digest('hex').slice(0, 24)}.txt`;
-  const externalSource = options.externalSource ?? readExternalDesignSource(previous?.external_source);
   const canonicalBlueprint = componentBlueprintPath(root, options.blueprintId);
   const designTargetPath = path.relative(root, canonicalBlueprint).replace(/\\/g, '/');
   if (intake?.design_intent && intake.design_intent.blueprint_id !== options.blueprintId
     || externalSource && previous?.design_target && previous.design_target !== designTargetPath) {
     throw new Error('本次取材已绑定其它蓝图，须用原请求的蓝图地址');
   }
-  let verifiedExternal: ReturnType<typeof verifyExternalDesignSource> | undefined;
   let publicationMaterialGap: string | undefined;
   const externalContext = { projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId, requestFile, reportDir, intake };
-  if (externalSource) try {
+  const reuse = !accepted && reportDir === path.dirname(requestFile) && (checked?.material || checked?.gap);
+  let verifiedExternal = reuse ? checked?.material : undefined;
+  if (reuse && checked?.gap) sourceGaps.push(checked.gap);
+  else if (externalSource && !verifiedExternal) try {
     verifiedExternal = verifyExternalDesignSource(externalContext, externalSource);
   } catch (error) { sourceGaps.push((error as Error).message); }
   if (externalSource && verifiedExternal) try {
@@ -470,12 +495,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   } catch (error) {
     publicationMaterialGap = [(error as Error).message, externalSource.waiting?.reason, externalSource.waiting?.unlock_condition].filter(Boolean).join('；');
   }
-  if (intake && verifiedExternal && !intake.control.fixed && !hasCurrentSourceJudgments(intake, externalSource!, verifiedExternal)) {
-    const { resolveDeliveryPolicy } = require('./execution-scope') as typeof import('./execution-scope');
-    const facts = Object.fromEntries(Object.keys(intake.facts).map(key => [key,
-      { value: 'unknown', reason: '需沿当前取材批次核实', sources: [] }])) as unknown as RequestIntake['facts'];
-    intake = { ...intake, facts, policy: resolveDeliveryPolicy(facts) };
-  }
+  if (intake && externalSource && !reuse) intake = applyExternalJudgments(intake, externalSource, verifiedExternal);
   const declared = options.requirementSources ?? previous?.requirement_sources as string[] | undefined
     ?? (origin ? origin.manifest.requirement_source_files?.length ? origin.manifest.requirement_source_files
       : externalSource ? undefined : [origin.reference + '#requirement'] : undefined);
@@ -589,11 +609,18 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
       replacedSourceItems: replacedMaterializationItems(externalContext, externalSource!) } : {}) };
 }
 
-function hasCurrentSourceJudgments(intake: RequestIntake, source: ExternalDesignSource, material: NonNullable<ReturnType<typeof verifyExternalDesignSource>>): boolean {
-  const references = new Set([source.materialization, ...material.materialSources, ...material.items.map(item => item.source_ref.split('#', 1)[0])]);
-  const judgments = Object.values(intake.facts);
-  return judgments.every(fact => !fact.reason.endsWith('尚无带来源的调研判断'))
-    && judgments.some(fact => fact.sources.some((file: string) => references.has(file)));
+function applyExternalJudgments(intake: RequestIntake, source: ExternalDesignSource, material?: ReturnType<typeof verifyExternalDesignSource>): RequestIntake {
+  if (intake.control.fixed) return intake;
+  if (material) {
+    const { references } = currentSourceReferences(source, material);
+    const judgments = Object.values(intake.facts);
+    if (judgments.every(fact => !fact.reason.endsWith('尚无带来源的调研判断'))
+      && judgments.some(fact => fact.sources.some((file: string) => references.has(file)))) return intake;
+  }
+  const { resolveDeliveryPolicy } = require('./execution-scope') as typeof import('./execution-scope');
+  const facts = Object.fromEntries(Object.keys(intake.facts).map(key => [key,
+    { value: 'unknown', reason: '需沿当前取材批次核实', sources: [] }])) as unknown as RequestIntake['facts'];
+  return { ...intake, facts, policy: resolveDeliveryPolicy(facts) };
 }
 function isInsideReport(root: string, file: string): boolean { const relative = path.relative(root, file); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 
