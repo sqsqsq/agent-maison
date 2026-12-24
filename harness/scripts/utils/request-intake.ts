@@ -453,6 +453,7 @@ export interface PublicationReviewReadScope {
 
 export function readRequestIntake(options: { projectRoot: string; frameworkRoot: string; sessionRef?: string; explicitTargets?: string[]; previous?: RequestIntake;
   relatedUserAllowed?: (session: { id: string; file: string }, user: NativeMessage) => boolean;
+  currentSources?: (intent: AcceptedDesignIntent) => ReturnType<typeof import('./design-source-acquisition').currentSourceReferences> | undefined;
   publicationReviewScope?: PublicationReviewReadScope }): RequestIntake {
   const root = fs.realpathSync(options.projectRoot);
   if (options.publicationReviewScope && (!options.previous?.session_ref || !options.previous.user)) throw new Error('本单尚无可核的已受理原生用户定位。');
@@ -533,15 +534,23 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   }
   const belongs = (record: NativeMessage | NativeTool | NativeAssociation): boolean => relatedUsers.has(record.origin?.store === 'opencode'
     ? record.origin.parentId ?? ('id' in record ? record.id : '') : allUsers.filter(user => !user.answer && user.line <= record.line).at(-1)?.id ?? '');
-  const messages = session.messages.filter(message => message.line >= origin.line && belongs(message));
+  const accepted = options.previous?.design_intent;
+  let designIntent = accepted && readAcceptedDesignIntent(root, session, origin, accepted);
+  const currentSources = designIntent?.source && options.currentSources?.(designIntent);
   const tools = session.tools.filter(tool => tool.line >= origin.line && belongs(tool));
   const facts = {} as DeliveryFacts;
   const factKeys = Object.keys(labels) as Array<keyof DeliveryFacts>;
   for (const key of factKeys) facts[key] = { value: 'unknown', reason: `${labels[key]}尚无带来源的调研判断`, sources: [] };
   const factLabel = new RegExp(`(${Object.values(labels).join('|')})\\s*[=:：]\\s*(是|否|未知|true|false|unknown)`, 'gi');
-  for (const message of messages.filter(message => message.role === 'assistant')) {
+  for (const message of session.messages) {
+    if (message.role !== 'assistant' || message.line < origin.line) continue;
     const matches = [...message.text.matchAll(factLabel)];
     if (!matches.length) continue;
+    // A complete public judgment can identify the request by its verified batch.
+    // Keep the intervening user's message and tools under the ordinary ownership rules.
+    const associated = belongs(message);
+    if (!associated && (!currentSources || matches.length < factKeys.length || message.origin?.store === 'opencode')) continue;
+    const judgments: Array<[keyof DeliveryFacts, DeliveryFacts[keyof DeliveryFacts]]> = [];
     // A cited path in a judgment belongs to that judgment. A shared basis before
     // the labels or introduced explicitly after them can support the other labels.
     const last = matches.at(-1)!;
@@ -561,10 +570,26 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
       }
       const raw = match[2].toLowerCase();
       const value = !sources.length || raw === '未知' || raw === 'unknown' ? 'unknown' : raw === '是' || raw === 'true';
+      judgments.push([key, { value, reason: line.trim(), sources }]);
+    }
+    if (!associated) {
+      const cited = judgments.flatMap(([, fact]) => fact.sources);
+      if (new Set(judgments.map(([key]) => key)).size !== factKeys.length
+        || judgments.some(([, fact]) => !fact.sources.length)
+        || !cited.some(file => currentSources!.references.has(file)) || cited.some(currentSources!.otherBatch)) continue;
+    }
+    for (const [key, judgment] of judgments) {
+      // A sealed result can combine facts from several messages. Recheck only the accepted items.
+      if (!associated && (options.relatedUserAllowed || options.publicationReviewScope)) {
+        const retained = options.previous?.facts?.[key];
+        if (retained?.value !== judgment.value || retained.reason !== judgment.reason
+          || JSON.stringify(retained.sources) !== JSON.stringify(judgment.sources)) continue;
+      }
+      const { value, sources } = judgment;
       const previous = facts[key];
       if (previous.value !== 'unknown' && previous.value !== value && value !== 'unknown'
         && !sources.some(file => !previous.sources.includes(file)) && !/(?:纠正|更正|原(?:判断|事实).{0,8}(?:错误|有误))/.test(message.text)) continue;
-      facts[key] = { value, reason: line.trim(), sources };
+      facts[key] = judgment;
     }
   }
   const boundary = { origin_user_id: origin.id, explanation: '已定位原始真实用户请求及其明确指向的补充', source_line: origin.line };
@@ -611,8 +636,6 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   ];
   const { unresolved: attribution_unknown, disclosures, gaps } = control.full_diff_attribution
     ? compareFullAttribution(root, options.frameworkRoot, origin, tools, targets) : { unresolved: [], disclosures: undefined, gaps: [] };
-  const accepted = options.previous?.design_intent;
-  let designIntent = accepted && readAcceptedDesignIntent(root, session, origin, accepted);
   if (designIntent?.publication === 'archive') {
     const grant = designIntent.archive_evidence ?? designIntent.evidence;
     const granted = session.messages.find(message => message.id === grant.user_id && !message.answer);

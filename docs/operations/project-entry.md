@@ -27,7 +27,9 @@
 
 原生引用优先用当前客户端交给前门的准确 `session_ref`，或用已有原请求回显的引用。也可同一会话调用 `goal-runner --dry-run --feature <蓝图ID> --requirement <本次原请求>` 读取返回的 `materials.session_ref`。`user_id` 取该引用最后一个 `#` 之后的值。补充或更正独立核当前真实用户引用。PowerShell 7 可在 `framework/harness` 用 `node -r ts-node/register scripts/check-component-blueprint.ts` 调同一入口，`--design-intent` 传由 `ConvertTo-Json -Compress` 生成的单个字符串参数。
 
-取材完成后读 `source_refs` 和 `material_sources`，在同一原生对话按本批材料、用户补充和工程事实公开七项及出处，再继续同一个 request 或 Goal。仅供业务稿查阅的来源由适用的 `publication_sources` 提供，保留其实际文件和内容身份。工程来源缺失与出版原件的 `publication_gap` 按各自实际依赖续办。用户明确说用该单做设计即已确认用途，保留上游 `unspecified`，仅澄清仍会改变范围或交付的缺口。复核已有请求读取已绑定的原件，本地需求沿原来源路径。
+取材完成后读 `source_refs` 和 `material_sources`，在同一原生对话按本批材料、用户补充和工程事实公开七项及出处，再继续同一个 request 或 Goal。用户简短确认材料后无需重复单号或消息标识。在 DSH、Claude 等按前序用户消息关联的会话中，主会话可在一条可见助手消息中给出完整七项、理由和可读依据，至少一项引用本单已核的当前物化清单、工程条目或辅助材料。续办时据此识别调研判断。混用多个外部批次时需明确关联原请求。OpenCode 仍按原生父消息归属。用户补充、工具归属和外写授权仍按各自原有依据核实。
+
+仅供业务稿查阅的来源由适用的 `publication_sources` 提供，保留其实际文件和内容身份。工程来源缺失与出版原件的 `publication_gap` 按各自实际依赖续办。用户明确说用该单做设计即已确认用途，保留上游 `unspecified`，仅澄清仍会改变范围或交付的缺口。复核已有请求读取已绑定的原件，本地需求沿原来源路径。
 
 ### 本单 Story 交付决定
 

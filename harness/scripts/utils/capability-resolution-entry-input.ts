@@ -120,14 +120,17 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   if (options.publicationReviewScope && !design) throw new Error('本单独审只读范围仅用于原 component-design 请求。');
   const originalDesign = design && typeof raw.origin_request === 'string'
     ? (require('./automatic-request') as typeof import('./automatic-request')).readDesignGoalOrigin(root, raw.origin_request) : undefined;
+  if (!design && raw.external_source !== undefined) throw new Error('external_source belongs to the original component design request');
+  const externalSource = raw.external_source === undefined ? undefined
+    : (require('./design-source-acquisition') as typeof import('./design-source-acquisition')).readExternalDesignSource(raw.external_source);
   if (raw.intake_context !== undefined) {
     submitted = object(raw.intake_context, 'intake_context') as unknown as import('./request-intake').RequestIntake;
     if (options.publicationReviewScope && (typeof submitted.session_ref !== 'string' || !submitted.session_ref.trim())) throw new Error('本单原生用户定位不可核实。');
-    const { readRequestIntake } = require('./request-intake') as typeof import('./request-intake');
+    const { readDesignIntake } = require('./automatic-request') as typeof import('./automatic-request');
     try {
-      intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
+      intake = readDesignIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
         explicitTargets: submitted.explicit_targets, previous: submitted, relatedUserAllowed: originalDesign?.relatedUserAllowed,
-        publicationReviewScope: options.publicationReviewScope });
+        publicationReviewScope: options.publicationReviewScope }, requestFile, externalSource, originalDesign?.manifest.feature).intake;
     } catch (error) {
       if (!/ENOENT|暂不可读|没有可读原件定位|不在已配置客户端的原生存储内|项目身份|定位的真实 user/i.test(String(error))) throw error;
       originGap = `原生用户原件暂不可用：${String(error)}`;
@@ -135,9 +138,6 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   }
   if (!design && raw.user_deadline_at !== undefined) throw new Error('user_deadline_at belongs to the original component design request');
   const userDeadlineAt = parseUserDeadlineAt(raw.user_deadline_at);
-  if (!design && raw.external_source !== undefined) throw new Error('external_source belongs to the original component design request');
-  const externalSource = raw.external_source === undefined ? undefined
-    : (require('./design-source-acquisition') as typeof import('./design-source-acquisition')).readExternalDesignSource(raw.external_source);
   if (raw.design_target !== undefined) {
     if (!design || typeof raw.design_target !== 'string') throw new Error('design_target requires a project-relative component design path');
     realRequestPath(root, raw.design_target, 'design_target');

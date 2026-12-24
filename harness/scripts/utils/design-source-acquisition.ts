@@ -34,10 +34,11 @@ interface SourceContext {
   blueprintId: string;
   requestFile: string;
   reportDir: string;
-  intake?: RequestIntake;
+  intake?: Pick<RequestIntake, 'design_intent'>;
 }
 
 const pluginId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const externalSourceDir = 'external-source';
 const sha256 = /^[0-9a-f]{64}$/;
 const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -75,7 +76,7 @@ function componentId(context: SourceContext): string {
 }
 
 function sourceDirectory(context: SourceContext, source: ExternalDesignSelection): string {
-  const expected = path.join(context.reportDir, 'external-source', digest(JSON.stringify([source.plugin_id, source.locator])).slice(0, 24));
+  const expected = path.join(context.reportDir, externalSourceDir, digest(JSON.stringify([source.plugin_id, source.locator])).slice(0, 24));
   const directory = realProjectPath(context.projectRoot, relative(context.projectRoot, expected), '本次取材目录');
   if (path.relative(expected, directory)) throw new Error('本次取材目录不得转向其它工作空间');
   return directory;
@@ -156,7 +157,7 @@ function materializationItems(context: SourceContext, reference: ExternalDesignS
   if (!present(prior?.path) || !present(prior.sha256) || !sha256.test(prior.sha256)) return [];
   try {
     const root = context.projectRoot;
-    const base = path.join(context.reportDir, 'external-source');
+    const base = path.join(context.reportDir, externalSourceDir);
     const file = materialFile(root, base, prior.path, '本单上次物化清单');
     const [providerDir, batch, ...rest] = path.relative(base, file).split(path.sep);
     if (!/^[a-f0-9]{24}$/.test(providerDir) || !batch.startsWith('batch-') || rest.length !== 1) return [];
@@ -208,6 +209,15 @@ export function verifyExternalDesignSource(context: SourceContext, source: Exter
     throw new Error('已受理的取材清单或辅助材料已变，准备来源后重验');
   }
   return material;
+}
+
+export function currentSourceReferences(source: ExternalDesignSource, material: ReturnType<typeof verifyExternalDesignSource>) {
+  const batch = path.posix.dirname(source.materialization!);
+  const references = new Set([source.materialization!, ...material.materialSources, ...material.items.map(item => item.source_ref.split('#', 1)[0])]);
+  return {
+    references,
+    otherBatch: (file: string) => file.split('/').includes(externalSourceDir) && !file.startsWith(batch + '/'),
+  };
 }
 
 function publicationMaterials(root: string, directory: string, refs: unknown, engineering: Set<string>): PublicationOriginalIdentity[] {
