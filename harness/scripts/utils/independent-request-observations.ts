@@ -9,7 +9,7 @@ import { collectBlueprintReviewInputs } from './blueprint-review-inputs';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
 import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
-import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
+import { isContinuationOnly, nativeUserDigest, namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
 import { externalEngineeringImageAllowed } from './design-source-acquisition';
 import type { VerifiedScopeUserControlSource } from './execution-scope';
 import type { InitialDesignGoalManifest } from './goal-manifest';
@@ -46,6 +46,7 @@ export interface RequestSource {
   missing?: true;
   /** A verified user follow-up associated with the same original request. */
   continuation?: true;
+  answer?: NonNullable<RequestIntake['user_messages']>[number]['answer'];
 }
 
 const sourceBinding = (source: RequestSource): string => stableStringify([source.source_ref, source.sha256]);
@@ -80,9 +81,7 @@ function nativeFile(ref: string): string {
 
 function containsRequestSupplement(text: string, intake: RequestIntake): boolean {
   const message = text.trim();
-  const action = message.split(intake.user.id).join('').replace(/[。！!\s]+$/u, '').trim();
-  // A transport request adds no business source. This only recognizes a whole-message continuation, never a clause in a ruling.
-  return message !== intake.user.text.trim() && !/^(?:请\s*)?(?:(?:继续|接着|恢复|重试|补跑)\s*(?:原(?:请求|任务|运行|run)|本(?:次|轮)?(?:请求|任务)|当前(?:请求|任务)|做|跑|执行|推进|验收|交付|施工)?|(?:please\s+)?(?:continue|resume)(?:\s+(?:the\s+)?(?:original|current)?\s*(?:request|task|run))?)$/iu.test(action);
+  return message !== intake.user.text.trim() && !isContinuationOnly(message, intake.user.id);
 }
 
 export function isRelatedUserContinuation(intake: RequestIntake | undefined, source: VerifiedScopeUserControlSource): boolean {
@@ -480,9 +479,13 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
       if (control.user && !control.fixed && !control.excluded?.length && !control.included?.length
         && nativeFile(control.session_ref) === nativeFile(intake.session_ref)) related.set(control.user.id, control.user.text);
     }
-    for (const [id, text] of related) if (id !== intake.user.id && containsRequestSupplement(text, intake)) addText(nativeRef(id), text, true);
+    for (const [id, text] of related) {
+      const answer = intake.user_messages?.find(message => message.id === id)?.answer;
+      if (answer) sources.set(nativeRef(id), { source_ref: nativeRef(id), text, sha256: nativeUserDigest({ answer, text }), continuation: true, answer });
+      else if (id !== intake.user.id && containsRequestSupplement(text, intake)) addText(nativeRef(id), text, true);
+    }
   }
-  const userText = [...sources.values()].map(source => source.text).filter(Boolean).join('\n');
+  const userText = [...sources.values()].filter(source => !source.answer).map(source => source.text).filter(Boolean).join('\n');
   const namedPaths = namedRequestPaths(projectRoot, userText);
   const named = new Set([...namedPaths].filter(([, item]) => item.role !== 'excluded').map(([ref]) => ref));
   const namedText: string[] = [];

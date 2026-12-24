@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import * as crypto from 'crypto';
-import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake, type PublicationReviewReadScope } from './request-intake';
+import { nativeUserDigest, acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake, type PublicationReviewReadScope } from './request-intake';
 import { compareRequestContent, deriveContentImpact, type RequestComparison } from './content-impact';
 import { designRequestOwner, namedStepReportDir, standaloneReportDir } from './standalone-report-dir';
 import { realProjectPath } from './project-relative-path';
@@ -67,7 +67,7 @@ function deliveredUserFilter(root: string, manifest: InitialDesignGoalManifest, 
   return (session, user) => {
     if (controls.some(control => control.session_ref === `${session.file}#${user.id}` && control.user?.text === user.text)) return true;
     bindings ??= signedBindings();
-    const sha = 'sha256:' + crypto.createHash('sha256').update(user.text).digest('hex');
+    const sha = nativeUserDigest(user);
     return bindings.has(stableStringify([`native:${session.id}#${user.id}`, sha]));
   };
 }
@@ -430,7 +430,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   // Publication may need a genuine supplemental business decision even when the
   // normal design source projector excludes a publication-control correction.
   // Use the same immutable user material, without changing design traceability.
-  const publicationUsers = [...nativeUsers];
+  const publicationUsers = nativeUsers.filter(user => !user.answer);
   const evidence = intake?.design_intent?.evidence;
   if (evidence && !publicationUsers.some(user => user.id === evidence.user_id)) {
     publicationUsers.push({ id: evidence.user_id, text: evidence.quote, line: 0 });

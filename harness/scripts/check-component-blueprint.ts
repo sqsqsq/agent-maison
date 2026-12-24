@@ -227,7 +227,7 @@ function assertBlueprintSourceOwner(projectRoot: string, blueprintId: string, fi
   if (binding || managedOwner) return binding;
   const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
   if (sameRequest && (request?.design_target === relative || (intake.user_messages ?? [intake.user]).some(message =>
-    message.text.replace(/\\/g, '/').includes(relative)))) return undefined;
+    !message.answer && message.text.replace(/\\/g, '/').includes(relative)))) return undefined;
   return deny('缺少原 request 绑定、明确授权的设计路径或受管设计地址。');
 }
 

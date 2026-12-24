@@ -1501,11 +1501,11 @@ export interface StaleSignedSuspect {
 }
 
 export function detectStaleSignedSuspect(signedPath: string): StaleSignedSuspect {
-  const SIGNED_SUFFIX = '-signed.hap';
+  const SIGNED_SUFFIX = signedPath.endsWith('.hsp') ? '-signed.hsp' : '-signed.hap';
   if (!signedPath.endsWith(SIGNED_SUFFIX)) {
     return { staleSuspect: false, unsignedPath: null, signedPath, status: 'unknown', note: '缺少配对验证依据：signed 文件名不符合配对约定' };
   }
-  const unsignedPath = `${signedPath.slice(0, -SIGNED_SUFFIX.length)}-unsigned.hap`;
+  const unsignedPath = signedPath.replace(/-signed\.(hap|hsp)$/, '-unsigned.$1');
   if (!fs.existsSync(unsignedPath)) {
     return { staleSuspect: false, unsignedPath, signedPath, status: 'unknown', note: `缺少配对验证依据：${unsignedPath}` };
   }
@@ -1535,7 +1535,7 @@ export function detectStaleSignedSuspect(signedPath: string): StaleSignedSuspect
 }
 
 /** framework.config > toolchain.hvigor.coding 与默认值合并（不抛） */
-function loadResolvedCodingConfig(projectRoot: string): {
+export function loadResolvedCodingConfig(projectRoot: string): {
   driver: NonNullable<HvigorCodingConfig['driver']>;
   mode: 'module' | 'project';
   task: string;
@@ -2038,7 +2038,7 @@ export function runHvigorBuild(
     const artifact = module ? discoverOhosTestArtifacts(opts.projectRoot, module.srcPath, opts.moduleName, product) : null;
     const sha = artifact?.artifactValidation?.status === 'valid' ? computeHapSha256Full(artifact.signedPath) : null;
     result.buildInvocation = { module: opts.moduleName, target: 'ohosTest', task, product, buildMode: 'test' };
-    result.builtHap = isHvigorBuildSuccessful(result) && artifact?.signedPath && sha ? { path: artifact.signedPath, sha256: sha } : null;
+    result.builtHap = isHvigorBuildSuccessful(result) && !result.signSkipped && !result.signingConfigMissing && artifact?.signedPath && sha ? { path: artifact.signedPath, sha256: sha } : null;
     return result;
   }
 
@@ -2153,11 +2153,13 @@ export function runHvigorAssembleApp(
     forceNoDaemon?: boolean;
     daemon?: boolean;
     freezeDimensions?: boolean;
+    /** Only the standard device packaging command passes an explicit module list. */
+    deviceModules?: readonly string[];
     /** 自定义日志基名（默认 hvigor-build.log） */
     logBasename?: string;
   },
 ): HvigorRunResult {
-  const { task, extraArgs, product, buildMode, forceNoDaemon, daemon, freezeDimensions, logBasename, ...rest } = opts;
+  const { task, extraArgs, product, buildMode, forceNoDaemon, daemon, freezeDimensions, logBasename, deviceModules, ...rest } = opts;
   if (rest.skipEnvVar && process.env[rest.skipEnvVar]) {
     return {
       executed: false,
@@ -2177,6 +2179,7 @@ export function runHvigorAssembleApp(
     daemon,
     freezeDimensions,
   });
+  if (deviceModules?.length) hvigorArgs.splice(-1, 0, '-p', 'module=' + deviceModules.join(','));
   const resolved = resolveCodingHvigorSpawnPlan(opts.projectRoot, hvigorArgs);
   if ('toolMissing' in resolved) {
     return {
@@ -2391,6 +2394,7 @@ export function runHvigorTest(
      */
     prebuild?: HvigorRunResult;
     sourceInstall?: OnDeviceUtOptions['sourceInstall'];
+    companions?: OnDeviceUtOptions['companions'];
   },
 ): HvigorRunResult {
   const t0 = Date.now();
@@ -2474,6 +2478,7 @@ export function runHvigorTest(
     reportDir: opts.reportDir,
     testClasses: opts.testClasses,
     sourceInstall: opts.sourceInstall,
+    companions: opts.companions,
     phase: opts.phase,
     srcModuleName: opts.moduleName,
     srcPath: opts.moduleSrcPath,

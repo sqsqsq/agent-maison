@@ -1090,7 +1090,8 @@ function waitingToolCause(projectRoot: string, tool: WorkUnitToolObservation): W
   } catch { /* The signed tool return can still explain why it didn't execute. */ }
   const gaps = checks.filter(check => isBlockingCheck(check) || isRequiredCheckGap(check));
   const check = gaps.find(item => item.id === 'request_execution_inputs_changed') ?? gaps[0];
-  const detail = check?.id === 'request_execution_inputs_changed' ? '执行期间输入绑定发生变化，需对当前候选补证。'
+  const detail = check?.id === 'request_execution_inputs_changed' && check.details.startsWith('test/source bytes changed during execution')
+    ? '执行期间输入绑定发生变化，需对当前候选补证。'
     : check?.details.split(/\r?\n/, 1)[0].replace(/; inspect .+$/, '')
     ?? tool.detail.split('；原件 ', 1)[0];
   const action = check && resolveBlockerActionability({ id: check.id, classification: check.failure_kind,

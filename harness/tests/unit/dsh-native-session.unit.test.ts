@@ -137,6 +137,66 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>, s: ReturnT
       assert.equal(dsh.decodeDshSession(fs.readFileSync(s.file), true), complete, 'only completed frames may contribute a new message');
     }
   } },
+  { name: 'DSH 压缩保留原执行，逐题受理真实答复且不授予操作权限', run(f, s) {
+    s.user('human-1', '开发一个列表页，支持排序。');
+    const input = { questions: [
+      { id: 'scope', question: '列表规则只适用于首页，还是全部场景？', options: [{ label: '首页' }, { label: '所有场景' }] },
+      { id: 'detail', question: '列表规则如何显示？' },
+      { id: 'other', question: '其他' },
+    ] };
+    const output = JSON.stringify({ answers: [{ id: 'scope', selected: ['所有场景'] },
+      { id: 'detail', selected: [], custom: '确认，适用于所有场景' }, { id: 'other', selected: [] }] });
+    const { result } = s.tool('ask_user_question', input, output);
+    const prune = (old: any) => {
+      s.add('compaction/prune', { shadowedSeqs: [old.seq], shadowedRange: { start: old.seq, end: old.seq } });
+      return s.add('tool/result', { ...old.data, message: { ...old.data.message, content: [{ type: 'text', text: '摘要' }] } },
+        { sourceEventSeqs: [old.seq], surfaceOp: { op: 'replace', startSeq: old.seq, endSeq: old.seq } });
+    };
+    const replacement = prune(prune(result));
+    s.tool('read', input, output);
+    s.tool('ask_user_question', input, output, undefined, true);
+    s.tool('ask_user_question', input, JSON.stringify({ answers: [{ id: 'scope', selected: ['错误选项'] }] }));
+    s.flush();
+    const session = native.readNativeSession(s.file, f.root);
+    assert.equal(session.tools.length, 4);
+    assert.equal(session.tools[0].output, output);
+    assert.equal(session.associations.length, 0);
+    const intake = readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, sessionRef: s.file });
+    assert.deepEqual(intake.user_messages?.map(m => m.text), ['开发一个列表页，支持排序。', '所有场景', '确认，适用于所有场景']);
+    assert.deepEqual(readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, previous: intake }).user_messages, intake.user_messages);
+    s.assistant('有一点想核对。\n列表规则只适用于首页，还是全部场景？');
+    s.user('decision', '确认，适用于所有场景');
+    s.flush();
+    assert.equal(readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, previous: intake }).user_messages?.at(-1)?.id, 'decision');
+    s.assistant('列表规则只适用于首页，还是全部场景？');
+    s.user('separate', '这是另一个新任务，给设置页加个菜单。');
+    s.flush();
+    assert.equal(readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, previous: intake }).user_messages?.at(-1)?.id, 'decision');
+    const bad = prune(replacement);
+    bad.data.message = { ...bad.data.message, toolCallId: 'other' };
+    s.flush();
+    assert.equal(native.readNativeSession(s.file, f.root).associations.length, 1);
+  } },
+  { name: 'DSH 同单延续、多题及业务答复只可收紧授权', run(f, s) {
+    s.user('req', '开发一个列表页，支持排序。');
+    s.assistant('只适用于首页？还是全部场景？\n请选择（回复编号）：\n1. 首页\n2. 全部场景');
+    s.user('business', '不区分，统一处理');
+    s.user('continuation', '继续');
+    s.assistant('请选择（回复编号）：\n1. 默认\n2. 自定义');
+    s.user('choice', '2');
+    s.tool('ask_user_question', { questions: [{ id: 'scope', question: '范围' }, { id: 'unrelated', question: '另一项' }] },
+      JSON.stringify({ answers: [{ id: 'scope', selected: [], custom: '本次不要真机。不要修改 src/value.js。' },
+        { id: 'unrelated', selected: [], custom: '恢复真机。只修改 src/test.js。' }] }));
+    s.tool('edit', { file_path: 'src/value.js' }, 'failed', undefined, true);
+    s.flush();
+    const intake = readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, sessionRef: s.file + '#req' });
+    assert.equal(intake.user_messages?.[1].id, 'business');
+    assert.equal(intake.user_messages?.[2].id, 'choice');
+    assert(intake.control.excluded.includes('testing'));
+    assert.equal(intake.source_results?.length, 1);
+    const { requestWritePaths } = require('../../scripts/utils/request-intake');
+    assert.deepEqual([...requestWritePaths(f.root, intake.user_messages)], [['src/value.js', 'excluded']]);
+  } },
   { name: 'DSH corrupt middle frames cannot silently select an older user before a later valid user frame', run(f, s) {
     s.user('old-human', '旧请求，不应在损坏原件中被当作当前请求。');
     s.add('request/header', { header: { config: { provider: 'native-route', model: 'native/model' } } });

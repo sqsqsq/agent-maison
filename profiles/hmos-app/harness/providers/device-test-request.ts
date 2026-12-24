@@ -13,7 +13,11 @@ import { applyFrozenDeviceEnv, applyPhaseEntryDeviceGate, selectDeviceExecutionT
 import { dispatchDeviceTestInstall } from '../../../../harness/capability-registry';
 import type { DeviceTestInstallResult } from './device-test-install';
 import { loadAppBundleName, resolveExecutionDeviceIdentity } from '../hdc-runner';
-import { computeHapSha256Full, installedHapDigest, probeInstalledHaps, readHapModuleIdentity } from '../build-fingerprint';
+import { computeHapSha256Full, installedHapDigest, probeInstalledHaps, readHapModuleIdentity, matchInstalled, readDeviceType, declaredTestModules } from '../build-fingerprint';
+import { collectDeployment, deploymentModules, selectDeployment } from '../deployment';
+import { runDeviceTestAppBuild } from './device-test-build';
+import { stableStringify } from '../../../../harness/scripts/utils/evidence-bytes';
+import { orderedArtifacts } from '../../../../harness/scripts/utils/request-execution-inputs';
 import { resolveHylyreToolConfig } from '../../../../harness/config';
 import { findSameInvocationFailure, decideReuse, startExecutionKeyRun, writeExecutionKeyRecord, freezeRunArtifacts, restoreFrozenRunArtifacts, sha256Text, computeExecutionKey, type ExecutionKeyInputs } from '../execution-key';
 import { CheckExecutionError, executeCheck } from '../../../../harness/scripts/utils/check-execution';
@@ -52,49 +56,68 @@ function caseSegments(steps: Array<Record<string, unknown>>, actionStep?: number
     { dir: '', steps: steps.slice(offset), offset }];
 }
 
-function reject(details: string, failure_kind?: string, logFile?: string): never {
+function reject(details: string, failure_kind?: string, logFile?: string, obstacle?: import('../../../../harness/scripts/utils/work-unit-tools').ToolObstacle): never {
   throw new CheckExecutionError({ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: failure_kind ? 'SKIP' : 'FAIL', description: '专项设备测试未满足执行条件', details,
     ...(logFile ? { affected_files: [logFile] } : {}),
+    ...(obstacle ? { structured: { obstacle } } : {}),
     ...(failure_kind ? { failure_kind, blocking_class: failure_kind === 'framework_bug' ? 'framework_internal' : 'externalBlocked' } : {}) });
 }
 
-function requestSourcePackage(ctx: RequestCheckContext): RequestBuildArtifact | undefined {
-  if (!ctx.executionInputs || !ctx.request.origin_request) return undefined;
+function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): RequestBuildArtifact[] | undefined {
+  if (!ctx.executionInputs || ctx.executionInputs.artifactEligible === false || !ctx.request.origin_request) return;
   const relative = (file: string) => path.relative(ctx.projectRoot, file).replace(/\\/g, '/');
-  const verifiedArtifact = (file: string, sha256: string, module: string): RequestBuildArtifact | undefined =>
-    typeof module === 'string' && module.trim() && /^[a-f0-9]{64}$/.test(sha256) && computeHapSha256Full(realProjectPath(ctx.projectRoot, file, 'request build HAP')) === sha256
-      ? { path: file, sha256, module } : undefined;
+  const product = resolveDeviceTestProduct(ctx.projectRoot), mode = resolveDeviceTestBuildMode();
+  const modules = deploymentModules(ctx.projectRoot, product);
+  const verify = (members: RequestBuildArtifact[]) => {
+    if (!members.length || members.some(item => !item.module || !/^[a-f0-9]{64}$/.test(item.sha256)
+      || computeHapSha256Full(realProjectPath(ctx.projectRoot, item.path, 'request build package')) !== item.sha256)) return;
+    if (modules.length && stableStringify(orderedArtifacts(members)) !== stableStringify(collectDeployment(ctx.projectRoot, product, modules))) return;
+    return orderedArtifacts(members);
+  };
+  let invalid = false;
   try {
     const report = ctx.request.managed_tool ? ctx.request.managed_tool.compileReport
       : path.join(path.dirname(ctx.request.origin_request), 'compile', 'compile-report.json');
-    if (!report) throw new Error('缺同候选编译原件');
-    const compile = JSON.parse(fs.readFileSync(report, 'utf8'));
-    if (compile.request_file === relative(ctx.request.origin_request) && compile.execution?.executed && compile.execution.exitCode === 0
-      && Array.isArray(compile.checks) && !compile.checks.some((check: CheckResult) => isBlockingCheck(check) || isRequiredCheckGap(check))
-      && compile.execution_inputs?.sha256 === ctx.executionInputs.sha256
-      && compile.execution_artifact) {
-      const hap = compile.execution_artifact;
-      const artifact = verifiedArtifact(hap.path, hap.sha256, hap.module);
-      if (artifact) return artifact;
+    if (report) {
+      const compile = JSON.parse(fs.readFileSync(report, 'utf8'));
+      if (compile.request_file === relative(ctx.request.origin_request) && compile.execution?.executed && compile.execution.exitCode === 0
+        && Array.isArray(compile.checks) && !compile.checks.some((check: CheckResult) => isBlockingCheck(check) || isRequiredCheckGap(check))
+        && compile.execution_inputs?.sha256 === ctx.executionInputs.sha256) {
+        const members = compile.execution_artifacts ?? (compile.execution_artifact ? [compile.execution_artifact] : []);
+        invalid = members.length > 0;
+        const checked = verify(members);
+        if (checked) return checked;
+      }
     }
-  } catch { /* The existing build provider may independently establish this same package. */ }
+  } catch { /* A missing compile report may be replaced by a verified device build. */ }
   try {
     const build = JSON.parse(fs.readFileSync(path.join(ctx.reportDir, DEVICE_TEST_BUILD_RESULT), 'utf8'));
-    const product = resolveDeviceTestProduct(ctx.projectRoot), mode = resolveDeviceTestBuildMode();
     if ((build.reused === true || build.buildSucceeded === true && build.hvigorExecuted && build.hvigorExitCode === 0
       || build.hvigor && isHvigorBuildSuccessful(build.hvigor))
-      && build.resolvedProduct === product && build.resolvedBuildMode === mode && build.artifactValidation?.status === 'valid'
-      && build.hapSha256Full && build.buildInputsSha256
+      && build.resolvedProduct === product && build.resolvedBuildMode === mode && build.buildInputsSha256
       && build.buildInputsSha256 === snapshotDeviceTestBuildInputs(ctx.projectRoot, product, mode)?.sha256) {
-      const file = relative(path.resolve(ctx.projectRoot, build.hapPath));
-      const module = listBuildProfileModules(ctx.projectRoot).find(m => file.startsWith(relative(path.resolve(ctx.projectRoot, m.srcPath, 'build')) + '/'));
-      if (module) return verifiedArtifact(file, build.hapSha256Full, module.name);
+      if (build.artifacts) {
+        const verified = verify(build.artifacts);
+        if (verified) return verified;
+      }
+      if (build.artifactValidation?.status === 'valid' && build.hapSha256Full) {
+        const file = relative(path.resolve(ctx.projectRoot, build.hapPath));
+        const module = listBuildProfileModules(ctx.projectRoot).find(m => file.startsWith(relative(path.resolve(ctx.projectRoot, m.srcPath, 'build')) + '/'));
+        if (module) return verify([{ path: file, sha256: build.hapSha256Full, module: module.name }]);
+      }
     }
-  } catch { /* A device run without current source/package binding remains independently visible. */ }
-}
-
-function matchesSource(installed: ReturnType<typeof probeInstalledHaps>, artifact: RequestBuildArtifact): boolean {
-  return installed?.length === 1 && installed[0].name === artifact.module && installed[0].sha256 === artifact.sha256;
+  } catch { /* The build provider can independently establish the current package. */ }
+  if (buildMissing && modules.length && !invalid && ctx.resolvedProfile.capabilities['device_test.build']?.provider === 'hvigor_app') {
+    const { deliveryToolExclusions } = require('../../../../harness/scripts/utils/request-intake') as typeof import('../../../../harness/scripts/utils/request-intake');
+    if (deliveryToolExclusions(ctx.request.requested_result, ctx.request.intake_context, true).includes('compile')) {
+      reject('原请求排除编译，缺少已核实的完整安装集合，未补构建。', 'verification_evidence_gap');
+    }
+    const built = runDeviceTestAppBuild({ projectRoot: ctx.projectRoot, harnessRoot: ctx.harnessRoot,
+      frameworkRoot: ctx.frameworkRoot, reportDir: ctx.reportDir, phase: 'testing', product, buildMode: mode });
+    if (built.artifacts) return verify(built.artifacts);
+    reject([...(built.hvigor.errors ?? []).map(item => item.message), ...built.hvigor.diagnostics ?? [], built.hvigor.logPath]
+      .filter(Boolean).join('；') || built.hvigor.logExcerpt, 'verification_evidence_gap');
+  }
 }
 
 /** The native steps-file entry has no Feature identity; assertions remain native v1 observations. */
@@ -136,15 +159,17 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const bundleName = resetIdentity?.bundle ?? (observeInstalled ? authorized!.bundle : loadAppBundleName(ctx.projectRoot, details => reject(details)));
   if (sourceScope && sourceScope.bundle !== bundleName) reject('当前工程应用包不在原用户授权范围内，未安装。', 'verification_evidence_gap');
   const sourceBound = !observeInstalled && Boolean((blueprint || ctx.request.managed_tool) && ctx.request.origin_request);
-  let source = sourceBound ? requestSourcePackage(ctx) : undefined;
-  const validateSourceScope = (artifact: RequestBuildArtifact | undefined) => {
+  const available = sourceBound ? requestSourcePackage(ctx, true) : undefined;
+  const forDevice = (device: string | null) => available && selectDeployment(available,
+    device && available.some(item => item.deviceTypes?.length) ? readDeviceType(device) : undefined);
+  const validateSourceScope = (members: RequestBuildArtifact[] | undefined) => {
     if (!sourceScope) return;
-    const identity = artifact && readHapModuleIdentity(realProjectPath(ctx.projectRoot, artifact.path, 'authorized build HAP'));
-    if (!artifact || !identity || identity.bundle !== sourceScope.bundle || identity.module !== artifact.module) {
-      reject('当前编译原件、签名 HAP 或包标识无法绑定到原覆盖安装授权，未安装。', 'verification_evidence_gap');
-    }
+    if (!members?.length || members.some(artifact => {
+      const identity = readHapModuleIdentity(realProjectPath(ctx.projectRoot, artifact.path, 'authorized build package'));
+      return identity?.bundle !== sourceScope.bundle || identity.module !== artifact.module;
+    })) reject('当前编译原件、签名 HAP 或包标识无法绑定到原覆盖安装授权，未安装。', 'verification_evidence_gap');
   };
-  validateSourceScope(source);
+  validateSourceScope(available);
   if (scoped) {
     const wrongTarget = (value: unknown): boolean => value !== null && typeof value === 'object'
       && Object.entries(value).some(([key, item]) => /^(?:bundle|bundle_?name|package_?name)$/i.test(key) ? item !== bundleName : wrongTarget(item));
@@ -168,21 +193,30 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   // Hypium pulls UI trees into cwd/tmp_hypium. Keep the batch cwd when logs and original files go into deeper case directories.
   const { hypiumWorkDir } = resolveHylyreRuntimeWorkDir(ctx.projectRoot, undefined, 'testing', ctx.frameworkRoot, runDir);
   const identity = resolveExecutionDeviceIdentity();
-  const before = probeInstalledHaps(bundleName, identity.device);
+  let source = forDevice(identity.device);
+  const testModules = sourceBound ? declaredTestModules(ctx.projectRoot) : undefined;
+  const before = probeInstalledHaps(bundleName, identity.device, sourceBound);
+  const setIdentity = (members?: RequestBuildArtifact[]) => {
+    inputs.artifacts = members;
+    inputs.hap_sha256_full = members?.length === 1 ? members[0].sha256 : null;
+  };
   let installedHap = sourceBound ? null : installedHapDigest(before);
   if (observeInstalled && (!identity.device || identity.device !== process.env.HARNESS_HDC_TARGET || !installedHap)) {
     reject('无法核实获准设备上已安装对象的包身份，本次未触发设备操作。', 'verification_evidence_gap');
   }
-  if (source && identity.device && matchesSource(before, source)) {
+  if (source && identity.device && matchInstalled(before, source, testModules) === 'match') {
     // A cache hit needs no wake or install. Use the gate's read-only target selection for this lookup.
     const reuseDevice = process.env.HARNESS_HDC_TARGET?.trim() || selectDeviceExecutionTarget({
       projectRoot: ctx.projectRoot, sessionId: 'request-' + ctx.request.request_sha256,
     })?.target.serial;
-    if (reuseDevice === identity.device) installedHap = source.sha256;
+    if (reuseDevice === identity.device) {
+      installedHap = sha256Text(stableStringify(source));
+      setIdentity(source);
+    }
   }
   let directlyInstalled = false;
   let bindingGap = '当前构建输入与本地 HAP 的对应关系未核实';
-  Object.assign(inputs, { hap_sha256_full: installedHap, device: identity.device, display_env: identity.display_env, hylyre_version: ready.hylyreVersion, manifest_version: ready.manifestVersion,
+  Object.assign(inputs, { ...(!sourceBound ? { hap_sha256_full: installedHap } : {}), device: identity.device, display_env: identity.display_env, hylyre_version: ready.hylyreVersion, manifest_version: ready.manifestVersion,
     tool_config_sha256: sha256Text(JSON.stringify({ config: resolveHylyreToolConfig(ctx.projectRoot), python: ready.pythonPath, timeout: process.env.HARNESS_HYLYRE_RUN_TIMEOUT_MS ?? null })) });
   record = { ...record, inputs, execution_key: computeExecutionKey(inputs), ...(ctx.goalInvocation ? { goal_invocation: ctx.goalInvocation } : {}) }; writeExecutionKeyRecord(runDir, record);
   const caseArtifacts = plans.map(({ action, segments }, index) => [
@@ -243,35 +277,44 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     if (sourceScope && (target !== sourceScope.device || selected.device !== sourceScope.device)) {
       reject('设备门结果超出已签发的唯一设备，未安装。', 'verification_evidence_gap');
     }
-    if (sourceBound) source = requestSourcePackage(ctx);
+    source = forDevice(selected.device);
     validateSourceScope(source);
-    const observed = probeInstalledHaps(bundleName, selected.device);
+    const observed = probeInstalledHaps(bundleName, selected.device, sourceBound);
     installedHap = sourceBound ? null : installedHapDigest(observed);
     if (source && target && selected.device === target) {
       const provider = ctx.resolvedProfile.capabilities['device_test.install']?.provider;
       if (!provider || provider === 'none') reject('专项 testing 未配置装机能力', 'capability_missing');
       const install = dispatchDeviceTestInstall(ctx, { projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
-        phase: 'testing', reportDir: runDir, hapPath: realProjectPath(ctx.projectRoot, source.path, 'request install HAP'),
-        expectedHapSha256Full: source.sha256, ...(sourceScope ? { forbidUninstall: true } : {}) }) as DeviceTestInstallResult;
+        phase: 'testing', reportDir: runDir, hapPath: realProjectPath(ctx.projectRoot, (source.find(item => item.entry) ?? source[0]).path, 'request install HAP'),
+        expectedHapSha256Full: source.length === 1 ? source[0].sha256 : '',
+        ...(source.some(item => item.kind) ? { artifacts: source } : {}), forbidUninstall: true }) as DeviceTestInstallResult;
       if (!install.ok || !install.executed || install.reused || !install.install?.ok || install.install.exitCode !== 0) {
         let failure: string | undefined;
-        if (install.ok || install.hapSha256Full && install.hapSha256Full !== source.sha256) failure = 'verification_evidence_gap';
+        if (install.ok || install.hapSha256Full && install.hapSha256Full !== source[0].sha256) failure = 'verification_evidence_gap';
         else if (install.skippedByEnv || !install.probe.hdcPresent) failure = 'capability_missing';
-        else if (!install.probe.available || install.install?.diagnosis?.kind === 'device_locked' || install.install?.diagnosis?.systemSetup) failure = 'device_blocked';
+        const diagnosis = install.install?.diagnosis;
+        const cause = install.downgradeBlocked ? 'install_downgrade' : diagnosis?.systemSetup ? 'device_setup' : diagnosis?.kind;
+        if (!failure && (!install.probe.available || cause === 'device_locked' || cause === 'device_setup' || cause === 'install_downgrade')) failure = 'device_blocked';
         reject(install.errors.map(error => error.message).join('; ') || install.install?.output || '当前设备未成功实装本轮 HAP', failure,
-          install.logPath && path.relative(ctx.projectRoot, path.resolve(install.logPath)));
+          install.logPath && path.relative(ctx.projectRoot, path.resolve(install.logPath)), failure === 'device_blocked' && cause
+            ? { cause, device: target, bundle: bundleName, condition: diagnosis?.summary ?? install.errors[0]?.message,
+              remedy: diagnosis?.suggestion ?? '请设备持有人核实已装版本及可覆盖条件，按原授权继续。' } : undefined);
       }
-      const afterInstall = probeInstalledHaps(bundleName, target);
-      directlyInstalled = install.hapSha256Full === source.sha256 && Boolean(install.logPath)
+      const afterInstall = probeInstalledHaps(bundleName, target, true);
+      const match = matchInstalled(afterInstall, source, testModules);
+      const installed = install.artifacts ? stableStringify(orderedArtifacts(install.artifacts)) === stableStringify(source)
+        : source.length === 1 && install.hapSha256Full === source[0].sha256;
+      directlyInstalled = installed && Boolean(install.logPath) && (match === 'match' || match === 'unreadable' && install.receipt === true)
         && installArtifacts.every(file => fs.existsSync(path.join(runDir, file.top)));
-      installedHap = directlyInstalled && (!afterInstall || matchesSource(afterInstall, source)) ? source.sha256 : null;
+      installedHap = directlyInstalled ? installedHapDigest(afterInstall) ?? sha256Text(stableStringify(source)) : null;
+      if (directlyInstalled) setIdentity(source);
       if (!directlyInstalled) bindingGap = '本轮安装回执缺失或完整摘要与构建包不符';
       else if (!installedHap) bindingGap = '装机后的设备回读与本轮 HAP 不符';
     } else if (sourceBound) {
       if (!target) bindingGap = '设备门未给出本轮 testing 的目标设备';
       else if (selected.device !== target) bindingGap = '本轮执行设备与设备门授权的目标不一致';
     }
-    Object.assign(inputs, { hap_sha256_full: installedHap, device: selected.device, display_env: selected.display_env });
+    Object.assign(inputs, { ...(!sourceBound ? { hap_sha256_full: installedHap } : {}), device: selected.device, display_env: selected.display_env });
     const executionKey = computeExecutionKey(inputs);
     const sameKey = executionKey === record.execution_key;
     record = { ...record, inputs, execution_key: executionKey };
@@ -422,8 +465,9 @@ export async function runRequestTests(ctx: RequestCheckContext) {
       details: check.details.startsWith(plan.row.tc_id + ':') ? check.details : `${plan.row.tc_id}: ${check.details}`,
       structured: { request_device_case: caseDescription } }));
     if (source && installedHap && (!reuse || caseIndex === plans.length - 1)) {
-      const current = probeInstalledHaps(bundleName, record.inputs.device);
-      if (current ? !matchesSource(current, source) : !directlyInstalled) {
+      const current = probeInstalledHaps(bundleName, record.inputs.device, true);
+      const match = matchInstalled(current, source, testModules);
+      if (match === 'mismatch' || match === 'unreadable' && !directlyInstalled) {
         bindingGap = current ? '测试期间设备上的包与本轮 HAP 不符' : '设备回读不可用且本轮没有实际安装凭据';
         installedHap = null;
         if (!failedInvocation) reuseByCase.fill(null, caseIndex + 1);
@@ -434,11 +478,12 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     }
   }
   const current = source && installedHap ? requestSourcePackage(ctx) : undefined;
-  const evidence = current && current.sha256 === installedHap && current.path === source?.path && current.module === source.module
-    && installArtifacts.every(file => fs.existsSync(path.join(runDir, file.top))) ? current : undefined;
+  const evidence = current && source && stableStringify(selectDeployment(current,
+    record.inputs.device && current.some(item => item.deviceTypes?.length) ? readDeviceType(record.inputs.device) : undefined)) === stableStringify(source)
+    && installArtifacts.every(file => fs.existsSync(path.join(runDir, file.top))) ? source : undefined;
   if (sourceBound && !evidence) {
     installedHap = null;
-    inputs.hap_sha256_full = null;
+    setIdentity();
     record = { ...record, inputs, execution_key: computeExecutionKey(inputs) };
   }
   if (failedInvocation) fs.unlinkSync(path.join(runDir, 'execution-key.json'));
@@ -449,7 +494,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   }
   const total = checks.length, failed = checks.filter(check => check.status !== 'PASS').length;
   if (sourceBound) {
-    if (evidence) ctx.executionArtifacts = [evidence];
+    if (evidence) ctx.executionArtifacts = evidence;
     else {
       const { requestFailure } = require('../../../../harness/scripts/utils/request-phase') as typeof import('../../../../harness/scripts/utils/request-phase');
       checks.push({ ...requestFailure('request_input_unresolved', '已保留实际装机包的设备执行结果，当前源码对应的构建包尚未核实：' + bindingGap),

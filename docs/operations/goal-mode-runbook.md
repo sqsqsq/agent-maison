@@ -66,7 +66,11 @@ readCurrentDispositionInput 组装当前适用义务、真实工具结果和独�
 
 已有同候选真机原件时，独立方按实际动作时点读回[执行及证据](../../skills/reference/device-testing-workflow-detail.md#执行及证据)，优先补取缺失观察。具名真机报告沿其原 `--request-file` 定位。
 
-普通重发先接原 active run。真实 no_progress_guard 表示可比验证已完成且验收无改善；旧重复报告、元数据变化、同条件重入不能购买新窗口。明确继续沿原 force-resume/force-takeover 与授权/owner/写保护处理；原未完用户截止不重置。
+普通重发先接原 active run。真实 no_progress_guard 表示可比验证已完成且验收无改善；旧重复报告、元数据变化、同条件重入不能购买新窗口。明确重试沿原运行消费一次。可核原生指示用 `--session-ref <文件#消息ID>` 定位，无法核实用户来源的人工操作用 `--retry-once`。接管参数只处理归属。原权限、写保护和截止继续有效。
+
+受阻交回用 `cannot_continue` 指出实际尝试、阻碍、影响和恢复条件。共因可用 `expectations` 列出原编号，`attempted` 引用工具调用 ID 或原件路径，`cause` 指明实际诊断，`reason` 说明仍缺的观察。无授权时用 `responsibility: "authorization"`。原件与独立判词仍按各项保留。读 `events.jsonl` 的 `run_end` 查看等待类别，读 `goal-report.json` 及各工具的 `script-report.json` 查看实际原因。只有设备持有人能解除的拒装应由其先核实设备状态。
+
+DSH v4 会话读取保留真实工具结果。压缩替换沿原结果关联，用户提问框的已答选项和自由输入按问题 ID 归入本单。短答结合原提问核对，未答项保持未决。业务确认不授予新写权、装机、卸载或归档权限。
 
 框架默认 budget/max_turns/阶段重试或回退数/总墙钟均不再控制新 run。仅显式 --user-deadline-at UTC 约束用户截止；取消、真实原生终态、具体工具期限、设备门、native stdout/stderr 静默保护和 fenced writer 保留。静默窗口为 max(90分钟, 现有公开Hvigor构建或设备UT期限+45分钟检查余量)；2小时配置对应165分钟，6小时对应405分钟。heartbeat/lease不延长该窗口；持续真实输出不受总时长限制。未确认停止/超时结果保持未知和可续，不可伪 seal。
 

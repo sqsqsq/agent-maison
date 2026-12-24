@@ -10,6 +10,7 @@ export interface AdhocCurrentBuildResult {
   ok: boolean;
   hapPath: string | null;
   hapSha256Full: string | null;
+  artifacts?: import('./request-execution-inputs').RequestBuildArtifact[];
   reason?: string;
 }
 
@@ -46,7 +47,7 @@ export function installCurrentBuildForAdhoc(
   process.env[FORCE_INSTALL_ENV] = '1';
   let install: ReturnType<typeof installDeviceTestApp>;
   try {
-    install = (deps.install ?? installDeviceTestApp)({ ...target, hapPath: build.hapPath, buildReused: build.reused === true });
+    install = (deps.install ?? installDeviceTestApp)({ ...target, hapPath: build.hapPath, artifacts: build.artifacts, buildReused: build.reused === true });
   } finally {
     if (prior === undefined) delete process.env[FORCE_INSTALL_ENV];
     else process.env[FORCE_INSTALL_ENV] = prior;
@@ -60,5 +61,6 @@ export function installCurrentBuildForAdhoc(
     };
   }
   log(`hap_sha256_full=${install.hapSha256Full ?? '(不可读)'}`);
-  return { ok: true, hapPath: build.hapPath, hapSha256Full: install.hapSha256Full ?? null };
+  if (install.artifacts) log('本轮装机成员 ' + JSON.stringify(install.artifacts));
+  return { ok: true, hapPath: build.hapPath, hapSha256Full: install.hapSha256Full ?? null, artifacts: install.artifacts };
 }

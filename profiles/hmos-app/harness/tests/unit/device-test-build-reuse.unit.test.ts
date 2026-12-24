@@ -8,7 +8,7 @@ import {
   opaqueRequestBuildInputs,
   snapshotDeviceTestBuildInputs,
 } from '../../device-test-build-reuse';
-import { runDeviceTestAppBuild } from '../../providers/device-test-build';
+import { customBuildCovers, runDeviceTestAppBuild } from '../../providers/device-test-build';
 import { computeHapSha256Full } from '../../build-fingerprint';
 import { clearFrameworkConfigCache } from '../../../../../harness/config';
 import { oneLayer } from '../../../../../harness/tests/utils/architecture-fixture';
@@ -58,6 +58,22 @@ function mkReuseFixture(): string {
 }
 
 const cases: Array<{ name: string; run: () => void }> = [
+  {
+    name: '自定义构建按完整日志核对各模块目标，不丢失早段 HSP 任务',
+    run: () => {
+      const root = mkReuseFixture();
+      try {
+        const logAbsPath = path.join(root, 'custom.log');
+        const logExcerpt = 'warning '.repeat(1800) + '\nFinished :Phone:default@CompileArkTS';
+        const result = { executed: true, exitCode: 0, durationMs: 1, errors: [], logAbsPath, logExcerpt: logExcerpt.slice(-8000) };
+        const expected = [{ name: 'Phone', target: 'default' }, { name: 'Lib', target: 'shared' }];
+        fs.writeFileSync(logAbsPath, 'Finished :Lib:shared@PackageHsp\n' + logExcerpt);
+        assert(customBuildCovers(result, expected));
+        fs.writeFileSync(logAbsPath, logExcerpt);
+        assert(!customBuildCovers(result, expected));
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
   {
     name: '受管读取沿构建输入口径保护口令配置和无后缀库，普通模块配置保持可读',
     run: () => {

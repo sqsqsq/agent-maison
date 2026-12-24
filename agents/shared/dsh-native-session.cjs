@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
+const { isDeepStrictEqual } = require('node:util');
 
 function canonical(file) {
   const value = fs.realpathSync(file.replace(/^\\\\\?\\/, ''));
@@ -104,6 +105,30 @@ function contentText(content) {
   return Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') : '';
 }
 
+function questionAnswers(call, result, line, at) {
+  const questions = call.input?.questions;
+  if (call.name !== 'ask_user_question' || !Array.isArray(questions) || result.role !== 'tool'
+    || result.isError !== false || call.input?.questions.some(q => typeof q?.id !== 'string' || !q.id || !q.question?.trim?.())
+    || new Set(questions.map(q => q.id)).size !== questions.length) return [];
+  let batch;
+  try { batch = JSON.parse(contentText(result.content)); } catch { return []; }
+  if (!Array.isArray(batch?.answers) || Object.keys(batch).length !== 1) return [];
+  return questions.flatMap(question => {
+    const answers = batch.answers.filter(item => item?.id === question.id);
+    if (answers.length !== 1) return [];
+    const { selected, custom } = answers[0];
+    if (!Array.isArray(selected) || selected.some(value => !value || !Array.isArray(question.options)
+      || question.options.filter(option => option?.label === value).length !== 1)
+      || new Set(selected).size !== selected.length || selected.length > 1 && !question.multi_select
+      || custom !== undefined && typeof custom !== 'string'
+      || Object.keys(answers[0]).some(key => !['id', 'selected', 'custom'].includes(key))) return [];
+    const text = [...selected, ...(custom?.trim() ? [custom] : [])].join('\n');
+    if (!text) return [];
+    return [{ id: `dsh-answer-${call.origin.callSeq}-${encodeURIComponent(question.id)}`, role: 'user', text, at, line,
+      answer: { callId: call.origin.callId, callSeq: call.origin.callSeq, resultSeq: result.seq, question, selected, custom } }];
+  });
+}
+
 function readDshRequestSession(reference, projectRoot, { resultFailed = () => false, env = process.env } = {}) {
   const split = reference.lastIndexOf('#');
   const file = split < 0 ? reference : reference.slice(0, split);
@@ -115,6 +140,15 @@ function readDshRequestSession(reference, projectRoot, { resultFailed = () => fa
     throw new Error('DSH 子代理或继承 seed 原件不能冒充根用户原请求或授权');
   }
   const messages = [], tools = [], associations = [], pending = new Map(), jobs = new Map();
+  const results = new Map(), sequences = new Set(), duplicateSequences = new Set(), calls = new Set(), duplicateCalls = new Set();
+  for (const row of rows) {
+    if (sequences.has(row.seq)) duplicateSequences.add(row.seq);
+    sequences.add(row.seq);
+    if (row.type !== 'tool/call') continue;
+    const id = row.data?.callId;
+    if (calls.has(id)) duplicateCalls.add(id);
+    calls.add(id);
+  }
   for (const row of rows) if (row.type === 'job/settled' && typeof row.data?.toolCall?.callId === 'string') {
     const callId = row.data.toolCall.callId;
     jobs.set(callId, [...(jobs.get(callId) ?? []), row.data]);
@@ -133,16 +167,33 @@ function readDshRequestSession(reference, projectRoot, { resultFailed = () => fa
     if (row.type === 'tool/call' && typeof data?.callId === 'string' && Number.isInteger(row.seq)) {
       let input = data.arguments;
       try { input = JSON.parse(input); } catch { /* Preserve the native argument text when decoding fails. */ }
+      if (duplicateSequences.has(row.seq) || duplicateCalls.has(data.callId)) {
+        associations.push({ line, detail: `DSH 调用 seq=${row.seq} 或 ID=${data.callId} 重复，无法配对` });
+        continue;
+      }
       pending.set(row.seq, { name: data.name, input, line, at, output: '', completed: false,
         origin: { store: 'dsh', callId: data.callId, callSeq: row.seq } });
     }
     if (row.type !== 'tool/result') continue;
-    const callSeqs = [...new Set((row.sourceEventSeqs ?? []).filter(seq => pending.has(seq)))];
+    const refs = Array.isArray(row.sourceEventSeqs) ? row.sourceEventSeqs : [];
+    const source = refs[0], op = row.surfaceOp;
+    if (op?.op === 'replace' && refs.length === 1 && op.startSeq === source && op.endSeq === source
+      && results.has(source) && Number.isInteger(row.seq) && !duplicateSequences.has(row.seq)) {
+      // DSH v4 permits changing only the visible content of a current result.
+      const identity = value => ({ ...value, message: { ...value?.message, content: null } });
+      if (isDeepStrictEqual(identity(results.get(source)), identity(data))) {
+        results.delete(source);
+        results.set(row.seq, data);
+        continue;
+      }
+    }
+    const callSeqs = refs.length === 1 && Number.isInteger(row.seq) && !duplicateSequences.has(row.seq)
+      && (op === undefined || op === 'append' || op?.op === 'append') && pending.has(source) ? [source] : [];
     const call = callSeqs.length === 1 ? pending.get(callSeqs[0]) : undefined, result = data?.message;
     if (!call || result?.toolCallId !== call.origin.callId || result?.source?.callId !== call.origin.callId || result.source.kind !== 'tool') {
       const candidates = [...pending.values()].filter(tool => callSeqs.includes(tool.origin.callSeq)
         || tool.origin.callId === result?.toolCallId || tool.origin.callId === result?.source?.callId);
-      const detail = `DSH 工具结果 seq=${row.seq} 关联错配（引用 seq=${(row.sourceEventSeqs ?? []).join(',') || '缺失'}，result ID=${result?.toolCallId ?? '缺失'}，source ID=${result?.source?.callId ?? '缺失'}）`;
+      const detail = `DSH 工具结果 seq=${row.seq} 关联错配（引用 seq=${refs.join(',') || '缺失'}，result ID=${result?.toolCallId ?? '缺失'}，source ID=${result?.source?.callId ?? '缺失'}）`;
       for (const candidate of candidates.length ? candidates : [{ line }]) associations.push({ ...candidate, detail: candidate.origin
         ? `${detail}，调用 seq=${candidate.origin.callSeq} ID=${candidate.origin.callId}` : detail });
       continue;
@@ -150,7 +201,7 @@ function readDshRequestSession(reference, projectRoot, { resultFailed = () => fa
     const output = contentText(result.content), meta = data.meta;
     const settledFailure = (jobs.get(call.origin.callId) ?? []).some(job => job.status === 'failed' || job.status === 'cancelled'
       || /^exit code:\s*(-?\d+)$/i.test(job.detail ?? '') && Number(/^exit code:\s*(-?\d+)$/i.exec(job.detail)[1]) !== 0);
-    const error = result.isError === true || resultFailed({ output, is_error: result.isError }) || settledFailure
+    const error = data.error != null || result.isError === true || resultFailed({ output, is_error: result.isError }) || settledFailure
       || /^(?:pwsh|bash|shell|exec)$/i.test(call.name) && /\[exit code:\s*-?[1-9]\d*\]/i.test(output);
     // meta.lines can cover every line but omits the original last newline.
     const read = /^read$/i.test(call.name) ? { path: meta?.path ?? call.input?.file_path ?? call.input?.path,
@@ -159,9 +210,12 @@ function readDshRequestSession(reference, projectRoot, { resultFailed = () => fa
         && meta.lines.every((value, index) => value.number === index + 1 && typeof value.text === 'string'), exact: false } : undefined;
     tools.push({ ...call, output, error, completed: true, resultLine: line, origin: { ...call.origin, resultSeq: row.seq }, ...(read ? { read } : {}) });
     pending.delete(callSeqs[0]);
+    results.set(row.seq, data);
+    if (!error) messages.push(...questionAnswers(call, { ...result, seq: row.seq }, line, at));
   }
   const users = messages.filter(message => message.role === 'user');
-  const request = selected ? users.find(message => message.id === selected) : users.at(-1);
+  const request = selected ? users.find(message => message.id === selected) : users.filter(message => !message.answer).at(-1);
+  if (request && users.filter(message => message.id === request.id).length !== 1) throw new Error('DSH 用户消息 ID 重复，无法定位');
   if (!request) throw new Error('DSH 找不到定位的真实 user 消息；原件可能尚未落盘');
   tools.push(...pending.values());
   tools.sort((left, right) => left.line - right.line);

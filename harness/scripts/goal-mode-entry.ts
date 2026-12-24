@@ -202,6 +202,7 @@ export interface GoalModeHostBridgeOptions {
   authorization?: InSessionRoundOptions['authorization'];
   leaseMs?: number;
   forceTakeover?: boolean;
+  retryOnce?: boolean;
   onRound?: (result: InSessionRoundResult) => void;
 }
 
@@ -562,6 +563,8 @@ async function detachFromGoalMode(options: Parameters<typeof runGoalModeSessionS
   const authorization = goalDeliveryAuthorization(manifest, options.authorization, selection);
   const args = ['--project-root', options.projectRoot, '--framework-root', options.frameworkRoot, '--feature', manifest.feature,
     '--resume', manifest.run_id, '--detach', '--adopt-session-transport',
+    ...(options.sessionRef ? ['--session-ref', options.sessionRef] : []),
+    ...(options.retryOnce && !options.sessionRef ? ['--retry-once'] : []),
     ...(authorization ? ['--authorization-mode', authorization.mode,
       ...(authorization.through_phase ? ['--through-phase', authorization.through_phase] : [])] : []),
     ...(authorization?.autonomyAuthorized ? ['--authorize-autonomy'] : []), ...(options.overrideManifest ? ['--override-manifest'] : [])];
@@ -638,6 +641,7 @@ export async function runGoalModeSessionStep(options: Omit<GoalModeHostBridgeOpt
     const runtime = new GoalPhaseRuntime({ args: ['--feature', original.feature, '--resume', original.run_id,
       '--project-root', options.projectRoot, '--framework-root', options.frameworkRoot, '--runtime-executor', 'attended', '--runtime-owner', 'session', '--foreground-ok',
       ...(sessionRef ? ['--session-ref', sessionRef] : []),
+      ...(options.retryOnce && !options.report && !options.requestPath ? ['--retry-once'] : []),
       ...(options.overrideManifest ? ['--override-manifest'] : []), ...(options.forceTakeover ? ['--force-resume'] : [])],
       authorization, leaseMs: options.leaseMs,
       sessionHandoff: { requestPath: options.requestPath, report: options.report ? normalizeSessionReport(options.report) : undefined,
@@ -949,7 +953,7 @@ async function main(): Promise<void> {
       'requirement-file', 'manifest', 'supersede', 'session-ref',
       'user-deadline-at', 'design-intent', 'external-source', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id',
     ],
-    boolean: ['force', 'force-takeover', 'prepare-run', 'prepare-scope', 'help', 'next', 'authorize-autonomy', 'override-manifest', 'override-start', 'override-end', 'execute-request', 'observe', 'interrupt', 'verify-built-candidate-with-install'],
+    boolean: ['force', 'force-takeover', 'retry-once', 'prepare-run', 'prepare-scope', 'help', 'next', 'authorize-autonomy', 'override-manifest', 'override-start', 'override-end', 'execute-request', 'observe', 'interrupt', 'verify-built-candidate-with-install'],
   });
   if (argv.help) {
     console.log(
@@ -1161,7 +1165,7 @@ async function main(): Promise<void> {
   const result = await runGoalModeSessionStep({ projectRoot, frameworkRoot, feature, runId, adapter, runMode,
     sessionRef: argv['session-ref'],
     ...(actions[0] ? { action: actions[0] as 'execute' | 'observe' | 'interrupt' } : {}),
-    forceTakeover: Boolean(argv['force-takeover']), overrideManifest: Boolean(argv['override-manifest']),
+    forceTakeover: Boolean(argv['force-takeover']), retryOnce: Boolean(argv['retry-once']), overrideManifest: Boolean(argv['override-manifest']),
     authorization: { mode: mode as 'manual' | 'batch_authorized' | 'goal_mode', autonomyAuthorized: Boolean(argv['authorize-autonomy']),
       ...(argv['through-phase'] ? { through_phase: String(argv['through-phase']) } : {}) },
     ...(argv.request ? { requestPath: path.resolve(String(argv.request)) } : {}), ...(report ? { report } : {}),

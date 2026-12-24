@@ -14,12 +14,14 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseHylyreTrace, type HylyreTrace } from './providers/device-test-run';
+import { orderedArtifacts, type RequestBuildArtifact } from '../../../harness/scripts/utils/request-execution-inputs';
 
 export const EXECUTION_KEY_FILE = 'execution-key.json';
 export const STABILITY_FILE = 'stability.json';
 
 export interface ExecutionKeyInputs {
   hap_sha256_full: string | null;
+  artifacts?: RequestBuildArtifact[];
   /** run 副本（注入后）派生计划内容摘要 */
   derived_plan_sha256: string;
   /** 设备身份（HARNESS_HDC_TARGET / 序列号）；未知为 null */
@@ -135,7 +137,7 @@ function stableStringify(value: unknown): string {
 }
 
 export function computeExecutionKey(inputs: ExecutionKeyInputs): string {
-  return sha256Text(stableStringify({ ...inputs, flags: [...inputs.flags].sort() }));
+  return sha256Text(stableStringify({ ...inputs, ...(inputs.artifacts ? { artifacts: orderedArtifacts(inputs.artifacts) } : {}), flags: [...inputs.flags].sort() }));
 }
 
 /**

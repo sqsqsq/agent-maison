@@ -8,7 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { listBuildProfileModules, runHvigorTest as executeUt, runHvigorBuild, isHvigorBuildSuccessful, type BuildProfileModuleEntry, type HvigorRunResult } from '../hvigor-runner';
 import { discoverOhosTestArtifacts, isHypiumClassName, loadAppBundleName, loadOhosTestModuleName, resolveExecutionDeviceIdentity, type OnDeviceUtOptions } from '../hdc-runner';
-import { computeHapSha256Full, readHapModuleIdentity } from '../build-fingerprint';
+import { computeHapSha256Full, readHapModuleIdentity, readDeviceType } from '../build-fingerprint';
+import { collectDeployment, deploymentModules } from '../deployment';
+import { runHvigorAssembleApp } from '../hvigor-runner';
+import { orderedArtifacts, type RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
 import { computeHvigorConfigDigest } from '../toolchain-probe';
 import { resolveProductSelection, summarizeUnresolvedCause } from '../product-selection';
 import { decideReuse, startExecutionKeyRun, writeExecutionKeyRecord, freezeRunArtifacts, restoreFrozenRunArtifacts, utFrozenRunArtifacts, sha256Text, computeExecutionKey, type ExecutionKeyInputs } from '../execution-key';
@@ -204,7 +207,33 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     const artifact = discoverOhosTestArtifacts(ctx.projectRoot, group.srcPath, group.name, selection.product);
     haps.push([group.name, artifact.artifactValidation?.status === 'valid' ? computeHapSha256Full(artifact.signedPath) : null]);
   }
-  Object.assign(inputs, { hap_sha256_full: sha256Text(JSON.stringify(haps)), device: identity.device, display_env: identity.display_env });
+  const companions = new Map<string, RequestBuildArtifact[]>();
+  const selected = deploymentModules(ctx.projectRoot, selection.product, [...groups.keys()]);
+  if (selected.length) {
+    if (managed?.verificationOnly && !source?.testModulesAuthorized) reject('未授权测试包及其配套 HSP', 'verification_evidence_gap');
+    const built = runHvigorAssembleApp({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
+      phase: 'ut', reportDir: runDir, product: selection.product, task: 'assembleHsp', deviceModules: selected.map(item => item.name + '@' + item.target),
+      buildMode: 'debug', freezeDimensions: true, forceNoDaemon: true, logBasename: 'ut-hsp-build.log' });
+    if (!isHvigorBuildSuccessful(built) || built.signSkipped || built.signingConfigMissing) reject('UT 配套 HSP 构建未通过：' + built.logExcerpt, 'verification_evidence_gap');
+    const members = collectDeployment(ctx.projectRoot, selection.product, selected);
+    const deviceType = identity.device && readDeviceType(identity.device);
+    for (const name of groups.keys()) {
+      const required = members.filter(item => !item.requiredBy || item.requiredBy.includes(name));
+      if (required.some(item => item.deviceTypes?.length && deviceType && !item.deviceTypes.includes(deviceType))) {
+        reject(`${name} 缺少设备适用的配套 HSP`, 'verification_evidence_gap');
+      }
+      companions.set(name, required);
+    }
+  }
+  const packages = orderedArtifacts([...builds].flatMap(([module, build]) => build.builtHap
+    ? [{ module, path: path.relative(ctx.projectRoot, build.builtHap.path).replace(/\\/g, '/'), sha256: build.builtHap.sha256,
+      kind: 'hap' as const, target: 'ohosTest', product: selection.product!, source: 'local' as const }] : [])
+  );
+  for (const members of companions.values()) for (const member of members) {
+    if (!packages.some(item => item.path === member.path)) packages.push(member);
+  }
+  Object.assign(inputs, { artifacts: packages, hap_sha256_full: packages.length === 1 ? packages[0].sha256 : null,
+    device: identity.device, display_env: identity.display_env });
   record = { ...record, inputs, execution_key: computeExecutionKey(inputs), ...(ctx.goalInvocation ? { goal_invocation: ctx.goalInvocation } : {}) }; writeExecutionKeyRecord(runDir, record);
   const artifacts = [...utFrozenRunArtifacts([...groups.keys()]), ...[...groups.keys()].map(name => ({ top: 'hvigor-build.' + name + '.log', frozen: 'frozen.hvigor-build.' + name + '.log', group: 'execution' as const }))];
   const eligible = haps.every(([name, digest]) => digest && builds.get(name)?.builtHap?.sha256 === digest) && [...builds.values()].every(isHvigorBuildSuccessful);
@@ -249,7 +278,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
       const sourceInstall = installs.get(group.name);
       result = executeUt({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
         phase: 'ut', reportDir: runDir, moduleName: group.name, moduleSrcPath: group.srcPath, testClasses: [...group.classes], product: selection.product,
-        prebuild, ...(sourceInstall ? { sourceInstall } : {}) });
+        prebuild, companions: companions.get(group.name), ...(sourceInstall ? { sourceInstall } : {}) });
     }
     fs.writeFileSync(resultFile, JSON.stringify(result));
     const nativeLog = path.join(runDir, 'hdc-test.' + group.name + '.log');
@@ -258,14 +287,21 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     executed &&= result.executed && !!result.testResult;
     total += result.testResult?.total ?? 0; failed += ok ? 0 : Math.max(1, result.testResult?.failed ?? 0);
     const diagnosis = ok ? undefined : buildUtHvigorTestFailDetails([{ module: group.name, packagePath: group.srcPath, result }]);
-    const external = result.toolMissing || result.skippedByEnv ? 'capability_missing' : diagnosis?.blockingClass === 'externalBlocked' ? diagnosis.failureKind : undefined;
+    const deviceEvidence = result.onDeviceFailureEvidence;
+    const issue = deviceEvidence?.installDiagnosis ?? deviceEvidence?.runDiagnosis;
+    const cause = result.installBlocking?.downgradeDetected ? 'install_downgrade' : issue?.systemSetup ? 'device_setup' : issue?.kind;
+    const deviceBlocked = cause === 'install_downgrade' || cause === 'device_locked' || cause === 'device_setup';
+    const external = deviceBlocked ? 'device_blocked' : result.toolMissing || result.skippedByEnv ? 'capability_missing' : diagnosis?.blockingClass === 'externalBlocked' ? diagnosis.failureKind : undefined;
     const nativeSummary = result.executed ? result.testResult?.native_summary : undefined;
     checks.push({ id: 'request_ut_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : external ? 'SKIP' : 'FAIL', description: '指定 Hypium 类的原生执行', details: group.name + ': requested=' + group.count + '; actual=' + (result.testResult?.total ?? 0) + (reused ? '; reused_by_execution_key' : '') + '\n' + result.logExcerpt,
       ...(external ? { failure_kind: external, blocking_class: 'externalBlocked' } : diagnosis ? { failure_kind: diagnosis.failureKind, blocking_class: diagnosis.blockingClass } : {}),
-      ...(ok || nativeSummary ? { structured: { ...(ok ? { request_ut_sources: group.sources } : {}),
+      ...(ok || nativeSummary || deviceBlocked ? { structured: { ...(ok ? { request_ut_sources: group.sources } : {}),
+        ...(deviceBlocked && record.inputs.device ? { obstacle: { cause, device: record.inputs.device,
+          bundle: source?.bundle ?? result.installBlocking?.bundleName ?? loadAppBundleName(ctx.projectRoot),
+          condition: issue?.summary ?? result.installBlocking?.details, remedy: issue?.suggestion ?? result.installBlocking?.nextAction } } : {}),
         ...(nativeSummary ? { request_ut_native_summary: nativeSummary } : {}) },
         affected_files: [path.relative(ctx.projectRoot, resultFile).replace(/\\/g, '/')] } : {}),
-      ...(ok ? {} : { suggestion: nativeSummary?.error
+      ...(ok ? {} : { suggestion: deviceBlocked ? issue?.suggestion ?? result.installBlocking?.details : nativeSummary?.error
         ? '按具名用例原件和同模块原生日志核对执行错误，保留已取得的通过和失败观察。'
         : diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
     evidence_paths.push(resultFile);
@@ -277,12 +313,8 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const frozen = freezeRunArtifacts(runDir, runDir, artifacts);
   if (!failedInvocation) writeExecutionKeyRecord(runDir, { ...record, outcome: executed && failed === 0 ? 'success' : 'failed', timing_complete: frozen.length === artifacts.length, frozen_files: frozen });
   if (ctx.request.origin_request && (ctx.request.blueprint || source) && ctx.executionInputs) {
-    const current = eligible ? [...builds].flatMap(([module, build]) => {
-      const hap = build.builtHap;
-      if (!hap || computeHapSha256Full(hap.path) !== hap.sha256) return [];
-      return [{ module, path: path.relative(ctx.projectRoot, hap.path).replace(/\\/g, '/'), sha256: hap.sha256 }];
-    }) : [];
-    if (current.length === builds.size) ctx.executionArtifacts = current;
+    if (eligible && ctx.executionInputs.artifactEligible !== false && packages.every(item =>
+      computeHapSha256Full(realProjectPath(ctx.projectRoot, item.path, 'UT 制品')) === item.sha256)) ctx.executionArtifacts = orderedArtifacts(packages);
     else {
       const { requestFailure } = require('../../../../harness/scripts/utils/request-phase') as typeof import('../../../../harness/scripts/utils/request-phase');
       checks.push({ ...requestFailure('request_input_unresolved', '已保留真实 UT 执行结果，当前模块对应的测试包尚未核实'),

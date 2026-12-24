@@ -11,7 +11,7 @@ import { dispatchRequestTargetProbe, readRequestDeviceResetIdentity, runsRequest
 import { createChildSettleWaiter, killProcessTree, spawnHeadlessChild } from './agent-invoke';
 import { defaultProcessProbe } from './device-session';
 import { classifyGuardianBinding, identifyWithRetry, pidExists, type GuardianBoundRecord } from './goal-containment-reconcile';
-import { readRequestExecutionInputs, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
+import { readRequestExecutionInputs, rebuildableSource, orderedArtifacts, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 import { extractDerivedPlanCases, lintDerivedHylyrePlanSteps, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems, type HylyreResetIdentity, type RequestDeviceCase } from './derived-hylyre-plan';
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
@@ -28,7 +28,16 @@ export interface WorkUnitToolOperation {
   /** Cases selected for formal execution; the runner renders the provider's plan from them. */
   device_plan?: RequestDeviceCase[];
 }
+export interface ToolObstacle {
+  cause: string;
+  device: string;
+  bundle: string;
+  condition: string;
+  remedy: string;
+}
+
 export interface WorkUnitToolObservation {
+  obstacles?: ToolObstacle[];
   invoke_id: string;
   operation: WorkUnitToolOperation['operation'];
   executed: boolean;
@@ -38,7 +47,7 @@ export interface WorkUnitToolObservation {
   detail: string;
   evidence: Array<{path: string; sha256: string}>;
   observations?: Array<{path: string; sha256: string}>;
-  binding?: { targets: string[]; execution_sha256: string; artifacts?: Array<{ path: string; sha256: string }> };
+  binding?: { targets: string[]; execution_sha256: string; artifacts?: Array<Partial<RequestBuildArtifact> & { path: string; sha256: string }> };
 }
 
 interface Input {
@@ -105,7 +114,9 @@ export function currentWorkUnitFiles(root: string, authorized: readonly string[]
 /** UT modules of the authorized work. A planned file not yet written belongs to its module already: modules are path prefixes. */
 export function unitTestModules(root: string, frameworkRoot: string, authorized: readonly string[]): string[] {
   const planned = authorized.filter(file => !fs.lstatSync(path.resolve(root, file), { throwIfNoEntry: false }));
-  return readRequestExecutionInputs(root, frameworkRoot, 'ut', [...currentWorkUnitFiles(root, authorized), ...planned])?.scope ?? [];
+  const diagnostic: import('./request-execution-inputs').RequestInputDiagnostic = {};
+  return readRequestExecutionInputs(root, frameworkRoot, 'ut', [...currentWorkUnitFiles(root, authorized), ...planned], diagnostic)?.scope
+    ?? diagnostic.scope ?? [];
 }
 
 /**
@@ -162,6 +173,7 @@ interface ToolReport {
   targets?: Array<string | {path: string}>;
   execution_inputs?: RequestExecutionInputs;
   execution_artifact?: RequestBuildArtifact;
+  artifact_gap?: string;
   execution_artifacts?: RequestBuildArtifact[];
 }
 
@@ -235,8 +247,14 @@ function isInstalledVerificationRun(input: Input): boolean {
   } catch { return false; }
 }
 
+function readBundle(projectRoot: string): string {
+  try {
+    return (require('../../../profiles/hmos-app/harness/hdc-runner') as typeof import('../../../profiles/hmos-app/harness/hdc-runner')).loadAppBundleName(projectRoot);
+  } catch { return ''; }
+}
+
 function hasInstalledVerificationEvidence(projectRoot: string, dir: string, target: InstalledVerificationTarget | undefined, originals: WorkUnitToolObservation['evidence'],
-  evidence: WorkUnitToolObservation['evidence'], expectedHap?: string): boolean {
+  evidence: WorkUnitToolObservation['evidence'], expected?: RequestBuildArtifact[]): boolean {
   if (!target) return false;
   try {
     const records = originals.filter(original => path.basename(original.path) === 'execution-key.json'
@@ -247,8 +265,10 @@ function hasInstalledVerificationEvidence(projectRoot: string, dir: string, targ
       && typeof record.inputs?.device === 'string' && !!record.inputs.device.trim()
       && (!target.device || record.inputs.device === target.device)
       && !target.excludedDevices?.includes(record.inputs.device)
-      && /^[0-9a-f]{64}$/.test(record.inputs?.hap_sha256_full ?? '')
-      && (!expectedHap || record.inputs.hap_sha256_full === expectedHap)
+      && (expected ? expected.length > 0 && (record.inputs?.artifacts
+        ? stableStringify(orderedArtifacts(record.inputs.artifacts)) === stableStringify(orderedArtifacts(expected))
+        : expected.length === 1 && record.inputs.hap_sha256_full === expected[0].sha256)
+        : /^[0-9a-f]{64}$/.test(record.inputs?.hap_sha256_full ?? ''))
       && Array.isArray(record.inputs?.flags) && record.inputs.flags.includes('bundle=' + target.bundle);
   } catch { return false; }
 }
@@ -277,22 +297,24 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const originals = (assertion?.structured as { request_evidence?: WorkUnitToolObservation['evidence'] } | undefined)?.request_evidence ?? [];
   const evidence = toolPaths(projectRoot, [resolve(path.join(dir, 'invocation.log')), reference,
     ...(operation !== 'compile' ? [resolve(path.join(dir, 'summary.json'))] : []), ...originals.map(entry => entry.path),
-    ...(subject.inputs ?? []).map(entry => entry.path)]);
+    ...(subject.inputs ?? []).map(entry => entry.path),
+    ...(report.checks ?? []).flatMap(check => check.failure_kind === 'device_blocked' ? check.affected_files ?? [] : [])]);
   const bindingTargets = report.targets?.map(target => typeof target === 'string' ? target : target.path) ?? [...subject.targets, ...subject.tests];
   const scoped = [...subject.targets, ...subject.tests].every(target => bindingTargets.includes(target));
   const checked = readRequestExecutionInputs(projectRoot, frameworkRoot, operation, bindingTargets);
-  const packages = [...report.execution_artifacts ?? [], ...(report.execution_artifact ? [report.execution_artifact] : [])].map(artifact => ({
-    path: path.isAbsolute(artifact.path) ? resolve(artifact.path) : artifact.path, sha256: artifact.sha256,
-  }));
+  const packages = orderedArtifacts([...report.execution_artifacts ?? [], ...(report.execution_artifact ? [report.execution_artifact] : [])].map(artifact => ({
+    ...artifact, path: path.isAbsolute(artifact.path) ? resolve(artifact.path) : artifact.path,
+  })));
   const matchedPackages = toolPaths(projectRoot, packages.map(artifact => artifact.path));
   const present = (ref: WorkUnitToolObservation['evidence'][number], files = evidence) =>
     files.some(item => item.path === ref.path && item.sha256 === ref.sha256);
   const stableInputs = (subject.inputs ?? []).every(ref => present(ref));
   const stable = scoped && stableInputs && checked && checked.sha256 === (report.execution_inputs?.sha256 ?? subject.execution_inputs?.sha256);
   const observedDevice = operation !== 'testing' || (subject.source_install_target
-    ? packages.length === 1 && hasInstalledVerificationEvidence(projectRoot, dir, subject.source_install_target, originals, evidence, packages[0].sha256)
+    ? hasInstalledVerificationEvidence(projectRoot, dir, subject.source_install_target, originals, evidence, packages)
     : isInstalledVerificationRun(input)
-      ? hasInstalledVerificationEvidence(projectRoot, dir, subject.installed_target, originals, evidence) : packages.length > 0);
+      ? hasInstalledVerificationEvidence(projectRoot, dir, subject.installed_target, originals, evidence) : packages.length > 0
+        && (!packages.some(item => item.kind) || hasInstalledVerificationEvidence(projectRoot, dir, { bundle: readBundle(projectRoot) }, originals, evidence, packages)));
   const sameObjects = observedDevice && packages.every(ref => present(ref, matchedPackages));
   const binding = stable && sameObjects ? { targets: bindingTargets, execution_sha256: checked.sha256, ...(packages.length ? { artifacts: packages } : {}) } : undefined;
   const reachedTests = originals.length > 0 && originals.every(ref => present(ref));
@@ -304,6 +326,11 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
     if (check.id !== 'request_device_native') return false;
     const original = (check.structured as { request_device_case_source?: { original?: string } } | undefined)?.request_device_case_source?.original;
     return !!original && check.affected_files?.includes(original) && originals.some(ref => ref.path === original);
+  });
+  const obstacles = (report.checks ?? []).flatMap(check => {
+    const obstacle = (check.structured as { obstacle?: ToolObstacle } | undefined)?.obstacle;
+    return check.failure_kind === 'device_blocked' && obstacle?.device && obstacle.bundle && obstacle.cause && obstacle.condition && obstacle.remedy
+      && check.affected_files?.some(file => evidence.some(ref => ref.path === file)) ? [obstacle] : [];
   });
   const executed = code !== null && !!binding && (operation === 'compile' ? report.execution?.executed === true
     : reachedTests && (['PASS', 'FAIL'].includes(assertion?.status ?? '') || partialDevice === true));
@@ -325,11 +352,14 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   const ran = counts ? `本次 ${Number(counts[1]) - Number(counts[2])}/${counts[1]}`
     + (operation === 'testing' ? ' 例完成原生步骤并取得末屏控件树。按逐例原件判断业务结果。' : ' 通过') : assertion?.details;
   if (!successful) notes.push(...toolRecoveryLines(report.checks ?? [], operation));
+  for (const obstacle of obstacles) notes.push(`${obstacle.device} ${obstacle.bundle} ${obstacle.cause} ${obstacle.condition}。续办条件 ${obstacle.remedy}`);
+  if (report.artifact_gap) notes.push(report.artifact_gap);
+  else if (report.execution_inputs?.artifactEligible === false) notes.push(report.execution_inputs.signing ?? '签名未核实');
   const executionDetail = ran ?? (compileFailures || (operation === 'compile' && report.execution?.exitCode
     ? `编译退出码 ${report.execution.exitCode}` : '已执行'));
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
     detail: `${operation} ${executed ? executionDetail : `缺完整或当前可比的真实执行${blocking ? `：${blocking}` : ''}`}${notes.map(note => `；${note}`).join('')}；原件 ${reference}`,
-    evidence, ...(reachedTests ? { observations: originals } : {}) };
+    evidence, ...(obstacles.length ? { obstacles } : {}), ...(reachedTests ? { observations: originals } : {}) };
 }
 
 const restrictedDeviceStep = (step: Record<string, unknown>) => 'clear_app' in step || 'uninstall' in step || 'shell' in step
@@ -673,6 +703,16 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
         && (operation === 'compile' || stableStringify(recorded.selection) === stableStringify(input.tool));
     };
     if (!pending) {
+      const previousObstacle = [...history].reverse().find(event => event.type === 'harness_end'
+        && event.work_unit_evidence_tool === operation && event.candidate_sha256 === input.candidate
+        && event.work_unit_tool_result?.obstacles?.length && history.some(start => start.type === 'harness_start'
+          && start.invoke_id === event.invoke_id && matchesSelection(start)));
+      if (previousObstacle?.work_unit_tool_result && (!input.retryAfter || Date.parse(previousObstacle.ts ?? '') >= Date.parse(input.retryAfter))
+        && !history.slice(history.indexOf(previousObstacle) + 1).some(event => event.type === 'harness_end'
+          && event.work_unit_evidence_tool === operation && event.work_unit_tool_result?.successful)
+        && previousObstacle.work_unit_tool_result.evidence.every(ref => toolPaths(projectRoot, [ref.path])[0]?.sha256 === ref.sha256)) {
+        return previousObstacle.work_unit_tool_result;
+      }
       if (prior && history.some(start => start.type === 'harness_start' && start.invoke_id === last.invoke_id && matchesSelection(start))) {
         if (!prior.executed && !retry && !last.interrupted) return prior;
         if (prior.executed && workUnitToolCurrent(projectRoot, frameworkRoot, prior)) return prior;

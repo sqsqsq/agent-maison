@@ -88,18 +88,7 @@ function fixture(phase: 'ut' | 'testing') {
 function patch(object: object, key: string, value: unknown, restores: Array<() => void>) {
   const source = object as Record<string, unknown>; const prior = source[key]; source[key] = value; restores.push(() => { source[key] = prior; });
 }
-function utHap(bundle: string): Buffer {
-  const name = Buffer.from('module.json');
-  const body = Buffer.from(JSON.stringify({ app: { bundleName: bundle }, module: { name: 'entry_test' } }));
-  const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
-  local.writeUInt32LE(0x04034b50); local.writeUInt16LE(name.length, 26);
-  for (const offset of [18, 22]) local.writeUInt32LE(body.length, offset);
-  central.writeUInt32LE(0x02014b50); central.writeUInt16LE(name.length, 28);
-  for (const offset of [20, 24]) central.writeUInt32LE(body.length, offset);
-  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(local.length + name.length + body.length, 16);
-  return Buffer.concat([local, name, body, central, name, end]);
-}
+import { fixturePackage as utHap } from '../package-fixture';
 function mockInstallDevice(restores: Array<() => void>, target: string, install: (file: string) => void) {
   patch(hdc, 'probeDevices', () => ({ hdcPresent: true, available: true, targets: [target] }), restores);
   patch(hdc, 'runHdcShellBmDump', () => ({ exitCode: 0, output: '{}' }), restores);
@@ -111,6 +100,130 @@ function mockInstallDevice(restores: Array<() => void>, target: string, install:
   }, restores);
 }
 const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
+  name: '按产品及各自目标组装入口、随装 feature 与跨 HAR 依赖的 HSP，整组安装和回读',
+  run() {
+    const f = fixture('testing'), { root } = f;
+    const restores: Array<() => void> = [];
+    const prior = process.env.HARNESS_HDC_TARGET;
+    const bundle = 'com.example.request';
+    const put = (file: string, data: string | Buffer) => {
+      const abs = path.join(root, file);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, data);
+    };
+    try {
+      const { deploymentModules, deploymentTasks, collectDeployment, selectDeployment } = require('../../deployment') as typeof import('../../deployment');
+      const types = { entry: 'entry', feature: 'feature', late: 'feature', common: 'har', shared: 'shared' };
+      const modules = Object.entries(types).map(([name, type]) => {
+        put(name + '/src/main/module.json5', JSON.stringify({ module: { name, type, deliveryWithInstall: name === 'feature' } }));
+        return { name, srcPath: './' + name, targets: [{ name: name + 'Phone', applyToProducts: ['phone'] }] };
+      });
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules }));
+      put('entry/oh-package.json5', '{"dependencies":{"common":"file:../common"}}');
+      put('common/oh-package.json5', '{"dependencies":{"shared":"file:../shared"}}');
+      put('shared/oh-package.json5', '{"name":"shared"}');
+      const selected = deploymentModules(root, 'phone');
+      assert.deepEqual(deploymentTasks(selected), [
+        { task: 'assembleHap', modules: ['entry@entryPhone', 'feature@featurePhone'] },
+        { task: 'assembleHsp', modules: ['shared@sharedPhone'] },
+      ]);
+      const build = (name: string, kind: 'hap' | 'hsp') => {
+        const base = name + '/build/phone/', target = name + 'Phone';
+        const file = name + '-' + target + '-signed.' + kind;
+        put(base + 'intermediates/' + kind + '_metadata/' + target + '/output_metadata.json',
+          JSON.stringify([{ [kind + 'Name']: file, deviceTypes: ['phone'], isSigned: true }]));
+        put(base + 'outputs/' + target + '/' + file.replace('signed', 'unsigned'), 'unsigned');
+        put(base + 'outputs/' + target + '/' + file, utHap(bundle, name));
+      };
+      build('entry', 'hap'); build('feature', 'hap');
+      assert.throws(() => collectDeployment(root, 'phone', selected), /sharedPhone/);
+      build('shared', 'hsp');
+      const members = collectDeployment(root, 'phone', selected);
+      assert.equal(members.length, 3);
+      assert.deepEqual(selectDeployment([...members].reverse(), 'phone'), members);
+      assert.throws(() => selectDeployment(members, 'tablet'), /入口/);
+      const installed = members.map(item => ({ name: item.module, path: '/data/app/' + item.module + '.' + item.kind, sha256: item.sha256 }));
+      assert.equal(fingerprint.matchInstalled(installed, members), 'match');
+      const extra = { name: 'entry_test', path: '/data/app/entry_test.hap', sha256: 'c'.repeat(64) };
+      const tests = fingerprint.declaredTestModules(root);
+      assert.equal(fingerprint.matchInstalled([...installed, extra], members, tests), 'match');
+      assert.equal(fingerprint.matchInstalled([...installed, extra], members.slice(-1), 'ut'), 'match');
+      assert.equal(fingerprint.matchInstalled([...installed, { ...extra, name: 'old_feature' }], members, tests), 'mismatch');
+      assert.equal(fingerprint.matchInstalled([...installed, extra], members.slice(0, 2), tests), 'mismatch');
+      assert.equal(fingerprint.matchInstalled([...installed, extra], members, tests), 'match');
+      assert.equal(fingerprint.matchInstalled(installed.slice(0, 2), members), 'mismatch');
+      installed[2].sha256 = '';
+      assert.equal(fingerprint.matchInstalled(installed, members), 'unreadable');
+      installed[2].sha256 = 'b'.repeat(64);
+      assert.equal(fingerprint.matchInstalled(installed, members), 'mismatch');
+      process.env.HARNESS_HDC_TARGET = 'fixture-device';
+      mockInstallDevice(restores, 'fixture-device', () => { throw new Error('不能单独安装入口'); });
+      patch(fingerprint, 'readDeviceType', () => 'phone', restores);
+      patch(fingerprint, 'probeInstalledHaps', () => null, restores);
+      let calls = 0;
+      let output = 'install bundle successfully';
+      patch(hdc, 'installPackages', (files: string[]) => {
+        calls++;
+        assert.deepEqual(files, members.map(item => path.resolve(root, item.path)));
+        return { ok: true, exitCode: 0, durationMs: 1, output };
+      }, restores);
+      const install = () => installer.installDeviceTestApp({ projectRoot: root, harnessRoot: f.ctx.harnessRoot, reportDir: f.ctx.reportDir,
+        phase: 'testing', hapPath: path.resolve(root, members[0].path), expectedHapSha256Full: '', artifacts: members, forbidUninstall: true });
+      const result = install();
+      assert(result.ok, JSON.stringify(result.errors));
+      assert.equal(result.hapSha256Full, null);
+      assert.deepEqual(result.artifacts, members);
+      output = 'exit 0';
+      assert.equal(install().ok, false);
+      assert.equal(calls, 2);
+      put(members[2].path, 'changed');
+      assert.equal(install().ok, false);
+      assert.equal(calls, 2);
+    } finally {
+      restores.reverse().forEach(restore => restore());
+      if (prior === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = prior;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+}, {
+  name: 'OHPM 依赖按实际安装位置就近取用，缺签名不抹掉编译和 UT 范围',
+  run() {
+    const { root, ctx } = fixture('ut');
+    const put = (file: string, data: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), data);
+    };
+    try {
+      const bp = { app: { products: [{ name: 'phone', signingConfig: 'default' }] }, modules: [{ name: 'entry', srcPath: './entry' }] };
+      const profile = () => put('build-profile.json5', JSON.stringify(bp));
+      profile();
+      put('entry/oh-package.json5', '{"dependencies":{"liba":"^1.0.0"}}');
+      const installed = 'oh_modules/.ohpm/liba@1.0.0/oh_modules/';
+      put(installed + 'liba/oh-package.json5', '{"name":"liba","version":"1.0.0","dependencies":{"libb":"1.0.0"}}');
+      put(installed + 'libb/oh-package.json5', '{"name":"libb","version":"1.2.0"}');
+      fs.mkdirSync(path.join(root, 'entry/oh_modules'));
+      fs.symlinkSync(path.join(root, installed, 'liba'), path.join(root, 'entry/oh_modules/liba'), 'junction');
+      const read = (phase: 'compile' | 'ut') => readRequestBuildInputs(root, repo, phase, ctx.request.targets.tests);
+      assert.deepEqual(read('ut')?.scope, ['entry']);
+      assert(read('compile')?.sha256);
+      assert.equal(snapshotDeviceTestBuildInputs(root, 'phone', 'debug'), null);
+      Object.assign(bp.app, { signingConfigs: [{ name: 'default', material: { storeFile: '' } }] });
+      profile();
+      assert.equal(read('compile')?.artifactEligible, false);
+      assert.match(read('ut')!.signing!, /签名材料不可用/);
+      delete (bp.app.products[0] as { signingConfig?: string }).signingConfig;
+      profile();
+      const first = read('compile')?.sha256;
+      assert(first);
+      put('oh_modules/libb/oh-package.json5', '{"name":"libb","version":"2.0.0"}');
+      assert.equal(read('compile')?.sha256, first);
+      put(installed + 'libb/Index.ets', 'export const b = 2');
+      assert.notEqual(read('compile')?.sha256, first);
+      put('entry/oh-package.json5', '{"dependencies":{"liba":"file:../../outside"}}');
+      assert.equal(read('compile'), null);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  },
+}, {
   name: 'native step echoes preserve private values while binding the visible text and nested device destination',
   run() {
     const wait = { wait_for: { by_text: 'Receipt 123456', match: 'exact' } };

@@ -8,9 +8,12 @@ import { loadFrameworkConfig } from '../../../harness/config';
 import { buildChildEnv, describeHvigorEnvironment, discoverAppHapArtifacts, detectStaleSignedSuspect,
   listBuildProfileModules, parseProductJson5, resolveDevEcoInstallRoot, type HapDiscoveryCandidate } from './hvigor-runner';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
-import { isInsideProjectRoot } from '../../../harness/scripts/utils/project-relative-path';
+import { isInsideProjectRoot, realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
 import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 import { computeHapSha256Full } from './build-fingerprint';
+import { collectDeployment, deploymentModules, type DeploymentModule } from './deployment';
+import type { RequestBuildArtifact } from '../../../harness/scripts/utils/request-execution-inputs';
+import { stableStringify } from '../../../harness/scripts/utils/evidence-bytes';
 import { isRebuildableHarBuildProfile, isRebuildableOhosTestIntermediate } from './generated-source-classifier';
 
 const SKIP_DIR_NAMES = new Set([
@@ -62,6 +65,9 @@ export interface DeviceTestBuildReuseDecision {
   /** The existing signed candidate has no matching input provenance to trust the incremental cache. */
   forceFullBuild: boolean;
   priorResult?: Record<string, unknown>;
+  modules?: DeploymentModule[];
+  artifacts?: RequestBuildArtifact[];
+  issue?: string;
 }
 
 export const DEVICE_TEST_BUILD_RESULT = 'device-test-build.result.json';
@@ -104,7 +110,7 @@ function readBuildProfile(file: string, root: string, opaqueConfig: (file: strin
     if (!owner?.signingConfigs) continue;
     owner.signingConfigs = owner.signingConfigs.map(config => {
       const { name, type, material } = config;
-      if (material && OPAQUE_SIGNING_FIELDS.some(key => key in material)) opaqueConfig(file);
+      if (material && (OPAQUE_SIGNING_FIELDS.some(key => key in material) || Object.values(material).some(value => typeof value === 'string' && /[$%]/.test(value)))) opaqueConfig(file);
       if (typeof material?.storeFile === 'string' && material.storeFile && !/[$%]/.test(material.storeFile)) {
         const store = path.resolve(root, material.storeFile);
         opaqueStore(store);
@@ -116,11 +122,8 @@ function readBuildProfile(file: string, root: string, opaqueConfig: (file: strin
         throw new Error('Signing configuration identity unavailable');
       }
       if (!material) return { name, type };
-      if ('storeFile' in material && (typeof material.storeFile !== 'string' || !material.storeFile || /[$%]/.test(material.storeFile))) {
-        throw new Error('Opaque store location unavailable');
-      }
       return { name, type, material: Object.fromEntries(PUBLIC_SIGNING_FIELDS
-        .filter(key => typeof material[key] === 'string').map(key => [key, material[key]])) };
+        .filter(key => typeof material[key] === 'string' && !/[$%]/.test(material[key])).map(key => [key, material[key]])) };
     });
   }
   return profile;
@@ -160,25 +163,75 @@ function opaqueFileState(file: string): string {
   return [stat.dev, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':');
 }
 
+/** Use the physical package location, including the sibling packages installed by OHPM. */
+export function resolveDependency(root: string, owner: string, name: string, version: string): string {
+  const label = `${path.relative(root, owner) || '.'} → ${name}`;
+  if (typeof version !== 'string' || !/^(?:@[\w.-]+\/)?[\w.-]+$/.test(name)
+    || name.split('/').some(part => part === '.' || part === '..')) throw new Error('oh-package.json5 依赖声明无效');
+  const local = version.startsWith('file:');
+  for (let dir = owner; ; dir = path.dirname(dir)) {
+    const file = local ? path.resolve(owner, version.slice(5)) : path.join(dir, 'oh_modules', name);
+    if (!isInsideProjectRoot(root, file)) throw new Error(`${label} 超出工程根，需在授权范围内提供依赖`);
+    let actual: string;
+    try { actual = realProjectPath(root, path.relative(root, file), label); }
+    catch { throw new Error(`${label} 链接越界或不可读，需核对实际安装位置`); }
+    if (fs.existsSync(actual)) {
+      if (actual === root) throw new Error(`${label} 指向工程根`);
+      if (fs.statSync(actual).isDirectory()) {
+        const manifest = path.join(actual, 'oh-package.json5');
+        if (!fs.lstatSync(manifest, { throwIfNoEntry: false })?.isFile()) throw new Error(`${label} 缺可读 oh-package.json5`);
+        const pkg = parseProductJson5(fs.readFileSync(manifest, 'utf8')) as { name?: string; version?: string };
+        if (!local && pkg.name !== name) {
+          throw new Error(`${label} 实际包声明与依赖不符，需核对 OHPM 安装`);
+        }
+      }
+      return actual;
+    }
+    if (local || dir === root) throw new Error(`${label} 未找到，需核对依赖安装`);
+  }
+}
+
+export interface BuildInputFacts {
+  sha256?: string;
+  maxMtimeMs: number;
+  signing: string;
+  artifactEligible: boolean;
+  issue?: string;
+  dependencies: string[];
+}
+
 /** Byte identity of the selected application's inputs, independent of generated HAR rewrites. */
 export function snapshotDeviceTestBuildInputs(projectRoot: string, product: string, buildMode: 'debug' | 'release' | 'test', selectedModules?: readonly string[]):
   { sha256: string; maxMtimeMs: number } | null {
+  const facts = inspectBuildInputs(projectRoot, product, buildMode, selectedModules);
+  return facts.sha256 && facts.artifactEligible ? { sha256: facts.sha256, maxMtimeMs: facts.maxMtimeMs } : null;
+}
+
+export function inspectBuildInputs(projectRoot: string, product: string, buildMode: 'debug' | 'release' | 'test',
+  selectedModules?: readonly string[]): BuildInputFacts {
+  const facts: BuildInputFacts = { maxMtimeMs: 0, signing: '签名未核实', artifactEligible: false, dependencies: [] };
+  let reading = 'build-profile.json5';
   try {
-    const root = path.resolve(projectRoot);
+    const root = fs.realpathSync(projectRoot);
     const profileFile = path.join(root, 'build-profile.json5');
-    if (!fs.lstatSync(profileFile).isFile()) return null;
+    if (!fs.lstatSync(profileFile).isFile()) throw new Error('build-profile.json5 不可读');
     const devecoRoot = resolveDevEcoInstallRoot(root);
     const modules = listBuildProfileModules(root);
     const moduleRoots = new Map(modules.map(({ srcPath }) => [path.resolve(root, srcPath), srcPath.replace(/\\/g, '/')]));
     const selectedRoots = selectedModules?.map(module => path.resolve(root, module));
+    for (const dir of selectedRoots ?? moduleRoots.keys()) {
+      if (!isInsideProjectRoot(root, dir) || dir === root || !isInsideProjectRoot(root, fs.realpathSync(path.dirname(dir)))) {
+        throw new Error(`模块 ${path.relative(root, dir)} 超出工程根`);
+      }
+    }
     if (selectedRoots?.some(dir => dir === root || !isInsideProjectRoot(root, dir)
-      || !fs.existsSync(dir) || !isInsideProjectRoot(root, fs.realpathSync(dir)))) return null;
+      || !fs.existsSync(dir) || !isInsideProjectRoot(root, fs.realpathSync(dir)))) throw new Error('所选模块缺失或超出工程根');
     const entryPoints = new Set([root, ...moduleRoots.keys()]);
     const files = new Map<string, string>();
     const visited = new Set<string>();
     const profiles = new Map<string, BuildProfile>();
     const opaqueStores = new Set<string>();
-    let maxMtimeMs = 0;
+    const relative = (file: string) => path.relative(root, file).replace(/\\/g, '/');
 
     const fileKey = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
     const opaque = (file: string): boolean => opaqueFilename(file) || opaqueStores.has(fileKey(file));
@@ -197,6 +250,7 @@ export function snapshotDeviceTestBuildInputs(projectRoot: string, product: stri
 
     function walk(file: string, optional = false): void {
       if (visited.has(file)) return;
+      reading = relative(file);
       visited.add(file);
       let stat: fs.Stats;
       try { stat = fs.lstatSync(file); }
@@ -228,24 +282,12 @@ export function snapshotDeviceTestBuildInputs(projectRoot: string, product: stri
         if (module && isRebuildableOhosTestIntermediate(root, module, product, intermediate[2], intermediate[3], data, devecoRoot)) return;
       }
       files.set(rel, `${stat.mode & 0o777}:${createHash('sha256').update(data).digest('hex')}`);
-      maxMtimeMs = Math.max(maxMtimeMs, stat.mtimeMs);
+      facts.maxMtimeMs = Math.max(facts.maxMtimeMs, stat.mtimeMs);
       if (path.basename(file) === 'oh-package.json5') {
-        const manifest = parseProductJson5(data.toString('utf8')) as { dependencies?: Record<string, string> };
-        for (const [name, version] of Object.entries(manifest.dependencies ?? {})) {
-          if (typeof version !== 'string' || !/^(?:@[\w.-]+\/)?[\w.-]+$/.test(name) || name.split('/').some(n => n === '.' || n === '..')) continue;
-          const packageRoot = path.dirname(file);
-          const dependency = version.startsWith('file:')
-            ? path.resolve(packageRoot, version.slice('file:'.length))
-            : [packageRoot, root].map(base => path.join(base, 'oh_modules', name)).find(abs => fs.existsSync(abs));
-          if (!dependency) {
-            if (selectedRoots) throw new Error('A declared request build package could not be located');
-            continue;
-          }
-          const actual = fs.realpathSync(dependency);
-          if (selectedModules && !isInsideProjectRoot(root, actual)) throw new Error('Request build dependency is outside the project');
-          if (actual === root || fs.statSync(actual).isDirectory() && !fs.existsSync(path.join(actual, 'oh-package.json5'))) {
-            throw new Error('Build dependency is not a declared package');
-          }
+        const manifest = parseProductJson5(data.toString('utf8')) as { dependencies?: Record<string, string>; dynamicDependencies?: Record<string, string> };
+        for (const [name, version] of [...Object.entries(manifest.dependencies ?? {}), ...Object.entries(manifest.dynamicDependencies ?? {})]) {
+          const actual = resolveDependency(root, path.dirname(file), name, version);
+          facts.dependencies.push(relative(actual));
           files.set(`dependency:${rel}:${name}`, path.relative(root, actual).replace(/\\/g, '/'));
           entryPoints.add(actual);
           const dependencyProfile = path.join(actual, 'build-profile.json5');
@@ -258,47 +300,71 @@ export function snapshotDeviceTestBuildInputs(projectRoot: string, product: stri
     }
 
     const bp = profiles.get(profileFile);
-    if (!bp) return null;
+    if (!bp) throw new Error('build-profile.json5 未解析');
     const signing = bp.app?.products?.find(item => item.name === product)?.signingConfig;
+    facts.signing = '产品未引用签名配置';
+    facts.artifactEligible = !signing;
     if (signing) {
-      const selected = bp.app?.signingConfigs?.filter(config => config.name === signing);
-      if (selected?.length !== 1 || !selected[0].material) return null;
-      for (const property of ['certpath', 'profile', 'storeFile']) {
-        const file = selected[0].material[property];
-        if (typeof file !== 'string' || !file || /[$%]/.test(file)) return null;
-        const abs = path.resolve(root, file);
-        if (property === 'storeFile') {
-          files.set('signing:storeFile', opaqueFileState(abs));
-          continue;
-        }
-        const real = fs.realpathSync(abs);
-        const publicFormat = property === 'certpath' ? /\.(?:cer|crt)$/i : /\.(?:p7b|p7c)$/i;
-        if (!publicFormat.test(abs) || opaque(abs) || opaque(real) || !fs.statSync(real).isFile()) return null;
-        files.set(`signing:${property}`, createHash('sha256').update(fs.readFileSync(real)).digest('hex'));
+      const selected = bp.app?.signingConfigs?.filter(config => config.name === signing) ?? [];
+      facts.signing = `${signing}：${selected.length > 1 ? '签名声明重复' : '缺少签名声明'}`;
+      if (selected.length === 1) {
+        facts.signing = `${signing}：签名材料不可用`;
+        try {
+          for (const property of ['certpath', 'profile', 'storeFile']) {
+            const file = selected[0].material?.[property];
+            if (typeof file !== 'string' || !file || /[$%]/.test(file)) throw new Error();
+            const abs = path.resolve(root, file);
+            if (property === 'storeFile') {
+              files.set('signing:storeFile', opaqueFileState(abs));
+              continue;
+            }
+            const real = fs.realpathSync(abs);
+            const publicFormat = property === 'certpath' ? /\.(?:cer|crt)$/i : /\.(?:p7b|p7c)$/i;
+            if (!publicFormat.test(abs) || opaque(abs) || opaque(real) || !fs.statSync(real).isFile()) throw new Error();
+            files.set(`signing:${property}`, createHash('sha256').update(fs.readFileSync(real)).digest('hex'));
+          }
+          facts.signing = `${signing}：签名材料已核对`;
+          facts.artifactEligible = true;
+        } catch { /* A missing signing input cannot attest a package, but does not erase the source scope. */ }
       }
     }
     const roots = selectedRoots ?? [...moduleRoots.keys(), ...readProjectStructure(root).sourceRoots.map(dir => path.join(root, dir))];
     for (const entry of new Set([...ROOT_BUILD_INPUTS.map(p => path.join(root, p)), ...roots])) {
-      if (entry === root || !entry.startsWith(root + path.sep)) return null;
+      if (entry === root || !isInsideProjectRoot(root, entry)) throw new Error('模块超出工程根');
       walk(entry, true);
     }
     const hvigorConfig = loadFrameworkConfig(root).toolchain?.hvigor;
     const environment = describeHvigorEnvironment(buildChildEnv(root), root);
     const dimensions = [product, buildMode, hvigorConfig, devecoRoot, environment];
     const sorted = [...files].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
-    return { sha256: createHash('sha256').update(JSON.stringify([dimensions, sorted])).digest('hex'), maxMtimeMs };
-  } catch { return null; }
+    facts.sha256 = createHash('sha256').update(JSON.stringify([dimensions, sorted])).digest('hex');
+  } catch (error) {
+    const message = (error as Error).message;
+    facts.issue = `${reading} 无法核实${message.includes('→') || message.includes('工程根') ? '，' + message : ''}`;
+    facts.artifactEligible = false;
+  }
+  return facts;
 }
 
 export function evaluateDeviceTestBuildReuse(opts: DeviceTestBuildReuseInput): DeviceTestBuildReuseDecision {
   const resolvedProduct = opts.product;
   const resolvedBuildMode = resolveDeviceTestBuildMode(opts.buildMode);
-  const snapshot = snapshotDeviceTestBuildInputs(opts.projectRoot, resolvedProduct, resolvedBuildMode);
+  const facts = inspectBuildInputs(opts.projectRoot, resolvedProduct, resolvedBuildMode);
+  const snapshot = facts.artifactEligible ? facts : undefined;
   const inputsMaxMtimeMs = snapshot?.maxMtimeMs ?? 0;
+  let modules: DeploymentModule[] = [], artifacts: RequestBuildArtifact[] | undefined;
+  let issue = facts.issue;
+  try {
+    modules = deploymentModules(opts.projectRoot, resolvedProduct);
+    if (modules.length) artifacts = collectDeployment(opts.projectRoot, resolvedProduct, modules);
+  } catch (error) {
+    if (!modules.length) issue = (error as Error).message;
+  }
   const discovery = discoverAppHapArtifacts(opts.projectRoot, resolvedProduct);
-  const candidate = discovery.signedPath;
+  const primary = artifacts?.find(item => item.entry);
+  const candidate = modules.length ? primary && path.resolve(opts.projectRoot, primary.path) || null : discovery.signedPath;
   const validation = candidate ? detectStaleSignedSuspect(candidate) : undefined;
-  const sha = validation?.status === 'valid' ? computeHapSha256Full(candidate) : null;
+  const sha = primary?.sha256 ?? (validation?.status === 'valid' ? computeHapSha256Full(candidate) : null);
   const hapMtimeMs = validation?.signedMtimeMs ?? null;
   let prior: Record<string, unknown> | null = null;
   try {
@@ -309,11 +375,12 @@ export function evaluateDeviceTestBuildReuse(opts: DeviceTestBuildReuseInput): D
     path.resolve(prior.hapPath) === path.resolve(candidate);
   const sameInputs = snapshot && sameBuild && prior?.buildInputsSha256 === snapshot.sha256;
   const base: DeviceTestBuildReuseDecision = {
-    reuse: false, reason: '', hapPath: validation?.status === 'valid' ? candidate : null,
+    reuse: false, reason: '', hapPath: primary || validation?.status === 'valid' ? candidate : null,
+    issue, modules, artifacts,
     hapMtimeMs, hapBuiltAt: hapMtimeMs === null ? null : new Date(hapMtimeMs).toISOString(),
     inputsMaxMtimeMs, resolvedProduct, resolvedBuildMode,
     buildInputsSha256: snapshot?.sha256,
-    forceFullBuild: Boolean(candidate && (!sameInputs || !sha || prior?.hapSha256Full !== sha)),
+    forceFullBuild: Boolean(modules.length ? discovery.signedPath || artifacts?.length : candidate && (!sameInputs || !sha || prior?.hapSha256Full !== sha)),
     scannedDirs: discovery.scannedDirs, candidates: discovery.candidates,
     artifactValidation: validation,
     staleSuspect: validation?.staleSuspect,
@@ -322,9 +389,18 @@ export function evaluateDeviceTestBuildReuse(opts: DeviceTestBuildReuseInput): D
   };
   const reject = (reason: string): DeviceTestBuildReuseDecision => ({ ...base, reason });
   if (envForceBuild()) return reject('HARNESS_DEVICE_TEST_FORCE_BUILD 已设置，强制执行 hvigor');
+  if (issue) return reject(issue);
+  if (!snapshot) return reject(facts.signing);
+  if (modules.length) {
+    if (!artifacts || !prior || prior.buildSucceeded !== true || prior.resolvedProduct !== resolvedProduct
+      || prior.resolvedBuildMode !== resolvedBuildMode || prior.buildInputsSha256 !== snapshot.sha256
+      || stableStringify(prior.artifacts) !== stableStringify(artifacts)) return reject('当前构建输入或安装成员与成功记录不一致');
+    return { ...base, reuse: true, priorResult: prior, hapSha256Full: artifacts.length === 1 ? sha ?? undefined : undefined,
+      reason: '已核对同源构建及每个 HAP、HSP 的完整摘要' };
+  }
   if (!candidate) return reject('所选 product 未找到 signed 主 HAP');
   if (validation?.status !== 'valid') return reject(validation?.note ?? '配对产物未通过验证');
-  if (!snapshot) return reject('构建输入未能完整核实，需执行构建');
+  if (!snapshot) return reject(facts.signing);
   if (!prior) return reject('当前成功构建记录缺失或不可读，需执行构建');
   if (!sameBuild) {
     return reject('原成功构建记录与当前包路径/product/buildMode 不匹配，需执行构建');

@@ -25,6 +25,8 @@ export interface ProjectCompileResult {
     logPath?: string;
     metaPath?: string;
     durationMs?: number;
+    signSkipped?: boolean;
+    signingConfigMissing?: boolean;
   };
 }
 

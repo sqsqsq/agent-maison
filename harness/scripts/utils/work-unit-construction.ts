@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { STEPS_FILE_CONTRACT } from './adhoc-derive-helpers';
-import { stableStringify } from './evidence-bytes';
+import { stableStringify, sha256File } from './evidence-bytes';
 import { readInvokeFinalText } from './agent-invoke';
 import { nativeCompileDiagnosticRefs } from './goal-failure-classifier';
 import { isBlockingCheck } from './check-disposition';
@@ -128,7 +128,7 @@ export interface WorkUnitDesignFeedback {
 }
 
 type Outcome = { status: 'complete' | 'verified' | 'handoff' | 'transferred' | 'wait'; detail: string; noProgress?: boolean;
-   waitKind?: 'human'; design?: WorkUnitDesignFeedback[]; publicationResponse?: PublicationResponse; publicationDesignNeeded?: boolean };
+   waitKind?: 'human' | 'external'; design?: WorkUnitDesignFeedback[]; publicationResponse?: PublicationResponse; publicationDesignNeeded?: boolean };
 type Row = Record<string, unknown>;
 function object(value: unknown): Row | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Row : undefined;
@@ -1106,6 +1106,61 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         || rows(authorReply?.cannot_continue).some(item => item.responsibility === 'authorization' && item.expectation === note.expectation);
     });
     const recheck = knowledgeRecheck || publicationRecheck || reselect || (pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
+    const unresolved = feedback.filter(item => item.status !== 'satisfied');
+    const declared = rows(authorReply?.cannot_continue);
+    const obstacles = new Map<string, { numbers: Set<number>; detail: string; references: Set<string> }>();
+    const confirmed = new Set<number>();
+    const currentReports = history.filter(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
+      && event.work_unit_tool_result?.obstacles?.length && !mayRetry(event.ts)
+      && !history.slice(history.indexOf(event) + 1).some(later => later.type === 'harness_end' && later.candidate_sha256 === candidate
+        && later.work_unit_tool_result?.operation === event.work_unit_tool_result?.operation && later.work_unit_tool_result?.successful));
+    if (lastAuthor && prior && hasCurrentWholeJudgment && ownerHasCurrentSources && prior.authority_basis === input.authorityBasis
+      && !pendingDisputes && !knowledgeRecheck && !publicationRecheck && !publicationNeedsAuthor
+      && !ownerRequest && !authorReply?.challenge && !authorReply?.tools && !current?.pendingChallenges?.length
+      && !choiceProblems.length && !sendable.length && !missing.length && !mayRetry(lastAuthor.at)) {
+      for (const item of declared) {
+        const attempted = text(item.attempted), reason = text(item.reason);
+        if (!attempted || !reason || item.responsibility === 'local_design') continue;
+        const scope = Array.isArray(item.expectations) ? item.expectations : [item.expectation];
+        const references = [attempted, ...strings(item.evidence)];
+        for (const event of currentReports) {
+          const tool = event.work_unit_tool_result!;
+          const originals = tool.evidence.filter(ref => references.some(value => value === tool.invoke_id || value.split('#')[0] === ref.path));
+          if (!originals.length || !tool.evidence.every(ref => {
+            try { return sha256File(realProjectPath(input.projectRoot, ref.path, '受阻工具原件')) === ref.sha256; } catch { return false; }
+          })) continue;
+          for (const obstacle of tool.obstacles!) {
+            if (item.cause && item.cause !== obstacle.cause || !item.cause && tool.obstacles!.length > 1) continue;
+            const key = stableStringify([obstacle.device, obstacle.bundle, obstacle.cause]);
+            const group = obstacles.get(key) ?? { numbers: new Set<number>(), references: new Set<string>(),
+              detail: `${obstacle.device} ${obstacle.bundle} ${obstacle.cause} ${obstacle.condition}。设备维护方可补。续办条件 ${obstacle.remedy}` };
+            for (const row of unresolved) {
+              if (row.status !== 'missing_evidence' || row.actual === UNOBSERVED_WORK_UNIT_EXPECTATION || row.author_action || row.expectation_number === undefined
+                || !scope.includes(row.expectation_number) && !row.evidence.some(ref => ref === tool.invoke_id || originals.some(file => ref.split('#')[0] === file.path))) continue;
+              if (!prior.feedback.some(previous => previous.expectation_number === row.expectation_number
+                && stableStringify(previous.expectation) === stableStringify(row.expectation))) continue;
+              group.numbers.add(row.expectation_number);
+              confirmed.add(row.expectation_number);
+            }
+            if (group.numbers.size) {
+              originals.forEach(ref => group.references.add(ref.path));
+              obstacles.set(key, group);
+            }
+          }
+        }
+      }
+      if (confirmed.size && unresolved.every(row => confirmed.has(row.expectation_number!) ||
+        declared.some(item => item.responsibility === 'authorization' && item.expectation === row.expectation_number
+          && text(item.attempted) && text(item.reason) && row.author_action === false))) {
+        const human = unresolved.some(row => !confirmed.has(row.expectation_number!));
+        const causes = [...obstacles.values()].map(group =>
+          `独立预期 ${[...group.numbers].join('、')} 缺证。 ${group.detail}。原件 ${[...group.references].join('、')}`);
+        const authorization = declared.filter(item => item.responsibility === 'authorization').map(item =>
+          `独立预期 ${item.expectation} 缺授权。原授权方可补。续办条件 ${item.reason}`);
+        return { ...pause([resultText(feedback), ...causes, ...authorization,
+          `当前候选 ${candidate}。原运行 ${input.runId}，核实恢复条件后沿原运行续办。`].join('\n')), waitKind: human ? 'human' : 'external' };
+      }
+    }
     const evidenceCalls = new Set(matched.filter(call =>
       call.material && 'tools' in call.material
       && call.material.tools.every(tool => tool.executed
@@ -1213,7 +1268,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         if (!runnable) continue;
         const compile = tool.operation === 'testing' && testingNeedsCompile ? toolResults.find(result => result.operation === 'compile') : undefined;
         const compileProblem = compile && (!compile.successful ? `当前候选编译${compile.executed ? '未通过' : '未执行'}：${compile.detail}`
-          : !compile.binding?.artifacts?.length ? '当前候选编译未产出可绑定的受测包。' : undefined);
+          : undefined);
         if (compileProblem) {
           addResult({ invoke_id: id, operation: tool.operation, executed: false, successful: false, evidence: [], detail: compileProblem });
           continue;
@@ -1708,7 +1763,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       ].filter(Boolean).join('\n')), ...(gaps.length && requiresAuthor.length === gaps.length ? { waitKind: 'human' as const } : {}) };
     }
     if (!publicationNeedsAuthor && (!ownerLed && saved && !input.allowAuthor || ownerHasBlocked)) {
-      return { ...pause(details() || current?.reasons.join('；') || '当前缺独立证据或已无获准的可执行动作。'), ...(design.length ? { design } : {}) };
+      return { ...pause(details() || current?.reasons.join('；') || '当前缺独立证据或已无获准的可执行动作。'),
+        ...(cannot.some(item => item.authorization) ? { waitKind: 'human' as const } : {}), ...(design.length ? { design } : {}) };
     }
     if (!input.allowAuthor) return pause(resultText(feedback, missing) || '当前请求尚无施工授权。');
     // Scoped and final handbacks can display different subsets of the current judgment's tool facts.
@@ -1717,13 +1773,21 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       : authorProgress(ownerLed ? oldTools : toolFeedback);
     const hasNewVerification = !!(ownerRequest && ownerResponse && verdict?.index !== undefined
       && verdict.index > lastAuthor!.index);
-    const hasVerificationProgress = hasNewVerification && (newUtSelfCheckFacts === undefined || prior?.decisions !== progress.decisions);
+    const hasVerificationProgress = hasNewVerification && (newUtSelfCheckFacts === undefined
+      ? (prior?.no_progress ?? 0) < 2 || ownerRequest!.numbers.some(number => !criteria.judgments.some(judgment => judgment.index < verdict!.index
+        && judgment.material.candidate_sha256 === candidate && !judgment.awaitingFinal && judgment.numbers.includes(number)))
+      : prior?.decisions !== progress.decisions);
     const { decisions } = progress;
     const noProgress = newUtSelfCheckFacts === undefined ? progress.noProgress
       : newUtSelfCheckFacts || hasVerificationProgress || mayRetry(lastAuthor?.at) ? 0 : (prior?.no_progress ?? 0) + 1;
     const hasNewAuthorRejection = choiceProblems.some(problem => !prior?.rejected_requests?.includes(problem))
       || receivedIssues.some(issue => !priorDeliveries.some(call => call.instruction?.includes(`\n${issue}`)));
-    if ((!selfCheckHandback || newUtSelfCheckFacts === false) && noProgress >= 2 && !hasVerificationProgress && !hasNewAuthorRejection
+    const priorDecisions = authors.slice(0, -1).filter(call => !mayRetry(call.at))
+      .map(call => (call.material as AuthorInput).decisions);
+    const repeated = !mayRetry(lastAuthor?.at) && prior?.decisions !== decisions && !(authorStaysInProgress && prior?.candidate_sha256 !== candidate)
+      && sendable.length >= (prior?.quality_feedback?.length ?? 0)
+      && priorDecisions.filter(decision => decision === decisions).length >= 2;
+    if ((!selfCheckHandback || newUtSelfCheckFacts === false) && (noProgress >= 2 || repeated) && !hasVerificationProgress && !hasNewAuthorRejection
       && !newSelfCheckFacts(selfChecks ?? [])) {
       const latest = new Map(readAuthorLimitations(true).map(item => [item.result!.expectation_number,
         `作者报告独立预期 ${item.result!.expectation_number} 受阻：${item.attempted}；${item.reason}。原件 ${item.original}`]));
@@ -1779,6 +1843,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       input.ownsDerivedDesign
         ? '持续实现、测试及取证。可在授权内修订本单派生设计（如验收的测试层级、内部拆分、非用户承诺的实现选择）并在实现里落实。八章稿沿现有投影从蓝图再生。需要记录调整及原因时，可在最终 JSON 的 local_design 列出 [{"design_ref":"设计位置","change":"改了什么","reason":"原因"}]。要改用户承诺或扩大授权（受保护路径、用户排除的范围、敏感操作）时不改，写进 cannot_continue 并附 responsibility="authorization"，其它工作照常做完。按真实动作交回当前候选。'
         : '持续实现、测试及取证。遇到共享设计、扩大范围或敏感动作先报告实际依赖及有权入口。按真实动作交回当前候选。',
+      '有真实外部障碍时可用 cannot_continue 一次列出 expectations:[原编号]、attempted:工具调用 ID 或原件路径、cause:实际诊断、reason:未取得的观察及续办条件。只对确实受阻的事项申报，先继续独立可做的工作。自选检查失败可改用足以区分结果的获准途径，用户点名的实际动作仍须取证。',
       `最终 JSON 可用 test_targets 列当前授权范围内需实际运行的单测文件。cannot_continue 记录不能继续的事项，形状为 {"expectation":独立预期序号,"attempted":"实际尝试","reason":"不能继续的原因"}，与某条承诺无关的授权缺口可不带 expectation。${input.ownsDerivedDesign
         ? '扩大授权或改用户承诺附 responsibility="authorization"，由原授权方处理。'
         : '本项确须原设计作者局部修订时附 responsibility="local_design" 和正式设计 design_ref；扩大授权附 responsibility="authorization"，由原授权方处理。'}判据与用户来源对不上时，可用 verify 选该编号并在 verify_reason 写原始来源和你的读法。用 cannot_continue 申报时，在 attempted 填该承诺的 source_ref 或原用户裁决的项目相对路径#位置，在 reason 写你的读法。对某条通读缺陷有据不同意时不改，在 cannot_continue 写 {"defect":通读缺陷序号,"reason":"不改的原因","evidence":["可复核事实的原件位置"]}，由独立方按原关闭条件和你的事实复核。`,

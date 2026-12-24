@@ -354,6 +354,38 @@ export interface FreshRunContinuationInput {
   forceFresh?: boolean;
 }
 
+export function retryBelongsToRequest(runId: string, session: {
+  sessionId: string;
+  request: { id: string; text: string; line: number };
+  messages: Array<{ role: string; id: string; text: string; line: number; answer?: unknown }>;
+}, intake?: import('./request-intake').RequestIntake): boolean {
+  if (!intake || intake.session_id !== session.sessionId || session.request.id === intake.user.id) return false;
+  if (session.request.text.includes(runId) || session.request.text.includes(intake.user.id)) return true;
+  return session.messages.filter(item => item.role === 'user' && !item.answer
+    && item.line > intake.user.line && item.line < session.request.line)
+    .every(item => intake.user_messages?.some(user => user.id === item.id) ||
+      /^(?:请问|想知道|查看|查询|汇报|报告|现在|当前|这个|原|本次|任务|运行|进度|状态|停在哪|停下|为何停下?|为什么停下?|日志|原因|如何|怎么样|到哪|做到哪|了|吗|呢|[？?。!！\s])+$/u.test(item.text)
+      || /^(?:先|这次|本次|暂时|请)?(?:不要|别|不|不需要|不必)重试[。！!\s]*$/u.test(item.text));
+}
+
+/** One opportunity from an explicit request after a stop. Ownership flags alone never reopen work. */
+export function requestedRetry(events: readonly GoalRunEvent[], runId: string, manual: boolean,
+  message?: { id: string; text: string; at?: string; answer?: unknown }): string | undefined {
+  const end = [...events].reverse().find(event => event.type === 'run_end');
+  const roleFailure = end?.halt_reason === 'execution_scope_unresolved' && 'retry_role' in end && ['author', 'questioning'].includes(String(end.retry_role));
+  if (!end?.ts || end.status !== 'HALTED' || !roleFailure && !['executor_waiting', 'no_progress_guard'].includes(end.halt_reason ?? '')) return;
+  if (message) {
+    if (message.answer || !message.at || Date.parse(message.at) <= Date.parse(end.ts)) return;
+    const text = message.text.replace(/[。！!\s]+$/u, '').trim();
+    const action = text.replace(runId, '').trim();
+    const instruction = /^(?:请\s*)?(?:在原授权内\s*)?(?:(?:对|把)?\s*(?:刚才|本次|原|当前)?(?:受阻的)?(?:操作|运行|请求|任务|run)\s*)?(?:重试|再试|再跑|重新执行|retry)(?:\s*(?:一次|一遍|一轮|once))?$/iu;
+    if (!instruction.test(action)) return;
+    if (events.some(event => event.retry_source === message.id)) return;
+    return message.id;
+  }
+  return manual ? '人工明确重试一次，用户消息来源未核实' : undefined;
+}
+
 export interface FreshRunContinuationDecision {
   allowed: boolean;
   overrideUsed: boolean;

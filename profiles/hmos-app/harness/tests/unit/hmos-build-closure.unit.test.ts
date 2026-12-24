@@ -1,4 +1,5 @@
 import { beginUnitCase, discoveryResult } from '../../../../../harness/tests/utils/unit-cases';
+import { fixturePackage } from '../package-fixture';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -33,7 +34,10 @@ function write(file: string, text: string): void {
 function pair(root: string, product = 'demo', output = 'default', state = 'valid', name = 'entry'): string {
   const signed = path.join(root, 'entry/build', product, 'outputs', output, `${name}-signed.hap`);
   const unsigned = signed.replace('-signed.hap', '-unsigned.hap');
-  write(unsigned, 'unsigned'); write(signed, 'signed');
+  write(unsigned, 'unsigned');
+  fs.writeFileSync(signed, fixturePackage('test.fixture', output === 'ohosTest' ? 'entry_test' : 'entry'));
+  if (output !== 'ohosTest') write(path.join(root, 'entry/build', product, 'intermediates/hap_metadata', output, 'output_metadata.json'),
+    JSON.stringify([{ hapName: path.basename(signed), isSigned: true, deviceTypes: ['phone'] }]));
   const old = Date.now() - 120_000;
   fs.utimesSync(unsigned, old / 1000, (old + (state === 'stale' ? 60_000 : 0)) / 1000);
   fs.utimesSync(signed, old / 1000, old / 1000);
@@ -113,6 +117,13 @@ const cases: Array<{ name: string; run: () => void }> = [
         { id: 'ut_hvigor_build', severity: 'BLOCKER', status: 'FAIL', failure_kind: 'framework_bug', blocking_class: 'framework_internal' }] }] });
     assert(controls.completionBlocking.some(problem => problem.id === 'ut_hvigor_test' && problem.action === 'wait'));
     assert(controls.completionBlocking.some(problem => problem.action === 'verify' && problem.owner === 'framework'));
+  }) },
+  { name: '有签名配对但缺失所选目标的元数据，不能认作本轮制品', run: () => fixture(root => {
+    pair(root);
+    fs.unlinkSync(path.join(root, 'entry/build/demo/intermediates/hap_metadata/default/output_metadata.json'));
+    const result = app(root);
+    assert.strictEqual(result.hapPath, null);
+    assert(result.hvigor.diagnostics?.some(item => item.includes('output_metadata.json')));
   }) },
   { name: '主应用缺配对、读取失败、仅 unsigned、构建后删除 signed 均不能退回旧路径', run: () => fixture(root => {
     const signed = pair(root, 'demo', 'default', 'missing-pair');
@@ -225,7 +236,11 @@ const cases: Array<{ name: string; run: () => void }> = [
   { name: '所选 product 无包不跨 product；支持 outputs/default 和自定义 target', run: () => fixture(root => {
     pair(root, 'other'); assert.strictEqual(app(root).hapPath, null);
     assert.strictEqual(discoverAppHapArtifacts(root, 'demo').signedPath, null);
-    const target = pair(root, 'demo', 'phoneTarget'); assert.strictEqual(app(root).hapPath, target);
+    const target = pair(root, 'demo', 'phoneTarget');
+    assert.strictEqual(app(root).hapPath, null, '未声明目标时不能从其他输出目录捡包');
+    write(path.join(root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'demo' }, { name: 'other' }] },
+      modules: [{ name: 'entry', srcPath: './entry', targets: [{ name: 'phoneTarget', applyToProducts: ['demo'] }] }] }));
+    assert.strictEqual(app(root).hapPath, target);
     const ut = pair(root, 'other', 'ohosTest'); assert(ut);
     assert.strictEqual(discoverOhosTestArtifacts(root, 'entry', 'entry', 'demo').signedPath, null);
   }) },

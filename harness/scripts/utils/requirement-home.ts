@@ -99,11 +99,14 @@ function readExecution(projectRoot: string, home: string, step: string, dir: str
   const compile = readJson(path.join(dir, 'compile-report.json'));
   const script = readJson(path.join(dir, 'script-report.json'));
   const checks = ((compile ?? script)?.checks as CheckResult[] | undefined) ?? [];
-  const packages = tool?.binding?.artifacts?.map(ref => ref.sha256)
-    ?? ([compile?.execution_artifact, ...Array.isArray(script?.execution_artifacts) ? script.execution_artifacts : []]
-      .map(item => (item as Row | undefined)?.sha256).filter((value): value is string => typeof value === 'string'));
+  const packages = tool?.binding?.artifacts ?? ([compile?.execution_artifact, ...Array.isArray(compile?.execution_artifacts) ? compile.execution_artifacts : [],
+    ...Array.isArray(script?.execution_artifacts) ? script.execution_artifacts : []].filter(item => item && typeof (item as Row).sha256 === 'string') as Row[]);
   const identity = [started?.candidate_sha256 ? `候选 ${String(started.candidate_sha256).slice(0, 12)}` : '',
-    ...new Set(packages.map(sha => `包 ${sha.slice(0, 12)}`))].filter(Boolean).join('；') || '未定位';
+    ...new Set(packages.map(item => {
+      const artifact = item as Row;
+      return [artifact.module ?? '包', artifact.target ? '@' + artifact.target : '', artifact.kind ? ' ' + String(artifact.kind).toUpperCase() : '',
+        ' ' + String(artifact.sha256).slice(0, 12)].join('');
+    }))].filter(Boolean).join('；') || '未定位';
   const assertion = checks.find(check => check.id === 'request_test_execution');
   let executed = '未知', result = '见原件';
   if (compile) {

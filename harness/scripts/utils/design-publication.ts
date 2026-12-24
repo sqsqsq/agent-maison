@@ -177,7 +177,7 @@ function ruleCandidates(input: Pick<DesignPublicationRequest, 'projectRoot' | 'f
     prepared.externalSource?.plugin_id ?? intake.design_intent?.source?.plugin_id, input.frameworkRoot)
     .filter(binding => binding.selected);
   const named = candidates.filter(binding => (intake.user_messages ?? [intake.user])
-    .some(user => designIntentHasUnquotedToken(user.text, binding.ability)));
+    .some(user => !user.answer && designIntentHasUnquotedToken(user.text, binding.ability)));
   return named.length ? named : candidates;
 }
 
@@ -189,7 +189,7 @@ function originalUsers(prepared: PreparedDesignRequest): { id: string; text: str
   if (prepared.publicationUsers) return prepared.publicationUsers;
   const intake = prepared.intake;
   if (!intake) return [];
-  const users = (intake.user_messages ?? [intake.user]).map(({ id, text }) => ({ id, text }));
+  const users = (intake.user_messages ?? [intake.user]).filter(user => !user.answer).map(({ id, text }) => ({ id, text }));
   const evidence = intake.design_intent?.evidence;
   if (evidence && !users.some(user => user.id === evidence.user_id)) users.push({ id: evidence.user_id, text: evidence.quote });
   return users;

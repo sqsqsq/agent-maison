@@ -208,6 +208,8 @@ export function resolvePhaseHarnessVerdict(input: PhaseVerdictResolveInput): Pha
 }
 
 export interface GoalRunEvent {
+  retry_source?: string;
+  retry_role?: string;
   run_id?: string;
   /** First-party harness executed inside an active author request. */
   author_tool_invoke_id?: string;

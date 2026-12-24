@@ -1094,11 +1094,15 @@ export function diagnoseHdcInstallFailure(output: string, exitCode: number): Hdc
  * 之类标志位才稳。这里用 exit code 0 + 不含 "fail/error" 关键词作为成功判据。
  */
 export function installHap(hapPath: string, serial?: string): HdcInstallResult {
+  return installPackages([hapPath], serial);
+}
+
+export function installPackages(paths: string[], serial?: string): HdcInstallResult {
   const t0 = Date.now();
-  const ret = runHdc(['install', '-r', hapPath], 60_000, serial);
-  const out = truncate(`$ hdc install -r ${hapPath}\n${ret.stdout ?? ''}\n${ret.stderr ?? ''}`);
-  const lower = out.toLowerCase();
-  const hasFailureWord = /\bfailed\b|install failed|error\b/.test(lower) && !/successfully/.test(lower);
+  const ret = runHdc(['install', '-r', ...paths], 60_000, serial);
+  const out = truncate(`$ hdc install -r ${paths.join(' ')}\n${ret.stdout ?? ''}\n${ret.stderr ?? ''}`);
+  const lower = `${ret.stdout ?? ''}\n${ret.stderr ?? ''}`.toLowerCase();
+  const hasFailureWord = /\bfailed\b|install failed|error\b/.test(lower);
   const ok = ret.status === 0 && !hasFailureWord;
   const diagnosis = ok ? undefined : diagnoseHdcInstallFailure(out, ret.status ?? -1);
   return { ok, exitCode: ret.status ?? -1, durationMs: Date.now() - t0, output: out, diagnosis };
@@ -1324,6 +1328,7 @@ export interface OnDeviceUtOptions {
   reportDir?: string;
   testClasses?: string[];
   sourceInstall?: { bundle: string; module: string; device: string; hapSha256: string };
+  companions?: import('../../../harness/scripts/utils/request-execution-inputs').RequestBuildArtifact[];
   phase: string;
   /** 模块名（contracts.modules[].name，对应 build-profile.json5 modules[].name） */
   srcModuleName: string;
@@ -1422,8 +1427,11 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
     }, opts);
   }
   const source = opts.sourceInstall;
-  const currentHap = () => !source ||
-    (require('./build-fingerprint') as typeof import('./build-fingerprint')).computeHapSha256Full(hap) === source.hapSha256;
+  const fingerprints = require('./build-fingerprint') as typeof import('./build-fingerprint');
+  const companions = opts.companions ?? [];
+  const companionPaths = companions.map(item => path.resolve(opts.projectRoot, item.path));
+  const currentHap = () => (!source || fingerprints.computeHapSha256Full(hap) === source.hapSha256)
+    && companions.every((item, index) => fingerprints.computeHapSha256Full(companionPaths[index]) === item.sha256);
   if (source && (process.env.HARNESS_HDC_TARGET !== source.device || !currentHap())) {
     const msg = '当前设备、bundle 或测试 HAP 与源码核验的装机授权不符。';
     return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
@@ -1500,14 +1508,26 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
     const msg = '经授权的测试 HAP 在装机前已变更。';
     return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
   }
-  let install = source ? installHap(hap, source.device) : installHap(hap);
+  const installTest = () => companions.length ? installPackages([hap, ...companionPaths], source?.device)
+    : source ? installHap(hap, source.device) : installHap(hap);
+  if (companions.length) append('[install members] ' + JSON.stringify(companions));
+  let install = installTest();
   if (!install.ok && install.diagnosis?.kind === 'device_locked') {
     const rec = recoverFromRuntimeLock(opts);
     append(`[device-recovery/install] ${rec.note}`);
-    if (rec.recovered && currentHap()) install = source ? installHap(hap, source.device) : installHap(hap);
+    if (rec.recovered && currentHap()) install = installTest();
     else if (rec.systemSetup) install.diagnosis = { kind: 'ability_start_failed', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
   }
   append(install.output);
+  if (install.ok && companions.length) {
+    const device = source?.device ?? process.env.HARNESS_HDC_TARGET;
+    const installed = fingerprints.probeInstalledHaps(metadata.bundleName, device ?? null, true);
+    const members = [{ module: metadata.ohosTestModuleName, sha256: fingerprints.computeHapSha256Full(hap)!, path: hap }, ...companions];
+    const match = fingerprints.matchInstalled(installed, members, 'ut');
+    if (!currentHap() || match === 'mismatch' || match === 'unreadable' && !/\binstall bundle successfully\b/i.test(install.output)) {
+      install = { ...install, ok: false, diagnosis: { kind: 'install_failed', summary: 'UT 配套安装成员无法核实', suggestion: '核对本轮安装回执和设备实际模块' } };
+    }
+  }
   if (!install.ok) {
     const diagnosis = install.diagnosis;
     return finalize({

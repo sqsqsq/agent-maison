@@ -1,12 +1,13 @@
 import * as path from 'path';
 import { listBuildProfileModules, discoverAppHapArtifacts, detectStaleSignedSuspect } from './hvigor-runner';
-import { ROOT_BUILD_INPUTS, snapshotDeviceTestBuildInputs } from './device-test-build-reuse';
+import { ROOT_BUILD_INPUTS, inspectBuildInputs } from './device-test-build-reuse';
 export { opaqueRequestBuildInputs } from './device-test-build-reuse';
-import { resolveProductSelection } from './product-selection';
+import { resolveProductSelection, summarizeUnresolvedCause } from './product-selection';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
 import { computeHapSha256Full } from './build-fingerprint';
+import { deploymentModules, collectDeployment, uncoveredModules } from './deployment';
 import { realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
-import type { RequestExecutionInputs, RequestExecutionPhase, RequestBuildArtifact } from '../../../harness/scripts/utils/request-execution-inputs';
+import type { RequestExecutionInputs, RequestExecutionPhase, RequestBuildArtifact, RequestInputDiagnostic } from '../../../harness/scripts/utils/request-execution-inputs';
 
 function modulePaths(projectRoot: string): string[] {
   return listBuildProfileModules(projectRoot).map(module => module.srcPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, ''));
@@ -18,9 +19,9 @@ export function requestBuildInputRoots(projectRoot: string): string[] {
 
 /** The project compile and installed app share build inputs; a Hypium request uses its selected modules. */
 export function readRequestBuildInputs(projectRoot: string, _frameworkRoot: string, phase: RequestExecutionPhase,
-  targets: readonly string[]): RequestExecutionInputs | null {
+  targets: readonly string[], diagnostic: RequestInputDiagnostic = {}): RequestExecutionInputs | null {
   const selection = resolveProductSelection({ projectRoot, purpose: phase === 'compile' ? 'coding' : phase === 'ut' ? 'ut' : 'device_test' });
-  if (!selection.product) return null;
+  if (!selection.product) diagnostic.issue = summarizeUnresolvedCause(selection);
   const registered = modulePaths(projectRoot);
   if (targets.some(file => !registered.some(module => file.startsWith(module + '/'))
     && !ROOT_BUILD_INPUTS.some(input => file === input || file.startsWith(input + '/')))) return null;
@@ -28,9 +29,26 @@ export function readRequestBuildInputs(projectRoot: string, _frameworkRoot: stri
   const owner = (file: string) => registered.filter(module => file.startsWith(module + '/')).sort((left, right) => right.length - left.length)[0];
   const scope = [...new Set(phase === 'ut' ? targets.map(owner).filter(Boolean) : registered)].sort();
   if (!scope.length) return null;
+  diagnostic.scope = scope;
+  if (!selection.product) return null;
   const mode = phase === 'ut' ? 'test' : resolveDeviceTestBuildMode();
-  const snapshot = snapshotDeviceTestBuildInputs(projectRoot, selection.product, mode, scope);
-  return snapshot && { scope, sha256: snapshot.sha256 };
+  const facts = inspectBuildInputs(projectRoot, selection.product, mode, scope);
+  diagnostic.issue = facts.issue;
+  return facts.sha256 ? { scope, sha256: facts.sha256, product: selection.product, mode, signing: facts.signing,
+    artifactEligible: facts.artifactEligible, dependencies: facts.dependencies.sort() } : null;
+}
+
+export function readRequestCompileArtifacts(projectRoot: string): RequestBuildArtifact[] {
+  const product = resolveProductSelection({ projectRoot, purpose: 'coding' }).product;
+  if (!product) return [];
+  const modules = deploymentModules(projectRoot, product);
+  if (modules.length) {
+    const missing = uncoveredModules(projectRoot, modules);
+    if (missing.length) throw new Error(`本次编译未覆盖 ${missing.map(item => item.name + '@' + item.target).join('、')}，需获准真机构建补齐`);
+    return collectDeployment(projectRoot, product, modules);
+  }
+  const artifact = readRequestCompileHap(projectRoot);
+  return artifact ? [artifact] : [];
 }
 
 export function readRequestCompileHap(projectRoot: string): RequestBuildArtifact | null {
