@@ -2716,6 +2716,10 @@ export class GoalPhaseRuntime {
     };
     const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion, currentReadySet?: ChangeUnitReadySet): InitialDesignDeliveryProjection | undefined => {
       appendDesignEvent(event);
+      // A synchronous verifier return is followed by publication of the judgment or a stop.
+      // Keep the native end immediately and project the resulting evidence, not the intermediate return.
+      if (!this.options.sessionHandoff && event.type === 'agent_invoke_end' && event.phase === CONSTRUCTION_VERIFIER
+        && event.status === 'passed' && event.independent_output_sha256) return;
       const snapshot = refreshDesignProgress(currentCompletion, currentReadySet);
       if (event.type === 'run_end') completedProjection = event.status === 'COMPLETED' && snapshot?.status === 'COMPLETED' ? snapshot : undefined;
       return snapshot;

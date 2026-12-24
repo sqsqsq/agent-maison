@@ -1246,7 +1246,10 @@ export function writeInitialDesignGoalReport(projectRoot: string, runDir: string
     `# Goal 报告\n\n${lines.map(line => `- ${line.replace(/\n/g, ' ')}`).join('\n')}\n\n原始数据：[goal-report.json](goal-report.json)\n`);
   if (typeof record?.feature === 'string') {
     const { refreshRequirementHome } = require('./requirement-home') as typeof import('./requirement-home');
-    refreshRequirementHome(projectRoot, record.feature);
+    const current = record.kind === 'initial_design_delivery' && record.status === 'COMPLETED'
+      ? (record as unknown as InitialDesignDeliveryProjection).current_disposition : undefined;
+    refreshRequirementHome(projectRoot, record.feature, current && 'workUnitResults' in current && 'runId' in current
+      && current.runId === record.run_id ? current as WorkUnitCompletion : undefined);
   }
 }
 

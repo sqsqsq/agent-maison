@@ -229,7 +229,7 @@ function toolSummary(projectRoot: string, executions: Execution[], completion?: 
   });
 }
 
-export function renderRequirementHome(projectRoot: string, feature: string): string {
+export function renderRequirementHome(projectRoot: string, feature: string, currentCompletion?: WorkUnitCompletion): string {
   const root = tryParseCuFeatureId(feature)?.blueprintId ?? feature;
   const home = requirementHomePath(projectRoot, root);
   const runs = goalRuns(projectRoot, root);
@@ -243,7 +243,8 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
   });
   const views = units(projectRoot, root).map(unit => {
     const unitRuns = unit.feature === root ? runs : goalRuns(projectRoot, unit.feature);
-    const conclusion = readConclusion(projectRoot, unit.feature);
+    const conclusion = unit.feature === root && currentCompletion && unitRuns.length === 1 && unitRuns[0].id === currentCompletion.runId
+      ? { completion: currentCompletion } : readConclusion(projectRoot, unit.feature);
     const current = unitRuns.find(run => run.id === conclusion.completion?.runId) ?? unitRuns.at(-1);
     const executions = STEPS.flatMap(step => {
       const base = featurePhaseReportsDir(projectRoot, unit.feature, step);
@@ -293,7 +294,7 @@ export function renderRequirementHome(projectRoot: string, feature: string): str
 }
 
 /** Rebuild after a result lands. A failed projection never stops the caller. */
-export function refreshRequirementHome(projectRoot: string, feature: string | undefined): string | undefined {
+export function refreshRequirementHome(projectRoot: string, feature: string | undefined, currentCompletion?: WorkUnitCompletion): string | undefined {
   if (!feature || feature === '_adhoc' || feature.startsWith('_')) return;
   try {
     const root = tryParseCuFeatureId(feature)?.blueprintId ?? feature;
@@ -301,7 +302,7 @@ export function refreshRequirementHome(projectRoot: string, feature: string | un
     const home = requirementHomePath(projectRoot, root);
     // A projection, not candidate input or a signed original; a stray edit is simply rebuilt over.
     const temporary = `${home}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, renderRequirementHome(projectRoot, root), 'utf8');
+    fs.writeFileSync(temporary, renderRequirementHome(projectRoot, root, currentCompletion), 'utf8');
     fs.renameSync(temporary, home);
     return home;
   } catch { return undefined; }
