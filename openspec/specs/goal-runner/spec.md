@@ -1837,3 +1837,38 @@ Enforcement: `harness/scripts/utils/agent-invoke.ts`, `harness/scripts/goal-phas
 
 - **WHEN** the native response proves the requested model is unavailable
 - **THEN** the runner reports the model or adapter failure and preserves the original request and authorized recovery
+
+### Requirement: Managed feedback and continuation preserve outstanding work
+
+The runner SHALL preserve each supported result, counterexample and evidence gap, return tool facts to the requesting role, and keep authorization and actual execution distinct. A blocker SHALL affect only the work it prevents. The runner SHALL retain the original deadline, candidate, evidence and unfinished obligations when pausing.
+
+#### Scenario: A shared external condition blocks remaining observations
+
+- **WHEN** the responsible role reports a verified shared obstacle, the corresponding observations remain missing and no other work is actionable
+- **THEN** the runner SHALL pause with the actual waiting category, affected items, original records and conditions for continuation
+- **AND** it SHALL retain pending work and consume relevant new evidence before deciding whether to dispatch again
+
+#### Scenario: Ownership is recovered after a pause
+
+- **WHEN** the operator takes over, the supervisor restarts the process or an observer reads the current state
+- **THEN** the runner SHALL preserve the previous progress decision and SHALL NOT infer a fresh retry or new authority
+- **AND** a verified explicit retry or a manually requested `--retry-once` at an entry without verified native message provenance SHALL allow one new opportunity within the original scope
+- **AND** a repeated native instruction SHALL NOT reopen the same work again
+
+### Requirement: Managed HMOS execution binds the actual build and deployment
+
+The HMOS profile SHALL distinguish known module scope, verified build inputs, signing availability and package provenance. It SHALL resolve installed dependencies from the physical package location, retain the active product and individual targets, and bind each applicable package to its full digest. The ordinary compile and module-specific UT tasks SHALL retain their configured scope.
+
+#### Scenario: Compilation succeeded but a referenced signing configuration is missing
+
+- **WHEN** the actual compilation succeeds with verified inputs and the product references an undeclared signing configuration
+- **THEN** the compile result SHALL retain the successful execution, scope and missing signing facts
+- **AND** the runner SHALL NOT infer a deployable package from a previous signed file
+
+#### Scenario: One shared package changes
+
+- **WHEN** a device run needs a local or remote HSP in addition to its HAPs
+- **THEN** the installation and evidence SHALL cover the applicable group, independent of member order
+- **AND** a changed or missing member SHALL invalidate the previous deployment evidence
+- **AND** a successful current installation receipt MAY establish this round when device readback is unavailable, the authorized device and bundle match, all member bytes were checked and no contrary fact exists
+- **AND** a previous receipt alone SHALL NOT establish the current installed state

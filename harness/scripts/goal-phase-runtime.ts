@@ -22,11 +22,7 @@ function latestProviderSessionCanRebuild(runDir: string, events: readonly GoalRu
   const reason = end && (end as Record<string, unknown>).nativeSessionRebuildReason;
   return !!original && typeof reason === 'string' && recoverableProviderSessionFailure(original.request.context, { nativeSessionRebuildReason: reason });
 }
-function explicitUserContinuation(forceResume: boolean, events: readonly GoalRunEvent[]): boolean {
-  if (!forceResume) return false;
-  const restart = events.map(event => event.type === 'supervisor_restart').lastIndexOf(true);
-  return restart < 0 || events.slice(restart + 1).some(event => event.type === 'run_start' || event.type === 'resume');
-}
+import { requestedRetry, retryBelongsToRequest } from './utils/goal-run-creation';
 
 import { resumeIssuedSessionOwner } from './utils/goal-run-control';
 import { resolveTaskAutomationPolicy } from './utils/runtime-policy';
@@ -277,11 +273,11 @@ function authorModuleScopes(projectRoot: string, frameworkRoot: string, blueprin
     if (!stated) continue;
     (nativeOriginal && source.source_ref === nativeOriginal.source_ref && source.text === nativeOriginal.text ? sameRequest : independent).push(stated);
   }
-  const messages = intake?.user_messages?.filter(message => message.id !== intake.user.id) ?? [];
+  const messages = intake?.user_messages?.filter(message => !message.answer && message.id !== intake.user.id) ?? [];
   const nativePrefix = intake && `native:${intake.session_id}#`;
   const currentIds = new Set(messages.map(message => message.id));
   const historical = (sources ?? []).flatMap(source => {
-    if (!source.continuation || !source.text || !nativePrefix || !source.source_ref.startsWith(nativePrefix)) return [];
+    if (!source.continuation || source.answer || !source.text || !nativePrefix || !source.source_ref.startsWith(nativePrefix)) return [];
     const id = source.source_ref.slice(nativePrefix.length);
     return currentIds.has(id) ? [] : [{ id, text: source.text, historical: true as const }];
   });
@@ -321,7 +317,7 @@ function authorModuleScopes(projectRoot: string, frameworkRoot: string, blueprin
     }
   }
   for (const source of sources ?? []) {
-    if (!source.continuation || !source.text || nativePrefix && source.source_ref.startsWith(nativePrefix)) continue;
+    if (!source.continuation || source.answer || !source.text || nativePrefix && source.source_ref.startsWith(nativePrefix)) continue;
     const stated = requestedScope(source.text);
     if (stated) independent.push(stated);
   }
@@ -2354,7 +2350,7 @@ export function parseGoalRuntimeArgs(args: readonly string[]): minimist.ParsedAr
       'repair-notes',
     ],
     boolean: [
-      'help', 'dry-run', 'force-resume', 'override-start', 'override-end', 'override-manifest',
+      'help', 'dry-run', 'force-resume', 'retry-once', 'override-start', 'override-end', 'override-manifest',
       'override-adapter',
       'detach', 'detached-child', 'adopt-session-transport', 'force', 'foreground-ok',
       // plan 6fd6c8c1 §4.3.2：后台入口转换后的共同授权输入（非持久；不写 manifest）。
@@ -2551,6 +2547,7 @@ export function issuedDesignEvaluations(runDir: string, records: readonly GoalRu
 
 export class GoalPhaseRuntime {
   private readonly options: GoalPhaseRuntimeLaunchOptions;
+  private retryAfter?: string;
   constructor(options: GoalPhaseRuntimeLaunchOptions = {}, private readonly deliveryParent?: InitialDesignGoalManifest) { this.options = withExecutionControls(options); }
 
   lastRunId?: string;
@@ -2807,7 +2804,10 @@ export class GoalPhaseRuntime {
       return conclude(result.outcome === 'containment_unresolved' ? 'agent_containment_unresolved'
         : result.outcome === 'violation' ? 'unauthorized_source_mutation'
         : result.outcome === 'waiting' ? 'executor_waiting'
-        : 'execution_scope_unresolved', result.reason, result.outcome === 'waiting' ? { run_disposition: 'WAITING', run_wait_kind: 'external' } : undefined);
+        : 'execution_scope_unresolved', result.reason, result.outcome === 'waiting' ? { run_disposition: 'WAITING', run_wait_kind: 'external' }
+          : result.outcome === 'failed' && ['author', 'questioning'].includes(result.step) && history().some(event =>
+            event.type === 'agent_invoke_end' && event.phase === designRepairInvokeLabel(result.step as 'author' | 'questioning')
+              && event.status === 'failed') ? { retry_role: result.step } : undefined);
     };
     const continueRepair = (result: UnattendedDesignRepairResult, brief?: DesignRepairBriefLike): boolean => {
       if (result.outcome === 'violation' && result.changes.length) return history().some(event => event.type === 'phase_write_violation'
@@ -2845,6 +2845,11 @@ export class GoalPhaseRuntime {
       ? previousPublicationWait.feedback_invoke_id : undefined;
     const requestFile = path.resolve(projectRoot, requestOptions.requestFile);
     try {
+      const beforeStart = history();
+      let retrySource: string | undefined;
+      if (argv.resume && !this.options.sessionHandoff?.report && !this.options.sessionHandoff?.requestPath && !explicitSessionRef && argv['retry-once']) {
+        retrySource = requestedRetry(beforeStart, manifest.run_id, true);
+      }
       if (explicitSessionRef) {
         const { readScopeUserControlSource, readAcceptedScopeUserControlSource } = require('./utils/execution-scope') as typeof import('./utils/execution-scope');
         const source = readScopeUserControlSource({ session_ref: explicitSessionRef, feature: manifest.feature, run_id: manifest.run_id }, { projectRoot, feature: manifest.feature, runId: manifest.run_id });
@@ -2855,6 +2860,14 @@ export class GoalPhaseRuntime {
           return accepted?.session_ref === source.session_ref && accepted.user?.sha256 === source.user?.sha256;
         });
         const scopeControl = source.fixed || source.excluded.length || source.included.length;
+        if (argv.resume && !already) {
+          const native = require('../../agents/shared/native-request.cjs');
+          const current = native.readNativeSession(explicitSessionRef, projectRoot);
+          const original = readInitialDesignSource(projectRoot, frameworkRoot, manifest)?.intake;
+          if (retryBelongsToRequest(manifest.run_id, current, original)) {
+            retrySource = requestedRetry(beforeStart, manifest.run_id, false, current.request);
+          }
+        }
         if (!already && (scopeControl || isRelatedUserContinuation(readInitialDesignSource(projectRoot, frameworkRoot, manifest)?.intake, source))) {
           emit({ type: 'run_start', session_started_at: new Date().toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [], user_control: source });
         }
@@ -2923,8 +2936,9 @@ export class GoalPhaseRuntime {
       }
       try { writeLivenessBeacon({ projectRoot, reportDir: manifest.report_dir, runId: manifest.run_id }); }
       catch { /* Same conservative liveness writer as normal runs; no synthetic process identity. */ }
-      const previousEnd = resolveEffectiveRunEnd(history());
-      let resumeDesignWork = explicitUserContinuation(Boolean(argv['force-resume']), history());
+      const previousEnd = resolveEffectiveRunEnd(beforeStart);
+      this.retryAfter = retrySource ? new Date(sessionStart).toISOString() : undefined;
+      let resumeDesignWork = !!this.retryAfter;
       let retryIndependentExpectations = resumeDesignWork;
       let previousDesignEvaluation: CompletionEvaluation | null = null;
       const designEvaluations: CompletionEvaluation[] = [];
@@ -2962,7 +2976,8 @@ ${handback}` : instruction,
           { pre, resolution, options, imageInputs, material }, emit, resumeDesignWork, undefined, label, providerSessionId,
           parallel ? expectationCancellation.signal : undefined);
       };
-      emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [] });
+      emit({ type: 'run_start', session_started_at: new Date(sessionStart).toISOString(), manifest_identity_fields: computeManifestIdentityFields(manifest), phase_chain: [],
+        ...(retrySource ? { retry_source: retrySource } : {}) });
       const source = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
       let external = source;
       if (source?.originGap || source?.publicationMaterialGap && publicationAcquisitionRequired(source)) {
@@ -3585,7 +3600,7 @@ ${handback}` : instruction,
             inputs: workNow, disposition: observed.disposition, checkFamilies: [family],
             completed: !observed.disposition.completionBlocking.some(problem => problem.action === 'verify' || problem.action === 'wait') };
           currentDesignEvaluation = evaluation;
-          if (previousEnd?.halt_reason === 'no_progress_guard' && !argv['force-resume'] && evaluation.completed
+          if (previousEnd?.halt_reason === 'no_progress_guard' && !resumeDesignWork && evaluation.completed
             && previousDesignEvaluation && compareRelatedInputSnapshots(previousDesignEvaluation.inputs, evaluation.inputs) === 'unchanged'
             && observed.disposition.completionBlocking.some(problem => problem.action === 'repair')) {
             return conclude('no_progress_guard', `当前设计检查仍覆盖同一业务输入，保留原暂停；重读旧交回不产生新机会。\n${renderCurrentDisposition(observed.disposition)}`);
@@ -4394,13 +4409,14 @@ ${handback}` : instruction,
     const acceptedMessages = request?.intake?.user_control_verified !== false
       ? request?.intake?.user_messages?.filter(message => message.id !== request?.intake?.user.id) ?? [] : [];
     const acceptedRefs = new Set(acceptedMessages.map(message => `native:${request!.intake!.session_id}#${message.id}`));
-    const historicalContinuations = (sources ?? []).flatMap(item => item.continuation && item.text && !acceptedRefs.has(item.source_ref) ? [item.text] : []);
+    const historicalContinuations = (sources ?? []).flatMap(item => item.continuation && !item.answer && item.text && !acceptedRefs.has(item.source_ref) ? [item.text] : []);
     // Merge the same actual user message across sources by its identity. A later user message
     // can repeat the earlier wording to change a file restriction back.
-    const subsequentTexts = [...historicalContinuations, ...acceptedMessages.map(message => message.text)];
+    const subsequentTexts = [...historicalContinuations, ...acceptedMessages.filter(message => !message.answer).map(message => message.text)];
     const subsequentPaths = subsequentTexts.map(text => authorRequestPaths(projectRoot, text));
     const requestScopes = authorModuleScopes(projectRoot, frameworkRoot, rootName, (original ?? manifest).requirement ?? '', request, original, sources);
-    const currentNamedPaths = [...requestWritePaths(projectRoot, [...originalMessages, ...subsequentTexts.map(text => ({ text }))])];
+    const currentNamedPaths = [...requestWritePaths(projectRoot, [...originalMessages, ...historicalContinuations.map(text => ({ text })), ...acceptedMessages,
+      ...(sources ?? []).filter(source => source.answer && source.text && !acceptedRefs.has(source.source_ref)).map(source => ({ text: source.text!, answer: source.answer }))])];
     userPaths.excluded = [...new Set([...currentNamedPaths.filter(([, write]) => write === 'excluded').map(([file]) => file),
       ...requestScopes.flatMap(scope => scope.excludedPrefixes.map(dir => dir.replace(/\/$/, '')))])];
     // A verification-only queue can belong to a delivery whose implementation is already satisfied or temporarily blocked.
@@ -4621,8 +4637,8 @@ ${handback}` : instruction,
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
     const events = history();
-    const retryAfter = explicitUserContinuation(force || this.options.args?.includes('--force-resume') === true, events)
-      ? [...events].reverse().find(event => event.type === 'run_start')?.ts : undefined;
+    const retryAfter = this.retryAfter;
+    this.retryAfter = undefined;
     const authorMethods = ['coding', ...mandatory.filter(tool => tool !== 'compile')];
     const verifierKnowledgeBasePhases = workUnitKnowledgeBasePhases(phases, verifyOnly, combination);
     const extensionContext: FeatureExtensionContext = { frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
@@ -4857,6 +4873,8 @@ ${handback}` : instruction,
       emit({ type: 'run_start', session_started_at: new Date().toISOString(), manifest_identity_fields: computeManifestIdentityFields(child),
         phase_chain: [CONSTRUCTION_AUTHOR] });
       const runtime = new GoalPhaseRuntime({ ...this.options, sessionHandoff: handoff }, this.deliveryParent);
+      runtime.retryAfter = this.retryAfter;
+      this.retryAfter = undefined;
       const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, force,
         publicationFeedback ? { feedback: publicationFeedback } : undefined);
       if (outcome.status === 'transferred') { runConcluded = true; return 3; }
@@ -4869,7 +4887,7 @@ ${handback}` : instruction,
         halt_reason: 'execution_scope_unresolved', design_authority: this.constructionDesignBrief(projectRoot, child.feature, outcome.design) });
       emit({ type: 'run_end', status, ...(outcome.status === 'wait' ? {
         halt_reason: outcome.design?.length ? 'execution_scope_unresolved' : outcome.noProgress ? 'no_progress_guard' : 'executor_waiting',
-        error: outcome.detail, run_disposition: 'WAITING', run_wait_kind: 'external',
+        error: outcome.detail, run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external',
       } : { detail: outcome.detail, ...(outcome.status === 'verified' ? { completion_target: 'verification' } : {}) }) });
       return outcome.status === 'wait' ? 1 : 0;
     } finally { releaseAllLocks(); }
@@ -4905,7 +4923,7 @@ ${handback}` : instruction,
         const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, false,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
         if (outcome.status === 'handoff' || outcome.status === 'transferred') { runConcluded = true; return 3; }
-        if (outcome.status === 'wait') return stop('executor_waiting', outcome.detail, { run_disposition: 'WAITING', run_wait_kind: 'external' });
+        if (outcome.status === 'wait') return stop(outcome.noProgress ? 'no_progress_guard' : 'executor_waiting', outcome.detail, { run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external' });
       }
       if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
       let closure: ReturnType<typeof writeCanonicalComponentClosure>;

@@ -107,3 +107,20 @@ Enforcement: `harness/scripts/goal-mode-entry.ts`, `harness/scripts/utils/sessio
 
 - **WHEN** an authorized visual_provider_pin includes provider, reasoning_effort and config_source
 - **THEN** manifest loading and child environment transport SHALL retain those fields, and the final readonly invocation SHALL replay that responsibility's binding without substituting the primary model
+
+### Requirement: Native conversation evidence survives compression
+
+The native adapter SHALL preserve original execution facts and verified user decisions when reading a resumed session. A business answer SHALL NOT grant additional operation authority.
+
+#### Scenario: DSH replaces a visible tool result
+
+- **WHEN** a DSH v4 replacement references a previously paired result and preserves its identity and non-content fields
+- **THEN** the adapter SHALL count the original call once and retain its actual result
+- **AND** a missing or conflicting reference SHALL remain a diagnostic gap
+
+#### Scenario: A user answers a native question
+
+- **WHEN** the root conversation contains a successful paired `ask_user_question` return
+- **THEN** the adapter SHALL preserve the question, options and corresponding answered values by question ID
+- **AND** unanswered, failed and unrelated tool records SHALL NOT supply user decisions
+- **AND** a later withdrawal SHALL take precedence over the earlier authority

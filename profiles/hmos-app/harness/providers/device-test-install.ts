@@ -4,10 +4,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { featurePhaseReportsDir } from '../../../../harness/config';
-import { computeHapBuildFingerprint, computeHapSha256Full, installedDeploymentGeneration, readHapModuleIdentity, type InstalledDeploymentProof } from '../build-fingerprint';
+import { computeHapBuildFingerprint, computeHapSha256Full, installedDeploymentGeneration, type InstalledDeploymentProof, declaredTestModules, matchInstalled, probeInstalledHaps, readDeviceType, readHapModuleIdentity } from '../build-fingerprint';
+import { selectDeployment } from '../deployment';
+import { realProjectPath } from '../../../../harness/scripts/utils/project-relative-path';
+import type { RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
 import type { CapabilityProvider } from './types';
 import {
   installHap,
+  installPackages,
   probeDevices,
   runHdcShellBmDump,
   parseInstalledBundleVersionFromDump,
@@ -42,6 +46,7 @@ export type DeviceTestInstallOptions = {
   frameworkRoot?: string;
   phase: string;
   hapPath: string;
+  artifacts?: RequestBuildArtifact[];
   skipEnvVar?: string;
   /** 上游 build 是否复用已有 HAP（用于装机复用启发） */
   buildReused?: boolean;
@@ -61,6 +66,7 @@ export interface DeviceTestInstallResult {
   reused?: boolean;
   probe: DeviceProbeResult;
   install?: HdcInstallResult;
+  downgradeBlocked?: boolean;
   ok: boolean;
   logPath?: string;
   errors: Array<{ message: string }>;
@@ -74,6 +80,8 @@ export interface DeviceTestInstallResult {
    * 挡住（宿主 run 20260907T063800Z-26c3b0 一小时内真机跑了四遍）。未执行安装路径仍为 null。
    */
   hapSha256Full?: string | null;
+  artifacts?: RequestBuildArtifact[];
+  receipt?: boolean;
 }
 
 function envTruthy(name: string): boolean {
@@ -102,6 +110,8 @@ function writeInstallArtifacts(
     logLines: string[];
     ok: boolean;
     install?: HdcInstallResult;
+    artifacts?: RequestBuildArtifact[];
+    receipt?: boolean;
     bundleName: string;
     candidateVersionCode: number | null;
     candidateVersionName?: string;
@@ -135,6 +145,8 @@ function writeInstallArtifacts(
           exitCode: payload.install?.exitCode ?? null,
           durationMs: payload.install?.durationMs ?? null,
           hapPath: opts.hapPath,
+          artifacts: payload.artifacts, receipt: payload.receipt,
+          device: process.env.HARNESS_HDC_TARGET ?? null,
           bundleName: payload.bundleName,
           candidateVersionCode: payload.candidateVersionCode,
           candidateVersionName: payload.candidateVersionName ?? null,
@@ -286,6 +298,26 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     };
   }
 
+  const device = process.env.HARNESS_HDC_TARGET?.trim() || (probe.targets.length === 1 ? probe.targets[0] : undefined);
+  let members: RequestBuildArtifact[] | undefined;
+  let paths: string[] = [];
+  if (opts.artifacts) {
+    try {
+      if (!device || !probe.targets.includes(device)) throw new Error('当前安装设备未唯一核实');
+      const deviceType = opts.artifacts.some(item => item.deviceTypes?.length) ? readDeviceType(device) : undefined;
+      members = selectDeployment(opts.artifacts, deviceType);
+      paths = members.map(item => {
+        const file = realProjectPath(opts.projectRoot, item.path, '安装成员');
+        const identity = readHapModuleIdentity(file);
+        if (identity?.bundle !== candidate.bundleName || identity.module !== item.module || computeHapSha256Full(file) !== item.sha256) {
+          throw new Error(`${item.module} 的应用归属或文件内容不符`);
+        }
+        return file;
+      });
+    } catch (error) {
+      return { executed: false, probe, ok: false, errors: [{ message: (error as Error).message }] };
+    }
+  }
   const bmDump = runHdcShellBmDump(candidate.bundleName);
   const installedParse = parseInstalledBundleVersionFromDump(bmDump.output);
 
@@ -297,8 +329,10 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
 
   const versionAllowsReuse = installVersionAllowsReuse(devVc, candVc);
 
+  const installedTests = members ? declaredTestModules(opts.projectRoot) : undefined;
   const canReuseInstall =
     !envForceInstall() &&
+    (!members || matchInstalled(probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests) === 'match') &&
     !uninstallBefore &&
     !downgradeDetected &&
     Boolean(opts.buildReused) &&
@@ -336,6 +370,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       uninstallAttempted: false,
       keepUserData,
       reused: true,
+      artifacts: members,
       hapMtimeMs: hapFp!.mtimeMs,
       hapSizeBytes: hapFp!.size,
     });
@@ -346,7 +381,8 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       ok: true,
       logPath,
       errors: [],
-      hapSha256Full: reusedHapSha256Full,
+      hapSha256Full: members && members.length > 1 ? null : reusedHapSha256Full,
+      artifacts: members,
     };
   }
 
@@ -381,13 +417,19 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   let hapSha256Full: string | null = null;
   let deployment: InstalledDeploymentProof | undefined;
   const installCandidate = (uninstallFirst = false): HdcInstallResult => {
-    hapSha256Full = computeHapSha256Full(opts.hapPath);
+    if (members) {
+      if (members.some((item, index) => computeHapSha256Full(paths[index]) !== item.sha256)) {
+        return { ok: false, exitCode: -1, durationMs: 0, output: '安装成员在执行前发生变化，未装机。' };
+      }
+      logLines.push(`[install target] ${device}`, '[install members] ' + JSON.stringify(members));
+      hapSha256Full = members.length === 1 ? members[0].sha256 : null;
+    } else hapSha256Full = computeHapSha256Full(opts.hapPath);
     logLines.push(`[hap_sha256_full_pre_install] ${hapSha256Full ?? '(不可读)'}`);
-    if (opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full) {
+    if (!members && opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full) {
       return { ok: false, exitCode: -1, durationMs: 0, output: '待装 HAP 字节与当前构建凭据不符，未执行安装。' };
     }
     if (uninstallFirst) runUninstallOnce();
-    return installHap(opts.hapPath);
+    return paths.length > 1 ? installPackages(paths, device) : installHap(paths[0] ?? opts.hapPath);
   };
 
   if (downgradeDetected && !uninstallBefore) {
@@ -459,7 +501,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
       if (install && !install.ok) {
         const diagnosis = install.diagnosis;
         errors.push({
-          message: opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full
+          message: !members && opts.expectedHapSha256Full !== undefined && hapSha256Full !== opts.expectedHapSha256Full
             ? install.output : diagnosis
             ? `${diagnosis.summary}\n修复建议：${diagnosis.suggestion}`
             : `hdc install 失败（exit=${install.exitCode}）。`,
@@ -468,9 +510,19 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     }
   }
 
-  const device = process.env.HARNESS_HDC_TARGET?.trim();
-  const installedDigest = hapSha256Full as string | null;
-  if (opts.captureDeployment && opts.reportDir && device && ok && install?.exitCode === 0 && !uninstallAttempted && installedDigest === opts.expectedHapSha256Full
+  const receipt = Boolean(ok && install?.exitCode === 0 && /\binstall bundle successfully\b/i.test(install.output)
+    && !/\b(?:failed|error)\b/i.test(install.output));
+  if (ok && members) {
+    const observed = matchInstalled(probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests);
+    if (observed === 'mismatch' || observed === 'unreadable' && !receipt || members.some((item, index) => computeHapSha256Full(paths[index]) !== item.sha256)) {
+      ok = false;
+      errors.push({ message: observed === 'mismatch' ? '实际装机成员与当前候选不符' : '缺少可核实的整组装机回执或安装文件发生变化' });
+    }
+  }
+  const installedDigest = members && members.length > 1 && receipt
+    ? members.find(item => item.entry)?.sha256 : hapSha256Full as string | null;
+  if (opts.captureDeployment && opts.reportDir && device && ok && install?.exitCode === 0 && !uninstallAttempted
+    && (members && members.length > 1 ? receipt : installedDigest === opts.expectedHapSha256Full)
     && installedDigest && computeHapSha256Full(opts.hapPath) === installedDigest) {
     const identity = readHapModuleIdentity(opts.hapPath);
     const before = bmDump.exitCode === 0 ? installedDeploymentGeneration(bmDump.output, candidate.bundleName) : undefined;
@@ -488,6 +540,8 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   const logPath = writeInstallArtifacts(opts, {
     logLines,
     ok,
+    artifacts: members,
+    receipt,
     install,
     bundleName: candidate.bundleName,
     candidateVersionCode: candVc,
@@ -511,6 +565,9 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     reused: false,
     probe,
     install,
+    downgradeBlocked,
+    artifacts: members,
+    receipt,
     ok,
     logPath,
     errors,

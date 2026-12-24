@@ -19,7 +19,7 @@ import { SpecLoader } from './utils/spec-loader';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { isBlockingCheck, isRequiredCheckGap } from './utils/check-disposition';
 import { realProjectPath } from './utils/project-relative-path';
-import { readRequestCompileHap, readRequestExecutionInputs } from './utils/request-execution-inputs';
+import { readRequestCompileArtifacts, readRequestExecutionInputs, executionInputGap, type RequestInputDiagnostic } from './utils/request-execution-inputs';
 import { computeGateFingerprint } from './utils/gate-fingerprint';
 
 export function runCompile(options: { projectRoot: string; reportDir?: string; frameworkRoot?: string; sessionRef?: string; requestFile?: string; targets?: string[]; architectureOnly?: boolean }): ProjectCompileResult & { reportDir: string; intake?: RequestIntake; intakeGap?: string; contentImpact?: ReturnType<typeof deriveContentImpact>; next?: string[]; architectureAnalyzed: number } {
@@ -84,7 +84,8 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   fs.mkdirSync(reportDir, { recursive: true });
   const context = { projectRoot, frameworkRoot, harnessRoot: path.join(frameworkRoot, 'harness'), resolvedProfile, reportDir };
   const boundExecution = Boolean(requestFile && !options.architectureOnly);
-  const executionInputs = boundExecution ? readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files) : undefined;
+  const start: RequestInputDiagnostic = {}, end: RequestInputDiagnostic = {};
+  const executionInputs = boundExecution ? readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files, start) : undefined;
   const result: ProjectCompileResult = options.architectureOnly ? { checks: [], execution: { executed: false } } : host!.compileProject!(context);
   if (architectureFiles.length && !intake?.control.excluded.includes('architecture')) {
     const phaseRule = loadPhaseRuleWithOverlays('coding', new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadPhaseRule('coding'), resolvedProfile);
@@ -97,18 +98,25 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
     const { requestFailure } = require('./utils/request-phase') as typeof import('./utils/request-phase');
     result.checks.push(requestFailure('request_execution_inputs_changed', '所选目标在编译过程中已变化，执行记录仍对应开始时的输入'));
   }
-  if (boundExecution && result.execution?.executed
-    && (!executionInputs || executionInputs.sha256 !== readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files)?.sha256)) {
-    const { requestFailure } = require('./utils/request-phase') as typeof import('./utils/request-phase');
-    result.checks.push(requestFailure('request_execution_inputs_changed', executionInputs
-      ? `实际编译期间所用模块或构建输入发生变化：${executionInputs.scope.join('、')}`
-      : '本次实际编译已记录，模块或构建输入尚未核实'));
+  if (boundExecution && result.execution?.executed) {
+    const after = readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files, end);
+    const gap = executionInputGap(executionInputs, after, start, end);
+    if (gap) {
+      const { requestFailure } = require('./utils/request-phase') as typeof import('./utils/request-phase');
+      result.checks.push(requestFailure('request_execution_inputs_changed', gap));
+    }
   }
   // The profile decides whether the current package matches these inputs (stale packages included). An incremental build
   // that finds the package already current leaves its bytes unchanged; that is still this compile's package (plan 0dad87e7).
-  const executionArtifact = executionInputs && result.execution?.executed && result.execution.exitCode === 0
-    && !result.checks.some(check => isBlockingCheck(check) || isRequiredCheckGap(check))
-    ? readRequestCompileHap(projectRoot, resolvedProfile.profileDir) : null;
+  let executionArtifacts: import('./utils/request-execution-inputs').RequestBuildArtifact[] = [];
+  let artifactGap: string | undefined;
+  if (executionInputs && result.execution?.executed && result.execution.exitCode === 0
+    && !result.checks.some(check => isBlockingCheck(check) || isRequiredCheckGap(check))) {
+    if (executionInputs.artifactEligible === false) artifactGap = executionInputs.signing;
+    else if (result.execution.signSkipped || result.execution.signingConfigMissing) artifactGap = '本轮构建跳过签名，磁盘旧包不可采用';
+    else try { executionArtifacts = readRequestCompileArtifacts(projectRoot, resolvedProfile.profileDir); }
+    catch (error) { artifactGap = (error as Error).message; }
+  }
   if (intake) intake = { ...intake, targets: files, content_fingerprint: contentFingerprint };
   const contentImpact = intake ? deriveContentImpact(projectRoot, intake, design?.baseline, comparison) : undefined;
   const acceptance = design?.managed ? design.acceptance
@@ -129,7 +137,9 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
     ...(intake ? { intake_context: intake, content_impact: contentImpact } : {}),
     ...(requestFile ? { request_file: requestFile, baseline: design!.baseline, targets: files, content_fingerprint: contentFingerprint } : {}),
     ...(executionInputs ? { execution_inputs: executionInputs, gate_fingerprint: computeGateFingerprint(frameworkRoot, 'coding') } : {}),
-    ...(executionArtifact ? { execution_artifact: executionArtifact } : {}),
+    ...(executionArtifacts.length === 1 ? { execution_artifact: executionArtifacts[0] }
+      : executionArtifacts.length ? { execution_artifacts: executionArtifacts } : {}),
+    ...(artifactGap ? { artifact_gap: artifactGap } : {}),
     ...(comparison.executed ? { comparison_candidates: comparison.entries } : { comparison_gap: comparison.error }), ...(intakeGap ? { intake_gap: intakeGap } : {}),
     ...(device ? { device_acceptance_ids: device.items.map(item => item.id) } : {}),
     next: contentImpact?.map(impact => ({ kind: impact.kind, verification: impact.verification, verification_family: impact.verification_family, excluded_by_user: impact.excluded_by_user })) }, null, 2) + '\n');

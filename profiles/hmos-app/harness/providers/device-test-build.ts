@@ -7,6 +7,7 @@ import { featurePhaseReportsDir } from '../../../../harness/config';
 import type { CapabilityProvider } from './types';
 import {
   runHvigorAssembleApp,
+  loadResolvedCodingConfig,
   discoverAppHapArtifacts,
   detectStaleSignedSuspect,
   isHvigorBuildSuccessful,
@@ -20,6 +21,9 @@ import {
   type ProductSelection,
 } from '../product-selection';
 import { computeHapSha256Full } from '../build-fingerprint';
+import { collectDeployment, deploymentTasks, uncoveredModules } from '../deployment';
+import { stableStringify } from '../../../../harness/scripts/utils/evidence-bytes';
+import type { RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
 import { DEVICE_TEST_BUILD_RESULT, evaluateDeviceTestBuildReuse, snapshotDeviceTestBuildInputs } from '../device-test-build-reuse';
 // plan d8c5f3a7 T4 接线：构建**当刻**把源码快照绑定到 HAP——抓 self-revert 的关键一环
 
@@ -33,7 +37,8 @@ export interface DeviceTestBuildOptions {
   projectRoot: string;
   harnessRoot: string;
   frameworkRoot?: string;
-  feature: string;
+  feature?: string;
+  reportDir?: string;
   phase: string;
   product?: string;
   buildMode?: 'debug' | 'release';
@@ -63,6 +68,8 @@ export interface DeviceTestBuildResult {
   artifactValidation?: ReturnType<typeof detectStaleSignedSuspect>;
   hapSha256Full?: string | null;
   buildInputsSha256?: string;
+  artifacts?: RequestBuildArtifact[];
+  tasks?: HvigorRunResult[];
 }
 
 function writeBuildResultSummary(
@@ -109,6 +116,13 @@ export function isDeviceTestBuildOk(res: HvigorRunResult): boolean {
   return isHvigorBuildSuccessful(res);
 }
 
+export function customBuildCovers(result: HvigorRunResult, modules: readonly { name: string; target: string }[]): boolean {
+  try {
+    const log = result.logAbsPath ? fs.readFileSync(result.logAbsPath, 'utf8') : result.logExcerpt;
+    return modules.every(module => log.includes(`:${module.name}:${module.target}@`));
+  } catch { return false; }
+}
+
 export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestBuildResult {
   // review P1（第二轮）：env 显式跳过必须在**任何解析/复用/HAP 扫描/daemon 操作之前**
   // 短路为 skippedByEnv 失败——否则 unresolved 会让位给 skip，selection.product=null
@@ -143,7 +157,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
     const hvigor = unresolvedHvigorStub(selection);
     try {
       writeBuildResultSummary(
-        featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot),
+        opts.reportDir ?? featurePhaseReportsDir(opts.projectRoot, opts.feature!, opts.phase, opts.frameworkRoot),
         {
           reused: false,
           resolvedProduct: '(unresolved)',
@@ -173,7 +187,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
       productSelection: selection,
     };
   }
-  const reportDir = featurePhaseReportsDir(opts.projectRoot, opts.feature, opts.phase, opts.frameworkRoot);
+  const reportDir = opts.reportDir ?? featurePhaseReportsDir(opts.projectRoot, opts.feature!, opts.phase, opts.frameworkRoot);
   const reuseDecision = evaluateDeviceTestBuildReuse({
     projectRoot: opts.projectRoot,
     product: selection.product!,
@@ -182,16 +196,35 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
   });
   const resolvedProduct = selection.product!;
   const resolvedBuildMode = reuseDecision.resolvedBuildMode;
-  const build = (forceFullBuild = reuseDecision.forceFullBuild) => runHvigorAssembleApp({
-    projectRoot: opts.projectRoot, harnessRoot: opts.harnessRoot, frameworkRoot: opts.frameworkRoot,
-    feature: opts.feature, phase: opts.phase, skipEnvVar,
-    product: resolvedProduct, buildMode: resolvedBuildMode,
-    daemon: false,
-    forceNoDaemon: forceFullBuild,
-    freezeDimensions: true,
-    logBasename: 'hvigor-app-build.log',
-    metaExtras: { productSelection: selection },
-  });
+  const tasks: HvigorRunResult[] = [];
+  const config = loadResolvedCodingConfig(opts.projectRoot);
+  const standard = config.mode === 'module' && config.task === 'assembleHap' && config.driver !== 'assemble_app_project'
+    && !config.extraArgs.some(arg => arg.startsWith('module='));
+  const selected = reuseDecision.modules ?? [];
+  const build = (forceFullBuild = reuseDecision.forceFullBuild): HvigorRunResult => {
+    if (reuseDecision.issue || !reuseDecision.buildInputsSha256) return {
+      executed: false, durationMs: 0, errors: [{ message: reuseDecision.reason }], logExcerpt: reuseDecision.reason,
+    };
+    const commands: Array<{ task: string; modules?: string[] }> = standard && selected.length ? deploymentTasks(selected) : [{ task: config.task }];
+    const missing = standard ? [] : uncoveredModules(opts.projectRoot, selected);
+    if (missing.length && ['assembleHap', 'assembleHsp', 'assembleApp'].includes(config.task)) commands.push(...deploymentTasks(missing));
+    for (const command of commands) {
+      const result = runHvigorAssembleApp({
+        projectRoot: opts.projectRoot, harnessRoot: opts.harnessRoot, frameworkRoot: opts.frameworkRoot,
+        feature: opts.feature, reportDir, phase: opts.phase, skipEnvVar,
+        task: command.task, deviceModules: command.modules,
+        ...(command.modules ? { extraArgs: config.extraArgs.filter((arg, index) => !arg.startsWith('module=')
+          && !(arg === '-p' && config.extraArgs[index + 1]?.startsWith('module='))) } : {}),
+        product: resolvedProduct, buildMode: resolvedBuildMode,
+        daemon: false, forceNoDaemon: forceFullBuild, freezeDimensions: true,
+        logBasename: command.task === 'assembleHsp' ? 'hvigor-hsp-build.log' : 'hvigor-app-build.log',
+        metaExtras: { productSelection: selection, modules: command.modules },
+      });
+      tasks.push(result);
+      if (!isDeviceTestBuildOk(result) || result.signSkipped || result.signingConfigMissing) break;
+    }
+    return tasks.at(-1)!;
+  };
   let reused = reuseDecision.reuse;
   let reuseReason = reuseDecision.reason;
   let hvigor = reused
@@ -204,21 +237,46 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
     return { discovery, artifactValidation, sha256: artifactValidation?.status === 'valid' ? computeHapSha256Full(discovery.signedPath) : null };
   };
   let { discovery, artifactValidation, sha256: hapSha256Full } = inspect();
-  if (reused && (discovery.signedPath !== reuseDecision.hapPath || hapSha256Full !== reuseDecision.hapSha256Full)) {
+  if (reused && !selected.length && (discovery.signedPath !== reuseDecision.hapPath || hapSha256Full !== reuseDecision.hapSha256Full)) {
     reused = false;
     reuseReason = '已核对的包在构建结果读回前发生变化，重新执行构建';
     hvigor = build(true);
     ({ discovery, artifactValidation, sha256: hapSha256Full } = inspect());
   }
-  const processOk = reused || isDeviceTestBuildOk(hvigor);
+  const processOk = reused || isDeviceTestBuildOk(hvigor) && !hvigor.signSkipped && !hvigor.signingConfigMissing;
   let hapPath = processOk && artifactValidation?.status === 'valid' ? discovery.signedPath : null;
   if (!hapSha256Full) hapPath = null;
+  let artifacts: RequestBuildArtifact[] | undefined;
+  if (selected.length) {
+    hapPath = null;
+    if (processOk) try {
+      if (!reused && !standard && !['assembleHap', 'assembleHsp', 'assembleApp'].includes(config.task)
+        && !customBuildCovers(hvigor, selected)) {
+        throw new Error('自定义任务日志未证明当前模块及目标已构建');
+      }
+      artifacts = collectDeployment(opts.projectRoot, resolvedProduct, selected);
+      if (reused && stableStringify(artifacts) !== stableStringify(reuseDecision.artifacts)) throw new Error('复用时安装成员发生变化');
+      const entry = artifacts.find(item => item.entry);
+      if (!entry) throw new Error('缺少入口模块制品');
+      hapPath = path.resolve(opts.projectRoot, entry.path);
+      hapSha256Full = artifacts.length === 1 ? entry.sha256 : null;
+      artifactValidation = detectStaleSignedSuspect(hapPath);
+    } catch (error) {
+      artifacts = undefined;
+      hvigor.diagnostics = [...(hvigor.diagnostics ?? []), (error as Error).message];
+    }
+  }
   const hapMtimeMs = artifactValidation?.signedMtimeMs ?? null;
   const hapBuiltAt = hapMtimeMs === null ? null : new Date(hapMtimeMs).toISOString();
   const postBuildInputs = hapPath && !reused
     ? snapshotDeviceTestBuildInputs(opts.projectRoot, resolvedProduct, resolvedBuildMode)?.sha256
     : reuseDecision.buildInputsSha256;
   const buildInputsSha256 = hapPath && postBuildInputs === reuseDecision.buildInputsSha256 ? postBuildInputs : undefined;
+  if (hapPath && !buildInputsSha256) {
+    hvigor.diagnostics = [...(hvigor.diagnostics ?? []), postBuildInputs ? '实际构建输入发生变化' : '构建后无法核实输入'];
+    hapPath = null;
+    artifacts = undefined;
+  }
   if (!hapPath) {
     const note = !processOk ? 'Hvigor 进程未通过，磁盘候选不能覆盖退出/超时/成功标记失败' : artifactValidation?.note ?? (discovery.signedPath
       ? 'signed HAP 内容摘要读取失败'
@@ -226,7 +284,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
     hvigor.diagnostics = [...(hvigor.diagnostics ?? []), note];
   }
   const result: DeviceTestBuildResult = {
-    hvigor, hapPath, resolvedProduct, resolvedBuildMode, reused,
+    hvigor, hapPath, resolvedProduct, resolvedBuildMode, reused, artifacts, tasks,
     hapMtimeMs, hapBuiltAt, hapSha256Full: hapPath ? hapSha256Full : null, buildInputsSha256,
     inputsMaxMtimeMs: reuseDecision.inputsMaxMtimeMs, reuseReason,
     scannedDirs: discovery.scannedDirs, candidates: discovery.candidates, productSelection: selection,

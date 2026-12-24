@@ -287,6 +287,19 @@ exports.profileCodingHost = {...real, compileProject(ctx) {
   return { generated, intermediate, debug, testFile, events, append, digest, candidate, tool, compileChecks, owner };
 }
 
+function harBuildState(f: DeviceRoom) {
+  // The accepted author return contains the debug profile and the ignored UT intermediates.
+  const room = harAuthorRoom(f);
+  const { generated, intermediate, debug, append, digest } = room;
+  f.write(generated, debug);
+  f.write(intermediate, '// self-check build\n');
+  append({ type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'work-unit-author-1', owned: [
+    { path: target, how: 'modified', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(target) },
+    { path: generated, how: 'added', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(generated) },
+    { path: intermediate, how: 'added', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(intermediate) }] });
+  return room;
+}
+
 export function runAll() {
   return runUnitCasesAsync([
     { name: 'the signed owner observation reaches the normal request provider without test inputs, and only a new invocation executes again',
@@ -837,10 +850,13 @@ exports.profileCodingHost = {...real, compileProject() {
         const select = device.selectDeviceExecutionTarget;
         let choices = 0;
         const prompts: string[] = [];
+        const checked = new AbortController();
         const emit = (event: Record<string, unknown>) => {
           fs.appendFileSync(f.ledger, JSON.stringify({ ts: new Date().toISOString(), run_id: f.runId, ...event,
             owner_id: f.owner.owner_id, owner_epoch: f.owner.epoch }) + '\n');
           f.events.splice(0, f.events.length, ...loadAuthoritativeEvents(f.ledger));
+          // This fixture checks the first authorized UT receipt, not further attempts to fill a missing business observation.
+          if (event.type === 'work_unit_evidence') checked.abort();
         };
         Object.assign(device, { selectDeviceExecutionTarget: () => { choices++; return { target: { serial: 'fixture-device' } }; } });
         Object.assign(observations, { readIndependentRequestExpectations: () => ({ items: [{ source_ref: 'requirements/ledger.md',
@@ -862,7 +878,7 @@ exports.profileCodingHost = {...real, compileProject() {
             return { exitCode: 0, stdout: raw, stderr: '', command: launch.label, completion_observed: true, readonly_enforced: true, provider_session_id: sid };
           });
           emit({ type: 'run_start' });
-          const result = await new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.timeout(24_000) } })
+          const result = await new GoalPhaseRuntime({ executionControls: { signal: AbortSignal.any([checked.signal, AbortSignal.timeout(24_000)]) } })
             .constructWorkUnit(manifest, f.root, f.framework, f.owner, emit);
           const starts = f.events.filter(event => event.type === 'harness_start');
           const results = f.events.filter(event => event.type === 'harness_end').flatMap(event => event.work_unit_tool_result ? [event.work_unit_tool_result] : []);
@@ -1369,16 +1385,8 @@ exports.runRequestTests = ctx => {
       }
     }, 'observed', undefined, false, ['coding', 'ut']) },
     { name: '0dad87e7 build state the author left behind is neither a candidate byte nor a tool target; the UT build that rewrites it still reports', run: () => withDeviceTool(async f => {
-      // Real shape: the author's debug build generated the module's build profile (run e28ffd) and its self-check UT left the
-      // ignored UT intermediates (next real run's first accepted return); both were owned writes of an accepted return.
-      const room = harAuthorRoom(f);
-      const { generated, intermediate, debug, events, append, digest, candidate } = room;
-      f.write(generated, debug);
-      f.write(intermediate, '// self-check build\n');
-      append({ type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'work-unit-author-1', owned: [
-        { path: target, how: 'modified', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(target) },
-        { path: generated, how: 'added', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(generated) },
-        { path: intermediate, how: 'added', owner: 'work-unit-author', pre_sha256: null, post_sha256: digest(intermediate) }] });
+      const room = harBuildState(f);
+      const { generated, intermediate, events, candidate } = room;
       assert.deepEqual(authorChanges(f.root, events).map(write => write.path), [target], 'only the source is an author change to read through');
       assert.deepEqual(authorToolTargets(f.root, events), [target], 'build state is not a tool target');
       const before = candidate();
@@ -1408,6 +1416,11 @@ exports.runRequestTests = ctx => {
       // A product source the tool changes still voids it, and the reason reaches the result, not only the log.
       fs.appendFileSync(path.join(f.root, room.testFile), '\n// A new selected test revision requires an actual run.\n');
       assert(!workUnitToolCurrent(f.root, f.framework, again), 'an edit to the selected test still invalidates the execution');
+    }) },
+    { name: '0dad87e7 an actual UT source rewrite voids the result, including an authored BuildProfile.ets', run: () => withDeviceTool(async f => {
+      const room = harBuildState(f);
+      const { generated, debug, events, candidate } = room;
+      const expandedTargets = [target, generated, 'build-profile.json5'];
       process.env.MAISON_FIXTURE_UT_EDITS = target;
       try {
         const edited = await room.tool('ut', 'independent-ut-source');

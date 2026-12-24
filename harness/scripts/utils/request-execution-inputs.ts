@@ -15,18 +15,59 @@ export type RequestExecutionPhase = 'compile' | 'ut' | 'testing';
 export interface RequestExecutionInputs {
   scope: string[];
   sha256: string;
+  product?: string;
+  mode?: string;
+  signing?: string;
+  artifactEligible?: boolean;
+  dependencies?: string[];
 }
 
-export interface RequestBuildArtifact { path: string; sha256: string; module: string }
+export interface RequestInputDiagnostic {
+  scope?: string[];
+  issue?: string;
+}
+
+export function executionInputGap(before: RequestExecutionInputs | null | undefined, after: RequestExecutionInputs | null | undefined,
+  start: RequestInputDiagnostic, end: RequestInputDiagnostic): string | undefined {
+  if (!before) return '执行前输入未核实，' + (start.issue ?? '需核对模块与构建配置');
+  if (!after) return '执行后输入未核实，' + (end.issue ?? '需核对模块与构建配置');
+  if (before.sha256 !== after.sha256) return `实际执行期间所用模块或构建输入发生变化：${before.scope.join('、')}`;
+}
+
+export interface RequestBuildArtifact {
+  path: string;
+  sha256: string;
+  module: string;
+  target?: string;
+  kind?: 'hap' | 'hsp';
+  source?: 'local' | 'remote';
+  product?: string;
+  deviceTypes?: string[];
+  entry?: boolean;
+  relatedEntry?: string;
+  requiredBy?: string[];
+}
+
+export function orderedArtifacts(artifacts: readonly RequestBuildArtifact[]): RequestBuildArtifact[] {
+  return [...artifacts].sort((a, b) => a.module.localeCompare(b.module) || a.path.localeCompare(b.path));
+}
 
 type ProfileRequestInputs = {
   readRequestBuildInputs?: typeof readRequestExecutionInputs;
   readRequestCompileHap?(projectRoot: string): RequestBuildArtifact | null;
+  readRequestCompileArtifacts?(projectRoot: string): RequestBuildArtifact[];
   requestBuildInputRoots?(projectRoot: string): string[];
   opaqueRequestBuildInputs?(projectRoot: string): { patterns: string[]; files: string[] };
 };
 
 const profileRequestInputs = (profileDir: string) => tryLoadOptionalProfileHarnessModule<ProfileRequestInputs>(profileDir, 'request-build-inputs');
+
+export function readRequestCompileArtifacts(projectRoot: string, profileDir: string): RequestBuildArtifact[] {
+  const host = profileRequestInputs(profileDir);
+  if (host?.readRequestCompileArtifacts) return host.readRequestCompileArtifacts(projectRoot);
+  const single = readRequestCompileHap(projectRoot, profileDir);
+  return single ? [single] : [];
+}
 
 export function readRequestCompileHap(projectRoot: string, profileDir: string): RequestBuildArtifact | null {
   try { return profileRequestInputs(profileDir)?.readRequestCompileHap?.(projectRoot) ?? null; }
@@ -142,7 +183,7 @@ export function readableRequestExecutionSources(projectRoot: string, targets: re
 
 /** Bounded current input bytes for an existing request execution. Scope never grants writes. */
 export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: string, phase: RequestExecutionPhase,
-  targets: readonly string[]): RequestExecutionInputs | null {
+  targets: readonly string[], diagnostic?: RequestInputDiagnostic): RequestExecutionInputs | null {
   try {
     const root = fs.realpathSync(projectRoot);
     const normalize = (file: string) => file.split(path.sep).join('/');
@@ -151,7 +192,7 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
     if (!known.length) return null;
     const profile = loadResolvedProfile(root, loadFrameworkConfig(root), frameworkRoot);
     const host = profileRequestInputs(profile.profileDir);
-    if (host?.readRequestBuildInputs) return withRelativeSourceInputs(root, known, host.readRequestBuildInputs(root, frameworkRoot, phase, known));
+    if (host?.readRequestBuildInputs) return withRelativeSourceInputs(root, known, host.readRequestBuildInputs(root, frameworkRoot, phase, known, diagnostic));
     if (host === null) return null;
     const structure = readProjectStructure(root, { frameworkRoot });
     const scope = new Set<string>();

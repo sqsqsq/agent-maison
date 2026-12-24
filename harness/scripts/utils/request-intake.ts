@@ -10,7 +10,15 @@ import { readProjectStructure } from './project-structure';
 import { featureRelativePath } from './feature-identity';
 import type { ConfirmedArchiveVersion } from './publication-archive';
 
-interface NativeMessage { id: string; role: string; text: string; at?: string; line: number; origin?: { store?: string; parentId?: string } }
+interface QuestionAnswer {
+  callId: string;
+  callSeq: number;
+  resultSeq: number;
+  question: { id: string; question: string; options?: { label: string; description?: string }[] };
+  selected: string[];
+  custom?: string;
+}
+interface NativeMessage { answer?: QuestionAnswer; id: string; role: string; text: string; at?: string; line: number; origin?: { store?: string; parentId?: string } }
 interface NativeRead { path: string; content: string; complete: boolean; exact?: boolean }
 interface NativeOrigin { store?: string; parentId?: string; partId?: string; callId?: string; callSeq?: number; resultSeq?: number }
 interface NativeTool { name: string; input: unknown; output: string; line: number; resultLine?: number; error?: boolean; completed?: boolean; startedTime?: number; completionTime?: number; read?: NativeRead; readExact?(): NativeRead | undefined; origin?: NativeOrigin }
@@ -29,12 +37,17 @@ const native = require('../../../agents/shared/native-request.cjs') as {
   productTarget(root: string, frameworkRoot: string, file: string, known?: boolean): boolean;
 };
 
+export function nativeUserDigest(user: { text: string; answer?: QuestionAnswer }): string {
+  return 'sha256:' + crypto.createHash('sha256').update(user.answer
+    ? require('./evidence-bytes').stableStringify([user.answer, user.text]) : user.text).digest('hex');
+}
+
 export interface RequestIntake {
   user_control_verified?: false;
   session_ref: string;
   session_id: string;
-  user: { id: string; text: string; at?: string; line: number };
-  user_messages?: Array<{ id: string; text: string; at?: string; line: number }>;
+  user: { id: string; text: string; at?: string; line: number; answer?: QuestionAnswer };
+  user_messages?: Array<{ id: string; text: string; at?: string; line: number; answer?: QuestionAnswer }>;
   design_intent?: AcceptedDesignIntent;
   boundary: { origin_user_id: string; explanation: string; source_line: number };
   /** Readable on old carriers. Ordinary intake no longer collects a read inventory. */
@@ -174,7 +187,7 @@ export function designIntentHasToken(text: string, locator: string): boolean {
 
 function designIntentUser(session: NativeSession, origin: NativeMessage, userId: string): NativeMessage | undefined {
   if (session.userControlVerified === false || session.gaps?.some(gap => gap.includes('history_base'))) return undefined;
-  const matches = session.messages.filter(message => message.role === 'user' && message.id === userId && message.line >= origin.line);
+  const matches = session.messages.filter(message => message.role === 'user' && !message.answer && message.id === userId && message.line >= origin.line);
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -563,7 +576,7 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
     && input.soleRequestInSession?.() === true;
   const validate = (target?: string, blueprint?: string) => validateDesignIntentQuote(validation, user.text, short ? undefined : target, short ? undefined : blueprint);
   if (!prior && evidence.reference !== intake.session_ref) {
-    if (!input.hasPreparedOriginal || user.id !== evidence.session.messages.filter(message => message.role === 'user').at(-1)?.id) {
+    if (!input.hasPreparedOriginal || user.id !== evidence.session.messages.filter(message => message.role === 'user' && !message.answer).at(-1)?.id) {
       throw new Error('未核到本次原请求的真实用户消息指认。');
     }
     validate(proposal.source?.locator, blueprintId);
@@ -572,7 +585,7 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
     const old = designIntentMessage(projectRoot, session, session.request, prior.evidence.user_id, prior.evidence.session_ref);
     const after = native.samePath(evidence.session.file, old.session.file) ? user.line > old.user.line
       : Date.parse(user.at ?? '') > Date.parse(old.user.at ?? '');
-    if (!after || user.id !== evidence.session.messages.filter(message => message.role === 'user').at(-1)?.id) {
+    if (!after || user.id !== evidence.session.messages.filter(message => message.role === 'user' && !message.answer).at(-1)?.id) {
       throw new Error('设计意图更正须指向原请求之后最新的真实用户消息。');
     }
     validate(prior.source?.locator, blueprintId);
@@ -793,10 +806,33 @@ function readableReferences(root: string, text: string): string[] {
   });
 }
 
+/** A question can bind a short answer only when its object uniquely identifies this request. */
+function questionBelongs(question: string, origin: NativeMessage, others: NativeMessage[], root: string, targets: string[]): boolean {
+  const target = unquotedDesignText(question);
+  const originals = [origin.text, ...targets];
+  if (hasExactDesignToken(target, origin.id)) return true;
+  const matches = (text: string) => {
+    const subject = unquotedDesignText(text).trim().replace(/[。！？!?]+$/u, '');
+    if (subject && target.includes(subject)) return true;
+    if (projectReferences(root, target).some(file => projectReferences(root, text).includes(file))) return true;
+    const spans = target.match(/[\p{Script=Han}]{4,}|\bAC-\d+\b/gu) ?? [];
+    return spans.some(span => span.startsWith('AC-') ? text.includes(span)
+      : Array.from({ length: span.length - 3 }, (_, index) => span.slice(index, index + 4)).some(part => text.includes(part)));
+  };
+  return originals.some(matches) && !others.some(user => user.id !== origin.id && matches(user.text));
+}
+
+export function isContinuationOnly(text: string, originId: string): boolean {
+  const action = text.trim().split(originId).join('').replace(/[。！!\s]+$/u, '').trim();
+  return /^(?:请\s*)?(?:(?:继续|接着|恢复|重试|补跑)\s*(?:原(?:请求|任务|运行|run)|本(?:次|轮)?(?:请求|任务)|当前(?:请求|任务)|做|跑|执行|推进|验收|交付|施工)?|(?:please\s+)?(?:continue|resume)(?:\s+(?:the\s+)?(?:original|current)?\s*(?:request|task|run))?)$/iu.test(action);
+}
+
+const separateRequest = /(?:另外|另一个|新请求|新任务|separate request|new task)/i;
+
 /** Only an actual user reference that disambiguates this request can extend it. */
 function refersToRequest(message: NativeMessage, origin: NativeMessage, earlier: NativeMessage[], root: string, targets: string[]): boolean {
   if (!/(?:纠正|更正|继续|刚才|原请求|原任务|原验收|仍然|仍未|还是|接着|补跑|补验|恢复|correction|continue|still)/i.test(message.text)
-    || /(?:另外|另一个|新请求|新任务|separate request|new task)/i.test(message.text)) return false;
+    || separateRequest.test(message.text)) return false;
   if (message.text.includes(origin.id) && !/(?:引用|举例|example|quote)/i.test(message.text)) return true;
   const candidates = new Set([...projectReferences(root, origin.text), ...targets]);
   if (projectReferences(root, message.text).some(file => candidates.has(file)
@@ -862,7 +898,7 @@ export interface PublicationReviewReadScope {
 }
 
 export function readRequestIntake(options: { projectRoot: string; frameworkRoot: string; sessionRef?: string; explicitTargets?: string[]; previous?: RequestIntake;
-  relatedUserAllowed?: (session: { id: string; file: string }, user: { id: string; text: string }) => boolean;
+  relatedUserAllowed?: (session: { id: string; file: string }, user: NativeMessage) => boolean;
   publicationReviewScope?: PublicationReviewReadScope }): RequestIntake {
   const root = fs.realpathSync(options.projectRoot);
   if (options.publicationReviewScope && (!options.previous?.session_ref || !options.previous.user)) throw new Error('本单尚无可核的已受理原生用户定位。');
@@ -870,9 +906,39 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   if (!location.sessionRef) throw new Error(location.gap);
   const session = native.readNativeSession(location.sessionRef, root);
   const allUsers = session.messages.filter(message => message.role === 'user');
+  if (new Set(allUsers.map(user => user.id)).size !== allUsers.length) throw new Error('原生用户消息 ID 重复，无法确定补充归属');
   const selected = session.request;
   const priorUsers = allUsers.filter(user => user.line < selected.line);
-  const previousReferences = location.sessionRef.includes('#') ? [] : priorUsers.filter(user => refersToRequest(selected, user, priorUsers, root, []));
+  const relatedTo = (user: NativeMessage, source: NativeMessage, earlier: NativeMessage[], targets: string[]) => {
+    if (separateRequest.test(user.text)) return false;
+    const others = earlier.filter(other => !other.answer && other.id !== source.id && !isContinuationOnly(other.text, source.id));
+    const isCurrent = (line: number) => source.line < line && !others.some(other => other.line > line);
+    const questionForSource = (question: string) => {
+      if (!unquotedDesignText(question).trim()) return false;
+      if (others.some(other => hasExactDesignToken(question, other.id))) return false;
+      if (others.length) {
+        return questionBelongs(question, source, others, root, targets);
+      }
+      return true;
+    };
+    if (user.answer) {
+      const call = session.tools.find(tool => tool.origin?.callSeq === user.answer!.callSeq && tool.origin?.callId === user.answer!.callId);
+      return !!call && isCurrent(call.line) && questionForSource(user.answer.question.question);
+    }
+    if (refersToRequest(user, source, earlier, root, targets)) return true;
+    const preceding = session.messages.filter(item => item.line < user.line && item.role !== 'summary' && !item.answer).at(-1);
+    if (preceding?.role !== 'assistant' || !isCurrent(preceding.line)
+      || /[?？]/u.test(user.text) || !unquotedDesignText(user.text).trim()
+      || projectReferences(root, user.text).some(file => !source.text.includes(file))) return false;
+    const question = unquotedDesignText(preceding.text).trim();
+    const lastQuestion = Math.max(question.lastIndexOf('?'), question.lastIndexOf('？'));
+    const menu = /请选择[^\n]*[：:]\s*\d+[.)、]/u.test(question);
+    if (lastQuestion < 0 && !menu) return false;
+    const tail = question.slice(lastQuestion + 1).trim();
+    if (tail && !menu && !/^(?:\d+[.)、]|[-*•])/u.test(tail)) return false;
+    return questionForSource(question);
+  };
+  const previousReferences = location.sessionRef.includes('#') ? [] : priorUsers.filter(user => !user.answer && relatedTo(selected, user, priorUsers, []));
   const origin = previousReferences.length === 1 ? previousReferences[0] : selected;
   if (options.previous && (options.previous.session_id !== session.sessionId || options.previous.user.id !== origin.id || options.previous.user.text !== origin.text)) {
     throw new Error('原request不属于本次定位的真实用户请求');
@@ -902,7 +968,9 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   }
   for (const user of allUsers) {
     if (user.line <= origin.line) continue;
-    const related = refersToRequest(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), root, explicit);
+    const related = relatedTo(user, origin, allUsers.filter(other => other.line < user.line && !relatedUsers.has(other.id)), explicit);
+    const retained = options.previous?.user_messages?.find(message => message.id === user.id);
+    if (retained?.answer && JSON.stringify(retained.answer) !== JSON.stringify(user.answer)) throw new Error('提问或答复原件发生变化，需核实原始关联');
     const goalAllowed = (related || acceptedUserIds.has(user.id)) && (!options.relatedUserAllowed || options.relatedUserAllowed({ id: session.sessionId, file: session.file }, user));
     if (!options.publicationReviewScope) {
       if (goalAllowed) relatedUsers.add(user.id);
@@ -912,7 +980,7 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     else if (related && !acceptedIntentIds.has(user.id)) options.publicationReviewScope.omittedRelated = true;
   }
   const belongs = (record: NativeMessage | NativeTool | NativeAssociation): boolean => relatedUsers.has(record.origin?.store === 'opencode'
-    ? record.origin.parentId ?? ('id' in record ? record.id : '') : allUsers.filter(user => user.line <= record.line).at(-1)?.id ?? '');
+    ? record.origin.parentId ?? ('id' in record ? record.id : '') : allUsers.filter(user => !user.answer && user.line <= record.line).at(-1)?.id ?? '');
   const messages = session.messages.filter(message => message.line >= origin.line && belongs(message));
   const tools = session.tools.filter(tool => tool.line >= origin.line && belongs(tool));
   const facts = {} as DeliveryFacts;
@@ -965,6 +1033,11 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
       }
     }
     if (outsideRequest && options.relatedUserAllowed) continue;
+    if (message.answer) {
+      if (current && change.excluded.length) control = { ...control, excluded: [...new Set([...control.excluded, ...change.excluded])],
+        sources: [...control.sources, `${session.file}#${message.id}`] };
+      continue;
+    }
     if (current && change.transport) control.transport = { mode: change.transport, source: `${session.file}#${message.id}` };
     if (current && change.fullDiffAttribution !== undefined) control.full_diff_attribution = change.fullDiffAttribution;
     if (change.revoke && (current || control.scope === 'session')) control = { ...control, exempt: false, sources: [...control.sources, `${session.file}#${message.id}`] };
@@ -1004,11 +1077,23 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
   const { unresolved: attribution_unknown, disclosures, gaps } = control.full_diff_attribution
     ? compareFullAttribution(root, options.frameworkRoot, origin, tools, targets) : { unresolved: [], disclosures: undefined, gaps: [] };
   const accepted = options.previous?.design_intent;
-  const designIntent = accepted && readAcceptedDesignIntent(root, session, origin, accepted);
+  let designIntent = accepted && readAcceptedDesignIntent(root, session, origin, accepted);
+  if (designIntent?.publication === 'archive') {
+    const grant = designIntent.archive_evidence ?? designIntent.evidence;
+    const granted = session.messages.find(message => message.id === grant.user_id && !message.answer);
+    const revoked = allUsers.some(user => relatedUsers.has(user.id) && user.answer && withdrawsArchive(unquotedDesignText(user.text))
+      && (granted ? user.line > granted.line : Date.parse(user.at ?? '') > Date.parse(designIntentMessage(root, session, origin, grant.user_id, grant.session_ref).user.at ?? '')));
+    if (revoked) {
+      designIntent = { ...designIntent, publication: 'local' };
+      delete designIntent.archive_evidence;
+      delete designIntent.archive_override;
+    }
+  }
   return { session_ref: `${session.file}#${origin.id}`, session_id: session.sessionId,
     ...(session.userControlVerified === false ? { user_control_verified: false as const } : {}),
     user: { id: origin.id, text: origin.text, at: origin.at, line: origin.line },
-    user_messages: allUsers.filter(message => relatedUsers.has(message.id)).map(message => ({ id: message.id, text: message.text, at: message.at, line: message.line })), boundary,
+    user_messages: allUsers.filter(message => relatedUsers.has(message.id)).map(message => ({ id: message.id, text: message.text,
+      at: message.at, line: message.line, ...(message.answer ? { answer: message.answer } : {}) })), boundary,
     ...(designIntent ? { design_intent: designIntent } : {}),
     control, facts, policy: resolveDeliveryPolicy(facts, control.fixed), baseline, explicit_targets: explicit, targets, attribution_unknown,
     ...(disclosures?.length ? { attribution_disclosures: disclosures } : {}),
@@ -1149,9 +1234,23 @@ const installationAction = new RegExp(String.raw`${packageInstallationAction.sou
 const retainDeliveryInstallation = /设备核验授权\s*[:：]\s*保留现有安装|(?:保留|保持)(?:当前|现有|已装)安装|(?:保留|保持).{0,14}(?:已装包|已安装的?(?:应用(?:包)?|包)|(?:真机|设备)上已装的那份)|(?:只|仅)(?:验|核验|测试|验证)\s*已装(?:包|应用|对象)/iu;
 const deliveryDeviceAction = /(?:动|操作|使用|碰|连接)\s*(?:真机|测试机|设备(?=\s*(?:$|[，,]|等(?:待)?\s*(?:我|用户|人工))))(?!(?:上|里|中)的)/u;
 const deliveryInstallationDenial = new RegExp(String.raw`^(?:(?:本请求|本次|本轮|这次|但(?:是)?|请)\s*)*(?:禁止|不得|请勿|不要|不允许|不许|不)\s*(?:${packageInstallationAction.source}|${deliveryDeviceAction.source}|(?:在|向)(?:当前|指定|这台)?(?:真机|设备|测试机)上?(?:安装|换包)|(?:安装|替换)\s*(?:(?:当前|现有|已安装的?|任何|这|该)\s*)?(?:应用(?:包)?|主包|HAP|包)(?=$|\s|(?:到|至|在)(?:真机|测试机|设备))|换包\s*$)(?!(?:上|里|中)的)`, 'iu');
-export function deliveryToolExclusions(requirement: string, intake: Pick<RequestIntake, 'control' | 'user' | 'user_control_verified'> | undefined,
+export function deliveryToolExclusions(requirement: string, intake: Pick<RequestIntake, 'control' | 'user' | 'user_control_verified' | 'user_messages'> | undefined,
   buildsCandidate: boolean): string[] {
   const excluded = [...intake && intake.user_control_verified !== false ? intake.control.excluded : native.userControl(requirement).excluded];
+  const followups = new Set<string>();
+  for (const user of intake?.user_messages ?? []) {
+    if (user.id === intake?.user.id) continue;
+    const directives = native.userControl(user.text);
+    if (!user.answer && directives.included.includes('testing')) {
+      followups.delete('testing');
+      followups.delete('ut');
+    }
+    if (deviceAuthorityClauses(user.text).some(({ clause, affirmative }) =>
+      affirmative && (deviceUtDenial.test(clause) || installationDenial.test(clause)))) followups.add('ut');
+    if (deviceAuthorityClauses(user.text).some(({ clause, affirmative }) =>
+      affirmative && (retainDeliveryInstallation.test(clause) || deliveryInstallationDenial.test(clause.trim())))) followups.add('testing');
+  }
+  excluded.push(...followups);
   const clauses = buildsCandidate ? deviceAuthorityClauses(intake?.user.text ?? requirement) : [];
   if (clauses.some(({ clause, affirmative, pending }) => pending && (packageInstallationAction.test(clause) || deliveryDeviceAction.test(clause))
     || affirmative && clause.split(/[,，]/u).some(part => retainDeliveryInstallation.test(part) || deliveryInstallationDenial.test(part.trim())))) {
@@ -1306,12 +1405,12 @@ export function namedRequestPaths(projectRoot: string, text: string, options?: {
 
 /** Merge already accepted user messages. A later explicit file selection may
  * correct an older denial; mere reference to a file within a writable directory cannot. */
-export function requestWritePaths(projectRoot: string, messages: readonly { text: string }[]): Map<string, 'excluded' | 'only'> {
+export function requestWritePaths(projectRoot: string, messages: readonly { text: string; answer?: QuestionAnswer }[]): Map<string, 'excluded' | 'only'> {
   const paths = new Map<string, 'excluded' | 'only'>();
   for (const message of messages) {
     let exact: ReturnType<typeof namedRequestPaths> | undefined;
     for (const [file, item] of namedRequestPaths(projectRoot, message.text)) {
-      if (!item.write) continue;
+      if (!item.write || message.answer && item.write !== 'excluded') continue;
       if (item.write === 'only' && paths.get(file) === 'excluded') {
         exact ??= namedRequestPaths(projectRoot, message.text, { preserveInputPath: true });
         if (exact.get(file)?.write !== 'only') continue;

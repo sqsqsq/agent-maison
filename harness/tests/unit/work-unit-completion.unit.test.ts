@@ -1963,6 +1963,35 @@ const cases4688: Array<{ name: string; body(): void | Promise<void> }> = [{
     }
   },
 }, {
+  name: '独立判词缺证后引用共同拒装，立即暂停并保留各项结论',
+  async body() {
+    const selection = JSON.stringify({ tools: [{ operation: 'testing', device_plan: [deviceCase('TC-1')] }], verify: 'all' });
+    const verdict = JSON.stringify({ results: [0, 1].map(expectation => ({ expectation, status: 'missing_evidence',
+      actual: '设备拒绝覆盖安装，未到观察点', evidence: [], author_action: false })) });
+    const blocked = JSON.stringify({ cannot_continue: [{ expectations: [0, 1], attempted: 'work-unit-author-i1-self-1',
+      cause: 'install_downgrade', reason: '需要设备持有人恢复覆盖条件' }] });
+    const round = await verifierRound([selection, verdict, blocked], true, {}, {
+      construction: { requestedTools: [], allowedTools: ['testing'], authorityBasis: 'scope' },
+      promises: { items: [EXPECTED, SEARCH], sourceText: '两项行为需要在原设备验证。' },
+      toolResult(unit, tool, id, candidate) {
+        const file = 'doc/blocked.json';
+        const content = JSON.stringify({ reason: 'install_downgrade' });
+        write(path.join(unit.root, file), content);
+        const result: WorkUnitToolObservation = { operation: tool.operation, invoke_id: id, executed: false, successful: false,
+          evidence: [{ path: file, sha256: digest(content) }], detail: '拒装',
+          obstacles: [{ device: 'serial', bundle: 'example.demo', cause: 'install_downgrade', condition: '设备版本更高', remedy: '设备持有人核实版本' }] };
+        unit.emit({ type: 'harness_end', phase: tool.operation, work_unit_evidence_tool: tool.operation, invoke_id: id,
+          candidate_sha256: candidate, work_unit_tool_result: result });
+        return result;
+      },
+    });
+    assert.equal(round.outcome.status, 'wait');
+    assert.equal(round.outcome.waitKind, 'external');
+    assert.equal(round.outcome.noProgress, undefined);
+    assert.match(round.outcome.detail, /独立预期 0、1 缺证.*设备版本更高.*doc\/blocked.json/);
+    assert.equal(round.calls.length, 3);
+  },
+}, {
   name: 'alternating previously handed back checks only reuses receipts and reaches no-progress',
   async body() {
     for (const second of ['second', 'larger'] as const) {

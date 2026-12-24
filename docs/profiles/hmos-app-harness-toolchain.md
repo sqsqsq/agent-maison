@@ -21,6 +21,14 @@
 
 根 `compile` / `check-ut` / `check-device-request` 只做编排；宿主实现见 `profiles/hmos-app/harness/providers/`。
 
+### 受管构建和安装核对
+
+- 先读 `compile-report.json` 或 `script-report.json` 中的 `execution_inputs`。其中给出选定产品、模式、模块范围、实际依赖与签名状态。OHPM 依赖从实际包位置逐级查找，包含并列安装的间接依赖。缺签名声明或材料时仍可核实编译输入，制品缺口另看 `artifact_gap`。依赖越界或缺失时按工具详情核实原工程布局。
+- 日常编译保留宿主命令。标准真机构建按各模块自己的目标分别执行 `assembleHap` 和 `assembleHsp`。读取 `build/<product>/intermediates/hap_metadata/<target>/output_metadata.json` 或同位置的 `hsp_metadata`，从 `outputs/<target>` 核实实际制品。检查 `device-test-build.result.json` 的 `tasks`、`artifacts` 和原构建日志。静态 HAR 参与依赖解析。按需 feature 默认不随装。
+- 按设备类型核入口及随装成员。实装原件在 `hdc-app-install.log` 和 `device-test-install.meta.json`，实际执行在 `execution-key.json`。比对模块、目标、种类、来源、文件和完整摘要。只核已装应用时沿原授权观察。即席安装当前构建输出 `ADHOC_INSTALLED_ARTIFACTS`，单包另有 HAP 投影。
+- 若设备回读受限，需本轮逐件核过文件并取得整组实装成功回执，后续仍在同一设备且无相反事实。旧回执不能证明设备当前状态。出现旧版、缺项、残留或设备换包时先核对实物。装机失败不自动授权卸载、清数据或附装测试包。
+- UT 仍按模块使用 `ohosTest` 和实际 runner。核对 `ut-result.<module>.json`、`hdc-test.<module>.log` 的装机对象与用例结果。测试包和必要配套依赖须在原授权内。
+
 ---
 
 ## 2. CI：`ut_hvigor_test` 的特殊处理

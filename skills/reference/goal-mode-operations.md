@@ -45,9 +45,11 @@ npx ts-node scripts/goal-mode-entry.ts --prepare-run --run-mode attended --proje
 
 重新发起原请求会先读原 active run、当前范围和真实结果。未知条件未变时保持同一等待，不新增作者、工具、run 或事件；实际 producer/对象/授权条件恢复后重新接入原 run，只补受影响部分。不能把 meta mtime、时间经过或取消终态当业务改善。
 
-原运行因外部条件停机时，先按停因核实恢复事实。例如通过 `device-policy.ts --check --json` 和 HDC 核对原授权设备与策略。确认原授权和截止仍有效、原调用已结束且没有未核实进程后，用 `goal-runner.ts --feature <原请求> --resume <原run> --force-resume` 显式补取尚未执行的证据，沿用原权限和截止。请求取消或时限到期时查看保留结果，缺授权时交原授权方，进程未结或不明时先观察并对账。
+原运行因外部条件停机时，按原件核对设备、应用、拒装原因和未观察项。先消费在途结果，确认原授权和截止仍有效。已恢复的条件沿原运行续办，只补受影响项。进度查询、日志请求、普通接管、监督重启和重复答复均保持原暂停。
 
-真实 no_progress_guard 的相同差额保持暂停；明确继续使用原入口的 --force-resume 或受管会话 --force-takeover，仍须真实授权、原生停止确认、owner/fencing、写保护和原用户截止。已完成交付的新需求或明确重新交付按现 successor/范围修订契约处理，不用新目录洗掉失败。
+在可核实的原生会话中，用户明确要求再试一次时，用 `--session-ref <原生文件#消息ID>` 指向该次答复。无法核实用户来源时，操作者可在暂停后对原运行明确发起一次人工重试。终端用 `goal-runner.ts --feature <原请求> --resume <原run> --retry-once`，受管会话用原 `goal-mode-entry.ts --next` 命令加 `--retry-once`。该次人工意图记录为来源未核实。前台自动续接和监督进程不得代发该参数。
+
+`--force-resume` 和 `--force-takeover` 只处理归属及在途工作。原授权、原生停止确认、owner/fencing、写保护和用户截止仍生效。缺授权时交原授权方，进程未结或不明时先对账。已完成交付的新需求或明确重新交付按现 successor/范围修订契约处理。
 
 run-control.json 的 epoch、原 request、invoke_id、accepted report 与进程绑定仍是原恢复依据。只对精确 owner/PID/root 中断；不能碰其它任务、伪写 native end 或把未确认 quiesce 算结束。手工改 events、正式报告、manifest 身份或证据不构成恢复。
 

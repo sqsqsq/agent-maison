@@ -16,6 +16,7 @@ import {
   superviseRun,
 } from '../../scripts/utils/goal-supervisor';
 import { reduceRunState } from '../../scripts/utils/run-state-reducer';
+import { requestedRetry, retryBelongsToRequest } from '../../scripts/utils/goal-run-creation';
 import { waitForConditionRecovery } from '../../scripts/utils/condition-wait';
 import {
   resolveSurvivalCapability,
@@ -46,6 +47,29 @@ function eventsWith(disposition: string, waitKind?: string, haltReason = 'some_r
 }
 
 const cases: TestCase[] = [
+  { name: '重试来源在启动前核实，接管与普通恢复不提供重试机会', run() {
+    const end = { type: 'run_end', status: 'HALTED', halt_reason: 'no_progress_guard', ts: '2026-12-24T00:00:00Z' };
+    const input = { id: 'retry-1', at: '2026-12-24T00:01:00Z', text: '请在原授权内对刚才受阻的操作再试一次' };
+    const restarted = [end, { type: 'supervisor_restart' }];
+    assert(!requestedRetry(restarted, 'r', false), '监督重启不重试');
+    assert(!requestedRetry([...restarted, { type: 'run_start' }], 'r', false), '本次 run_start 不改变来源');
+    assert(requestedRetry([end], 'r', true)?.includes('来源未核实'), '人工终端明确重试');
+    assert(requestedRetry([end], 'r', false, input) === input.id, '明确重试');
+    const original = { id: 'original', text: '测试页面', line: 1 };
+    const intake = { user: original, session_id: 'sid' } as import('../../scripts/utils/request-intake').RequestIntake;
+    for (const text of ['进度如何？', '现在为什么停下了？', '开发新菜单']) {
+      const request = { ...input, line: 4 };
+      const messages = [original, { id: 'second', text, line: 2 }, { id: 'third', text: '先别重试', line: 3 }, request]
+        .map(item => ({ ...item, role: 'user' }));
+      const session = { sessionId: 'sid', request, messages };
+      assert(retryBelongsToRequest('root-run', session, intake) === (text !== '开发新菜单'), '先查询或暂缓，后明确重试的归属');
+    }
+    assert(!requestedRetry([end, { type: 'run_start', retry_source: input.id }, end], 'r', false, input), '同一答复仅一次');
+    for (const text of ['为什么停止，是否可以再试一次？', '先别重试', '这次不重试', '刚才说的不需要重试']) {
+      assert(!requestedRetry([end], 'r', false, { ...input, text }), '询问或否定不重试');
+    }
+    assert(!requestedRetry([{ ...end, halt_reason: 'execution_scope_unresolved' }], 'r', true), '真正范围未决');
+  } },
   { name: '当前恢复资格仅据真实条件：历史次数无上限、原启动未交回与重复实际异常等待', run: () => {
     const ready = eventsWith('RESUME_READY');
     for (const n of [0, 300]) {

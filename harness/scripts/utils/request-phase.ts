@@ -23,7 +23,7 @@ import { ensurePersonalSetup } from './personal-setup-gate';
 import { executeCheckAsync, CheckExecutionError } from './check-execution';
 import { prepareAutomaticRequest, prepareDesignVerificationRequest, materializeAutomaticFacts, automaticRequestChecks, requestTestingScope, retainRequestFailures } from './automatic-request';
 import { activeManagedAuthor, resolveManagedGoalInvocation } from './managed-goal-invocation';
-import { readRequestExecutionInputs } from './request-execution-inputs';
+import { readRequestExecutionInputs, executionInputGap, type RequestInputDiagnostic } from './request-execution-inputs';
 
 export async function checkRequestTests(ctx: RequestCheckContext): Promise<CheckResult[]> {
   // R2：预期来源登记与 provider 执行**并列产出**，每条 return 路径都带上它（失败、未执行、provider 异常同样要呈现）。
@@ -43,9 +43,10 @@ export async function checkRequestTests(ctx: RequestCheckContext): Promise<Check
     const targets = ctx.request.bindings.map(binding => binding.path);
     const boundExecution = ctx.request.origin_request || ctx.request.blueprint;
     const phase = ctx.request.phase;
+    const start: RequestInputDiagnostic = {}, end: RequestInputDiagnostic = {};
     ctx.executionArtifacts = undefined;
     if (boundExecution && phase !== 'review') {
-      ctx.executionInputs = readRequestExecutionInputs(ctx.projectRoot, ctx.frameworkRoot, phase, targets);
+      ctx.executionInputs = readRequestExecutionInputs(ctx.projectRoot, ctx.frameworkRoot, phase, targets, start);
     }
     const result = await dispatchRequestTests(ctx) as RequestProviderResult;
     if (Array.isArray(result?.checks) && result.checks.some(check => !check || !['PASS', 'FAIL', 'WARN', 'SKIP'].includes(check.status) || !['BLOCKER', 'MAJOR', 'MINOR'].includes(check.severity) || typeof check.id !== 'string' || typeof check.details !== 'string')) throw new TypeError('provider returned malformed checks');
@@ -63,11 +64,10 @@ export async function checkRequestTests(ctx: RequestCheckContext): Promise<Check
       evidence.push({ path: path.relative(ctx.projectRoot, real).replace(/\\/g, '/'), sha256: crypto.createHash('sha256').update(fs.readFileSync(real)).digest('hex') });
     }
     const gap = result.checks.find(check => isRequiredCheckGap(check));
-    const currentExecution = boundExecution && phase !== 'review' ? readRequestExecutionInputs(ctx.projectRoot, ctx.frameworkRoot, phase, targets) : undefined;
-    const executionGap = boundExecution && (!ctx.executionInputs || ctx.executionInputs.sha256 !== currentExecution?.sha256)
-      ? [requestFailure('request_execution_inputs_changed', ctx.executionInputs
-        ? `实际执行期间所用模块或构建输入发生变化：${ctx.executionInputs.scope.join('、')}`
-        : '本次实际测试已记录，模块或构建输入尚未核实')] : [];
+    const detail = boundExecution && phase !== 'review'
+      ? executionInputGap(ctx.executionInputs, readRequestExecutionInputs(ctx.projectRoot, ctx.frameworkRoot, phase, targets, end), start, end)
+      : undefined;
+    const executionGap = detail ? [requestFailure('request_execution_inputs_changed', detail)] : [];
     if (observing && result.observation) return [...result.checks, ...executionGap, { id: 'request_device_observation', category: 'structure', severity: 'MINOR', status: 'WARN',
       description: '受管现场观察', details: result.observation.detail, affected_files: evidence.map(item => item.path),
       structured: { request_evidence: evidence, observation_complete: result.observation.complete,

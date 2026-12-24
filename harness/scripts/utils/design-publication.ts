@@ -198,7 +198,7 @@ function ruleCandidates(input: Pick<DesignPublicationRequest, 'projectRoot' | 'f
   // 已采用的必交或必审规则不可用时不改用别家，缺口由出版决定报告。
   if (from(chosen).length || adopted && adopted.plugin === chosen && (adopted.required || adopted.review_required)) return from(chosen);
   const named = candidates.filter(binding => (intake.user_messages ?? [intake.user])
-    .some(user => designIntentHasUnquotedToken(user.text, binding.ability)));
+    .some(user => !user.answer && designIntentHasUnquotedToken(user.text, binding.ability)));
   return [named, from(source), usable, unavailable.slice(0, 1)].find(tier => tier.length) ?? [];
 }
 
@@ -210,7 +210,7 @@ function originalUsers(prepared: PreparedDesignRequest): { id: string; text: str
   if (prepared.publicationUsers) return prepared.publicationUsers;
   const intake = prepared.intake;
   if (!intake) return [];
-  const users = (intake.user_messages ?? [intake.user]).map(({ id, text }) => ({ id, text }));
+  const users = (intake.user_messages ?? [intake.user]).filter(user => !user.answer).map(({ id, text }) => ({ id, text }));
   const evidence = intake.design_intent?.evidence;
   if (evidence && !users.some(user => user.id === evidence.user_id)) users.push({ id: evidence.user_id, text: evidence.quote });
   return users;

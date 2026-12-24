@@ -250,7 +250,8 @@ void (async (): Promise<void> => {
       console.error(installed.reason);
       process.exit(1);
     }
-    console.error(`ADHOC_INSTALLED_HAP=${installed.hapPath}`);
+    if (installed.artifacts) console.error(`ADHOC_INSTALLED_ARTIFACTS=${JSON.stringify(installed.artifacts)}`);
+    if (!installed.artifacts || installed.artifacts.length === 1) console.error(`ADHOC_INSTALLED_HAP=${installed.hapPath}`);
     console.error(`ADHOC_HAP_SHA256_FULL=${installed.hapSha256Full ?? ''}`);
   };
   if (deviceOnly) {

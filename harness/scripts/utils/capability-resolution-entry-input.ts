@@ -404,7 +404,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     request, bindings: bindings.filter(binding => paths.includes(binding.path) && !allowed.includes(binding.path)), inputBindings,
   })).digest('hex');
   const request_sha256 = hash({ ...normalized, request_file: carrierRelative, ...(requestOrigin ? { request_origin: requestOrigin,
-    user_corrections: (intake?.user_messages ?? []).filter(message => message.id !== intake!.user.id).map(({ id, text }) => ({ id, text })),
+    user_corrections: (intake?.user_messages ?? []).filter(message => message.id !== intake!.user.id).map(({ id, text, answer }) => ({ id, text, ...(answer ? { answer } : {}) })),
     excluded: intake?.control.excluded, exempt: intake?.control.exempt,
   } : {}) }, declared);
   // Rebuild the original writer's normalization where current independently bound bytes permit it.
@@ -484,15 +484,19 @@ export function readRequestScriptConclusion(projectRoot: string, frameworkRoot: 
   const gate = computeGateFingerprint(frameworkRoot, request.phase);
   if (gate && (summary.gate_fingerprint !== gate || report.gate_fingerprint !== gate)) throw new Error(`当前 ${request.phase} 的规则与旧阶段结果未建立一致性，须重验该阶段`);
   if (request.phase !== 'review' && (request.origin_request || request.blueprint)) {
-    const current = readRequestExecutionInputs(projectRoot, frameworkRoot, request.phase, request.bindings.map(binding => binding.path));
+    const diagnostic: import('./request-execution-inputs').RequestInputDiagnostic = {};
+    const current = readRequestExecutionInputs(projectRoot, frameworkRoot, request.phase, request.bindings.map(binding => binding.path), diagnostic);
     if (!current || !report.execution_inputs || stableStringify(report.execution_inputs) !== stableStringify(summary.execution_inputs)) {
-      throw new Error('缺少实际执行所用模块或构建输入的可核绑定，须重验该专项');
+      throw new Error(diagnostic.issue ?? '缺少实际执行所用模块或构建输入的可核绑定，须重验该专项');
     }
     if (stableStringify(report.execution_inputs) !== stableStringify(current)) {
       throw new Error(`实际执行所用模块或构建输入已变化：${current.scope.join('、')}，须重验该专项`);
     }
     if (report.execution_artifacts) {
-      if (stableStringify(report.execution_artifacts) !== stableStringify(summary.execution_artifacts)) throw new Error('报告的实际构建包绑定不一致');
+      const { orderedArtifacts } = require('./request-execution-inputs') as typeof import('./request-execution-inputs');
+      if (!summary.execution_artifacts || stableStringify(orderedArtifacts(report.execution_artifacts)) !== stableStringify(orderedArtifacts(summary.execution_artifacts))) {
+        throw new Error('报告的实际构建包绑定不一致');
+      }
       for (const artifact of report.execution_artifacts) {
         const file = realRequestPath(projectRoot, artifact.path, 'request execution package');
         if (!fs.existsSync(file) || sha256File(file) !== artifact.sha256) throw new Error(`实际执行所绑定的构建包已更换或不可核验：${artifact.module}`);
