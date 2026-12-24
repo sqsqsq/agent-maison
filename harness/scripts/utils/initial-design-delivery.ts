@@ -1263,7 +1263,8 @@ export function writeInitialDesignGoalReport(projectRoot: string, runDir: string
   if (typeof record?.feature === 'string') {
     const { refreshRequirementHome } = require('./requirement-home') as typeof import('./requirement-home');
     const disposition = (report as InitialDesignDeliveryProjection).current_disposition;
-    refreshRequirementHome(projectRoot, record.feature, disposition && 'workUnitResults' in disposition ? disposition as WorkUnitCompletion : undefined);
+    refreshRequirementHome(projectRoot, record.feature, disposition && 'workUnitResults' in disposition && 'runId' in disposition
+      && disposition.runId === record.run_id ? disposition as WorkUnitCompletion : undefined);
   }
 }
 

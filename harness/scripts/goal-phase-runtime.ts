@@ -2734,6 +2734,10 @@ export class GoalPhaseRuntime {
     };
     const emit = (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion): InitialDesignDeliveryProjection | undefined => {
       appendDesignEvent(event);
+      // A synchronous verifier return is followed by publication of the judgment or a stop.
+      // Keep the native end immediately and project the resulting evidence, not the intermediate return.
+      if (!this.options.sessionHandoff && event.type === 'agent_invoke_end' && event.phase === CONSTRUCTION_VERIFIER
+        && event.status === 'passed' && event.independent_output_sha256) return;
       // Construction's ledger is still written at every event. The display projection is rebuilt at
       // the actual dispatch/return boundaries, instead of reading the whole candidate for bookkeeping.
       const constructionEvent = event.phase === CONSTRUCTION_AUTHOR || event.phase === CONSTRUCTION_VERIFIER || !!event.work_unit_evidence_tool

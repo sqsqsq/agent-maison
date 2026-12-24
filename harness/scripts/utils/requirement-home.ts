@@ -251,7 +251,8 @@ export function renderRequirementHome(projectRoot: string, feature: string, curr
   });
   const views = units(projectRoot, root).map(unit => {
     const unitRuns = unit.feature === root ? runs : goalRuns(projectRoot, unit.feature);
-    const conclusion = currentCompletion && unit.feature === feature ? { completion: currentCompletion } : readConclusion(projectRoot, unit.feature);
+    const conclusion = unit.feature === root && unit.feature === feature && currentCompletion && unitRuns.length === 1 && unitRuns[0].id === currentCompletion.runId
+      ? { completion: currentCompletion } : readConclusion(projectRoot, unit.feature);
     const current = unitRuns.find(run => run.id === conclusion.completion?.runId) ?? unitRuns.at(-1);
     const executions = STEPS.flatMap(step => {
       const base = featurePhaseReportsDir(projectRoot, unit.feature, step);
@@ -262,6 +263,7 @@ export function renderRequirementHome(projectRoot: string, feature: string, curr
   const [overall, ...children] = views;
   const status = overall.current && describeRun(home, overall.current);
   const completion = overall.conclusion.completion;
+  if (completion !== currentCompletion) candidateFacts = undefined;
   const { readInitialDesignPresentation } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
   const presentation = overall.current && readInitialDesignPresentation(projectRoot, root, overall.current.id, completion?.candidateSha256, overall.current.events, candidateFacts);
   const verification = presentation?.verification === true;
