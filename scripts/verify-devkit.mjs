@@ -12,11 +12,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import extractZip from 'extract-zip';
 
-import { DEVKIT_MANIFEST } from './pack-devkit.mjs';
+import { DEVKIT_GUIDE_SOURCE, DEVKIT_MANIFEST } from './pack-devkit.mjs';
 import { REPO_ROOT } from './release-build.mjs';
 import { assertInZipManifest } from './verify-release-pack.mjs';
 
-const GUIDE = path.join(REPO_ROOT, 'DEVKIT.md');
+const GUIDE = path.join(REPO_ROOT, DEVKIT_GUIDE_SOURCE);
 const sample = devkit => path.join(devkit, 'scripts/tests/fixtures/sample-downstream');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -96,7 +96,8 @@ const steps = windows ? {
   async create({ zip, repo }, options) {
     await extractZip(zip, { dir: repo });
     const { version } = readJson(path.join(repo, `devkit/${DEVKIT_MANIFEST}.json`));
-    for (const command of ['git init -q', 'git add -f devkit', `git commit -q -m "DevKit ${version}"`, `git tag devkit-${version}`]) shell(command, repo, options);
+    const sha = sha256(path.join(repo, `devkit/${DEVKIT_MANIFEST}.json`));
+    for (const command of ['git init -q', 'git add -f devkit', `git commit -q -m "DevKit ${version}"`, `git tag devkit-${version}-${sha.slice(0, 12)}`]) shell(command, repo, options);
   },
   clone: ({ url, repo }, options) => shell(`git clone -q "${url}" "${repo}"`, path.dirname(repo), options),
   develop: ({ repo, id }) => ['npm install', 'npm run harness:install', `npm test -- --profile ${id}`].forEach(command => shell(command, path.join(repo, 'devkit'))),

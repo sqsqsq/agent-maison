@@ -15,7 +15,7 @@
 | 新增或修改自有平台 | [开发自有平台](#开发自有平台) |
 | 要一份能分发的 Framework | [构建自己的 Framework](#构建自己的-framework) |
 | 只改了业务插件 | [单独发布插件](#单独发布插件)，不用重新构建 Framework |
-| 拿到了新版 DevKit | [换到新的官方版本](#换到新的官方版本) |
+| 拿到了目标 DevKit（包括同版本的新构建） | [换到新的官方版本](#换到新的官方版本) |
 | 在业务工程里安装、更新或使用 Maison | 不用这份包。看 [README](README.md#第一次接入) 和[升级指南](MIGRATION.md)，由 [framework-init](skills/project/framework-init/SKILL.md) 完成 |
 
 三处目录各装各的依赖，不要混用。共建仓放在哪、叫什么由团队决定，`devkit` 这个目录名不要改：
@@ -37,46 +37,36 @@
 | `$url` | 共建仓的远端地址 | 团队给出，或在已有克隆里执行 `git remote -v` |
 | `$id` | 自有平台名 | 新平台由团队定，已有的看 `devkit/profiles/` |
 | `$app` | 业务工程根目录的完整路径，`framework/` 就在它下面 | 要联验的工程 |
+| `$rollback` | 可选，明确选定较低版本或曾经导入的历史构建时填 `yes`，两段均使用同一选择 | 使用者决定 |
 | `$plugin` | 插件目录的完整路径，里面有 `manifest.yaml` | 共建仓 `extensions/` 下要装的那个 |
 
-- **值从已经说清的内容和实际文件里取。** 取不到再问，一次问齐缺的那几项。不要猜盘符、下载目录、仓库名和版本号，也不要拿样例里的名字代替。版本、标签、自有平台清单和升级用的目录由命令自己从清单和仓库里读。
+- **值从已经说清的内容和实际文件里取。** 取不到再问，一次问齐缺的那几项。不要猜盘符、下载目录、仓库名和版本号，也不要拿样例里的名字代替。版本、标签、自有平台清单和升级用的目录由命令自己从已核实的清单和仓库里读。
 - **先说清再执行。** 每段前面写着它会写什么。Agent 执行前先把这句话和要用的实际值告诉使用者，使用者没有要求做这一步的，等同意再动手。所有命令都不推送，要推什么由团队决定。
 - **先赋值，再整段原样粘贴。** 用 Windows 自带的 PowerShell，赋值写成 `$repo = '完整路径'`，有空格也不用另外处理。新开的终端要重新赋值，Agent 把赋值和整段命令放在同一次调用里。
 - **失败就停。** 停在检查上时什么都没写，处理后重跑这一段。动手以后才停下的，现场会留着，解决原因后从失败的那条接着做，不要跳过它。`run` 和中间变量出了这一段就没有了，接着做时换成实际的命令和值。
 
-其他系统步骤相同，命令要自己改写，解压在 macOS 上用 `tar -xf`，Linux 用 `unzip`。
+其他系统步骤相同，命令要自己改写，解压在 macOS 上用 `tar -xf`，Linux 用 `unzip`。首次导入和换版命令使用目标包内的脚本，不需要先在共建仓安装依赖。
 
 ## 第一次建仓
 
 用到 `$zip` 和 `$repo`。`$repo` 是还不存在的目录、空目录，或者空的 Git 仓，里面最多有 README、LICENSE、`.gitignore` 和 `.gitattributes`。
 
-**会写什么**：没有 Git 仓就新建一个，只提交 `devkit/`，在本机打标签 `devkit-<版本>`。
+**会写什么**：没有 Git 仓就新建一个，只提交 `devkit/`，在本机打标签 `devkit-<版本>-<包内清单摘要前12位>`。
 
 ```powershell
 & {
   Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
   function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
-  # 先检查，不通过就停
   $zip = (Get-Item -LiteralPath $zip).FullName; $repo = $repo.TrimEnd('\/')
   $new = Get-Content -LiteralPath ($zip -replace '\.zip$', '.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($new.inZipManifest.path -ne 'devkit/DEVKIT-MANIFEST.json') { throw "不是 DevKit 的 ZIP：$zip" }
   if ((Get-FileHash -LiteralPath $zip).Hash -ne $new.sha256) { throw "ZIP 的 sha256 和旁边的清单不一致：$zip" }
-  if (-not (Split-Path $repo -IsAbsolute)) { throw "`$repo 要写完整路径：$repo" }
-  $git = $repo; while ($git -and -not (Test-Path -LiteralPath "$git\.git")) { $git = Split-Path $git }
-  if ($git -and $git -ne $repo) { throw "`$repo 在别的 Git 仓里面：$git\.git" }
-  $other = @(if (Test-Path -LiteralPath $repo) { Get-ChildItem -LiteralPath $repo -Force -Name })
-  if ($git) { $other = @($other -notmatch '^(\.git|\.gitignore|\.gitattributes|(README|LICENSE)(([._-][\w-]+)*\.(md|txt|rst))?)$') }
-  if ($other) { throw "`$repo 里还有别的内容：$repo → $other" }
-  $null = run git -C $(if ($git) { $git } else { [IO.Path]::GetPathRoot($repo) }) var GIT_COMMITTER_IDENT
-  # 动手
-  if (-not $git) { run git init -q $repo }
-  cd -LiteralPath $repo
-  run git config core.longpaths true
-  run "$env:SystemRoot\System32\tar.exe" -xf $zip
-  run git add -f devkit
-  run git commit -q -m "DevKit $($new.version)" '--' devkit
-  run git tag "devkit-$($new.version)"
-  "已导入 $repo，本机标签 devkit-$($new.version)"
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $tmp
+  try {
+    run "$env:SystemRoot\System32\tar.exe" -xf $zip -C $tmp devkit/scripts/devkit-import.mjs devkit/scripts/release-build.mjs devkit/scripts/release-pack-rules.mjs
+    run node "$tmp\devkit\scripts\devkit-import.mjs" create $zip $repo
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
 }
 ```
 
@@ -182,39 +172,29 @@
 
 ## 换到新的官方版本
 
-分两段，都用 `$zip` 和 `$repo`，`$zip` 是新版的 ZIP。先拼新版。
+换版时先在共建仓外核对目标 ZIP：从同批外侧清单读取 `sha256`，与 `Get-FileHash -LiteralPath $zip` 算出的摘要比较，一致后用 ZIP 查看器打开 `devkit/DEVKIT.md`，或在仓外空目录解压后阅读。以目标包自带的这份手册为准，旧仓里原有的手册可能拒绝同版本换版。已有旧式 `devkit-<版本>` 标签或完整克隆里没有本地标签都可以直接换入。
 
-**会写什么**：在共建仓旁边新建目录 `<共建仓>-<新版本>` 和分支 `upgrade/devkit-<新版本>`，在那里提交一次。`$repo` 的文件和当前分支都不动，新版没验过之前照常使用。
+两段都使用同一个目标 `$zip` 和 `$repo`。目标身份取包内清单完整摘要；版本、官方来源提交和摘要都会显示。同版本的不同摘要可以正常换入。同一构建即使 ZIP 改名（连同外侧清单一起改名），也无需再次导入、安装或构建。若前一次已经快进但尚未收尾，请继续第二段。
+
+选择较低版本或曾经导入的历史构建会替换官方内容，先确认使用者明确选择回退，再给两段同时赋值 `$rollback = 'yes'`。历史标签保留原指向。普通换版无需赋这个变量。先拼目标构建。
+
+**会写什么**：在共建仓旁边新建目录 `<共建仓>-devkit-<版本>-<清单摘要前12位>` 和分支 `upgrade/devkit-<版本>-<清单摘要前12位>`，在那里提交一次。`$repo` 的文件和当前分支都不动，新版没验过之前照常使用。
 
 ```powershell
 & {
   Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
   function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
-  # 先检查，不通过就停
-  $zip = (Get-Item -LiteralPath $zip).FullName; $repo = (Get-Item -LiteralPath $repo).FullName.TrimEnd('\/')
+  $zip = (Get-Item -LiteralPath $zip).FullName; $repo = $repo.TrimEnd('\/')
   $new = Get-Content -LiteralPath ($zip -replace '\.zip$', '.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($new.inZipManifest.path -ne 'devkit/DEVKIT-MANIFEST.json') { throw "不是 DevKit 的 ZIP：$zip" }
   if ((Get-FileHash -LiteralPath $zip).Hash -ne $new.sha256) { throw "ZIP 的 sha256 和旁边的清单不一致：$zip" }
-  cd -LiteralPath $repo
-  $old = Get-Content -LiteralPath devkit\DEVKIT-MANIFEST.json -Raw -Encoding UTF8 | ConvertFrom-Json
-  $tag = "devkit-$($new.version)"; $next = "$repo-$($new.version)"
-  if ($new.version -eq $old.version -or (run git tag --list $tag)) { throw "共建仓已经换到过 $tag" }
-  if ($found = run git status --porcelain) { $found; throw "还有没提交的工作：$repo" }
-  if ((run git rev-parse --is-shallow-repository) -eq 'true') { throw "浅克隆（shallow）查不出官方内容有没有被改过，先执行 git fetch --unshallow" }
-  $own = @(run git ls-tree -d --name-only HEAD:devkit/profiles | Where-Object { -not ($old.files.path -like "profiles/$_/*") })
-  $keep = $own | ForEach-Object { ":(exclude)devkit/profiles/$_" }
-  $base = run git log -1 --format=%H '--' devkit/DEVKIT-MANIFEST.json
-  if ($found = run git diff --name-status $base '--' devkit $keep) { $found; throw "上面这些官方内容在导入（$base）之后被改过" }
-  if ($found = $own | Where-Object { $new.includedFiles -like "profiles/$_/*" }) { throw "新版自带同名平台 profiles/$found" }
-  $null = run git var GIT_COMMITTER_IDENT
-  # 动手：旧的官方文件整体删掉，再放进新包，自有平台和插件留在原位
-  run git worktree add -q -b "upgrade/$tag" $next
-  cd -LiteralPath $next
-  run git rm -r -q '--' devkit $keep
-  run "$env:SystemRoot\System32\tar.exe" -xf $zip
-  run git add -f devkit
-  run git commit -q -m "DevKit $($new.version)"
-  "新版在 $next，自有平台：$own"
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $tmp
+  try {
+    run "$env:SystemRoot\System32\tar.exe" -xf $zip -C $tmp devkit/scripts/devkit-import.mjs devkit/scripts/release-build.mjs devkit/scripts/release-pack-rules.mjs
+    $flags = @(); if ((Test-Path variable:rollback) -and $rollback -eq 'yes') { $flags += '--rollback' }
+    run node "$tmp\devkit\scripts\devkit-import.mjs" assemble $zip $repo @flags
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
 }
 ```
 
@@ -223,6 +203,7 @@
 - **还有没提交的工作**：先提交。
 - **官方内容被改过**：把改动归回自己的平台目录，或者向上游提诉求，再从提示里的那次提交还原这些文件并提交，多出来的文件挪走。
 - **新版自带同名平台**：停在这里，两份都留着。不要自己给平台改名，业务工程靠这个名字找它，先和上游商定名字归谁。
+- **升级目录里目标尚未提交**：先解决原提交错误。在提示的升级目录查看 `git status`、核对暂存的是这次导入的官方内容，按提示提交后重跑第一段。目标文件没有完整落盘时，先处理原错误并核对该工作树，再继续。
 
 拼好以后，在新目录里用 `git show --stat` 看官方这次的增、删、改。官方改了 `profiles/generic/skills/` 的话，自有平台里的那份不会跟着变，需要的自己补进去。
 
@@ -230,31 +211,31 @@
 
 都通过后，把 `$repo` 换回共建仓，执行第二段。
 
-**会写什么**：让 `$repo` 的当前分支快进到刚验过的提交，在本机打标签 `devkit-<新版本>`，把构建好的两件移到 `devkit/dist/`，再删掉新目录。
+**会写什么**：让 `$repo` 的当前分支快进到刚验过的提交，在本机打标签 `devkit-<版本>-<清单摘要前12位>`，把本次构建的 Framework ZIP 与同批清单成对换入 `devkit/dist/`，成功后清理升级工作树和临时分支。已存在的同名旧两件将被替换，其它文件和历史版本保留。
 
 ```powershell
 & {
   Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
   function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
-  # 先检查，不通过就停
+  $zip = (Get-Item -LiteralPath $zip).FullName; $repo = $repo.TrimEnd('\/')
   $new = Get-Content -LiteralPath ($zip -replace '\.zip$', '.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-  $repo = (Get-Item -LiteralPath $repo).FullName.TrimEnd('\/'); $tag = "devkit-$($new.version)"; $next = "$repo-$($new.version)"
-  if ($found = run git -C $next status --porcelain) { $found; throw "新目录里还有没提交的改动：$next" }
-  $built = @(Get-ChildItem -LiteralPath "$next\devkit\dist" -Filter framework-*)
-  # 动手
-  cd -LiteralPath $repo
-  run git merge -q --ff-only "upgrade/$tag"
-  run git tag $tag
-  $null = New-Item -ItemType Directory -Force devkit\dist
-  $built | Move-Item -Destination devkit\dist
-  run git worktree remove $next
-  "已经换到 $tag，构建好的两件在 $repo\devkit\dist"
+  if ($new.inZipManifest.path -ne 'devkit/DEVKIT-MANIFEST.json') { throw "不是 DevKit 的 ZIP：$zip" }
+  if ((Get-FileHash -LiteralPath $zip).Hash -ne $new.sha256) { throw "ZIP 的 sha256 和旁边的清单不一致：$zip" }
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $tmp
+  try {
+    run "$env:SystemRoot\System32\tar.exe" -xf $zip -C $tmp devkit/scripts/devkit-import.mjs devkit/scripts/release-build.mjs devkit/scripts/release-pack-rules.mjs
+    $flags = @(); if ((Test-Path variable:rollback) -and $rollback -eq 'yes') { $flags += '--rollback' }
+    run node "$tmp\devkit\scripts\devkit-import.mjs" finish $zip $repo @flags
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
 }
 ```
 
 - **新目录里还有没提交的改动**：要留的就提交、重新验证，再执行这段。不要加 `--force`。
-- **`git merge` 报不能快进**：验证期间当前分支有了新提交。不要改用普通合并，那样进来的是没验过的组合。到新目录里把那个分支合并进来，重新验证，再执行这段。
-- **删除新目录时报 `Permission denied`**：有编辑器或终端还开着它。这时已经换好，关掉它们，把剩下的目录删掉就行。
+- **缺少产物、清单不匹配或来源提交不对**：检查两次都选了同一 DevKit，回到升级目录完成构建（下一次提交也需重新构建）。
+- **当前分支不能快进**：验证期间当前分支有了新提交。不要改用普通合并，那样进来的是没验过的组合。到新目录里把那个分支合并进来，重新验证，再执行这段。
+- **合入后产物还没换好**：原来的产物会尽量成对放回，无法放回时错误会指出它们保留的位置。解除文件占用或其它错误后（如有提示，先把原件放回），用同一 ZIP、原共建仓路径重跑第二段。已合入的提交和标签有效，已验产物仍在升级目录。
+- **两件已换好，只剩升级目录清理**：解除占用，在原共建仓执行 `git worktree list`。升级目录仍登记时用 `git worktree remove` 加其完整路径清理。若已经注销，确认是这次升级的残余目录后手工清理。临时分支仍存在时用 `git branch -d` 加提示中的分支名。无需再次换入产物。
 
 最后重新执行一次“开发自有平台”的命令装依赖，就可以继续开发。下次升级还是这几步。
 
@@ -266,4 +247,4 @@
 
 ## 发布验收范围
 
-官方发布验收在 Windows 自带的 PowerShell 里原样执行上面每一段命令，只给变量赋值，使用带空格的路径。用包里的样例平台和样例插件走完建仓、克隆、开发、构建和插件安装，连续验证两次换版，并逐项核对会停下的情况。实际验证结果以对应版本的验收记录为准。真实平台的工具链、设备、需求系统和内网分发要由你们在自己的环境里验证。
+官方发布验收在 Windows 自带的 PowerShell 里原样执行上面每一段命令，只给变量赋值，使用带空格的路径。用包里的样例平台和样例插件走完建仓、克隆、开发、构建和插件安装，继续验证同号异构建、跨版本、重复执行和收尾恢复，并逐项核对会停下的情况。实际验证结果以对应版本的验收记录为准。真实平台的工具链、设备、需求系统和内网分发要由你们在自己的环境里验证。

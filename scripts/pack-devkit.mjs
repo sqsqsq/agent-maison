@@ -15,14 +15,17 @@ import { toPosixPath } from './release-pack-rules.mjs';
 
 /** 包内身份清单名。与消费者包的 RELEASE-MANIFEST 区分，部署工具因此不会把 DevKit 当成发布件。 */
 export const DEVKIT_MANIFEST = 'DEVKIT-MANIFEST';
+export const DEVKIT_GUIDE_SOURCE = 'scripts/devkit-guide.md';
 
 // 产品目录整体携带，新增的单测、fixture、Profile 自动进包；根 scripts/ 只列公共工具。
 export const INCLUDE = [
   'agents/', 'docs/', 'extensions/', 'harness/', 'profiles/', 'skills/', 'specs/', 'templates/', 'workflows/',
-  '.editorconfig', '.gitattributes', '.gitignore', 'DEVKIT.md', 'MIGRATION.md', 'README.md', 'package.json',
+  '.editorconfig', '.gitattributes', '.gitignore', 'MIGRATION.md', 'README.md', 'package.json',
   'scripts/check-no-numbered-skill-release.mjs',
   'scripts/check-stale-deveco-project-guidance.mjs',
   'scripts/check-stale-init-refs.mjs',
+  DEVKIT_GUIDE_SOURCE,
+  'scripts/devkit-import.mjs',
   'scripts/generate-extension-protocol.mjs',
   'scripts/normalize-repo-eol.mjs',
   'scripts/pack-release.mjs',
@@ -93,14 +96,16 @@ export function devkitPackageJson(pkg) {
 
 /** @param {{ outDir: string, root?: string }} options */
 export async function packDevkit({ outDir, root = REPO_ROOT }) {
-  const included = devkitSources(root);
+  const sources = devkitSources(root);
+  const included = sources.map(file => file === DEVKIT_GUIDE_SOURCE ? 'DEVKIT.md' : file).sort();
   fs.mkdirSync(outDir, { recursive: true });
   const stagingParent = fs.mkdtempSync(path.join(outDir, '.devkit-'));
   const stagingRoot = path.join(stagingParent, 'devkit');
   try {
     // 由 Git 按 .gitattributes 写出：文本是 LF，二进制和冻结的混合换行日志保持原字节。最长路径超过 Windows 传统上限。
     git(root, ['-c', 'core.longpaths=true', 'checkout-index', '-z', '--stdin', `--prefix=${toPosixPath(path.resolve(stagingRoot))}/`],
-      { input: `${included.join('\0')}\0` });
+      { input: `${sources.join('\0')}\0` });
+    fs.renameSync(path.join(stagingRoot, DEVKIT_GUIDE_SOURCE), path.join(stagingRoot, 'DEVKIT.md'));
     // 版本号取自刚导出的这一份：工作区里没暂存的改动不在包里，也不能进包名和清单。
     const packageFile = path.join(stagingRoot, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
