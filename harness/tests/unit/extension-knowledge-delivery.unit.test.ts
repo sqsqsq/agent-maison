@@ -504,6 +504,13 @@ export function runAll() {
       assert.deepEqual(readIndependentDesignComparison(f.root, goal.manifest)?.corrections, previous.corrections);
       assert.deepEqual(readIndependentDesignComparison(f.root, goal.manifest)?.findings, previous.findings);
       next = await goal.run({ forceTakeover: true });
+      assert.equal(next.type, 'goal_session_result', '接管不重新派发已暂停的核验');
+      const native = f.entry.sessionRef.split('#')[0];
+      const original = JSON.parse(fs.readFileSync(native, 'utf8').trim());
+      const retry = { ...original, uuid: 'retry-comparison', timestamp: new Date(Date.now() + 1).toISOString(),
+        message: { role: 'user', content: '请在原授权内对刚才受阻的操作再试一次' } };
+      fs.appendFileSync(native, JSON.stringify(retry) + '\n');
+      next = await goal.run({ sessionRef: native + '#' + retry.uuid });
       next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [{ expectation: 0, owner: 'unassigned', design_ref: designRef }], findings: [], knowledge_findings: [] }, issued => {
         assert(!signedKnowledge(issued).bindings.some(row => row.selected && row.enabled));
         assert.equal(issued.context.provider_session_id, blind.providerSessionId);

@@ -4316,7 +4316,7 @@ ${handback}` : instruction,
   }
 
   async constructWorkUnit(manifest: GoalRunManifest, projectRoot: string, frameworkRoot: string, token: RunFenceToken,
-    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, force = false,
+    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter = this.retryAfter,
     publicationContext?: { feedback: PublicationFeedback; response?: PublicationResponse }) {
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     const history = () => loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -4536,7 +4536,6 @@ ${handback}` : instruction,
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
     const events = history();
-    const retryAfter = this.retryAfter;
     this.retryAfter = undefined;
     const authorMethods = ['coding', ...mandatory.filter(tool => tool !== 'compile')];
     const verifierKnowledgeBasePhases = workUnitKnowledgeBasePhases(phases, verifyOnly, combination);
@@ -4676,7 +4675,7 @@ ${handback}` : instruction,
     emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>): Promise<number | InitialDesignObservation> {
-    const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, Boolean(argv['force-resume']))
+    const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation)
       .catch(error => {
         if (!(error instanceof BlueprintContentError) || error.code !== 'authority_content_conflict') throw error;
         const current = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
@@ -4757,7 +4756,7 @@ ${handback}` : instruction,
       const runtime = new GoalPhaseRuntime({ ...this.options, sessionHandoff: handoff }, this.deliveryParent);
       runtime.retryAfter = this.retryAfter;
       this.retryAfter = undefined;
-      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, force,
+      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, runtime.retryAfter,
         publicationFeedback ? { feedback: publicationFeedback } : undefined);
       if (outcome.status === 'transferred') { runConcluded = true; return 3; }
       if (outcome.status === 'handoff') {
@@ -4803,7 +4802,7 @@ ${handback}` : instruction,
       const knowledgeRecheck = previous?.knowledgeRecheckNumbers?.some(number => combinationNumbers.includes(number));
       if (publicationRecheck || knowledgeRecheck || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
         && stableStringify(result.expectation) === stableStringify(expectation)))) {
-        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, false,
+        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, this.retryAfter,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
         if (outcome.status === 'handoff' || outcome.status === 'transferred') { runConcluded = true; return 3; }
         if (outcome.status === 'wait') return stop(outcome.noProgress ? 'no_progress_guard' : 'executor_waiting', outcome.detail, { run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external' });
