@@ -14,8 +14,8 @@ import { questioningOriginalRef } from '../../scripts/utils/blueprint-questionin
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
-import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, publicationConstructionReleased,
-  readPublicationFeedback, readPublicationCompletion, reusablePublicationHandback, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, publicationConstructionReleased,
+  readPublicationFeedback, readPublicationCompletion, readPublicationStatus, reusablePublicationHandback, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
 import { storyReadyReply } from '../../scripts/utils/story-publication-artifacts';
 import { parsePublicationVerdict } from '../../scripts/utils/story-publication-review';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
@@ -249,7 +249,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true | ((root: string) => void);
-  draft?: boolean; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true } = {}) {
+  draft?: boolean; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true; sourceLocator?: string } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute && !delivery.claude ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : adapter === 'codeagent' ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -290,7 +290,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       fs.writeFileSync(path.join(root, nativeFile), Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
     } else write(root, nativeFile, JSON.stringify(record) + '\n');
     const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
-    const ticketLocator = delivery.figures ? 'DEMO-43' : delivery.trivial ? 'DEMO-8' : locator;
+    const ticketLocator = delivery.sourceLocator ?? (delivery.figures ? 'DEMO-43' : delivery.trivial ? 'DEMO-8' : locator);
     const external = requirement.includes(ticketLocator);
     if (external) withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
       projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
@@ -721,7 +721,7 @@ const cases = [
     const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
     const publication = require('../../scripts/utils/design-publication') as typeof import('../../scripts/utils/design-publication');
     const originalDeliver = publication.deliverDesignPublication;
-    await withManagedCompact('开发 DEMO-42，交付本地 Story，不上传。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, events }) => {
+    await withManagedCompact('开发 DEMO-42，交付本地 Story，不上传。Story 审读期间可以先编码。跳过编译。跳过单测。明确排除真机。', async ({ root, manifest, events }) => {
       const runDir = path.resolve(root, manifest.report_dir);
       const phases: string[] = [];
       let revoked = false;
@@ -2286,7 +2286,9 @@ const cases = [
       fs.rmSync(root, { recursive: true, force: true });
     }
   } },
-  { name: '外部微型直接前置归档命令真实放行，施工后同正文收尾不重复上传', run: async () => {
+  ...[false, true].map(archiveMayWait => ({
+    name: archiveMayWait ? '外部微型直接入口只免等归档时，先签收本地稿再动码' : '外部微型直接前置归档命令真实放行，施工后同正文收尾不重复上传',
+    run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-direct-preflight-archive-')));
     const oldHome = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
@@ -2299,7 +2301,7 @@ const cases = [
       const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
       write(root, 'src/title.ts', 'export const title = "旧文案";\n');
       write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
-        message: { role: 'user', content: `开发 ${externalLocator}，将 src/title.ts 提示修改为新文案。归档后施工。按特别简单处理。` } }) + '\n');
+        message: { role: 'user', content: `开发 ${externalLocator}，将 src/title.ts 提示修改为新文案。${archiveMayWait ? '本单归档。施工不用等归档回执。' : '归档后施工。'}按特别简单处理。` } }) + '\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
       const input = { projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id };
       const external = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: user('').id, publication: 'archive', source: { locator: externalLocator }, archive_locator: externalLocator } });
@@ -2341,11 +2343,11 @@ const cases = [
         return { exitCode: 0, stdout, stderr: '', command: plan.label, provider_session_id: provider, completion_observed: true };
       } });
       const first = await deliverDirectDesignPublication({ ...request, beforeConstruction: true }, args);
-      assert.equal(first.status, 'archived', JSON.stringify(first));
-      assert(first.receipt);
+      assert.equal(first.status, archiveMayWait ? 'released' : 'archived', JSON.stringify(first));
       assert(publicationConstructionReleased(request));
       const ticket = path.join(root, 'doc/design-story-example-simulator', externalLocator + '.json');
-      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      assert.equal(fs.existsSync(ticket), !archiveMayWait);
+      if (!archiveMayWait) assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
       const runCommand = (beforeConstruction: boolean) => spawnSync(process.execPath,
         [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')), '--project-root', root, '--framework-root', frameworkRoot,
           '--blueprint', feature, '--request-file', request.requestFile, '--deliver-publication', ...(beforeConstruction ? ['--publication-before-construction'] : []), '--json'],
@@ -2356,19 +2358,20 @@ const cases = [
       write(root, 'src/title.ts', 'export const title = "新文案";\n');
       const done = await deliverDirectDesignPublication(request, args);
       assert.equal(done.status, 'archived', JSON.stringify(done));
-      assert.equal(done.receipt, first.receipt);
+      assert(done.receipt);
+      if (!archiveMayWait) assert.equal(done.receipt, first.receipt);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
       const closeout = runCommand(false);
       assert.equal(closeout.status, 0, closeout.stdout + closeout.stderr);
-      assert.equal(JSON.parse(closeout.stdout).receipt, first.receipt);
-      assert.equal(authorCalls, 2);
+      assert.equal(JSON.parse(closeout.stdout).receipt, done.receipt);
+      assert.equal(authorCalls, 1);
       assert(!fs.existsSync(componentBlueprintPath(root, feature)));
     } finally {
       Object.assign(native, { invokeAgentHeadless: originalInvoke });
       if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
       fs.rmSync(root, { recursive: true, force: true });
     }
-  } },
+  } })),
   ...([{ transport: 'process', retry: false }, { transport: 'session', retry: false }, { transport: 'process', retry: true }, { transport: 'session', retry: true }] as const)
   .map(({ transport, retry }) => ({ name: retry ? `受管微型非 ready 与缺正文均能续派原作者 ${transport}` : `受管微型真实施工与 Story 收尾 ${transport}`, run: async () => {
     const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
@@ -2393,6 +2396,7 @@ const cases = [
             initial_state: '提示为旧文案', action: '查看提示', expected_result: '提示为新文案', close_condition: '提示为新文案' }] };
         } else if (phase === 'work-unit-author') {
           if (archive) assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1, '先读回再施工');
+          else assert(publicationCalls > 0, '必交本地 Story 尚未成文就开始施工');
           write(root, 'src/title.ts', implemented + '\n');
           answer = { tools: [{ operation: 'compile' }] };
         } else if (phase === 'work-unit-verifier') {
@@ -2402,7 +2406,7 @@ const cases = [
           assert.match(issued.request.context.instruction ?? '', /无正式蓝图或 CU/);
           const target = issued.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
           assert(target);
-          if (!archive) assert.equal(fs.readFileSync(path.join(root, 'src/title.ts'), 'utf8'), implemented + '\n');
+          assert.equal(fs.readFileSync(path.join(root, 'src/title.ts'), 'utf8'), 'export const title = "";\n');
           if (retry && publicationCalls === 2) fs.rmSync(path.resolve(root, target), { force: true });
           else write(root, target, body);
           answer = { status: retry && publicationCalls === 1 ? 'draft' : 'ready' };
@@ -2442,7 +2446,7 @@ const cases = [
         const request = initialDesignRequestOptions(root, frameworkRoot, manifest);
         const publication = JSON.parse(fs.readFileSync(path.resolve(root, path.dirname(request.requestFile), 'publication.json'), 'utf8'));
         assert.equal(publication.decision.mode, archive ? 'archive' : 'local');
-        if (retry) assert.equal(publicationCalls, 3);
+        assert.equal(publicationCalls, retry ? 3 : 1, '施工后复用已签收的同版 Story');
         assert.equal(end.publication.document, publication.draft.document.path);
         assert.equal(fs.readFileSync(path.resolve(root, publication.draft.document.path), 'utf8'), body);
         assert.equal(fs.existsSync(componentBlueprintPath(root, manifest.feature)), false);
@@ -2572,6 +2576,8 @@ const cases = [
       const projected = designDeliveryNextStep({ ...input, externalRequest: prepared });
       assert.equal(projected?.type, 'direct_change');
       assert.equal(projected?.publication?.mode, 'local');
+      const first = projected.steps[0];
+      assert('command' in first && first.command.includes('--deliver-publication --publication-before-construction'));
       const request = { projectRoot: root, frameworkRoot, blueprintId, requestFile: relative(root, prepared.requestFile) };
       const publication = describeDesignPublication(request);
       assert.equal(publication?.bindings_ready, true);
@@ -3033,7 +3039,7 @@ const cases = [
       const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
       fs.writeFileSync(ticket, JSON.stringify({ ...remote, revision: 'v3', body: '第三方正文' }));
       assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'released');
-      assert.equal(authorCalls, 2);
+      assert.equal(authorCalls, 3, '设计变更后先更新本地稿，收尾再核远端读回');
       const closeout = await deliverDesignPublication(input, 'closeout', author);
       assert.equal(closeout.reason, 'version_conflict', JSON.stringify(closeout));
       assert.equal(publicationConstructionReleased(input), true);
@@ -3233,17 +3239,6 @@ const cases = [
       assert.equal(issued.request.context.phase, 'work-unit-author');
       assert.equal(issued.request.context.provider_session_id, native, issued.request.context.instruction);
     }) },
-  { name: '原用户明确不用等归档回执时，直接签发施工并保留归档义务', run: () =>
-    withManagedCompact('用单号 DEMO-42 做设计、实现并归档。施工不用等归档回执。', async ({ root, ticket, events, run }) => {
-      write(root, 'doc/design-story-example-simulator/controls.json', '{"disconnect_after_write":true}');
-      const first = await run();
-      assert.equal(first.type, 'phase_execute_request', JSON.stringify(first));
-      const requestPath = (first.request as { path: string }).path;
-      const signed = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
-      assert.equal(signed.context.phase, 'work-unit-author');
-      assert.equal(fs.existsSync(ticket), false);
-      assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
-    }, { archive: true }) },
   ...developmentRequests.map((requirement, index) => ({
     name: '原交付签发实际源码施工 — ' + requirement,
     run: () => withManagedCompact(requirement, async ({ ticket, events, run }) => {
@@ -3256,6 +3251,165 @@ const cases = [
       assert.equal(fs.existsSync(ticket), false);
     }, index === 0 ? { withoutIntent: true } : {}),
   })),
+  ...([
+    { name: '默认前置及设备缺证', order: '', runToWait: true },
+    { name: '明确并行后补齐 Story', order: '开发 DEMO-42，Story 审读期间可以先编码。', mayCode: true, runToWait: true },
+    { name: '问句不授权独立施工', order: 'Story 审读期间可以先编码吗？' },
+    { name: '否定句不授权独立施工', order: '不是说审读期间可以先编码。' },
+    { name: '只免等归档回执时仍先签收本地 Story', order: '本单归档。施工不用等归档回执。', archive: true },
+  ] as { name: string; order: string; mayCode?: boolean; archive?: true; runToWait?: boolean }[])
+    .map(({ name, order, mayCode, archive, runToWait }) => ({ name: '必交 Story：' + name, run: () =>
+      withManagedCompact('开发 DEMO-42，要求 Story 独立审读。' + (archive ? '' : '不上传。') + order, async ({ root, manifest, run, events, ticket }) => {
+        const options = initialDesignRequestOptions(root, frameworkRoot, manifest);
+        for (const binding of ['story-policy', 'story-validation']) withExtensionWrite(root, frameworkRoot, () =>
+          changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding }));
+        const first = runToWait ? undefined : await run();
+        if (first) assert.equal(first.phase, DESIGN_PUBLICATION_AUTHOR, JSON.stringify(first));
+        if (!runToWait && !archive) return;
+        const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
+        const previous = native.invokeAgentHeadless;
+        let review = 0;
+        let constructionCalls = 0;
+        const invoke: typeof previous = async (plan, _cwd, settings) => {
+          const runDir = path.resolve(root, manifest.report_dir);
+          const issued = readExecutionRequestOriginal(runDir)!;
+          const phase = issued.request.context.phase;
+          settings?.beforeSpawn?.();
+          let answer: object = { status: 'ready' };
+          if (phase === REQUEST_EXPECTATIONS_PHASE) answer = { interpretations: [], items: [{ source_ref: independentRequestSources(root, manifest)[0]!.source_ref,
+            initial_state: '打开钱包前', action: '打开入口', expected_result: '显示最近使用', close_condition: '看到最近使用' }] };
+          else if (phase === DESIGN_COMPARISON_PHASE) answer = { ownership: [], findings: [] };
+          else if (phase === DESIGN_PUBLICATION_AUTHOR) write(root, 'doc/features/publication-demo/AR/story.md', '# 钱包入口\n\nAC-1：预计打开入口可见最近使用。\n');
+          else if (phase === DESIGN_PUBLICATION_VERIFIER) {
+            review++;
+            answer = { status: 'ready', findings: [] };
+            const saved = JSON.parse(fs.readFileSync(path.resolve(root, options.reportDir, 'publication.json'), 'utf8'));
+            assert.equal(saved.validation.result.validation.status, 'pass', JSON.stringify(saved.validation));
+          } else if (phase === 'work-unit-author') {
+            if (mayCode || constructionCalls++ > 0) {
+              assert.equal(review, mayCode ? 0 : 1);
+              const stdout = JSON.stringify({ type: 'result', subtype: 'error', result: 'device_policy_unset：尚无获准测试设备', session_id: 'fixture-construction' }) + '\n';
+              fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stdout);
+              return { exitCode: 1, stdout, stderr: 'device_policy_unset：尚无获准测试设备', command: plan.label,
+                completion_observed: false, provider_session_id: 'fixture-construction' };
+            }
+            assert.equal(review, 1);
+            const publication = readPublicationStatus(options);
+            assert(publication.complete && publication.review.current);
+            write(root, 'src/title.ts', 'export const title = "最近使用";\n');
+            answer = { deliver: true };
+          } else {
+            answer = { results: [{ expectation: 0, status: 'missing_evidence', actual: 'device_policy_unset，尚未获得设备原件', evidence: [] }] };
+          }
+          const id = 'fixture-' + phase;
+          const stdout = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(answer), session_id: id }) + '\n';
+          fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stdout);
+          return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, provider_session_id: id,
+            readonly_enforced: issued.request.write_boundary?.executionRole === 'verifier' };
+        };
+        if (runToWait) __testing_setInvokeAgent(invoke);
+        else Object.assign(native, { invokeAgentHeadless: invoke });
+        try {
+          if (runToWait) {
+            assert.equal(await withRuntimeTest({ root }, () => new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot,
+              '--feature', manifest.feature, '--resume', manifest.run_id, '--foreground-ok'] }).run()), 1);
+          }
+          let next = first;
+          const story = [DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER];
+          const phases = archive ? story : [];
+          for (const phase of phases) {
+            assert(next && next.phase === phase, `expected ${phase}, got ${next?.phase}`);
+            const returned = await run({ action: 'execute', requestPath: (next.request as { path: string }).path });
+            assert.equal(returned.status, 'passed', JSON.stringify(returned));
+            next = await run();
+          }
+          assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
+          const publication = readPublicationStatus(options);
+          assert.equal(publication.complete, !archive, JSON.stringify(publication));
+          assert(publication.review.current, JSON.stringify(publication));
+          if (archive) {
+            assert.equal(next?.phase, 'work-unit-author', JSON.stringify(next));
+            assert(!fs.existsSync(ticket), '首次施工前不得越过用户要求的归档顺序');
+          }
+          if (mayCode) assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED'
+            && event.publication?.status === 'local' && event.run_disposition === 'WAITING'), JSON.stringify(events().slice(-4)));
+          assert.equal(review, 1);
+        } finally {
+          __testing_setInvokeAgent(null);
+          Object.assign(native, { invokeAgentHeadless: previous });
+        }
+      }, { execute: true, claude: true, reviewRequired: true, compactAcceptanceLayer: 'device', archive }),
+    })),
+  { name: '同文同单后继按实际出版原件与工程辅助材料区分变更', run: () =>
+    withManagedCompact('开发 DEMO-43，交付本地 Story 并独立审读，不上传。跳过编译。跳过单测。明确排除真机。目标文件 src/title.ts。', async ({ root, manifest }) => {
+      const controls = 'doc/design-story-example-simulator/controls.json';
+      const original = initialDesignRequestOptions(root, frameworkRoot, manifest);
+      const first = readInitialDesignSource(root, frameworkRoot, manifest)!;
+      const nativeFile = first.intake!.session_ref.split('#')[0];
+      const text = first.intake!.user.text;
+      const design = componentBlueprintPath(root, manifest.feature);
+      const originalDesign = fs.readFileSync(design, 'utf8');
+      const issueStory = async (goal: InitialDesignGoalManifest, label: string) => {
+        const input = initialDesignRequestOptions(root, frameworkRoot, goal);
+        const asAuthor: PublicationExecutor = async (instruction, guard) => {
+          const target = 'doc/features/publication-demo/AR/story.md';
+          const word = readInitialDesignSource(root, frameworkRoot, goal)!.publicationMaterialSources!.find(file => file.endsWith('.docx'));
+          assert(word && instruction.includes(word));
+          write(root, target, '# 已核需求\n\n当前资料 ' + label + '。\n');
+          return reviewOutcome(root, path.resolve(root, goal.report_dir), DESIGN_PUBLICATION_AUTHOR, 1, guard, { status: 'ready' });
+        };
+        const asReader: PublicationExecutor = async (_instruction, guard) =>
+          reviewOutcome(root, path.resolve(root, goal.report_dir), DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] });
+        const result = await deliverDesignPublication(input, 'construction', asAuthor, path.resolve(root, goal.report_dir), asReader);
+        assert.equal(result.status, 'local', JSON.stringify(result));
+      };
+      await issueStory(manifest, 'v1');
+      let predecessor = manifest;
+      for (const [version, dropMaterial] of [['v2', false], ['v2', false], ['v2', true]] as const) {
+        const id = 'successor-of-' + predecessor.run_id;
+        const sessionRef = nativeFile + '#' + id;
+        fs.appendFileSync(nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: new Date().toISOString(), type: 'user',
+          uuid: id, message: { role: 'user', content: text } }) + '\n');
+        const previous = readInitialDesignSource(root, frameworkRoot, predecessor)!;
+        write(root, controls, JSON.stringify({ publication_originals: version,
+          ...(dropMaterial ? { unavailable_materials: ['publication-reading.md'] } : {}) }));
+        const options = { projectRoot: root, frameworkRoot, feature: manifest.feature, sessionRef, adapter: manifest.adapter!,
+          requirement: text, runId: id, supersede: [predecessor.run_id],
+          designIntent: { user_id: id, publication: 'local', source: { locator: 'DEMO-43' }, review_required: true } as const };
+        const externalRequest = await prepareDesignDeliverySource(options);
+        assert(externalRequest?.externalSource && !externalRequest.originGap, externalRequest?.originGap);
+        const prepared = prepareGoalModeRun({ ...options, externalRequest });
+        assert(isInitialDesignManifest(prepared.manifest));
+        const current = readInitialDesignSource(root, frameworkRoot, prepared.manifest)!;
+        assert.equal(prepared.manifest.successor_of, predecessor.run_id);
+        assert.equal(prepared.manifest.requirement, predecessor.requirement);
+        assert.notEqual(current.externalSource?.materialization, previous.externalSource?.materialization);
+        assert.notEqual(current.requestFile, original.requestFile);
+        const observed = readInitialDesignDelivery({ ...options, manifest: prepared.manifest });
+        if (dropMaterial) {
+          assert.notEqual(current.engineeringIdentity, previous.engineeringIdentity);
+          assert.equal(observed.kind, 'author');
+          assert.deepEqual(current.replacedSourceItems, previous.currentScopeItems);
+        } else {
+          assert.equal(current.engineeringIdentity, previous.engineeringIdentity);
+          assert.equal(observed.kind, 'construction', JSON.stringify(observed.issues));
+          assert.deepEqual(current.currentScopeItems, previous.currentScopeItems);
+          assert(bindDesignRequestBlueprint(initialDesignRequestOptions(root, frameworkRoot, prepared.manifest)));
+          if (predecessor === manifest) {
+            assert.equal(readPublicationStatus(initialDesignRequestOptions(root, frameworkRoot, prepared.manifest)).review.current, false);
+            await issueStory(prepared.manifest, 'v2');
+          } else {
+            const input = initialDesignRequestOptions(root, frameworkRoot, prepared.manifest);
+            await prepareDesignPublication(input);
+            const reused = readPublicationStatus(input);
+            assert(reused.complete && reused.review.current, JSON.stringify(reused));
+          }
+          assert.equal(fs.readFileSync(design, 'utf8'), originalDesign, '仅出版换件保留已准入设计');
+        }
+        predecessor = prepared.manifest;
+      }
+    }, { explicitLocal: true, reviewRequired: true, sourceLocator: 'DEMO-43', scopedSource: root =>
+      write(root, 'doc/design-story-example-simulator/controls.json', '{"publication_originals":"v1"}') }) },
   { name: '受管只做设计并归档等待首次真实读回后结束，零施工', run: () =>
     withManagedCompact('用单号 DEMO-42，只做设计并归档', async ({ root, manifest, ticket, events, run }) => {
       const controls = 'doc/design-story-example-simulator/controls.json';

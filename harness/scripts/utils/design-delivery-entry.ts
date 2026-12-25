@@ -7,12 +7,14 @@ import { prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesi
 import { checkDesignSourceTransport } from './design-source-acquisition';
 import { describeDesignPublication, designPublicationSummary, hasSelectedPublicationRule, prepareDesignPublication } from './design-publication';
 import * as path from 'path';
+import { createHash } from 'crypto';
 
 export async function prepareDesignDeliverySource(input: {
   projectRoot: string; frameworkRoot: string; feature: string; sessionRef?: string;
   designIntent?: string | DesignIntentProposal;
   externalSourceTransport?: string; requirementSourceFiles?: string[]; deadline?: string; signal?: AbortSignal;
   verificationOnly?: boolean; requestedPhases?: string[]; startPhase?: string; endPhase?: string;
+  supersede?: string[];
 }): Promise<PreparedDesignRequest | undefined> {
   const supplied = input.designIntent !== undefined || input.externalSourceTransport !== undefined;
   if (!designSubjectAvailable(input.projectRoot, input.feature)) {
@@ -28,7 +30,11 @@ export async function prepareDesignDeliverySource(input: {
     checkDesignSourceTransport(input.externalSourceTransport, known.intake?.design_intent?.source);
     return known;
   }
-  const prepared = await prepareDesignRequestWithSource(request);
+  // An explicit successor can reuse the exact native request reference. Acquire its
+  // new batch independently, without changing the predecessor's accepted request.
+  const successor = input.supersede?.length === 1 && known.originRequest && known.externalSource;
+  const prepared = await prepareDesignRequestWithSource(successor ? { ...request,
+    reportDir: path.relative(input.projectRoot, path.join(known.reportDir, '..', 'successor-' + createHash('sha256').update(input.supersede![0]).digest('hex').slice(0, 16), 'component-design')) } : request);
   if (!prepared.originGap && !prepared.intake?.design_intent?.source_only) {
     await prepareDesignPublication({ ...request, sessionRef: undefined, requestFile: path.relative(input.projectRoot, prepared.requestFile), deadline: prepared.userDeadlineAt });
   }
@@ -125,7 +131,7 @@ export function designDeliveryNextStep(input: {
     ...(publication ? { publication } : {}),
     next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : publication?.construction_waits_for_approval
       ? '原用户要求批准后施工。先沿原请求取得真实批准，重新核对前门后再实施。'
-      : (publication?.construction_command ? '先执行本单前置归档，只有真实读回放行后才能施工。' : '')
+      : (publication?.construction_command ? '先交付本单 Story，完成适用校验和独审。要求归档先行时还须取得有效读回。交付待续时先处理缺口。' : '')
         + '同一作者继续本请求。先核实不可逆存量变换与真实授权，再执行相应动作；修改后调用现有compile，执行实际影响适用的review、UT、testing及架构检查。',
     steps: intake.control.exempt ? [] : publication?.construction_waits_for_approval ? [{ action: '原用户要求批准后施工，先沿原请求取得批准。' }] : [
       ...(publication?.construction_command ? [{ command: publication.construction_command }] : []),

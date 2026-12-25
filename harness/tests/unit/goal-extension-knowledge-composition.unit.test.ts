@@ -408,7 +408,7 @@ async function knowledgeChangesAtPublicationCloseout() {
   const utRule = '# 标题单测原件\n\n实际选择单测时应确认读到原入口标题最近使用，不将另一页面的标题作为通过。\n';
   const testFile = 'src/title.test.ts';
   const productFile = 'src/title.ts';
-  const requirement = '开发 DEMO-42，将钱包入口标题修改为最近使用。目标文件 src/title.ts。交付本地 Story，要求独立审读。不上传。跳过编译。明确排除真机。';
+  const requirement = '开发 DEMO-42，将钱包入口标题修改为最近使用。目标文件 src/title.ts。交付本地 Story，要求独立审读。不上传。Story 审读期间可以先编码。跳过编译。明确排除真机。';
   await withManagedCompact(requirement, async ({ root, manifest, events, ticket }) => {
     const runDir = path.resolve(root, manifest.report_dir);
     putPlugin(root, utPlugin, { declaration: { bindings: {

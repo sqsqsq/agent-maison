@@ -86,7 +86,7 @@ contribution_timings:
     resources: [hook_script]
   - id: component-design.after_design_completion@1
     scope: project
-    description: 原请求需要业务稿时，以微型事实或适用正式设计为依据，按实际交付依赖写作和归档。
+    description: 原请求需要业务稿时，以微型事实或适用正式设计为依据，在业务编码前完成适用签收。归档按原请求的实际授权和依赖办理。
     consumers:
       knowledge_file: 受限的 Story 写作作者
       hook_script: 出版协调器仅在本单明确归档获准时调用

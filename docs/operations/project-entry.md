@@ -42,7 +42,7 @@
 | `local` | `local` | `local` |
 | `archive`，有效同单归档授权 | `archive` | `archive` |
 
-只取材按原终点退出。用户明确豁免或仅核验按其已有授权范围办理。已采纳的规则不可用或需要补充事实时，报告具体原因和续办条件；缺口与已获准的独立施工没有前置依赖时，工程可以继续。无插件或未启用规则、且用户未要求成文时保持默认行为。
+只取材按原终点退出。用户明确豁免或仅核验按其已有授权范围办理。已采纳的规则不可用或需要补充事实时，报告具体原因和续办条件；用户明确允许独立施工时，已获准且与缺口无关的工程可以继续。无插件或未启用规则、且用户未要求成文时保持默认行为。
 
 直接和受管入口共享原 `request.json` 同目录的 `publication.json` 决定。多 CU 沿父请求复用。履约中原话、规模、规则或有效来源变化时重新核定，查询与检查读取已有结果。实际成文、归档及续办见[宿主 Story 交付](component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 
@@ -59,11 +59,11 @@ npm --prefix framework/harness run check:component-blueprint -- --project-root "
 npm --prefix framework/harness run check:component-blueprint -- --project-root "<宿主工程绝对路径>" --blueprint "<本单 ID>" --deliver-publication --request-file "<原请求路径>" --json
 ```
 
-**直接请求的施工前归档与最终交付。** 消费前门返回的 `publication.output_root`、`publication.document`、`publication.command` 以及适用的 `publication.construction_command`，按前门的 `steps` 和原请求的授权推进。
+**直接请求的施工前 Story 与最终交付。** 消费前门返回的 `publication.output_root`、`publication.document`、`publication.command` 以及适用的 `publication.construction_command`，按前门的 `steps` 和原请求的授权推进。
 
 - 用户明确要求先批准施工时，前门先给批准接续步骤。沿原请求受理真实批准消息，再读取当前前门的顺序。
-- 有归档先行依赖时，先用返回的 `construction_command`（如下），该调用在施工前按已核事实及预期成文并核读回，返回 `archived` 或本次有效授权已满足前置的 `released` 才可继续获准施工；`waiting` 时沿原请求处理缺口。
-- 工程修改及适用检查完成后，执行普通 `publication.command`，重新核对当前实际结果和最终稿。仅本地稿、施工独立于归档的请求亦沿普通交付命令收尾。
+- 本单需先交付 Story 时，先用 `construction_command` 按已核原话、目标与预期成文。取得 `local`、`archived` 或有效的 `released` 后继续获准施工。需要先归档时还须核本单实际读回。仅明确不等归档回执时，仍须先完成本地签收。`waiting` 时沿原请求处理缺口。
+- 工程结论形成后，执行普通 `publication.command` 核对当前稿件。明确并行的施工因缺证停下时，接回未完 Story 并保留实际工程缺证。已签收且依据和实际成果都相同的稿件可复用。
 
 ```sh
 npm --prefix framework/harness run check:component-blueprint -- --project-root "<宿主工程绝对路径>" --blueprint "<本单 ID>" --request-file "<原请求路径>" --deliver-publication --publication-before-construction --json
@@ -162,7 +162,7 @@ npm --prefix framework/harness run check:component-blueprint -- --project-root "
 
 | 预测档位 | 起步路径 | 当前接线 |
 |---|---|---|
-| 特别简单 | 直接修改 | 修改后调用 compile、架构及适用专项能力，原请求有 Story 义务时按该请求交付 |
+| 特别简单 | 直接修改 | 按原请求先取得适用 Story 签收，修改后调用 compile、架构及适用专项能力 |
 | 小型 | 同协议短蓝图及同版八章 | 以原请求继续施工和验收 |
 | 中型、复杂，以及获准完整开发的 unknown | 按实际影响面写蓝图并派生八章 | 单结果按原请求继续。真实多结果按 CU 准入、依赖和组合验收继续 |
 
@@ -182,7 +182,9 @@ npm --prefix framework/harness run check:component-blueprint -- --project-root "
 
 含图等业务稿由本单专业作者在实际签发范围内编辑正文、必要图源和配套资源，可按需调用获准的本地专业工具，并查看实际生成的成果。正式交付时以已采用的正文、资源声明、真实引用、当前文件及成文依据为准。普通链接可指向真实只读成文原件，链接本身不授予编辑或外传权限。只本地成果保留在本地，获准归档时还须核实当前正文及声明的附件子集的远端读回。原请求负责人沿交付命令接回实际稿和缺口，遇到必要资源缺失或工具不可用时按本单条件续办。[专业资源与含图联验](component-design-host-adaptation.md#73-含图等专业资源的本地交付)
 
-原请求的实际交付依赖决定成文时机。仅本地稿通常在获准工程动作后、原请求收尾前完成。明确归档并采用归档先行约定时，首次目标读回通过后再派发施工；用户明确施工独立或允许并行时，已准入施工可以推进。已放行后按正常设计修订和施工推进，收口按当前稿件、有效依据及适用独审核对，必要时补归档。前置成文若施工或检查尚未实际发生，须如实写为预期。直接入口使用返回的施工前和普通交付命令，见[前台调用](#前台调用取材与归档)。稿件反馈沿[原请求续办](#story-问题交回与续办)处理，已有 Goal 沿其原工作循环接回。回传等待时保留原结果和恢复条件。[宿主交付与续办](component-design-host-adaptation.md#7-story-类扩展的职责映射)
+本单需交 Story 时，默认在适用设计准入和独立对照后、业务编码前完成成文、适用专业校验和同版独审。微型按已核原话、改动对象和预期在动码前成文。用户明确允许独立施工时，可以先做与待办无关的已授权工程，保留 Story 义务。缺少设备时如实保留工程缺证，可用 `--publication-status` 查询已签收的当前稿件。直接入口使用施工前和普通交付命令，稿件反馈沿原请求续办。[前台调用](#前台调用取材与归档) [Story 问题交回与续办](#story-问题交回与续办)
+
+后继运行或施工期修订以当前真实原件判断。即使用户文字和外部单号相同，正式来源或工程辅助材料实质变化也须重新判断设计影响，按需修订、准入及独立对照，再更新 Story 和适用签收。只换成文原件时保留仍适用的工程结论。原件和稿件相同可复用签收，收尾再核当前交付。
 
 短设计与完整设计共用独立预期和一次设计对照。独立方根据原话、附件与真实裁决写明初态、动作和预期，对照同版设计后把具体差距及关闭条件交回责任方。单元作者按已获准范围继续实现，独立方在当前候选上核验。测试载体和明确的测试写权在首次测试写入前准备。
 

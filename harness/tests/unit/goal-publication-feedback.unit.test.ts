@@ -17,6 +17,7 @@ import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { isInitialDesignManifest, type GoalRunManifest } from '../../scripts/utils/goal-manifest';
 import { initialDesignRequestOptions } from '../../scripts/utils/initial-design-delivery';
+import { readPublicationStatus } from '../../scripts/utils/design-publication';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
 import { readExecutionRequestOriginal, readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
@@ -97,7 +98,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
   const requirement = micro ? '开发 DEMO-8，将 src/title.ts 改为恢复只查原交易，禁止再次付款。交付本地 Story，要求独立审读。不上传。跳过单测。明确排除真机。'
     : designOnly
     ? '用单号 DEMO-42 只做设计。交付本地 Story，要求独立审读。不上传。禁止再次付款。'
-    : `开发 DEMO-42，使入口显示最近使用，恢复动作只查询原交易号，禁止再次付款。交付 Story，要求独立审读。${sameSid ? '归档到同一单 DEMO-42。' : '仅本地，不上传。'}跳过编译。跳过单测。明确排除真机。`;
+    : `开发 DEMO-42，使入口显示最近使用，恢复动作只查询原交易号，禁止再次付款。交付 Story，要求独立审读。${sameSid ? '归档到同一单 DEMO-42。' : '仅本地，不上传。Story 审读期间可以先编码。'}跳过编译。跳过单测。明确排除真机。`;
   const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
   const originalInvoke = native.invokeAgentHeadless;
   const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
@@ -377,7 +378,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
     ...(designOnly ? { designOnly: true } : {}), ...(micro ? { trivial: true } : { compactOnly: true }) });
 }
 
-async function completedComponentFeedback() {
+async function completedComponentFeedback(deferredChildWait?: 'external' | 'human') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-completed-cus-')));
   const source = 'requirements/ledger.md';
   const feature = 'ledger-app-blueprint';
@@ -397,7 +398,7 @@ async function completedComponentFeedback() {
     // Request intake needs the original requirement. The complete design fixture is installed once by typedAssembly.
     write(root, source, fs.readFileSync(path.join(fixtureRoot, source), 'utf8'));
     const sessionId = '99999999-2222-4333-8444-555555555555';
-    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story，要求独立审读。不上传。`;
+    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story，要求独立审读。不上传。${deferredChildWait ? 'Story 审读期间可以先编码。' : ''}`;
     const transcript = path.join(configDir, 'projects', 'test', `${sessionId}.jsonl`);
     write(root, transcript, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: 'story-component-user',
       message: { role: 'user', content: requirement } }) + '\n');
@@ -436,6 +437,12 @@ async function completedComponentFeedback() {
     const children = ['ledger-refresh', consumerId].map((cu, index) => {
       const child = workUnit(root, prepareGoalModeRun({ projectRoot: root, frameworkRoot, feature: deriveChangeUnitFeatureId(feature, cu),
         adapter: manifest.adapter!, runId: `original-${cu}`, requirement: manifest.requirement!, deliveryOrigin: { feature, run_id: manifest.run_id } }).manifest);
+      if (deferredChildWait && cu === consumerId) {
+        child.emit({ type: 'run_end', status: 'HALTED', halt_reason: 'executor_waiting',
+          error: deferredChildWait === 'human' ? 'device_policy_unset：当前 CU 尚未获得使用设备的授权' : 'device_policy_unset：当前 CU 尚缺设备证据',
+          run_disposition: 'WAITING', run_wait_kind: deferredChildWait });
+        return child;
+      }
       const measured = recordFixtureTool(child, 'prior-child-ut', 'ut', expectations[index].expected_result, true, ['test/ledger/closure.test.ts']);
       verified(child, 'prior-child-verdict', [{ expectation: expectations[index], status: 'satisfied', actual: expectations[index].expected_result,
         evidence: [`${measured}#/observation`] }], ['ut'], { nativeContext });
@@ -494,7 +501,10 @@ async function completedComponentFeedback() {
         assert.equal(caller.runId, rootRun);
         storyDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
         assert(storyDocument);
-        if (!feedbackId) {
+        if (deferredChildWait) {
+          write(root, storyDocument, '# Ledger recovery\n');
+          reply = { status: 'ready' };
+        } else if (!feedbackId) {
           const closure = loadCanonicalComponentClosure(root, feature).closure;
           assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(closure.verdict), 'the normal parent entry must close the previous current candidate before requesting Story');
           assert.deepEqual(closure.inputs.change_units.filter(unit => unit.current).map(unit => [unit.ref.change_unit_id, unit.completion]).sort(),
@@ -545,7 +555,7 @@ async function completedComponentFeedback() {
         }
       } else if (phase === storyVerifier) {
         assert.equal(caller.runId, rootRun);
-        assert(storyDocument && read(root, storyDocument).includes(localExplanation));
+        assert(storyDocument && read(root, storyDocument).includes(deferredChildWait ? 'Ledger recovery' : localExplanation));
         reply = { status: 'ready', findings: [] };
       } else assert.fail(`unexpected ${phase}: ${instruction}`);
       const sid = `native-${caller.runId}-${phase}`;
@@ -559,6 +569,17 @@ async function completedComponentFeedback() {
       '--feature', feature, '--resume', rootRun, '--foreground-ok'] });
     const events = (dir: string) => read(root, path.join(dir, 'events.jsonl')).trim().split('\n').map(line => JSON.parse(line));
     const code = await withRuntimeTest({ root }, () => runtime.run());
+    if (deferredChildWait) {
+      assert.equal(code, 1);
+      assert.deepEqual(calls.map(call => call.phase), [storyAuthor, storyVerifier]);
+      assert.equal(read(root, path.join(refresh.dir, 'events.jsonl')), refreshOriginal);
+      const status = readPublicationStatus(initialDesignRequestOptions(root, frameworkRoot, manifest));
+      assert(status.complete && status.review.current, JSON.stringify(status));
+      const end = events(parentUnit.dir).filter(event => event.type === 'run_end').at(-1);
+      assert(end?.status === 'HALTED' && /device_policy_unset/.test(end.error));
+      assert.equal(end.run_wait_kind, deferredChildWait);
+      return;
+    }
     if (code !== 0) assert.fail(JSON.stringify({ calls, parent: events(parentUnit.dir).slice(-2), consumer: events(consumer.dir).slice(-3),
       completion: readWorkUnitCompletion(root, consumer.feature, consumer.runId)?.reasons, combination: readWorkUnitCompletion(root, feature, rootRun)?.reasons }));
     assert(ownerReceived && consumerRechecked && combinationRechecked, JSON.stringify(calls));
@@ -691,7 +712,11 @@ export function runAll() {
     { name: 'N1 attended same-candidate clarification carries the actual facts to the author and rechecks the conflicting old verdict', run: () => managedFeedback('clarify', 'session') },
     { name: 'N1 design-only clarification returns to the existing designer without construction or a forced design revision', run: () => managedFeedback('design', 'process') },
     { name: 'N1 repeated owner returns without facts preserve the pending story and stop under existing no-progress conditions', run: () => managedFeedback('no-progress', 'process') },
-    { name: 'N1 completed CU and parent composition recheck the returned facts on their original runs without redoing unrelated CU', run: completedComponentFeedback },
+    { name: 'N1 completed CU and parent composition recheck the returned facts on their original runs without redoing unrelated CU', run: () => completedComponentFeedback() },
+    ...(['external', 'human'] as const).map(wait => ({
+      name: `Story independent construction with a child waiting for a device still signs the original Story (${wait})`,
+      run: () => completedComponentFeedback(wait),
+    })),
     { name: 'B3 direct CLI response still reaches the existing single-result owner and rechecks the actual current candidate', run: () => managedFeedback('direct-response', 'process') },
     { name: 'B3 direct CLI response cannot reuse the completed micro result without the existing owner and current compile check', run: () => managedFeedback('direct-response-micro', 'process') },
     { name: 'B3 unchanged repeated Story question resumes waiting and a new grounded response returns through the original Goal', run: () => managedFeedback('repeat-after-response', 'process') },

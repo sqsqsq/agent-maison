@@ -11,6 +11,7 @@ import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-mode
 import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
 import { isContinuationOnly, nativeUserDigest, namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
 import { externalEngineeringImageAllowed } from './design-source-acquisition';
+import { readOriginalDeliveryRuns } from './delivery-origin';
 import type { VerifiedScopeUserControlSource } from './execution-scope';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
@@ -468,7 +469,8 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   if (!intake) addText(original, requirement);
   if (intake) {
     const nativeRef = (id: string) => `native:${intake.session_id}#${id}`;
-    addText(nativeRef(intake.user.id), intake.user.text);
+    const originalIntake = prepared?.equivalentSource?.intake ?? intake;
+    addText(`native:${originalIntake.session_id}#${originalIntake.user.id}`, intake.user.text);
     // Control-only returns are accepted separately for execution scope. They cannot introduce new acceptance clauses.
     const related = new Map<string, string>();
     if (intake.user_control_verified !== false && fs.existsSync(nativeFile(intake.session_ref))) {
@@ -492,7 +494,8 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const excluded = new Set<string>();
   const textExtension = /\.(?:md|txt|rst|adoc|ya?ml|json)$/i;
   const siblingSources: string[] = [];
-  const externalDir = prepared?.externalSource?.materialization && path.posix.dirname(prepared.externalSource.materialization);
+  const external = prepared?.equivalentSource?.externalSource ?? prepared?.externalSource;
+  const externalDir = external?.materialization && path.posix.dirname(external.materialization);
   // A front-door source survives a second natural-language parse when the user's own words still name it.
   const primary = (ref: string) => named.has(ref.split('#', 1)[0]) || userText.includes(ref.split('#', 1)[0])
     || Boolean(externalDir && ref.startsWith(externalDir + '/'));
@@ -577,6 +580,20 @@ export function independentNativeFinal(raw: string, adapter: string, model: stri
 }
 
 function* independentReturns(projectRoot: string, manifest: InitialDesignGoalManifest, phase: string,
+  materialMatches: (segments: readonly unknown[]) => boolean, sourceSession?: string) {
+  yield* independentRunReturns(projectRoot, manifest, phase, materialMatches, sourceSession);
+  if (!manifest.successor_of) return;
+  const { readInitialDesignSource } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+  const prior = readInitialDesignSource(projectRoot, resolveProbeFrameworkRoot(projectRoot), manifest)?.equivalentSource;
+  if (!prior) return;
+  for (const run of readOriginalDeliveryRuns(projectRoot, manifest).slice(1)) {
+    if (run.manifest.feature === manifest.feature && 'initial_design' in run.manifest) {
+      yield* independentRunReturns(projectRoot, run.manifest, phase, materialMatches, sourceSession);
+    }
+  }
+}
+
+function* independentRunReturns(projectRoot: string, manifest: InitialDesignGoalManifest, phase: string,
   materialMatches: (segments: readonly unknown[]) => boolean, sourceSession?: string) {
   const runDir = path.resolve(projectRoot, manifest.report_dir);
   try {
