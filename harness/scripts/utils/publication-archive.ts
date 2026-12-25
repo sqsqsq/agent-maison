@@ -76,16 +76,20 @@ export interface ConfirmedArchiveVersion {
   document: string;
   /** 附件位置当时的实物。required 是当时已列入应传清单的非点名件，之后少了它就不是同一版。 */
   attachments: (PublicationFile & { required?: true })[];
-  /** 点名原件当时的实物。副本可能还没同步，点名件一律以原件为准。 */
-  originals: PublicationFile[];
+  /** 点名原件当时的实物和用户说的用途。副本可能还没同步，点名件一律以原件为准。 */
+  originals: (PublicationFile & { purpose: string })[];
 }
 
-/** 这次要传的正文、附件和点名原件，是否都是确认时的那一版。 */
-export function isConfirmedVersion(version: ConfirmedArchiveVersion, document: PublicationFile, { attachments, attachment_uses }: ArchiveSelection): boolean {
-  const named = new Map(attachment_uses.flatMap(use => use.original ? [[use.path, use.original] as const] : []));
+/** 同一件既是正式资源又被点名时，两处用途各说一次。 */
+const joinedPurpose = (...purposes: string[]) => [...new Set(purposes)].join('；');
+
+/** 这次要传的正文、附件和点名原件，是否都是确认时的那一版。点名件的用途按确认时用户说的、连同声明用途整串核对，增减都不算同一版。 */
+export function isConfirmedVersion(version: ConfirmedArchiveVersion, document: PublicationFile, { attachments, attachment_uses }: ArchiveSelection, declared: (file: string) => string): boolean {
+  const named = new Map(attachment_uses.flatMap(use => use.original ? [[use.path, use] as const] : []));
   const has = (files: PublicationFile[], item: PublicationFile) => files.some(file => file.path === item.path && file.sha256 === item.sha256);
   return version.document === document.sha256
-    && named.size === version.originals.length && [...named.values()].every(item => has(version.originals, item))
+    && named.size === version.originals.length && [...named.values()].every(use => version.originals.some(({ purpose, ...file }) => has([file], use.original!)
+      && use.purpose === joinedPurpose(...(use.uses.includes('required') ? [declared(use.path)] : []), purpose)))
     && attachments.every(item => named.has(item.path) || has(version.attachments, item))
     && version.attachments.every(item => !item.required || attachments.some(file => file.path === item.path));
 }
@@ -124,7 +128,7 @@ export function selectArchive(draft: Pick<PublicationDraft, 'resources'>, input:
     const existing = selected.get(comparable(file));
     if (existing) {
       if (existing.attachment.sha256 !== sha256) throw new Error(`同一随传件的实际版本不一致：${file}`);
-      existing.use = { ...existing.use, uses: [...existing.use.uses, 'named'], purpose: [...new Set([existing.use.purpose, purpose])].join('；'),
+      existing.use = { ...existing.use, uses: [...existing.use.uses, 'named'], purpose: joinedPurpose(existing.use.purpose, purpose),
         original, basis_refs: [...new Set([...existing.use.basis_refs, ...basis_refs])] };
     } else selected.set(comparable(file), { attachment: { path: file, remote_name, sha256 }, use: { path: file, uses: ['named'], purpose, original, basis_refs } });
   }
@@ -137,9 +141,12 @@ export function selectArchive(draft: Pick<PublicationDraft, 'resources'>, input:
     requires_reference_evidence: !!input.requires || expected_references === null || expected_references.length > 0 };
 }
 
-/** The same remote content was already read back for the current document and complete selection. */
-export function sameArchiveContent(payload: ArchivePayload, document: PublicationFile, selection: ArchiveSelection): boolean {
-  return payload.document.sha256 === document.sha256 && equal(payload.attachments.map(remoteRef), selection.attachments.map(remoteRef));
+/** 原操作传的和登记的，是不是现在要的这一次：正文、附件、每件的用途和点名原件、引用子集、证明要求都没变。只换依据出处不算变。 */
+export function sameArchive(operation: ArchiveOperation, document: PublicationFile, selection: ArchiveSelection): boolean {
+  const registered = ({ attachment_uses, expected_references, requires_reference_evidence }: Omit<ArchiveSelection, 'attachments'>) =>
+    [attachment_uses.map(({ path, uses, purpose, original }) => ({ path, uses, purpose, original })), expected_references, requires_reference_evidence];
+  return operation.payload.document.sha256 === document.sha256 && equal(operation.payload.attachments.map(remoteRef), selection.attachments.map(remoteRef))
+    && equal(registered(operation), registered(selection));
 }
 
 /** 只认本操作的载荷、整组远端实物和真实引用证明；缺任何一项都不算读回。 */

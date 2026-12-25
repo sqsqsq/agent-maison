@@ -8,6 +8,7 @@ import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE } from '../../scrip
 import { initialDesignRequestOptions, projectInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
 import type { DesignIntentProposal } from '../../scripts/utils/request-intake';
 import type { InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { archiveOperationId } from '../../scripts/utils/publication-archive';
 import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
 import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { runUnitCasesAsync } from '../utils/unit-cases';
@@ -224,6 +225,69 @@ const cases = [
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1, '用户原件换版后，没有新的归档原话不重传');
       assert.equal(reads, 1);
     }, { words: `归档时把 ${contract} 一起作为附件传上去，这是费用明细。`, setup: root => { write(root, contract, ''); fs.writeFileSync(path.join(root, contract), bytes); },
+      intent: { named_attachments: [{ source_ref: contract, purpose: '费用明细', quote: `归档时把 ${contract} 一起作为附件传上去` }] } });
+  } },
+  { name: '随仓样例只改随传件用途：远端实物没变就只登记不重写，同号改回也各留一次；登记前后断开先核旧，远端被别人改过仍停下', run: () => {
+    const contract = 'doc/contracts/fee-table.xlsx';
+    return withReviewPublication(true, true, async ({ root, request, runtimeDir, document, state, ticket, finish }) => {
+      const calls = { author: 0, verifier: 0 };
+      const author: PublicationExecutor = async (_instruction, guard) => {
+        calls.author++;
+        write(root, document, figureBody);
+        for (const name of figureNames) renderFigure(root, figurePaths(document, name), correctSteps[name]);
+        write(root, path.posix.join(path.posix.dirname(document), 'attachments/fee-table.xlsx'), '费用');
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, calls.author, guard, figureReady(document));
+      };
+      const verifier: PublicationExecutor = async (_instruction, guard) => {
+        calls.verifier++;
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, calls.verifier, guard, renderedFixtureReview(root, document, guard.imageInputs));
+      };
+      const native = path.join(root, '.claude-fixture/projects/test', sessionId + '.jsonl');
+      const origin = JSON.parse(fs.readFileSync(native, 'utf8').split('\n')[0]);
+      const repurpose = async (uuid: string, purpose: string) => {
+        const quote = `随稿附上 ${contract} 作${purpose}`, words = `归档 DEMO-43，${quote}`;
+        fs.appendFileSync(native, JSON.stringify({ ...origin, uuid, timestamp: new Date().toISOString(), message: { role: 'user', content: words + '。' } }) + '\n');
+        const accepted = await prepareDesignRequestWithSource({ ...request, sessionRef: `${native}#${origin.uuid}`,
+          designIntent: { user_id: uuid, publication: 'archive', archive_locator: 'DEMO-43', publication_quote: words, named_attachments: [{ source_ref: contract, purpose, quote }] } });
+        assert(!accepted.originGap, accepted.originGap);
+      };
+      const deliver = async (expected: string, setting = '{}') => {
+        write(root, controls, setting);
+        const result = await finish(author, verifier);
+        assert.equal(result?.status, expected, JSON.stringify(result));
+        return result!;
+      };
+      const remote = () => JSON.parse(fs.readFileSync(ticket, 'utf8'));
+      const registered = () => (remote().registrations ?? []).map((item: { attachment_uses: Array<{ path: string; purpose: string }> }) => item.attachment_uses.find(use => use.path.endsWith('fee-table.xlsx'))!.purpose);
+      const operation = () => { const { payload, receipt } = state().success; return { id: archiveOperationId(payload), receipt: JSON.parse(fs.readFileSync(path.join(root, receipt), 'utf8')) }; };
+
+      await deliver('archived');
+      const first = remote();
+      const done = [operation()];
+      await repurpose('user-2', '接口联调');
+      await deliver('waiting', '{"disconnect_after_write":true}');
+      await deliver('archived');
+      done.push(operation());
+      await repurpose('user-3', '费用明细');
+      await deliver('waiting', '{"write_credential":false}');
+      assert.deepEqual([remote().write_count, registered(), !!state().pending], [1, ['费用明细', '接口联调'], true], '还没登记，同号的旧登记和旧回执都不能代替');
+      await deliver('archived');
+      done.push(operation());
+      await repurpose('user-4', '费用明细');
+      await deliver('archived');
+
+      const { registrations: _first, ...written } = first, { registrations: _last, ...kept } = remote();
+      assert.deepEqual(kept, written, '正文、附件、版本和写入计数都没动');
+      assert.deepEqual([written.write_count, registered(), calls], [1, ['费用明细', '接口联调', '费用明细'], { author: 1, verifier: 1 }]);
+      assert.equal(fs.readdirSync(path.join(path.dirname(ticket), 'backups')).length, 1, '只登记时不重复备份');
+      assert(done[1].id === done[2].id && done[0].id !== done[1].id, '改用途和改回是同一操作号');
+      assert.deepEqual(done.map(({ receipt }) => JSON.parse(fs.readFileSync(path.join(root, receipt.readback.reference_evidence), 'utf8')).registrations.length), [1, 2, 3], '每次读回的证据各自保留');
+
+      await repurpose('user-5', '接口联调');
+      fs.writeFileSync(ticket, JSON.stringify({ ...remote(), revision: 'v99' }));
+      assert.equal((await deliver('waiting')).reason, 'version_conflict');
+      assert.deepEqual([remote().revision, remote().write_count, registered().length], ['v99', 1, 3], '远端被别人改过时不写也不登记');
+    }, { words: `归档时把 ${contract} 一起作为附件传上去，这是费用明细。`, setup: root => write(root, contract, '费用'),
       intent: { named_attachments: [{ source_ref: contract, purpose: '费用明细', quote: `归档时把 ${contract} 一起作为附件传上去` }] } });
   } },
   { name: '部分写入后逐件核清，只沿原操作补剩余件；查不清或远端另有改动时不续写也不丢原操作', run: async () => {

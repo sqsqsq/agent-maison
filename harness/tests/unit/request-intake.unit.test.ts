@@ -451,6 +451,18 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     for (const text of ['DEMO-42 独审通过后归档。', 'DEMO-42 上次没归档成功，这次重新归档。', 'DEMO-42 归档，如果冲突就停下来。']) {
       assert.equal(intents([{ text, intent: { publication: 'archive', archive_locator: locator } }]).publication, 'archive', text);
     }
+    // 每句归档要求各由自己的原话证明：上一句给过片段，这一句写明归档就可以不给；没有另行要求的仍沿用原授权和它的片段。
+    const cited = { text: 'DEMO-42 写完上传到平台。', intent: { publication: 'archive', archive_locator: locator, publication_quote: '写完上传到平台' } } as const;
+    const then = (text: string, publication: 'archive' | 'unspecified' = 'archive') => {
+      const next = intents([cited, { text, intent: { publication, ...(publication === 'archive' ? { archive_locator: locator } : {}) } }]);
+      return [next.publication, next.archive_evidence?.quote, next.condition_evidence?.publication?.quote];
+    };
+    assert.deepEqual(then('DEMO-42 归档，标题用新的。'), ['archive', undefined, undefined]);
+    assert.deepEqual(then('DEMO-42 继续。', 'unspecified'), ['archive', cited.text, '写完上传到平台']);
+    assert.deepEqual(then('DEMO-42 他说“归档”。'), ['archive', cited.text, '写完上传到平台'], '引号里的归档不是新授权');
+    assert.deepEqual(then('DEMO-42 取消归档。', 'unspecified'), ['local', undefined, undefined]);
+    for (const text of ['DEMO-42 归档了没有？', 'DEMO-42 不要归档。', 'DEMO-42 等我批准后归档。']) assert.throws(() => then(text), /归档指认缺少/, text);
+    assert.throws(() => then('DEMO-42 只核实上次归档的结果。'), /不是新的外写授权/);
     // 不许访问平台由原话直接成立，一直有效到用户再要求归档或核实结果；说产品离线行为的不算。
     const banned = { text: 'DEMO-42 取消归档，不要再访问外部平台，只保留本地稿。', intent: { publication: 'local' } } as const;
     const offline = (...later: string[]) => intents([archiveFirst, banned, ...later.map(text => ({ text, intent: { publication: 'local' as const } }))]);

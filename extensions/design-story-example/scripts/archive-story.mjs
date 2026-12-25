@@ -95,12 +95,19 @@ function verifyReferences(body, remoteAttachments, expectedReferences) {
   if (expectedReferences?.some(item => !opened.has(item.remote_name + ':' + item.sha256))) throw new Error('正文实际引用与本次引用子集不一致');
 }
 
-function verifiedReadback(ticket, operation, payload, expectedReferences) {
+// 同一操作号可以先后用于不同用途，最近一次登记的操作号和用途都对得上才算本次。只换依据出处不算换用途。
+const registrationKey = item => item && stableStringify([item.operation_id,
+  item.attachment_uses?.map(({ basis_refs: _refs, ...use }) => use), item.expected_references, item.requires_reference_evidence]);
+const isRegistered = (ticket, registration) => registrationKey(ticket.registrations?.at(-1)) === registrationKey(registration);
+
+const hasAttachments = (actual, attachments) => attachments.every(item =>
+  actual.attachments.some(entry => entry.remote_name === item.remote_name && entry.sha256 === item.sha256));
+
+function verifiedReadback(ticket, registration, payload, expectedReferences) {
   const actual = readbackOf(ticket);
   const expected = ticket.last_write_document_sha256;
-  if (ticket.last_write !== operation || !isHash(expected) || actual.document.sha256 !== expected
-    || !payload.attachments.length && expected !== payload.document.sha256
-    || payload.attachments.some(item => !actual.attachments.some(entry => entry.remote_name === item.remote_name && entry.sha256 === item.sha256))) {
+  if (!isRegistered(ticket, registration) || !isHash(expected) || actual.document.sha256 !== expected
+    || !payload.attachments.length && expected !== payload.document.sha256 || !hasAttachments(actual, payload.attachments)) {
     return undefined;
   }
   try { verifyReferences(ticket.body, ticket.attachments, expectedReferences); }
@@ -127,10 +134,10 @@ const partialResult = (ticket, payload, controls) => ({
 });
 
 /** 只补原操作确证未发的剩余件，已成功的正文和附件不再写。 */
-function resumePartial({ root, outputDir, current, operation, payload, controls, resumePaths, resumeBaseline }) {
+function resumePartial({ root, outputDir, current, registration, payload, controls, resumePaths, resumeBaseline }) {
   const parts = partsOf(current, payload, controls);
   const remaining = parts.filter(part => part.state === 'not_written').map(part => part.path);
-  if (current.last_write !== operation || !current.partial_write || parts.some(part => part.state === 'unknown')
+  if (!isRegistered(current, registration) || !current.partial_write || parts.some(part => part.state === 'unknown')
     || stableStringify([...resumePaths].sort()) !== stableStringify([...remaining].sort())) {
     return waiting('demo_resume_mismatch', '请重新核对原操作逐件的实际远端结果。');
   }
@@ -150,7 +157,7 @@ const nextRevision = ticket => 'v' + (Number(ticket.revision.slice(1)) + 1);
 export default async function archiveStory({
   project_root: projectRoot, output_root: outputRoot, locator, subject_id: subjectId, request_file: requestFile,
   basis, document, attachments, baseline, operation_id: operationId, receipt_path: receiptPath, recover_only: recoverOnly,
-  expected_references: expectedReferences, requires_reference_evidence: requiresReferenceEvidence, resume_paths: resumePaths, resume_baseline: resumeBaseline,
+  attachment_uses: attachmentUses, expected_references: expectedReferences, requires_reference_evidence: requiresReferenceEvidence, resume_paths: resumePaths, resume_baseline: resumeBaseline,
 }) {
   const example = demoCase(locator);
   if (!example) return waiting('demo_ticket_missing', '请核对本次请求绑定的演示单号。');
@@ -173,6 +180,8 @@ export default async function archiveStory({
   if (operationId !== operation) {
     return waiting('demo_operation_mismatch', '请回到交付协调器核对原归档操作身份。');
   }
+  const registration = { operation_id: operation, attachment_uses: attachmentUses, expected_references: expectedReferences,
+    requires_reference_evidence: requiresReferenceEvidence };
   const { controls, root: simulatorRoot, ticket, lock } = simulator(root, locator);
   if (controls.read_credential === false) return waiting('demo_read_credential_missing', '请恢复演示平台的读回访问，再续办原请求。');
   if (!recoverOnly && controls.write_credential === false) return waiting('demo_write_credential_missing', '请通过宿主替身启用归档访问，再续办原请求。');
@@ -185,12 +194,12 @@ export default async function archiveStory({
     const current = remoteTicket(ticket, example, controls);
     if (resumePaths) {
       let next;
-      try { next = resumePartial({ root, outputDir, current, operation, payload, controls, resumePaths, resumeBaseline }); }
+      try { next = resumePartial({ root, outputDir, current, registration, payload, controls, resumePaths, resumeBaseline }); }
       catch { return waiting('demo_attachment_changed', '请回到交付协调器复核本次应传附件的实际字节与路径。'); }
       if (next.status) return next;
       writeJson(ticket, next);
-    } else if (current.last_write === operation && current.partial_write) return partialResult(current, payload, controls);
-    if (current.last_write !== operation) {
+    } else if (isRegistered(current, registration) && current.partial_write) return partialResult(current, payload, controls);
+    else if (!isRegistered(current, registration)) {
       if (recoverOnly && !existsSync(backup)) return waiting('not_written', '演示系统没有该次写入记录，可续办原归档。');
       const currentVersion = versionOf(current);
       if (!sameVersion(currentVersion, baseline)) {
@@ -228,13 +237,20 @@ export default async function archiveStory({
       } catch {
         return waiting('demo_reference_unavailable', '请核对当前业务稿必要资源的实际附件和能在远端读取的引用。');
       }
-      writeJson(backup, current);
-      const written = {
-        revision: nextRevision(current), body,
-        attachments: remoteFiles, write_count: current.write_count + 1, last_write: operation,
-        last_write_document_sha256: sha256(body),
-      };
-      if (declaredAttachments.some(item => delayed.has(item.remote_name))) written.partial_write = versionOf(written);
+      const remote = readbackOf(current);
+      const { partial_write: _partial, ...unchanged } = current;
+      let written = { ...unchanged, last_write_document_sha256: sha256(body) };
+      // 远端已是同样的正文和附件时只登记本次用途，不改远端，也不重复备份。
+      if (current.absent || remote.document.sha256 !== sha256(body) || !hasAttachments(remote, declaredAttachments)) {
+        writeJson(backup, current);
+        written = {
+          revision: nextRevision(current), body,
+          attachments: remoteFiles, write_count: current.write_count + 1,
+          last_write_document_sha256: sha256(body),
+        };
+        if (declaredAttachments.some(item => delayed.has(item.remote_name))) written.partial_write = versionOf(written);
+      }
+      written.registrations = [...current.registrations ?? [], registration];
       writeJson(ticket, written);
       await simulatedLatency(controls, 'archive_readback_delay_ms');
       if (controls.disconnect_after_write) return waiting('demo_write_unconfirmed', '请恢复演示平台连接后，通过原请求读回并补回执。');
@@ -242,14 +258,13 @@ export default async function archiveStory({
     }
 
     const readback = remoteTicket(ticket, example, controls);
-    const actual = verifiedReadback(readback, operation, payload, expectedReferences);
+    const actual = verifiedReadback(readback, registration, payload, expectedReferences);
     if (!actual) return waiting('demo_readback_mismatch', '请检查演示单并续办原请求的正文、附件和引用读回。');
     let referenceEvidence;
     if (requiresReferenceEvidence || readback.last_write_document_sha256 !== document.sha256) {
       // Preserve the actual returned remote original, so a later archive
       // cannot make the previous version's reference evidence disappear.
-      const version = sha256(stableStringify({ revision: actual.revision, sha256: actual.sha256 }));
-      const evidence = path.join(simulatorRoot, 'readbacks', `${locator}-${operation}-${version}.json`);
+      const evidence = path.join(simulatorRoot, 'readbacks', `${locator}-${operation}-${sha256(stableStringify(readback))}.json`);
       writeJson(evidence, readback);
       referenceEvidence = path.relative(root, evidence).replace(/\\/g, '/');
     }

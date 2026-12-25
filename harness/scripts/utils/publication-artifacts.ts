@@ -299,7 +299,7 @@ export function collectPublicationDraft(scope: PublicationWriteScope, basis: str
 const archiveRemoteName = (declaration: ScopedResource, file: string): string => declaration.match === 'directory'
   ? path.posix.relative(declaration.path, file) : declaration.remote_name ?? path.posix.basename(file);
 
-export function publicationResourceDeclaration(scope: PublicationWriteScope, file: string): ScopedResource | undefined {
+export function publicationResourceDeclaration(scope: Pick<PublicationWriteScope, 'declarations'>, file: string): ScopedResource | undefined {
   return scope.declarations.find(item => item.match === 'exact' ? comparable(item.path) === comparable(file) : within(file, item.path));
 }
 

@@ -590,7 +590,7 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
   /** 另立核收前核清现有成果归谁：在办的抛错退回原请求，已了结的给出那份原请求。 */
   existingResultOrigin?: (chosen?: string) => string | undefined;
   /** 本地此刻可以核实的归档版本；还没有收过正式稿时没有。 */
-  localArchiveVersion?: (named: string[]) => ConfirmedArchiveVersion | undefined; }): AcceptedDesignIntent {
+  localArchiveVersion?: (named: NonNullable<AcceptedDesignIntent['named_attachments']>) => ConfirmedArchiveVersion | undefined; }): AcceptedDesignIntent {
   const { projectRoot, blueprintId, intake, proposal } = input;
   const session = native.readNativeSession(intake.session_ref, projectRoot);
   const prior = intake.design_intent;
@@ -656,8 +656,10 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
   const conditions: Pick<AcceptedDesignIntent, OrderCondition | 'publication_provider' | 'preview_only' | 'review_declined' | 'platform_declined' | 'receive_only'> = {};
   const conditionEvidence: NonNullable<AcceptedDesignIntent['condition_evidence']> = {};
   if (publication !== 'unspecified') {
+    const stood = publication === prior?.publication ? prior.condition_evidence?.publication : undefined;
+    // 这句话自己就是新的归档要求时，上一句的片段证明不了它；没有另给片段的，由这句话的原文核。
     const basis = !retainedArchive && publication === proposedPublication && proposal.publication_quote ? current(proposal.publication_quote)
-      : publication === prior?.publication ? prior.condition_evidence?.publication : undefined;
+      : publication !== 'archive' || retainedArchive || stood?.session_ref === evidence.reference ? stood : undefined;
     if (basis) conditionEvidence.publication = basis;
   }
   const settle = <K extends keyof typeof conditions>(key: K, proposed: (typeof conditions)[K] | undefined, keep: boolean, quote?: string) => {
@@ -702,7 +704,7 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
   // 只在首次受理时认定，重复受理和之后的催办沿用。同一句话里要求改稿的，确认说的是改后的稿。
   const confirmed = prior && (retainedArchive || prior.evidence.session_ref === evidence.reference) ? prior.archive_version
     : proposal.archive_override && !sentencesOf(unquotedDesignText(user.text)).some(sentence => permitsRevision(sentence, sentence))
-      ? input.localArchiveVersion?.(attachments.map(item => item.source_ref)) : undefined;
+      ? input.localArchiveVersion?.(attachments) : undefined;
   const originalRequest = prior ? prior.original_request : publicationOnly && input.existingResultOrigin?.(proposal.original_request);
   const accepted: AcceptedDesignIntent = { blueprint_id: blueprintId, publication,
     ...(publicationOnly ? { publication_only: true } : {}), ...(originalRequest ? { original_request: originalRequest } : {}),

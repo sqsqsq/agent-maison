@@ -39,7 +39,7 @@ import { consumeCorrectionFailure, currentCorrectionProgress, finishCorrectionCh
   observeValidation, rememberCollectorPass, undisclosedPublicationFiles, type PublicationCorrectionProgress } from './publication-correction-progress';
 import type { PublicationReviewAccess } from './publication-review-access';
 import { sharedRead, withSharedReads } from './shared-read';
-import { archiveOperationId, archiveParts, isConfirmedVersion, readArchiveReceipt, remoteBaseline, remoteVersion, resumableArchive, sameArchiveContent, selectArchive,
+import { archiveOperationId, archiveParts, isConfirmedVersion, readArchiveReceipt, remoteBaseline, remoteVersion, resumableArchive, sameArchive, selectArchive,
   type ArchiveOperation, type ArchivePayload, type ArchiveSelection, type ConfirmedArchiveVersion, type NamedAttachmentCopy, type RemoteBaseline, type RemoteVersion } from './publication-archive';
 export type { PublicationFeedback, PublicationFinding, PublicationInvocationOutcome, PublicationResponse, PublicationReview } from './publication-review';
 
@@ -892,16 +892,18 @@ function namedArchiveCopies(root: string, scope: PublicationWriteScope, intent: 
   return { copies, missing };
 }
 
+const declaredPurpose = (scope: Pick<PublicationWriteScope, 'declarations'>) => (file: string) => publicationResourceDeclaration(scope, file)?.purpose ?? '随稿正式资源';
+
 /** 本次应传集合与其中的真实引用子集。归档、完成判断和公开查询都用这一次选择。 */
 function archiveSelection(root: string, original: Original, state: PublicationState, scope: PublicationWriteScope, draft: PublicationDraft, knowledge: ExtensionBinding): ArchiveSelection {
   const basis_refs = state.decision?.rule?.rule_refs.map(ref => ref.path) ?? [relative(root, knowledge.absPath!)];
   return selectArchive(draft, { named: namedArchiveCopies(root, scope, original.intent).copies,
     references: state.description?.references, requires: state.description?.requires_reference_evidence,
-    declared: file => ({ purpose: publicationResourceDeclaration(scope, file)?.purpose ?? '随稿正式资源', basis_refs }) });
+    declared: file => ({ purpose: declaredPurpose(scope)(file), basis_refs }) });
 }
 
 /** 用户确认覆盖的这一刻，本地可以核实的那一版。还没有收过正式稿时没有；有过却核不了的记空版本，写前须再确认。 */
-export function localArchiveVersion(input: DesignPublicationRequest, named: readonly string[]): ConfirmedArchiveVersion | undefined {
+export function localArchiveVersion(input: DesignPublicationRequest, named: readonly { source_ref: string; purpose: string }[]): ConfirmedArchiveVersion | undefined {
   const root = input.projectRoot;
   const state = readPublicationState(publicationRecord(root, path.resolve(root, input.requestFile)));
   if (!state.draft && !state.pending && !state.success) return undefined;
@@ -915,7 +917,7 @@ export function localArchiveVersion(input: DesignPublicationRequest, named: read
     // 收件清单仍对应这版正文时，应传范围就是已知的；正文已经换过的，清单未知，只限定实物。
     const listed = state.draft?.document.sha256 === body ? state.draft.resources.filter(item => item.remote_name).map(item => item.path) : undefined;
     const copies = (state.pending ?? state.success)?.attachment_uses.flatMap(use => use.original ? [use.path] : []);
-    return { document: body, originals: named.map(read), attachments: !listed ? files
+    return { document: body, originals: named.map(item => ({ ...read(item.source_ref), purpose: item.purpose })), attachments: !listed ? files
       : files.filter(file => listed.includes(file.path)).map(file => copies?.includes(file.path) ? file : { ...file, required: true as const }) };
   } catch { return { document: '', attachments: [], originals: [] }; }
 }
@@ -1393,7 +1395,7 @@ function currentPublicationCompletion(input: DesignPublicationRequest, read?: Pu
     if (!choice.ready || !choice.action || !state.success || state.pending || original.intent?.publication !== 'archive'
       || !matchesArchiveTarget(state.success, input, original.source) || state.success.archive_binding !== archiveBindingIdentity(choice.action)
       || namedArchiveCopies(root, scope, original.intent).missing.length
-      || !sameArchiveContent(state.success.payload, draft.document, archiveSelection(root, original, state, scope, draft, choice.knowledge!))
+      || !sameArchive(state.success, draft.document, archiveSelection(root, original, state, scope, draft, choice.knowledge!))
       || !readArchiveReceipt(root, state.success)
       || original.intent.archive_override && archiveGrant(original.intent)!.user_id !== state.applied_correction) return { ...pending(undefined,
         state.pending ? '本单已有归档动作尚待核对本地回执。' : choice.ready ? '本单当前已授权归档缺少适用的本地回执或确认。' : '本单已采用的归档绑定不可核实。'), local_current: true };
@@ -1844,9 +1846,9 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             // 续写可以凭较新的有效归档授权，首写只认签发时的那一条。
             if (!recoverOnly && (!resume && pending.authorization !== archiveAuthority(revised.intent) || pending.archive_binding !== archiveBindingIdentity(currentBinding.action!)
               || !state.draft || !deliveryCurrent() || !equal(pending.payload.document, state.draft.document)
-              || !equal(pending.payload.attachments, archiveSelected().attachments) || currentBasis() !== basis
+              || !sameArchive(pending, state.draft.document, archiveSelected()) || currentBasis() !== basis
               || !equal(permitted?.version, pending.payload.baseline))) {
-              return resume ? waiting(input, '原归档已部分写入，当前稿件、附件或基线与原操作不同，不能补进原操作。',
+              return resume ? waiting(input, '原归档已部分写入，当前稿件、附件、用途或基线与原操作不同，不能补进原操作。',
                 `请核对当前远端版本。确需以当前稿覆盖时，请将下面一行作为真实用户消息回复，再沿本单原入口受理更正。\n${overwriteConfirmation(pending.payload.locator, resume.resume_baseline)}`, 'human')
                 : waiting(input, '成文或设计输入已改变。', '重读当前正式设计后继续本单归档。');
             }
@@ -1905,7 +1907,8 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             // 没有证实别人改过，只缺整组证明：覆盖确认和换稿都补不了，原操作和待办保留，只等补核。
             if (carried.reason !== 'version_conflict' && pending.parts?.every(part => part.state === 'confirmed')) {
               // 确认说的正是原操作这一版，随它一并用掉。说的是新稿的留着，核清后再据它另写。
-              if (intent!.archive_version && isConfirmedVersion(intent!.archive_version, pending.payload.document, { ...pending, attachments: pending.payload.attachments })) {
+              if (intent!.archive_version && isConfirmedVersion(intent!.archive_version, pending.payload.document, { ...pending, attachments: pending.payload.attachments },
+                declaredPurpose(declaredPublicationOutputs(root, outputRoot, knowledge)))) {
                 Object.assign(pending, { authorization: archiveAuthority(intent), correction: authority.correction });
                 saveState(stateFile, state);
               }
@@ -2371,7 +2374,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         if (!deliveryCurrent()) return waiting(input, '本单实际成果、正式校验或独立审读的适用依据已变化。', '核对当前同版成果后沿原请求继续。');
         if (state.correction_progress) { delete state.correction_progress; saveState(stateFile, state); }
         if (mode === 'local') {
-          const archived = state.success && !state.pending && sameArchiveContent(state.success.payload, document, archiveSelected()) && readArchiveReceipt(root, state.success);
+          const archived = state.success && !state.pending && sameArchive(state.success, document, archiveSelected()) && readArchiveReceipt(root, state.success);
           // 约定归档读回后才开工的，撤回该约定以前，本地稿不能代替读回。
           if (authorize === 'construction' && intent?.archive_before_construction && !archived) return { ...waiting(input,
             `${checkedArchive?.reason ?? ''}原请求要求归档读回后再开工，当前没有适用读回，也没有继续归档的授权。`,
@@ -2387,7 +2390,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         const grant = intent?.archive_override && archiveGrant(intent);
         const unspent = !!grant && grant.user_id !== state.applied_correction;
         // 还有未决外写时，早先那次成功的回执不能替它签收。获准覆盖的正是已写成的这个版本时，没有要覆盖的东西。
-        if (!state.pending && state.success && lastReadback && sameArchiveContent(state.success.payload, document, selected)
+        if (!state.pending && state.success && lastReadback && sameArchive(state.success, document, selected)
           && (unspent ? equal(intent!.archive_override, lastReadback) : state.success.archive_binding === archive_binding)) {
           // 新的归档要求已由这一版满足，不留到以后的新稿上再用。
           // 用掉的确认也记在原操作上，回执日后重新补核时不会又算没用过。
@@ -2409,11 +2412,11 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           if (completed?.status !== 'archived') return { ...completed ?? waiting(input, '原归档的剩余件尚未补齐。', '核对原操作的实际远端结果后继续。'), document: documentPath };
           continue;
         }
-        if (state.success?.authorization === authorization) return { ...waiting(input, '上次归档已经完成，之后正文、附件或归档动作有变化。原授权不包含新版本，本次没有上传。',
-          `正式本地稿已可使用。需要上传新版时，请在原请求中写明并要求归档，例如“归档 ${source?.locator} 的更新稿”。`, 'human'), document: documentPath };
-        // 覆盖确认只管受理时本地的那一版，不替后来换过的正文、附件、点名原件或应传范围放行。
-        if (unspent && intent!.archive_version && !isConfirmedVersion(intent!.archive_version, document, selected)) {
-          return { ...waiting(input, '当前正文、附件或应传范围，不是用户确认覆盖时本地可以核实的那一版。原授权不包含新版本，本次没有上传。',
+        if (state.success?.authorization === authorization) return { ...waiting(input, '上次归档已经完成，之后正文、附件、附件用途或归档动作有变化。原授权不包含新版本，本次没有上传。',
+          `正式本地稿已可使用。需要上传新版或改用新用途时，请在原请求中写明并要求归档，例如“归档 ${source?.locator} 的更新稿”。`, 'human'), document: documentPath };
+        // 覆盖确认只管受理时本地的那一版，不替后来换过的正文、附件、点名原件、用途或应传范围放行。
+        if (unspent && intent!.archive_version && !isConfirmedVersion(intent!.archive_version, document, selected, declaredPurpose(scope))) {
+          return { ...waiting(input, '当前正文、附件、用途或应传范围，不是用户确认覆盖时本地可以核实的那一版。原授权不包含新版本，本次没有上传。',
             `正式本地稿已可使用。确需以当前稿覆盖时，请将下面一行作为真实用户消息回复，再沿本单原入口受理更正。\n${overwriteConfirmation(source!.locator, intent!.archive_override!)}`, 'human'), document: documentPath };
         }
         const authority = revisedBaseline(intent, lastReadback ?? remoteBaseline(source?.remote_baseline), state.applied_correction);
@@ -2422,7 +2425,11 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         if (elsewhere) return { ...waiting(input, elsewhere.reason, elsewhere.unlock), document: documentPath };
         const payload: ArchivePayload<PublicationBasis> = { locator: source.locator, subject_id: input.blueprintId,
           request_file: requestFile, basis: current.basis, document, attachments: selected.attachments, baseline: authority.version };
-        const receipt = relative(root, path.join(original.prepared.reportDir, 'publication-' + archiveOperationId(payload).slice(0, 24) + '.receipt.json'));
+        // 只改用途时，操作号可能与从前某次相同。那次的回执原样留着，本次另给位置，不让它替本次签收。
+        const receiptAt = (again: string) => path.join(original!.prepared.reportDir, `publication-${archiveOperationId(payload).slice(0, 24)}${again}.receipt.json`);
+        let receiptFile = receiptAt('');
+        for (let again = 2; fs.existsSync(receiptFile); again++) receiptFile = receiptAt('-' + again);
+        const receipt = relative(root, receiptFile);
         state.pending = { payload, receipt, plugin: action.ability, authorization, archive_binding, attachment_uses: selected.attachment_uses,
           expected_references: selected.expected_references, requires_reference_evidence: selected.requires_reference_evidence,
           ...(authority.correction ? { correction: authority.correction } : {}) };

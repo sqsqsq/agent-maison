@@ -74,7 +74,7 @@ node <已安装包>/scripts/check-story.mjs --request-file <本单原请求> --d
 
 ## 平台替身与回读
 
-归档正文为本请求已确定的输出根下 `AR/story.md`。微型直接办理可使用原请求报告目录作为输出根。第一次回传会在隔离宿主的 `doc/design-story-example-simulator` 保存原目标备份，并把新正文、已关联附件、版本和 `write_count` 落到对应演示单号的 JSON。核对同一 `operation_id`、完整原 `payload`、预期正文摘要以及实际读回正文、附件集合与版本摘要。纯正文回传 `attachments: []`，含图稿仅传宿主声明且本单授权的两个 SVG；正文中 `figures/payment.svg` 等本地引用确定性地转换为远端 `attachments/payment.svg` 等路径。平台替身核实际附件字节和图片引用，读回记录的 `reference_evidence` 指向 `readbacks/` 中该次真实远端原件。旧远端附件若不属于本次应传集合仍保留。集合基线使用 `SHA256(stableStringify([正文摘要, 按远端名称排序的附件摘要列表]))`。原需求从本包虚构数据回读，后续取材仍使用原需求。
+归档正文为本请求已确定的输出根下 `AR/story.md`。微型直接办理可使用原请求报告目录作为输出根。第一次回传会在隔离宿主的 `doc/design-story-example-simulator` 保存原目标备份，并把新正文、已关联附件、版本和 `write_count` 落到对应演示单号的 JSON。核对同一 `operation_id`、完整原 `payload`、预期正文摘要以及实际读回正文、附件集合与版本摘要。纯正文回传 `attachments: []`，含图稿仅传宿主声明且本单授权的两个 SVG；正文中 `figures/payment.svg` 等本地引用确定性地转换为远端 `attachments/payment.svg` 等路径。平台替身核实际附件字节和图片引用，读回记录的 `reference_evidence` 指向 `readbacks/` 中该次真实远端原件。旧远端附件若不属于本次应传集合仍保留。演示单的 `registrations` 依次保留每次归档的操作号、附件用途和引用要求。远端已是同样的正文和附件时，只改用途只新增一条登记，远端内容、版本和 `write_count` 不变，也不再备份。操作号相同而用途不同，仍是另一次登记。集合基线使用 `SHA256(stableStringify([正文摘要, 按远端名称排序的附件摘要列表]))`。原需求从本包虚构数据回读，后续取材仍使用原需求。
 
 需要验收恢复时，在宿主替身目录写入 `controls.json`。省略任意选项即用正常值。
 
@@ -82,7 +82,7 @@ node <已安装包>/scripts/check-story.mjs --request-file <本单原请求> --d
 |---|---|
 | `{"read_credential":false}` | 取材或读回等待；恢复此开关后沿同一原请求继续 |
 | `{"write_credential":false}` | 保留本地 Story 与已有结果，按原请求续办归档。若此前操作已写入，只读恢复仍可补读回 |
-| `{"disconnect_after_write":true}` | 首次写成功后模拟断联；重入先读回并补回执，写入次数保持为一 |
+| `{"disconnect_after_write":true}` | 写入或登记成功后模拟断联；重入先读回并补回执，不再写入或登记 |
 | `{"target_absent":true}` | 取材前设置，表示平台已核实归档目标尚未建立，取材交回 `{"kind":"absent"}`。首次归档只在目标仍不存在时新建，中途被别人建立就返回 `version_conflict`，不覆盖 |
 | `{"unsent_attachments":["exception.svg"]}` | 首次写入时留下所列附件未发，返回 `write_state_unknown`、逐件 `parts` 和 `remote_version` |
 | `{"unknown_attachments":["payment.svg"]}` | 部分写入后，所列附件暂时核不清，恢复前不续写 |

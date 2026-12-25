@@ -90,13 +90,17 @@ const version = remote => remote.unreadable ? null : !remote.target ? { kind: 'a
     'archive.mjs': shared + `export default input => {
   const remote = load();
   remote.calls.push({ recover_only: input.recover_only, resume_paths: input.resume_paths, resume_baseline: input.resume_baseline, operation_id: input.operation_id, baseline: input.baseline,
-    confirmation: input.overwrite_confirmation });
+    confirmation: input.overwrite_confirmation, uses: input.attachment_uses, references: input.expected_references, evidence: input.requires_reference_evidence, receipt_path: input.receipt_path });
+  const { drop } = remote;
+  delete remote.drop;
   save(remote);
   const files = [input.document, ...input.attachments];
   const payload = Object.fromEntries(['locator', 'subject_id', 'request_file', 'basis', 'document', 'attachments', 'baseline'].map(key => [key, input[key]]));
   const waiting = (reason, extra = {}) => ({ status: 'waiting', reason, unlock_condition: '核对平台后继续。', ...extra });
   if (remote.confused) return waiting('not_written', { parts: [{ path: 'elsewhere.txt', state: 'not_written' }] });
-  const own = remote.operation === input.operation_id;
+  // 有 ledger 的渠道按用途逐次登记：最后一次登记正是这一操作、这一用途才算自己的；远端已是同样的实物时只登记，不重发。
+  const entry = stable([input.operation_id, input.attachment_uses.map(({ basis_refs, ...use }) => use), input.expected_references, input.requires_reference_evidence]);
+  const own = remote.ledger ? remote.ledger.at(-1) === entry : remote.operation === input.operation_id;
   const settle = () => {
     const parts = files.map(item => ({ path: item.path, state: remote.unknown?.includes(item.path) ? 'unknown'
       : (item.remote_name ? remote.target.attachments[item.remote_name] === item.sha256 : sha(remote.target.body) === item.sha256) ? 'confirmed' : 'not_written' }));
@@ -108,7 +112,16 @@ const version = remote => remote.unreadable ? null : !remote.target ? { kind: 'a
     if (remote.interrupted) return waiting('write_state_unknown', { parts, remote_version: version(remote) });
     return { status: 'success', receipt: input.receipt_path };
   };
+  const register = () => {
+    if (drop === 'before') return waiting('write_state_unknown');
+    remote.operation = input.operation_id;
+    remote.ledger?.push(entry);
+    save(remote);
+    return drop === 'after' ? waiting('write_state_unknown') : settle();
+  };
   const send = paths => {
+    if (remote.ledger && !input.resume_paths && remote.target && stable(version(remote)) === stable(input.baseline)
+      && files.every(item => (item.remote_name ? remote.target.attachments[item.remote_name] : sha(remote.target.body)) === item.sha256)) return register();
     if (remote.unconditional) return waiting('conditional_write_unavailable');
     if (remote.contender) { remote.target = remote.contender; delete remote.contender; save(remote); }
     if (stable(version(remote)) !== stable(input.resume_baseline ?? input.baseline)) return waiting('version_conflict', { remote_version: version(remote) });
@@ -118,10 +131,8 @@ const version = remote => remote.unreadable ? null : !remote.target ? { kind: 'a
       if (item.remote_name) remote.target.attachments[item.remote_name] = sha(bytes); else remote.target.body = bytes.toString('utf8');
     }
     remote.target.revision = 'r' + (Number(remote.target.revision.slice(1)) + 1);
-    remote.operation = input.operation_id;
     remote.writes++;
-    save(remote);
-    return settle();
+    return register();
   };
   if (input.resume_paths) return own ? send(input.resume_paths) : waiting('invalid_payload');
   if (input.recover_only) return own ? settle() : waiting('not_written');
@@ -264,6 +275,16 @@ const retitle = async (f: Fixture, id: string, title = 'v2') => {
   await f.supplement(id, `把 REQ-5 记录的标题改为 ${title}。`, { publication: 'unspecified' });
   return f.deliver(quote(f, title));
 };
+/** 用户再次点名同一份文件，说明这次按什么用途随传。cited 把整句当作归档原话受理，本单依据因此不变；mention 没有要求归档。 */
+const repurpose = (f: Fixture, id: string, purpose: string, as: 'archive' | 'cited' | 'mention' = 'archive') => {
+  const quoted = `随稿附上 doc/given/a.txt 作${purpose}`;
+  const words = `${as === 'mention' ? '' : '归档 '}REQ-5，${quoted}`;
+  return f.supplement(id, words + '。', { ...(as === 'mention' ? { publication: 'unspecified' } : archiveIntent), ...(as === 'cited' ? { publication_quote: words } : {}),
+    named_attachments: [{ source_ref: 'doc/given/a.txt', purpose, quote: quoted }] });
+};
+/** 每次调用的方式、所附用途和覆盖确认。 */
+const sentAs = (f: Fixture) => f.remote().calls.map((call: any) => // eslint-disable-line @typescript-eslint/no-explicit-any
+  [call.recover_only ? 'recover' : call.resume_paths ? 'resume' : 'fresh', call.uses.map((use: { purpose: string }) => use.purpose).join(), call.confirmation?.user_ref].filter(Boolean).join(' '));
 const delivery = (f: Fixture) => {
   const reply = readExtensionQuery(f.root, frameworkRoot, { kind: 'delivery', request_file: f.request.requestFile });
   assert.equal(reply.status, 'ok', JSON.stringify(reply));
@@ -626,6 +647,132 @@ export function runAll() {
         assert.deepEqual([(await f.deliver(edited ? again(f) : never)).status, f.remote().writes, f.remote().target.body], ['archived', 1, fs.readFileSync(path.join(f.root, f.document), 'utf8')]);
       }, given('a.txt').intent, { target: { revision: 'r7', body: '别人的正文', attachments: {} } });
     } })),
+    { name: '同一份文件只改用途：用户更正并另行要求归档，才各派发一次登记，改回也一样，远端始终只写一次；没有另行授权、只换出处和重入都不派发，旧回执丢了也只按原用途补核', run: async () => {
+      const { text, intent } = given('a.txt');
+      await withProvider(referring, text + '归档读回后再开工。', async f => {
+        const act = (write_ = quote(f)) => f.deliver(write_, undefined, 'construction');
+        const waits = () => publicationPrecedesConstruction(f.request, describeDesignPublication(f.request)!, false);
+        assert.equal((await act()).status, 'archived');
+        assert(!waits());
+        await repurpose(f, 'user-2', '接口说明', 'mention');
+        fs.rmSync(path.join(f.root, f.state().success.receipt));
+        const held = await act();
+        assert.deepEqual([held.status, held.wait_kind, sentAs(f), delivery(f).publication.complete, waits()], ['waiting', 'human', ['fresh 随传件；参考件', 'recover 随传件；参考件'], false, true], JSON.stringify(held));
+        assert.match(held.reason!, /附件用途.*原授权不包含新版本.*没有上传/);
+        // 前一句给了原话片段，后一句没给，照样各自受理。
+        for (const [id, purpose, as] of [['user-3', '接口说明', 'cited'], ['user-4', '参考件', 'archive']] as const) {
+          await repurpose(f, id, purpose, as);
+          assert(!delivery(f).publication.complete && waits(), '登记以前不算完成，也不放行开工');
+          const done = await act();
+          const last = f.remote().calls.at(-1);
+          assert.deepEqual([done.status, last.recover_only, last.resume_paths, last.confirmation, last.uses], ['archived', false, undefined, null,
+            [{ path: attachedPath(f, 'a.txt'), uses: ['referenced', 'required', 'named'], purpose: '随传件；' + purpose, original: { path: 'doc/given/a.txt', sha256: sha('content of a.txt') },
+              basis_refs: [...last.uses[0].basis_refs.slice(0, -1), 'user_message:' + id] }]], JSON.stringify(done));
+          assert.deepEqual([last.references, last.evidence], [[{ remote_name: 'a.txt', sha256: sha('content of a.txt') }], true]);
+          assert(delivery(f).publication.complete && !waits());
+        }
+        await repurpose(f, 'user-5', '参考件');
+        assert.equal((await act()).status, 'archived');
+        assert.equal((await act(never)).status, 'archived');
+        assert.deepEqual([f.remote().writes, sentAs(f)], [1, ['fresh 随传件；参考件', 'recover 随传件；参考件', 'fresh 随传件；接口说明', 'fresh 随传件；参考件']]);
+        assert.equal(new Set(f.remote().calls.map((call: { operation_id: string }) => call.operation_id)).size, 3, '三次各是各的操作');
+        const now = (uses: { basis_refs: string[] }[]) => uses[0].basis_refs.at(-1);
+        assert.deepEqual([now(delivery(f).publication.attachment_uses), now(f.state().success.attachment_uses)], ['user_message:user-5', 'user_message:user-4'], '现行出处和当时登记的出处各自保留');
+      }, { ...intent, archive_before_construction: true }, { target: null, ledger: [] });
+    } },
+    { name: '改回原用途时操作号与上一次相同：派发前不报完成，在场的旧回执也不替它签收；登记前后断开都先核旧，只补一次登记，不重传', run: async () => {
+      const declared = (purpose: string) => ({ bindings: { ...archiving, author: { ...archiving.author, write_paths: [{ ...attached[0], purpose }] } } });
+      await withProvider(declared('随传件'), archiveRequest, async f => {
+        const write_ = () => { compose(f, { 'a.txt': 'a.txt' })(); return { status: 'ready', resources: [attachedPath(f, 'a.txt')] }; };
+        const complete = () => delivery(f).publication.complete;
+        const lost = async (drop: string, act: typeof write_) => {
+          f.remote({ drop });
+          assert.equal((await f.deliver(act)).status, 'waiting');
+          const { archive_pending, receipt } = delivery(f).publication;
+          assert.deepEqual([archive_pending, receipt, complete()], [true, null, false], '旧回执在场也不算读回');
+          assert.equal((await f.deliver(never)).status, 'archived');
+        };
+        await repurpose(f, 'user-2', '参考件', 'cited');
+        assert.equal((await f.deliver(write_)).status, 'archived');
+        await repurpose(f, 'user-3', '接口说明', 'cited');
+        await repurpose(f, 'user-3', '接口说明');
+        assert.deepEqual([complete(), delivery(f).publication.attachment_uses[0].purpose, f.state().success.attachment_uses[0].purpose], [false, '随传件；接口说明', '随传件；参考件'], '还没有派发，不能报完成');
+        assert.equal((await f.deliver(never)).status, 'archived');
+        await repurpose(f, 'user-4', '参考件', 'cited');
+        assert(!complete());
+        await lost('before', never);
+        await repurpose(f, 'user-5', '参考件', 'cited');
+        assert(complete(), '只换出处仍是同一次归档');
+        assert.equal((await f.deliver(never)).status, 'archived');
+        // 提供方换了声明用途，用户只说继续归档，也是同一操作号的另一次登记。
+        f.install({ ...declared('随单件'), files: channel(f.root + '.remote') }, '1.0.1');
+        await f.supplement('user-6', '继续归档 REQ-5。', { ...archiveIntent, publication_quote: '继续归档 REQ-5' });
+        await lost('after', write_);
+        assert.equal((await f.deliver(never)).status, 'archived');
+        assert.deepEqual(sentAs(f), ['fresh 随传件；参考件', 'fresh 随传件；接口说明', 'fresh 随传件；参考件', 'recover 随传件；参考件', 'fresh 随传件；参考件', 'fresh 随单件；参考件', 'recover 随单件；参考件']);
+        const { calls, ledger, writes, target } = f.remote();
+        assert.deepEqual([writes, target.revision, ledger.length, new Set(calls.slice(1).map((call: { operation_id: string }) => call.operation_id)).size], [1, 'r1', 4, 1]);
+        const receipts = [...new Set<string>(calls.map((call: { receipt_path: string }) => call.receipt_path))];
+        assert.deepEqual([receipts.length, receipts.every(file => fs.existsSync(path.join(f.root, file))), delivery(f).publication.receipt], [4, true, receipts[3]], '每次登记各有回执，历史原样保留');
+      }, archiveIntent, { target: null, ledger: [] });
+    } },
+    ...['原操作只缺证明，另行授权', '原操作只缺证明，随覆盖确认一起改', '覆盖确认之后才改，没有另行授权'].map(kind => ({ name: `旧操作未决时改用途：只按原用途核旧，核清后才按当前授权登记新用途（${kind}）`, run: async () => {
+      const { text, intent } = given('a.txt');
+      await withProvider(referring, text, async f => {
+        f.remote({ unproven: true });
+        assert.equal((await f.deliver(quote(f))).status, 'waiting');
+        const quoted = '随稿附上 doc/given/a.txt 作接口说明';
+        if (kind.startsWith('原操作只缺证明，另行')) await repurpose(f, 'user-2', '接口说明');
+        else if (kind.startsWith('覆盖')) { await confirm(f, 'user-2'); await repurpose(f, 'user-3', '接口说明；参考件', 'mention'); } else {
+          const known = version(f);
+          await f.supplement('user-2', `REQ-5 确认归档覆盖远端版本 "${known.revision}" SHA-256 ${known.sha256}。${quoted}。`, { ...archiveIntent, archive_override: known,
+            named_attachments: [{ source_ref: 'doc/given/a.txt', purpose: '接口说明', quote: quoted }] });
+        }
+        const later = kind.startsWith('覆盖');
+        if (!later) assert.equal((await f.deliver(never)).status, 'waiting');
+        f.remote({ unproven: false });
+        const done = await f.deliver(quote(f));
+        const kept = ['fresh 随传件；参考件', 'recover 随传件；参考件', ...(later ? [] : ['recover 随传件；参考件'])];
+        if (later) return assert.deepEqual([done.status, done.wait_kind, sentAs(f), f.remote().writes], ['waiting', 'human', kept, 1], JSON.stringify(done));
+        assert.deepEqual([done.status, sentAs(f), f.remote().writes], ['archived', [...kept, 'fresh 随传件；接口说明' + (kind.includes('确认') ? ' user_message:user-2' : '')], 1], JSON.stringify(done));
+        assert.equal((await f.deliver(never)).status, 'archived');
+        assert.equal(f.remote().calls.length, 4);
+      }, intent, { target: null, ledger: [] });
+    } })),
+    { name: '用户确认覆盖后只给点名件添一个用途，加在哪一头都不算原来的许可：零写入，别人的正文原样；对新用途另行确认后才写', run: async () => {
+      const { text, intent } = given('a.txt');
+      const also = (purpose: string) => ({ source_ref: 'doc/given/b.txt', purpose, quote: '随稿附上 doc/given/b.txt' });
+      await withProvider(referring, text + '随稿附上 doc/given/b.txt。', async f => {
+        const act = () => f.deliver(() => { compose(f, { 'b.txt': 'b.txt' })(); return quote(f)(); });
+        f.remote({ contender: { revision: 'r7', body: '别人已改', attachments: {} } });
+        assert.equal((await act()).reason, 'version_conflict');
+        await confirm(f, 'user-2');
+        for (const [id, purpose] of [['user-3', '接口联调；交互验收'], ['user-4', '交互验收；接口联调']]) {
+          await f.supplement(id, `REQ-5，随稿附上 doc/given/b.txt 用于${purpose}。`, { publication: 'unspecified', named_attachments: [also(purpose)] });
+          const held = await act();
+          assert.deepEqual([held.status, held.wait_kind, delivery(f).publication.complete, f.remote().writes, f.remote().target.body], ['waiting', 'human', false, 0, '别人已改'], JSON.stringify(held));
+        }
+        await confirm(f, 'user-5');
+        assert.equal((await act()).status, 'archived');
+        assert.deepEqual([f.remote().writes, f.remote().calls.at(-1).confirmation.user_ref, f.remote().calls.at(-1).uses.map((use: { purpose: string }) => use.purpose)], [1, 'user_message:user-5', ['随传件；参考件', '交互验收；接口联调']]);
+      }, { ...intent, named_attachments: [...intent.named_attachments, also('交互验收')] }, { target: null });
+    } },
+    { name: '归档写了一部分后改用途：新用途不混进原操作补传，核清并由用户确认当前版本后，按新用途整组另写一次', run: async () => {
+      const { text, intent } = given('a.txt');
+      await withProvider(referring, text, async f => {
+        const missing = [attachedPath(f, 'a.txt')];
+        f.remote({ unsent: missing, unknown: missing });
+        assert.equal((await f.deliver(quote(f))).status, 'waiting');
+        await repurpose(f, 'user-2', '接口说明');
+        f.remote({ unsent: [], unknown: [] });
+        const held = await f.deliver(quote(f));
+        assert.deepEqual([held.status, held.wait_kind, sentAs(f), f.remote().writes], ['waiting', 'human', ['fresh 随传件；参考件', 'recover 随传件；参考件'], 1], JSON.stringify(held));
+        assert.match(held.reason!, /用途.*不能补进原操作/);
+        await confirm(f, 'user-3');
+        assert.equal((await f.deliver(quote(f))).status, 'archived');
+        assert.deepEqual([sentAs(f).slice(2), f.remote().writes], [['recover 随传件；参考件', 'fresh 随传件；接口说明 user_message:user-3'], 2]);
+      }, intent, { target: null, ledger: [] });
+    } },
     { name: '旧稿仍缺证明时，用户已换新稿并明确授权归档新稿，也先只补核原操作；补证成立后才按新集合另写一次，新授权不被旧稿用掉', run: async () => {
       for (const how of ['new draft with an exact permit', 'new draft without a permit'] as const) await withProvider(referring, given('a.txt').text, async f => {
         f.remote({ unproven: true });

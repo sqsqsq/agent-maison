@@ -51,14 +51,18 @@ const cases = [
   { name: '覆盖确认的那一版：点名件只认原件，副本可以晚到或挪位；其它附件须是当时的实物，已列入清单的不能少', run: async () => {
     const [document, own, a1, a2] = ['5', '6', '1', '2'].map(char => ({ path: 'out/' + char, sha256: digest(char) }));
     const original = { path: 'doc/a.md', sha256: a2.sha256 };
-    const version = { document: document.sha256, originals: [original], attachments: [{ ...own, required: true as const }, a1] };
-    const send = (path: string, from = original, more = [own]) => selectArchive({ resources: more.map(item => ({ ...item, remote_name: item.path })) },
-      { declared, references: [], named: [{ path, remote_name: path, sha256: from.sha256, purpose: '参考', original: from, basis_refs: [] }] });
-    for (const path of [a1.path, 'out/moved']) assert(isConfirmedVersion(version, document, send(path)), path);
-    for (const [why, selection] of Object.entries({ '原件又换': send(a1.path, { ...original, sha256: digest('3') }), '另一原件': send(a1.path, { ...original, path: 'doc/b.md' }),
+    const version = { document: document.sha256, originals: [{ ...original, purpose: '参考' }], attachments: [{ ...own, required: true as const }, a1] };
+    const send = (path: string, from = original, more = [own], purpose = '参考') => selectArchive({ resources: more.map(item => ({ ...item, remote_name: item.path })) },
+      { declared, references: [], named: [{ path, remote_name: path, sha256: from.sha256, purpose, original: from, basis_refs: [] }] });
+    const confirmed = (selection: ReturnType<typeof send>, body = document) => isConfirmedVersion(version, body, selection, () => declared().purpose);
+    for (const path of [a1.path, 'out/moved']) assert(confirmed(send(path)), path);
+    for (const [why, selection] of Object.entries({ '用途改了': send(a1.path, original, [own], '正式图'), '用途加在前面': send(a1.path, original, [own], '说明；参考'), '用途加在后面': send(a1.path, original, [own], '参考；说明'), '原件又换': send(a1.path, { ...original, sha256: digest('3') }), '另一原件': send(a1.path, { ...original, path: 'doc/b.md' }),
       '少交': send(a1.path, original, []), '其它附件换版': send(a1.path, original, [{ ...own, sha256: digest('7') }]), '新增附件': send(a1.path, original, [own, a2]),
-      '不再点名': selectArchive({ resources: [{ ...own, remote_name: 'own' }] }, { declared, references: [] }) })) assert(!isConfirmedVersion(version, document, selection), why);
-    assert(!isConfirmedVersion(version, { ...document, sha256: digest('9') }, send(a1.path)));
+      '不再点名': selectArchive({ resources: [{ ...own, remote_name: 'own' }] }, { declared, references: [] }) })) assert(!confirmed(selection), why);
+    assert(!confirmed(send(a1.path), { ...document, sha256: digest('9') }));
+    // 点名件同时列入正式清单时，声明用途和用户说的用途合在一起；用户说的没变就仍是同一版，加在哪一头都不是。
+    const both = (purpose: string) => confirmed(send(a1.path, original, [own, { path: a1.path, sha256: original.sha256 }], purpose));
+    assert.deepEqual(['参考', '说明；参考', '参考；说明', '正式图；参考'].map(both), [true, false, false, false]);
   } },
   { name: '读回须覆盖整组附件和真实引用，单缺引用证明或换件都不签', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-archive-receipt-')));
