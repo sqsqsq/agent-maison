@@ -17,7 +17,7 @@ import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { isInitialDesignManifest, type GoalRunManifest } from '../../scripts/utils/goal-manifest';
 import { initialDesignRequestOptions } from '../../scripts/utils/initial-design-delivery';
-import { readPublicationStatus } from '../../scripts/utils/design-publication';
+import { deliverDesignPublication, readPublicationStatus } from '../../scripts/utils/design-publication';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
 import { readExecutionRequestOriginal, readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
@@ -27,7 +27,7 @@ import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 import { testCliArgs } from '../utils/test-cli-args';
 import { recordFixtureTool, type runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
-import { withManagedCompact } from './design-publication.unit.test';
+import { reviewOutcome, withManagedCompact } from './design-publication.unit.test';
 import { assemblyPlan, caseIds, typedAssembly, verified } from './work-unit-completion.unit.test';
 import { componentClosureCombination } from '../fixtures/component-blueprint/valid/test/ledger/closure.test';
 
@@ -378,7 +378,9 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
     ...(designOnly ? { designOnly: true } : {}), ...(micro ? { trivial: true } : { compactOnly: true }) });
 }
 
-async function completedComponentFeedback(deferredChildWait?: 'external' | 'human') {
+async function completedComponentFeedback(wait?: 'external' | 'human' | 'archive-child' | 'archive-combination') {
+  const archive = wait === 'archive-child' || wait === 'archive-combination';
+  const deferredChildWait = wait === 'archive-combination' ? undefined : wait === 'archive-child' ? 'human' : wait;
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-completed-cus-')));
   const source = 'requirements/ledger.md';
   const feature = 'ledger-app-blueprint';
@@ -397,8 +399,11 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
     const fixtureRoot = path.join(__dirname, '../fixtures/component-blueprint/valid');
     // Request intake needs the original requirement. The complete design fixture is installed once by typedAssembly.
     write(root, source, fs.readFileSync(path.join(fixtureRoot, source), 'utf8'));
+    if (archive) write(root, componentBlueprintPath(root, feature), read(fixtureRoot, componentBlueprintPath(fixtureRoot, feature)));
     const sessionId = '99999999-2222-4333-8444-555555555555';
-    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story，要求独立审读。不上传。${deferredChildWait ? 'Story 审读期间可以先编码。' : ''}`;
+    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付 Story，要求独立审读。`
+      + (archive ? '请归档 DEMO-42。施工不等归档回执。' : '不上传。')
+      + (!archive && deferredChildWait ? 'Story 审读期间可以先编码。' : '');
     const transcript = path.join(configDir, 'projects', 'test', `${sessionId}.jsonl`);
     write(root, transcript, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: 'story-component-user',
       message: { role: 'user', content: requirement } }) + '\n');
@@ -408,7 +413,8 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
     const options = { projectRoot: root, frameworkRoot, feature, adapter: 'codeagent', runId: rootRun, sessionRef, requirementSourceFiles: [`${source}#REQ-LEDGER-REFRESH`] };
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
       source: path.join(frameworkRoot, 'extensions/design-story-example') }));
-    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'story-component-user', publication: 'local', review_required: true } });
+    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'story-component-user', review_required: true,
+      ...(archive ? { publication: 'archive', source: { locator: 'DEMO-42' }, archive_locator: 'DEMO-42' } : { publication: 'local' }) } });
     assert(request && !request.originGap, request?.originGap);
     const parent = prepareGoalModeRun({ ...options, requirement, externalRequest: request,
       adapterModelPin: { adapter: 'codeagent', value: 'fixture-model', source: 'user', provider: 'anthropic', config_source: settings } });
@@ -418,7 +424,9 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
     // Reuse the existing genuine two-CU closure fixture, rebinding its admitted design to this original user request.
     typedAssembly(root, design => {
       design.discovery.inputs.current_scope_items = request.currentScopeItems;
-      design.discovery.requirement_traceability[0].item_id = request.currentScopeItems[0]!.item_id;
+      design.discovery.requirement_traceability = request.currentScopeItems.map(item => ({
+        ...design.discovery.requirement_traceability[0], item_id: item.item_id,
+      }));
       const questioning = path.join(path.dirname(request.requestFile), 'questioning-output.json');
       write(root, questioning, JSON.stringify(ledgerQuestioningFixture()) + '\n');
       design.review_summary.questioning = questioningOriginalRef(root, questioning);
@@ -471,8 +479,20 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
       })) });
     const combinedEvidence = [`${combinationUt}#/testResult/passed_tests/0`,
       ...nativeCases.map((_, index) => `${trace}#/cases/${index}/steps/1/outcome/observation/facts/observed_present`)];
-    verified(parentUnit, 'prior-combination-verdict', [{ expectation: expectations[2], status: 'satisfied', actual: expectations[2].expected_result,
+    if (wait !== 'archive-combination') verified(parentUnit, 'prior-combination-verdict', [{ expectation: expectations[2], status: 'satisfied', actual: expectations[2].expected_result,
       evidence: combinedEvidence }], ['ut'], { nativeContext });
+    const publicationRequest = initialDesignRequestOptions(root, frameworkRoot, manifest);
+    const ticket = path.join(root, 'doc/design-story-example-simulator/DEMO-42.json');
+    if (archive) {
+      const local = await deliverDesignPublication(publicationRequest, 'construction', async (_instruction, guard) => {
+        write(root, `doc/features/${feature}/AR/story.md`, '# Ledger recovery\n');
+        return reviewOutcome(root, parentUnit.dir, storyAuthor, 1, guard, { status: 'ready' });
+      }, parentUnit.dir, async (_instruction, guard) =>
+        reviewOutcome(root, parentUnit.dir, storyVerifier, 1, guard, { status: 'ready', findings: [] }));
+      assert.equal(local.status, 'released', JSON.stringify(local));
+      assert(readPublicationStatus(publicationRequest).review.current);
+      assert(!fs.existsSync(ticket), 'only local Story was signed before coding');
+    }
     const refreshOriginal = read(root, path.join(refresh.dir, 'events.jsonl'));
     const priorConsumerCandidate = captureWorkUnitCandidate(root, consumer.feature, consumer.runId);
     const sourceProof = 'src/ledger/LedgerIntakeConsumer.ts';
@@ -496,6 +516,15 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
       calls.push({ runId: caller.runId, phase, id });
       assert(calls.length < 15, JSON.stringify(calls));
       opts?.beforeSpawn?.();
+      if (wait === 'archive-combination') {
+        assert.equal(caller.runId, rootRun);
+        assert.equal(phase, constructionVerifier);
+        const sid = 'combination-device-wait';
+        const detail = 'device_policy_unset：父层组合尚缺设备证据';
+        const stdout = JSON.stringify({ type: 'result', subtype: 'error', result: detail, session_id: sid }) + '\n';
+        write(root, path.join(caller.dir, path.dirname(signed.reference.path), 'agent-events.jsonl'), stdout);
+        return { exitCode: 1, stdout, stderr: detail, command: plan.label, provider_session_id: sid, completion_observed: false };
+      }
       let reply: unknown;
       if (phase === storyAuthor) {
         assert.equal(caller.runId, rootRun);
@@ -569,6 +598,20 @@ async function completedComponentFeedback(deferredChildWait?: 'external' | 'huma
       '--feature', feature, '--resume', rootRun, '--foreground-ok'] });
     const events = (dir: string) => read(root, path.join(dir, 'events.jsonl')).trim().split('\n').map(line => JSON.parse(line));
     const code = await withRuntimeTest({ root }, () => runtime.run());
+    if (archive) {
+      assert.equal(code, 1);
+      assert.deepEqual(calls.map(call => call.phase), wait === 'archive-child' ? [] : [constructionVerifier]);
+      assert.equal(read(root, path.join(refresh.dir, 'events.jsonl')), refreshOriginal);
+      const status = readPublicationStatus(publicationRequest);
+      assert(status.complete && status.review.current, JSON.stringify(status));
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      const end = events(parentUnit.dir).filter(event => event.type === 'run_end').at(-1);
+      assert(end?.status === 'HALTED' && end.publication?.status === 'archived' && end.error, JSON.stringify(end));
+      assert.equal(end.halt_reason, 'executor_waiting');
+      assert.equal(end.run_wait_kind, deferredChildWait ?? 'external');
+      if (deferredChildWait) assert.match(end.error, /device_policy_unset/);
+      return;
+    }
     if (deferredChildWait) {
       assert.equal(code, 1);
       assert.deepEqual(calls.map(call => call.phase), [storyAuthor, storyVerifier]);
@@ -715,6 +758,10 @@ export function runAll() {
     { name: 'N1 completed CU and parent composition recheck the returned facts on their original runs without redoing unrelated CU', run: () => completedComponentFeedback() },
     ...(['external', 'human'] as const).map(wait => ({
       name: `Story independent construction with a child waiting for a device still signs the original Story (${wait})`,
+      run: () => completedComponentFeedback(wait),
+    })),
+    ...(['archive-child', 'archive-combination'] as const).map(wait => ({
+      name: `Only archive readback may wait, and the real Goal completes it at ${wait}`,
       run: () => completedComponentFeedback(wait),
     })),
     { name: 'B3 direct CLI response still reaches the existing single-result owner and rechecks the actual current candidate', run: () => managedFeedback('direct-response', 'process') },

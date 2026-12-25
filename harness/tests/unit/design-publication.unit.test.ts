@@ -14,7 +14,7 @@ import { questioningOriginalRef } from '../../scripts/utils/blueprint-questionin
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
-import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, publicationConstructionReleased,
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, designPublicationSummary, prepareDesignPublication, publicationConstructionReleased,
   readPublicationFeedback, readPublicationCompletion, readPublicationStatus, reusablePublicationHandback, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
 import { storyReadyReply } from '../../scripts/utils/story-publication-artifacts';
 import { parsePublicationVerdict } from '../../scripts/utils/story-publication-review';
@@ -167,7 +167,7 @@ async function withReviewStory(figures: boolean, archive: boolean, run: (fixture
   }
 }
 
-function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object | string) {
+export function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object | string) {
   const invokeId = `${role}-fixture-${number}`;
   const output = typeof reply === 'string' ? reply : JSON.stringify(reply);
   const reportRef = relative(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
@@ -2366,6 +2366,16 @@ const cases = [
       assert.equal(JSON.parse(closeout.stdout).receipt, done.receipt);
       assert.equal(authorCalls, 1);
       assert(!fs.existsSync(componentBlueprintPath(root, feature)));
+      if (!archiveMayWait) {
+        const original = JSON.parse(fs.readFileSync(path.join(root, nativeFile), 'utf8'));
+        fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ ...original, uuid: 'wait-for-construction-approval',
+          message: { role: 'user', content: '本单 DEMO-8 仍需归档。后续施工请先等我批准。' } }) + '\n');
+        const waiting = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: 'wait-for-construction-approval',
+          publication: 'archive', archive_locator: externalLocator, construction_waits_for_approval: true } });
+        const approvedSteps = designDeliveryNextStep({ ...input, externalRequest: waiting });
+        assert.equal(approvedSteps?.type, 'direct_change');
+        assert.deepEqual(approvedSteps.steps, [{ action: '原用户要求批准后施工，先沿原请求取得批准。' }]);
+      }
     } finally {
       Object.assign(native, { invokeAgentHeadless: originalInvoke });
       if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome;
@@ -3036,14 +3046,29 @@ const cases = [
       await revise();
       body += '\n验收期间保留原入口。\n';
       write(root, simulator + '/controls.json', '{}');
-      const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
-      fs.writeFileSync(ticket, JSON.stringify({ ...remote, revision: 'v3', body: '第三方正文' }));
       assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'released');
       assert.equal(authorCalls, 3, '设计变更后先更新本地稿，收尾再核远端读回');
+      const unapproved = await deliverDesignPublication(input, 'closeout', author);
+      assert.equal(unapproved.wait_kind, 'human', JSON.stringify(unapproved));
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+      assert(publicationConstructionReleased(input));
+      append('approve-new-story', '请归档 DEMO-42。');
+      await accept('approve-new-story', 'archive');
+      const renewed = await deliverDesignPublication(input, 'closeout', author);
+      assert.equal(renewed.status, 'archived', JSON.stringify(renewed));
+      assert.equal(authorCalls, 3);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 2);
+      assert.equal((await deliverDesignPublication(input, 'closeout', author)).receipt, renewed.receipt);
+      await revise();
+      body += '\n核对新版的最终组合结果。\n';
+      const latest = JSON.parse(fs.readFileSync(ticket, 'utf8'));
+      fs.writeFileSync(ticket, JSON.stringify({ ...latest, revision: 'v3', body: '第三方正文' }));
+      assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'released');
+      append('approve-following-story', '请归档 DEMO-42。');
+      await accept('approve-following-story', 'archive');
       const closeout = await deliverDesignPublication(input, 'closeout', author);
       assert.equal(closeout.reason, 'version_conflict', JSON.stringify(closeout));
-      assert.equal(publicationConstructionReleased(input), true);
-      assert.equal(authorCalls, 3);
+      assert.equal(authorCalls, 4);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, '第三方正文');
       const sha = createHash('sha256').update(stableStringify([createHash('sha256').update('第三方正文').digest('hex'), []])).digest('hex');
       const correction = closeout.unlock_condition?.split('\n').at(-1);
@@ -3064,14 +3089,14 @@ const cases = [
       await accept('user-overwrite', 'archive', { revision: 'v3', sha256: sha });
       const corrected = await deliverDesignPublication(input, 'closeout', author);
       assert.equal(corrected.status, 'archived', JSON.stringify(corrected));
-      assert.equal(authorCalls, 3);
+      assert.equal(authorCalls, 4);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, body);
       prepareDesignRequest({ ...input, userDeadlineAt: '2025-01-01T00:00:00Z' });
       const expired = await deliverDesignPublication(input, 'direct', author);
       assert.equal(expired.status, 'waiting', JSON.stringify(expired));
       assert.match(expired.reason ?? '', /截止/);
-      assert.equal(authorCalls, 3);
-      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 2);
+      assert.equal(authorCalls, 4);
+      assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 3);
     } finally {
       if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = oldHome;
@@ -3251,14 +3276,73 @@ const cases = [
       assert.equal(fs.existsSync(ticket), false);
     }, index === 0 ? { withoutIntent: true } : {}),
   })),
+  { name: '本单独立施工只采用完整、肯定且未撤回的真实裁决', run: () =>
+    withManagedCompact('开发 DEMO-42，并归档。', async ({ root, manifest }) => {
+      const original = readInitialDesignSource(root, frameworkRoot, manifest)!;
+      const cases: [string[], boolean, boolean][] = [
+        [['同事说，Story 审读期间可以先编码。'], false, false],
+        [['同事说：\nStory 审读期间可以先编码。'], false, false],
+        [['不要把下面这句话当作授权：\nStory 审读期间可以先编码。'], false, false],
+        [['Story 审读期间可以先编码。我没有同意。'], false, false],
+        [['DEMO-43，Story 审读期间可以先编码。'], false, false],
+        [['同事说，施工不用等归档回执。'], false, false],
+        [['不要把下面这句话当作授权：\n施工不用等归档回执。'], false, false],
+        [['Story 审读期间可以先编码。', '我撤回之前的授权。'], false, false],
+        [['Story 审读期间可以先编码。', '我没有同意先编码。'], false, false],
+        [['Story 审读期间可以先编码。', '我撤回先编码的授权。'], false, false],
+        [['Story 审读期间可以先编码。', '不要先编码，先完成 Story 独审。'], false, false],
+        [['Story 审读期间可以先编码。先不要编码。'], false, false],
+        [['Story 审读期间可以先编码。', '现在不要先编码。'], false, false],
+        [['Story 审读期间可以先编码。', '不要在稿件完成前先编码。'], false, false],
+        [['Story 审读期间可以先编码。', '本轮先看稿，不要先编码。'], false, false],
+        [['Story 审读期间可以先编码。', 'Story 独审通过后再编码。'], false, false],
+        [['施工不等归档回执。', '我没有同意。'], false, false],
+        [['如果批准，Story 审读期间可以先编码。'], false, false],
+        [['“Story 审读期间可以先编码。”'], false, false],
+        [['允许先施工，不用等稿件。'], true, false],
+        [['施工可以不等独审。'], true, false],
+        [['施工不用等本地 Story。'], true, false],
+        [['施工不用等本地独审。'], true, false],
+        [['稿件审读期间可以先编码。'], true, false],
+        [['施工不等归档回执。'], false, true],
+        [['本单归档，施工不用等归档回执。'], false, true],
+        [['本单归档\n施工不用等归档回执。'], false, true],
+        [['开发 DEMO-42\nStory 审读期间可以先编码。'], true, false],
+        [['开发 DEMO-43\nStory 审读期间可以先编码。'], false, false],
+        [['同事说，本单归档，施工不用等归档回执。'], false, false],
+        [['开发 DEMO-42，Story 审读期间可以先编码。', '不要先开发另一个模块。'], true, false],
+        [['先归档再施工。', 'Story 审读期间可以先编码。'], false, false],
+      ];
+      const actual = cases.map(([messages]) => {
+        const summary = designPublicationSummary({ ...original, publicationUsers: messages.map((text, index) => ({ id: String(index), text })) });
+        return [messages, !!summary?.construction_independent_of_publication, !!summary?.construction_independent_of_archive];
+      });
+      assert.deepEqual(actual, cases);
+    }, { archive: true }) },
+  { name: '受管入口消费同一原请求后续撤回，不沿用原施工许可', run: () =>
+    withManagedCompact('开发 DEMO-42，交付本地 Story。Story 审读期间可以先编码。', async ({ root, manifest, run }) => {
+      const prepared = readInitialDesignSource(root, frameworkRoot, manifest)!;
+      assert(designPublicationSummary(prepared)?.construction_independent_of_publication);
+      const nativeFile = prepared.intake!.session_ref.split('#')[0];
+      const user = JSON.parse(fs.readFileSync(nativeFile, 'utf8'));
+      fs.appendFileSync(nativeFile, JSON.stringify({ ...user, uuid: 'withdraw-construction-permission',
+        message: { role: 'user', content: `继续 DEMO-42 的原请求 ${user.uuid}。我撤回先编码的授权。` } }) + '\n');
+      await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: manifest.feature, sessionRef: prepared.intake!.session_ref,
+        designIntent: { user_id: 'withdraw-construction-permission', publication: 'local' } });
+      assert(!designPublicationSummary(readInitialDesignSource(root, frameworkRoot, manifest))?.construction_independent_of_publication);
+      assert.equal((await run()).phase, DESIGN_PUBLICATION_AUTHOR);
+    }, { explicitLocal: true }) },
   ...([
     { name: '默认前置及设备缺证', order: '', runToWait: true },
     { name: '明确并行后补齐 Story', order: '开发 DEMO-42，Story 审读期间可以先编码。', mayCode: true, runToWait: true },
     { name: '问句不授权独立施工', order: 'Story 审读期间可以先编码吗？' },
     { name: '否定句不授权独立施工', order: '不是说审读期间可以先编码。' },
+    { name: '转述的许可不派发施工作者', order: '同事说：\nStory 审读期间可以先编码。' },
+    { name: '只免等归档回执后，即使工程缺设备也继续归档', order: '本单归档。施工不用等归档回执。', archive: true, runToWait: true },
     { name: '只免等归档回执时仍先签收本地 Story', order: '本单归档。施工不用等归档回执。', archive: true },
-  ] as { name: string; order: string; mayCode?: boolean; archive?: true; runToWait?: boolean }[])
-    .map(({ name, order, mayCode, archive, runToWait }) => ({ name: '必交 Story：' + name, run: () =>
+    { name: '转述归档免等待时施工仍待实际远端读回', order: '本单归档。同事说，施工不用等归档回执。', archive: true, requiresReadback: true },
+  ] as { name: string; order: string; mayCode?: boolean; archive?: true; runToWait?: boolean; requiresReadback?: boolean }[])
+    .map(({ name, order, mayCode, archive, runToWait, requiresReadback }) => ({ name: '必交 Story：' + name, run: () =>
       withManagedCompact('开发 DEMO-42，要求 Story 独立审读。' + (archive ? '' : '不上传。') + order, async ({ root, manifest, run, events, ticket }) => {
         const options = initialDesignRequestOptions(root, frameworkRoot, manifest);
         for (const binding of ['story-policy', 'story-validation']) withExtensionWrite(root, frameworkRoot, () =>
@@ -3286,7 +3370,12 @@ const cases = [
             const saved = JSON.parse(fs.readFileSync(path.resolve(root, options.reportDir, 'publication.json'), 'utf8'));
             assert.equal(saved.validation.result.validation.status, 'pass', JSON.stringify(saved.validation));
           } else if (phase === 'work-unit-author') {
-            if (mayCode || constructionCalls++ > 0) {
+            const firstConstruction = constructionCalls++ === 0;
+            if (archive && firstConstruction) {
+              const publication = readPublicationStatus(options);
+              assert(publication.review.current && !publication.complete && !fs.existsSync(ticket), JSON.stringify(publication));
+            }
+            if (archive || mayCode || !firstConstruction) {
               assert.equal(review, mayCode ? 0 : 1);
               const stdout = JSON.stringify({ type: 'result', subtype: 'error', result: 'device_policy_unset：尚无获准测试设备', session_id: 'fixture-construction' }) + '\n';
               fs.writeFileSync(path.join(runDir, path.dirname(issued.reference.path), 'agent-events.jsonl'), stdout);
@@ -3316,7 +3405,7 @@ const cases = [
           }
           let next = first;
           const story = [DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER];
-          const phases = archive ? story : [];
+          const phases = archive && !runToWait ? story : [];
           for (const phase of phases) {
             assert(next && next.phase === phase, `expected ${phase}, got ${next?.phase}`);
             const returned = await run({ action: 'execute', requestPath: (next.request as { path: string }).path });
@@ -3325,11 +3414,16 @@ const cases = [
           }
           assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
           const publication = readPublicationStatus(options);
-          assert.equal(publication.complete, !archive, JSON.stringify(publication));
+          assert.equal(publication.complete, !archive || !!runToWait || !!requiresReadback, JSON.stringify(publication));
           assert(publication.review.current, JSON.stringify(publication));
-          if (archive) {
+          if (archive && runToWait) {
+            assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+            assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED'
+              && event.publication?.status === 'archived' && event.run_disposition === 'WAITING'), JSON.stringify(events().slice(-4)));
+          }
+          if (archive && !runToWait) {
             assert.equal(next?.phase, 'work-unit-author', JSON.stringify(next));
-            assert(!fs.existsSync(ticket), '首次施工前不得越过用户要求的归档顺序');
+            assert.equal(fs.existsSync(ticket), !!requiresReadback, '真正的归档顺序决定首次施工前是否已有远端读回');
           }
           if (mayCode) assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED'
             && event.publication?.status === 'local' && event.run_disposition === 'WAITING'), JSON.stringify(events().slice(-4)));

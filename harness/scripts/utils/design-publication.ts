@@ -363,6 +363,56 @@ function selectBindings(input: DesignPublicationRequest, mode: Mode, source?: Ex
     problem: candidates.filter(binding => binding.selected && (!binding.enabled || binding.issue)).map(binding => `${binding.ability}:${binding.id} ${binding.reason ?? '资源不可用'}`).join('；') };
 }
 
+const storyActivity = '(?:(?:本地|正式)?(?:Story|稿件)(?:写作|校验|独审|审读)?|(?:本地)?(?:成文|写作|校验|独审|审读))';
+const codingAction = '(?:施工|开工|实现|开发|编码)';
+const waitsForArchive = /(?:先|必须|须|等(?:待)?).{0,18}(?:归档|回执|读回).{0,12}(?:再|后|才能|才可).{0,8}(?:施工|开工|实现|开发|编码)|(?:归档|读回).{0,8}(?:后|通过后).{0,8}(?:施工|开工|实现|开发|编码)/u;
+const waitsForStory = new RegExp('(?:先|必须|须|等|待|未经|未完成).{0,12}' + storyActivity
+  + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + codingAction
+  + '|^' + storyActivity + '(?:完成|通过|结束)后(?:再|才|才能)?' + codingAction + '$', 'iu');
+const noWait = '(?:不(?:用|必|需要|再)?|无需)等待?';
+const skipsStory = new RegExp('^(?:我|我们|本单)?(?:'
+  + codingAction + '(?:可以|可)?' + noWait + storyActivity
+  + '|' + storyActivity + '(?:期间|时|过程中|同时|未完成时)也?(?:可以|可|允许|请)先?' + codingAction
+  + '|(?:允许|同意|可以)?' + storyActivity + '(?:与|和|同)' + codingAction + '(?:可以|可|允许)?并行'
+  + '|(?:允许|同意|可以)先?' + codingAction + '[，,]' + noWait + storyActivity + ')$', 'iu');
+const archiveReceipt = '(?:归档(?:回执|读回|结果)?|回执|读回)';
+const skipsArchive = new RegExp('^(?:本单归档[，,])?(?:我|我们|本单)?(?:' + codingAction + '(?:可以|可)?' + noWait + archiveReceipt
+  + '|' + archiveReceipt + '(?:可以|可)?(?:并行|不阻塞|不影响)' + codingAction + ')$', 'u');
+const deniesOrder = /^(?:我|我们|本单)?(?:并)?(?:(?:不|没(?:有)?)(?:同意|允许|授权|批准)|(?:撤回|收回|取消)(?:我(?:们)?(?:的)?)?(?:之前|此前|刚才|原先|原来|先前)?的?(?:授权|许可|同意))$/u;
+const deniesCoding = '(?:不要|不得|不能|别|禁止|不许|不允许|不同意|不是说|没(?:有)?(?:说|同意|允许|授权)|不代表)';
+const deniesEarlyCoding = new RegExp('(?:先' + deniesCoding + '|' + deniesCoding + '(?:.{0,16}(?:先|提前))?)' + codingAction + '$', 'iu');
+const withdrawsEarlyCoding = new RegExp('^(?:我|我们|本单)?(?:撤回|收回|取消)(?:先|提前)' + codingAction + '的?(?:授权|许可|同意)$', 'u');
+
+function publicationConstructionOrder(prepared: PreparedDesignRequest, subjects: string[], locator?: string) {
+  const names = subjects.map(subject => subject.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|');
+  const quotedName = names && "[“‘「『\"'`]?(?:" + names + ")[”’」』\"'`]?";
+  const scopedPrefix = new RegExp('^(?:(?:请)?(?:开发|施工|实现|继续开发|更正|针对)\\s*)?'
+    + '(?:本单|本请求' + (quotedName ? '|' + quotedName : '') + ')[ \\t]*(?:[，,：:]|\\r?\\n)', 'iu');
+  const subjectNames = new Set(subjects.map(name => name.toUpperCase()));
+  const messages = originalUsers(prepared).map(({ text }) => {
+    const prose = unquotedDesignText(text, locator);
+    let sameSubject = true;
+    // A colon, comma, or newline does not end the context of reported speech.
+    return prose.split(/[。！!；;]|(?<=[？?])/u).flatMap(raw => {
+      const statement = raw.trim();
+      const ticket = /^(?:(?:请)?(?:开发|施工|实现|继续开发|更正|针对)\s*)?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)[ \t]*(?:[，,：:\r\n]|$)/iu.exec(statement)?.[1];
+      if (ticket) sameSubject = subjectNames.has(ticket.toUpperCase());
+      if (scopedPrefix.test(statement)) sameSubject = true;
+      if (!sameSubject || !statement || /[？?]$|(?:请问|如果|假如|倘若|比如|例如|举例)/u.test(statement)) return [];
+      return [statement.replace(scopedPrefix, '').replace(/^本单归档[ \t]*\r?\n/u, '本单归档，').replace(/\s+/gu, '')];
+    });
+  }).reverse();
+  const decideOrder = (permission: RegExp, dependency: RegExp) => {
+    for (const statements of messages) {
+      if (statements.some(statement => dependency.test(statement) || statement.split(/[，,]/u).some(clause =>
+        deniesOrder.test(clause) || deniesEarlyCoding.test(clause) || withdrawsEarlyCoding.test(clause) || dependency.test(clause)))) return 'wait';
+      if (statements.some(statement => permission.test(statement))) return 'independent';
+    }
+    return undefined;
+  };
+  return { story: decideOrder(skipsStory, waitsForStory), archive: decideOrder(skipsArchive, waitsForArchive) };
+}
+
 export function designPublicationSummary(prepared?: PreparedDesignRequest, decision?: PublicationDecision) {
   const intake = prepared?.intake;
   if (!intake) return undefined;
@@ -376,22 +426,9 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
   const subject = source ? `本单 ${source.locator}（${source.plugin_id}）` : '本次无选定外部单';
   const description = mode === 'archive' ? '按请求归档' : mode === 'local' ? '只交付本地 Story' : '当前不归档';
   const endpoint = intent?.source_only ? '取材后结束' : intent?.design_only ? '交付止于设计' : '沿原交付终点';
-  const independentOrder = /^(?:(?:施工|开工|实现|开发|编码)(?:可以|可)?(?:不用|无需|不必|不需要)等待?(?:归档(?:回执|读回|结果)?|回执|读回)|(?:归档(?:回执|读回)?|回执)(?:可以|可)?(?:并行|不阻塞|不影响)(?:施工|开工|实现|开发|编码))$/u;
-  const dependentOrder = /(?:先|必须|须|等(?:待)?).{0,18}(?:归档|回执|读回).{0,12}(?:再|后|才能|才可).{0,8}(?:施工|开工|实现|开发|编码)|(?:归档|读回).{0,8}(?:后|通过后).{0,8}(?:施工|开工|实现|开发|编码)/u;
-  const story = '(?:Story|稿件|成文|写作|校验|独审|审读)';
-  const coding = '(?:施工|开工|实现|开发|编码)';
-  const storyIndependent = new RegExp('^(?:' + coding + '(?:可以|可)?(?:不用|无需|不必|不需要)等待?(?:本地)?' + story
-    + '|' + story + '(?:写作|校验|独审|审读)?(?:期间|时|过程中|同时|未完成时)也?(?:可以|可|允许|请)先?' + coding
-    + '|' + story + '(?:与|和|同)' + coding + '(?:可以|可|允许)?并行)$', 'iu');
-  const storyDependent = /(?:先|必须|须|等|待|未经|未完成).{0,12}(?:Story|稿件|成文|写作|校验|独审|审读).{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}(?:施工|开工|实现|开发|编码)|(?:不要|不得|不能|禁止|不许|不允许|不是说)[^。！？!?；;\n]{0,26}先(?:施工|开工|实现|开发|编码)/iu;
-  const orders = originalUsers(prepared).map(user => unquotedDesignText(user.text)).reverse();
-  const affirmative = (text: string, order: RegExp) => text.split(/(?<=[。！？!?；;\n])/u).some(sentence =>
-    !/[?？]\s*$/u.test(sentence) && sentence.split(/[，,]/u).some(clause => order.test(clause.replace(/[\s。！!；;]+/gu, ''))));
-  const archiveOrder = orders.find(text => affirmative(text, independentOrder) || dependentOrder.test(text));
-  const storyOrder = orders.find(text => affirmative(text, storyIndependent) || storyDependent.test(text));
-  const archiveIndependent = mode === 'archive' && !!archiveOrder && affirmative(archiveOrder, independentOrder) && !dependentOrder.test(archiveOrder);
-  const storyMayWait = !!storyOrder && affirmative(storyOrder, storyIndependent) && !storyDependent.test(storyOrder)
-    && !(mode === 'archive' && archiveOrder && dependentOrder.test(archiveOrder));
+  const order = publicationConstructionOrder(prepared, [intent?.blueprint_id, source?.locator].filter((id): id is string => !!id), source?.locator);
+  const archiveIndependent = mode === 'archive' && order.archive === 'independent';
+  const storyMayWait = mode !== 'none' && order.story === 'independent' && !(mode === 'archive' && order.archive === 'wait');
   return { mode, review_required: decision?.review_required ?? intent?.review_required === true, design_only: intent?.design_only === true, ...(source ? { source } : {}), evidence,
     ...(decision?.rule ? { rule: decision.rule } : {}), ...(decision?.reason ? { reason: decision.reason, unlock_condition: decision.unlock_condition } : {}),
     summary: `${subject}，${description}，${endpoint}，依据原用户消息「${evidence.quote}」。`,
@@ -1037,7 +1074,8 @@ function publicationReadCandidate(input: DesignPublicationRequest, original: Ori
   return { current, scope, basis };
 }
 
-export function readPublicationCompletion(input: DesignPublicationRequest, details?: { reason?: string }, archiveAlreadyReleased = false): { required: boolean; complete: boolean; result?: DesignPublicationResult } {
+export function readPublicationCompletion(input: DesignPublicationRequest, details?: { reason?: string }, archiveAlreadyReleased = false):
+  { required: boolean; complete: boolean; local_current?: true; result?: DesignPublicationResult } {
   const optional = { required: false, complete: true };
   let rolePending: DesignPublicationResult | undefined;
   const pending = (result?: DesignPublicationResult, reason = '本单当前交付条件尚未核实。') => {
@@ -1085,7 +1123,7 @@ export function readPublicationCompletion(input: DesignPublicationRequest, detai
     if (mode === 'none') return optional;
     if (state.feedback?.response && !currentPublicationResponse(root, state.feedback)) return pending(undefined, '本单有效答复原件尚不可核实。');
     const choice = selectBindings(input, archiveAlreadyReleased ? 'local' : mode, original.source, state.decision?.rule?.plugin, original.prepared);
-    if (!choice.ready || !choice.knowledge?.absPath || !choice.knowledge.document) return pending(undefined, '本单已采用的成文或归档绑定不可核实。');
+    if (!choice.knowledge?.absPath || !choice.knowledge.document) return pending(undefined, '本单已采用的成文绑定不可核实。');
     const { current, scope, basis } = publicationReadCandidate(input, original, state, stateFile, mode, choice.knowledge);
     if (!state.draft || !currentStoryDraft(scope, basis, state.draft)) return pending(undefined, '当前正文或正式成果与原收件版本不一致。');
     try {
@@ -1116,11 +1154,13 @@ export function readPublicationCompletion(input: DesignPublicationRequest, detai
     if (rolePending) return pending(undefined, '本单尚有未关闭的反馈事项。');
     if (mode === 'local') return { required: true, complete: true, result: { status: 'local', document: scope.document } };
     if (archiveAlreadyReleased) return { required: true, complete: true, result: { status: 'released' } };
-    if (!choice.action || !state.success || state.pending || original.intent?.publication !== 'archive'
+    if (!choice.ready || !choice.action || !state.success || state.pending || original.intent?.publication !== 'archive'
       || !matchesArchiveTarget(state.success, input, original.source) || state.success.archive_binding !== archiveBindingIdentity(choice.action)
       || !sameRemoteContent(state.success.payload, state.draft) || !readReceipt(root, state.success)
-      || original.intent.archive_override && (original.intent.archive_evidence ?? original.intent.evidence).user_id !== state.applied_correction) return pending(undefined,
-        state.pending ? '本单已有归档动作尚待核对本地回执。' : '本单当前已授权归档缺少适用的本地回执或确认。');
+      || original.intent.archive_override && (original.intent.archive_evidence ?? original.intent.evidence).user_id !== state.applied_correction) {
+      return { ...pending(undefined, state.pending ? '本单已有归档动作尚待核对本地回执。'
+        : choice.ready ? '本单当前已授权归档缺少适用的本地回执或确认。' : '本单已采用的归档绑定不可核实。'), local_current: true };
+    }
     return { required: true, complete: true, result: { status: 'archived', document: scope.document, receipt: state.success.receipt } };
   } catch { return state.decision && state.decision.mode !== 'none' ? pending(undefined, '本单当前原件或已采用的交付依据不可核实。') : optional; }
 }
@@ -1467,7 +1507,8 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         }
         const authorization = archiveAuthority(intent);
         const finish = (result: DesignPublicationResult) => {
-          if (authorize === 'construction' && result.status === 'archived' && authorization) {
+          if (result.status === 'archived' && authorization && (authorize === 'construction' || state.construction_released)
+            && state.construction_released?.authorization !== authorization) {
             state.construction_released = { authorization };
             saveState(stateFile, state);
           }
@@ -1904,6 +1945,10 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         if (state.success && state.success.archive_binding === archive_binding && sameRemoteContent(state.success.payload, draft) && lastReadback
           && (!intent?.archive_override || (intent.archive_evidence ?? intent.evidence).user_id === state.applied_correction)) {
           return finish({ status: 'archived', document: documentPath, receipt: state.success.receipt });
+        }
+        if (state.construction_released && state.success?.authorization === authorization) {
+          return { ...waiting(input, '本单施工前归档已读回，随后应传内容或归档动作发生变化。',
+            '沿原请求受理真实用户明确归档当前新版的授权后继续。', 'human'), document: documentPath };
         }
         const previous = lastReadback ?? remoteVersion(source?.remote_baseline);
         if (!previous || !source?.locator) return waiting(input, '本单取材时的远端版本及字节摘要尚未核实。', '由本单取材或有权人提供获准覆盖的准确远端版本。', 'human');
