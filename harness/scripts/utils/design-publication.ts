@@ -24,7 +24,7 @@ import type { ExtensionBinding } from './types';
 import { readExtensionVerifierKnowledge } from './extension-runtime';
 import { PROJECT_ENTRY_AT, extensionVerifierKnowledgeOriginals, renderExtensionVerifierKnowledge } from './knowledge-context';
 import { factProblem, type CurrentDispositionProblem } from './check-disposition';
-import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, onlyAsksArchiveResult, requestWritePaths, statesRequirement } from './request-intake';
+import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, onlyAsksArchiveResult, requestWritePaths, statesRequirement, unquotedDesignText } from './request-intake';
 import { publicationOriginalIdentity, type PublicationOriginalIdentity } from './publication-originals';
 import { workUnitExtensionControlRoot, workUnitWriteDisposition, type PhaseWriteBoundaryResolution } from './repair-responsibility';
 import { collectPublicationDraft, resolvePublicationWriteScope, publicationArchiveFiles, publicationResourceDeclaration, declaredPublicationOutputs, publicationDraftFileIdentities, publicationReadyReply, uncopiedAttachment, PublicationCollectionFinding, type PublicationDraft, type PublicationReadyReply, type PublicationWriteScope } from './publication-artifacts';
@@ -350,6 +350,22 @@ export async function prepareDesignPublication(input: DesignPublicationRequest):
     const { decision } = assessment;
     let changed = false;
     if (decision && !equal(state.decision, decision)) { state.decision = decision; changed = true; }
+    const prior = assessment.original.prepared.equivalentPublication;
+    if (prior && decision?.mode === 'local' && !state.draft && !state.feedback) {
+      const priorInput = { projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot, blueprintId: input.blueprintId,
+        requestFile: relative(input.projectRoot, prior.requestFile) };
+      const receipt = readPublicationCompletion(priorInput);
+      if (receipt.complete && receipt.result?.status === 'local') {
+        const previous = readPublicationState(publicationRecord(input.projectRoot, prior.requestFile));
+        if (previous.decision?.review_required === decision.review_required && equal(previous.decision.rule, decision.rule)) {
+          // Reuse only local evidence. The ordinary current-basis, validation and
+          // independent review checks still run for this request before coding.
+          const { draft, author, review, validation, description, output_root } = previous;
+          Object.assign(state, { draft, author, review, validation, description, output_root });
+          changed = true;
+        }
+      }
+    }
     if (decision && decision.mode !== 'none' && retainPublicationReferences(input, assessment.original, state)) changed = true;
     if (publicationNoObligation(assessment.original, state) && state.feedback && !state.feedback.closed) { state.feedback.closed = true; changed = true; }
     const refreshed = () => {
@@ -374,6 +390,8 @@ function selectBindings(input: DesignPublicationRequest, mode: Mode, source?: Ex
   const action = actions.length === 1 ? actions[0] : undefined;
   const ready = !!selected && (mode !== 'archive' || !!action && !!source?.plugin_id && !!source.locator);
   return { action, knowledge: selected, ready,
+    publicationBeforeConstruction: selected ? selected.publicationBeforeConstruction === true
+      : candidates.some(candidate => candidate.selected && candidate.purpose === 'author' && candidate.publicationBeforeConstruction),
     problem: candidates.filter(binding => binding.selected && (!binding.enabled || binding.issue)).map(binding => `${binding.ability}:${binding.id} ${binding.reason ?? '资源不可用'}`).join('；') };
 }
 
@@ -392,6 +410,21 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
   const subject = source ? `本单 ${source.locator}（${source.plugin_id}）` : '本次无选定外部单';
   const description = intent?.receive_only ? mode === 'archive' ? '只读核收现有成果后归档' : '只读核收现有成果' : intent?.preview_only ? '只看初稿' : mode === 'archive' ? '按请求归档' : mode === 'local' ? '只交付本地附带成果' : '当前不归档';
   const endpoint = intent?.source_only ? '取材后结束' : intent?.publication_only ? '不含设计和施工' : intent?.preview_only ? '交出初稿后停下，不施工也不外写' : intent?.design_only ? '交付止于设计' : '沿原交付终点';
+  // A named publication may qualify its activity. A bare instruction to start work does not waive its delivery order.
+  const activity = '(?:[\\p{L}\\p{N}_-]+\\s*)?(?:稿件|成文|写作|校验|独审|审读)';
+  const work = '(?:施工|开工|实现|开发|编码)';
+  const independent = new RegExp('^(?:' + work + '(?:可以|可)?(?:不用|无需|不必|不需要)等待?(?:本地)?' + activity
+    + '|' + activity + '(?:期间|时|过程中|同时|未完成时)(?:可以|可|允许|请)先?' + work
+    + '|' + activity + '(?:与|和|同)' + work + '(?:可以|可|允许)?并行)$', 'u');
+  const dependent = new RegExp('(?:先|必须|须|等|待|未经).{0,12}' + activity
+    + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + work
+    + '|(?:不要|不得|不能|禁止|不许|不允许|不是说)[^。！？!?；;\\n]{0,26}先' + work, 'u');
+  const order = originalUsers(prepared).map(user => unquotedDesignText(user.text)).reverse().map(text => {
+    const permits = text.split(/(?<=[。！？!?；;\n])/u).some(sentence =>
+      !/[?？]\s*$|请问|是否|能否|如果|例如|比如|我听说|有人说/iu.test(sentence)
+      && sentence.split(/[，,]/u).some(clause => !/(?:归档|回执|读回|上传|送审)/u.test(clause) && independent.test(clause.replace(/[\s。！!；;]+/gu, ''))));
+    return dependent.test(text) ? false : permits ? true : undefined;
+  }).find(value => value !== undefined);
   return { mode, review_required: decision?.review_required ?? intent?.review_required === true, design_only: intent?.design_only === true, ...(source ? { source } : {}), evidence,
     ...(decision?.rule ? { rule: decision.rule } : {}), ...(decision?.reason ? { reason: decision.reason, unlock_condition: decision.unlock_condition } : {}),
     summary: `${subject}，${description}，${endpoint}，依据原用户消息「${evidence.quote}」。`,
@@ -400,18 +433,24 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
     ...(intent?.construction_waits_for_approval ? { construction_waits_for_approval: true as const } : {}),
     ...(intent?.publication_waits_for_approval ? { publication_waits_for_approval: true as const } : {}),
     ...(intent?.publication_before_construction ? { publication_before_construction: true as const } : {}),
-    ...(intent?.archive_before_construction ? { archive_before_construction: true as const } : {}) };
+    ...(intent?.archive_before_construction ? { archive_before_construction: true as const } : {}),
+    ...(order === true ? { construction_independent_of_publication: true as const } : {}) };
 }
 
 export function describeDesignPublication(input: DesignPublicationRequest):
-  (NonNullable<ReturnType<typeof designPublicationSummary>> & { bindings_ready: boolean; plugin_id?: string; reason?: string; command?: string; construction_command?: string; output_root?: string; document?: string; source_notices?: string[] }) | undefined {
+  (NonNullable<ReturnType<typeof designPublicationSummary>> & { bindings_ready: boolean; plugin_id?: string; reason?: string; command?: string; construction_command?: string; default_before_construction?: true; output_root?: string; document?: string; source_notices?: string[] }) | undefined {
   const original = readOriginal(input);
   const state = original && readPublicationState(publicationRecord(input.projectRoot, original.requestFile));
   const selected = designPublicationSummary(original?.prepared, state?.decision);
   if (!original || original.prepared.originGap || !selected) return undefined;
-  const construction = (selected.publication_before_construction || selected.archive_before_construction) && selected.mode !== 'none' && !selected.design_only
-    ? { construction_command: nextCommand({ ...input, beforeConstruction: true }) } : {};
-  if (!state?.decision && hasSelectedPublicationRule(input, original.prepared)) return { ...selected, bindings_ready: false,
+  const undecided = !state?.decision && hasSelectedPublicationRule(input, original.prepared);
+  const selection = selectBindings(input, selected.mode, original.source, selected.rule?.plugin, original.prepared);
+  const defaultBefore = selection.publicationBeforeConstruction && !selected.construction_independent_of_publication
+    && (selected.mode !== 'none' || !!selected.reason || undecided);
+  const construction = !selected.design_only && !selected.preview_only && !selected.publication_only
+    && (defaultBefore || (selected.publication_before_construction || selected.archive_before_construction) && selected.mode !== 'none')
+    ? { construction_command: nextCommand({ ...input, beforeConstruction: true }), ...(defaultBefore ? { default_before_construction: true as const } : {}) } : {};
+  if (undecided) return { ...selected, bindings_ready: false,
     reason: '本单已选择项目规则，尚需取得有效规则结果。', unlock_condition: '沿原请求准备或续办本单出版决定。', command: nextCommand(input), ...construction };
   if (selected.reason) return { ...selected, bindings_ready: false, command: nextCommand(input), ...construction };
   if (selected.mode === 'none') return { ...selected, bindings_ready: true };
@@ -421,7 +460,6 @@ export function describeDesignPublication(input: DesignPublicationRequest):
     return { ...selected, bindings_ready: false, command: result.next_command, ...construction,
       reason: result.reason, unlock_condition: result.unlock_condition };
   }
-  const selection = selectBindings(input, selected.mode, original.source, state?.decision?.rule?.plugin, original.prepared);
   const output = publicationOutputRoot(input, original, state ?? {});
   return { ...selected, bindings_ready: selection.ready, command: nextCommand(input), ...construction, ...(selection.knowledge ? { plugin_id: selection.knowledge.ability } : {}),
     ...(references.notices.length ? { source_notices: references.notices } : {}),
@@ -445,11 +483,11 @@ export function compactPublicationBound(input: DesignPublicationRequest): boolea
 }
 
 /** 用户约定的开工前置：先交稿只认当前正式本地稿，先归档只认同版读回。开工后不因普通工程进展重复索要。 */
-export function publicationPrecedesConstruction(input: DesignPublicationRequest, plan: { mode: string; archive_before_construction?: true }, started: boolean): boolean {
-  if (plan.mode === 'none') return false;
+export function publicationPrecedesConstruction(input: DesignPublicationRequest, plan: { mode: string; archive_before_construction?: true; default_before_construction?: true; reason?: string }, started: boolean): boolean {
+  if (plan.mode === 'none') return !!plan.default_before_construction && !!plan.reason;
   const archive = plan.archive_before_construction === true;
   const state = readPublicationState(publicationRecord(input.projectRoot, realProjectPath(input.projectRoot, input.requestFile, '原设计请求')));
-  if (started && (archive ? state.success : state.draft)) return false;
+  if (started && !plan.default_before_construction && (archive ? state.success : state.draft)) return false;
   const completion = readPublicationCompletion(input);
   return archive ? completion.result?.status !== 'archived' : !completion.local_current;
 }
@@ -757,14 +795,17 @@ function publicationBasis(input: DesignPublicationRequest, original: Original, w
   references = publicationReferenceInputs(input, original, readPublicationState(publicationRecord(input.projectRoot, original.requestFile)))) {
   const root = input.projectRoot;
   const prepared = original.prepared;
-  const requestFile = relative(root, original.requestFile);
+  const signed = prepared.equivalentPublication ?? prepared;
+  const requestFile = relative(root, signed.requestFile);
   if (references.gap) throw new Error(references.gap);
   const receipt = prepared.intake?.design_intent?.publication_only === true;
   const earlier = receivedOriginal(input, original);
-  const originals = ({ prepared: from, source }: Original, extra: string[] = []) => [...from.sourceRefs.map(ref => ref.split('#', 1)[0]),
-    ...from.publicationSourceRefs ?? [], ...source?.material_sources ?? [], ...extra, ...from.publicationMaterialSources ?? [],
+  const engineering = prepared.equivalentSource?.externalSource ?? original.source;
+  const originals = (from: PreparedDesignRequest, source: Original['source']) => [...from.sourceRefs.map(ref => ref.split('#', 1)[0]),
+    ...from.publicationSourceRefs ?? [], ...from.materialSources ?? [], ...from.publicationMaterialSources ?? [],
     ...(source?.materialization ? [source.materialization] : [])];
-  const originalPaths = [...new Set([...originals(original, references.identities.map(item => item.path)), ...(earlier ? originals(earlier) : [])])];
+  const originalPaths = [...new Set([...originals(signed, engineering), ...references.identities.map(item => item.path),
+    ...(earlier ? originals(earlier.prepared, earlier.source) : [])])];
   const targets = prepared.intake?.targets ?? [];
   const selected = prepared.intake?.policy.selected;
   if (selected === 'trivial' && prepared.intake?.design_intent?.design_only) throw new Error('原请求固定为特别简单，同时明确需要正式设计；须沿原请求澄清。');
@@ -777,7 +818,7 @@ function publicationBasis(input: DesignPublicationRequest, original: Original, w
     undesigned = true;
   }
   const kind = formal?.design.kind ?? (receipt ? 'sources' : 'trivial');
-  const sources = [...new Set([requestFile, ...originalPaths, ...(formal ? [relative(root, formal.blueprintPath), relative(root, formal.review)] : [])])];
+  const sources = [...new Set([relative(root, original.requestFile), requestFile, ...originalPaths, ...(formal ? [relative(root, formal.blueprintPath), relative(root, formal.review)] : [])])];
   const hashInput = (file: string): [string, string | null] => {
     const actual = realProjectPath(root, file, '本单成文输入');
     return [file, fs.existsSync(actual) && fs.statSync(actual).isFile() ? sha(fileData(actual)) : null];
@@ -796,23 +837,23 @@ function publicationBasis(input: DesignPublicationRequest, original: Original, w
     return !prepared.publicationSourceRefs?.includes(file) || !statesRequirement(words, commission, names);
   };
   if (kind === 'sources' && originalPaths.every(instruction)) throw new Error('没有可以用来核对现有成果的业务原件。请由用户指明需求文件、参考图或外部单，或明说成果应当是什么样，例如哪一处必须写成什么。只要求再核一次、同意修改或说明已经改好，都不能代替业务原件。');
-  const facts = kind === 'trivial' ? { targets: targets.map(hashInput) } : kind === 'sources' ? { subject_id: input.blueprintId, original_request: original.intent?.original_request } : undefined;
+  const facts = kind === 'trivial' ? { targets } : kind === 'sources' ? { subject_id: input.blueprintId, original_request: original.intent?.original_request } : undefined;
   const design = formal && { revision: formal.design.revision, sha256: formal.design.sha256.replace(/^sha256:/, ''), review_sha256: formal.design.review_sha256 };
   const basis: PublicationBasis = { kind, sha256: sha(stableStringify({ content, design, acceptance: formal?.acceptanceIds, facts })),
     ...(design ? { design } : {}), ...(formal?.acceptanceIds ? { acceptance_ids: formal.acceptanceIds } : {}) };
   const actualSources = [...new Set([...sources, ...(kind === 'trivial' ? targets : [])])];
-  const knownHashes = new Map([...content, ...facts?.targets ?? []]);
+  const knownHashes = new Map(content);
   const currentScopeItems = [...new Map([...prepared.currentScopeItems, ...earlier?.prepared.currentScopeItems ?? []].map(item => [item.item_id, item])).values()];
   // The request carrier also records authority and progress. It stays readable and write-protected, while its accepted
   // user words, originals, design and acceptance scope are the content that a finished check or review depends on.
-  const sourceIdentities = actualSources.filter(file => file !== requestFile).flatMap(file => {
+  const sourceIdentities = sources.filter(file => file !== requestFile && file !== relative(root, original.requestFile)).flatMap(file => {
     const hash = knownHashes.has(file) ? knownHashes.get(file) : hashInput(file)[1];
     return hash ? [{ path: file, sha256: hash }] : [];
   });
   // An approval or continuation without business content is not a publication source and must not reopen finished work.
-  const accepted = new Set((prepared.publicationSourceRefs ?? []).map(file => knownHashes.get(file)));
-  const userMessages = originalUsers(prepared).filter(user => !prepared.publicationSourceRefs || accepted.has(sha(user.text)));
-  return { basis, sources: actualSources, sourceIdentities, userMessages, targets, acceptanceIds: formal?.acceptanceIds, undesigned, currentScopeItems,
+  const accepted = new Set((signed.publicationSourceRefs ?? []).map(file => knownHashes.get(file)));
+  const userMessages = originalUsers(signed).filter(user => !signed.publicationSourceRefs || accepted.has(sha(user.text)));
+  return { basis, sourceRequestFile: requestFile, sources: actualSources, sourceIdentities, userMessages, targets, acceptanceIds: formal?.acceptanceIds, undesigned, currentScopeItems,
     sourceNotices: [...references.notices, ...(kind === 'sources' ? ['本单只核收现有成果，没有正式设计，也没有验收编号。依据是用户委托和所列业务原件，不足以核对时如实报缺，不推断、不补造。'] : []), ...(undesigned ? ['本单尚无可用的正式设计。按原请求和已核材料写初稿，未确认的范围在稿中写明。'] : [])] };
 }
 type PublicationCurrent = ReturnType<typeof publicationBasis> & { description?: CurrentPublicationDescription };
@@ -1100,7 +1141,7 @@ function currentPublicationDescription(input: DesignPublicationRequest, original
   const root = input.projectRoot;
   const reading = publicationReadingInputs(root, draft, state, current);
   const material = publicationDescriptionMaterial(root, knowledge, { project_root: root, plugin_id: knowledge.ability, subject_id: input.blueprintId,
-    request_file: relative(root, original.requestFile), output_root: relative(root, publicationOutputRoot(input, original, state)), user_messages: current.userMessages,
+    request_file: current.sourceRequestFile, output_root: relative(root, publicationOutputRoot(input, original, state)), user_messages: current.userMessages,
     document: draft.document, resources: draft.resources, editor_sources: draft.editor_sources, view_paths: reading.actualViews, sources: reading.sources,
     rule_refs: publicationRuleRefs(root, state), display_required: state.decision?.rule?.display_required === true });
   return material && { ...material, saved: state.description && material.matchesScope(state.description.scope_sha256) ? state.description : undefined };
@@ -1113,7 +1154,7 @@ function publicationReviewMaterial(input: DesignPublicationRequest, draft: Publi
   const engineering = publicationKnowledge(input);
   const { response, sources, supplementalViews, staleViews, views, actualViews } = publicationReadingInputs(root, draft, state, current);
   const knowledgePath = relative(root, knowledge.absPath!);
-  const sourcePaths = [...new Set([relative(root, original.requestFile), ...sources.map(file => file.path), ...supplementalViews])];
+  const sourcePaths = [...new Set([current.sourceRequestFile, ...sources.map(file => file.path), ...supplementalViews])];
   const projection = publicationReviewProjection(root, draft, { subjects: current.description?.saved?.subjects, displayRequired: state.decision?.rule?.display_required,
     ruleRefs: state.decision?.rule?.rule_refs, sources: [...sourcePaths, ...engineering?.rules ?? []].map(file => ({ path: file })), views: actualViews, knowledgePath });
   const scope_sha256 = sha(stableStringify({ basis: draft.basis, document: draft.document, resources: draft.resources, editor_sources: draft.editor_sources,
@@ -1174,7 +1215,7 @@ function currentPublicationValidation(input: DesignPublicationRequest, original:
   const rule_refs = publicationRuleRefs(root, state);
   const acceptance = publicationAcceptance(current);
   const material = publicationValidationMaterial(root, selected.binding, { project_root: root, plugin_id: plugin,
-    subject_id: input.blueprintId, request_file: relative(root, original.requestFile), basis: current.basis, rule_refs, sources: [...sources.values()], acceptance,
+    subject_id: input.blueprintId, request_file: current.sourceRequestFile, basis: current.basis, rule_refs, sources: [...sources.values()], acceptance,
     ...(acceptance.kind === 'from_sources' ? { current_scope_items: current.currentScopeItems } : {}) }, draft,
   { rule: rule && { plugin: rule.plugin, binding: rule.binding, version: rule.version, script_sha256: rule.script_sha256, rule_refs },
     response: response && { explanation: response.explanation, evidence: state.feedback?.response_evidence } });
@@ -1740,6 +1781,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           submittedResponse = undefined;
         }
         const authorization = archiveAuthority(intent);
+        const archiveCanWait = authorize === 'construction' && mode === 'archive' && !intent?.archive_before_construction;
         // 用户这次只问归档结果：核完原操作就交回，不派作者、不补审、不改稿。
         const resultOnly = !!intent && !preview && mode === 'local' && onlyAsksArchiveResult(intent.evidence.quote);
         if (input.signal?.aborted || input.deadline && !(Date.parse(input.deadline) > Date.now())) {
@@ -1773,11 +1815,11 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         const outputRoot = publicationOutputRoot(input, original, state);
         const requestFile = relative(root, original.requestFile);
         const { source } = original;
-        if (mode === 'archive' && (state.pending && !matchesArchiveTarget(state.pending, input, source)
+        if (!archiveCanWait && mode === 'archive' && (state.pending && !matchesArchiveTarget(state.pending, input, source)
           || state.success && !matchesArchiveTarget(state.success, input, source))) {
           return waiting(input, '本单归档目标与已记录的归档不同。', '沿新目标的真实取材与授权发起独立归档。', 'human');
         }
-        let lastReadback = mode === 'archive' && state.success ? readArchiveReceipt(root, state.success) : undefined;
+        let lastReadback = !archiveCanWait && mode === 'archive' && state.success ? readArchiveReceipt(root, state.success) : undefined;
 
         let reported: RemoteVersion | undefined;
         /** 本次回件是否已把原操作的实际后果逐件说清。 */
@@ -1852,7 +1894,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         };
 
         const earlier = state.pending ?? (resultOnly ? state.success : undefined);
-        if (mode === 'archive' && state.pending) {
+        if (!archiveCanWait && mode === 'archive' && state.pending) {
           const pending = state.pending;
           const carried = await runPending(pending, true);
           if (carried?.status !== 'waiting') continue;
@@ -1897,7 +1939,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             ['需要更新正式稿或继续归档时，请在原请求中说明。', checkedArchive.unlock_condition].filter(Boolean).join(' '), 'human'),
             ...(document ? { document } : {}), ...(checkedArchive.receipt ? { receipt: checkedArchive.receipt } : {}) };
         }
-        if (mode === 'archive' && state.success && !lastReadback) {
+        if (!archiveCanWait && mode === 'archive' && state.success && !lastReadback) {
           if (recoveredReceipt === state.success.receipt) return waiting(input, '上次恢复的归档读回原件在本次核对中再次缺失。', '恢复原回执并保留实际远端结果后继续。');
           recoveredReceipt = state.success.receipt;
           const recovered = await runPending(state.success, true);
@@ -2336,6 +2378,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             '由用户在原请求中要求继续归档，或明确施工不等归档。', 'human'), document: documentPath };
           return settled({ status: 'local', document: documentPath, ...checkedArchive });
         }
+        if (archiveCanWait) return settled({ status: 'local', document: documentPath });
         // 正式本地稿已成立，缺外写条件时照样交出稿件位置并保留归档义务。
         if (!selection.ready || !action || !authorization) return { ...waiting(input, selection.problem || '本单归档动作或当前明确授权不可用。',
           '正式本地稿已可使用。在宿主安装并启用本单提供方的归档绑定、取得有效授权后续办归档。'), document: documentPath };

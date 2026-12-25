@@ -23,7 +23,7 @@ import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
 import { parseUserDeadlineAt } from './goal-manifest';
 import { resolveDesignExtensionBindings } from './design-extension-action';
-import { acquireExternalDesignSource, checkDesignSourceTransport, currentSourceReferences, parseSourceInteraction, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource, type SourceInteractionInput } from './design-source-acquisition';
+import { acquireExternalDesignSource, checkDesignSourceTransport, currentSourceReferences, parseSourceInteraction, publicationIdentity, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource, type SourceInteractionInput } from './design-source-acquisition';
 import { publicationReferenceCandidates, type PublicationReferenceCandidate } from './publication-originals';
 
 /** Project original request obligations from the same acceptance and current product impact. */
@@ -215,6 +215,9 @@ export interface PreparedDesignRequest {
   originRequest?: string;
   userDeadlineAt?: string;
   externalSource?: ExternalDesignSource; materialSources?: string[]; formalRequirementItems?: string[];
+  engineeringIdentity?: string;
+  equivalentSource?: PreparedDesignRequest;
+  equivalentPublication?: PreparedDesignRequest;
   replacedSourceItems?: CurrentScopeItem[];
   intentOnly?: true;
   publicationSourceRefs?: string[];
@@ -597,7 +600,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
       requestFile: path.relative(root, requestFile), reportDir: path.relative(root, reportDir) }), publish);
   } else if (!previous) originGap = originGap ?? '原component-design request尚不存在';
   const items = [...verifiedExternal?.items ?? [], ...localItems];
-  return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])], publicationSourceRefs,
+  const prepared: PreparedDesignRequest = { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])], publicationSourceRefs,
     publicationReferenceCandidates: publicationReferenceCandidates(root, publicationUsers, intake),
     ...(externalSource?.publication_sources ? { publicationMaterialSources: externalSource.publication_sources.map(item => item.path) } : {}),
     ...(publicationMaterialGap ? { publicationMaterialGap } : {}),
@@ -605,8 +608,43 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     currentScopeItems: items, ...(originGap ? { originGap } : {}), ...(origin ? { originRequest: origin.reference } : {}),
     ...(userDeadlineAt ? { userDeadlineAt } : {}),
     ...(externalSource ? { externalSource } : {}),
-    ...(verifiedExternal ? { componentId: verifiedExternal.componentId, materialSources: verifiedExternal.materialSources, formalRequirementItems: verifiedExternal.formalItems,
+    ...(verifiedExternal ? { componentId: verifiedExternal.componentId, engineeringIdentity: verifiedExternal.engineeringIdentity,
+      materialSources: verifiedExternal.materialSources, formalRequirementItems: verifiedExternal.formalItems,
       replacedSourceItems: replacedMaterializationItems(externalContext, externalSource!) } : {}) };
+  if (origin?.manifest.successor_of && verifiedExternal && !originGap && intake) {
+    const { readInitialDesignSource } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
+    const { loadGoalRunManifestFromRun, isInitialDesignManifest } = require('./goal-manifest') as typeof import('./goal-manifest');
+    const previousRun = loadGoalRunManifestFromRun(root, origin.manifest.successor_of, { feature: options.blueprintId });
+    if (isInitialDesignManifest(previousRun) && previousRun.initial_design.request_file !== origin.manifest.initial_design.request_file) {
+      const prior = readInitialDesignSource(root, options.frameworkRoot, previousRun);
+      if (prior?.externalSource && !prior.originGap && prior.intake
+        && prior.externalSource.plugin_id === externalSource!.plugin_id && prior.externalSource.locator === externalSource!.locator
+        && prior.intake.user.text === intake.user.text) {
+        if (prior.engineeringIdentity === verifiedExternal.engineeringIdentity
+          && stableStringify(prior.intake.targets) === stableStringify(intake.targets)
+          && prior.intake.policy.selected === intake.policy.selected
+          && stableStringify(prior.publicationUsers?.map(user => user.text)) === stableStringify(prepared.publicationUsers?.map(user => user.text))) {
+          // Keep the already admitted scope and its actual addresses. The freshly
+          // verified batch still owns the successor's publication-only originals.
+          prepared.equivalentSource = prior.equivalentSource ?? prior;
+          prepared.currentScopeItems = prior.currentScopeItems;
+          prepared.sourceRefs = prior.sourceRefs;
+          prepared.materialSources = prior.materialSources;
+          const intent = intake.design_intent;
+          if (!prior.publicationMaterialGap && !publicationMaterialGap && intent?.publication !== 'archive'
+            && prior.intake.design_intent?.publication === intent?.publication
+            && prior.intake.design_intent?.review_required === intent?.review_required
+            && prior.intake.design_intent?.design_only === intent?.design_only
+            && publicationIdentity(prior.externalSource) === publicationIdentity(externalSource!)) {
+            prepared.equivalentPublication = prior.equivalentPublication ?? prior;
+          }
+        } else {
+          prepared.replacedSourceItems = prior.currentScopeItems;
+        }
+      }
+    }
+  }
+  return prepared;
 }
 
 function applyExternalJudgments(intake: RequestIntake, source: ExternalDesignSource, material?: ReturnType<typeof verifyExternalDesignSource>): RequestIntake {

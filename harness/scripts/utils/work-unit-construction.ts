@@ -117,6 +117,7 @@ interface ConstructionOptions {
   signal?: AbortSignal;
   history(): GoalRunEvent[];
   yieldAtBoundary?(): boolean;
+  publicationCurrent?(): boolean;
   emit(event: Record<string, unknown>): void;
   /** `session` resumes that provider session for a handback; absent starts a fresh one. */
   invoke(label: Label, prompt: string, material: Material, session?: string): Promise<DesignRepairInvokeOutcome>;
@@ -2113,6 +2114,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         ? '扩大授权或改用户承诺附 responsibility="authorization"，由原授权方处理。'
         : '本项确须原设计作者局部修订时附 responsibility="local_design" 和正式设计 design_ref；扩大授权附 responsibility="authorization"，由原授权方处理。'}判据与用户来源对不上时，可用 verify 选该编号并在 verify_reason 写原始来源和你的读法。用 cannot_continue 申报时，在 attempted 填该承诺的 source_ref 或原用户裁决的项目相对路径#位置，在 reason 写你的读法。对某条通读缺陷有据不同意时不改，在 cannot_continue 写 {"defect":通读缺陷序号,"reason":"不改的原因","evidence":["可复核事实的原件位置"]}，由独立方按原关闭条件和你的事实复核。`,
     ].join('\n\n');
+    if (input.publicationCurrent && !input.publicationCurrent()) return {
+      ...pause('当前正式设计或成文依据已变化，先回原请求核对同版成果。'), publicationDesignNeeded: true,
+    };
     const result = await input.invoke(CONSTRUCTION_AUTHOR, prompt, material, publication || selfCheckHandback || ownerRequest || !ownerHasCurrentSources ? lastAuthor?.session : undefined);
     if (result.handoff) return { status: 'handoff', detail: selfCheckHandback ? '已保存正式自查原件和原作者请求。' : '已保存本工作单元的原生作者请求和独立反馈。' };
     if (!result.ok) return pause(result.detail);

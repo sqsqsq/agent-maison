@@ -989,6 +989,8 @@ export interface ExtensionBinding {
   summary?: string;
   /** author 声明的成果入口，相对本单输出根，格式由提供方决定。 */
   document?: string;
+  /** 已要求正式交付时，默认先完成本地签收再施工。 */
+  publicationBeforeConstruction?: true;
   /** author 声明的写入范围与成果用途，相对本单输出根。 */
   writePaths?: ExtensionPublicationWritePath[];
   /** author 可选的只读解析脚本及其依赖，相对包根。 */

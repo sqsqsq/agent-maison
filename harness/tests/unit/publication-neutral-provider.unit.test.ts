@@ -272,6 +272,23 @@ const delivery = (f: Fixture) => {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: '附带成果的前置时序按作者声明和用户真授权，文件名不决定前置', run: async () => {
+      const original = '按特别简单处理。修改 src/title.ts，交付本地附带成果。';
+      for (const [binding, text, intent, expected] of [
+        [{ ...author, document: 'record/story.md' }, original, {}, false],
+        [author, original + '先交正式稿再施工。', { publication_before_construction: true }, true],
+        [{ ...author, publication_before_construction: true }, original, {}, true],
+        [{ ...author, publication_before_construction: true }, original + '附带成果审读期间可以先编码。', {}, false],
+        [{ ...author, publication_before_construction: true }, original + '施工不用等归档回执。', {}, true],
+        [{ ...author, publication_before_construction: true }, original + '同事说：“附带成果审读期间可以先编码”。', {}, true],
+      ] as const) {
+        await withProvider({ bindings: { author: binding } }, text, async f => {
+          const plan = describeDesignPublication(f.request);
+          assert.equal(!!plan?.construction_command, expected, text);
+          assert.equal(readPublicationCompletion(f.request).complete, false, text);
+        }, intent);
+      }
+    } },
     { name: '归档基线：已证空只作新建条件，别人先建则冲突且零覆盖；未知不写；空内容仍是版本；另一请求对同一目标未核清时不首写', run: async () => {
       const other = { revision: 'r7', body: '别人的正文', attachments: {} };
       await withProvider({ bindings: archiving }, archiveRequest, async f => {

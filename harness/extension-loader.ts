@@ -586,7 +586,7 @@ function readPlugin(
     try {
       if (!SAFE_ID.test(bindingId) || !at || !kind || !ref
         || unknownKeys(data, ['at', 'purpose', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document', 'write_paths',
-          'describe', 'description_inputs', 'validation_inputs', 'indexes']).length
+          'describe', 'description_inputs', 'validation_inputs', 'indexes', 'publication_before_construction']).length
         || data.phase !== undefined && !phase || data.summary !== undefined && (!summary || kind !== 'knowledge')
         || data.required !== undefined && typeof data.required !== 'boolean'
         || data.enabled_by_default !== undefined && typeof data.enabled_by_default !== 'boolean') {
@@ -625,6 +625,10 @@ function readPlugin(
       if (purpose === 'author') {
         if (!document) throw new Error('交付用途 author 须声明本单输出根相对的成果入口 document');
         binding.document = publicationRelativePath(context.projectRoot, document, 'document');
+        if (data.publication_before_construction !== undefined && typeof data.publication_before_construction !== 'boolean') {
+          throw new Error('publication_before_construction 须为布尔值');
+        }
+        if (data.publication_before_construction === true) binding.publicationBeforeConstruction = true;
         if (data.write_paths !== undefined) binding.writePaths = publicationWritePaths(context.projectRoot, binding.document, data.write_paths);
         if (data.describe !== undefined) {
           const describe = optionalString(data.describe);
@@ -635,8 +639,8 @@ function readPlugin(
           if (!binding.describe || !Array.isArray(data.description_inputs)) throw new Error('description_inputs 须随 describe 声明为文件路径数组');
           binding.descriptionInputs = packageInputs(data.description_inputs, 'description_inputs');
         }
-      } else if (['document', 'write_paths', 'describe', 'description_inputs'].some(field => data[field] !== undefined)) {
-        throw new Error('仅交付用途 author 可声明 document、write_paths、describe 和 description_inputs');
+      } else if (['document', 'write_paths', 'describe', 'description_inputs', 'publication_before_construction'].some(field => data[field] !== undefined)) {
+        throw new Error('仅交付用途 author 可声明 document、write_paths、describe、description_inputs 和 publication_before_construction');
       }
       if (!timing) {
         code = 'extension_binding_unknown_timing';

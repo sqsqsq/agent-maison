@@ -81,7 +81,7 @@ contribution_timings:
     resources: [knowledge_file, skill]
   - id: request.delivery@1
     scope: project
-    description: 原请求已受理，办理本单附带成果时按绑定声明的 purpose 选用资源，本身不触发执行。
+    description: 原请求已受理，办理本单附带成果时按绑定声明的 purpose 选用资源。作者可声明本单必需的成果默认在施工前完成本地签收，是否必交仍由原请求和采用的规则决定。
     consumers:
       knowledge_file: author 交本单受限作者，review 交本单独立读者
       hook_script: rule 判断本单是否须交付成果，tool 由受限作者按需调用，check 在收件后检查当前成果，external_write 仅在本单外写获准时执行

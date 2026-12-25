@@ -63,7 +63,7 @@ npx ts-node scripts/extension.ts <操作及其参数> --project-root "<宿主工
 - `usage` 只写人读操作说明，不参与 artifact 类型判断；只有产物实际 `artifact` 被识别并通过既有 validator，inspect 才显示 M7 consumer/evidenced。
 - 调用 action 前由当前 agent 检查 `tool` 是否可见，并把本轮结果通过 inspect 的 `--tool-visible <action-id>` / `--tool-missing <action-id>` 参数展示；该值不落盘，数据源固定标为 `agent_self_report`。
 - `requirement-source-materialization@1` 与 `blueprint-review-feedback@1` 必须复用 `check:component-blueprint --materialization/--feedback`。Maison 的设计评审投影按 canonical 确定性生成，不由插件生成。
-- 附带成果由原请求统一办理：是否必交由前门读取规则决定，正式资源取自已采纳的 `write_paths` 和实际文件，独立审读由没有参与写作的只读方完成。作者回报、工具成功和安装插件都不授予外写权。`external_write` 只接收已经签收、已获本单授权的成果和附件，并核对远端基线。
+- 附带成果由原请求统一办理：是否必交由前门读取规则决定，施工前评审材料的 `author` 可声明 `publication_before_construction: true`，本单确需正式交付时先完成本地签收。正式资源取自已采纳的 `write_paths` 和实际文件，独立审读由没有参与写作的只读方完成。作者回报、工具成功和安装插件都不授予外写权。`external_write` 只接收已经签收、已获本单授权的成果和附件，并核对远端基线。
 - 取材 action 分开返回正式需求物化、工程用的 `material_sources` 和只供附带成果查阅的 `publication_sources`。原件写入本单取材批次，框架核对路径和字节摘要，脚本不得自报其他位置，也不得把工程正式材料改成仅供成果使用。[取材用途与换版](../../../docs/evolution/extension-protocol-v1.md#取材用途成果依据及换版)
 - 项目入口、设计前及相关工程 phase 动笔的 `kind: knowledge` 文件可供授权内作者与现有工程独立核验共同查阅。提供方应把公共工程事实、术语和已采纳规则，与作者操作步骤、附带成果的写作说明及私密材料分开。实际启停、有效时点、版本和原件可用性由 loader 核定，独立方自行判断适用性；知识本身不产生用户承诺，动作及工具声明不获得独立执行权。[工程共享知识及当前性](../../../docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识)
 - 正式检查针对当前成果、适用范围和现行规则依赖返回结果。`status:success` 只表示脚本执行了，是否合格看 `validation`。没有正式编号、没有适用规则和缺少依据分别处理。检查合格不代替独立审读，也不代替外写授权。[正式检查契约](../../../docs/evolution/extension-protocol-v1.md#收件纠错与正式检查)

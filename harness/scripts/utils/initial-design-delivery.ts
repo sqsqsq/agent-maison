@@ -506,17 +506,24 @@ export function initialRequestWriteTargets(projectRoot: string, frameworkRoot: s
 }
 
 /** A path name or old closure cannot establish coverage of a different frozen request. */
-function requestDesignRepair(projectRoot: string, manifest: InitialDesignGoalManifest): InitialDesignObservation['designRepair'] | undefined {
+function requestDesignRepair(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest,
+  current?: PreparedDesignRequest): InitialDesignObservation['designRepair'] | undefined {
   if (!manifest.successor_of) return;
   const source = loadGoalRunManifestFromRun(projectRoot, manifest.successor_of, { feature: manifest.feature });
-  if (isRepeatedRequirement(source.requirement, manifest.requirement ?? '')) return;
+  const prior = isInitialDesignManifest(source) && current?.externalSource
+    ? readInitialDesignSource(projectRoot, frameworkRoot, source) : undefined;
+  const changed = current?.externalSource && (!prior?.engineeringIdentity
+    || prior.externalSource?.plugin_id !== current.externalSource.plugin_id
+    || prior.externalSource?.locator !== current.externalSource.locator
+    || prior.engineeringIdentity !== current.engineeringIdentity);
+  if (!changed && isRepeatedRequirement(source.requirement, manifest.requirement ?? '')) return;
   if (!enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length) {
     let existing: BlueprintRecord | undefined;
     try { existing = loadCanonicalBlueprint(projectRoot, manifest.feature).blueprint; }
     catch (error) { if (!(error instanceof ComponentBlueprintResolutionError)) throw error; }
     if (asRecord(asRecord(existing?.review_summary)?.admission)?.status !== 'pass') return;
   }
-  const code = `requirement_increment:${createHash('sha256').update(manifest.requirement ?? '').digest('hex')}`;
+  const code = `requirement_increment:${createHash('sha256').update(manifest.requirement ?? '').update(current?.engineeringIdentity ?? '').digest('hex')}`;
   const events = loadEventsJsonlStrict(path.resolve(projectRoot, manifest.report_dir, 'events.jsonl')).events;
   const published = events.some(event => event.type === 'design_authority_repair' && 'stage' in event && event.stage === 'published'
     && 'checks' in event && asRecords(event.checks).some(check => check.check === 'initial-design:requirement'
@@ -524,7 +531,8 @@ function requestDesignRepair(projectRoot: string, manifest: InitialDesignGoalMan
   if (published) return;
   return { feature: manifest.feature, brief: { class: 'B2', items: [{ class: 'B2', check: 'initial-design:requirement', codes: [code],
     artifacts: [path.relative(projectRoot, componentBlueprintPath(projectRoot, manifest.feature))],
-    basis: `原请求=${source.requirement}\n本次合并后的完整请求=${manifest.requirement}\n需求来源=${(manifest.requirement_source_files ?? []).join('、')}`,
+    basis: `原请求=${source.requirement}\n本次合并后的完整请求=${manifest.requirement}\n需求来源=${(manifest.requirement_source_files ?? []).join('、')}`
+      + (changed && current.externalSource ? `\n外部单 ${current.externalSource.locator} 的正式来源或工程辅助材料已变化。核对新旧原件及设计影响。\n原件=${[...prior?.sourceRefs ?? [], ...prior?.materialSources ?? []].join('、')}\n当前=${[...current.sourceRefs, ...current.materialSources ?? []].join('、')}` : ''),
     needs: ['逐项将新增或更正的实质内容纳入当前交付切片、稳定义务与设计，交回同版设计并由原验收按具体义务核实；仅附加来源路径或沿用旧P3结论不足以完成本次请求。已有成功CU原件保持封卷，新增工作经原consumer提出真实新CU。'] }] } };
 }
 
@@ -742,7 +750,7 @@ function readInitialDesignDeliveryFromRead(input: InitialDesignDeliveryReadInput
   }
   if (!fs.existsSync(blueprintPath)) return { ...base, kind: 'author', issues: ['尚无蓝图，按原始需求与真实工程事实完成当前交付切片。'] };
   try {
-    const designRepair = runAvailable ? requestDesignRepair(input.projectRoot, input.manifest) : undefined;
+    const designRepair = runAvailable ? requestDesignRepair(input.projectRoot, frameworkRoot, input.manifest, external) : undefined;
     if (designRepair) return { ...base, kind: 'author', designRepair, issues: designRepair.brief.items.map(item => item.basis) };
     const loaded = loadCanonicalBlueprint(input.projectRoot, input.manifest.feature);
     const blueprint = loaded.blueprint;
@@ -1328,9 +1336,30 @@ function initialDesignComparisonProblem(input: InitialDesignCompletionInput): Cu
     ? [factProblem('missing_evidence', 'component-design', '当前工程知识依据尚未取得有效的独立设计对照。')] : [];
 }
 
+/** Re-read a predecessor's engineering evidence against the successor's current
+ * original request. Only material-equivalent successors can reuse this evidence. */
+export function readEquivalentEngineeringCompletion(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest): WorkUnitCompletion | undefined {
+  if (!manifest.successor_of || enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length) return;
+  const prepared = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
+  if (!prepared?.equivalentSource) return;
+  const runs = readOriginalDeliveryRuns(projectRoot, manifest);
+  if (runs[0]?.events.some(event => event.type === 'work_unit_start')) return;
+  for (const run of runs.slice(1)) {
+    if (!isInitialDesignManifest(run.manifest) || stableStringify(run.manifest.initial_design.requested_phases)
+      !== stableStringify(manifest.initial_design.requested_phases)) continue;
+    const prior = readInitialDesignSource(projectRoot, frameworkRoot, run.manifest);
+    if (prior?.originGap || prior?.engineeringIdentity !== prepared.engineeringIdentity || prior?.intake?.user.text !== prepared.intake?.user.text) break;
+    const current = readWorkUnitCompletion(projectRoot, manifest.feature, run.manifest.run_id);
+    if (current?.completionEligible) return current;
+  }
+}
+
 export function readInitialDesignCompletionDisposition(input: InitialDesignCompletionInput): CurrentDisposition {
   const writes = [...initialDesignWriteProblems(input.projectRoot, input.manifest), ...initialDesignComparisonProblem(input)];
-  return initialDesignDispositionFromRead(input, writes, input.currentCompletion ?? readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id));
+  const current = input.currentCompletion?.runId === input.manifest.run_id ? input.currentCompletion
+    : readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id)
+      ?? readEquivalentEngineeringCompletion(input.projectRoot, input.frameworkRoot, input.manifest);
+  return initialDesignDispositionFromRead(input, writes, current);
 }
 
 function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, writes: CurrentDispositionProblem[],
@@ -1398,8 +1427,9 @@ function projectOriginalRequest(input: ProjectionInput): InitialDesignDeliveryPr
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
   // Derive the authoritative engineering facts first. Reuse its current readiness only for this progress projection.
   let projectedReadySet: ChangeUnitReadySet | undefined;
-  const current = designOnly ? undefined : input.currentCompletion ?? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined, undefined, undefined,
-    readySet => { projectedReadySet = readySet; });
+  const current = designOnly ? undefined : (input.currentCompletion?.runId === manifest.run_id ? input.currentCompletion : undefined)
+    ?? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined, undefined, undefined,
+      readySet => { projectedReadySet = readySet; }) ?? readEquivalentEngineeringCompletion(projectRoot, input.frameworkRoot, manifest);
   const observed = readInitialDesignDeliveryFromRead({ projectRoot, frameworkRoot: input.frameworkRoot, manifest }, projectedReadySet);
   const comparisonProblems = initialDesignComparisonProblem({ ...input, manifest, observation: observed });
   const writeProblems = [...initialDesignWriteProblems(projectRoot, manifest), ...comparisonProblems];

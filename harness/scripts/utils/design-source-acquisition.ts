@@ -369,6 +369,13 @@ export function verifyExternalPublicationSources(context: SourceContext, source:
   return actual;
 }
 
+export function publicationIdentity(source: ExternalDesignSource) {
+  if (!source.publication_sources?.length) return '[]';
+  const batch = path.posix.dirname(source.publication_batch?.path ?? source.materialization!);
+  return stableStringify((source.publication_sources ?? []).map(item =>
+    [path.posix.relative(batch, item.path), item.sha256]).sort());
+}
+
 export async function acquireExternalDesignSource(context: SourceContext & { intake?: RequestIntake }, input: {
   retained?: ExternalDesignSource; deadline?: string; signal?: AbortSignal;
   refreshPublication?: boolean;

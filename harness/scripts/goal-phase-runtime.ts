@@ -48,11 +48,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { randomUUID } from 'crypto';
-import { type DeliveryEndpoint,findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,unresolvedDesignCorrectionFeedback,initialDesignComparisonFeedbackDelivered,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
+import { type DeliveryEndpoint,findInitialDesignRun,initialDesignVerificationOnly,assertOriginalDeliveryEndpoint,assertExistingCompactRequestBlueprint,assertNewCompactRequestBlueprint,prepareInitialDesignRun,readInitialDesignDelivery,readInitialDesignCompletionDisposition,readEquivalentEngineeringCompletion,readInitialDesignWriteEvents,resolveInitialDesignWriteRecovery,projectInitialDesignDelivery,readDeliveredInitialDesign,independentCallFailure,writeInitialDesignGoalReport,initialDesignAuthorInstruction,initialDesignInvocationLabel,validateInitialDesignInvocation,prepareInitialDesignDraft,initialDesignRequestOptions,readInitialDesignRequest,readInitialDesignSource,initialRequestTestWrites,initialRequestWriteTargets,initialDesignCandidateRejection,initialDesignRevisionBound,unresolvedDesignCorrectionFeedback,initialDesignComparisonFeedbackDelivered,type InitialDesignObservation,type InitialDesignDeliveryProjection } from './utils/initial-design-delivery';
 import { compactPublicationBound,DESIGN_PUBLICATION_AUTHOR,DESIGN_PUBLICATION_VERIFIER,deliverDesignPublication,describeDesignPublication,prepareDesignPublication,publicationPrecedesConstruction,publicationInvocationGuard,publicationInvocationMatches,reusablePublicationHandback,readPublicationCompletion,readPublicationFeedback,submitPublicationResponse,type DesignPublicationResult,type PublicationExecutor,type PublicationFeedback,type PublicationResponse } from './utils/design-publication';
 import {
 currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOriginalDeliveryRuns,originalDeliveryForManifest,resolveOriginalDeliveryExecution,
-type DeliveryExternalWait
 } from './utils/delivery-origin';
 import { writeCanonicalComponentClosure } from './check-component-closure';
 import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
@@ -998,6 +997,14 @@ function constructionApprovalWait(projectRoot: string, feature: string, plan: { 
     ...(publication?.status === 'waiting' ? [`成果另有待续办项：${publication.reason} ${publication.unlock_condition}${publication.next_command ? '\n' + publication.next_command : ''}`] : []),
     `待批范围：${feature} 的本单施工${plan.publication_waits_for_approval ? '，成文另行批准' : ''}。`,
     '批准条件：待有权人明确批准本单施工后，沿原请求受理该用户消息，显式设置 construction_waits_for_approval:false，再接回原 Goal。'].join('\n');
+}
+
+function childWaitForDeferredPublication(end: GoalRunEvent | undefined): end is GoalRunEvent & {
+  ts: string; halt_reason: 'executor_waiting' | 'no_progress_guard'; run_wait_kind: 'human' | 'external';
+} {
+  return end?.status === 'HALTED' && typeof end.ts === 'string'
+    && (end.halt_reason === 'executor_waiting' || end.halt_reason === 'no_progress_guard')
+    && (end.run_wait_kind === 'human' || end.run_wait_kind === 'external');
 }
 
 function isPublicationPhase(phase: unknown): boolean {
@@ -2642,7 +2649,7 @@ export class GoalPhaseRuntime {
     if (existing && !supersede.length && !argv['dry-run']) {
       return this.runInitialDesign(originalDeliveryForManifest(projectRoot, existing) ?? existing, projectRoot, frameworkRoot, argv);
     }
-    const externalRequest = argv['dry-run'] ? undefined : await prepareDesignDeliverySource({ projectRoot, frameworkRoot, feature, ...request,
+    const externalRequest = argv['dry-run'] ? undefined : await prepareDesignDeliverySource({ projectRoot, frameworkRoot, feature, ...request, supersede,
       signal: options.executionControls?.signal });
     if (externalRequest?.originRequest && !supersede.length) {
       const linked = readDesignGoalOrigin(projectRoot, externalRequest.originRequest).manifest;
@@ -3331,13 +3338,15 @@ ${handback}` : instruction,
         }
         // 施工批准、先交稿和先归档是三个独立前置；只有准备派发施工时才核，成文与独审按各自授权先行。
         const awaitsApproval = !designOnly && !initialDesignVerificationOnly(manifest) && (publicationPlan?.construction_waits_for_approval || publicationPlan?.preview_only) === true;
-        const orderedPublication = !designOnly && (publicationPlan?.publication_before_construction || publicationPlan?.archive_before_construction) === true;
+        const orderedPublication = !designOnly && !initialDesignVerificationOnly(manifest) && !!publicationPlan?.construction_command;
         const constructionStarted = (awaitsApproval || orderedPublication)
           && readOriginalDeliveryRuns(projectRoot, manifest).some(run => run.events.some(event => event.type === 'work_unit_start'));
         const publicationPrecedes = orderedPublication && publicationPrecedesConstruction(publicationRequest, publicationPlan!, constructionStarted);
         const readyToClose = observed.kind === 'construction' && (awaitsApproval || publicationPrecedes) && (observed.progression
           ? observed.progression.action === 'ready_for_component_closure'
           : readInitialDesignCompletionDisposition({ projectRoot, frameworkRoot, manifest, observation: observed }).completionEligible);
+        const publicationMayWait = publicationPlan?.construction_independent_of_publication === true && !awaitsApproval
+          && !publicationPlan.archive_before_construction && !publicationPlan.publication_before_construction;
         // The native return is recorded immediately, but publication readiness is decided only after the coordinator persists its handback.
         const publicationEmit = (event: Record<string, unknown>) => {
           if (isPublicationPhase(event.phase) && (event.type === 'agent_invoke_end' || event.type === 'agent_process_settled')) appendDesignEvent(event);
@@ -3389,7 +3398,7 @@ ${handback}` : instruction,
             instruction, guard, publicationEmit, true, current?.request.context.phase === label ? this.acceptedSessionInvokeId : undefined, label, previousProviderSession, signal);
           return withReport(outcome);
         };
-        const runPublication = async (stage: 'construction' | 'closeout' | 'direct'): Promise<number | DesignPublicationResult | undefined> => {
+        const runPublication = async (stage: 'construction' | 'closeout' | 'direct', reportWaiting = true): Promise<number | DesignPublicationResult> => {
           assertFencedOwner(runDir, token!, 'design_publication');
             const cancellation = new AbortController();
             const signal = publicationRequest.signal ? AbortSignal.any([publicationRequest.signal, cancellation.signal]) : cancellation.signal;
@@ -3413,6 +3422,7 @@ ${handback}` : instruction,
                   ? goalHarnessCommand(frameworkRoot, 'goal-mode-entry.ts', [...roots, '--run-id', manifest.run_id, '--adapter', manifest.adapter ?? 'generic', '--run-mode', 'attended', '--next'])
                   : goalHarnessCommand(frameworkRoot, 'goal-runner.ts', [...roots, '--resume', manifest.run_id, '--detach']);
               }
+              if (!reportWaiting) return publication;
               const stopped = signal.aborted || !!manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now()
                 || publication.reason?.startsWith('no_progress_guard:');
               // 本地稿已经可交时，渠道等待只留在归档义务上；另等施工批准时一并交回，不让一个等待盖住另一个。
@@ -3423,7 +3433,7 @@ ${handback}` : instruction,
                 return publication;
               }
               return conclude(publication.reason?.startsWith('no_progress_guard:') ? 'no_progress_guard' : 'executor_waiting',
-                `${stage === 'closeout' ? '设计和已完成的施工保留，归档项待续办。' : '正式设计保留，待交付条件满足后继续原请求。'} ${publication.reason} ${publication.unlock_condition}`
+                `${stage === 'closeout' ? '设计和已完成的施工保留，附带成果待续办。' : '待交付条件满足后继续原请求。'} ${publication.reason} ${publication.unlock_condition}`
                   + (publication.next_command ? '\n' + publication.next_command : ''),
                 { run_disposition: 'WAITING', run_wait_kind: publication.wait_kind, publication });
             }
@@ -3440,6 +3450,24 @@ ${handback}` : instruction,
             return publication;
         };
         let heldPublication: DesignPublicationResult | undefined;
+        const owesPublication = publicationPlan && (publicationPlan.mode !== 'none' || publicationPlan.reason);
+        const receivedPublication = current && isPublicationPhase(current.request.context.phase);
+        const deferredPublication = publicationMayWait && owesPublication && !restoration.size && !initialDesignVerificationOnly(manifest)
+          && (receivedPublication || !readPublicationCompletion(publicationRequest).complete)
+          && !publicationRequest.signal?.aborted && !(manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now());
+        const resumedPublication = deferredPublication && receivedPublication && observed.kind === 'construction'
+          ? await runPublication('closeout', false) : undefined;
+        if (typeof resumedPublication === 'number') return resumedPublication;
+        const finishPublicationAtWait = deferredPublication ? async (reason: string, detail: string, disposition: Record<string, unknown>) => {
+          if (publicationRequest.signal?.aborted || manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now()) {
+            return conclude(reason, detail, disposition);
+          }
+          const publication = resumedPublication ?? await runPublication('closeout', false);
+          if (typeof publication === 'number') return publication;
+          const publicationWait = publication.status === 'waiting' || publication.status === 'needs_owner';
+          return conclude(reason, publicationWait ? [detail, publication.reason, publication.unlock_condition, publication.next_command].filter(Boolean).join('\n') : detail,
+            { ...disposition, publication });
+        } : undefined;
         const publicationFeedback = !restoration.size ? readPublicationFeedback(publicationRequest, { includeAnswered: true }) : undefined;
         const ownerAnswered = !!publicationFeedback?.response && !publicationFeedback.response_pending_owner;
         const beforeConstruction = !!publicationFeedback && (awaitsApproval || publicationPrecedes) && !constructionStarted;
@@ -3460,13 +3488,13 @@ ${handback}` : instruction,
           }
           continue currentDesignWork;
         }
-        if (!publicationEngineering && !restoration.size && publicationPlan && (observed.kind === 'construction' || observed.kind === 'decompose' && designOnly)) {
+        if (!publicationEngineering && !restoration.size && publicationPlan && !initialDesignVerificationOnly(manifest) && (observed.kind === 'construction' || observed.kind === 'decompose' && designOnly)) {
           if (observed.request?.frame === 'trivial' && designOnly) return conclude('execution_scope_unresolved',
             '原请求固定为特别简单，同时明确要求正式设计。请在原请求确认适用正式设计或撤回正式设计要求。',
             { run_disposition: 'WAITING', run_wait_kind: 'human' });
           // 工程已具备收尾条件时由收尾统一交付，不再当作开工前置重做一次。
-          const publishBefore = !readyToClose && publicationPlan.mode !== 'none'
-            && (publicationPrecedes || awaitsApproval && !publicationPlan.publication_waits_for_approval);
+          const publishBefore = !readyToClose && (publicationPrecedes
+            || publicationPlan.mode !== 'none' && awaitsApproval && !publicationPlan.publication_waits_for_approval);
           if (designOnly || publishBefore) {
             if (observed.request?.frame === 'small' && !compactPublicationBound(publicationRequest)) {
               observed = { ...observed, kind: 'author', request: { ...observed.request, implementation: false },
@@ -3490,7 +3518,9 @@ ${handback}` : instruction,
         if (observed.kind === 'construction') {
           if (observed.request) {
             const result = await this.continueRequestConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude, complete,
-              closeoutPublication(publicationPlan, () => runPublication('closeout')));
+              closeoutPublication(publicationPlan, () => runPublication('closeout')),
+              orderedPublication && !publicationEngineering ? () => !publicationPrecedesConstruction(publicationRequest, publicationPlan!, constructionStarted) : undefined,
+              finishPublicationAtWait);
             if (typeof result === 'number') {
               if (result === 3) preserveOwner = rootAwaitsItsReport();
               return result;
@@ -3498,6 +3528,21 @@ ${handback}` : instruction,
             // Re-enter the normal design loop, including write recovery, before issuing the repair.
             continue currentDesignWork;
           } else {
+            if (finishPublicationAtWait) {
+              const owned = readWorkUnitOwnedRuns(projectRoot, manifest);
+              const previous = history().filter(event => event.type === 'run_end').at(-1);
+              const pending = readOriginalDeliveryRuns(projectRoot, manifest).flatMap(run => {
+                if (owned.get(run.manifest.feature) !== run.manifest.run_id) return [];
+                const wait = resolveEffectiveRunEnd(run.events);
+                return childWaitForDeferredPublication(wait) && (!asRecord(previous)?.publication || wait.ts > (previous?.ts ?? '')) ? [wait] : [];
+              }).sort((a, b) => String(b.ts).localeCompare(String(a.ts)))[0];
+              if (pending) {
+                const end = asRecord(pending);
+                const detail = end?.error;
+                return await finishPublicationAtWait(pending.halt_reason, typeof detail === 'string' ? detail : '当前 CU 工程核验尚缺证据。',
+                  { run_disposition: 'WAITING', run_wait_kind: pending.run_wait_kind, ...(end?.recovery ? { recovery: end.recovery } : {}) });
+              }
+            }
             const action = observed.progression?.action;
             if (!restoration.size && automaticDesignRepair && (action === 'blocked' || action === 'ready_for_component_closure')) {
               const comparison = readIndependentDesignComparison(projectRoot, manifest);
@@ -3523,8 +3568,9 @@ ${handback}` : instruction,
             }
             const next = await this.continueInitialDesignConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude, complete, () => {
               if (token) { releaseRunOwner(runDir, token); token = undefined; }
-            }, () => { releaseLock(lockPath, lock.ownerId); }, undefined,
-            closeoutPublication(publicationPlan, () => runPublication('closeout')), publicationFeedback && publicationTarget ? { feedback: publicationFeedback, feature: publicationTarget } : undefined);
+            }, () => { releaseLock(lockPath, lock.ownerId); }, !!finishPublicationAtWait,
+            closeoutPublication(publicationPlan, () => runPublication('closeout')), publicationFeedback && publicationTarget ? { feedback: publicationFeedback, feature: publicationTarget } : undefined,
+            finishPublicationAtWait);
             if (typeof next === 'number') {
               if (next === 3) preserveOwner = rootAwaitsItsReport();
               return next;
@@ -4374,7 +4420,7 @@ ${handback}` : instruction,
 
   async constructWorkUnit(manifest: GoalRunManifest, projectRoot: string, frameworkRoot: string, token: RunFenceToken,
     emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter = this.retry?.at,
-    publicationContext?: { feedback: PublicationFeedback; response?: PublicationResponse }) {
+    publicationContext?: { feedback: PublicationFeedback; response?: PublicationResponse }, publicationCurrent?: () => boolean) {
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     const history = () => loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
     const original = originalDeliveryForManifest(projectRoot, manifest) ?? (isInitialDesignManifest(manifest) ? manifest : undefined);
@@ -4653,6 +4699,7 @@ ${handback}` : instruction,
         ? `按原始需求改交付所需页面、路由、资源、测试和工程配置。可先从工程位置 ${writeTargets.join('、') || '当前工程'} 调查，按实际需要跨层修正。用户排除位置 ${userPaths.excluded.join('、') || '无'}；原始来源、框架、权限配置与正式记录受保护。`
         : `当前授权范围 ${writeTargets.join('、')}。${testWrites.length ? `本请求的单测可写 ${testWrites.map(item => item.match === 'prefix' ? `${item.path}/ 下的文件` : item.path).join('、')}。` : ''}原始来源、用户排除路径、权限配置和正式记录受保护。`,
         ...(derivedWrites.length ? ['可在原授权内修改蓝图和 CU 的派生文字。八章稿沿现有投影从蓝图再生。文稿变动只作记录。按原授权和独立判据交付产品，CU 文稿不扩大写权。'] : []),
+        ...(publicationCurrent && derivedWrites.length ? ['本单需要施工前交付正式成果。若需修改正式设计，先交回修订，待同版对照和签收后再继续受影响的业务编码。'] : []),
         ...(managedExecutionOnly ? ['本请求只通过受管能力执行命令。当前会话不提供普通终端或即席命令。'] : []),
         ...(hasDeviceCheck ? ['应用安装、设备 UT 和应用级真机检查各按原授权的对象和操作范围执行。设备就绪和策略内恢复由受管入口处理。检查失败不授予设备维护权限。'] : []),
         ...(authorUtCommand ? [authorUtCommand] : []),
@@ -4662,7 +4709,7 @@ ${handback}` : instruction,
       allowAuthor: !verifyOnly && (released || !!writeTargets.length), allowRepair: repairAuthorized && (released || !!writeTargets.length), verifyOnly: verifyOnly && !combination, direct, combination,
       ...(publicationFeedback ? { publicationFeedback, publicationResponse: publicationContext?.response
         ?? (!publicationFeedback.response_pending_owner ? publicationFeedback.response : undefined) } : {}),
-      managedExecutionOnly,
+      managedExecutionOnly, publicationCurrent,
       authorityBasis, designRefs, retryAfter, canTest, ownsDerivedDesign: !unit, deviceStepGuide, testTargetsFixed: fixedTestSelection,
       testTargets: namedTests,
       requestedTools: requiredTools, verifierKnowledgeBasePhases, allowedTools, ...(unavailableUt ? { unavailableTools: { ut: unavailableUt } } : {}),
@@ -4797,8 +4844,12 @@ ${handback}` : instruction,
     argv: minimist.ParsedArgs, observation: InitialDesignObservation, token: RunFenceToken,
     emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number, complete: DeliveryFinish,
-    finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>): Promise<number | InitialDesignObservation> {
-    const result = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation)
+    finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>, publicationCurrent?: () => boolean,
+    finishPublicationAtWait?: (reason: string, detail: string, disposition: Record<string, unknown>) => Promise<number>): Promise<number | InitialDesignObservation> {
+    const reusable = manifest.successor_of && !readPublicationFeedback(initialDesignRequestOptions(projectRoot, frameworkRoot, manifest), { includeAnswered: true })
+      && readEquivalentEngineeringCompletion(projectRoot, frameworkRoot, manifest);
+    const result = reusable ? { status: 'complete' as const, detail: '当前候选沿用仍适用的原工程核验。' }
+      : await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, this.retry?.at, undefined, publicationCurrent)
       .catch(error => {
         if (!(error instanceof BlueprintContentError) || error.code !== 'authority_content_conflict') throw error;
         const current = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
@@ -4809,7 +4860,7 @@ ${handback}` : instruction,
     if (result.status === 'handoff' || result.status === 'transferred') { runConcluded = true; return 3; }
     if ('publicationDesignNeeded' in result && result.publicationDesignNeeded) return observation;
     // A single result's author revises derived design itself (plan 0dad87e7 §4.1); only CU children return design work.
-    if (result.status === 'wait') return stop(result.noProgress ? 'no_progress_guard' : 'executor_waiting', result.detail,
+    if (result.status === 'wait') return await (finishPublicationAtWait ?? stop)(result.noProgress ? 'no_progress_guard' : 'executor_waiting', result.detail,
       { run_disposition: 'WAITING', run_wait_kind: result.waitKind ?? 'external' });
     if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
     if ('publicationResponse' in result && result.publicationResponse) {
@@ -4821,7 +4872,8 @@ ${handback}` : instruction,
     const pendingPublication = result.status === 'verified' ? undefined : await finalizePublication?.();
     if (typeof pendingPublication === 'number') return pendingPublication;
     if (pendingPublication?.status === 'needs_owner') return observation;
-    const current = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id);
+    const current = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id)
+      ?? (reusable ? readEquivalentEngineeringCompletion(projectRoot, frameworkRoot, manifest) : undefined);
     if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest) || publishing && current?.knowledgeRecheckNeeded) return observation;
     if (result.status === 'verified' ? !current?.verificationComplete : !current?.completionEligible) {
       return readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
@@ -4900,9 +4952,10 @@ ${handback}` : instruction,
   private async continueInitialDesignConstruction(manifest: InitialDesignGoalManifest, projectRoot: string, frameworkRoot: string, argv: minimist.ParsedArgs, observation: InitialDesignObservation, originalToken: RunFenceToken,
     emit: (event: Record<string, unknown>, currentCompletion?: WorkUnitCompletion) => InitialDesignDeliveryProjection | undefined,
     stop: (reason: string, detail: string, disposition?: Record<string, unknown>) => number, complete: DeliveryFinish,
-    releaseOriginal: () => void, releaseController: () => void, externalChildWait?: DeliveryExternalWait,
+    releaseOriginal: () => void, releaseController: () => void, publicationDueAtWait = false,
     finalizePublication?: () => Promise<number | DesignPublicationResult | undefined>,
-    publicationContext?: { feedback: PublicationFeedback; feature: string }): Promise<number | InitialDesignObservation> {
+    publicationContext?: { feedback: PublicationFeedback; feature: string },
+    finishPublicationAtWait?: (reason: string, detail: string, disposition: Record<string, unknown>) => Promise<number>): Promise<number | InitialDesignObservation> {
     const decision = observation.progression;
     if (!decision) return observation;
     const publicationRun = publicationContext && readOriginalDeliveryRuns(projectRoot, manifest).find(run =>
@@ -4927,7 +4980,11 @@ ${handback}` : instruction,
         const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, this.retry?.at,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
         if (outcome.status === 'handoff' || outcome.status === 'transferred') { runConcluded = true; return 3; }
-        if (outcome.status === 'wait') return stop(outcome.noProgress ? 'no_progress_guard' : 'executor_waiting', outcome.detail, { run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external' });
+        if (outcome.status === 'wait') {
+          const halt = outcome.noProgress ? 'no_progress_guard' : 'executor_waiting';
+          const disposition = { run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external' };
+          return await (finishPublicationAtWait ?? stop)(halt, outcome.detail, disposition);
+        }
       }
       if (initialDesignComparisonKnowledgePending(projectRoot, frameworkRoot, manifest)) return observation;
       let closure: ReturnType<typeof writeCanonicalComponentClosure>;
@@ -5010,6 +5067,13 @@ ${handback}` : instruction,
         // A CU author never becomes a root designer by changing its invocation label.
         return new GoalPhaseRuntime({ ...this.options, args: ['--feature', manifest.feature, '--resume', manifest.run_id,
           '--project-root', projectRoot, '--framework-root', frameworkRoot, ...inheritRunProcessArgs(argv)] }).run();
+      }
+      if (publicationDueAtWait && childWaitForDeferredPublication(end)) {
+        // The child released the controller. Re-enter the original fenced owner
+        // and consume this actual child wait before issuing another CU call.
+        const continuation = new GoalPhaseRuntime({ ...this.options, args: ['--feature', manifest.feature, '--resume', manifest.run_id,
+          '--project-root', projectRoot, '--framework-root', frameworkRoot, ...inheritRunProcessArgs(argv)] });
+        return continuation.run();
       }
       return stop(end?.halt_reason ?? 'execution_scope_unresolved', end && 'error' in end && typeof end.error === 'string'
         ? end.error : '当前CU未完成，沿同一原始请求和该CU正式记录恢复。', {
