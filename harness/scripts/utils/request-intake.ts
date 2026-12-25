@@ -486,25 +486,37 @@ export function permitsConstructionWhilePublishing(messages: readonly { text: st
     + '|' + activity + '(?:期间|时|过程中|同时|未完成时)(?:可以|可|允许|请)先?' + construction
     + '|(?:允许|同意|可以)?' + activity + '(?:与|和|同)' + construction + '(?:可以|可|允许)?并行'
     + '|(?:允许|同意|可以)先?' + construction + '[，,]' + noWait + ')$', 'iu');
-  const withholds = new RegExp('(?:不要|不得|不能|别|禁止|不许|不允许|不同意|不是说|没有说|没说|不代表)[^。！？!?；;]{0,36}' + construction
-    + '|(?:先|必须|须|等|待|未经).{0,12}' + activity + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + construction, 'iu');
-  const waitsToPublish = new RegExp('^(?:' + qualifier + '|' + activity + '|(?:正式|本地)?稿)\\s*(?:须|需)?等(?:待)?(?:我|用户|人工)?(?:批准|审批|确认|授权)(?:通过)?(?:之后|后)再(?:写|动笔|成文|审读)$', 'iu');
+  const afterPublication = new RegExp('(?:先|必须|须|等|待|未经).{0,12}' + activity
+    + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + construction, 'iu');
+  const refusal = new RegExp('^' + subject + '\\s*(?:请|并)?(?:不要|不得|不能|别|禁止|不许|不允许|不同意|不是说|没有说|没说|不代表)\\s*(?:让|在)?\\s*', 'u');
+  const refusedWork = new RegExp('^(?:' + activity + '(?:期间|时|过程中|同时|未完成时))?(?:先|提前)?' + construction + '$', 'iu');
+  const deniesApproval = /^(?:本单|我|我们)?\s*(?:并)?(?:不|没(?:有)?)(?:同意|允许|授权|批准)$/u;
+  const waitsToPublish = new RegExp('^(?:本单)?(?:' + qualifier + '|' + activity + '|(?:正式|本地)?稿)\\s*(?:须|需)?等(?:待)?(?:我|用户|人工)?(?:批准|审批|确认|授权)(?:通过)?(?:之后|后)再(?:写|动笔|成文|审读)$', 'iu');
   const continuesWork = new RegExp('^(?:允许|同意|可以)?' + construction + '(?:仍)?照常(?:进行|继续)?$', 'u');
   const ids = subjectIds.map(escaped).join('|');
   const currentSubject = new RegExp('^(?:(?:请)?(?:开发|施工|实现|继续开发|更正|针对)\\s*)?(?:本单|本请求' + (ids ? '|' + ids : '') + ')$', 'iu');
   const isPermission = (text: string) => !/(?:归档|回执|读回|上传|送审)/u.test(text) && permits.test(text.replace(/\s+/gu, ''));
   for (const message of [...messages].reverse()) {
-    const sentences = sentencesOf(unquotedDesignText(message.text)).filter(sentence => !unsettled(sentence));
-    if (sentences.some(sentence => withholds.test(sentence))) return false;
-    const scoped = sentences.map(sentence => {
+    // A colon carries the next line into its statement, including reported or expressly disavowed words.
+    const prose = unquotedDesignText(message.text).replace(/([：:])(?:[ \t]*\r?\n)+[ \t]*/gu, '$1');
+    const scoped = sentencesOf(prose).filter(sentence => !unsettled(sentence)).map(sentence => {
+      const intro = /^([^：:]+)[：:](.+)$/u.exec(sentence);
+      if (intro && currentSubject.test(intro[1].trim())) return intro[2].trim();
       const [lead, ...body] = clausesOf(sentence);
       return lead && body.length && currentSubject.test(lead.trim()) ? body.join('，').trim() : sentence.trim();
     });
-    if (scoped.some(isPermission)) return true;
-    if (publicationApprovalPending && (scoped.some(sentence => {
+    if (scoped.some(sentence => {
+      if (afterPublication.test(sentence)) return true;
+      const withdrawn = refusal.exec(sentence);
+      if (!withdrawn) return false;
+      const action = sentence.slice(withdrawn[0].length);
+      return isPermission(action) || refusedWork.test(action.replace(/\s+/gu, ''));
+    })) return false;
+    const permitsDuringApproval = publicationApprovalPending && (scoped.some(sentence => {
       const [writing, work, extra] = clausesOf(sentence).map(clause => clause.trim());
       return !!work && !extra && waitsToPublish.test(writing) && continuesWork.test(work);
-    }) || scoped.some(sentence => waitsToPublish.test(sentence)) && scoped.some(sentence => continuesWork.test(sentence)))) return true;
+    }) || scoped.some(sentence => waitsToPublish.test(sentence)) && scoped.some(sentence => continuesWork.test(sentence)));
+    if (scoped.some(isPermission) || permitsDuringApproval) return !scoped.some(sentence => deniesApproval.test(sentence));
   }
   return false;
 }

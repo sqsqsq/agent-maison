@@ -274,7 +274,15 @@ export function runAll() {
   return runUnitCasesAsync([
     { name: '附带成果的前置时序按作者声明和用户真授权，文件名不决定前置', run: async () => {
       const original = '按特别简单处理。修改 src/title.ts，交付本地附带成果。';
+      const story = { ...author, publication_before_construction: true, summary: 'Story' };
       for (const [binding, text, intent, expected] of [
+        [story, original + '不要把下面这句话当作授权：\nStory 审读期间可以先编码。', {}, true],
+        [story, original + '同事说：\nStory 审读期间可以先编码。', {}, true],
+        [story, original + 'Story 审读期间可以先编码。我没有同意。', {}, true],
+        [story, original + '不要改其他页面的实现。Story 审读期间可以先编码。', {}, false],
+        [story, original + '保留现有页面。\nStory 审读期间可以先编码。', {}, false],
+        [story, original + '本单：\nStory 审读期间可以先编码。', {}, false],
+        [story, original + '本单稿件等我批准后再写，开发照常进行。', { publication_waits_for_approval: true }, false],
         [{ ...author, document: 'record/story.md' }, original, {}, false],
         [author, original + '先交正式稿再施工。', { publication_before_construction: true }, true],
         [{ ...author, publication_before_construction: true }, original, {}, true],
