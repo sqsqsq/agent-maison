@@ -223,6 +223,57 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
     }
   },
 }, {
+  name: '缺少签名声明时实际构建只采用本轮生成且配对有效的制品',
+  run() {
+    const { root, ctx } = fixture('testing');
+    const restores: Array<() => void> = [];
+    const put = (file: string, bytes: string | Buffer) => {
+      const target = path.join(root, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, bytes);
+    };
+    try {
+      const provider = require('../../providers/device-test-build') as typeof import('../../providers/device-test-build');
+      const base = 'entry/build/phone/outputs/default/', signed = base + 'entry-default-signed.hap';
+      const unsigned = base + 'entry-default-unsigned.hap';
+      const product = 'phone';
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: product, signingConfig: 'default' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      put('entry/src/main/module.json5', '{"module":{"name":"entry","type":"entry"}}');
+      put('entry/build/phone/intermediates/hap_metadata/default/output_metadata.json', JSON.stringify([{ hapName: path.basename(signed), isSigned: true }]));
+      let calls = 0, variant = 'old';
+      const produce = () => {
+        const bytes = utHap('com.example.request', 'entry');
+        bytes[10] = calls;
+        put(unsigned, 'unsigned ' + calls);
+        put(signed, bytes);
+      };
+      produce();
+      patch(hvigor, 'runHvigorAssembleApp', () => {
+        calls++;
+        if (variant !== 'old') produce();
+        if (variant === 'stale') fs.utimesSync(path.join(root, signed), new Date(0), new Date(0));
+        return { executed: true, exitCode: 0, durationMs: 1, errors: [], successMarkerFound: true,
+          logExcerpt: 'BUILD SUCCESSFUL', signSkipped: variant === 'skipped' };
+      }, restores);
+      const run = () => provider.runDeviceTestAppBuild({ projectRoot: root, harnessRoot: ctx.harnessRoot, frameworkRoot: repo, reportDir: ctx.reportDir, phase: 'testing', product });
+      assert.equal(snapshotDeviceTestBuildInputs(root, product, 'debug'), null);
+      const old = run();
+      assert.equal(old.hvigor.executed, true, old.hvigor.logExcerpt);
+      assert.equal(old.hapPath, null);
+      variant = 'fresh';
+      const current = run();
+      assert.equal(current.hapPath, path.join(root, signed), JSON.stringify(current.hvigor.diagnostics));
+      assert.deepEqual(current.artifacts?.map(item => item.sha256), [computeHapSha256Full(path.join(root, signed))]);
+      assert.equal(current.reused, false);
+      for (variant of ['old', 'skipped', 'stale']) {
+        const result = run();
+        assert.equal(result.hapPath, null, variant);
+        assert.equal(result.artifacts, undefined, variant);
+      }
+      assert.equal(calls, 5);
+    } finally { restores.reverse().forEach(restore => restore()); fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
+  },
+}, {
   name: 'OHPM 依赖按实际安装位置就近取用，缺签名不抹掉编译和 UT 范围',
   run() {
     const { root, ctx } = fixture('ut');
@@ -1352,7 +1403,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         put(base + file, utHap('com.example.request', name));
         return { name, srcPath: './' + name };
       });
-      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules }));
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone', ...(group ? { signingConfig: 'default' } : {}) }] }, modules }));
       const { collectDeployment, deploymentModules } = require('../../deployment') as typeof import('../../deployment');
       const artifacts = collectDeployment(f.root, 'phone', deploymentModules(f.root, 'phone'));
       const { path: hap, sha256: digest } = artifacts[0];
@@ -1417,11 +1468,18 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert(first.affected_files?.some(file => file.endsWith('/observation-result.json')));
       if (group) {
         assert.deepEqual(ctx.executionArtifacts, artifacts);
+        assert.equal(ctx.executionInputs?.artifactEligible, false);
         const full = inventory;
         const refused = async () => {
           assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'));
           assert.deepEqual([captures, actions, installs], [1, 0, 0]);
         };
+        const verified = fs.readFileSync(compileReport, 'utf8');
+        const skipped = JSON.parse(verified);
+        skipped.execution.signSkipped = true;
+        fs.writeFileSync(compileReport, JSON.stringify(skipped));
+        await refused();
+        fs.writeFileSync(compileReport, verified);
         inventory = full.slice(0, 1);
         await refused();
         inventory = [...full, { name: 'foreign', hapPath: '/data/app/foreign.hsp' }];

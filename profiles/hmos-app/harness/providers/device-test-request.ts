@@ -71,7 +71,7 @@ function reject(details: string, failure_kind?: string, logFile?: string, obstac
 }
 
 function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): RequestBuildArtifact[] | undefined {
-  if (!ctx.executionInputs || ctx.executionInputs.artifactEligible === false || !ctx.request.origin_request) return;
+  if (!ctx.executionInputs || !ctx.request.origin_request) return;
   const relative = (file: string) => path.relative(ctx.projectRoot, file).replace(/\\/g, '/');
   const product = resolveDeviceTestProduct(ctx.projectRoot), mode = resolveDeviceTestBuildMode();
   const modules = deploymentModules(ctx.projectRoot, product);
@@ -88,18 +88,20 @@ function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): R
     if (report) {
       const compile = JSON.parse(fs.readFileSync(report, 'utf8'));
       if (compile.request_file === relative(ctx.request.origin_request) && compile.execution?.executed && compile.execution.exitCode === 0
+        && !compile.execution.signSkipped && !compile.execution.signingConfigMissing
         && Array.isArray(compile.checks) && !compile.checks.some((check: CheckResult) => isBlockingCheck(check) || isRequiredCheckGap(check))
         && compile.execution_inputs?.sha256 === ctx.executionInputs.sha256) {
         const members = compile.execution_artifacts ?? (compile.execution_artifact ? [compile.execution_artifact] : []);
         invalid = members.length > 0;
-        const checked = verify(members);
+        const checked = ctx.executionInputs.artifactEligible === false && (!modules.length || !compile.execution_artifacts?.length)
+          ? undefined : verify(members);
         if (checked) return checked;
       }
     }
   } catch { /* A missing compile report may be replaced by a verified device build. */ }
   try {
     const build = JSON.parse(fs.readFileSync(path.join(ctx.reportDir, DEVICE_TEST_BUILD_RESULT), 'utf8'));
-    if ((build.reused === true || build.buildSucceeded === true && build.hvigorExecuted && build.hvigorExitCode === 0
+    if (ctx.executionInputs.artifactEligible !== false && (build.reused === true || build.buildSucceeded === true && build.hvigorExecuted && build.hvigorExitCode === 0
       || build.hvigor && isHvigorBuildSuccessful(build.hvigor))
       && build.resolvedProduct === product && build.resolvedBuildMode === mode && build.buildInputsSha256
       && build.buildInputsSha256 === snapshotDeviceTestBuildInputs(ctx.projectRoot, product, mode)?.sha256) {

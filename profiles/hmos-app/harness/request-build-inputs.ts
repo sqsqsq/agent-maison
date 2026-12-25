@@ -5,7 +5,7 @@ export { opaqueRequestBuildInputs } from './device-test-build-reuse';
 import { resolveProductSelection, summarizeUnresolvedCause } from './product-selection';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
 import { computeHapSha256Full } from './build-fingerprint';
-import { deploymentModules, collectDeployment, uncoveredModules } from './deployment';
+import { deploymentModules, collectDeployment, captureCustomSigning, uncoveredModules } from './deployment';
 import { realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
 import type { RequestExecutionInputs, RequestExecutionPhase, RequestBuildArtifact, RequestInputDiagnostic } from '../../../harness/scripts/utils/request-execution-inputs';
 
@@ -36,6 +36,11 @@ export function readRequestBuildInputs(projectRoot: string, _frameworkRoot: stri
   diagnostic.issue = facts.issue;
   return facts.sha256 ? { scope, sha256: facts.sha256, product: selection.product, mode, signing: facts.signing,
     artifactEligible: facts.artifactEligible, dependencies: facts.dependencies.sort() } : null;
+}
+
+export function captureRequestCompileArtifacts(projectRoot: string) {
+  const product = resolveProductSelection({ projectRoot, purpose: 'coding' }).product;
+  if (product) return captureCustomSigning(projectRoot, product, deploymentModules(projectRoot, product));
 }
 
 export function readRequestCompileArtifacts(projectRoot: string): RequestBuildArtifact[] {

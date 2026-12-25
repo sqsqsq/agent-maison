@@ -21,10 +21,10 @@ import {
   type ProductSelection,
 } from '../product-selection';
 import { computeHapSha256Full } from '../build-fingerprint';
-import { collectDeployment, deploymentTasks, uncoveredModules } from '../deployment';
+import { captureCustomSigning, collectDeployment, deploymentTasks, uncoveredModules } from '../deployment';
 import { stableStringify } from '../../../../harness/scripts/utils/evidence-bytes';
 import type { RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
-import { DEVICE_TEST_BUILD_RESULT, evaluateDeviceTestBuildReuse, snapshotDeviceTestBuildInputs } from '../device-test-build-reuse';
+import { DEVICE_TEST_BUILD_RESULT, evaluateDeviceTestBuildReuse, inspectBuildInputs } from '../device-test-build-reuse';
 // plan d8c5f3a7 T4 接线：构建**当刻**把源码快照绑定到 HAP——抓 self-revert 的关键一环
 
 export const provider: CapabilityProvider = {
@@ -201,10 +201,15 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
   const standard = config.mode === 'module' && config.task === 'assembleHap' && config.driver !== 'assemble_app_project'
     && !config.extraArgs.some(arg => arg.startsWith('module='));
   const selected = reuseDecision.modules ?? [];
+  let freshlySigned: ReturnType<typeof captureCustomSigning> | undefined;
   const build = (forceFullBuild = reuseDecision.forceFullBuild): HvigorRunResult => {
     if (reuseDecision.issue || !reuseDecision.buildInputsSha256) return {
       executed: false, durationMs: 0, errors: [{ message: reuseDecision.reason }], logExcerpt: reuseDecision.reason,
     };
+    if (!reuseDecision.artifactEligible) {
+      try { freshlySigned = captureCustomSigning(opts.projectRoot, resolvedProduct, selected); }
+      catch { /* The compile can still run. Without a pre-build observation no package can be adopted. */ }
+    }
     const commands: Array<{ task: string; modules?: string[] }> = standard && selected.length ? deploymentTasks(selected) : [{ task: config.task }];
     const missing = standard ? [] : uncoveredModules(opts.projectRoot, selected);
     if (missing.length && ['assembleHap', 'assembleHsp', 'assembleApp'].includes(config.task)) commands.push(...deploymentTasks(missing));
@@ -245,7 +250,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
   }
   const processOk = reused || isDeviceTestBuildOk(hvigor) && !hvigor.signSkipped && !hvigor.signingConfigMissing;
   let hapPath = processOk && artifactValidation?.status === 'valid' ? discovery.signedPath : null;
-  if (!hapSha256Full) hapPath = null;
+  if (!hapSha256Full || !reuseDecision.artifactEligible) hapPath = null;
   let artifacts: RequestBuildArtifact[] | undefined;
   if (selected.length) {
     hapPath = null;
@@ -255,6 +260,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
         throw new Error('自定义任务日志未证明当前模块及目标已构建');
       }
       artifacts = collectDeployment(opts.projectRoot, resolvedProduct, selected);
+      if (!reuseDecision.artifactEligible && !freshlySigned?.(artifacts)) throw new Error(`${reuseDecision.reason}，未核实本轮新签名的完整制品`);
       if (reused && stableStringify(artifacts) !== stableStringify(reuseDecision.artifacts)) throw new Error('复用时安装成员发生变化');
       const entry = artifacts.find(item => item.entry);
       if (!entry) throw new Error('缺少入口模块制品');
@@ -269,7 +275,7 @@ export function runDeviceTestAppBuild(opts: DeviceTestBuildOptions): DeviceTestB
   const hapMtimeMs = artifactValidation?.signedMtimeMs ?? null;
   const hapBuiltAt = hapMtimeMs === null ? null : new Date(hapMtimeMs).toISOString();
   const postBuildInputs = hapPath && !reused
-    ? snapshotDeviceTestBuildInputs(opts.projectRoot, resolvedProduct, resolvedBuildMode)?.sha256
+    ? inspectBuildInputs(opts.projectRoot, resolvedProduct, resolvedBuildMode).sha256
     : reuseDecision.buildInputsSha256;
   const buildInputsSha256 = hapPath && postBuildInputs === reuseDecision.buildInputsSha256 ? postBuildInputs : undefined;
   if (hapPath && !buildInputsSha256) {

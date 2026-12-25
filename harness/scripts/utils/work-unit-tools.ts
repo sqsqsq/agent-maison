@@ -415,7 +415,8 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   if (!successful) notes.push(...toolRecoveryLines(report.checks ?? [], operation));
   for (const obstacle of obstacles) notes.push(`${obstacle.device} ${obstacle.bundle} ${obstacle.cause} ${obstacle.condition}。续办条件 ${obstacle.remedy}`);
   if (report.artifact_gap) notes.push(report.artifact_gap);
-  else if (report.execution_inputs?.artifactEligible === false) notes.push(report.execution_inputs.signing ?? '签名未核实');
+  else if (report.execution_inputs?.artifactEligible === false) notes.push((report.execution_inputs.signing ?? '签名未核实')
+    + (binding?.artifacts?.length ? '，已核实本轮实际制品' : ''));
   const executionDetail = ran ?? (compileFailures || (operation === 'compile' && report.execution?.exitCode
     ? `编译退出码 ${report.execution.exitCode}` : '已执行'));
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
