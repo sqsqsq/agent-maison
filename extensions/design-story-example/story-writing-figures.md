@@ -16,7 +16,7 @@
 node <已安装包>/scripts/render-story.mjs --input <本单>/AR/story-src/figures/payment.json --output <本单>/AR/figures/payment.svg --output <本单>/AR/story-src/views/payment.png
 ```
 
-在具有受管工具的作者上下文使用 `story_tool`，绑定 `story-render`；`input` 为同一源路径数组、`output` 为上述两个相对路径数组。执行后读取实际 PNG 或使用客户端支持的方式查看 SVG。错图时修正编辑源并在同次工作中重新生成实际图和查看图；由派生错误造成的旧图，仅重新生成，无需更改已正确的原始输入。
+在具有受管工具的作者上下文使用 `extension_tool`，绑定 `story-render`；`input` 为同一源路径数组、`output` 为上述两个相对路径数组。执行后读取实际 PNG 或使用客户端支持的方式查看 SVG。错图时修正编辑源并在同次工作中重新生成实际图和查看图；由派生错误造成的旧图，仅重新生成，无需更改已正确的原始输入。
 
 独立读者指出图义冲突后，分别查实际 SVG、对应查看 PNG 和唯一 JSON 源。若 JSON 写成了 `PAY AGAIN`，据原请求修正 JSON 后渲染并复看。若 JSON 已经表达 `WAIT FOR RECOVERY` 而实际 SVG 仍是旧错图，保持正文和源字节不变，重新生成正确的实际图及查看图。材料不足或实际正式依据冲突而无法继续时，按 `story-writing.md` 的 `needs_owner` 形状交回原责任方，保留实际已写稿件和资源。
 

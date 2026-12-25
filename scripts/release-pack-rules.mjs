@@ -261,6 +261,7 @@ export function runSyntheticRuleTests(repoRoot, rules) {
   const errors = [];
 
   const mustInclude = [
+    'harness/extension-read.cjs',
     'harness/scripts/check-init.ts',
     'harness/schemas',
     'README.md',

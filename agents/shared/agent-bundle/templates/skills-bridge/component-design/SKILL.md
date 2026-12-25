@@ -1,6 +1,6 @@
 ---
 name: component-design
-description: 按原请求来源创建或继续部件设计（Story Design），交付同版机器蓝图与八章稿，各按请求终点交回
+description: 按原请求来源创建或继续部件设计，交付同版机器蓝图与八章稿，各按请求终点交回
 ---
 
 > **BLOCKER — Personal setup**：`check-personal-setup.ts --json --ensure`（见 [personal-setup-gate](../../../framework/skills/reference/personal-setup-gate.md)）。

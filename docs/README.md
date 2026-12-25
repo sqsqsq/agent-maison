@@ -23,7 +23,7 @@
 
 ## 接入团队工具和业务规则
 
-先看[如何选择扩展方式](concepts/extensibility.md)。已有插件包时，直接查看[安装与管理](../skills/project/extension/SKILL.md)。需要开发插件时，参考[扩展接入协议](evolution/extension-protocol-v1.md)和[Story 宿主接入示例](operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
+先看[如何选择扩展方式](concepts/extensibility.md)。已有插件包时，直接查看[安装与管理](../skills/project/extension/SKILL.md)。需要开发插件时，参考[扩展接入协议](evolution/extension-protocol-v1.md)和[附带成果类扩展的接入说明](operations/component-design-host-adaptation.md#7-附带成果类扩展的职责映射)。
 
 ## 维护自己的平台
 

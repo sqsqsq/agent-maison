@@ -230,22 +230,28 @@ function readWindowsProcess(pid: number, includeIdentity: boolean): string | nul
   }
 }
 
+/** 本进程存续期间自身身份不变，查到一次即可复用，免去每次心跳都启动 PowerShell。 */
+let ownProcess: ReturnType<ProcessProbe['identify']> = null;
+
 /** 身份不完整时 identify 仍返回 null；创建时间只供排除旧绑定，不能授权回收。 */
 export function defaultProcessProbe(): ProcessProbe {
   return {
     identify(pid: number) {
+      if (pid === process.pid && ownProcess) return ownProcess;
       const line = readWindowsProcess(pid, true);
       if (!line || !line.includes('|')) return null;
       const [ms, exe, ...rest] = line.split('|');
       const startedAtMs = Number(ms);
       if (!Number.isFinite(startedAtMs) || !exe?.trim()) return null;
       const commandLine = rest.join('|').trim();
-      return {
+      const found = {
         pid,
         startedAtMs,
         executable: exe.trim(),
         ...(commandLine ? { commandLine } : {}),
       };
+      if (pid === process.pid) ownProcess = found;
+      return found;
     },
     readStartedAtMs(pid: number) {
       const line = readWindowsProcess(pid, false);

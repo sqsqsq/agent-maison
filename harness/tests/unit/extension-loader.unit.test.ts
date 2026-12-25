@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { applyInstanceExtensions, DESIGN_PUBLICATION_TIMING, loadInstanceExtensions, readExtensionTimings,
-  STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING, STORY_VALIDATE_TIMING } from '../../extension-loader';
+import { applyInstanceExtensions, extensionRequirementGaps, loadInstanceExtensions, readExtensionTimings, REQUEST_DELIVERY_TIMING } from '../../extension-loader';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { checkExtensionManifest } from '../../scripts/utils/extension-runtime';
 import { buildAgentsTemplateVars } from '../../scripts/utils/template-renderer';
@@ -152,12 +152,12 @@ const cases: { name: string; run(root: string): void }[] = [
     assert(bundle.errors.some(error => error.code === 'installation_binding_override' && error.bindingId === 'bad'));
     assert(bundle.errors.some(error => error.code === 'installation_binding_selection' && error.message.includes('unused-id')));
   } },
-  { name: 'Story 成文规则须宿主显式启用，纯本地写作知识独立于归档动作', run(root) {
+  { name: '可选成文规则须宿主显式启用，本地写作知识独立于外写动作', run(root) {
     const source = path.join(root, 'source');
     file(source, 'manifest.yaml', YAML.stringify({ schema_version: '2.0', kind: 'plugin', name: 'story', version: '1',
       bindings: {
-        policy: { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'policy.mjs', enabled_by_default: false },
-        writing: { at: DESIGN_PUBLICATION_TIMING, kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md', enabled_by_default: true },
+        policy: { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'policy.mjs', enabled_by_default: false },
+        writing: { at: REQUEST_DELIVERY_TIMING, purpose: 'author', kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md', enabled_by_default: true },
       } }));
     file(source, 'policy.mjs', 'export default () => ({status:"success"})');
     file(source, 'writing.md', '# Story');
@@ -173,18 +173,20 @@ const cases: { name: string; run(root: string): void }[] = [
     assert(bundle.bindings.every(row => row.selected && row.enabled));
     assert(bundle.bindings.every(row => row.phase === undefined && row.hookEvent === undefined));
   } },
-  { name: 'Story 专用声明核正文、资源用途、普通文件、角色时点且不可改作 phase hook', run(root) {
-    const writing = { at: DESIGN_PUBLICATION_TIMING, kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md' };
-    const policy = { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'local.mjs', enabled_by_default: false };
-    const archive = { at: DESIGN_PUBLICATION_TIMING, kind: 'action', ref: 'archive.mjs' };
-    const tool = { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'local.mjs' };
-    const reader = { at: STORY_REVIEW_TIMING, kind: 'knowledge', ref: 'reading.md' };
+  { name: '交付声明核成果入口、资源用途、普通文件、角色时点且不可改作 phase hook', run(root) {
+    const writing = { at: REQUEST_DELIVERY_TIMING, purpose: 'author', kind: 'knowledge', ref: 'writing.md', document: 'AR/story.md' };
+    const policy = { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'local.mjs', enabled_by_default: false };
+    const archive = { at: REQUEST_DELIVERY_TIMING, purpose: 'external_write', kind: 'action', ref: 'archive.mjs' };
+    const tool = { at: REQUEST_DELIVERY_TIMING, purpose: 'tool', kind: 'action', ref: 'local.mjs' };
+    const reader = { at: REQUEST_DELIVERY_TIMING, purpose: 'review', kind: 'knowledge', ref: 'reading.md' };
     const source = { path: 'AR/story-src', match: 'directory', purpose: '编辑源', delivery: 'production' };
     const local = { path: 'AR/view.png', match: 'exact', purpose: '本地图', required: true };
     const upload = { path: 'AR/payment.svg', match: 'exact', purpose: '正式附件', delivery: 'archive', remote_name: 'payment.svg', editor_source_required: true };
     const localWithSource = { path: 'AR/figures', match: 'directory', purpose: '有编辑源的本地图集合', editor_source_required: true };
     const bad = {
       auto_policy: { ...policy, enabled_by_default: true },
+      auto_archive: { ...archive, enabled_by_default: true },
+      guide_indexes: { ...guide, indexes: [{ path: 'knowledge/manifest.yaml' }] },
       missing_doc: { ...writing, document: undefined },
       escaped_doc: { ...writing, document: '../story.md' },
       old_archive: { ...archive, document: writing.document },
@@ -209,8 +211,8 @@ const cases: { name: string; run(root: string): void }[] = [
     };
     putPlugin(root, 'story', { declaration: { bindings: {
       writing: { ...writing, write_paths: [source, local, upload, localWithSource] }, policy, archive, tool, reader, ...bad,
-    } }, selection: { binding_overrides: { override_from: { at: 'harness.pre_phase@1', phase: 'review' },
-      override_to: { at: STORY_REVIEW_TIMING } } }, files: { 'writing.md': '# write', 'reading.md': '# read',
+    } }, selection: { bindings: { writing: true, policy: false, archive: true, tool: true, reader: true }, binding_overrides: { override_from: { at: 'harness.pre_phase@1', phase: 'review' },
+      override_to: { at: REQUEST_DELIVERY_TIMING } } }, files: { 'writing.md': '# write', 'reading.md': '# read',
       'local.mjs': 'export default () => ({status:"success"})', 'archive.mjs': 'export default () => ({status:"success"})',
       [guide.ref]: '# guide' } });
     const bundle = loadInstanceExtensions(root);
@@ -223,15 +225,15 @@ const cases: { name: string; run(root: string): void }[] = [
     assert.deepEqual(valid[0].writePaths, [source, { ...local, delivery: 'local' }, upload, { ...localWithSource, delivery: 'local' }]);
     assert(valid.every(row => row.hookEvent === undefined && row.phase === undefined));
   } },
-  { name: 'Story 正式校验仅允许显式项目动作、确切包内依赖文件及原时点', run(root) {
-    const validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validator.mjs', validation_inputs: ['rules/checks.md', 'lib/check.mjs'] };
+  { name: '正式检查仅允许显式项目动作、确切包内依赖文件及原时点', run(root) {
+    const validator = { at: REQUEST_DELIVERY_TIMING, purpose: 'check', kind: 'action', ref: 'validator.mjs', validation_inputs: ['rules/checks.md', 'lib/check.mjs'] };
     const bad = {
       auto: { ...validator, enabled_by_default: true },
       phase: { ...validator, phase: 'coding' },
       knowledge: { ...validator, kind: 'knowledge', ref: 'rules/checks.md' },
       format: { ...validator, ref: 'rules/checks.md' },
       document: { ...validator, document: 'AR/story.md' },
-      writing: { ...validator, at: STORY_LOCAL_TOOL_TIMING },
+      writing: { ...validator, at: REQUEST_DELIVERY_TIMING, purpose: 'tool' },
       scalar: { ...validator, validation_inputs: 'rules/checks.md' },
       number: { ...validator, validation_inputs: [42] },
       missing: { ...validator, validation_inputs: ['rules/missing.md'] },
@@ -242,13 +244,17 @@ const cases: { name: string; run(root: string): void }[] = [
       linked: { ...validator, validation_inputs: ['rules/hard.md'] },
       linked_dir: { ...validator, validation_inputs: ['alias/checks.md'] },
       from: { ...validator },
-      to: { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'validator.mjs' },
+      to: { at: 'harness.pre_phase@1', phase: 'coding', kind: 'action', ref: 'validator.mjs' },
+      no_purpose: { ...validator, purpose: undefined },
+      foreign_purpose: { ...validator, at: 'harness.pre_phase@1', phase: 'coding' },
     };
     const plugin = putPlugin(root, 'story', { declaration: { bindings: {
-      valid: validator, standalone: { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validator.mjs' }, ...bad,
-    } }, selection: { binding_overrides: { from: { at: 'harness.pre_phase@1', phase: 'coding' }, to: { at: STORY_VALIDATE_TIMING } } },
+      valid: validator, ...bad,
+    } }, selection: { bindings: { valid: true }, binding_overrides: { from: { at: 'harness.pre_phase@1', phase: 'coding' }, to: { at: REQUEST_DELIVERY_TIMING } } },
     files: { 'validator.mjs': 'export default () => ({status:"success"})', 'rules/checks.md': '# checks', 'rules/linked.md': '# linked',
       'lib/check.mjs': 'export const value = 1;' } });
+    putPlugin(root, 'story-standalone', { declaration: { bindings: {
+      standalone: { at: REQUEST_DELIVERY_TIMING, purpose: 'check', kind: 'action', ref: 'validator.mjs' } } }, files: { 'validator.mjs': 'export default () => ({status:"success"})' } });
     fs.linkSync(path.join(plugin, 'rules/linked.md'), path.join(plugin, 'rules/hard.md'));
     fs.symlinkSync(path.join(plugin, 'rules'), path.join(plugin, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
     const bundle = loadInstanceExtensions(root);
@@ -258,6 +264,91 @@ const cases: { name: string; run(root: string): void }[] = [
       ['valid', 'hook_script', ['rules/checks.md', 'lib/check.mjs']], ['standalone', 'hook_script', undefined],
     ]);
     assert(valid.every(row => row.phase === undefined && row.hookEvent === undefined));
+  } },
+  { name: '同一插件同一交付用途启用两项时报具体冲突且都不生效，工具可以多项', run(root) {
+    const writing = { at: REQUEST_DELIVERY_TIMING, purpose: 'author', kind: 'knowledge', ref: 'writing.md', document: 'out/report.md' };
+    const tool = { at: REQUEST_DELIVERY_TIMING, purpose: 'tool', kind: 'action', ref: 'tool.mjs' };
+    const declaration = { bindings: { short: writing, full: writing, draw: tool, measure: tool } };
+    const files = { 'writing.md': '# write', 'tool.mjs': 'export default () => ({status:"success"})' };
+    putPlugin(root, 'report', { declaration, files });
+    putPlugin(root, 'other', { declaration: { bindings: { writing } }, files });
+    const bundle = loadInstanceExtensions(root);
+    assert.deepEqual(bundle.bindings.map(row => [row.ability, row.id, row.enabled]),
+      [['report', 'short', false], ['report', 'full', false], ['report', 'draw', true], ['report', 'measure', true], ['other', 'writing', true]]);
+    for (const row of bundle.bindings.slice(0, 2)) assert.match(row.reason!, /author 同时启用了 short、full/);
+    assert.deepEqual(bundle.errors.map(error => [error.code, error.ability]), [['extension_purpose_conflict', 'report']]);
+    putPlugin(root, 'report', { declaration, files, selection: { bindings: { short: false, full: true, draw: true, measure: true } } });
+    assert.deepEqual(loadInstanceExtensions(root).bindings.filter(row => row.purpose === 'author' && row.enabled).map(row => row.id), ['full', 'writing']);
+  } },
+  { name: '已启用插件的清单不可读、随包必需规则损坏或被关闭时给出具体缺口，停用插件不报', run(root) {
+    const rule = { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'rule.mjs', required: true, enabled_by_default: true };
+    const files = { 'rule.mjs': 'export default () => ({status:"success"})' };
+    const declaration = { bindings: { rule } };
+    putPlugin(root, 'usable', { declaration, files });
+    putPlugin(root, 'closed', { declaration, files, selection: { bindings: { rule: false } } });
+    putPlugin(root, 'damaged', { declaration });
+    putPlugin(root, 'stopped', { declaration, selection: { enabled: false } });
+    const broken = putPlugin(root, 'broken', { declaration, files });
+    fs.writeFileSync(path.join(broken, 'manifest.yaml'), 'name: [');
+    fs.rmSync(putPlugin(root, 'missing', { declaration, files }), { recursive: true });
+    const gaps = extensionRequirementGaps(loadInstanceExtensions(root));
+    assert.deepEqual(gaps.map(gap => [gap.ability, gap.binding]).sort(), [['broken', undefined], ['closed', 'rule'], ['damaged', 'rule'], ['missing', undefined]]);
+    const reason = (id: string) => gaps.find(gap => gap.ability === id)!.reason;
+    assert.match(reason('broken'), /无法读取清单/);
+    assert.match(reason('missing'), /缺少独立目录/);
+    assert.match(reason('damaged'), /引用文件不可用：rule\.mjs/);
+    assert.match(reason('closed'), /已由宿主关闭.*\/extension enable closed rule/);
+  } },
+  { name: '项目入口知识索引逐处读取，缺失、损坏和越界各报各的，可缺项区分未适配与丢失', run(root) {
+    const entry = { at: projectEntry, kind: 'knowledge', ref: 'protocol.md',
+      indexes: [{ path: 'adapters/manifest.yaml' }, { path: 'knowledge/manifest.yaml', optional: true }] };
+    const index = (...entries: unknown[]) => YAML.stringify({ entries });
+    const files: Record<string, string> = { 'protocol.md': '# find', 'adapters/facts.md': '# company', 'adapters/off.md': '# off',
+      'adapters/manifest.yaml': index({ id: 'R1', path: 'facts.md', enabled: true, kind: 'constraint' }, { id: 'R2', path: 'off.md', enabled: false }) };
+    const read = (id: string, extra: Record<string, string> = {}, options: { entry?: object; selection?: Record<string, unknown> } = {}) => {
+      putPlugin(root, id, { declaration: { bindings: { entry: options.entry ?? entry } }, files: { ...files, ...extra }, ...(options.selection ? { selection: options.selection } : {}) });
+      const bundle = loadInstanceExtensions(root);
+      return { row: bundle.bindings.find(row => row.ability === id)!, errors: bundle.errors.filter(error => error.ability === id).map(error => error.message) };
+    };
+    const ready = { path: 'adapters/manifest.yaml', status: 'ready', entries: [{ path: 'adapters/facts.md' }] };
+    const fresh = read('fresh');
+    assert.deepEqual(fresh.row.indexes, [ready, { path: 'knowledge/manifest.yaml', status: 'absent', entries: [] }]);
+    assert.deepEqual(fresh.errors, []);
+
+    const both = read('both', { 'knowledge/facts.md': '# project', 'knowledge/manifest.yaml': index({ id: 'R1', path: 'facts.md', enabled: true }) });
+    assert.deepEqual(both.row.indexes!.map(item => item.entries), [[{ path: 'adapters/facts.md' }], [{ path: 'knowledge/facts.md' }]]);
+
+    const damaged = read('damaged', { 'knowledge/facts.md': '# project', 'knowledge/manifest.yaml': index(
+      { path: 'facts.md', enabled: true }, { path: 'gone.md', enabled: true }, { path: '../../outside.md', enabled: true }, { path: 'facts.md' }) });
+    assert(damaged.row.enabled);
+    assert.deepEqual(damaged.row.indexes![0], ready);
+    assert.deepEqual(damaged.row.indexes![1].entries.map(item => [item.path, !item.issue]),
+      [['knowledge/facts.md', true], ['knowledge/gone.md', false], ['../outside.md', false], ['knowledge/manifest.yaml', false]]);
+    assert.equal(damaged.errors.length, 1);
+    assert.match(damaged.errors[0], /knowledge\/manifest\.yaml.*gone\.md.*outside\.md.*entries\[3\]/);
+
+    const unreadable = read('unreadable', { 'knowledge/manifest.yaml': 'entries: {' });
+    assert.deepEqual(unreadable.row.indexes!.map(item => item.status), ['ready', 'broken']);
+    const lost = read('lost', { 'knowledge/facts/a.md': '# project' });
+    assert.match(lost.row.indexes![1].reason!, /索引缺失，同目录仍有项目原件/);
+    const shipped = read('shipped', { 'knowledge/readme.md': '# template' }, { selection: { files: { 'knowledge/readme.md': '0'.repeat(64) } } });
+    assert.equal(shipped.row.indexes![1].status, 'absent');
+
+    const protocolLost = read('protocol', {}, { entry: { ...entry, ref: 'gone.md' } });
+    assert.equal(protocolLost.row.enabled, false);
+    assert.deepEqual(protocolLost.row.indexes![0], ready, '规约入口损坏不遮蔽可用原件');
+    const required = read('required', {}, { entry: { ...entry, indexes: [{ path: 'knowledge/manifest.yaml' }] } });
+    assert.match(required.errors[0], /必需知识索引缺失/);
+    for (const indexes of [[{ path: '../other/manifest.yaml' }], [{ path: 'adapters/facts.md' }], [{ path: 'a.yaml', optional: false }], []]) {
+      assert(read('shape', {}, { entry: { ...entry, indexes } }).row.issue, JSON.stringify(indexes));
+    }
+
+    const git = (...args: string[]) => assert.equal(spawnSync('git', args, { cwd: root, windowsHide: true }).status, 0, args.join(' '));
+    git('init', '-q');
+    putPlugin(root, 'tracked', { declaration: { bindings: { entry } }, files: { ...files, 'knowledge/manifest.yaml': index() } });
+    git('add', '--', ext + '/tracked/knowledge');
+    fs.rmSync(path.join(root, ext, 'tracked/knowledge'), { recursive: true });
+    assert.match(read('tracked').row.indexes![1].reason!, /已采用的知识索引在工作区消失/);
   } },
   { name: '项目入口静态索引消费已登记的随仓知识，并标识插件', run(root) {
     putPlugin(root, 'index', { declaration: { bindings: { guide, shared: { at: projectEntry, kind: 'knowledge', ref: 'knowledge/shared.md', summary: '共享说明' } } },

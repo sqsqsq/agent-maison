@@ -176,8 +176,8 @@ function conclusionLines(projectRoot: string, home: string, feature: string, com
       `| ${cell(item.expectation.source_ref)}：${cell(item.expectation.action)} → ${cell(item.expectation.expected_result)} | ${item.status} | ${cell(item.actual).slice(0, 200)} | ${cell(item.expectation.close_condition)} | ${item.evidence.map(relative).join('<br>')} |`), ''] : []),
     ...(withoutScreen.length ? ['- 未引用动作后画面而判满足的承诺', ...withoutScreen.map(item =>
       `  - 独立预期 ${item.expectation_number}，原件 ${item.evidence.map(relative).join('、')}`)] : []),
-    `- 通读质量缺陷（未关闭）：${quality.length}，其中有具体反例 ${quality.filter(item => item.counterexample).length}；建议：${(completion.qualitySuggestions ?? []).length}`,
-    ...quality.map(item => `  - ${cell(item.location)}：${cell(item.counterexample)}；关闭条件 ${cell(item.close_condition)}${item.held ? cell(HELD) : ''}`),
+    `- 通读质量缺陷（未关闭）：${quality.length}，其中有具体反例 ${quality.filter(item => item.counterexample).length}${quality.some(item => item.kind) ? `、缺观察 ${quality.filter(item => item.kind).length}` : ''}；建议：${(completion.qualitySuggestions ?? []).length}`,
+    ...quality.map(item => `  - ${cell(item.location)}：${cell(item.kind ? item.problem : item.counterexample)}；关闭条件 ${cell(item.close_condition)}${item.held ? cell(HELD) : ''}`),
   ];
 }
 
@@ -265,7 +265,7 @@ export function renderRequirementHome(projectRoot: string, feature: string, curr
   const wait = presentation?.wait;
   const operations = homeLink(home, path.join(resolveProbeFrameworkRoot(projectRoot), 'skills/reference/goal-mode-operations.md')) + '#停机后继续';
   const conflict = completion?.completionBlocking.find(item => item.id === 'phase_write_violation');
-  const defect = !verification && completion?.qualityDefects?.find(item => !item.held);
+  const defect = !verification && completion?.qualityDefects?.find(item => !item.held && (!item.kind || item.author_action));
   const repair = !verification && !children.length && completion?.workUnitResults.find(item => item.author_action === true
     || item.status === 'counterexample' && item.author_action !== false);
   const independent = [...conclusionLines(projectRoot, home, root, completion), ...authorityNotes(overall.current)];

@@ -72,7 +72,7 @@ skills:
     source_rel: project/component-design
     order: 4
     description: >
-      按原请求来源创建或继续部件设计（Story Design），交付同版机器蓝图与八章稿，各按请求终点交回
+      按原请求来源创建或继续部件设计，交付同版机器蓝图与八章稿，各按请求终点交回
     init_next_steps:
       - step_id: design-entry
         when: design_entry_ready

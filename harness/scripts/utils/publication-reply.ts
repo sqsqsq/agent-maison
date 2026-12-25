@@ -10,7 +10,7 @@ function hasEarlierReply(text: string): boolean {
 }
 
 /** A business handback is the whole object, a single complete final fenced object, or an independent final JSON paragraph. */
-export function parseStoryReplyObject(output: string | undefined): Record<string, unknown> | undefined {
+export function parsePublicationReplyObject(output: string | undefined): Record<string, unknown> | undefined {
   const text = (output ?? '').trim();
   const direct = parseObject(text);
   if (direct) return direct;

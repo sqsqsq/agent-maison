@@ -343,6 +343,24 @@ export interface CurrentDispositionProblem {
   item_fingerprint?: string;
 }
 
+/** One mapping from an established fact to its disposition. Callers name the fact; `detail` is only carried, never read back. */
+const FACT_DISPOSITIONS = {
+  counterexample: { id: 'open_finding', action: 'repair', affects: 'completion', severity: 'BLOCKER' },
+  missing_evidence: { id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER' },
+  waiting: { id: 'required_check_conclusion', action: 'wait', affects: 'completion', severity: 'BLOCKER' },
+  advice: { id: 'open_finding', action: 'disclose', affects: 'none', severity: 'MINOR' },
+} as const;
+
+/**
+ * Engineering results, read-through defects, professional findings, receipt corrections and external waits enter the
+ * single disposition here. The original record keeps its close condition and replies; `facts` carries its identity
+ * (evidence, files, source_phase, item_fingerprint) or an already established different action.
+ */
+export function factProblem(fact: keyof typeof FACT_DISPOSITIONS, owner: string, detail: string,
+  facts: Partial<CurrentDispositionProblem> = {}): CurrentDispositionProblem {
+  return { phase: owner, owner, ...FACT_DISPOSITIONS[fact], detail, ...facts };
+}
+
 export interface CurrentDisposition {
   problems: CurrentDispositionProblem[];
   /** 不解决就不能完成本次请求。 */

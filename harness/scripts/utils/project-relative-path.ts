@@ -140,12 +140,16 @@ export function validateProjectRelativePath(
 
 /** Resolve existing ancestors first so a not-yet-created report directory cannot hide a junction. */
 export function realProjectPath(projectRoot: string, relative: string, label: string): string {
-  const safe = validateProjectRelativePath(projectRoot, relative, label);
-  let parent = path.resolve(projectRoot, safe);
-  const suffix: string[] = [];
-  while (!fs.lstatSync(parent, { throwIfNoEntry: false })) { suffix.unshift(path.basename(parent)); const next = path.dirname(parent); if (next === parent) throw new Error(`${label}: no existing ancestor`); parent = next; }
-  if (suffix.length && !fs.statSync(parent).isDirectory()) throw new Error(`${label}: parent is not a directory`);
-  const actual = path.join(fs.realpathSync(parent), ...suffix);
-  if (!isInsideProjectRoot(fs.realpathSync(projectRoot), actual)) throw new Error(`${label}: outside project through a link`);
+  const root = fs.realpathSync(projectRoot);
+  let actual = root;
+  let exists = true;
+  for (const name of validateProjectRelativePath(projectRoot, relative, label).split('/')) {
+    const next = path.join(actual, name);
+    const stat: fs.Stats | undefined = exists ? fs.lstatSync(next, { throwIfNoEntry: false }) : undefined;
+    if (exists && !stat && !fs.statSync(actual).isDirectory()) throw new Error(`${label}: parent is not a directory`);
+    exists = !!stat;
+    actual = stat?.isSymbolicLink() ? fs.realpathSync(next) : next;
+  }
+  if (!isInsideProjectRoot(root, actual)) throw new Error(`${label}: outside project through a link`);
   return actual;
 }

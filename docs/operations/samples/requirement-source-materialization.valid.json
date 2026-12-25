@@ -4,7 +4,7 @@
   "blueprint_id": "ledger-app-blueprint",
   "component_id": "ledger",
   "producer": {
-    "provider_id": "host-story-extension",
+    "provider_id": "host-requirement-extension",
     "materialized_at": "2026-08-29T10:00:00+08:00"
   },
   "items": [

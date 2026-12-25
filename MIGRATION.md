@@ -8,7 +8,7 @@
 
 **新版只处理在 3.2.0 上新建的需求。** 旧 Feature 和旧 run 无法迁移或续跑。仍需按旧流程完成的工作，请在替换前处理完。要在新版重做的需求，先保留原始消息、附件、已确认的决定和需要留存的结果。升级本身不会替你清理旧需求。
 
-如果项目使用扩展，先确认提供方有匹配本版的插件，保留当前插件目录和宿主清单。等待使用旧路径的任务交回，再调整插件。
+如果项目使用扩展，先确认提供方有匹配本版的插件，保留当前插件目录和宿主清单。提供附带成果或外写的插件须换成 3.2.0 配套版本，见[绑定迁移](#320-附带成果绑定改用-requestdelivery1)。等待使用旧路径的任务交回，再调整插件。
 
 ## 替换发布件并刷新入口
 
@@ -120,24 +120,92 @@ $expected = Get-Content (Join-Path $releaseDir 'framework-3.2.0.manifest.json') 
 
 3.1.0 内测的清单 `2.0` 曾接受 Skill ID 数组。带清单的包由提供方改成 ID 到包内 `SKILL.md` 路径的映射并更换版本，宿主从新版所在目录安装。裸 Skill 的旧数组清单由旧内测框架生成，重装会提示先卸载再安装。若维护者在已装包内补充过声明，卸载前先留存以便重装后恢复。已使用路径映射的裸 Skill 从新目录重装时继续保留生效清单。
 
-安装和普通物化会保留同位置的冲突文件。核对内容后，可授权覆盖确认的当前目标文件，例如 `/extension materialize --overwrite .dsh/skills/story/SKILL.md --overwrite .opencode/skill/story/SKILL.md`。回执给出可直接执行的命令，支持按路径选取。没有受管标记的文件无法仅凭文件名判定归属，已退出目标集的历史桥和不安全目标由维护者手工处理。
+安装和普通物化会保留同位置的冲突文件。核对内容后，可授权覆盖确认的当前目标文件，例如 `/extension materialize --overwrite .dsh/skills/design-notes/SKILL.md --overwrite .opencode/skill/design-notes/SKILL.md`。回执给出可直接执行的命令，支持按路径选取。没有受管标记的文件无法仅凭文件名判定归属，已退出目标集的历史桥和不安全目标由维护者手工处理。
 
 旧 1.0 发布格式和早期内测布局中的扩展专用知识字段，统一改为新包的显式时点绑定。例如项目常驻指南用 `project.entry@1`，设计前知识用 `component-design.before_discovery@1`。已有 UX 来源可按读稿和补稿分别选择，关闭补稿可执行 `extension disable ux-behavior-spec fill-missing`。协议含完整样例、阶段覆盖、动态准备和退出命令。[Extension 接入协议](docs/evolution/extension-protocol-v1.md)
 
-### Story 配套插件
+### 3.2.0 附带成果绑定改用 `request.delivery@1`
 
-早期 3.1.0 内测构建中的 Story 契约已有调整。升级后用本版发布件和对应契约的插件新建请求。提供方更新包内容时同步提升插件版本。
+只影响提供规则、写作、工具、检查、审读或外写的插件。只有普通 Skill、知识或 Hook 的插件不用改。没有装插件的工程也不用做任何事，普通工程照常独立完成。
 
-- 本地业务稿的 `document` 从归档 action 移至同包 `component-design.after_design_completion@1` 的 writing knowledge；纯本地包可以省略归档 action。
-- 项目需要对未提写稿的请求自动判断成文义务时，添加 `story.publication_requirement@1` 的本地规则 action，提供可核出处并由宿主明确启用。用户原意新增 `unspecified`，明确不要稿才用 `none`。
-- 取材 action 可用 `publication_sources` 返回仅供成文查阅的本单实际原件。提供方按真实用途区分正式需求、工程 `material_sources` 和出版专属原件，例如固定阅读件与仅供 Story 查阅的大 Word。框架核实际文件摘要及有关成文结论，普通链接不自动纳入应传附件。已有真正承担工程输入的来源仍按原用途交接。
-- 项目需要正式核实专业终稿条件时，可在同包声明 `story.validate@1` 的本地只读检查动作，宿主显式启用相应绑定，默认关闭；通过可选 `validation_inputs` 声明实际检查依赖文件。框架在实际收件通过后对当前版本执行，程序运输和业务检查结果分别核实，作者发现的稿件差距沿原写作任务处理。独审以及外写授权仍按原要求核实。
-- 归档采用新的 `basis` 及对应操作和读回结构。适配脚本应接收 `trivial` 微型依据或 `compact` / `full` 正式设计依据，按实际版本和内容摘要核实远端基线及读回。微型无需虚构设计或验收编号。
-- 涉及独立图源或派生资源时，以写作知识的 `write_paths` 声明本单文件或专属目录的用途与交付范围，按需声明 `story.local_tool@1` 的专业工具；只写 Markdown 可以仅保留 `document`。本地作者交回当前正文和实际资源，归档 action 按协调器确认的应传附件名称及字节摘要条件写、逐项读回，并核实际远端引用。写作工具不取得平台凭据或归档权限。
-- 需要业务稿独审的项目由成文规则返回 `review_required: true`，或由用户明确提出本单要求。提供方可以贡献 `story.review@1` 的专业审读知识；Maison 使用独立只读角色核当前正文及必要真实资源。作者能在未成稿时以 `needs_owner` 交回实际问题；直接原请求责任方按完整反馈处理后使用 `--publication-response` 续同一交付，已受管请求沿原 Goal 自动运输和复核。原请求的已有授权、设计和施工职责保持有效。
-- 原项目入口、设计前及工程阶段动笔时点的启用知识可以作为已有独立工程核验的共同查阅原件。提供方应将公共工程事实、术语及已采纳规则与仅供作者操作的说明、Story 专用知识和私密输入分开；继续沿同一清单选择。当前知识身份或真实适用范围变化时，仍在办理的原请求重核受影响独立判断；已完成历史 Goal 保留交付时事实。[工程独立核验的共享知识](docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识)
+3.2.0 不再识别下面五个旧时点，也没有兼容别名。旧包仍能查看，但 `extension inspect` 会逐条报告原因，相应能力不生效。多数旧绑定报“未知时点或版本”，带 `document` 的旧写作绑定报“仅交付用途 author 可声明 document”。请先处理完旧请求，再升级 Framework，最后安装提供方发布的配套版本。不要让旧插件和新 Framework 混用。
 
-新结构、纯本地示例、安装选择和调用入口见 [Extension 接入协议](docs/evolution/extension-protocol-v1.md) 与 [宿主 Story 接入](docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
+| 3.1.0 的写法 | 3.2.0 的写法 |
+|---|---|
+| `story.publication_requirement@1`，action | `request.delivery@1`，`purpose: rule`，action |
+| `component-design.after_design_completion@1`，knowledge | `request.delivery@1`，`purpose: author`，knowledge |
+| `component-design.after_design_completion@1`，action | `request.delivery@1`，`purpose: external_write`，action |
+| `story.local_tool@1`，action | `request.delivery@1`，`purpose: tool`，action |
+| `story.validate@1`，action | `request.delivery@1`，`purpose: check`，action |
+| `story.review@1`，knowledge | `request.delivery@1`，`purpose: review`，knowledge |
+
+取材 `component-design.before_source_binding@1`、设计前知识 `component-design.before_discovery@1`、`project.entry@1`、`feature.before_phase_work@1` 和 harness 时点不变。
+
+提供方改清单时，保留原来的绑定 ID，宿主已保存的开关才能接上。例如：
+
+```yaml
+# 3.1.0
+bindings:
+  delivery-rule:
+    at: story.publication_requirement@1
+    kind: action
+    ref: scripts/rule.mjs
+    enabled_by_default: false
+  delivery-author:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: guide/author.md
+    document: handover/handover.md
+    enabled_by_default: true
+```
+
+```yaml
+# 3.2.0
+bindings:
+  delivery-rule:
+    at: request.delivery@1
+    purpose: rule
+    kind: action
+    ref: scripts/rule.mjs
+    enabled_by_default: false
+  delivery-author:
+    at: request.delivery@1
+    purpose: author
+    kind: knowledge
+    ref: guide/author.md
+    document: handover/handover.yaml
+    describe: scripts/describe.mjs
+    enabled_by_default: true
+```
+
+改完后更换插件版本号，用 `extension inspect <插件ID>` 确认没有时点或用途错误。
+
+**提供方需要跟着改的行为：**
+
+| 变化 | 需要做什么 |
+|---|---|
+| 同一插件除 `tool` 外，每种用途只能启用一项 | 有多套写作说明时，切换时先停用一套，再启用另一套 |
+| `document` 可以是任何格式 | 以前只能用 `.md` 的包可以改成 YAML、配置等实际格式。作者说明和审读说明本身仍是 `.md` |
+| Maison 不再解析主文件的内容 | 主文件引用其他文件、包含要逐项核对的对象或须转换远端引用时，用 `describe` 提供解析脚本，依赖写进 `description_inputs`。原来由框架识别的图块编号不再存在，审读对象改用解析结果给出的标识。简单单文件可以不提供 |
+| DSH 作者工具改名为 `extension_tool` | 更新写作说明里的工具名。参数仍是 `binding_id`、`input`、`output` |
+| 新增随包必需规则 | 规则同时写 `required: true` 和 `enabled_by_default: true` 时，启用插件就生效。宿主以前明确关掉的同一绑定不会被打开，升级时报告冲突 |
+| 可选规则、`check` 和 `external_write` 不能写成默认启用 | 去掉这些绑定上的 `enabled_by_default: true`，由宿主执行 `extension enable <插件ID> <绑定ID>` |
+| 检查脚本直接收到 `subject_id` | 不要再从请求文件名推断主体 |
+| 取材脚本收到 `origin` | 可以据此定位本次委托，不能把它当作用户后来的答复 |
+| 新增公开只读入口 `framework/harness/extension-read.cjs` | 读取安装、设计、请求或交付状态时改用它，不再解析内部文件，也不再加载 `harness/scripts` 源码 |
+| 外写新增附件用途、引用范围和逐件状态 | 用户点名但未被引用的附件也能发送，须逐件读回。部分成功时返回 `parts`，只补确认没写的部分。回传载荷的七个字段和 `operation_id` 算法不变 |
+| 归档基线区分“已证实不存在”和“未知” | 平台查实目标不存在时，取材返回 `remote_baseline: {"kind":"absent"}`，外写动作须接受同形的 `baseline` 并带“仍不存在”的条件新建。查不清时省略该字段。平台没有可靠条件写时返回 `waiting` 和 `conditional_write_unavailable`，不写入 |
+
+**用户会看到的变化：**
+
+- 没装、停用或卸载插件后，新请求只办普通工程，不提示重装，也不声称已经免交。以前未完成的义务和外写仍能查到。
+- 说“先给我正式稿，确认后再开发”时，会先收到完整稿件。确认前不改代码。认可稿件不等于批准施工，除非事先这样约定。
+- 可以只要初稿，也可以只要正式稿。初稿会标明未审和待补部分，不算正式交付。
+- 只说先交稿、没说要确认时，交稿后直接继续开发，不再多问一次。
+- 归档不再默认挡住施工。要先归档再施工，请在请求里明确说。
+- 外写默认不发生。启用外写绑定、规则要求必交或文件已准备好，都不能代替用户对这一单的授权。
+
+字段见 [Extension 接入协议](docs/evolution/extension-protocol-v1.md#原请求交付的脚本接口)，宿主接入见[附带成果类扩展](docs/operations/component-design-host-adaptation.md#7-附带成果类扩展的职责映射)。
 
 ## 早期版本迁移资料
 

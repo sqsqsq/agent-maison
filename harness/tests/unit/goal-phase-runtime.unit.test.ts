@@ -29,8 +29,8 @@ import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter
 import { applyManifestCliOverrides } from '../../scripts/utils/goal-manifest-cli';
 import { putPlugin } from './extension-test-fixture';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
-import { storyReviewProjection } from '../../scripts/utils/story-review-observations';
-import type { StoryDraft } from '../../scripts/utils/story-publication-artifacts';
+import { publicationReviewProjection } from '../../scripts/utils/publication-review-observations';
+import type { PublicationDraft } from '../../scripts/utils/publication-artifacts';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { oneLayer } from '../utils/architecture-fixture';
 
@@ -42,15 +42,15 @@ function assert(condition: unknown, message: string): asserts condition {
 }
 
 /** These transport-only fixtures still issue the same structured review material as the real role. */
-function storyTransportReviewMaterial(root: string, instruction: string, requirement: string, authorInvocation?: string) {
+function publicationTransportReviewMaterial(root: string, instruction: string, requirement: string, authorInvocation?: string) {
   const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
   const document = { path: 'story.md', sha256: digest(fs.readFileSync(path.join(root, 'story.md'))) };
   const reviewKnowledge = 'story-review.md';
-  const draft: StoryDraft = { basis: digest(requirement), document, resources: [], editor_sources: [], view_paths: [],
+  const draft: PublicationDraft = { basis: digest(requirement), document, resources: [], editor_sources: [], view_paths: [],
     ...(authorInvocation ? { author_invocation: authorInvocation } : {}) };
-  const projection = storyReviewProjection(root, draft, { userMessages: [{ id: 'fixture-original', text: requirement }], knowledgePath: reviewKnowledge });
+  const projection = publicationReviewProjection(root, draft, { knowledgePath: reviewKnowledge });
   const scope_sha256 = digest(stableStringify({ draft, projection, knowledge_sha256: digest(fs.readFileSync(path.join(root, reviewKnowledge))) }));
-  return [instruction, { story_review: { scope_sha256, draft, sources: [document.path], review_knowledge: reviewKnowledge, views: [], projection } }];
+  return [instruction, { publication_review: { scope_sha256, draft, sources: [document.path], review_knowledge: reviewKnowledge, views: [], projection } }];
 }
 
 function context(overrides: Partial<WorkUnitExecutionContext> = {}): WorkUnitExecutionContext {
@@ -1307,7 +1307,7 @@ const cases: Case[] = [                      {
               executionRole: verifier ? 'verifier' : 'author', domains: [] };
             const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: inputs };
             const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: verifier
-              ? storyTransportReviewMaterial(root, instruction, manifest.requirement!, authorInvocation) : [instruction] };
+              ? publicationTransportReviewMaterial(root, instruction, manifest.requirement!, authorInvocation) : [instruction] };
             const result = await runtime.invokeDesignOwner(manifest, root, frameworkRoot, owner!, verifier ? 'questioning' : 'author', instruction, guard, emit, true, undefined, label);
             if (!attended) return result;
             assert(result.handoff && issued, 'the attended role has a genuine signed request');
@@ -1364,7 +1364,7 @@ const cases: Case[] = [                      {
         const resolution: PhaseWriteBoundaryResolution = { projectRoot: root, feature: manifest.feature, phaseOrder: [], diagnostics: [], unresolvedSourcePhases: [],
           protectedRoots: inputs, immutableInputPaths: inputs, executionRole: 'verifier', domains: [] };
         const options = { wholeProject: true, strictRead: true, ownedPrefixes: [manifest.report_dir], runtimeExcluded: [manifest.report_dir], includeFiles: inputs };
-        const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: storyTransportReviewMaterial(root, instruction, manifest.requirement!) };
+        const guard = { resolution, options, pre: capturePhaseInvocationSnapshot(resolution, options), material: publicationTransportReviewMaterial(root, instruction, manifest.requirement!) };
         const detail = 'provider_authorization_unsupported: DSH 受管执行只读独审配置存在未获准组件 id=fixture-tool；核正配置后继续；未启动模型请求';
         let issued: IssuedSessionExecution | undefined;
         const runtime = new GoalPhaseRuntime({ sessionHandoff: { onRequest: request => { issued = request; } } });
@@ -1566,6 +1566,7 @@ const cases: Case[] = [                      {
           let archives = 0;
           const result = await runtime.continueRequestConstruction(manifest, projectRoot, frameworkRoot, {}, {}, undefined,
             (event: Record<string, unknown>) => { events.push(event); return undefined; }, () => 9,
+            (target: string, event: Record<string, unknown>) => { events.push({ type: 'run_end', status: 'COMPLETED', completion_target: target, ...event }); return 0; },
             closeoutPublication(plan, async () => { archives++; return 2; }));
           const current = readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id);
           return { result, archives, end: events.find(event => event.type === 'run_end'), current };

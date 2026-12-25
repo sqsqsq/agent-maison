@@ -10,8 +10,9 @@ import type { CheckResult } from './types';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn } from './session-execution-handoff';
 import type { GoalRunEvent } from './goal-runner-phase';
 import { accountOffered, authorCandidateChanged, authorChanges, captureWorkUnitCandidate, captureWorkUnitCandidateFacts, HELD, hasReadableWorkUnitToolOriginal, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, TOOL_READBACK_NOTICE, UNOBSERVED_WORK_UNIT_EXPECTATION,
-  workUnitKnowledgeBasePhases, workUnitKnowledgePhases, workUnitKnowledgeRead, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
+  workUnitKnowledgeBasePhases, workUnitKnowledgeChanges, workUnitKnowledgePhases, workUnitKnowledgeRead, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
 import type { ExtensionVerifierKnowledge } from './knowledge-context';
+import { readKnowledgeChangeDecision, type ExtensionKnowledgeChange } from './extension-runtime';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import type { PublicationFeedback, PublicationResponse } from './design-publication';
 import { currentWorkUnitVerificationTools, WORK_UNIT_PRODUCT_DRIFT, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitToolOutputPaths, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
@@ -62,7 +63,7 @@ type Material = AuthorInput | { candidate_sha256: string; user_sources?: string[
   owner_self_checks?: WorkUnitToolObservation[];
   rejected_operations?: string[];
   review_files?: Array<{ path: string; how: string }>; open_defects?: QualityDefect[];
-  extension_verifier_knowledge?: ExtensionVerifierKnowledge };
+  extension_verifier_knowledge?: ExtensionVerifierKnowledge; knowledge_changes?: ExtensionKnowledgeChange[] };
 export interface ExpectationChallenge { expectation: number; reason: string; evidence: string[] }
 export interface OwnerVerification {
   author_invoke_id: string;
@@ -154,7 +155,7 @@ export function publicationOwnerResponse(projectRoot: string, output: string | u
   const evidence = strings(reply?.evidence_refs);
   if (reply?.feedback_invoke_id !== feedback.feedback_invoke_id || !explanation || !evidence.length) return;
   if (!evidence.every(ref => {
-    try { return fs.statSync(realProjectPath(projectRoot, ref.split('#', 1)[0], 'Story 原责任方查证原件')).isFile(); }
+    try { return fs.statSync(realProjectPath(projectRoot, ref.split('#', 1)[0], '附带成果反馈的查证原件')).isFile(); }
     catch { return false; }
   })) return;
   return { feedback_invoke_id: feedback.feedback_invoke_id, explanation, evidence_refs: evidence };
@@ -555,7 +556,8 @@ function selfChecksNeedHandback(root: string, results: readonly WorkUnitToolObse
 }
 
 function qualityText(defects: readonly QualityDefect[]): string[] {
-  return defects.map((defect, index) => `通读缺陷 ${index}（${defect.consequence}）\n位置 ${defect.location}\n反例 ${defect.counterexample}\n原件 ${defect.evidence.join('、') || '无'}\n关闭条件 ${defect.close_condition}`
+  return defects.map((defect, index) => `${defect.kind ? '通读缺证' : '通读缺陷'} ${index}（${defect.consequence}）\n位置 ${defect.location}\n${defect.kind
+    ? `原要求 ${defect.source_ref}“${defect.source_anchor}”\n所缺观察 ${defect.problem}${defect.author_action ? '（须先制作可供查看的原件）' : ''}` : `反例 ${defect.counterexample}`}\n原件 ${defect.evidence.join('、') || '无'}\n关闭条件 ${defect.close_condition}`
     + `${defect.reply ? `\n独立方回应你的不同意：${defect.reply}` : ''}${defect.held ? `\n${HELD.slice(1)}` : ''}`);
 }
 
@@ -565,15 +567,16 @@ function reviewPrompt(review: ReviewScope): string {
   return [`代码通读：在本次交回 results 的同一调用里，读本候选相对原请求基线的改动${review.files.length ? `：\n${JSON.stringify(review.files)}` : '（本轮没有新的产品变化）'}`
     + `${review.open.length ? `\n并按原关闭条件逐条复核仍开放的通读缺陷（序号对应）：\n${JSON.stringify(review.open)}` : ''}`
     + `${review.disputes?.length ? `\n作者对以下开放缺陷有据不同意（不改、原因及可复核事实）。按原关闭条件和作者给的事实复核：不成立的序号写进 review.closed；仍成立但没有回应作者的新事实的，只把序号写进 review.open，它留在报告里、不再交回作者；有新事实的在 review.open 写 {"defect":序号,"facts":"回应作者的新事实"}，连同事实交回作者：\n${JSON.stringify(review.disputes.map(item => ({ defect: disputedIndex(review, item), reason: item.reason, evidence: item.evidence })))}` : ''}`,
-  '改动清单也可能含外来和未归属变化，写入归属以原签发记录为准。只读候选改动及其直接依赖，并核用户原文和原图；读不到或基线不明的如实列入 unread。已有编号的差距只写 results。通读发现漏编的原始承诺且当前产品存在可核差距时写 review.defects，列具体操作与事实、原句或原图对象及来源引用、实际观察原件和可执行关闭条件。缺观察时写缺证据，轻微样式差异写 review.suggestions。',
+  '改动清单也可能含外来和未归属变化，写入归属以原签发记录为准。只读候选改动及其直接依赖，并核用户原文和原图；读不到或基线不明的如实列入 unread。已有编号的差距只写 results。通读发现漏编的原始承诺且当前产品存在可核差距时写 review.defects，列具体操作与事实、原句或原图对象及来源引用、实际观察原件和可执行关闭条件。漏编的原始承诺只缺必要观察时，仍写 review.defects 并标 kind="missing_evidence"，用 source_ref、source_anchor 指明原话或原图对象，在 problem 写还缺什么观察，不编造反例。确须有写权的一方先制作可查看的原件时加 author_action=true。轻微样式差异写 review.suggestions。',
   '其它没有编号、会造成确定性错误(correctness)、真实越权(authorization)、硬预算失守(budget)或已承诺的完成与自动恢复确定性失败(recovery)的问题也写 review.defects。分层、重复、硬编码等改进意见写 review.suggestions。',
-  '开放缺陷逐条按序号交代：按原关闭条件复验已关闭的写进 review.closed，仍未关闭的写进 review.open，不要重抄进 review.defects；没交代的照旧开放。review.defects 只列本轮新发现的不同错误。',
-  'results 同级附 "review":{"coverage":{"read":["项目相对路径"],"unread":[{"path":"项目相对路径","reason":"原因"}]},"defects":[{"location":"文件:行或具体行为","consequence":"correctness|authorization|budget|recovery","counterexample":"具体输入或状态→错误结果","evidence":["原件路径#位置"],"close_condition":"可执行的关闭条件"}],"suggestions":["建议"],"closed":[开放缺陷序号],"open":[开放缺陷序号]}。'].join('\n');
+  '开放缺陷逐条按序号交代：按原关闭条件复验已关闭的写进 review.closed，仍未关闭的写进 review.open，不要重抄进 review.defects；没交代的照旧开放。kind="missing_evidence" 的开放项回原来源核该要求，取得观察并满足时写进 review.closed，看到相反事实时把序号写进 review.closed 并在 review.defects 交确切反例，仍取不到时写进 review.open；查明须先制作原件的，在 review.defects 原样重列并加 author_action=true。review.defects 只列本轮新发现的不同错误。',
+  'results 同级附 "review":{"coverage":{"read":["项目相对路径"],"unread":[{"path":"项目相对路径","reason":"原因"}]},"defects":[{"location":"文件:行或具体行为","consequence":"correctness|authorization|budget|recovery","counterexample":"具体输入或状态→错误结果","evidence":["原件路径#位置"],"close_condition":"可执行的关闭条件"},{"kind":"missing_evidence","location":"具体行为","consequence":"correctness|authorization|budget|recovery","source_ref":"用户来源路径","source_anchor":"原句或原图对象","problem":"所缺的必要观察","evidence":[],"close_condition":"可执行的关闭条件"}],"suggestions":["建议"],"closed":[开放缺陷序号],"open":[开放缺陷序号]}。'].join('\n');
 }
 
 /** The runner renders the verifier's own review into the unit's review step; the page is display, not a gate. */
-function writeReviewReport(input: ConstructionOptions, invokeId: string, candidate: string, output: string | undefined, scope: ReviewScope, original: string): void {
-  const review = parseQualityReview(output);
+function writeReviewReport(input: ConstructionOptions, invokeId: string, candidate: string, output: string | undefined, scope: ReviewScope, original: string,
+  sources: readonly RequestSource[]): void {
+  const review = parseQualityReview(output, sources);
   const dir = workUnitToolDir(input.projectRoot, input.feature, input.runId, 'review', invokeId);
   fs.mkdirSync(dir, { recursive: true });
   const lines = [`# 独立通读 ${input.feature}`, '', `- 候选 ${candidate}；独立调用 ${invokeId}；原件 [construction-output.txt](${path.relative(dir, original).split(path.sep).join('/')})`,
@@ -581,7 +584,7 @@ function writeReviewReport(input: ConstructionOptions, invokeId: string, candida
   if (!review) lines.push('- 本次交回没有 review 块：通读覆盖与结论均缺，按未通读处理。');
   else lines.push(`- 已读 ${review.coverage.read.length}，未读 ${review.coverage.unread.length}${review.coverage.unread.length ? `：${review.coverage.unread.map(item => `${item.path}（${item.reason}）`).join('；')}` : ''}`,
     `- 新必修（有实际后果）${review.defects.length} 条，其中有具体反例 ${review.defects.filter(item => item.counterexample).length} 条；缺反例或关闭条件而降为建议 ${review.demoted} 条；建议 ${review.suggestions.length} 条；本轮关闭 ${review.closed.length} 条，仍开放 ${review.open.length} 条`,
-    '', '## 必修', '', ...(review.defects.length ? qualityText(review.defects).map(item => `- ${item.replace(/\n/g, '；')}`) : ['- 无']),
+    ...review.invalid.map(item => `- ${item}`), '', '## 必修', '', ...(review.defects.length ? qualityText(review.defects).map(item => `- ${item.replace(/\n/g, '；')}`) : ['- 无']),
     '', '## 建议（不触发返修）', '', ...(review.suggestions.length ? review.suggestions.map(item => `- ${item}`) : ['- 无']));
   fs.writeFileSync(path.join(dir, 'review.md'), lines.join('\n') + '\n', 'utf8');
 }
@@ -733,15 +736,17 @@ export function readConstructionPublicationResponse(projectRoot: string, runDir:
   return constructionPublicationResponse(projectRoot, invocationRecords({ runDir, history: () => events }, CONSTRUCTION_AUTHOR), feedback);
 }
 
+/** The independent side was given this feedback together with this very response. */
+function judgesPublicationResponse(material: Material | undefined, feedback: PublicationFeedback | undefined, reply: PublicationResponse | undefined) {
+  return !!material && 'tools' in material && !!feedback && material.publication_feedback?.feedback_invoke_id === feedback.feedback_invoke_id
+    && stableStringify(material.publication_response) === stableStringify(reply);
+}
+
 export function readConstructionPublicationVerification(runDir: string, events: GoalRunEvent[], feedback: PublicationFeedback,
   reply: PublicationResponse, candidate: string | undefined, after = -1) {
-  return invocationRecords({ runDir, history: () => events }, CONSTRUCTION_VERIFIER).filter(call => {
-    const material = call.material;
-    return call.usableReturn && call.index > after && material && 'tools' in material && material.candidate_sha256 === candidate
-      && material.publication_feedback?.feedback_invoke_id === feedback.feedback_invoke_id
-      && stableStringify(material.publication_response) === stableStringify(reply)
-      && events.some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId);
-  }).at(-1);
+  return invocationRecords({ runDir, history: () => events }, CONSTRUCTION_VERIFIER).filter(call => call.usableReturn && call.index > after
+    && call.material?.candidate_sha256 === candidate && judgesPublicationResponse(call.material, feedback, reply)
+    && events.some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId)).at(-1);
 }
 
 function selfCheckHandbacks(authors: ReturnType<typeof invocationRecords>, matches: (candidate: string, index: number) => boolean) {
@@ -777,8 +782,7 @@ export function readConstructionChoices(projectRoot: string, runDir: string, eve
   const publicationVerified = !!publicationReply && reply?.deliver === true && !!last && invocationRecords({ runDir, history: () => events }, CONSTRUCTION_VERIFIER).some(call => {
     const material = call.material;
     return call.usableReturn && call.index > last.index && material && 'tools' in material && matches(material.candidate_sha256, call.index)
-      && material.publication_feedback?.feedback_invoke_id === publication?.feedback_invoke_id
-      && stableStringify(material.publication_response) === stableStringify(publicationReply)
+      && judgesPublicationResponse(material, publication, publicationReply)
       && (!last.numbers.length || last.numbers.every(number => material.expectation_numbers.includes(number)))
       && events.some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId);
   });
@@ -923,7 +927,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const publication = input.publicationFeedback;
     const disputedTool = (tool: WorkUnitToolObservation) => {
       if (!publication) return false;
-      // A shared request or test plan can be cited by Story and every tool;
+      // A shared request or test plan can be cited by the finding and by every tool;
       // only a reference to this execution's own output disputes this observation.
       const outputs = workUnitToolOutputPaths(input.projectRoot, input.feature, input.runId, tool);
       return publication.findings.some(finding => finding.kind === 'counterexample'
@@ -933,10 +937,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const publicationReturned = publication && constructionPublicationResponse(input.projectRoot, authors, publication);
     const publicationReply = input.publicationResponse ?? publicationReturned?.response;
     if (publicationReturned?.designRequired && !input.publicationResponse && !input.direct) return {
-      ...pause(`原责任方已核实本次 Story 问题涉及正式设计：${JSON.stringify(publicationReturned.designRequired)}`), publicationDesignNeeded: true,
+      ...pause(`原责任方已核实附带成果反馈的问题涉及正式设计：${JSON.stringify(publicationReturned.designRequired)}`), publicationDesignNeeded: true,
     };
-    const publicationNeedsAuthor = !!publication && !publicationReply && !input.combination;
-    if (publicationNeedsAuthor && !input.allowAuthor) return { ...pause('当前 Story 反馈须有原责任方处理，当前工作单元没有施工授权。\n' + JSON.stringify(publication.findings)), waitKind: 'human' };
     const ownerHasCurrentSources = !ownerLed || sameUserSources(prior);
     const history = input.history();
     const ignoredAuthorProducts = () => candidateFacts.ignoredProducts;
@@ -1022,8 +1024,10 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     };
     const calls = () => matchingCalls(allCalls());
     const defects = current?.qualityDefects ?? [];
+    // A gap that only needs looking belongs to the independent side; the author repairs wrong behavior and makes missing artifacts.
+    const observationGaps = defects.filter(defect => defect.kind && !defect.author_action);
     // A held dispute stays open and reported but is not sent back; only the verifier's new facts send it again.
-    const sendable = defects.filter(defect => !defect.held);
+    const sendable = defects.filter(defect => !defect.held && !observationGaps.includes(defect));
     // The author's reasoned disagreement with an open defect goes to the next independent check, not back to the author.
     const disputes: Dispute[] = lastAuthor ? rows(response(lastAuthor.output)?.cannot_continue).flatMap(item => {
       const defect = typeof item.defect === 'number' ? (lastAuthor.material as AuthorInput).quality_feedback?.[item.defect] : undefined;
@@ -1042,7 +1046,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     }) : [];
     const unresolvedAuthorNotes = blocked.filter(note => !criteria.judgments.some(judgment => judgment.knowledgeCurrent && judgment.material.candidate_sha256 === candidate
       && judgment.material.author_unavailable?.some(item => stableStringify(item) === stableStringify(note))));
-    const readThrough = criteria.judgments.filter(item => item.knowledgeCurrent && (!item.material.owner_verification || item.numbers.length === numbers.length))
+    const readThrough = criteria.judgments.filter(item => (item.knowledgeCurrent || item.reviewKept) && (!item.material.owner_verification || item.numbers.length === numbers.length))
       .filter(item => !!parseQualityReview(item.output)?.coverage.read.length).at(-1);
     const review: ReviewScope | undefined = input.direct || input.verifyOnly || input.combination ? undefined
       : { files: readThrough ? candidateFacts.changesSince?.(readThrough.index + 1) ?? authorChanges(input.projectRoot, history, readThrough.index + 1, ignoredAuthorProducts) : authorWrites(), open: defects,
@@ -1065,27 +1069,28 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     // A returned old scope remains real historical evidence, including user-grounded corrections. Its selections are not executed.
     const staleReturn = staleKnowledgeCall(currentCandidateCalls);
     if (staleReturn) { retainStaleReturn(staleReturn); continue; }
-    const publicationJudgments = publication && publicationReply ? matched.filter(call => {
-      const material = call.material;
+    const publicationJudgments = publicationReply ? matched.filter(call => {
       const judgment = judgments.get(call.invokeId);
       return call.usableReturn && !!judgment && !judgment.awaitingFinal && call.index > (publicationReturned?.index ?? -1)
-        && material && 'tools' in material && material.publication_feedback?.feedback_invoke_id === publication.feedback_invoke_id
-        && stableStringify(material.publication_response) === stableStringify(publicationReply);
+        && judgesPublicationResponse(call.material, publication, publicationReply);
     }) : [];
     const publicationVerification = publicationJudgments.filter(call => {
       const judgment = judgments.get(call.invokeId)!;
       return !current?.judgmentIssues?.[judgment.id]?.length
         && judgment.numbers.every(number => rows(response(call.output)?.results).some(row => verificationNumber(row.expectation) === number));
     }).at(-1);
-    const publicationRecheck = !!publication && !!publicationReply && !input.direct && numbers.length > 0 && !publicationVerification;
-    const publicationPending = publicationNeedsAuthor || publicationRecheck;
-    if (publicationRecheck && publicationJudgments.length > 1) {
+    // Who owes the next step on this feedback: its responsible author until a valid response, then the independent
+    // side until a current judgment covers that response. A combination has no author of its own.
+    const publicationOwes = !publication ? undefined : !publicationReply ? input.combination ? undefined : 'author'
+      : !input.direct && numbers.length > 0 && !publicationVerification ? 'verifier' : undefined;
+    if (publicationOwes === 'author' && !input.allowAuthor) return { ...pause('附带成果的反馈须由原责任方处理，当前工作单元没有施工授权。\n' + JSON.stringify(publication!.findings)), waitKind: 'human' };
+    if (publicationOwes === 'verifier' && publicationJudgments.length > 1) {
       const [before, latest] = publicationJudgments.slice(-2);
       const judgment = (call: typeof latest) => stableStringify({ result: response(call.output), problems: current?.judgmentIssues?.[call.invokeId] ?? [] });
-      if (!mayRetry(latest.at) && judgment(before) === judgment(latest)) return pause(`独立复验已交回但同一 Story 未了问题没有新的可采信证据：${JSON.stringify(publication?.findings)}`, true);
+      if (!mayRetry(latest.at) && judgment(before) === judgment(latest)) return pause(`独立复验已交回，但附带成果反馈的同一未了问题没有新的可采信证据：${JSON.stringify(publication?.findings)}`, true);
     }
+    const staleIndex = criteria.judgments.filter(judgment => !judgment.knowledgeCurrent).at(-1)?.index ?? -1;
     if (knowledgeRecheck) {
-      const staleIndex = criteria.judgments.filter(judgment => !judgment.knowledgeCurrent).at(-1)?.index ?? -1;
       const returned = matched.filter(call => {
         const judgment = judgments.get(call.invokeId);
         return judgment && !judgment.awaitingFinal && judgment.index > staleIndex;
@@ -1114,6 +1119,10 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const lastJudgment = currentCandidateCalls.find(call => call.invokeId === published?.invoke_id);
     const lastEvidence = lastJudgment && judgments.get(lastJudgment.invokeId);
     const lastJudgmentIssues = lastEvidence && current?.judgmentIssues?.[lastEvidence.id];
+    // The independent side first says which conclusions of this candidate the changes touch. One return that leaves
+    // something open goes back to the whole recheck.
+    const knowledgeChanges = knowledgeRecheck && lastJudgment && !criteria.judgments.some(judgment => judgment.index > staleIndex
+      && !judgment.awaitingFinal && judgment.material.knowledge_changes) ? workUnitKnowledgeChanges(criteria.judgments) : undefined;
     const rejectionHeading = (original: string) => `上次独立判词的待补或拒收事项（原件 ${reportPath(original)}）：`;
     const evidenceIndex = published ? history.indexOf(published) : -1;
     const oldTools = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.tools : [];
@@ -1145,7 +1154,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const canCheckEvidence = input.verifyOnly && ((input.allowedTools ?? required).some(operation => operation !== 'compile')
       || oldTools.some(tool => tool.operation !== 'compile' && tool.executed && tool.observations?.length
         && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)));
-    const missingResults = feedback.filter(result => result.status === 'missing_evidence' && (!result.author_action || canCheckEvidence));
+    const missingResults = knowledgeChanges ? [] : feedback.filter(result => result.status === 'missing_evidence' && (!result.author_action || canCheckEvidence));
     const correctedMissing = missingResults.filter(item => {
       const corrected = criteria.correctedAt.get(item.expectation_number!);
       return corrected !== undefined && criteria.judgments.some(judgment => judgment.index === corrected && judgment.material.candidate_sha256 === candidate)
@@ -1164,9 +1173,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const keys = verificationIssueFacts(lastJudgmentIssues, lastJudgment.output, oldTools, readbackFacts.get(lastJudgment.invokeId));
       return lastJudgmentIssues.filter((_issue, index) => keys[index].some(key => !delivered.has(key)));
     })() : [];
-    if (!publicationPending && hasCurrentWholeJudgment && sameRequirements && input.verifyOnly && current?.verificationComplete) return { status: 'verified',
+    if (!publicationOwes && hasCurrentWholeJudgment && sameRequirements && input.verifyOnly && current?.verificationComplete) return { status: 'verified',
       detail: [`独立核验已完成，${verificationSummary(feedback)}。`, resultText(feedback, missing, true), ...skippedDeviceReturn?.notes ?? []].filter(Boolean).join('\n') };
-    if (!publicationPending && !(publication && input.direct) && !ownerLed && hasCurrentWholeJudgment && sameRequirements && !input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
+    if (!publicationOwes && !(publication && input.direct) && !ownerLed && hasCurrentWholeJudgment && sameRequirements && !input.verifyOnly && (current?.completionEligible || input.combination && expectations.length && expectations.every(expectation => feedback.some(result =>
       result.status === 'satisfied' && stableStringify(result.expectation) === stableStringify(expectation))))) {
       return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n'), publicationResponse: publicationReply };
     }
@@ -1189,7 +1198,17 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       return notedSources.has(locator) || !!expectedRef && locator === sourcePath(expectedRef)
         || rows(authorReply?.cannot_continue).some(item => item.responsibility === 'authorization' && item.expectation === note.expectation);
     });
-    let recheck = knowledgeRecheck || publicationRecheck || reselect || (pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
+    // Only when nothing waits for a repair: ask the independent side again about an open observation gap, or about a gap
+    // declaration that could not be located in the issued originals. Two gap reviews per candidate at most, so that
+    // rewording a gap cannot keep the round going; after that the owner decides.
+    const wholeReviews = currentCandidateCalls.flatMap(call => call.material?.candidate_sha256 === candidate && 'tools' in call.material && call.material.review_files
+      && !judgments.get(call.invokeId)?.awaitingFinal && history.some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId)
+      ? [{ gaps: (call.material.open_defects ?? []).filter(defect => defect.kind).map(qualityKey),
+        invalid: !!parseQualityReview(call.output, criteria.sources)?.invalid.length }] : []);
+    const gapRecheck = !!review && !sendable.length && !feedback.some(item => item.status === 'counterexample' || item.author_action)
+      && (observationGaps.some(gap => !wholeReviews.some(call => call.gaps.includes(qualityKey(gap)))) && wholeReviews.filter(call => call.gaps.length).length < 2
+        || !!wholeReviews.at(-1)?.invalid && wholeReviews.filter(call => call.invalid).length === 1);
+    let recheck = knowledgeRecheck || publicationOwes === 'verifier' || reselect || (gapRecheck || pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
     const evidenceCalls = new Set(matched.filter(call =>
       call.material && 'tools' in call.material
       && call.material.tools.every(tool => tool.executed
@@ -1367,20 +1386,20 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       newUtSelfCheckFacts = utSelfCheckChange(selfChecks);
     }
     const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
-    const originalCompletedWithoutAuthor = !lastAuthor && criteria.judgments.some(judgment => !judgment.knowledgeCurrent)
+    const originalCompletedWithoutAuthor = !lastAuthor && criteria.judgments.some(judgment => !judgment.knowledgeCurrent || judgment.knowledgeKept.size > 0)
       && history.some(event => event.type === 'run_end' && (event.status === 'CHAIN_SLICE_COMPLETED' || event.status === 'COMPLETED'));
-    const publicationDelivering = !!publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback;
+    const delivering = ownerDelivering || !!publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback;
     // An explicit local request keeps its original range. Ordinary delivery supplements the
     // judgment opportunities for actual current tools, regardless of who selected them.
     const earlierRecheck = recheck;
     const pendingDeliveryTools = new Map<string, string>();
     const uncoveredNumbers = new Set<number>();
-    if ((ownerDelivering || publicationDelivering) && candidateFacts.ordinary && current?.candidateSha256 === candidate) {
+    if (delivering && candidateFacts.ordinary && current?.candidateSha256 === candidate) {
       // Let an already signed selection finish its own return before counting the tools it obtained
       // in this delivery. The existing selection/terminal recovery can then reuse those originals.
       const settling = matched.filter(call => call.index > Math.max(evidenceIndex, lastAuthor!.index)
         && call.material && 'tools' in call.material && isVerificationSelection(call.material, call.output) && !call.material.owner_verification);
-      const uncovered = new Map(offeredTools().filter(tool => (!publicationRecheck || !disputedTool(tool))
+      const uncovered = new Map(offeredTools().filter(tool => (publicationOwes !== 'verifier' || !disputedTool(tool))
         && !settling.some(call => tool.invoke_id.startsWith(`${call.invokeId}-tool-`)))
         .map(tool => [tool.invoke_id, { tool, original: stableStringify(tool), numbers: new Set(numbers) }]));
       for (const call of matched) {
@@ -1395,7 +1414,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         }
       }
       // The disputed originals are already available to this independent judgment in
-      // the signed Story finding, even when they were omitted from the reusable tools.
+      // the signed finding, even when they were omitted from the reusable tools.
       for (const call of publicationJudgments) {
         const judgment = judgments.get(call.invokeId)!;
         for (const [id, pending] of uncovered) {
@@ -1421,10 +1440,10 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const supplementingWhole = pendingDeliveryTools.size > 0 && hasCurrentWholeJudgment && sameRequirements
       && (finalSaved || current?.completionEligible) && !earlierRecheck;
     recheck = recheck || pendingDeliveryTools.size > 0 && !deliveryHandback;
-    if (!publicationPending && (ownerDelivering || originalCompletedWithoutAuthor || publicationDelivering) && !observedDeliveryPending && !pendingDeliveryTools.size && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
+    if (!publicationOwes && (delivering || originalCompletedWithoutAuthor) && !observedDeliveryPending && !pendingDeliveryTools.size && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
       return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n'), publicationResponse: publicationReply };
     let toolFeedback: WorkUnitToolObservation[] = [];
-    if (input.direct && !publicationNeedsAuthor && (prior || !input.allowAuthor)) {
+    if (input.direct && publicationOwes !== 'author' && (prior || !input.allowAuthor)) {
       const selectedInputs = required.includes('ut') ? testTargets : [];
       candidate = capture(selectedInputs);
       for (const operation of required) {
@@ -1455,7 +1474,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       return judgment && !judgment.awaitingFinal && judgment.numbers.includes(challenge.expectation) && call.material && 'tools' in call.material
         && call.material.challenges?.some(previous => stableStringify(previous) === stableStringify(challenge));
     }));
-    const needsVerification = !publicationNeedsAuthor && (knowledgeRecheck && !deliveryHandback || publicationRecheck || (ownerLed ? !!ownerRequest && !ownerResponse
+    const needsVerification = publicationOwes !== 'author' && (knowledgeRecheck && !deliveryHandback || publicationOwes === 'verifier' || (ownerLed ? !!ownerRequest && !ownerResponse
       || ownerDelivering && !deliveryHandback && (observedDeliveryPending || recheck || retryChallenges.length > 0 || !unseenVerdict && !finalSaved) : !saved));
     if (!input.direct && !selfCheckHandback && needsVerification && (prior || !input.allowAuthor || knowledgeRecheck)) {
       if (!expectations.length) return pause(missing.join('；') || '原请求尚无独立可观察预期。');
@@ -1474,6 +1493,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         ...(ownerRequest ? { owner_verification: ownerRequest, ...(selfChecks ? { owner_self_checks: selfChecks } : {}) } : {}),
         ...(fallbackChallenges.length ? { challenges: fallbackChallenges } : {}),
         ...(verifierNotes.length ? { author_unavailable: verifierNotes } : {}),
+        ...(knowledgeChanges ? { knowledge_changes: knowledgeChanges } : {}),
         ...(issuedReview ? { review_files: issuedReview.files, open_defects: issuedReview.open,
           ...(issuedReview.disputes?.length ? { disputed: issuedReview.disputes.map(item => disputedIndex(issuedReview, item)).filter(index => index >= 0) } : {}) } : {}) };
       const picks = () => calls().filter(call => call.material && 'tools' in call.material
@@ -1487,9 +1507,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         && stableStringify(call.material.expectation_numbers ?? numbers) === stableStringify(focusNumbers)
         && operationKey(call.material.required_operations) === operationKey(required)
         && (!recheck || call.index > evidenceIndex)
-        && (!publicationRecheck || call.index > (publicationReturned?.index ?? -1)
-          && call.material.publication_feedback?.feedback_invoke_id === publication?.feedback_invoke_id
-          && stableStringify(call.material.publication_response) === stableStringify(publicationReply)));
+        && (publicationOwes !== 'verifier' || call.index > (publicationReturned?.index ?? -1)
+          && judgesPublicationResponse(call.material, publication, publicationReply)));
       type VerifierCall = ReturnType<typeof calls>[number];
       // A return that cannot be read back goes once to the same independent session with where and why; two such returns wait.
       const verifierReturn = async (prompt: string, sent: Material, returned: () => VerifierCall[], saved: string, name: string,
@@ -1521,14 +1540,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const toolHistory = selfChecks?.length ? input.history() : history;
       const offered = ownerLed && candidateFacts.ordinary ? offeredTools() : currentWorkUnitVerificationTools(input.projectRoot, toolHistory,
         readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, toolHistory, candidate, selfChecks?.length ? undefined : candidateFacts).filter(tool => allowsEvidence(tool.operation)));
-      // Ordinary delivery uses the current product-bound tool facts. A Story finding
+      // Ordinary delivery uses the current product-bound tool facts. An outcome-side finding
       // cannot revive an observation whose original product binding has expired.
-      const recheckTools = publicationRecheck && !candidateFacts.ordinary
+      const recheckTools = publicationOwes === 'verifier' && !candidateFacts.ordinary
         ? currentWorkUnitVerificationTools(input.projectRoot, toolHistory, [...new Map([...oldTools.filter(tool => allowsEvidence(tool.operation)
           && (tool.successful || tool.conclusive_failure) && workUnitToolCurrent(input.projectRoot, input.frameworkRoot, tool, false)),
         ...offered].map(tool => [tool.invoke_id, tool])).values()])
         : offered;
-      const reusable = publicationRecheck ? recheckTools.filter(tool => !disputedTool(tool)) : recheckTools;
+      const reusable = publicationOwes === 'verifier' ? recheckTools.filter(tool => !disputedTool(tool)) : recheckTools;
       const previousObstacles = failedTools.filter(tool => !reusable.some(item => item.invoke_id === tool.invoke_id));
       const previousRejections = lastJudgment?.material && 'tools' in lastJudgment.material ? lastJudgment.material.rejected_operations ?? [] : [];
       const reusableSelections = new Map<WorkUnitToolOperation['operation'], WorkUnitToolOperation>();
@@ -1570,6 +1589,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const readback = lastEvidence && lastJudgmentIssues?.length
         ? `\n\n${rejectionHeading(lastEvidence.original.path)}\n${lastJudgmentIssues.join('\n')}` : '';
       const evidenceFollowup = fillEvidenceGaps;
+      const knowledgeNotice = !knowledgeRecheck ? '' : '\n\n原候选的工程独核知识依据已变化。' + (knowledgeChanges
+        ? '先按随附的 knowledge_changes 逐项判断变化是否影响原结论。当前候选已有结论、经核实无关的编号沿用原判据、结论和证据，上文逐项交回的要求不适用于这些编号，不必重写 results 或重新取证；通读不受影响时也不必重做。受影响或拿不准的编号按现行知识重新判断，仍有效的实际工具原件可以直接引用。'
+        : '请按本次签发的现行知识与原始用户依据重新判断当前产品，仍有效的实际工具原件可以直接引用。') + '既有用户订正和真实反例不能仅因知识启停而消失。';
       const selectionContext = (shownTools: readonly WorkUnitToolObservation[], shownRejections: readonly string[] = []) => {
         const obstacles = previousObstacles.filter(tool => !shownTools.some(shown => shown.invoke_id === tool.invoke_id));
         const rejections = previousRejections.filter(reason => !shownRejections.includes(reason));
@@ -1578,8 +1600,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         + (obstacles.length || rejections.length ? '\n\n此前未取得可复用原件的操作和实际原因（原件供定位）：\n'
           + [...new Set(rejections), ...(obstacles.length ? [renderToolEvidence(obstacles.map(tool => ({ ...tool, observations: undefined })))] : [])].join('\n') : '')
         + readback
-        + (knowledgeRecheck ? '\n\n原候选的工程独核知识依据已变化。请按本次签发的现行知识与原始用户依据重新判断当前产品，仍有效的实际工具原件可以直接引用。既有用户订正和真实反例不能仅因知识启停而消失。' : '')
-        + (publication && publicationReply ? `\n\n原 Story 反馈与责任方处理事实（按实际受影响承诺观察，当前候选须重新给出明确结果；旧通过不可代替本次判断）：\n${JSON.stringify({ feedback: publication, response: publicationReply })}` : '')
+        + knowledgeNotice
+        + (publication && publicationReply ? `\n\n附带成果反馈与责任方处理事实（按实际受影响承诺观察，当前候选须重新给出明确结果；旧通过不可代替本次判断）：\n${JSON.stringify({ feedback: publication, response: publicationReply })}` : '')
         + (evidenceFollowup ? `\n\n${evidenceGapFollowup} 对照上述差异和缺口，在现有授权内复用原件、改选观察或说明限制。实证足够时用 results 交回结论及引用，取不到的事实写明原因。`
           + (canCheckEvidence && missingResults.some(item => item.author_action) ? ' 本次只有核验授权。先考虑能否靠已有原件或获准检查补证，确需写入时保留缺证。' : '') : '')
         + (missedDevice.length
@@ -1611,7 +1633,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         .map(operation => strings(operation.test_targets))).at(-1);
       // Work resumed from this selection may already have its own tool reports. Use what was offered when it chose.
       const issuedSelection = selected.material && 'tools' in selected.material ? selected.material : undefined;
-      const wanted = ownerRequest || supplementingWhole || deviceGaps.length || evidenceFollowup ? []
+      // Changes judged against the conclusions of this same candidate need only the checks the verifier chose for them.
+      const knowledgeJudged = knowledgeChanges && readKnowledgeChangeDecision(reply?.knowledge_changes, knowledgeChanges, focusNumbers).problem === undefined;
+      const wanted = ownerRequest || supplementingWhole || deviceGaps.length || evidenceFollowup || knowledgeJudged ? []
         : remainingRequiredChecks(issuedSelection?.required_operations ?? required, issuedSelection?.tools)
           // Preserve the independent re-pick's existing check of prior targets. A fixed or owner-led
           // check cannot fill the entire default set when the correction omits a prior explicit choice.
@@ -1696,7 +1720,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           || stableStringify(reusableSelections.get(tool.operation)) === stableStringify(selectedOperation)))) continue;
         const invokeId = `${selected.invokeId}-tool-${index + 1}`;
         calledTool = true;
-        const freshObservation = publicationRecheck && [...oldTools, ...offered].some(tool => tool.operation === selectedOperation.operation && disputedTool(tool)
+        const freshObservation = publicationOwes === 'verifier' && [...oldTools, ...offered].some(tool => tool.operation === selectedOperation.operation && disputedTool(tool)
           && (tool.operation === 'compile' || toolHistory.some(event => event.type === 'harness_start' && event.invoke_id === tool.invoke_id
             && 'work_unit_subject' in event && stableStringify(object(event.work_unit_subject)?.selection) === stableStringify(selectedOperation))));
         const observation = await input.runTool(selectedOperation, candidate, invokeId, selectedInputs, undefined, explicitSelection, freshObservation);
@@ -1749,7 +1773,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           verificationScope(afterSelection.conditionProblems, selected.instruction, [], tools, settledHistory), tools,
           reselect ? correctionFocus : undefined, undefined, issuedReview, skipped,
           afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
-          ownerRequest?.challenges ?? fallbackChallenges) + (reusedUt.size
+          ownerRequest?.challenges ?? fallbackChallenges) + knowledgeNotice + (reusedUt.size
             ? `\n\n所选 UT 沿用先前执行原件（调用 ${[...reusedUt].join('、')}），本次未重新执行这些检查。` : '');
         const final = await verifierReturn(finalPrompt, { ...finalMaterial, tools, rejected_operations: skipped }, finished, '已保存真实工具原件及独立终验请求。', '独立终验',
           afterSelection.verifierSession ?? selected.session);
@@ -1797,7 +1821,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       }
       const output = registered ?? publishEvidence(input, candidate, handback);
       if (issuedReview) {
-        try { writeReviewReport(input, handback.invokeId, candidate, handback.output, issuedReview, output); } catch { /* The page is display only. */ }
+        try { writeReviewReport(input, handback.invokeId, candidate, handback.output, issuedReview, output, criteria.sources); } catch { /* The page is display only. */ }
       }
       if (review) {
         (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(input.projectRoot, input.feature,
@@ -1925,7 +1949,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         ...current?.reasons ?? [],
       ].filter(Boolean).join('\n')), ...(gaps.length && requiresAuthor.length === gaps.length ? { waitKind: 'human' as const } : {}) };
     }
-    if (!publicationNeedsAuthor && (!ownerLed && saved && !input.allowAuthor || ownerHasBlocked)) {
+    if (publicationOwes !== 'author' && (!ownerLed && saved && !input.allowAuthor || ownerHasBlocked)) {
       return { ...pause(details() || current?.reasons.join('；') || '当前缺独立证据或已无获准的可执行动作。'), ...(design.length ? { design } : {}) };
     }
     if (!input.allowAuthor) return pause(resultText(feedback, missing) || '当前请求尚无施工授权。');
@@ -1979,8 +2003,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const noPostActionScreen = ownerLed && noPostActionScreenNotice(ownerRequest?.numbers ?? numbers,
       current?.candidateSha256 === candidate ? current.satisfiedWithoutPostActionScreen : undefined, priorDeliveries.map(call => call.instruction));
     const prompt = [`继续负责原工作单元 ${input.feature}。当前候选 ${candidate}。`, source, roundInput.design, input.writeScope,
-      ...(publication ? [`原 Story 写作任务交回当前工作单元的未了问题。请按原有授权核对、订正或据实澄清；证据不足时说明具体续办条件。${JSON.stringify(publication)}\n在最终 JSON 中交 publication_response: {"feedback_invoke_id":${JSON.stringify(publication.feedback_invoke_id)},"explanation":"实际调查、解释或修订","evidence_refs":["原件项目相对路径#位置"]}，适用时仍可用 verify 指定受影响的原预期。确须原正式设计责任方修订的真实冲突，用已有 cannot_continue 中 responsibility="local_design" 及实际 design_ref、attempted、reason 交回，不自行扩大写权。`] : []),
-      ...(publication?.response_pending_owner ? ['随附前台补充答复尚未由原工作责任方核实。按本次真实工程与原件调查后交回你实际承担的说明，经当前核验再继续 Story。'] : []),
+      ...(publication ? [`附带成果的作者或核实方交回当前工作单元的未了问题。请按原有授权核对、订正或据实澄清；证据不足时说明具体续办条件。${JSON.stringify(publication)}\n在最终 JSON 中交 publication_response: {"feedback_invoke_id":${JSON.stringify(publication.feedback_invoke_id)},"explanation":"实际调查、解释或修订","evidence_refs":["原件项目相对路径#位置"]}，适用时仍可用 verify 指定受影响的原预期。确须原正式设计责任方修订的真实冲突，用已有 cannot_continue 中 responsibility="local_design" 及实际 design_ref、attempted、reason 交回，不自行扩大写权。`] : []),
+      ...(publication?.response_pending_owner ? ['随附前台补充答复尚未由原工作责任方核实。按本次真实工程与原件调查后交回你实际承担的说明，经当前核验再继续附带成果。'] : []),
       ...(previousAuthorRequest ? [`先前任务书及随附原件位置见 ${reportPath(previousAuthorRequest)}。以本次候选和下列反馈决定后续。`] : []),
       ...(!input.managedExecutionOnly ? [`即席自查的步骤文件和临时文件都放 ${path.posix.dirname(STEPS_FILE_CONTRACT.recommended_write_path)}/，主步骤文件按即席工具给的路径写：${STEPS_FILE_CONTRACT.recommended_write_path}；其他自查临时文件放项目外的系统临时目录。`] : []),
       ...(refused ? [`上次交回未被采信：${refused}`] : []),
@@ -1995,6 +2019,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       ...(noPostActionScreen ? [noPostActionScreen] : []),
       ...(judgmentFeedback && !judgmentFeedbackShown ? [judgmentFeedback] : []),
       ...qualityText(sendable),
+      ...(sendable.some(defect => defect.kind) ? ['通读缺证项只需补齐可供查看的原件，不因缺证改产品。补齐后可用 verify:"all" 请独立方复核。'] : []),
+      ...(observationGaps.length ? [`以下原要求没有编号，仍缺独立观察，由独立方补证，不因缺证改产品。可用 verify:"all" 请独立方再核，在 verify_reason 写可看的原件位置，或用 tools 取得原件：\n${qualityText(observationGaps).join('\n')}`] : []),
       ...(toolFeedback.length ? [...ownerToolFeedbackText(input.projectRoot, toolFeedback, previousToolFeedback),
         `完整工具原件清单见 ${toolFeedbackIndex}。按工具调用编号查 ${toolFeedbackRequest ? '签发材料 tools' : 'harness_end 的 work_unit_tool_result'}。`] : []),
       ...(selfChecks?.length ? [['你选择的正式自查已交回：',

@@ -125,33 +125,34 @@ $defs:
           required: [at, kind, ref]
           properties:
             at: { type: string, description: 使用时点表中已发布且带版本的 ID。 }
+            purpose: { type: string, enum: [rule, author, tool, check, review, external_write], x-required: 仅 request.delivery@1 必填, description: 本单交付中使用该资源的用途，同一插件除 tool 外每种用途只可启用一项。 }
             phase: { type: string, x-required: Feature 和 harness 时点必填，项目时点省略, description: 使用当前 workflow 中的有效阶段。 }
             kind: { type: string, enum: [knowledge, action], description: 按时点选择知识或动作。 }
             ref:
               type: string
               minLength: 1
-              description: 知识、lifecycle hook、设计取材及 Story 专用资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。
+              description: 知识、lifecycle hook、设计取材及交付资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。
             summary: { type: string, description: 显示在知识索引中的摘要。 }
             document:
               type: string
-              pattern: '\.[mM][dD]$'
-              x-required: 仅 component-design.after_design_completion@1 的 knowledge 必填
-              description: Story 写作知识声明的 Markdown 正文路径，相对本单 output_root。其他绑定不可声明。
+              minLength: 1
+              x-required: 仅交付用途 author 必填
+              description: 成果入口文件，相对本单 output_root，格式由提供方决定。其他绑定不可声明。
             write_paths:
               type: array
-              x-required: 仅 component-design.after_design_completion@1 的 knowledge 可选
-              description: 正文之外的本单专业写入位置与成果用途，按实际需要核定并签发。
+              x-required: 仅交付用途 author 可选
+              description: 成果入口之外的本单专业写入位置与成果用途，按实际需要核定并签发。
               items:
                 type: object
                 additionalProperties: false
                 required: [path, match, purpose]
                 properties:
-                  path: { type: string, minLength: 1, description: 相对本单 output_root 的文件或专属资源目录，不得与正文或其他声明重叠。 }
+                  path: { type: string, minLength: 1, description: 相对本单 output_root 的文件或专属资源目录，不得与成果入口或其他声明重叠。 }
                   match: { type: string, enum: [exact, directory], description: 精确文件或本单独占子目录。 }
                   purpose: { type: string, minLength: 1, description: 此资源的业务用途。 }
                   delivery: { type: string, enum: [production, local, archive], default: local, description: 生产输入、正式本地成果或正式且应归档的资源，外写仍需用户明确授权。 }
                   required: { type: boolean, x-required: 仅正式成果可选, description: 本次适用声明下需要实际存在的资源。 }
-                  editor_source_required: { const: true, x-required: 仅正式成果可选, description: 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 }
+                  editor_source_required: { const: true, x-required: 仅正式成果可选, description: 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在成果入口。 }
                   remote_name: { type: string, minLength: 1, x-required: 仅 archive 精确文件可选, description: 归档附件的确定名称，目录项使用目录内相对路径。 }
                 allOf:
                   - if:
@@ -166,55 +167,82 @@ $defs:
                         match: { const: exact }
                     else:
                       properties: { remote_name: false }
+            describe:
+              type: string
+              pattern: '\.mjs$'
+              x-required: 仅交付用途 author 可选
+              description: 包根相对的只读解析脚本，由宿主调用，交回当前成果的引用关系、待核对象和发现。
+            description_inputs:
+              type: array
+              x-required: 仅声明 describe 时可选
+              description: 解析脚本实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。
+              items: { type: string, minLength: 1 }
             validation_inputs:
               type: array
-              x-required: 仅 story.validate@1 可选
-              description: 正式专业校验实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。
+              x-required: 仅交付用途 check 可选
+              description: 正式检查实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。
               items: { type: string, minLength: 1 }
-            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关，Story 成文规则和正式专业校验必须由宿主显式启用。 }
-            required: { type: boolean, default: false, description: 选中后资源不可用时，在实际消费者处报告依赖缺口。 }
+            indexes:
+              type: array
+              minItems: 1
+              x-required: 仅 project.entry@1 的 knowledge 可选
+              description: 企业、项目各自维护的原生知识清单。每份清单含 entries 数组，条目的 path 相对该清单所在目录，enabled 决定启停，其余字段由提供方解释。清单和条目都留在插件目录内，项目原件不计入安装 files。
+              items:
+                type: object
+                additionalProperties: false
+                required: [path]
+                properties:
+                  path: { type: string, minLength: 1, pattern: '\.[yY][aA]?[mM][lL]$', description: 插件根相对的 YAML 清单路径。 }
+                  optional: { const: true, x-required: 可选, description: 项目首次未适配时可以没有这份清单。损坏或采用后消失仍报缺口。 }
+            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关。可选的交付规则、正式检查和外写须由宿主显式启用。 }
+            required: { type: boolean, default: false, description: 选中后资源不可用时，在实际消费者处报告依赖缺口。与 enabled_by_default 同时用于交付规则时，表示启用插件即采用的只读规则，升级首次引入时也自动采用，宿主已关闭的保持关闭并报告冲突。 }
           allOf:
             - if:
-                properties:
-                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1, story.publication_requirement@1, story.local_tool@1, story.validate@1] }
-                  kind: { const: action }
+                properties: { at: { const: component-design.before_source_binding@1 }, kind: { const: action } }
               then:
-                properties:
-                  ref: { pattern: '\.mjs$' }
+                properties: { ref: { pattern: '\.mjs$' } }
             - if:
-                properties:
-                  at: { const: component-design.after_design_completion@1 }
-                  kind: { const: knowledge }
+                properties: { at: { const: request.delivery@1 } }
+              then: { required: [purpose], properties: { phase: false } }
+              else:
+                properties: { purpose: false }
+            - if:
+                required: [purpose]
+                properties: { purpose: { enum: [author, review] } }
+              then:
+                properties: { kind: { const: knowledge }, ref: { pattern: '\.[mM][dD]$' } }
+            - if:
+                required: [purpose]
+                properties: { purpose: { enum: [rule, tool, check, external_write] } }
+              then:
+                properties: { kind: { const: action }, ref: { pattern: '\.mjs$' } }
+            - if:
+                required: [purpose]
+                properties: { purpose: { const: author } }
               then: { required: [document] }
               else:
-                properties: { document: false, write_paths: false }
+                properties: { document: false, write_paths: false, describe: false, description_inputs: false }
             - if:
-                properties:
-                  at: { enum: [story.publication_requirement@1, story.validate@1] }
-              then:
-                properties:
-                  kind: { const: action }
-                  enabled_by_default: { const: false }
+                required: [description_inputs]
+              then: { required: [describe] }
             - if:
-                properties:
-                  at: { const: story.validate@1 }
-              then:
-                properties:
-                  phase: false
+                properties: { at: { const: project.entry@1 }, kind: { const: knowledge } }
+              else:
+                properties: { indexes: false }
+            - if:
+                required: [purpose]
+                properties: { purpose: { const: check } }
               else:
                 properties: { validation_inputs: false }
             - if:
-                properties:
-                  at: { const: story.local_tool@1 }
+                required: [purpose]
+                properties: { purpose: { enum: [check, external_write] } }
               then:
-                properties: { kind: { const: action } }
+                properties: { enabled_by_default: { const: false } }
             - if:
-                properties:
-                  at: { const: story.review@1 }
-              then:
-                properties:
-                  kind: { const: knowledge }
-                  ref: { pattern: '\.[mM][dD]$' }
+                required: [purpose, enabled_by_default]
+                properties: { purpose: { const: rule }, enabled_by_default: { const: true } }
+              then: { required: [required], properties: { required: { const: true } } }
 
       activation:
         type: object

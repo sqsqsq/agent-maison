@@ -6,12 +6,12 @@ import * as zlib from 'node:zlib';
 import * as YAML from 'yaml';
 import { adapterModelBinding, freezeModelPin } from '../../scripts/utils/adapter-model';
 import { sha256File } from '../../scripts/utils/evidence-bytes';
-import { storyReviewAccessForInvocation, storyReviewCapability } from '../../scripts/utils/story-review-access';
+import { publicationReviewAccessForInvocation, publicationReviewCapability } from '../../scripts/utils/publication-review-access';
 import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
 import { runUnitCases } from '../utils/unit-cases';
 
 function fixture(run: (root: string) => void) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'story-review-access-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'publication-review-access-')));
   try { run(root); }
   finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
@@ -54,12 +54,12 @@ export function runAll() {
   return runUnitCases([
     { name: 'Story 独立 DSH 能力读取实际冻结的模型输入声明，未知与路由变化不猜测', run: () => fixture(root => {
       const text = profile(root, ['text']);
-      assert.equal(storyReviewCapability('deepseek-harness', text.binding), 'text-only');
+      assert.equal(publicationReviewCapability('deepseek-harness', text.binding), 'text-only');
       const images = profile(root, ['text', 'image']);
-      assert.equal(storyReviewCapability('deepseek-harness', images.binding), 'image');
-      assert.equal(storyReviewCapability('deepseek-harness', text.binding), 'unknown', '更换同名冻结模型声明不能沿用旧能力');
-      assert.equal(storyReviewCapability('deepseek-harness', profile(root).binding), 'unknown');
-      assert.equal(storyReviewCapability('claude', 'fixture-vision-model'), 'unknown');
+      assert.equal(publicationReviewCapability('deepseek-harness', images.binding), 'image');
+      assert.equal(publicationReviewCapability('deepseek-harness', text.binding), 'unknown', '更换同名冻结模型声明不能沿用旧能力');
+      assert.equal(publicationReviewCapability('deepseek-harness', profile(root).binding), 'unknown');
+      assert.equal(publicationReviewCapability('claude', 'fixture-vision-model'), 'unknown');
     }) },
     { name: 'Story DSH 精确本次根会话、当前 turn、tool 关联及同版签入实图才记录原生读取', run: () => fixture(root => {
       const { home, binding } = profile(root, ['text', 'image']);
@@ -88,31 +88,31 @@ export function runAll() {
       const raw = jsonl([{ type: 'session', sessionId: sid }, { type: 'status', phase: 'turn_start', turn: 2 },
         call('same-call', a), result('same-call', 'completed'), call('failed', b), result('failed', 'error'),
         call('unsigned', c), result('unsigned', 'completed')]);
-      assert.deepEqual(storyReviewAccessForInvocation(issued, sid, raw), { capability: 'image', signedImages: [a, b], images: [
+      assert.deepEqual(publicationReviewAccessForInvocation(issued, sid, raw), { capability: 'image', signedImages: [a, b], images: [
         { ...a, read: 'success', source: 'native-read' }, { ...b, read: 'failure', source: 'native-read' },
       ] });
-      assert.deepEqual(storyReviewAccessForInvocation(issued, 'session-other', raw)?.images, []);
+      assert.deepEqual(publicationReviewAccessForInvocation(issued, 'session-other', raw)?.images, []);
       const laterFailure = raw + jsonl([call('later-a', a), result('later-a', 'error')]);
-      assert.deepEqual(storyReviewAccessForInvocation(issued, sid, laterFailure)?.images, [
+      assert.deepEqual(publicationReviewAccessForInvocation(issued, sid, laterFailure)?.images, [
         { ...a, read: 'failure', source: 'native-read' }, { ...b, read: 'failure', source: 'native-read' },
       ], '本次之后明确读图失败不得沿用此前成功');
       fs.writeFileSync(nativeFile, Buffer.concat(nativeRows.map(row => zlib.zstdCompressSync(Buffer.from(jsonl([
         'seq' in row && row.seq === 12 ? nativeResult(12, 11, 'same-call', b.sha256, a.path) : row,
       ]))))));
-      assert.deepEqual(storyReviewAccessForInvocation(issued, sid, raw)?.images, [
+      assert.deepEqual(publicationReviewAccessForInvocation(issued, sid, raw)?.images, [
         { ...a, read: 'failure', source: 'native-read' }, { ...b, read: 'failure', source: 'native-read' },
       ], '已经确认回传的是其他签入图片，不能当成本图显示');
       fs.writeFileSync(nativeFile, Buffer.concat(nativeRows.filter(row => !('seq' in row) || row.seq !== 12 || row.type !== 'tool/result')
         .map(row => zlib.zstdCompressSync(Buffer.from(jsonl([row]))))));
-      assert.deepEqual(storyReviewAccessForInvocation(issued, sid, raw)?.images, [{ ...b, read: 'failure', source: 'native-read' }], '旧 turn 或缺原生图片均不得记成功');
+      assert.deepEqual(publicationReviewAccessForInvocation(issued, sid, raw)?.images, [{ ...b, read: 'failure', source: 'native-read' }], '旧 turn 或缺原生图片均不得记成功');
     }) },
     { name: 'Story 原生图片附件只登记真实传入的签入版本，Claude 失败读图不得被报告替代', run: () => fixture(root => {
       const a = image(root, 'doc/a.png', 'fixture input image');
       const b = image(root, 'doc/b.png', 'fixture failed image');
       const codex = request(root, 'codex', 'fixture', [a, b]);
       const codexRaw = jsonl([{ type: 'thread.started', thread_id: 'fixture' }]);
-      assert.deepEqual(storyReviewAccessForInvocation(codex, 'fixture', codexRaw)?.images, [], '签入本身不是实际附件');
-      assert.deepEqual(storyReviewAccessForInvocation(codex, 'fixture', codexRaw, ['codex', '--image', path.join(root, a.path)])?.images,
+      assert.deepEqual(publicationReviewAccessForInvocation(codex, 'fixture', codexRaw)?.images, [], '签入本身不是实际附件');
+      assert.deepEqual(publicationReviewAccessForInvocation(codex, 'fixture', codexRaw, ['codex', '--image', path.join(root, a.path)])?.images,
         [{ ...a, read: 'success', source: 'native-input' }]);
       const claude = request(root, 'claude', 'fixture', [a, b]);
       const claudeRaw = jsonl([{ type: 'system', subtype: 'init', session_id: 'fixture' },
@@ -121,10 +121,10 @@ export function runAll() {
         { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: [{ type: 'image', source: {
           type: 'base64', data: fs.readFileSync(path.join(root, a.path)).toString('base64'),
         } }] }, { type: 'tool_result', tool_use_id: 'b', is_error: true }] } }]);
-      assert.deepEqual(storyReviewAccessForInvocation(claude, 'fixture', claudeRaw), { capability: 'unknown', signedImages: [a, b], images: [
+      assert.deepEqual(publicationReviewAccessForInvocation(claude, 'fixture', claudeRaw), { capability: 'unknown', signedImages: [a, b], images: [
         { ...a, read: 'success', source: 'native-read' }, { ...b, read: 'failure', source: 'native-read' },
       ] });
-      assert.equal(storyReviewAccessForInvocation({ ...claude, context: { ...claude.context, phase: 'questioning' } }, 'fixture', claudeRaw), undefined);
+      assert.equal(publicationReviewAccessForInvocation({ ...claude, context: { ...claude.context, phase: 'questioning' } }, 'fixture', claudeRaw), undefined);
     }) },
   ]);
 }

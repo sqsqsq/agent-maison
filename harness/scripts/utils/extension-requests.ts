@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as YAML from 'yaml';
 
 import { loadFrameworkConfig } from '../../config';
 import { readInvokeFinalText } from './agent-invoke';
@@ -12,7 +13,7 @@ import { invocationOutputLogPath, loadAuthoritativeEvents, resolveEffectiveRunEn
 import { realProjectPath } from './project-relative-path';
 import { readPhaseRecoveryFile } from './phase-write-boundary';
 import { workUnitMayWritePath } from './repair-responsibility';
-import { acceptedSessionReport, readExecutionRequestOriginal, readSessionWriteWindows, type IssuedSessionExecution } from './session-execution-handoff';
+import { acceptedSessionReport, readExecutionRequestOriginal, readSessionWriteWindows, type IssuedSessionExecution, type SessionExecutionRequest } from './session-execution-handoff';
 import { isExtensionKnowledgeVerifierPhase, observesVerifierExtensionManagement, readSignedExtensionVerifierKnowledge } from './knowledge-context';
 
 
@@ -30,10 +31,12 @@ function directories(root: string): string[] {
 }
 
 const AUTHOR_PHASES = new Set(['initial-design-author', 'work-unit-author']);
+const PUBLICATION_PHASES = ['design-publication-author', 'design-publication-verifier'];
+const DIRECT_REQUESTS = 'doc/reports/request';
 
 function signedExtensionBindings(phase: string, segments: readonly unknown[]): Data[] {
   if (isExtensionKnowledgeVerifierPhase(phase)) {
-    try { return readSignedExtensionVerifierKnowledge(segments)?.bindings.filter(item => item.selected && item.enabled).map(item => ({ ...item })) ?? []; }
+    try { return readSignedExtensionVerifierKnowledge(segments)?.bindings.filter(item => item.selected && (item.enabled || item.indexes?.length)).map(item => ({ ...item })) ?? []; }
     catch { return []; }
   }
   if (!AUTHOR_PHASES.has(phase)) return [];
@@ -45,6 +48,23 @@ function signedExtensionBindings(phase: string, segments: readonly unknown[]): D
     return [...Array.isArray(rows) ? rows.map(record) : [],
       ...Array.isArray(data.extension_feature_assets) ? data.extension_feature_assets.map(record) : []];
   });
+}
+
+/** 专业作者和读者实际使用的扩展原件都在本次签发的工具许可和只读输入里，绑定 ID 按现包清单的引用对回。 */
+function publicationBindings(projectRoot: string, { context, write_boundary }: SessionExecutionRequest): Data[] {
+  const extensionDir = path.posix.normalize(loadFrameworkConfig(projectRoot).paths.extension_dir ?? 'doc/extensions');
+  const grant = context.workInput?.material.extensionTools;
+  return [
+    ...grant?.bindings.map(({ id, ref }) => ({ ability: grant.plugin_id, id, path: path.posix.join(extensionDir, grant.plugin_id, ref) })) ?? [],
+    ...[...new Set(write_boundary?.immutableInputPaths ?? [])].filter(file => file.startsWith(extensionDir + '/')).flatMap(file => {
+      const [ability, ...rest] = file.slice(extensionDir.length + 1).split('/');
+      let declared: Data = {};
+      try { declared = record(YAML.parse(fs.readFileSync(path.join(projectRoot, extensionDir, ability, 'manifest.yaml'), 'utf8'))?.bindings); }
+      catch { /* 清单已不可读时仍按原件路径占用整包。 */ }
+      const ids = Object.keys(declared).filter(id => path.posix.normalize(String(record(declared[id]).ref)) === rest.join('/'));
+      return (ids.length ? ids : [undefined]).map(id => ({ ability, id, path: file }));
+    }),
+  ];
 }
 
 function bindingPaths(binding: Data): Array<{ path: string; skill: boolean }> {
@@ -71,17 +91,34 @@ interface AuthorRequest extends ExtensionRequestReference {
   events: GoalRunEvent[];
   issued: IssuedSessionExecution;
   bindings: Data[];
+  /** 没有 Goal 运行记录的直接专业委派。 */
+  direct: boolean;
   settled: boolean;
   resources: Array<{ path: string; skill: boolean }>;
 }
 
-type InactiveReason = '运行已结束（run_end）' | '运行锁已失效或已释放' | '原签发 owner 已失活或被接替';
+type InactiveReason = '运行已结束（run_end）' | '运行锁已失效或已释放' | '原签发 owner 已失活或被接替' | '直接委派的交付锁已释放或换主';
 
 export interface InactiveExtensionRequest extends ExtensionRequestReference {
   reason: InactiveReason;
 }
 
-function* issuedExtensionRequests(projectRoot: string, requested?: string, unsettledOnly = false): Generator<AuthorRequest> {
+type RequestCarrier = Pick<AuthorRequest, 'runDir' | 'events' | 'direct'> & { runId?: string };
+
+/** 直接委派只留下签发和交回原件，按同一组开始和结束事件表达，后续与 Goal 同法核对。 */
+function* directPublicationCarriers(projectRoot: string): Generator<RequestCarrier> {
+  for (const request of directories(path.join(projectRoot, DIRECT_REQUESTS))) {
+    const runDir = path.join(request, 'component-design', 'publication-author');
+    const events = PUBLICATION_PHASES.flatMap(phase => directories(path.join(runDir, 'phases', phase)).flatMap(dir => {
+      const event = { ts: '', phase, invoke_id: path.basename(dir) };
+      return [{ ...event, type: 'agent_invoke_start' },
+        ...(fs.existsSync(path.join(dir, 'design-result.json')) ? [{ ...event, type: 'agent_invoke_end' }] : [])] as GoalRunEvent[];
+    }));
+    if (events.length) yield { runDir, events, direct: true };
+  }
+}
+
+function* goalCarriers(projectRoot: string): Generator<RequestCarrier> {
   const features = realProjectPath(projectRoot, loadFrameworkConfig(projectRoot).paths.features_dir, 'paths.features_dir');
   const ownerDirectories = directories(features).flatMap(workspace => [
     workspace,
@@ -94,30 +131,42 @@ function* issuedExtensionRequests(projectRoot: string, requested?: string, unset
     const { runs } = classifyGoalRunsDir(runsDir);
     for (const runId of runs) {
       const runDir = path.join(runsDir, runId);
-      const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
-      const finished = new Set(events.filter(event => event.type === 'agent_invoke_end').map(event => event.invoke_id));
-      const starts = events.filter(event => event.type === 'agent_invoke_start' && event.invoke_id
-        && event.phase && (AUTHOR_PHASES.has(event.phase) || isExtensionKnowledgeVerifierPhase(event.phase)));
-      for (const start of starts) {
-        const requestId = start.invoke_id!;
-        if (unsettledOnly && finished.has(requestId)) continue;
-        if (requested && !requested.includes('/') && requested !== requestId && requested !== `${runId}:${requestId}`) continue;
-        const issued = readExecutionRequestOriginal(runDir, requestId, events);
-        if (!issued || issued.request.invoke_id !== requestId || issued.request.context.runId !== runId
-          || issued.request.context.phase !== start.phase) continue;
-        if (isExtensionKnowledgeVerifierPhase(issued.request.context.phase) && issued.request.write_boundary?.executionRole !== 'verifier') continue;
-        const requestFile = relativeExtensionPath(projectRoot, path.join(runDir, issued.reference.path));
-        if (requested && requested !== requestId && requested !== `${runId}:${requestId}` && requested !== requestFile) continue;
-        const segments = issued.request.context.workInput?.material.segments ?? [];
-        const bindings = signedExtensionBindings(issued.request.context.phase, segments);
-        const resources = bindings.flatMap(bindingPaths);
-        yield { requestId, requestFile, runId, runDir, events, issued, bindings, resources, settled: finished.has(requestId) };
-      }
+      yield { runId, runDir, events: loadAuthoritativeEvents(path.join(runDir, 'events.jsonl')), direct: false };
+    }
+  }
+}
+
+function* issuedExtensionRequests(projectRoot: string, requested?: string, unsettledOnly = false): Generator<AuthorRequest> {
+  for (const carriers of [goalCarriers, directPublicationCarriers]) for (const carrier of carriers(projectRoot)) {
+    const { runDir, events, direct } = carrier;
+    const finished = new Set(events.filter(event => event.type === 'agent_invoke_end').map(event => event.invoke_id));
+    const starts = events.filter(event => event.type === 'agent_invoke_start' && event.invoke_id && event.phase
+      && (AUTHOR_PHASES.has(event.phase) || PUBLICATION_PHASES.includes(event.phase) || isExtensionKnowledgeVerifierPhase(event.phase)));
+    for (const start of starts) {
+      const requestId = start.invoke_id!;
+      if (unsettledOnly && finished.has(requestId)) continue;
+      const named = (runId = '') => requested === requestId || requested === `${runId}:${requestId}`;
+      if (requested && !requested.includes('/') && !direct && !named(carrier.runId)) continue;
+      const issued = readExecutionRequestOriginal(runDir, requestId, events);
+      if (!issued || issued.request.invoke_id !== requestId || issued.request.context.phase !== start.phase) continue;
+      const { runId, phase, workInput } = issued.request.context;
+      if (carrier.runId !== undefined && runId !== carrier.runId) continue;
+      if (isExtensionKnowledgeVerifierPhase(phase) && issued.request.write_boundary?.executionRole !== 'verifier') continue;
+      const requestFile = relativeExtensionPath(projectRoot, path.join(runDir, issued.reference.path));
+      if (requested && !named(runId) && requested !== requestFile) continue;
+      const bindings = PUBLICATION_PHASES.includes(phase) ? publicationBindings(projectRoot, issued.request)
+        : signedExtensionBindings(phase, workInput?.material.segments ?? []);
+      yield { requestId, requestFile, runId, runDir, events, issued, bindings, resources: bindings.flatMap(bindingPaths), direct, settled: finished.has(requestId) };
     }
   }
 }
 
 function inactiveReason(request: AuthorRequest): InactiveReason | undefined {
+  if (request.direct) {
+    const lock = readLockRecord(path.join(path.dirname(request.runDir), 'publication.json.lock'));
+    // 同一请求被重新接手后，此前未交回的签发早于现锁。
+    return lock && !isLockStale(lock) && Date.parse(request.issued.request.issued_at) >= Date.parse(lock.started_at) ? undefined : '直接委派的交付锁已释放或换主';
+  }
   if (resolveEffectiveRunEnd(request.events)) return '运行已结束（run_end）';
   const { runDir, runId } = request;
   const { owner, reportDir } = request.issued.request.context;

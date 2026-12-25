@@ -59,7 +59,7 @@ interface Fixture {
   cli: (args: string[], script?: string) => SpawnSyncReturns<string>;
 }
 
-async function withFixture(run: (fixture: Fixture) => Promise<void>, adapter = 'claude') {
+async function withFixture(run: (fixture: Fixture) => Promise<void>, adapter = 'claude', receipt?: string) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-direct-story-review-')));
   const oldHome = process.env.CLAUDE_CONFIG_DIR;
   const oldDsh = process.env.DSH_HOME;
@@ -72,7 +72,8 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, adapter = '
     write(root, target, 'export const title = "新提示";\n');
     const nativeFile = dsh ? '.dsh-fixture/sessions/project/session-direct-story/session.v4.jsonl.zstd' : `.claude-fixture/projects/test/${sessionId}.jsonl`;
     const userId = 'direct-review-user';
-    const text = '修改 src/title.ts 的提示文案。按特别简单处理。要求交付本地 Story 并独立审读。';
+    const text = receipt ?? '修改 src/title.ts 的提示文案。按特别简单处理。要求交付本地 Story 并独立审读。';
+    if (receipt) write(root, 'doc/need.md', '提示文案改为新提示。\n');
     let settings: string;
     const provider = dsh ? 'local-fixture' : 'anthropic';
     if (dsh) {
@@ -98,8 +99,8 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, adapter = '
       source: path.join(framework, 'extensions/design-story-example') }));
     const sessionRef = path.join(root, nativeFile) + '#' + userId;
     const prepared = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot: framework, feature,
-      sessionRef,
-      designIntent: { user_id: userId, publication: 'local', review_required: true } });
+      sessionRef, ...(receipt ? { requirementSourceFiles: ['doc/need.md'] } : {}),
+      designIntent: { user_id: userId, publication: 'local', review_required: true, ...(receipt ? { receive_only: true } : {}) } });
     assert(prepared && !prepared.originGap, prepared?.originGap);
     const request = { projectRoot: root, frameworkRoot: framework, blueprintId: feature, requestFile: relative(root, prepared.requestFile) };
     const document = describeDesignPublication(request)?.document;
@@ -307,6 +308,27 @@ return {exitCode:0,stdout,stderr:'',command:plan.label,completion_observed:true,
       assert.equal(repeated.status, 0, repeated.stdout + repeated.stderr);
       assert.equal(JSON.parse(repeated.stdout).status, 'local');
     }) },
+    { name: '只核收现有成果时，作者的实际调用也没有写工具；越权写入不采信，恢复原件后按原字节核收', run: () => withFixture(async f => {
+      const bytes = '# 现有稿\n新提示内容。\n';
+      write(f.root, f.document, bytes);
+      const calls: string[] = [];
+      Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
+        options.beforeSpawn?.();
+        calls.push(options.executionRole!);
+        const { write_boundary, snapshot_options } = signed(options);
+        assert.deepEqual([options.readonlyInvocation, write_boundary?.domains, snapshot_options?.strictRead], [true, [], true]);
+        assert(native.withInvocationAuthorization(plan, options).argv.includes('Read,Glob,Grep'));
+        if (options.executionRole === 'verifier') return nativeResult(plan, options, 'receipt-reader', { status: 'ready', findings: [] });
+        if (calls.length === 1) write(f.root, f.document, '# 改写\n');
+        return nativeResult(plan, options, 'receipt-author', { status: 'ready' });
+      } });
+      const refused = await deliverDirectDesignPublication(f.request, f.argv);
+      assert.deepEqual([refused.status, f.state().draft, calls], ['waiting', undefined, ['author']], JSON.stringify(refused));
+      write(f.root, f.document, bytes);
+      const done = await deliverDirectDesignPublication(f.request, f.argv);
+      assert.deepEqual([done.status, calls], ['local', ['author', 'author', 'verifier']], JSON.stringify(done));
+      assert.equal(fs.readFileSync(path.join(f.root, f.document), 'utf8'), bytes);
+    }, 'claude', '请核收现有 Story 为正式稿并独立审读，按特别简单处理。需求见 doc/need.md。') },
     { name: '直接审读拒绝作者会话冒充、实际只读越界及纯缺证，保持已有稿件不重复作者', run: () => withFixture(async f => {
       const missing = { kind: 'missing_evidence', problem: '本单实际查看材料不可读。', evidence: [f.document], close_condition: '取得必要原件再读。' };
       const observed = 'src/reviewed-observation.json';

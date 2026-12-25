@@ -53,11 +53,10 @@ export function sourceObservations(f: Fixture, count = flows.length): Observatio
 
 interface SignedSubject {
   subject: string;
-  kind: string;
-  object: { path: string; sha256: string };
-  sourceEvidence: string[];
-  displayEvidence: Array<{ path: string; sha256: string }>;
-  displayRequired: boolean;
+  source_refs: string[];
+  source_allowed: boolean;
+  views: Array<{ path: string; sha256: string }>;
+  display_required: boolean;
   requirements: string[];
 }
 
@@ -65,15 +64,14 @@ function assertSubjects(f: Fixture, issued: SessionExecutionRequest, count = flo
   assert.equal(issued.context.phase, verifier);
   assert(issued.write_boundary?.immutableInputPaths?.includes(f.document));
   assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === f.document)?.sha256, digest(f, f.document));
-  const signed = issued.context.workInput?.material.segments[1] as { story_review?: { projection?: { subjects: SignedSubject[] } } } | undefined;
-  const subjects = signed?.story_review?.projection?.subjects;
+  const signed = issued.context.workInput?.material.segments[1] as { publication_review?: { projection?: { subjects: SignedSubject[] } } } | undefined;
+  const subjects = signed?.publication_review?.projection?.subjects;
   assert(subjects, JSON.stringify(issued.context.workInput?.material));
   assert.deepEqual(subjects.map(row => row.subject), flows.slice(0, count).map((_, index) => subject(f, index)));
   for (const row of subjects) {
-    assert.equal(row.kind, 'mermaid');
-    assert.deepEqual(row.object, { path: f.document, sha256: digest(f, f.document) });
-    assert(row.sourceEvidence.includes(row.subject));
-    assert.equal(row.displayRequired, displayRequired, JSON.stringify(row));
+    assert.equal(row.source_allowed, true);
+    assert.deepEqual(row.source_refs, [row.subject]);
+    assert.equal(row.display_required, displayRequired, JSON.stringify(row));
     if (displayRequired) assert(row.requirements.some(rule => /目视.*裁切.*遮挡/.test(rule)), JSON.stringify(row));
     else assert.deepEqual(row.requirements, []);
   }
@@ -261,7 +259,7 @@ export function runAll() {
           assert(issued.write_boundary?.immutableInputPaths?.includes(image));
           assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === image)?.sha256, digest(f, image));
           assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image && ref.sha256 === digest(f, image)));
-          assert(figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
+          assert(figure.views.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
           return { ...bare, observations: [...sourceObservations(f, 1), displayObservation(f, image)] };
         });
         const first = await controlled.deliver();
@@ -306,7 +304,7 @@ export function runAll() {
               const image = images[index];
               if (!image) continue;
               const expected = available.includes(index);
-              assert.equal(figures[index].displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
+              assert.equal(figures[index].views.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
                 `reader ${call}, figure ${index + 1} display scope`);
               assert.equal(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected);
               assert.equal(issued.write_boundary?.immutableInputPaths?.includes(image), expected);
@@ -369,7 +367,7 @@ export function runAll() {
           for (let index = 0; index < images.length; index++) {
             const image = images[index];
             const expected = available.includes(index);
-            assert.equal(figures[index].displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
+            assert.equal(figures[index].views.some(ref => ref.path === image && ref.sha256 === digest(f, image)), expected,
               `reader ${call}, figure ${index + 1} current view`);
             assert.equal(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image), expected);
             assert.equal(issued.write_boundary?.immutableInputPaths?.includes(image), expected);
@@ -411,12 +409,12 @@ export function runAll() {
           const [figure] = assertSubjects(f, issued, 1, true);
           const observations = sourceObservations(f, 1);
           if (!image) return { status: 'waiting', findings: [missingDisplay(f)], observations };
-          const signed = issued.context.workInput?.material.segments[1] as { story_review: { sources: string[]; projection: { evidence: string[] } } };
+          const signed = issued.context.workInput?.material.segments[1] as { publication_review: { sources: string[]; projection: { evidence: string[] } } };
           const scope = {
-            view: figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image!)),
+            view: figure.views.some(ref => ref.path === image && ref.sha256 === digest(f, image!)),
             input: !!issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image),
             readonly: !!issued.write_boundary?.immutableInputPaths?.includes(image),
-            source: signed.story_review.sources.includes(image) || signed.story_review.projection.evidence.includes(image),
+            source: signed.publication_review.sources.includes(image) || signed.publication_review.projection.evidence.includes(image),
           };
           if (call === 2) assert.deepEqual(scope, { view: true, input: true, readonly: true, source: true });
           else revisedScope = scope;
@@ -458,7 +456,7 @@ export function runAll() {
           if (!image || call > 2) return { status: 'waiting', findings: [missingDisplay(f)], observations: sourceObservations(f, 1) };
           assert(issued.write_boundary?.immutableInputPaths?.includes(image));
           assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === image)?.sha256, digest(f, image));
-          assert(figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
+          assert(figure.views.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
           // An expressly text-only pin cannot turn a syntactically plausible
           // report into actual visual evidence, even with the current bytes.
           return { ...bare, observations: [...sourceObservations(f, 1), displayObservation(f, image)] };
@@ -490,7 +488,7 @@ export function runAll() {
           assert.equal(f.state().feedback.response.feedback_invoke_id, feedbackId);
           assert(issued.write_boundary?.immutableInputPaths?.includes(image));
           assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === image)?.sha256, digest(f, image));
-          assert(figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
+          assert(figure.views.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
           assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image && ref.sha256 === digest(f, image!)));
           return { ...bare, observations: [...sourceObservations(f, 1), displayObservation(f, image)] };
         });
@@ -610,7 +608,7 @@ export function runAll() {
           assert.equal(issued.context.provider_session_id, `fixture-${verifier}`);
           assert(issued.write_boundary?.immutableInputPaths?.includes(image));
           assert.equal(issued.pre_snapshot?.entries.find(entry => entry.path === image)?.sha256, digest(f, image));
-          assert(figure.displayEvidence.some(ref => ref.path === image && ref.sha256 === digest(f, image)));
+          assert(figure.views.some(ref => ref.path === image && ref.sha256 === digest(f, image)));
           assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === image && ref.sha256 === digest(f, image)));
         });
         assert.equal((next.result as { status?: string })?.status, 'completed', JSON.stringify(next));

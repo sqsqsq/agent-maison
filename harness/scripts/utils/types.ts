@@ -966,12 +966,16 @@ export interface ExtensionValidationError {
   at?: string;
 }
 
+export type DeliveryPurpose = 'rule' | 'author' | 'tool' | 'check' | 'review' | 'external_write';
+
 export interface ExtensionBinding {
   source: string;
   /** 插件 ID，沿用请求与交回记录中的 ability 字段。 */
   ability: string;
   id: string;
   at: string;
+  /** 仅 request.delivery@1 绑定声明，决定由哪个交付消费者使用。 */
+  purpose?: DeliveryPurpose;
   kind?: 'knowledge' | 'action';
   resource?: 'knowledge_file' | 'skill' | 'mcp' | 'hook_markdown' | 'hook_script';
   ref: string;
@@ -983,12 +987,19 @@ export interface ExtensionBinding {
   absPath?: string;
   action?: ExtensionMcpAction;
   summary?: string;
-  /** Story 写作知识声明的本单输出根相对正文路径。 */
+  /** author 声明的成果入口，相对本单输出根，格式由提供方决定。 */
   document?: string;
-  /** 同一 Story 的专业写入与成果声明，相对本单输出根。 */
-  writePaths?: ExtensionStoryWritePath[];
-  /** Story 正式专业校验声明的包根相对依赖文件。 */
+  /** author 声明的写入范围与成果用途，相对本单输出根。 */
+  writePaths?: ExtensionPublicationWritePath[];
+  /** author 可选的只读解析脚本及其依赖，相对包根。 */
+  describe?: string;
+  descriptionInputs?: string[];
+  /** check 声明的依赖文件，相对包根。 */
   validationInputs?: string[];
+  /** 启用插件即采用的只读规则。 */
+  packagedRule?: true;
+  /** project.entry 知识绑定引用的各处原生清单，仅在绑定启用时读取。 */
+  indexes?: ExtensionKnowledgeIndex[];
   enabled: boolean;
   selected: boolean;
   localOutput?: true;
@@ -1000,7 +1011,16 @@ export interface ExtensionBinding {
   reason?: string;
 }
 
-export interface ExtensionStoryWritePath {
+/** 只取清单里可定位和启停的部分，类型、条款和例外由提供方解释。路径均相对包根。 */
+export interface ExtensionKnowledgeIndex {
+  path: string;
+  status: 'ready' | 'absent' | 'broken';
+  reason?: string;
+  /** 已启用条目，issue 只影响该条目。 */
+  entries: Array<{ path: string; issue?: string }>;
+}
+
+export interface ExtensionPublicationWritePath {
   path: string;
   match: 'exact' | 'directory';
   purpose: string;
@@ -1058,6 +1078,8 @@ export interface ExtensionBundle {
   bindings: ExtensionBinding[];
   activations: Record<string, import('./extension-activation-contract').ExtensionActivationStep[]>;
   plugins: Record<string, ExtensionPlugin>;
+  /** 已登记且启用、但目录或清单不可读的插件及原因。 */
+  unavailable: Record<string, string>;
   featurePhases: string[];
   manualSkills: ExtensionManualSkill[];
   extensionCapabilities: Record<string, ProfileCapabilitySpec>;

@@ -164,11 +164,11 @@ async function exerciseMultipleUnits(consumerTesting: boolean) {
     write(root, settings, '{}');
     putPlugin(root, plugin, { declaration: { bindings: {
       [guide]: { at: 'feature.before_phase_work@1', phase: 'testing', kind: 'knowledge', ref: 'recovery.md', enabled_by_default: !consumerTesting },
-      'unrelated-story': { at: 'story.review@1', kind: 'knowledge', ref: 'story.md', enabled_by_default: false },
+      'unrelated-story': { at: 'request.delivery@1', purpose: 'review', kind: 'knowledge', ref: 'story.md', enabled_by_default: false },
     } }, files: { 'recovery.md': guideV1, 'story.md': '# 仅稿件的审读指引\n' } });
     const options = { projectRoot: root, frameworkRoot, feature, adapter: 'codeagent', runId: rootRun,
       sessionRef: `${transcript}#m4-composition-user`, requirementSourceFiles: [`${source}#REQ-LEDGER-REFRESH`] };
-    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'm4-composition-user', publication: 'none' } });
+    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'm4-composition-user', publication: 'none', publication_quote: '不写 Story' } });
     assert(request && !request.originGap, request?.originGap);
     const prepared = prepareGoalModeRun({ ...options, requirement, externalRequest: request,
       adapterModelPin: { adapter: 'codeagent', value: 'fixture-model', source: 'user', provider: 'anthropic', config_source: settings } });
@@ -465,7 +465,7 @@ async function knowledgeChangesAtPublicationCloseout() {
     const originalFiles = new Map(proof.evidence.map(ref => [ref.path, ref.sha256]));
 
     let changed = false;
-    let storyDocument: string | undefined;
+    let publicationDocument: string | undefined;
     let firstResultDocument: string | undefined;
     let localResults = 0;
     const calls: Array<{ phase: string; id: string }> = [];
@@ -480,13 +480,13 @@ async function knowledgeChangesAtPublicationCloseout() {
       let output: object;
       if (phase === 'design-publication-author') {
         assert.equal(changed, false, 'the accepted Story was unnecessarily rewritten after an engineering-only change');
-        storyDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
-        assert(storyDocument);
-        write(root, storyDocument, '# 钱包入口\n\n入口标题为最近使用（AC-1）。\n');
+        publicationDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
+        assert(publicationDocument);
+        write(root, publicationDocument, '# 钱包入口\n\n入口标题为最近使用（AC-1）。\n');
         output = { status: 'ready' };
       } else if (phase === 'design-publication-verifier') {
         assert.equal(changed, false, 'the accepted Story was unnecessarily re-reviewed after an engineering-only change');
-        assert(storyDocument && read(root, storyDocument).includes('最近使用'));
+        assert(publicationDocument && read(root, publicationDocument).includes('最近使用'));
         output = { status: 'ready', findings: [] };
       } else {
         assert.equal(phase, verifierPhase, 'only the original engineering verifier may recheck changed knowledge');

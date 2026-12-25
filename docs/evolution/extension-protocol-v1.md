@@ -64,7 +64,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 回读笔记，核对每条约束的来源位置及待确认问题所影响的设计决定。按实际结果在原作者交回中记录产物路径。缺少需求原件或写入授权时记录 `skipped` 及原因。
 ```
 
-`provides.skills` 可省略。声明时使用 Skill ID 到包内入口路径的映射，例如 `story: base/skills/story/SKILL.md`。每个值须指向随包提供、安全且可读的普通 `SKILL.md`。Skill ID 列表、字符串和对象列表都会报格式错误。物化、调用和动作绑定共同使用该声明。普通 Skill 连同随附资源可直接安装，裸来源根须有有效 `SKILL.md`，安装时导入到 `skills/<Skill ID>/`，生成含实际路径的包清单并公布手动入口。
+`provides.skills` 可省略。声明时使用 Skill ID 到包内入口路径的映射，例如 `handover: skills/handover/SKILL.md`。每个值须指向随包提供、安全且可读的普通 `SKILL.md`。Skill ID 列表、字符串和对象列表都会报格式错误。物化、调用和动作绑定共同使用该声明。普通 Skill 连同随附资源可直接安装，裸来源根须有有效 `SKILL.md`，安装时导入到 `skills/<Skill ID>/`，生成含实际路径的包清单并公布手动入口。
 
 知识与 Hook 的 `ref`、承载脚本、`cwd` 和 `outputs` 都以插件根为基准。`MAISON_EXTENSION_ROOT` 指向当前插件目录。宿主的导入指纹以插件相对路径记录，MCP 产物和显式 `project_outputs` 以宿主工程根为基准。路径使用 `/` 并须落在声明的边界内。Skill 与 MCP 动作绑定的 `ref` 分别使用对应的 Skill ID 或 MCP 动作 ID。
 
@@ -117,22 +117,28 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `provides.skill_assets` | 可选 | — | 按 Skill 与资源键指定插件根相对路径，覆盖 profile 同键资源。 |
 | `bindings` | 可选 | — | 稳定的绑定 ID 与其自动投递声明。 |
 | `bindings.<绑定ID>.at` | 是 | — | 使用时点表中已发布且带版本的 ID。 |
+| `bindings.<绑定ID>.purpose` | 仅 request.delivery@1 必填 | — | 本单交付中使用该资源的用途，同一插件除 tool 外每种用途只可启用一项。 |
 | `bindings.<绑定ID>.phase` | Feature 和 harness 时点必填，项目时点省略 | — | 使用当前 workflow 中的有效阶段。 |
 | `bindings.<绑定ID>.kind` | 是 | — | 按时点选择知识或动作。 |
-| `bindings.<绑定ID>.ref` | 是 | — | 知识、lifecycle hook、设计取材及 Story 专用资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。 |
+| `bindings.<绑定ID>.ref` | 是 | — | 知识、lifecycle hook、设计取材及交付资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。 |
 | `bindings.<绑定ID>.summary` | 可选 | — | 显示在知识索引中的摘要。 |
-| `bindings.<绑定ID>.document` | 仅 component-design.after_design_completion@1 的 knowledge 必填 | — | Story 写作知识声明的 Markdown 正文路径，相对本单 output_root。其他绑定不可声明。 |
-| `bindings.<绑定ID>.write_paths` | 仅 component-design.after_design_completion@1 的 knowledge 可选 | — | 正文之外的本单专业写入位置与成果用途，按实际需要核定并签发。 |
-| `bindings.<绑定ID>.write_paths[].path` | 是 | — | 相对本单 output_root 的文件或专属资源目录，不得与正文或其他声明重叠。 |
+| `bindings.<绑定ID>.document` | 仅交付用途 author 必填 | — | 成果入口文件，相对本单 output_root，格式由提供方决定。其他绑定不可声明。 |
+| `bindings.<绑定ID>.write_paths` | 仅交付用途 author 可选 | — | 成果入口之外的本单专业写入位置与成果用途，按实际需要核定并签发。 |
+| `bindings.<绑定ID>.write_paths[].path` | 是 | — | 相对本单 output_root 的文件或专属资源目录，不得与成果入口或其他声明重叠。 |
 | `bindings.<绑定ID>.write_paths[].match` | 是 | — | 精确文件或本单独占子目录。 |
 | `bindings.<绑定ID>.write_paths[].purpose` | 是 | — | 此资源的业务用途。 |
 | `bindings.<绑定ID>.write_paths[].delivery` | 可选 | `"local"` | 生产输入、正式本地成果或正式且应归档的资源，外写仍需用户明确授权。 |
 | `bindings.<绑定ID>.write_paths[].required` | 仅正式成果可选 | — | 本次适用声明下需要实际存在的资源。 |
-| `bindings.<绑定ID>.write_paths[].editor_source_required` | 仅正式成果可选 | — | 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 |
+| `bindings.<绑定ID>.write_paths[].editor_source_required` | 仅正式成果可选 | — | 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在成果入口。 |
 | `bindings.<绑定ID>.write_paths[].remote_name` | 仅 archive 精确文件可选 | — | 归档附件的确定名称，目录项使用目录内相对路径。 |
-| `bindings.<绑定ID>.validation_inputs` | 仅 story.validate@1 可选 | — | 正式专业校验实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。 |
-| `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关，Story 成文规则和正式专业校验必须由宿主显式启用。 |
-| `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。 |
+| `bindings.<绑定ID>.describe` | 仅交付用途 author 可选 | — | 包根相对的只读解析脚本，由宿主调用，交回当前成果的引用关系、待核对象和发现。 |
+| `bindings.<绑定ID>.description_inputs` | 仅声明 describe 时可选 | — | 解析脚本实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。 |
+| `bindings.<绑定ID>.validation_inputs` | 仅交付用途 check 可选 | — | 正式检查实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。 |
+| `bindings.<绑定ID>.indexes` | 仅 project.entry@1 的 knowledge 可选 | — | 企业、项目各自维护的原生知识清单。每份清单含 entries 数组，条目的 path 相对该清单所在目录，enabled 决定启停，其余字段由提供方解释。清单和条目都留在插件目录内，项目原件不计入安装 files。 |
+| `bindings.<绑定ID>.indexes[].path` | 是 | — | 插件根相对的 YAML 清单路径。 |
+| `bindings.<绑定ID>.indexes[].optional` | 可选 | — | 项目首次未适配时可以没有这份清单。损坏或采用后消失仍报缺口。 |
+| `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关。可选的交付规则、正式检查和外写须由宿主显式启用。 |
+| `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。与 enabled_by_default 同时用于交付规则时，表示启用插件即采用的只读规则，升级首次引入时也自动采用，宿主已关闭的保持关闭并报告冲突。 |
 | `activation` | 可选 | — | 由提供方定义准备、显式启用和退出的步骤。 |
 | `activation.steps` | 是 | — | 启用按声明顺序运行，退出按逆序撤回。 |
 | `activation.steps[].id` | 是 | — | 插件内唯一的稳定步骤 ID。 |
@@ -159,13 +165,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `feature.before_phase_work@1` | 作者动笔前接收适用的知识、Skill 和已登记动作。 | Feature，填有效 `phase` | 工作单元作者 / 具名请求准备 | `knowledge_file`、`skill`、`mcp` |
 | `feature.before_phase_verify@1` | 旧检查前登记，仅供检视。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
 | `feature.after_phase_verify_before_close@1` | 旧收口登记，仅供检视。当前独立核验使用工作单元的实际原件。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
-| `component-design.before_source_binding@1` | 原生设计前门核实本请求单据与来源选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
+| `component-design.before_source_binding@1` | 原生设计前门核实本请求的外部来源定位与选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
 | `component-design.before_discovery@1` | 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。 | 项目，省略 `phase` | component-design 作者（直接或受管入口） | `knowledge_file`、`skill` |
-| `story.publication_requirement@1` | 原请求来源与实际规模已核定、决定是否交付本地业务稿之前，由宿主显式启用的规则判断本单要求。 | 项目，省略 `phase` | 原请求出版协调器（直接或受管入口） | `hook_script` |
-| `component-design.after_design_completion@1` | 原请求需要业务稿时，以微型事实或适用正式设计为依据，按实际交付依赖写作和归档。 | 项目，省略 `phase` | `knowledge_file`：受限的 Story 写作作者；`hook_script`：出版协调器仅在本单明确归档获准时调用 | `knowledge_file`、`hook_script` |
-| `story.local_tool@1` | 本单受限 Story 作者在签发写入范围和原请求截止内按需调用专业本地工具。 | 项目，省略 `phase` | 本单受管 Story 写作作者 | `hook_script` |
-| `story.validate@1` | 本单显式采用的专业校验在原生收件及身份核对后、独审或正式签收前检查当前稿件和正式依据。 | 项目，省略 `phase` | 原请求出版协调器（直接或受管入口，只读） | `hook_script` |
-| `story.review@1` | 本单需要独审时，成稿的实际正文和必要资源交给独立方核验当前版本。 | 项目，省略 `phase` | 本单独立审读者 | `knowledge_file` |
+| `request.delivery@1` | 原请求已受理，办理本单附带成果时按绑定声明的 purpose 选用资源，本身不触发执行。 | 项目，省略 `phase` | `knowledge_file`：author 交本单受限作者，review 交本单独立读者；`hook_script`：rule 判断本单是否须交付成果，tool 由受限作者按需调用，check 在收件后检查当前成果，external_write 仅在本单外写获准时执行 | `knowledge_file`、`hook_script` |
 | `harness.pre_phase@1` | 普通检查分支开始时，阶段状态写为 running 之后。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.pre_check@1` | 普通检查开始时，在 checker 及其扩展产物检查之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.post_check@1` | 阶段 checker 结束后，违规分类之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
@@ -179,6 +181,18 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 表中的资源种类对应清单的 `kind` 和 `ref`。`knowledge_file` 与 `hook_markdown` 用 `kind: knowledge`，`ref` 填插件根相对路径。`skill`、`mcp` 和 `hook_script` 用 `kind: action`，`ref` 分别填 Skill ID、MCP 动作 ID 或插件根相对的 `.mjs` 路径。
 
 `project.entry@1` 在入口物化时为已启用的静态知识生成可随仓阅读的项目相对链接。需要逐 clone 生成的本地产物可绑定到实际发出准备请求的消费者。
+
+知识条目分散在多个文件时，`project.entry@1` 的知识绑定可以用可选的 `indexes` 指向条目清单，不必把条目全部写进入口说明。`path` 相对插件目录，清单使用 `entries: [{path, enabled}]`，其中的 `path` 相对清单所在目录。尚未建立的清单标 `optional: true`；用过之后又丢失的，仍会报告缺失。Maison 只负责定位、核对启停和文件身份，条款的适用条件与例外由插件说明。索引内容不会因为被引用就归插件所有，也不会因此取得写权。
+
+```yaml
+project-knowledge:
+  at: project.entry@1
+  kind: knowledge
+  ref: knowledge/README.md
+  indexes:
+    - {path: knowledge/manifest.yaml}
+    - {path: project/manifest.yaml, optional: true}
+```
 
 普通检查末尾依次发出 `pre_verifier → on_context_load → post_verifier → post_phase`，随后才判断是否签发 verifier 请求。
 
@@ -199,7 +213,7 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 
 ### 工程独立核验的共享知识
 
-宿主在现有 `project.entry@1`、`component-design.before_discovery@1` 或实际相关工程阶段的 `feature.before_phase_work@1` 中选择的 `kind: knowledge`、`knowledge_file` 可作为工程事实、术语和规则原件，在本单授权内供设计作者和独立工程角色查阅。提供方应把共享原件与仅供作者使用的写作和动作指导、私密输入分开；例如公共付款恢复规则放工程 knowledge，作者的执行方式留在相应 Skill，Story 专用审读方法沿 `story.review@1`。已有工程原件保持原来源权威，安装或启用知识本身不授予读写或平台权限。
+宿主在现有 `project.entry@1`、`component-design.before_discovery@1` 或实际相关工程阶段的 `feature.before_phase_work@1` 中选择的 `kind: knowledge`、`knowledge_file` 可作为工程事实、术语和规则原件，在本单授权内供设计作者和独立工程角色查阅。提供方应把共享原件与仅供作者使用的写作和动作指导、私密输入分开；例如公共付款恢复规则放工程 knowledge，作者的执行方式留在相应 Skill，附带成果的审读方法放进 `purpose: review` 的说明。已有工程原件保持原来源权威，安装或启用知识本身不授予读写或平台权限。
 
 这项只读交接由原有角色在实际签发中消费，不增加时点或阶段：
 
@@ -207,7 +221,7 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 |---|---|
 | 初次独立用户预期 | 只依据原用户来源、实际参考附件和用户明确指认的规范，维持原始承诺编号与权威链。宿主默认扩展知识不进入该首签 |
 | 同版设计独立对照（含实际设计修复发布后的必要复核） | 共同查阅项目入口、设计前知识及当前相关工程阶段的动笔知识。实际范围包含工作流中适用的 coding、review，按原请求选定阶段及正式设计验收等真实依据再确定相关 UT、testing 等 |
-| 单结果、CU 工程独核及父层组合 | 同样的项目/设计公共知识，加当前实际施工与检查所涉工程阶段的动笔知识。普通施工含 coding 与实际适用的 review；按已有工程义务和本次实际选择的工具纳入其关联阶段，允许调用的全部工具集合不直接决定检查范围。当前组合及只核验按各自实际职责判断，父组合不凭空附加 coding 或普通通读；免 Story 的工程请求也沿这一范围。原本无需独立调用的特别简单直改不额外增加核验角色 |
+| 单结果、CU 工程独核及父层组合 | 同样的项目/设计公共知识，加当前实际施工与检查所涉工程阶段的动笔知识。普通施工含 coding 与实际适用的 review；按已有工程义务和本次实际选择的工具纳入其关联阶段，允许调用的全部工具集合不直接决定检查范围。当前组合及只核验按各自实际职责判断，父组合不凭空附加 coding 或普通通读；没有附带成果的工程请求也沿这一范围。原本无需独立调用的特别简单直改不额外增加核验角色 |
 
 独立签发由 loader 解析宿主实际启停、有效时点覆盖和当前资源，形成 `extension_verifier_knowledge` 只读材料。项目入口生成的静态索引用于导航，当前独核依据仍按真实宿主选择和签发确定。以下展示其中的可用条目，实际值由现有签发入口取得：
 
@@ -230,7 +244,7 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 }
 ```
 
-`S` 是当前实际原件的完整 SHA-256。`phases` 是实际签发范围，`host_status` 可为 `absent`（无清单）、`usable` 或 `unreadable`，可定位时带清单路径及实际诊断。`selected` 表示宿主真实选择，`enabled` 表示该项在本次核验中具备可用原件。启用且经原有读取界核准的知识附实际原件路径及摘要；已选但不可用的项保留实际诊断；停用项供辨别选择状态及原件是否仍纳入依据。无插件或有效空集合可以核实，与清单不可读或局部知识不可用不同。实际项目的共享原件按当前角色和阶段筛选，无须作者先在蓝图登记，无须扫描其它目录或把原有作者 `extension-result`、提示、自评、动作、MCP 声明及 Story 专用知识送给独立方。该交接不运行包激活、准备、清理或其它脚本。
+`S` 是当前实际原件的完整 SHA-256。`phases` 是实际签发范围，`host_status` 可为 `absent`（无清单）、`usable` 或 `unreadable`，可定位时带清单路径及实际诊断。`selected` 表示宿主真实选择，`enabled` 表示该项在本次核验中具备可用原件。启用且经原有读取界核准的知识附实际原件路径及摘要；已选但不可用的项保留实际诊断；停用项供辨别选择状态及原件是否仍纳入依据。无插件或有效空集合可以核实，与清单不可读或局部知识不可用不同。实际项目的共享原件按当前角色和阶段筛选，无须作者先在蓝图登记，无须扫描其它目录或把原有作者 `extension-result`、提示、自评、动作、MCP 声明及附带成果专用知识送给独立方。该交接不运行包激活、准备、清理或其它脚本。
 
 独立方沿真实只读能力回读原件并判断适用性、实际差距及关闭条件；知识索引只证明已提供实际查阅定位，不能证明已经理解或产品已满足。知识仅在确属实际要求或已有工程约束时影响核验。可选或不相关知识不增加门禁，确需而无法取得的原件按原核验缺证办理。已有用户承诺和真实反例保持原有事实依据。
 
@@ -254,164 +268,310 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 
 该条真实发现沿原有权作者的反馈办理，实际签发与交回关联原独立对照的 `comparison_invoke_id`；不创建用户承诺编号、改变已有 CU 归属或赋予新的设计写权限。原作者可调查、修正或有据提出不适用。实际设计修复正式发布后，当前有关联已选工程知识时，将真实修复发布时的版本和产物摘要记录为既有 `basis.design_repair_publication` 的一部分，核当前设计与原对照的适用性，必要时由同一现役独立角色复核。普通作者交回不凭空产生新的正式修复发布事实；已送达且仍适用的意见沿其原处理结果消费，无真实新依据时不反复派评。旧设计质询原件继续按其实际历史身份和已签原件读取；本机制不恢复已退役的全卷或修复质询调度。施工核验仍使用原编号判词和通读缺陷的反馈形状。
 
-当前独立判断按实际角色范围、相关有效选择、包版本和原件摘要复用。同文件名换内容、从无相关知识到实际启用、从启用到停用、相关原件不可用或在途换版，都须复核受影响的旧结论。纯 Story 开关、无关阶段或绑定、清单的无关编辑不触发相关工程复核。真实在途管理继续遵守现有签发和占用约定，实际相关变化使旧交回不能代替当前判断；可核历史原件和用户订正仍保留。工程知识版本与产品候选身份分别核对，已有有效施工、测试及设备原件按实际适用范围复用。只读状态可报告当前知识适用性缺口，不签发新工作；尚在办理的原请求沿原有责任方重核，已正式完成的历史 Goal 保留当时事实，当前结论因知识变化失去适用性时返回 `next_action: new_request`。用户需要新交付时按新需求办理。
+办理附带成果时，项目入口的共享知识（含 `indexes` 里各处条目）同样可用，提供方不必把条目抄进规则返回的 `rule_refs`。成果作者的任务列出这些原件的位置，专业工具可以把它们作为输入，独立读者可以引用条目原件，清单只供查找。两类依据变化后的处理不同：
 
-### 设计单据与 Story 的脚本接口
+- `rule_refs` 里的文件变化，成文依据随之变化，稿件回到原作者。
+- 只有共享知识变化，例如新增条目、启停或同路径换版，稿件保留，由原独立读者重判是否适用。无关或已经满足时恢复签收，不符时按普通审读意见退回作者。
 
-通过 `/extension install <本地包目录>` 登记。取材提供方使用 `component-design.before_source_binding@1` 的 action。Story 写作用 `component-design.after_design_completion@1` 的 knowledge 声明本单 `document`，例如 `AR/story.md`。路径相对 Maison 按原请求确定的 `output_root`。知识指向包内 Markdown 写作说明，可链接包内模板。归档是同一时点的单独 action，纯本地稿只需写作知识。
+本单不要求独立审读时没有重判这一步，必须遵守的规则仍应列入 `rule_refs`。
 
-宿主采用企业成文规则时，提供方另声明 `story.publication_requirement@1` 的 action，其初始开关关闭，须由宿主明确执行 `extension enable <插件ID> <规则绑定ID>`。该规则按已核原请求和实际规模判断本地成文义务及独审要求。没有采用规则时沿原用户要求。准确选中本单提供方后，规则结果由同一个原请求复用，多 CU 不重复判断。用户明确不要稿与必交规则冲突时沿原请求澄清，只有用户明确授权同单归档才允许新外写。只取材不执行规则或写作。
+当前独立判断按实际角色范围、相关有效选择、包版本和原件摘要复用。同文件名换内容、从无相关知识到实际启用、从启用到停用、相关原件不可用或在途换版，都须复核受影响的旧结论。仅涉及附带成果的开关、无关阶段或绑定、清单的无关编辑不触发相关工程复核。真实在途管理继续遵守现有签发和占用约定，实际相关变化使旧交回不能代替当前判断；可核历史原件和用户订正仍保留。工程知识版本与产品候选身份分别核对，已有有效施工、测试及设备原件按实际适用范围复用。只读状态可报告当前知识适用性缺口，不签发新工作；尚在办理的原请求沿原有责任方重核，已正式完成的历史 Goal 保留当时事实，当前结论因知识变化失去适用性时返回 `next_action: new_request`。用户需要新交付时按新需求办理。
 
-所有上述 action 的 `ref` 指向包内普通 `.mjs`，Story 知识指向包内 Markdown 文件。专用时点只能由其相应的原请求消费者调用，宿主不得覆盖到其他时点。现有 `component-design.before_discovery@1` 继续在来源与写集绑定后向设计作者提供原有知识和适用动作。
+复核先判相关，再局部重判。框架比较原结论签发时和当前的知识快照，把新增、删除、换版、启停和适用范围变化逐项列入原独立方这次调用的 `knowledge_changes`，此前没有引用过的条目也在内。独立方按变化序号说明影响哪些承诺：
 
-脚本通过默认导出接收标准输入的 JSON 对象，可以异步返回一个 JSON 对象。脚本工作目录为插件根，runner 设置 `MAISON_EXTENSION_ROOT`。取材及归档沿宿主环境取得本次获准的平台能力。成文规则、本地专业工具和正式专业校验仅取得运行所需的系统环境变量，例如 PATH 和系统临时目录。作为受信任的宿主包代码，成文规则和正式专业校验只读取本次事实并返回判断，不访问平台、不改项目文件。普通宿主进程的环境变量限制与文件变化检查不构成 OS 进程隔离。stdout 由 runner 写单个结果，脚本日志、原始异常与凭据不可进入项目材料和回执。
+```json
+{"knowledge_changes":[{"changes":[0],"affects":[],"affects_review":false,"reason":"现行条款只约束批量报表，本单只改保存入口"}]}
+```
 
-Maison 为每次此类脚本子进程设置 30 分钟（1,800,000 毫秒）的防挂死兜底。原请求有更早的绝对截止时以该截止为准，收到取消时中止脚本。默认兜底到期时返回 `waiting`，原因为 `action_timeout`。扩展宜为每次网络请求设置独立超时，远端平台不可达或缺少所需条件时，及时返回 `waiting`、脱敏的 `reason` 和 `unlock_condition` 并退出，由 Maison 从原请求恢复。管理器在脚本执行期间保留本包资源，脚本退出后可继续清理或升级。
+- 无关的承诺沿用原判据、结论和证据，不重跑检查，也不再派作者。用户订正、未关闭的反例和关闭条件原样保留。
+- 受影响的承诺只重判对应编号。新增硬约束或扩大适用范围，由这一步查漏并形成反例。
+- 每项变化须恰好答一次并写明理由。原结论直接引用的原件已变化时，对应编号必须重判。漏答、无效，或知识读不全、列不出完整差异时，按整体重新判断。
+- 相关性由独立方判断，作者的说法不作依据。知识没有变化的请求不增加字段和调用。
 
-| 时点 | 输入 | 成功结果 |
+### 原请求交付的脚本接口
+
+插件可以参与原请求中的两件事。一是开工前按外部编号取得材料，二是办理一份可选的附带成果。附带成果由一个主文件和若干资源组成，格式、名称和内容要求都由插件决定，可以是 YAML、配置、说明文件或其他普通文件。没有安装或没有启用插件时，普通工程照常办理，不调用插件动作，也不要求安装。
+
+取材使用 `component-design.before_source_binding@1`。附带成果的资源共用 `request.delivery@1`，用 `purpose` 说明各自的用途。
+
+| `purpose` | 资源 | 用在哪里 |
 |---|---|---|
-| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, publication_sources?, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
-| 成文规则 | `project_root`、`request_file`、`subject_id`、`source?`、`scale`、`intent`、`user_messages`、`source_refs`、`material_sources`、`publication_sources?` | `{status:"success", required, review_required, display_required?, reason, rule_refs}` |
-| 正式专业校验 | 下方当前稿件、来源、实际适用范围及 `scope_sha256` | `{status:"success", scope_sha256, validation}`，其中 `validation` 是当前受验对象的实际业务检查结果 |
-| 回传 | 下方归档载荷及运输字段 `operation_id`、`project_root`、`output_root`、`receipt_path`、`recover_only` | `{status:"success", receipt}`，其中 `receipt` 指向指定路径的脱敏读回回执 |
+| `rule` | 动作，`.mjs` | 判断本单是否必须交附带成果，是否须独立审读。只读 |
+| `author` | 知识，`.md` | 交给成果作者的说明，同时声明成果入口 `document`、资源位置和可选的解析脚本 |
+| `tool` | 动作，`.mjs` | 作者按需调用的本地专业工具，可以启用多个 |
+| `check` | 动作，`.mjs` | 收件后对当前成果做正式专业检查 |
+| `review` | 知识，`.md` | 交给独立读者的审读说明 |
+| `external_write` | 动作，`.mjs` | 取得本单授权后写到外部平台，并读回核对 |
 
-除 `project_root` 外，传输中的文件路径相对宿主项目。成文规则的 `scale` 可为 `trivial`、`small`、`medium`、`complex` 或 `unknown`。`intent.publication` 分为 `unspecified`（用户未提成文）、`none`（明确不要稿）、`local`（明确要本地稿）及 `archive`（请求同单归档）；`intent` 携带当前已核控制，`user_messages` 为真实原话 `{id,text}`。`source` 在外部请求中携带已核 `plugin_id` 和 `locator`。规则返回布尔值 `required`、`review_required`，以及说明和非空 `rule_refs`。可选布尔 `display_required:true` 表明本单已生效的整稿独审还需核实际图示呈现，与原采用规则出处一起保留；省略或为 `false` 均不增加这一规则义务，用户真实要求仍有效，该项不单独触发成文或独审。`rule_refs` 指向包内相对路径或已核宿主项目相对路径，可含定位用 `#` 片段。`required:false` 表示本单适用规则且可免交。缺少规则事实或原件时返回明确待续条件。提供方不得改变档位或用户权限。
+这个时点只用来选资源，走到某个阶段不会批量执行。同一插件除 `tool` 外每种用途只能启用一项，同一原请求的作者、规则、检查、审读和外写取自同一插件。取材与交付绑定只由各自的原请求消费者调用，宿主不能用时点覆盖把它们改作别的用途。
 
-#### 取材用途、成文原件及换版
+下例是一个交付 YAML 交接单的插件片段。`document` 相对本单的 `output_root`，后者由 Maison 按原请求确定。
 
-取材 action 在本次 `material_dir` 落盘后返回真实项目相对路径。正式需求在 `materialization` 中登记，工程辅助输入放 `material_sources`，仅供业务 Story 查阅的文件另放可选的 `publication_sources: string[]`。例如正式需求的固定阅读件可由物化清单引用，可用的工程图属于 `material_sources`，仅供成文的大 Word 原件和出版旁图属于 `publication_sources`。
+```yaml
+bindings:
+  handover-rule:
+    at: request.delivery@1
+    purpose: rule
+    kind: action
+    ref: scripts/handover-rule.mjs
+    required: true
+    enabled_by_default: true
+  handover-author:
+    at: request.delivery@1
+    purpose: author
+    kind: knowledge
+    ref: guide/author.md
+    document: handover/handover.yaml
+    write_paths:
+      - {path: handover/flow.png, match: exact, purpose: 交接流程图, delivery: archive, remote_name: flow.png}
+      - {path: handover/work, match: directory, purpose: 制作源和查看件, delivery: production}
+    describe: scripts/describe-handover.mjs
+    description_inputs: [scripts/lib/handover-fields.mjs]
+    enabled_by_default: true
+  handover-check:
+    at: request.delivery@1
+    purpose: check
+    kind: action
+    ref: scripts/check-handover.mjs
+    validation_inputs: [rules/fields.yaml]
+    enabled_by_default: false
+  handover-review:
+    at: request.delivery@1
+    purpose: review
+    kind: knowledge
+    ref: guide/review.md
+    enabled_by_default: true
+```
+
+#### 哪些会默认生效
+
+清单里有两个同名的 `required`，含义不同。绑定上的 `required` 表示这项资源选中后必须可用。规则脚本返回的 `required` 才表示本单必须交附带成果。
+
+- 规则绑定同时写 `required: true` 和 `enabled_by_default: true` 时，是**随包必需规则**。宿主启用插件就采用它，不再逐条询问。这只适用于只读规则，不能借它打开检查、工具或外写。
+- 其他规则默认关闭，需要宿主执行 `extension enable <插件ID> <绑定ID>`。`check` 和 `external_write` 一律默认关闭，清单里写成默认开启会报错。
+- 升级和重装保留宿主保存过的开关，新增的可选绑定默认关闭。宿主以前明确关掉的规则，新版改成随包必需时，管理入口报告冲突和恢复位置，不会替宿主打开。
+- 外写绑定启用只说明渠道可用。没有本次授权时不会外写。
+- 插件已启用、但随包必需规则被关闭或读不了时，框架无法判断本单要不要交成果。涉及成果的新请求会说明原因和恢复办法，不会当作不需要。整个插件停用时没有这个问题，普通工程照常办理。
+
+用户明确不要附带成果，而规则要求必须交付时，沿原请求向有权处理的人说明冲突。用户拒绝审读同样不等于豁免审读要求。只取材的请求不运行规则，也不写成果。
+
+#### 脚本怎么运行
+
+脚本用默认导出函数接收一个 JSON 对象，可以异步返回一个 JSON 对象。工作目录是插件根，环境变量 `MAISON_EXTENSION_ROOT` 指向同一位置。标准输出只能有这一个结果，日志、原始异常和凭据不能进入结果。结果上限 64 KiB，超过时按无效结果处理，请返回定位而不是正文或图片字节。
+
+取材和外写沿用宿主环境，可以取得本次获准的平台能力。规则、解析、检查和本地工具只得到运行所需的系统变量，例如 `PATH` 和临时目录，也不应访问平台。环境变量限制和文件变化检查不等于操作系统级隔离，插件包仍须由宿主信任。
+
+每次动作有 30 分钟的防挂死兜底，原请求的截止更早时以该截止为准，收到取消时中止脚本。兜底到期返回 `waiting`，原因是 `action_timeout`。请为每次网络请求另设较短的超时，缺条件时尽早返回：
+
+```json
+{"status":"waiting","reason":"platform_unreachable","unlock_condition":"恢复平台连接后继续原请求。"}
+```
+
+`status` 为 `waiting` 或 `failed`，`reason` 用短错误码，`unlock_condition` 写清怎样才能继续。返回 `success` 只说明脚本执行了，业务是否合格看具体结果。
+
+| 动作 | 输入 | 成功结果 |
+|---|---|---|
+| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir`、`origin`、`interaction`、`selection_sha256` | `{status:"success", materialization, material_sources, publication_sources?, remote_baseline?, missing_materials?}` |
+| `rule` | `project_root`、`request_file`、`subject_id`、`source?`、`scale`、`fixed_scale?`、`targets`、`intent`、`user_messages`、`source_refs`、`material_sources`、`publication_sources?` | `{status:"success", required, review_required, display_required?, reason, rule_refs}` |
+| `describe` | 见[解析脚本](#解析脚本) | `{status:"success", scope_sha256, references, subjects, requires_reference_evidence, findings}` |
+| `tool` | 见[专业工具](#专业工具) | `{status:"success", outputs, observations?}` |
+| `check` | 见[正式检查](#收件纠错与正式检查) | `{status:"success", scope_sha256, validation}` |
+| `external_write` | 见[外写与读回](#外写部分成功与读回) | `{status:"success", receipt}` |
+
+除 `project_root` 外，文件路径都相对宿主工程并使用 `/`。文件身份写成 `{path, sha256}`，摘要是原始字节的 64 位小写十六进制 SHA-256。
+
+规则输入中，`scale` 为 `trivial`、`small`、`medium`、`complex` 或 `unknown`。`intent.publication` 有四个值：用户没有提到为 `unspecified`，明确不要为 `none`，要本地成果为 `local`，要求同单归档为 `archive`。`user_messages` 是真实原话 `{id, text}`。规则返回的 `rule_refs` 指向包内或宿主工程内的规则原件，可以带 `#` 定位。`display_required: true` 表示审读时还要核对实际显示效果，它本身不要求交付或审读。`required: false` 表示本单可以不交。缺少判断所需的事实时返回待续条件，不要猜。规则不能改变任务档位或用户权限。
+
+同一原请求只判断一次，多个 CU 共用结果。材料、裁决或规则实际变化时才重新判断。
+
+#### 取材用途、成果依据及换版
+
+取材脚本把文件写进本次 `material_dir` 后，按用途分开返回：
+
+| 返回字段 | 放什么 |
+|---|---|
+| `materialization` | 正式需求的物化清单，条目摘要沿物化 schema 使用 `sha256:<64 hex>` |
+| `material_sources` | 工程办理时可以参考的辅助材料 |
+| `publication_sources` | 只供成果写作和审读使用的原件，不进入工程需求和验收 |
+| `missing_materials` | 没有取到的材料，写成 `[{kind, reason}]` |
+| `remote_baseline` | 外写目标的当前状态。已有内容时为 `{revision, sha256}`，平台已证实目标不存在时为 `{"kind":"absent"}`，查不清时省略或填 `null` |
 
 ```js
 return {
   status: 'success',
   materialization: `${material_dir}/materialization.json`,
   material_sources: [`${material_dir}/reference.png`],
-  publication_sources: [`${material_dir}/enterprise-original.docx`],
+  publication_sources: [`${material_dir}/original.docx`],
 };
 ```
 
-专属路径按实际同批取材目录内的普通文件及原角色核准，路径去重，工程与出版专属声明发生冲突时给出具体原因。原请求的 `external_source.publication_sources` 保存框架读得的 `{path,sha256}[]`；当工程受理批次与后续出版批次不同，`publication_batch: {path,sha256}` 标识出版批次的物化清单。工程 `materialization_sha256` 仍表示已受理清单和工程材料的身份。外部取材准备结果中供消费者读取的 `publication_sources` 为项目相对路径数组。成文规则依据业务需要读取已核专属原件；其实际输入变化按原决定复核。
+`remote_baseline` 只能来自平台的真实查询结果。查询失败、没有权限或没有查过都算未知，不能写成 `absent`。目标存在但内容为空时仍有版本，照常返回 `{revision, sha256}`。未知时 Maison 不外写，本地成果照常交付。
 
-本地原请求中实际指认的参考图片也按文件纳入成文依据，例如“参考图：doc/req/a.png”“修改 src/title.ts 布局参见 doc/req/a.png”“像素级还原 doc/req/a.png”。由原生用户消息、有效补充、既有参考图解析及真实路径角色共同核定。同句中改动目标与参考图按各自用途处理，修改范围限定只继承给直接并列的路径；“参考 doc/req/a.png，但不能修改 doc/req/a.png”保留其只读参考身份。本单采用写作知识的正文及 `write_paths` 指定输出范围，其中未明确作为参考的点名文件按成果办理，生成后仍为成果；明确指认为输入的文件保留其来源身份，与实际写域重叠时给出冲突。已受理参考图的路径和实际摘要由协调器记录在原 `publication.json.reference_images`。未点名的同级图片、非参考的随口提及、输出或修改目标、已排除或未经授权的路径不因所在目录而取得成文权限。首次仅提及、尚未找到且无明确必需依据的文件由出版摘要的 `source_notices` 提示实际缺口；明确必需或已受理的原件丢失时保留出版待续条件，已有成文义务继续有效。
+`origin` 的形状是 `{session_ref, user_id, source_only}`，指出这次取材从哪条用户消息发起，取不到的值为 `null`。它只用来定位，不能证明用户后来答复过什么。
 
-仅供成文的原件保持只读，按实际文件路径与字节摘要绑定到当前 `basis`、作者和独立读者输入及适用本地工具的 `read_paths`。支持的实际参考图按现有适配器的图像输入方式提供，SVG、GIF、BMP 等当前原生图像输入不支持的参考文件仍作为有内容摘要的只读原件提供，`source_notices` 提示使用获准的可靠查看方式；不能读取实际必要内容时才按审读缺证处理。大 Word 可由有权角色直接查阅，配套提供可核对应版本的固定阅读件；不将该专属原件加入工程独立文本预期、验收条目或工程 `material_sources`。实际阅读能力不足时保留具体缺证条件。若原件也承担工程真实要求，按原工程来源和检查办理。
+`interaction` 是框架替本次取材核实的用户原话。取材脚本不能自己查询会话，直接用这份结果。它与只读入口 [`interaction` 查询](#核实用户原话)的返回相同，另有一个字段 `retained`：
 
-出版来源缺失或换版时，当前稿件及其相关成文规则和审读结果须重新核对，已有效的工程事实按实际用途保留。无 Goal 的直接办理若缺外部取材原件，续办命令指向同一原请求的 `--prepare-source --request-file <原请求路径>` 重取；本地指认的原件缺失则在原路径恢复实际文件或受理真实用户更正后续原交付命令。仍在办理的 Goal 随原 Goal 续办。准备输出中的 `publication_gap` 报告外部出版来源缺口；只取材在实际取材未齐时报告待续，普通工程可继续无依赖的已授权工作。普通只读查询不发平台动作。
+```json
+{"status":"ok","data":{"basis":"reply","origin_ref":"<会话>#<消息>","subject_ref":"REQ-8","question_ref":"q1","reply_ref":"a1",
+ "question_excerpt":"还有要补的吗？","order":"origin_before_question_before_reply","excerpt":"只用其中两张图"}}
+```
 
-重取时此前已受理的出版原件须按各自批次内的实际相对位置逐项交回核对，含经真实来源验证后转入工程辅助材料或正式工程条目的原件。同一批内相对位置可以返回新版字节；总数相同或没有依据的改名不能代替原位置的交付。仅漏报部分原件、未交任何原件或工程内容同时更新均不能静默清除旧出版依据。当前需成文或只取件时严格待续，保留此前已受理的原件及批次身份；当前明确免稿而因工程原件失效必须重取时，可以先受理已核实的新工程批次，保留原出版原件及批次和未解决的出版缺口，继续免稿工程。此后真实用户改为需要 Story 时沿原取材补齐实际原件。重取后若新旧工程原件、正式来源身份及角色保持一致且旧工程原件可核，保留工程受理批次，只更新本单真实的新出版批次。工程事实发生实质变化时沿原来源重绑及相应复验。已经正式完成的历史 Goal 保留交付时的事实，当前出版结论不再适用时返回 `next_action: new_request`；可恢复原交付原件后只读核实历史结论的当前适用性，需要重新交付新版本时由用户发起新需求。
+```json
+{"status":"unavailable","reason":"当前客户端无法定位本次会话：……"}
+```
 
-业务正文可以普通 Markdown 链接指向实际已核成文来源，原件按相对正文的路径定位，例如 `[原件](../references/enterprise-original.docx)`。这种来源链接不产生正式资源、编辑源或外发附件义务。真正内嵌的图及需归档的件沿既有 `write_paths`、必要编辑源和应传子集，确需副本时使用获准输出范围。仅出版原件变化且应传正文与附件集合仍相同的有效读回可以复用；未知远端结果先按原操作对账。
+- 主会话用 `--source-interaction` 给出定位。没有给时，沿用本单上次核实过的定位；从未核实过就核原委托，此时 `basis` 为 `origin`，只说明用户最初说过什么，不表示后来答复过。
+- 核实成功的结果随原请求保存。续办的进程没有权限查看会话时，框架交回保存的同一结果，并带 `retained: true`。
+- `status` 不是 `ok` 时没有可用的核实结果，`reason` 写明原因。脚本应保留已有选择，返回等待和恢复办法，不能当成用户同意，也不能自行补一个结果。
+- 插件自己保存过选择的，比较 `origin_ref`、`question_ref`、`reply_ref`、`message_ref` 是否与保存的一致，再核对原件版本和用途。
 
-物化条目中的 `source_sha256` 沿物化 schema 使用 `sha256:<64 hex>`，脚本归档往来的摘要使用 64 位小写十六进制。归档载荷示例使用真实微型依据，无蓝图时省略 `design` 和 `acceptance_ids`。
+用户改了选择后，主会话带新的定位续办，框架核实后重新取材。同一选择重复提交不会再取一次。本单已有取材记录时，新给的定位核不成就直接报错，原记录不变。
+
+`selection_sha256` 是提供方给自己的材料选用算出的版本，写成 64 位小写十六进制。用户的原话没变、选用却换了版时，例如纠正了一张图的用途，主会话随原定位带上新的版本：
+
+```json
+{"basis":"reply","question_ref":"q1","reply_ref":"a1","selection_sha256":"<64hex>"}
+```
+
+- 框架只比较版本是否相同，不解释内容，也不拿它代替用户原话。版本变了会重新核实同一句原话，再取一次材料。核不成就不取。
+- 动作输入外层的 `selection_sha256` 是本次要取的版本，没有时为 `null`。续办没带时沿用本单已记下的版本，待办的新版本优先；只换了定位、没带版本时为 `null`。
+- 新批核收成功后才记为已送达。没取成时，已送达的那一批连同它的原话和版本都保留，新的定位和版本另记为待办，本单报告材料缺口，不拿旧批顶替。下次续办会接着取，已在 Goal 中的沿原 Goal 取。改回已送达的版本不用再取。
+- 换版本、换定位都不等于用户同意撤件。此前受理的工程材料和成果原件少了一件，新批就不受理，重试时也照样核对。确实不再使用的，由用户明说，例如“说明不用了”“只用其中两张”，再带那句话的定位续办。补充材料、答“不补了”和“不用归档”都不算撤件。文档换了内容、不再链接的随附图除外。
+
+路径须是本批取材目录内的普通文件。同一文件不能同时声明为工程材料和成果专用原件。工程和成果的依据分别记录版本，只换了成果专用原件时，相关成果和审读结论重新核对，已有效的工程事实保留。
+
+重取时，此前已受理的成果原件要按原来的相对位置逐件交回，内容可以是新版。漏报、改名或只报总数都不能清掉旧依据。同一原件换了用途时可以换位置，只要本批恰有一份字节相同的文件，并且登记的用途确实变了。同样字节有几份不同的原件、分不清是哪一件时，缺口保留。
+
+转换或分片后的材料，字节与原件不同。在物化清单的条目里写明原件，框架才认得出是同一件：
+
+```json
+{"item_id":"spec-p01","source_ref":"<material_dir>/spec-p01.md","origin":{"path":"<material_dir>/originals/spec.docx","sha256":"sha256:<64hex>"}}
+```
+
+`origin.path` 可选，是工程相对路径，用正斜杠，不带 `#` 片段，文件须在本批取材目录内，实际字节与 `origin.sha256` 一致。同一原件的各分片写同一组值。阅读稿与原件字节相同时，也按同一件计。它只用来认原件，不会把原件变成工程来源，也不扩大范围或读取权限。没写时按文件自身的字节核对。需要成果或只取材时，缺件会让请求等待；本单已明确不需要成果时，工程可以先按新批次继续，未补齐的缺口照实保留。
+
+用户在原话里点名的参考图也是成果依据，例如“参考图：doc/req/a.png”。同一句话里的修改目标和参考图按各自用途处理。没有点名的同级图片、随口提到的文件和输出目标不会因为放在同一目录而变成依据。原件丢失时，恢复原位置的文件或受理用户更正后再继续。
+
+成果主文件引用只读原件时，不会因此多出一份正式资源，也不会取得上传权。需要随成果交付的文件通过 `write_paths` 声明，并放在获准的输出位置。
+
+### 资源声明、解析脚本与专业工具
+
+#### 资源声明
+
+作者绑定的 `write_paths` 列出主文件以外允许写的位置。它是本次写入和交付的上限，不是待发送清单。
+
+| 声明 | 含义 |
+|---|---|
+| `delivery: production` | 制作源、查看件等中间文件，不交付 |
+| `delivery: local`（默认） | 正式资源，只留在本地 |
+| `delivery: archive` | 正式资源，取得授权后可以随成果外写。精确文件可用 `remote_name` 指定远端名称，目录按相对路径取名 |
+| `required: true` | 适用时必须实际存在的正式资源 |
+| `editor_source_required: true` | 每个正式文件都要有唯一、有内容的编辑源，编辑源可以在主文件内 |
+
+作者完成后交回：
 
 ```json
 {
-  "locator": "AR-123",
-  "subject_id": "ar-123",
-  "request_file": "doc/reports/request/r1/component-design/request.json",
-  "basis": {"kind":"trivial","sha256":"<64hex>"},
-  "document": {"path":"doc/features/ar-123/AR/story.md","sha256":"<64hex>"},
-  "attachments": [],
-  "baseline": {"revision":"r17","sha256":"<64hex>"}
+  "status": "ready",
+  "document": "doc/features/demo/handover/handover.yaml",
+  "resources": ["doc/features/demo/handover/flow.png"],
+  "editor_sources": [{"resource":"doc/features/demo/handover/flow.png","source":"doc/features/demo/handover/work/flow.drawio"}],
+  "view_paths": []
 }
 ```
 
-正式短设计或完整设计的 `basis.kind` 分别为 `compact` 和 `full`，另含 `basis.design: {revision,sha256,review_sha256}`；短设计有 `basis.acceptance_ids`。附件项为 `{path,remote_name,sha256}`，纯正文使用空数组。载荷中的附件按 `remote_name` 去重排序。`operation_id` 为该规范载荷稳定 JSON 的 SHA-256，即对对象键排序后无多余空白序列化、保留规范化数组顺序。脚本按同一载荷重算并核实原操作身份。
+`resources` 只列本次成果的正式资源，制作源和查看件不列在里面。目录里无关的旧文件会保留，不会被收走、删除或上传，也不影响本次交付。漏报新写的文件、把制作件误报为正式资源、缺编辑源等能改的问题，一次交回给作者更正。未声明的路径、异常物理路径和越界写入直接拒收。
 
-取材、写前检查、冲突及实际读回使用同一远端范围。`baseline.sha256` 为现有 Story 正文摘要及平台管理的 Story 附件集合的规范摘要，计算 `SHA256(stableStringify([document.sha256, attachments]))`，其中附件项只含 `remote_name`、`sha256` 并按名称去重排序。回执保存实际操作、预期远端正文、版本及逐项远端读回。
+#### 解析脚本
+
+框架不解读成果的格式。主文件里有引用、关联资源、须逐项核对的对象或外写时要转换的引用时，在作者绑定上声明 `describe`，由脚本说明这些关系。没有这些内容的单文件成果可以不声明。脚本依赖的其他包内文件都列在 `description_inputs`，包括经另一依赖间接引入的文件。任何一个声明文件变化，已有解析结果都会失效并重跑。Maison 不分析脚本的 import，漏列的文件变化不会触发重跑，只在 `extension` 查询里列为内容变化。
+
+脚本在收件时运行，只读取输入里给出的文件，不启动渲染，不联网，不扫描其他目录。
+
+```ts
+type FileRef = { path: string; sha256: string };
+type DescribeInput = {
+  project_root: string; plugin_id: string; subject_id: string; request_file: string;
+  output_root: string; scope_sha256: string; user_messages: { id: string; text: string }[];
+  document: FileRef; resources: (FileRef & { remote_name?: string })[];
+  editor_sources: { resource: string; source: string; sha256: string }[];
+  view_paths: FileRef[]; sources: FileRef[]; rule_refs: FileRef[]; display_required: boolean;
+};
+type Description = {
+  status: 'success'; scope_sha256: string;
+  references: { from: string; to: string }[];
+  subjects: {
+    subject: string; source_refs: string[]; source_allowed: boolean;
+    views: { path: string; association: 'object' | 'identified' | 'reported'; native_only: boolean }[];
+    display_required: boolean; requirements: string[];
+  }[];
+  requires_reference_evidence: boolean;
+  findings: { kind: 'counterexample' | 'missing_evidence'; problem: string; evidence: string[]; close_condition: string }[];
+};
+```
+
+- `scope_sha256` 原样回填，用来确认结果对应本次输入。
+- `references` 列出必须能打开的本地引用。`from` 是已知文件或其中的片段，`to` 是解析后的工程相对目标。目标可以是只读原件，这不会带来写入或上传权。目标缺失时，在 `findings` 里指出引用处。
+- `subjects` 列出独立读者要逐项核对的对象。`subject` 是已签发文件的路径，或主文件路径加稳定片段；同一文件有多个对象时，片段必须能把它们分开。`source_refs` 是核对它要看的源依据。只看源不够时，`source_allowed` 填 `false`。
+- `views` 是可以查看实际显示效果的文件。`object` 表示就是对象本身，`identified` 表示与对象有确定对应关系，`reported` 表示仅由作者报告关联。必须用原生图像能力查看时，`native_only` 填 `true`。
+- `requires_reference_evidence` 说明外写后是否须核对远端引用能打开正确版本。
+- 执行成功但发现可以修改的问题时，仍返回 `success` 并把问题写进 `findings`。
+
+没有要核对的对象时，`subjects` 可以为空。用户或规则明确要求的内容不会因为数组为空而免除。解析结果只说明内容关系，不能代替检查、审读或签收。
+
+#### 专业工具
+
+`purpose: tool` 声明包内的本地工具。受管 DSH 作者可以直接调用：
 
 ```json
 {
-  "operation_id": "<64hex>",
-  "payload": {"...":"完整归档载荷"},
-  "expected_document_sha256": "<64hex>",
-  "readback": {
-    "revision": "r18",
-    "sha256": "<64hex>",
-    "document": {"sha256":"<64hex>"},
-    "attachments": []
-  }
+  "binding_id": "handover-render",
+  "input": "doc/features/demo/handover/work/flow.drawio",
+  "output": ["doc/features/demo/handover/flow.png"]
 }
 ```
 
-无平台引用转换时，`expected_document_sha256` 为原正文摘要。纯正文的预期摘要必须等于本地正文摘要。平台需要转换附件引用时，按本次已授权 payload 计算应写的远端正文并保留该预期摘要。`readback` 是目标实际管理范围的正文与附件集合，需核实整体摘要及本次应传附件的名称与内容，涉及必要附件引用另返回 `readback.reference_evidence` 的脱敏证据引用。既有不属于本次应传子集的远端附件保留，不得擅自删除或覆盖。实际正文或必需附件未核、所需远端引用不可读时返回缺口。
+工具名是 `extension_tool`，`input` 和 `output` 为单个工程相对路径或路径数组。输入须是已经存在的授权原件或本次可写范围内的文件，输出须落在本次签发的主文件、资源或临时范围内。授权原件包括原请求、已签材料和物化清单、正式设计和评审稿、写作说明、规则原件，以及共享知识的条目与清单。主文件首写前还不存在，不能列为输入，脚本从 `document` 取得它的位置并自行判断是否已有。只有持有本次有效授权的成果作者能调用，独立读者没有这个工具。
 
-失败返回 `{status:"waiting"|"failed", reason, unlock_condition}`，`reason` 用短错误码。回传先核实际远端版本，保存备份后条件写，再读回。收到 `recover_only:true` 时仅查询已登记的原操作和 payload，已写成则补本地回执，确认未写返回 `reason:"not_written"`，远端版本冲突返回 `reason:"version_conflict"`、脱敏的解除条件及当前 `remote_version: {revision, sha256}`。Maison 用本单单号和这组读回事实显示可复制的覆盖确认语。恢复查询先确认原操作，当前稿变化不影响该查询，也不允许旧回执为新版签收。只有当前仍然有效的明确归档授权才能发生新外写。
-
-用户撤回归档授权后，无新增远端写入。已发起的旧操作保留原操作身份和实际结果，远端效果未知时继续按可得证据报告未核状态。确认原操作结果需要适用的只读权限。
-
-### 专业资源与独审配套声明
-
-含图等专业成果使用写作 knowledge 的 `write_paths` 声明实际专属位置。`delivery: production` 为生产输入，`local` 为本地交付资源，`archive` 为正式且应传子集。未明确标为归档的资源只留本地。`required: true` 声明适用的正式必需项，精确归档项可声明 `remote_name`，目录归档项按相对目录路径取名。本单交付集合及名称由采纳的声明和实际文件确定，模型不能扩大范围。
-
-`ready.resources` 只申报按声明属于正式交付的资源。例如将本单已签且实际存在、通过物理文件核验的制作图源或生产查看件误列为正式资源时，若没有原本须优先拒收的其他错误，协调器保留实际文件，按原生收件差距交回作者统一核正资源分类及交回关系，并一并交回本次发现的其他可修差距，待实际修正后再接收。文件角色以已采纳的 `delivery` 用途为准。同批存在未声明路径、缺失制作件或异常物理路径时仍按原边界拒收，不因纠错成为合法资源。
-
-需要保留编辑源的正式 `local` 或 `archive` 资源可声明 `editor_source_required: true`。每个相应实际文件须有唯一、有内容的本单编辑源关系，目录声明对每个实际正式成员生效。作者在 `ready` 回报的 `editor_sources` 中提供 `{resource,source}`，源可以是本单独立图源或正文中的内嵌图块。框架由已声明的正式集合逐项核对关系、实际文件及内容摘要。生产临时资源不产生编辑源义务，普通照片等无此需求的正式资源可省略字段。
-
-专用工具绑定 `story.local_tool@1` 声明包内具体 `.mjs`。本单选中并启用的工具可以在受管 DSH 作者内调用 `story_tool(binding_id, input, output)`，输入和输出各为单个项目相对文件路径或路径数组。工具绑定须来自本单所选 Story 包，输入须对应授权原件或本次可写域中的实际文件，输出须落在同一次签发的正文、资源或临时域。调用前核原请求、当前作者身份、已选脚本及实际物理路径。未配置本地工具的作者仍按原授权编辑文件。其他已获准本地命令的客户端可按写作知识调用具体工具。
-
-例如图源为 `doc/features/ar-123/AR/story-src/figures/payment.json`，实际 SVG 正式资源与 PNG 查看文件均已签发。下方调用展示作者按需生成两项资源的参数。
+脚本收到 `project_root`、`request_file`、`subject_id`、`output_root`、`document`、`allowed_writes`、`scratch_dir`、`input`、`output`，以及供预写和自查用的 `acceptance`、`external_source`（没有外部来源时为 `null`）。原请求有截止时还有 `deadline`。`allowed_writes` 的元素为 `{path, match, excludedPrefixes?}`，`match` 为 `exact` 或 `prefix`。返回本次实际写出的文件：
 
 ```json
-{
-  "binding_id": "story-render",
-  "input": "doc/features/ar-123/AR/story-src/figures/payment.json",
-  "output": ["doc/features/ar-123/AR/figures/payment.svg", "doc/features/ar-123/AR/story-src/views/payment.png"]
-}
+{"status":"success","outputs":["doc/features/demo/handover/flow.png"],"observations":["已按当前图源生成。"]}
 ```
 
-本地脚本接收框架核准的 `project_root`、`request_file`、`output_root`、`document`、`allowed_writes`、`scratch_dir`、原 `deadline`（如有），以及统一转换为项目相对文件路径数组的 `input`、`output`。`allowed_writes` 的元素为 `{path,match,excludedPrefixes?}`，`match` 使用 `exact` 或 `prefix`。临时域位于当前 invocation 的 `scratch`，不属于正式成果。脚本的成功结果包含本次实际输出和可选观察。
+作者应打开生成结果核对，需要时修改图源再调用。工具执行成功不代表成果合格。没有配置工具时，作者仍可按授权直接编辑文件。其他客户端可以按写作说明调用已获准的本地命令。
 
-```json
-{"status":"success","outputs":["doc/features/ar-123/AR/figures/payment.svg","doc/features/ar-123/AR/story-src/views/payment.png"],"observations":["已生成当前 SVG 和对应位图。"]}
-```
+### 收件纠错与正式检查
 
-作者随结果回读实际 PNG、确认图义和正文引用，必要时编辑本单获准的唯一图源并再次调用。工具调用沿原请求截止和取消处置终止，插件脚本按实际授权操作且不继承平台凭据。
+作者交回 `ready` 后，Maison 先核对主文件、资源、编辑源、引用和写入范围，再使用解析结果。缺文件、引用失效、清单误报等可以修改的问题一次收齐，连同位置和关闭条件交回原作者。无法恢复原会话时，带着已有稿件和完整问题重建同一作者任务。来源失效、越权、身份冲突和程序故障按各自条件处理。
 
-### 原生收件纠错与正式专业终稿校验
+需要对最终稿做固定专业检查时，声明 `purpose: check`。`validation_inputs` 列出影响检查结果的包内文件，例如规则和共享实现，只接受确切的普通文件。检查在收件通过后、审读和签收前运行，恢复、签收和外写前会核对结论是否仍适用。作者用工具自查不能代替它。
 
-作者交回 `ready` 后，协调器核实际正文、资源、必要编辑关系、引用及本次授权写窗。由收件检查产生的缺正文、断链、声明内缺件、缺必要编辑关系等实际可修差距，保留问题、原件位置和可核关闭条件，沿原作者的真实调用接回。无效新稿不能成为有效 `draft`。已有稿件和资源保留；原会话不能恢复时携完整问题和仍有效的原件按原授权重建同角色。程序或运输故障、来源失效、实际越权或身份冲突按各自条件处理。此前独立反例仍须按原问题核实关闭。
-
-本次正文能够安全核读时，协调器一次汇总实际可修的断链，按相同规范化目标和相同引用义务去重，保留各项实际链接、可安全确定的目标位置及可核关闭条件。普通来源链接与嵌图等正式资源引用按各自适用范围核对。其他可修收件差距不遮蔽已经发现的断链，实际越权、身份冲突和不可核快照等仍按原边界优先拒收。修复部分问题后核末版仍未解决的引用。
-
-宿主需要对当前末版正式检验专业条件时，可在同一 Story 提供方声明 `story.validate@1`。该专用本地 action 默认关闭，须经宿主显式启用具体绑定；首装不得声明默认开启。真实已采用的同单检查不能因中途停用或缺文件而自动免除，按该义务的实际续办条件处理。多个已选校验绑定须澄清唯一正式入口；包可自行组合实际检查。未采纳、其它包、免稿和只取材不引入正式校验。
-
-```yaml
-story-validation:
-  at: story.validate@1
-  kind: action
-  ref: scripts/validate-story.mjs
-  enabled_by_default: false
-  validation_inputs: [rules/checks.md, scripts/check-acceptance-coverage.mjs, scripts/simulator.mjs]
-```
-
-可选 `validation_inputs` 仅供该时点声明影响实际检查的包根相对确切文件，例如规则、共享实现；要求可读普通单链接文件，不接受目录、链接、通配或越界路径。宿主核实际路径及摘要，提供方须声明全部影响结果的包内输入；自包含脚本可以省略。作者可通过既有专业工具按需自查。正式 action 由协调器在原生收件和实际身份核验通过后、整稿独审或正式本地签收前，对当前末版执行，并在恢复、最终签收和获准外写入口核结论适用性。作者漏调自查不会取消正式检查，也不会单独作为稿件错误。
-
-下面是短设计已正式绑定适用验收编号的输入形状。实际路径相对宿主工程，`S` 表示对应文件或范围的真实 64 位 SHA-256。
+输入里的 `resources`、`editor_sources`、`view_paths` 和 `sources` 就是本次实际提供的全部文件。脚本需要而列表里没有的，按未提供报缺，不要自行扫描目录补齐。
 
 ```js
 const input = {
-  project_root, plugin_id, request_file,
-  basis,
-  scope_sha256,
-  rule_refs: [{path: 'doc/extensions/design-story-example/rules/story-policy.md', sha256: S}],
-  validation_inputs: [
-    {path: 'doc/extensions/design-story-example/rules/checks.md', sha256: S},
-    {path: 'doc/extensions/design-story-example/scripts/check-acceptance-coverage.mjs', sha256: S},
-    {path: 'doc/extensions/design-story-example/scripts/simulator.mjs', sha256: S}
-  ],
+  project_root, plugin_id, request_file, subject_id,
+  basis, scope_sha256,
+  rule_refs: [{path: 'doc/extensions/handover-kit/rules/policy.md', sha256: S}],
+  validation_inputs: [{path: 'doc/extensions/handover-kit/rules/fields.yaml', sha256: S}],
   sources: [{path: 'doc/req/payment.png', sha256: S}],
   acceptance: {kind: 'bound', ids: ['AC-1', 'AC-3']},
-  document: {path: 'doc/features/demo/AR/story.md', sha256: S},
-  resources: [{path: 'doc/features/demo/AR/figures/payment.svg', sha256: S}],
-  editor_sources,
-  view_paths: [{path: 'doc/features/demo/AR/story-src/views/payment.png', sha256: S}]
+  document: {path: 'doc/features/demo/handover/handover.yaml', sha256: S},
+  resources: [{path: 'doc/features/demo/handover/flow.png', sha256: S}],
+  editor_sources, view_paths
 };
 ```
 
-输入的 `basis`、正文、资源、编辑关系和查看位置来自本单真实出版依据及当前实物。`sources` 含仍有效的责任方答复所指的可核实证，`rule_refs` 保留原件定位片段，`view_paths` 列当前实际存在的查看件及其摘要。微型无正式蓝图编号时为 `acceptance: {kind:'none', ids:[]}`；短设计使用原 request 正式绑定的实际适用编号；完整设计或原单仅具正式来源而无单独绑定编号集合时为 `kind:'from_sources'`，提供实际正式来源和 `current_scope_items` 供项目规则确定范围。应有依据缺失与经核实确无适用项是不同的结果。
+`acceptance` 说明本单的正式验收编号从哪里来：
 
-正式检查的程序运输与业务结果使用不同字段。收到有效的执行回报示例：
+| `kind` | 适用情形 | 结果要求 |
+|---|---|---|
+| `none` | 微型任务没有正式编号，`ids` 为空 | `applicable_acceptance_ids` 为 `[]`，其他适用检查照常做 |
+| `bound` | 短设计已绑定确切编号 | 适用编号须与输入一致 |
+| `from_sources` | 从正式来源和 `current_scope_items` 确定，包括没有正式设计的成果核收 | 用 `scope_reason` 说明范围和来源 |
+
+检查返回实际结论：
 
 ```js
 return {
@@ -419,100 +579,370 @@ return {
   validation: {
     status: 'findings',
     applicable_acceptance_ids: ['AC-1', 'AC-3'],
-    checked: ['acceptance-number-coverage'],
+    checked: ['acceptance-coverage'],
     evidence_refs: [rule_refs[0].path, document.path],
     findings: [{
       kind: 'counterexample',
-      problem: '末版正文缺正式 AC-3',
+      problem: '交接单没有写 AC-3 的恢复步骤',
       evidence: [document.path, rule_refs[0].path],
-      close_condition: '正式正文实际覆盖本次适用 AC-3'
+      close_condition: '交接单写明 AC-3 的恢复步骤'
     }]
   }
 };
 ```
 
-业务 `validation.status:'pass'` 须按当前实际适用范围给出编号、检查项、可核依据和空 `findings`。`bound` 的适用编号与正式绑定集合一致；`none` 表示本单无正式验收编号，`applicable_acceptance_ids` 必须为 `[]`，项目已采用的其他实际适用专业检查仍须执行，并在 `checked` 列出相应实际检查项。`from_sources` 用非空 `scope_reason` 说明实际确定的范围及来源。确无适用检查项时允许 `checked:[]`，须返回明确 `no_applicable_reason` 和实际 `evidence_refs`，例如规则只核正式编号时本次无蓝图的微型稿确无编号适用。编号、检查项及依据列表中的值应非空并去重；引用必须是已签的实际项目相对路径或其中可核片段。外层 `scope_sha256` 关联协调器的实际受验输入；字段回显本身不证明检查完成。脚本启动成功、退出 0、无效结果或空回报均不足以正式签收。
+合格时 `validation.status` 为 `pass`，`findings` 为空，并列出检查项和依据。确实没有适用检查项时，`checked` 可以为空，须填写 `no_applicable_reason` 和依据。`evidence_refs` 必须指向已签发的实际文件或其中的片段。脚本退出 0、空结果或只回显 `scope_sha256` 都不算检查通过。
 
-业务的实际反例随具体 finding 交原作者调查、修正及重新收件；校验只发现 `missing_evidence` 时保留待证结果，先补实际原件。混合结果保留完整专业结论，将其中的实际反例交作者，修复后继续核尚缺证据。缺资料、超时、取消、异常或无法识别的返回沿现有 runner 待续方式报告真实条件。规则或适用依据确有问题时，作者可按原 `needs_owner` 及同单处理答复交有权责任方据原件订正，随后复核。旧独立图义问题不因专业检查通过而关闭。
+`counterexample` 交给作者处理，`missing_evidence` 先补证据。两者同时出现时都保留。规则本身有问题时，作者可以用 `needs_owner` 交给有权处理的人。
 
-收件和正式专业校验发现的机器差距按同一原请求的实际问题及作者已获处理机会判断续办。原稿、问题及事实不变时，维持一次实际处理后快速暂停；改稿但连续两次实际处理仍无相关净改善时，也沿原 `no_progress_guard` 暂停。首次发现只送达问题。改无关文案、更换未解决目标或反复回退不能视为改善。经核未解决项实际减少、必要文件或关系变得有效，或出现新的相关依据及有权责任方事实时，沿原授权和截止继续。处理机会跨收件/校验、现场交回、进程重启及接管保留；相同可信交回不重复计入。等待结果保留原作者调用 ID、实际 findings 和续办条件，暂停原件与有效事实均无变化时查询或重复续办无需再派作者。这是机器返修的无进展处置，独立审读的实际业务意见、缺证及已有未知归档操作仍各沿原契约办理。
+作者反复交回却没有实际改善时，沿原有的无进展规则暂停，不会无限返修。改无关文字、更换未解决的目标或来回改动都不算改善；问题实际减少、必要文件补齐或出现新依据算改善。稿件和问题都没变时，查询或再次续办不会重新派作者。
 
-检查动作在本单当前正式只读范围运行，不取得业务写域、平台凭据或归档权限。协调器核实际输入与结果、脚本及已声明的依赖身份和保护文件变化；修改验收对象或越权后的结果不可使用。采用身份及正式检查结果（当前作用范围、脚本和实际依赖身份及业务判定）记录于原 `publication.json.validation`，由实际收件或专业校验产生的当前机器差距、作者关联和实际处理情况记录于 `correction`，均由协调器维护。规则仅要求结果时，提供方可核实际同版的等效证据后回报正式判断；规则指定必做程序动作时须取得该动作针对当前版本的实际执行结果。仍适用的同版结论可复用，稿件、必要资源、实际依据、采用规则、脚本或已声明依赖变化时重核受影响结果。普通查询不执行校验动作。正式专业检查和独立审读各按自己的实际判断范围核对，只有全部适用条件满足且有明确同单授权才能归档。已有远端结果未知时先对账原操作，应传集合及正文不变可保留仍有效的实际读回。
+检查只读取当前成果，不能修改它。成果、依据、规则、脚本或声明的依赖变化时重核受影响结果，仅批准施工不会触发重写、重检或重审。
 
-### 整稿独立审读与实际问题回送
+### 成果独立审读与问题回送
 
-`story.review@1` 的 knowledge 指向包内独立审读说明。只有用户真实明确要求或宿主已采用的成文规则返回 `review_required: true` 时，原请求才有 Story 独审义务。本单采用的写作知识与审读知识须由同一选定提供方给出，独审时需要该包唯一启用且可用的审读 knowledge。缺少条件时保留待续问题。已有设计核验只有确实覆盖当前 Story 的正文、必要资源、业务依据及审读范围才可复用。
+用户明确要求，或采用的规则返回 `review_required: true` 时，成果须由独立读者审读。审读说明由 `purpose: review` 提供，须与作者说明来自同一插件。仅仅安装了审读说明，不会增加审读义务。
 
-Maison 按当前成稿、实际必要资源和可查看原件签发独立角色。读者直接对照原话、当前有效业务依据及真实工程/专业成果，不取得业务写域或专业作者的原生会话。宿主可在 `framework.local.json` 通过现有 `independent_verifier` 选择独立模型，未配置时使用本单冻结的可核模型身份。实际签发的独立模型身份随本单保留，已经使用纯文本独立读者的请求不会因修改本地配置自动切换读者或取得视觉能力。支持独立只读的 adapter 使用其实际只读工具/沙箱，既有可核只读写窗仍按实际适用条件验证。同一整稿、依据、知识和审读范围的适用结论可复用，正式本地签收或首次外写须取得本次适用的独立结论。
-
-图示审读先确定当前哪些对象需要核业务含义、哪些另需核实际呈现。用户明确指向本单 Story 图示的查看要求和已采用规则中的硬要求进入当前审读范围并保留出处。引用的例子、否定或有效撤回的要求、无关图片及应用真机验收不自动增加 Story 显示义务。可可靠识别的实际 Mermaid 围栏、内嵌 SVG 和正式图须覆盖到实际对象；ASCII 等文本图由独立方据实际内容说明，普通代码示例和普通来源链接不自动成为需目视的图示。当前 Mermaid 自动定位沿用正文 Markdown 围栏解析，开启和结束围栏的行首至多缩进三个空格。列表内更深缩进的围栏未纳入自动图块登记，独立方仍须依据实际原件核相应业务。
-
-若业务关系能直接从当前最终表达核清，例如内嵌 Mermaid 中的节点、边、条件和方向，读者可以按实际文本证据核语义并说明未实看的呈现范围。另有明确视觉还原、裁切、遮挡或关键信息只能从画面取得的要求时，须取得对应实际显示。单独派生 SVG 或位图等正式成果须核当前交付物与编辑源的一致性，编辑源正确不足以证明实际派生图正确。已知具有图像能力并有可辨认对应对象的同版显示入口，或已核该入口的原生读取成功时，须提供影响业务理解的标签、箭头、布局等实际观察，并据实指出反例。
-
-实际图像能力与作者能力分别核对，依据本次独立模型可核的冻结输入声明、当前实际原生输入、已获准的真实只读工具及实际所见，区分明确的文本限定、图像能力和未知。实际已送达或成功读到的同版图像须与具体所见对应；没有可核原生读取事件时，可按本次实际签入的相应同版图像输入和独立方具体观察核实其报告，报告不会变成原生读图记录。明确为纯文本能力时，工具取得图像也不能成为读者实看；已证实读取失败的该入口不能作为观察依据，仍无可核显示时保留必要缺证。单纯描述、路径、日志或摘要均不能补齐缺失观察。仅有 SVG 源文件路径及文本不表示已核其实际显示。无需为了核可读的语义而默认生成位图或调用额外服务。
-
-专业作者交回 `ready`，带适用的实际成果和编辑源关系。纯正文可只返回 `{"status":"ready"}`。当作者需要原有权责任方调查、澄清或修改正式依据，允许保留半稿并交回实际问题。独立方发现反例可交回同一形状，反例默认送原作者查证或修改，涉及正式依据或实现时按原权责交回。
+独立读者先按当前成果判断能否使用，再对照用户来源、正式依据和规则查找遗漏。没有逐项对象时，通过可以返回 `{"status":"ready","findings":[]}`。有 `subjects` 时，还要逐项写出看了什么：
 
 ```json
 {
-  "status":"needs_owner",
-  "findings":[{
-    "kind":"counterexample",
-    "problem":"已扣款待补写，当前实际图与正文写成再次扣款。",
-    "evidence":["doc/features/ar-123/AR/story.md#恢复流程","doc/features/ar-123/AR/figures/payment.svg"],
-    "close_condition":"实际正文和引用图均说明等待补写或查询原交易号。"
+  "status": "ready",
+  "findings": [],
+  "observations": [{
+    "subject": "doc/features/demo/handover/flow.png",
+    "basis": "display",
+    "evidence": ["doc/features/demo/handover/flow.png"],
+    "finding": "重试箭头指向“查询原交易”，与交接单第 3 步一致。"
   }]
 }
 ```
 
-纯正文独立通过仍可返回 `{"status":"ready","findings":[]}`。含图的通过结论在原 `status`、`findings` 之外以 `observations` 记录实际审读依据，每行的 `subject` 指向当前对象，`basis` 为 `source` 或 `display`，`evidence` 为本次可核原件定位，`finding` 说明具体核对关系或所见、未观察范围及理由。正文实际 Mermaid 图块以 `文档路径#mermaid-1`、`#mermaid-2` 等定位，实际内嵌 SVG 以 `文档路径#svg-1` 等定位，独立正式图以项目相对路径定位。需要同时核源和显示时可分行说明，整稿仍只有一个结论。例如业务关系是唯一适用要求的内嵌图：
+`subject` 沿用解析结果里的对象标识。`basis` 为 `source` 表示核对了源内容，`display` 表示实际看过显示结果。`source_allowed` 为 `false`、明确要求看显示效果，或当前已有可核的同版显示件时，只看源不够。一张查看图里有多个对象时，读者须分别写出能区分的所见。引用无法核实、对象不对或漏项时，协调器带着准确缺项再问一次。
+
+| 结论 | 后续 |
+|---|---|
+| `ready` | 当前成果通过审读，只对这一版有效 |
+| `needs_owner` | 发现实际问题，附完整 `findings` 交给责任人 |
+| `waiting` | 只缺证据，每条写明缺什么和怎样关闭。补齐后由独立读者继续，不重派作者 |
+
+需要原责任方答复或补证时，原请求入口给出 `feedback_invoke_id`、`findings` 和续办命令。处理人这样交回：
 
 ```json
 {
-  "status":"ready",
-  "findings":[],
-  "observations":[{
-    "subject":"doc/features/ar-123/AR/story.md#mermaid-1",
-    "basis":"source",
-    "evidence":["doc/features/ar-123/AR/story.md#mermaid-1"],
-    "finding":"当前图定义受理指向待确认，与正文条件一致；未目视排版，本单仅核业务关系。"
-  }]
+  "feedback_invoke_id": "<本次实际反馈调用 ID>",
+  "explanation": "已核接口原件，重试是查询原交易，不是再次扣款。",
+  "evidence_refs": ["doc/material/payment-interface.md#查询原交易"]
 }
 ```
 
-`evidence` 可以使用本次已签文件的普通业务片段，例如 `doc/material/payment-interface.md#查询原交易`，按文件部分核实际原件身份。当前正文的 `#mermaid-N`、`#svg-N` 必须指向真实登记的图块，行号定位须在当前正文实际范围内。ASCII 等正文文本图可用实际正文及普通片段说明，仍须逐项核已登记的必需图对象。显示依据须指向本次同版图像文件的确切路径。无法核实的引用由协调器在补交条件中明确列出。
+直接办理时用 `--deliver-publication --request-file <原请求路径> --publication-response <JSON> --json` 提交。已有 Goal 时回到原 Goal。提交答复不等于问题关闭，还要由相应责任方核对。直接命令遇到 `waiting` 或 `needs_owner` 时返回非零退出码，并列出待办事项。
 
-正式成图的源观察须涉及当前实际交付物，派生物还需核实际对应编辑源。显示观察须涉及本次授权的同版实图或可靠显示入口。如果同一份已签查看材料呈现多个图对象，且无确定单图对应位置，读者应逐对象报告可区分的具体所见。协调器核实际独立交回、可可靠识别的对象覆盖、已签依据及其当前性和依据类型。裸 `ready`、错对象或仅核语义而遗漏适用显示要求均不能签收、复用或触发首次外写。当前受验范围及结论保存在原 `publication.json.review`，相关正文图块、正式资源、编辑源、查看材料、原件、采用规则或审读知识变化时重核适用性。无关缓存、与原已核事实无关的模型变更不因此推翻适用结果。
+成果问题牵涉正式设计时，回到设计处理；牵涉工程时，回到原工程单元处理。施工还没批准时，只处理成果和设计，需要改代码的部分留到批准后。
 
-存在实际反例返回 `needs_owner` 和完整 `findings`。仅缺必要证据时返回 `waiting`，每条 finding 的 `kind` 为 `missing_evidence`，例如必须检查遮挡却无法取得当前显示，并注明实际所见、缺失原件及关闭条件。已由当前可核图示定义确认的相反分支应立即交为实际反例，即使另缺必要显示。混合反例与缺证一次完整返回；有效的反例或缺证交回可独立处理，不要求先有全部正向观察。
+### 外写、部分成功与读回
 
-独立方可信 `waiting` 纯缺证时保留现稿及具体未取得的必要观察，缺口及当前依据无变化的查询或重复续办无需再次派读者，也不会重派作者。恢复本次已签查看原件、补交实际同版显示材料或新增可核事实、运行时可核的独立查看能力恢复均可沿原请求复核。含图 `ready` 缺少适用观察说明属于回件不全，协调器自动携准确缺项续问原读者一次。仍不全则保存原回件并等待，此后明确再次办理原直接交付命令或恢复原等待中的 Goal 可再给一次补交机会；普通只读查询、现场自动交回推进及重复回放不重置机会。原截止、取消、权限及独立身份核验继续生效。
+只有用户对本单、本目标的明确授权仍有效时，Maison 才会调用 `external_write`。成果必须已在本地正式签收。
 
-作者交回需要原责任方处理或独立方交回纯缺证时，原请求入口取得 `feedback_invoke_id`、`findings`、`request_file` 和实际续办命令。实际处理人可在直接入口以 `--deliver-publication --request-file <原请求路径> --publication-response <JSON> --json` 携带本次处理说明及可核项目相对原件。补图的回报指向本次有权取得的真实同版查看件，经签发和当前性核对后进入独立方只读输入，既有正式资源的交付和归档集合仍由宿主声明决定。
+输入包含七个字段的操作载荷：
 
 ```json
 {
-  "feedback_invoke_id":"<本次实际反馈调用ID>",
-  "explanation":"已核接口原件，重试是查询原交易而非再次扣款。",
-  "evidence_refs":["doc/material/payment-interface.md#查询原交易"]
+  "locator": "REQ-123",
+  "subject_id": "demo",
+  "request_file": "doc/reports/request/r1/component-design/request.json",
+  "basis": {"kind":"trivial","sha256":"<64hex>"},
+  "document": {"path":"doc/features/demo/handover/handover.yaml","sha256":"<64hex>"},
+  "attachments": [{"path":"doc/features/demo/handover/flow.png","remote_name":"flow.png","sha256":"<64hex>"}],
+  "baseline": {"revision":"r17","sha256":"<64hex>"}
 }
 ```
 
-该说明通过原 publication 记录送回同一作者或适用读者。提交说明不代表实际问题已经关闭。真实业务依据、正式授权、截止及已有工程工作继续沿原请求核验。有可恢复的原生会话时按实际同角色会话和冻结身份续接，其他情况携已有正确稿件与完整新旧反馈重建同一专业任务。无 Goal 的直接命令中 `waiting`、`needs_owner` 返回非零退出状态并完整回报本次待续事项，具备正式成果的成功返回零。已由 Goal 承接的原请求返回其准确续办入口。直接命令提交的原责任方补答由同一原 Goal 的有权负责人作为调查输入接收，完成必要工程复验和有权交回后才能用于关闭问题；独立审读补证由原 Goal 的独立角色沿原权限实际核对。
+`baseline` 有两种形态：`{revision, sha256}` 表示只在远端仍是这个版本时写入，`{"kind":"absent"}` 表示只在目标仍不存在时新建。它来自取材结果、上次读回或用户对某个远端版本的覆盖确认，作者和模型不能自填，也不会以 `null` 发出。取材时没拿到旧版本，用户之后确认覆盖某个准确版本的，就以那个版本为 `baseline`。
 
-用户有效撤回可选成文义务且已采用规则无冲突时，本单旧 Story 反馈保留为历史记录，停止因此引起的作者、读者和责任方调用。已经由工程的独立核验确认的未满足义务仍沿原工程责任和事实处理。
+`basis.kind` 为 `trivial`、`compact`、`full` 或 `sources`。`compact` 和 `full` 带 `design: {revision, sha256, review_sha256?}`，短设计另有 `acceptance_ids`。`sources` 是本来就不需要正式设计的成果核收，只有 `sha256`，它绑定所核的业务原件及版本、对应的主体和原请求。`attachments` 按 `remote_name` 排序，名称不能重复。`operation_id` 是载荷稳定 JSON 的 SHA-256，即对象键排序、数组保持顺序、没有多余空白。脚本应按同一方法复算核对。
 
-### 原请求 Story 只读状态查询
+载荷之外还有 `project_root`、`output_root`、`operation_id`、`receipt_path`、`recover_only`、`overwrite_confirmation`，以及三个说明附件用途的字段：
 
-插件或宿主主 Agent 已持有本单原请求的 `request_file` 时，可直接查询当前 Story 是否仍适用原独审通过结论。在宿主工程根执行：
+| 字段 | 含义 |
+|---|---|
+| `attachment_uses` | 每个附件的用途和依据。`uses` 可以同时包含 `referenced`、`required`、`named`，用户点名的附件还有原件身份 |
+| `expected_references` | 主文件实际引用、须核对远端能打开的附件。确认没有时为 `[]`，不清楚时为 `null` |
+| `requires_reference_evidence` | 是否必须交回远端引用的核对证据。引用不清楚时为 `true`，确认没有引用时只按提供方声明，与附件数量无关 |
+
+`overwrite_confirmation` 说明本次写入的版本是不是用户亲口同意覆盖的。是的话为 `{revision, sha256, user_ref}`，版本与本次 `baseline` 相同，`user_ref` 指向那条用户消息。其余情形都是 `null`：普通取材恰好取到同一版本，或确认之后远端又变了，都不算确认。它不在七个字段的载荷里，不影响 `operation_id`。
+
+用户点名但主文件没有引用的附件也可以发送，须逐件读回，不必为它造一个链接。`null` 不能当成没有引用，也不能当成全部附件都有引用。
+
+用户点名的附件须对应唯一一份同字节副本，与原件同名的那份优先。仍有多份时，Maison 列出候选路径退回作者说明，不任取一份。同一份文件有多种用途时只发送一次。
+
+条件写入由渠道提供，核对 `baseline` 和写入须由平台一次完成。平台既没有条件写，也没有等效的占用保护时，动作不写入，返回 `waiting`、`conditional_write_unavailable` 和解除条件。Maison 收到后保留本地成果和归档待办，并说明在等什么。本地锁、写前再读一次、写后才发现冲突都不能代替条件写。
+
+写入按这个顺序：备份将被覆盖的正文，以 `baseline` 为条件写入，再读回。目标已被别人建立或改过时返回 `version_conflict`，不覆盖任何内容。成功时在 `receipt_path` 写脱敏回执：
+
+```json
+{
+  "operation_id": "<64hex>",
+  "payload": {"...": "完整载荷"},
+  "expected_document_sha256": "<64hex>",
+  "readback": {
+    "revision": "r18",
+    "sha256": "<64hex>",
+    "document": {"sha256":"<64hex>"},
+    "attachments": [{"remote_name":"flow.png","sha256":"<64hex>"}]
+  }
+}
+```
+
+`readback` 覆盖目标上由平台管理的正文和附件，`readback.sha256` 为 `SHA256(stableStringify([document.sha256, attachments]))`，附件项只含 `remote_name` 和 `sha256`。`baseline.sha256` 用同一算法。平台需要改写引用时，`expected_document_sha256` 填按本次载荷算出的远端正文摘要，否则与本地摘要相同。需要引用证据时，在 `readback.reference_evidence` 返回脱敏证据。远端原有的其他附件要保留，不能删除。
+
+没有全部成功时，返回能核实的逐件结果：
+
+```json
+{
+  "status": "waiting",
+  "reason": "write_state_unknown",
+  "unlock_condition": "恢复平台读取后核对 flow.png。",
+  "parts": [
+    {"path":"doc/features/demo/handover/handover.yaml","state":"confirmed"},
+    {"path":"doc/features/demo/handover/flow.png","state":"unknown"}
+  ],
+  "remote_version": {"revision":"r18","sha256":"<64hex>"}
+}
+```
+
+`parts` 只能列本次操作的主文件和附件。`remote_version` 是核对时的远端版本，剩余件据此续写。
+
+| 情形 | 怎么返回和继续 |
+|---|---|
+| 只查旧结果 | 输入 `recover_only: true`。只查已登记的原操作，不能有任何新写入 |
+| 确认一件都没写 | 返回 `waiting` 和 `not_written`。Maison 只在整次确认未写时清除待办。带了 `parts` 而其中有别的状态，或列了本次操作以外的文件时，待办保留 |
+| 部分成功或有未知项 | 返回 `write_state_unknown`、`parts` 和 `remote_version`。`path` 用本次载荷里的工程路径，不用远端名称。`state` 为 `confirmed`、`not_written`、`unknown` 或 `conflict`，漏列的按 `unknown` 处理，列了对不上的路径时全部按 `unknown` 处理 |
+| 旧结果全部查清，剩余件确认未写 | 归档授权仍有效，且稿件、附件和基线与原操作相同时，Maison 用同一 `operation_id` 再次调用，给出 `resume_paths` 和 `resume_baseline`。只能补这些件，不得重发已成功的部分 |
+| 各件都是 `confirmed`，只缺整组读回证明 | 仍返回 `write_state_unknown`。Maison 保留原操作、`operation_id` 和待办，之后只用 `recover_only: true` 补核。用户此时给出的覆盖确认不能代替证明，本地稿件换版或另行授权归档新稿也不例外，证明补齐前不会有新写入 |
+| 远端被别人改过 | 返回 `version_conflict`、脱敏的解除条件和 `remote_version: {revision, sha256}`，部分写过时同时给 `parts`。这种结果不续写。用户确认该版本后才可另起新操作覆盖，本次查询没有把旧操作逐件核清时，先核清，新的确认不能代替，也不沿用从前的逐件结果 |
+| 平台没有可靠的条件写 | 返回 `waiting` 和 `conditional_write_unavailable`，零写入 |
+
+`recover_only` 与 `resume_paths` 不会同时出现。用户只要求核实旧结果，或已撤回授权时，Maison 只用 `recover_only: true` 查原操作，整次办理不补发也不首写，结果随本地成果一起说明。之后用户重新要求归档，才沿原操作补写。用户只问结果时，本次也不派作者、不补审、不改稿。用户明确不许访问平台时，连 `recover_only` 也不调用，只按本地记录说明，未决操作保留到用户再要求归档或核实。
+
+覆盖确认说的是哪一稿，在受理那句原话时就定下：只管当时本地的正文、应传附件和点名原件。副本还没有跟上点名原件的，以原件为准。之后正文、附件、点名原件或应传范围再变，都要对着当前稿重新确认，催办和续办不改变这个归属。当时本地已经是新稿的，先等原操作补核成立，再按那份新稿的完整集合另起操作写一次。同一句话里就要求改稿的，确认管的是改后的稿。
+
+补核成立或本地已有有效回执，确认的又正是这一版，而且稿件和附件没有变时，沿原操作完成，不再写，这次确认随即用掉。版本号和摘要都相同才算同一版，只有内容相同不算。
+
+旧回执不能签收新稿，成果后来又修改时也不会自动重传。一次归档完成后，正文、附件字节或发送集合有变化，都要用户再要求一次归档，原先那句授权不再适用。同一次操作中断后的续办和补传不受影响。
+
+### 稳定只读入口
+
+插件需要知道安装、设计、请求或交付状态时，使用发布件中的 `framework/harness/extension-read.cjs`。不要解析 `request.json`、运行事件等内部文件，也不要加载 `harness/scripts` 下的源码。
+
+```js
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+
+const api = createRequire(import.meta.url)(join(projectRoot, 'framework/harness/extension-read.cjs'));
+if (api.apiVersion !== 1) throw new Error('framework_read_unavailable');
+const reply = api.read(projectRoot, { kind: 'delivery', request_file });
+```
+
+`read` 是同步函数，返回 `{status:"ok", data}`，或 `{status:"missing"|"invalid"|"stale"|"unavailable", reason, issues?}`。`ok` 只表示读到了，业务状态看 `data`。未知值为 `null`，不能当作否定答案。读取期间文件变化返回 `stale`，可以重读一次。
+
+| `kind` | 其他参数 | 用途 |
+|---|---|---|
+| `extension` | `plugin_id` | 安装、开关、绑定用途和冲突 |
+| `feature` | `feature` | 需求或 CU 的实际目录和蓝图关系 |
+| `blueprint` | `blueprint_id` | 正式设计的版本、有效性和验收编号 |
+| `requests` | `plugin_id?`、`feature?`、`locator?`、`request_file?`、`include_mismatched?` | 查找候选请求和未决外写。多个候选会全部列出，不按时间猜 |
+| `delivery` | `request_file`、`subject_id?` | 一张原请求的当前成果、审读、外写和整单状态 |
+| `activities` | 三选一：`feature` 与 `run_id`，`request_file`，或 `report_file` | 已采信的办理活动、执行者、模型和时间 |
+| `interaction` | `plugin_id`、`subject_ref`、`basis`，其余见[核实用户原话](#核实用户原话) | 取得本次操作的定位，核对委托原话，或核对一个已展示问题的真实答复 |
+
+`delivery` 分开给出几件事，不要互相推断：
+
+| 字段 | 含义 |
+|---|---|
+| `publication.required` | 本单是否必须交附带成果，规则尚未判断时为 `null` |
+| `publication.local_current` | 当前本地成果已正式签收 |
+| `publication.plugin_id` | 交回当前成果时实际采用的成果插件，还没有正式成果时是当前选中的插件。它和 `external_source.plugin_id` 是两回事，后者只是取材来源 |
+| `publication.preview_only` | 现在只有可读初稿，还没有正式收件，或用户本次只看初稿。`document` 给出它的位置和版本 |
+| `publication.review.verdict` / `current` | 上次审读结论 / 该结论是否适用于当前这一版 |
+| `publication.archive_pending`、`operation_id` | 是否有未决外写，以及对应操作 |
+| `publication.complete` | 本单的附带成果义务已全部完成 |
+| `request.target` | 这张请求办到哪里为止：`delivery` 工程交付，`design` 只做设计，`source` 只取材，`verification` 只核验，`publication` 只核收现有成果 |
+| `request.complete` | 整张原请求已完成 |
+| `request.next_action`、`reason`、`owner`、`unlock_condition` | 还差什么、等谁、怎样继续 |
+
+例如成果已交、施工待批时，`publication.local_current` 为 `true`，`request.complete` 为 `false`。
+
+没有 Goal 的请求正式交付之后，用户又手工改了成果，`next_action` 为 `new_request`。原来那次交付已经了结，现稿归用户，可以另行润色或另开请求。`local_current` 同时为 `false`，原来的签收和独立审读只说明旧版本，不能用在现稿上。从未签收、用户另有交代、问题没有关闭或外写没有核清时仍是 `resume_publication`，沿原请求继续。
+
+请求只核收现有成果时，查询结果像这样（只列有关字段）：
+
+```json
+{
+  "request": {"target":"publication","complete":true,"next_action":null},
+  "basis": {"kind":"sources","sha256":"<64hex>"},
+  "publication": {"plugin_id":"sample-record","local_current":true,"document":{"path":"doc/features/demo/handover/handover.yaml","sha256":"<64hex>"}},
+  "locator": null,
+  "external_source": null
+}
+```
+
+`locator` 和 `external_source` 在返回数据的顶层，说的是这张请求指向哪个外部目标、从哪里取材。纯本地核收时两者都在，值为 `null`。
+
+办理方法见[核收现有成果](../operations/project-entry.md#核收现有成果)。
+
+`activities.data.activities` 每行是一次真实贡献，不是最后一次，也不是写过文件的全部调用。同一文件先编码、后返修，各有一行。写了又被撤回或替换的调用不列。
+
+| 字段 | 含义 |
+|---|---|
+| `role`、`operation` | `design` 设计，`design_review` 设计质询，`work` 工程修改，`verify` 核验，`publication_author` 成文，`publication_receipt` 只读核收现有成果，`publication_review` 审读，`tool` 工具执行。`operation` 只在 `tool` 行给出 |
+| `run_id`、`invoke_id` | 所属运行和那次调用。查父运行、子运行或原请求，得到的是同一组身份 |
+| `subject_ref` | 没有调用号时用来认同一份成果：工程修改与核验是候选内容摘要，正式设计是版本号，短设计是验收绑定摘要，成文与审读是稿件摘要 |
+| `started_at`、`ended_at` | 那次调用自己的起止。取不到就是 `null`，原因在 `timing_gap`，不用编译或检查耗时代替 |
+
+工具可能在作者或核验调用期间执行。`parent_intervals` 给出这些调用的区间，计算合计时长时从工具里扣掉重叠部分。
+
+没有运行的工程修改，用一份正式报告来查：`{kind:"activities", report_file}`，报告是工程内的 `compile-report.json`，或请求检查的 `summary.json`。报告本身不证明改过代码。Maison 还会核对报告确实执行通过、所核文件至今没变，以及同一用户请求下实际成功的修改。结果有四种：
+
+| 结果 | 含义 |
+|---|---|
+| `status:"ok"`，`data.status` 为 `INDEPENDENT` | 不属于任何请求或运行的独立修改。`feature`、`run_id`、`request_file`、`owner_run` 都是 `null`，`report` 给出报告身份、完成时间和实际改动文件 |
+| `status:"ok"`，其他 `data.status` | 这份工作已属于某张请求或某个运行，回件与直接查它相同。不要再当作独立修改 |
+| `status:"unavailable"`，`issues[].code` 为 `ownership_unverified` | 来源或归属没有核实，`path` 列出有关记录。文件在请求开始时的内容无法证明时也返回它，避免把用户原有的未提交修改算作本次贡献。留作待核，不能当成独立修改或没有修改 |
+| `missing`、`invalid`、`stale` | 报告不存在或没有实际改动；报告不正式、没通过，或有改动没核对到；核对过的文件后来又变了 |
+
+有请求但没有运行时，直接用 `request_file` 查也能得到同一行，`report` 同时给出依据。依据不足时没有工程修改行，`report` 为 `null`。`candidate_inputs` 只是本次涉及的文件范围，不表示已经改过。
+
+#### 核实用户原话
+
+`interaction` 只能由持有用户对话的主会话使用。受派角色和插件动作查询时返回 `unavailable`。它只返回一次关联所需的最小原话，不提供会话历史。`subject_ref` 是正在办理的对象，例如外部编号或蓝图 ID。
+
+| `basis` | 起点 | 返回 |
+|---|---|---|
+| `operation` | 不带起点，可带 `operation_quote` | `{basis, operation_ref, subject_ref, subject_named, excerpt?}`，供没有原请求的操作使用 |
+| `origin` | `request_file` 或 `operation_ref` | `{basis, origin_ref, subject_ref, excerpt}` |
+| `reply` | 同上，另加 `question_ref` 和可选的 `reply_ref` | `{basis, origin_ref, subject_ref, question_ref, reply_ref, question_excerpt?, order, excerpt}` |
+| `statement` | 同上，另加 `message_ref` 或 `message_quote`，二选一 | `{basis, origin_ref, subject_ref, message_ref, excerpt}`，供用户没有被问、自己说的话使用 |
+
+**没有原请求时怎样开始。** 用户发起操作后，先用 `operation` 取得 `operation_ref` 并一直带着它：
+
+```js
+api.read(projectRoot, { kind: 'interaction', plugin_id: 'my-plugin', subject_ref: 'REQ-8', basis: 'operation' });
+// {status:'ok', data:{basis:'operation', operation_ref:'<会话>#<消息>', subject_ref:'REQ-8', subject_named:true, excerpt:'更新 REQ-8 的说明'}}
+```
+
+- 不带 `operation_quote` 时只取当前会话最后一句真实用户发言，而且这句话要写明办理对象，前面也没有紧接着一个询问。否则返回 `invalid`，框架不会往前猜。
+- 带 `operation_quote` 时，取唯一包含这段原话的用户发言。没有写明对象又紧接着询问的短答会被拒绝，它是答复，不是委托。
+- `subject_named` 为 `false` 表示这句话没有写明办理对象。它可以当起点，之后的问题里要写明对象，答复才核得成。
+- 返回的 `origin_ref` 与 `operation_ref` 是同一种定位。之后建了原请求，用 `request_file` 核到同一个 `origin_ref` 就是同一次委托。
+
+**用户主动补充时怎样核。** 用户没有被问就说“REQ-8 把会议纪要也用上”，用 `statement` 核实。第一次用 `message_quote` 给出其中一段原话，之后一直用返回的 `message_ref`：
+
+```js
+api.read(projectRoot, { kind: 'interaction', plugin_id: 'my-plugin', subject_ref: 'REQ-8', basis: 'statement', operation_ref, message_quote: '会议纪要也用上' });
+// {status:'ok', data:{basis:'statement', origin_ref:'<会话>#<消息>', subject_ref:'REQ-8', message_ref:'<消息>', excerpt:'REQ-8 把会议纪要也用上'}}
+```
+
+| 情况 | 返回 |
+|---|---|
+| 委托起点之后没有这样一句用户本人的发言。起点之前的话、引用、命令输出和模型转述都不算 | `invalid` |
+| 这段原话出现在几条发言里 | `invalid`，`issues` 逐条列出 `message_ref` |
+| 这句话在回答已展示的问题，没写问号的提问和“请确认……”也算 | `invalid`，`issues` 给出 `question_ref` 和 `reply_ref`，改用 `reply` 核实 |
+| 说的是另一对象，或看不出接续的是本单 | `invalid` |
+| 用户紧接着又说了一句，或其后更正过、明说同一样东西不用了 | `stale` |
+| 当前会话和委托所在会话里都没有所给 `message_ref` | `unavailable` |
+
+它只证明用户说过这句话，并且说的是本单。选哪些材料由主会话和插件判断。
+
+**怎样指明问题。** `question_ref` 可以是先前返回的定位，也可以是问题里展示过的一段文字，不需要给问题编短号。
+
+- 只认委托之后展示给用户的内容。只在命令输出里出现过的文字返回 `invalid`。
+- 对应多个问题时返回 `invalid`，`issues` 逐条列出 `question_ref` 和开头文字，选一个重查即可。一个问题后有多条发言时，`issues` 同样列出 `reply_ref`。
+- 一次提问含多道子题时，每道题有自己的 `question_ref` 和 `reply_ref`。拿一道题的定位去核另一道的答复会被拒绝。
+- 同一会话先后办理多个对象时，问答要仍属于本单才核得成。用户已转到另一对象，或问题、答复只写了另一对象，返回 `invalid`。以实际提问的分句为准，前面提到过本单不算，与标点和排版无关；“可以吗”这类没点名的短问，看它承接的那件事；同时问到两单而答复没点名的，也返回 `invalid`。需要继续问本单时，在问题里写明本单编号。
+
+```json
+{"status":"invalid","reason":"所给定位对应多个已展示的问题，请改用 issues 中的一个 question_ref，或给出更长的问题原文。",
+ "issues":[{"code":"question_candidate","message":"question_ref=q1：四张图都要采用吗？"},{"code":"question_candidate","message":"question_ref=q2：要归档吗？"}]}
+```
+
+**换会话。** 同一工程的新主会话持有原请求或原 `operation_ref` 时，可以用同一定位重新核实，也可以核实在新会话里展示的问题。新会话里要先写明本单编号，其中的问答才能算作本单答复。用户在新会话里更正后，旧答复返回 `stale`。
+
+| 状态 | 含义 | 怎么继续 |
+|---|---|---|
+| `missing` | 用户还没有回答这个问题 | 等原问题的答复 |
+| `invalid` | 对象、问题或答复对不上，或指得不够明确 | 按 `reason` 和 `issues` 重新指明 |
+| `stale` | 用户后来更正了 | 按更正后的原话重新核实 |
+| `unavailable` | 当前会话无权查看，或原会话的记录读不到 | 保留已登记的材料和选择，回到原会话或恢复记录后用同一定位再核，不要求用户重答 |
+
+这些状态都不能解释成用户同意或拒绝。
+
+#### 安装内容是否完整
+
+`extension` 返回 `installations`、`rows`、`findings` 和 `manifestErrors`。文件存在、绑定显示 `scheduled` 或读取期间没有变化，都不能说明安装完整。判断时看 `installations[].content`：
+
+| `content` | 含义 |
+|---|---|
+| `verified` | 安装记录里的每个文件都在，内容与记录一致 |
+| `changed` | 有文件缺失或内容不同，逐项见 `findings` |
+| `unrecorded` | 没有逐文件记录，例如原地登记的自有插件。无法判断是否完整 |
+
+清单不可读而无法列出该插件时没有这个字段，按未核实处理。`findings` 里有三种内容结论，都带 `path`、`message`、`suggestion` 和受影响的 `bindings`：
+
+| `code` | 结论 | 判断依据 |
+|---|---|---|
+| `extension_file_missing` | 受管文件缺失 | 安装记录里有，磁盘上没有 |
+| `extension_file_modified` | 受管文件内容变化 | 摘要与安装记录不同，或路径已不是独立的普通文件。仅由 Git 检出造成的换行差异不算 |
+| `extension_dependency_missing` | 正式依赖缺失 | 绑定声明的文件不可用，不论它是否在安装记录里。可缺的项目索引从未建立时不算 |
+
+`bindings` 每项给出 `id`、`at`、`purpose`（仅交付绑定）、`selected`（宿主是否启用）和 `fields`（由清单哪些字段引用）。数组为空表示清单没有哪个绑定直接声明这个文件，它仍可能被包内脚本使用。
+
+宿主可以改写受管文件，升级和卸载都会保留改写。`extension_file_modified` 只说明内容与记录不同，不判断是不是有意改写，也不阻止使用。宿主启停选择不算内容变化。
+
+完整的安装：
+
+```json
+{
+  "installations": [{"ability": "handover-kit", "version": "1.2.0", "state": "enabled", "content": "verified"}],
+  "findings": []
+}
+```
+
+解析脚本的一个依赖被删除：
+
+```json
+{
+  "installations": [{"ability": "handover-kit", "version": "1.2.0", "state": "enabled", "content": "changed"}],
+  "findings": [
+    {
+      "code": "extension_file_missing", "ability": "handover-kit",
+      "path": "doc/extensions/handover-kit/scripts/lib/handover-fields.mjs",
+      "message": "handover-kit：安装记录里的文件不在：scripts/lib/handover-fields.mjs",
+      "suggestion": "用已安装的同一版本包重新执行 /extension install 可补回，宿主改写过的其它文件不受影响。",
+      "bindings": [{"id": "handover-author", "at": "request.delivery@1", "purpose": "author", "selected": true, "fields": ["description_inputs"]}]
+    },
+    {
+      "code": "extension_dependency_missing", "ability": "handover-kit",
+      "path": "doc/extensions/handover-kit/scripts/lib/handover-fields.mjs",
+      "message": "handover-kit：绑定声明依赖的文件不可用：scripts/lib/handover-fields.mjs",
+      "suggestion": "补回这个文件，或改用包含它的完整包。",
+      "bindings": [{"id": "handover-author", "at": "request.delivery@1", "purpose": "author", "selected": true, "fields": ["description_inputs"]}]
+    }
+  ]
+}
+```
+
+只读入口不运行插件脚本，不写文件，不加锁，不调用模型或平台，也不能当作外写许可。
+
+### 附带成果的命令行状态查询
+
+只想知道当前成果是否还是审过的那一版时，也可以在宿主工程根执行：
 
 ```sh
-npm --prefix framework/harness run --silent check:component-blueprint -- --project-root "<宿主工程绝对路径>" --request-file "<项目相对的原请求路径>" --publication-status --json
+npm --prefix framework/harness run --silent check:component-blueprint -- --project-root "<宿主工程绝对路径>" --request-file "<工程相对的原请求路径>" --publication-status --json
 ```
 
-此独立只读模式由原请求核定实际主体，即使微型请求没有物理蓝图，亦无需预知蓝图 ID、Feature、Goal 或模型。可传已有 `--framework-root` 指定框架位置、`--blueprint` 校对主体。`--blueprint` 不能改变原请求归属。单次须指定一个实际属于本项目的 component-design `request.json`，它的 `--request-file` 参数为项目相对路径，不含 `..` 段；不得与取材、准备、交付、生成设计评审稿、补答、更新材料或专业工具等其它模式混合调用。原请求及其必要原生来源须在当前宿主环境可核实，归属不一致、非法路径或原件不可读按实际情况报告。
-
-成功查询退出码为 0，JSON 标准输出为一个对象。例如同单原查看件被同名旧版替换，而历史独审判词仍为 `ready`：
+`--request-file` 指向本工程内一份 component-design 的 `request.json`，不能含 `..`。可以用 `--framework-root` 指定框架位置，用 `--blueprint` 校对主体。这个模式只读，不能与取材、准备、交付、补答或工具等其他模式同时使用。没有蓝图的微型请求也能查。
 
 ```json
 {
@@ -533,26 +963,11 @@ npm --prefix framework/harness run --silent check:component-blueprint -- --proje
 }
 ```
 
-`request_file` 为核定的实际项目相对原请求路径，`blueprint_id` 为从原请求绑定或合法设计目标核出的主体。无 Goal 时也按该原请求读取，不查找其它运行。
+回答“还是审过的那一版吗”看 `publication.review.current`，并用 `review.required` 说明本单是否需要审读。`verdict` 是最后一次保存的结论，可能是 `ready`、`needs_owner`、`waiting` 或没有记录的 `null`。只缺外写回执时，可能出现 `review.current: true` 而 `publication.complete: false`。
 
-| 字段 | 用法 |
-|---|---|
-| `publication.required` | 原请求当前已受理范围有无 Story 交付义务。 |
-| `publication.complete` | 当前本地可核的整份 Story 交付是否完成，计入适用的正式校验、独审及已授权归档的本地读回回执。已核实免稿时可为 `true`。 |
-| `publication.review.required` | 本单成文范围内是否有已生效的整稿独审义务。 |
-| `publication.review.verdict` | 已保存的最后独立判词，`ready`、`needs_owner`、`waiting` 或无记录的 `null`，包括尚不完整的历史 `ready`。 |
-| `publication.review.current` | 本单确须独审且已有完整通过结论能够直接适用于当前已受理整稿时为 `true`。 |
-| 两层 `reason` | 分别说明整体未完成和独审当前不能复用的实际原因，能核明具体文件时给项目相对路径，有效通过可省略。 |
+状态未完成仍是有效结果，退出码为 0。原请求身份、成果记录或交付义务无法可靠确定时退出 1，`--json` 返回 `FAIL` 和 `issues`。同一会话里还没受理的新消息不计入本次状态，原因中会注明范围。
 
-判断“还是审过的那一版吗”使用 `publication.review.current`，并根据 `review.required` 说明本单是否需要独审。已核实免稿或成文无需独审时均为 `current:false`；旧 `ready`、不完整回件、缺证及原件变化也均不能作为当前通过。同版字节和其它有效依据恢复时可恢复原结论的适用性。只缺归档回执或适用的正式校验需重新核对时，可能有 `review.current:true` 同时 `publication.complete:false`。
-
-合法原请求尚无 `publication.json` 时，若已受理的成文与独审义务能够确定，仍可返回实际待办或免稿状态，历史独审为 `null`。已经确定的义务遇到规则依据过期时保留该义务和可核的历史判词，提示当前待核；需要作规则决定或无法确定义务的请求按查询失败报告。
-
-问话及同一会话中尚未受理的后来相关消息不纳入本次独审范围，原因中注明实际查询范围。已受理来源和内容仍须按原生证据核验，缺失或变更不得当作未受理而跳过。真正的业务更正须经原办理入口受理后再核当前适用性，`complete` 始终按原正式交付读口判定，尚未受理的补充也可能令其暂未完成。查询不改变现有请求意图、决定或授权。
-
-状态未完成、独审失效或可解释的证据缺口仍是有效查询结果。如果原请求身份、已有出版记录或交付义务无法可靠确定，查询失败退出 1，开启 `--json` 时返回原命令的 `FAIL` 与 `issues`，每个 issue 有 `id`、`severity`、`path` 和 `message`。无 `--json` 时返回同义的人读结果。公开状态输出只包含当前查询所需字段和必要说明，不输出整份内部办理记录、用户全文、模型日志或平台凭据。查询只读当前本地原件，不派作者或读者，不执行规则脚本、专业校验、工具、取材、归档、对账、Goal 推进或生成设计评审文件，无需模型预检或平台写凭据。该状态只说明本次读取的本单 Story，正式续办及外写仍须走原入口、原授权和当前核验。
-
-安装及检视反映声明和绑定选择。取材必须由本请求校验来源，归档必须从本次协调器和回执核对读回。完整运行与原生入口示例见 [宿主适配指南](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
+完整办理流程见[宿主适配指南](../operations/component-design-host-adaptation.md#7-附带成果类扩展的职责映射)。
 
 ## 4. 生命周期里谁执行，怎样退出？
 
@@ -576,6 +991,14 @@ npm --prefix framework/harness run --silent check:component-blueprint -- --proje
 同版本、同导入内容时保留宿主清单和 `source`，缺失的受管文件可用来包补回。安装已完整时返回 `changed: false`，宿主清单逐字节保持一致。同版本内容变化时拒绝安装，请提供方更换版本号。
 
 版本变化时先预检和核对宿主改写，暂停新投递并等待旧请求交回，退出旧效果后再替换。升级保留整包启停、仍存在的绑定开关及其时点覆盖，新绑定默认关闭。宿主登记中的仓内来源为项目相对路径，仓外来源为绝对路径。首装或新版清单提交时写入此次来源，等待、拒绝和提交前的失败保留原值。成功升级且来源变化时，文本、JSON 和 `/extension` 回执均列出旧来源、新来源、旧版本及新版本。用户指定目录执行安装即为对该次安装的授权。
+
+升级不会静默丢掉原有的提供关系和选择：
+
+- 已安装的随包必需规则，新包里也要有随包必需规则，可以改 ID。没有时在替换前拒绝，规则开着还是关着都一样，文件和选择保持不变。请改用完整包。确实不再需要时，先卸载再安装新包。
+- 已启用的其他规则、写作、检查、审读和外写绑定，新包里要有同 ID、同用途的绑定。没有时同样拒绝，停用该绑定后可以升级。
+- 其余绑定不再提供时随升级移除，原来启用的会列在回执的 `mutation.outcomes[].incompatibleBindings`。
+
+卸载后再安装按首装处理。留在目录里的项目知识和其他宿主文件原样接回，不会登记为插件文件。新包带有同路径文件时拒绝安装，由维护者先处理冲突。
 
 安装在写入前校验实际生效的清单和文件集合，导入与就地登记采用同一规则。若来包仍匹配导入指纹而宿主改写过包清单，按将保留的宿主清单核对 Skill。`node_modules`、`.npm-cache` 和 `scope: local` 输出中的文件无法作为随包 Skill 入口。格式、ID、路径越界或入口缺失等问题会定位到实际生效的清单，附可得的 Skill ID 和声明路径，并以非零状态返回。宿主不支持的绑定时点仍按绑定单独诊断。
 
@@ -601,7 +1024,7 @@ npm --prefix framework/harness run --silent check:component-blueprint -- --proje
 维护者核对文件内容后可授权覆盖整批或选择其中几项。物化、安装和启用的回执以及检视会给出可直接执行的覆盖命令。JSON 模式下可读取 `overwriteCommand`，物化结果的 `bridges[].conflicts` 逐条标出 `overwriteAllowed` 与 `written`。从宿主根运行回执命令，或按选定路径调用，例如：
 
 ```bash
-npm --prefix framework/harness run extension -- materialize --overwrite .dsh/skills/story/SKILL.md --overwrite .opencode/skill/story/SKILL.md
+npm --prefix framework/harness run extension -- materialize --overwrite .dsh/skills/design-notes/SKILL.md --overwrite .opencode/skill/design-notes/SKILL.md
 ```
 
 显式列出的路径必须都在当前 adapter 与启用插件的实际目标集合内，且通过普通文件与链接检查。任何路径未通过时，命令以非零状态返回，整个项目保持原样。通过后，指定的冲突文件换成带现行受管标记的入口，并随插件升级、停用和卸载管理。需要保留的历史入口和不安全目标在回执和正式检查中提示手工处理。缺失入口可普通物化。只有桥冲突且清单和时点表有效时，`verify` 仍以零状态退出。无人值守而未获得覆盖授权时，冲突文件保留，其他工作继续。
@@ -674,6 +1097,6 @@ npm run check:component-blueprint -- --project-root "<宿主根>" --blueprint de
 
 ## 版本与存量接入
 
-框架 3.1.0 使用按包的 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。已登记绝对来源路径的 2.0 导入包可以直接从新目录升级。3.0.0 的平铺 1.0 以及早期内测布局按 [迁移说明](../../MIGRATION.md) 手工接入。采用 2.0 旧数组格式的内测包由提供方改为路径映射并更换版本，宿主从新版所在目录升级。旧数组裸 Skill 重装会保留现有清单和入口并提示先卸载再安装。
+框架 3.2.0 把附带成果的绑定统一到 `request.delivery@1`，旧时点不再识别，改法见 [迁移说明](../../MIGRATION.md#320-附带成果绑定改用-requestdelivery1)。按包的清单仍使用 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。已登记绝对来源路径的 2.0 导入包可以直接从新目录升级。3.0.0 的平铺 1.0 以及早期内测布局按 [迁移说明](../../MIGRATION.md) 手工接入。采用 2.0 旧数组格式的内测包由提供方改为路径映射并更换版本，宿主从新版所在目录升级。旧数组裸 Skill 重装会保留现有清单和入口并提示先卸载再安装。
 
 [管理 Skill](../../skills/project/extension/SKILL.md) · [扩展概念](../concepts/extensibility.md)

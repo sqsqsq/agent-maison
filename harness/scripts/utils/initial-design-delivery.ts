@@ -9,7 +9,7 @@ import { loadFrameworkConfig, relFeaturesDir, featureFilePath, featurePhaseRepor
 import { resolveWorkflowSpec } from '../../workflow-loader';
 import { featurePhasesFromWorkflow } from './phase-transition-policy';
 import { completedDesignRunEnd, prepareDesignRequest, readDesignGoalOrigin, type PreparedDesignRequest } from './automatic-request';
-import { compactPublicationBound, readPublicationCompletion } from './design-publication';
+import { compactPublicationBound, publicationDispositionProblems, readPublicationCompletion } from './design-publication';
 import { nativeFixedScale, readRequestIntake, type RequestIntake } from './request-intake';
 import { describePhaseWriteConflicts, hasConfirmedPhaseWriteViolation, hasSignedPhaseInputDrift, readPhaseRecoveryFile, unresolvedPhaseWrites } from './phase-write-boundary';
 import { blueprintReviewPath, inspectBlueprintReview, materializeBlueprintReview } from './blueprint-review-materialization';
@@ -42,7 +42,7 @@ import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blue
 import { readCurrentDispositionInput } from './current-disposition-input';
 import { captureWorkUnitCandidateFacts, currentReadySetForProjection, ordinaryRequestProduct, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, type WorkUnitCompletion } from './work-unit-completion';
 import type { IndependentDesignComparison } from './independent-request-observations';
-import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
+import { factProblem, isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
 import type { CheckResult } from './types';
 import type { WorkUnitToolObservation } from './work-unit-tools';
@@ -52,6 +52,7 @@ import { prepareDesignExtensions, renderDesignExtensionPreparation } from './des
 import { ChangeUnitCandidateRejected } from './change-unit-provider-boundary';
 import { constructionWriteChain } from './design-questioning-construction';
 import { blueprintIdentityIssues } from './blueprint-addressing';
+import { sharedRead, withSharedReads } from './shared-read';
 
 export function initialDesignRevisionBound(projectRoot: string, blueprintId: string, revision: unknown,
   units = enumerateCanonicalChangeUnits(projectRoot, blueprintId)): boolean {
@@ -407,7 +408,7 @@ export function initialDesignRequestOptions(projectRoot: string, frameworkRoot: 
 export function readInitialDesignSource(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest): PreparedDesignRequest | undefined {
   const options = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
   if (!fs.existsSync(path.resolve(projectRoot, options.requestFile))) return undefined;
-  return prepareDesignRequest({ ...options, readonly: true });
+  return sharedRead('design-source', [projectRoot, frameworkRoot, options], () => prepareDesignRequest({ ...options, readonly: true }));
 }
 
 /** The delivery end seals the request's source boundary. Its current evidence is still checked on every read. */
@@ -912,20 +913,28 @@ export function unresolvedDesignCorrectionFeedback(problems: IndependentDesignCo
       `独立预期 ${item.expectation} 的待核设计发现 ${item.design_ref}。${item.difference}。对照意见提出的观察条件 ${item.close_condition}。`)];
 }
 
+/** The design findings each comparison actually handed to the original author, read from the author's effective returns. */
+function returnedDesignFeedback(projectRoot: string, manifest: InitialDesignGoalManifest, comparison: IndependentDesignComparison, events?: readonly GoalRunEvent[]) {
+  const runDir = path.resolve(projectRoot, manifest.report_dir);
+  const records = events ?? loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
+  const returned = new Map<string, Set<string>>();
+  for (const event of records) {
+    if (event.type !== 'agent_invoke_end' || event.phase !== 'initial-design-author' || !event.invoke_id) continue;
+    const issued = readExecutionRequestOriginal(runDir, event.invoke_id, records);
+    const feedback = issued?.request.context.workInput?.material.segments.map(asRecord).find(segment => typeof segment?.comparison_invoke_id === 'string');
+    if (!issued || !feedback || !handbackInvocationCompleted(runDir, issued, event, records)) continue;
+    const id = feedback.comparison_invoke_id as string;
+    returned.set(id, new Set([...returned.get(id) ?? [], ...[feedback.findings, feedback.knowledge_findings].flatMap(asRecords).map(row => stableStringify(row))]));
+  }
+  const earlier = new Set(comparison.carriedFeedback?.filter(item => item.comparisons.some(id => returned.get(id)?.has(item.finding))).map(item => item.finding));
+  return { current: returned.get(comparison.invokeId), earlier: (finding: object) => earlier.has(stableStringify(finding)) };
+}
+
 /** Confirm the original author's effective return to the same signed design feedback. */
 export function initialDesignComparisonFeedbackDelivered(projectRoot: string, manifest: InitialDesignGoalManifest,
   comparison: IndependentDesignComparison, events?: readonly GoalRunEvent[]): boolean {
-  const runDir = path.resolve(projectRoot, manifest.report_dir);
-  const records = events ?? loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
-  return records.some(event => {
-    if (event.type !== 'agent_invoke_end' || event.phase !== 'initial-design-author' || !event.invoke_id) return false;
-    const issued = readExecutionRequestOriginal(runDir, event.invoke_id, records);
-    return !!issued?.request.context.workInput?.material.segments.some(segment => {
-      const feedback = asRecord(segment);
-      return feedback?.comparison_invoke_id === comparison.invokeId
-        && (!comparison.knowledgeFindings?.length || stableStringify(feedback.knowledge_findings) === stableStringify(comparison.knowledgeFindings));
-    }) && handbackInvocationCompleted(runDir, issued, event, records);
-  });
+  const { current, earlier } = returnedDesignFeedback(projectRoot, manifest, comparison, events);
+  return !!current && !comparison.knowledgeFindings?.some(finding => !current.has(stableStringify(finding)) && !earlier(finding));
 }
 
 export function initialDesignAuthorInstruction(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation: InitialDesignObservation; autonomyAuthorized: boolean; designOnly?: boolean; deliveryRuns?: readonly DeliveryRunFacts[]; material?: unknown[]; checkerResultPath?: string; questioningInputs?: string[] }): string {
@@ -941,8 +950,11 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const items = [...expectations?.items ?? []];
   applyExpectationCorrections(items, items.map((_item, number) => number), comparison?.corrections ?? [], new Set());
   const correctionProblems = comparison?.imageCorrectionProblems;
-  const knowledgeFindings = comparison?.knowledgeCurrent && comparison.knowledgeFindings?.length
-    && !initialDesignComparisonFeedbackDelivered(projectRoot, manifest, comparison) ? comparison.knowledgeFindings : undefined;
+  // What the author already returned stays open for the independent side, but is not handed over again.
+  const returnedEarlier = comparison?.carriedFeedback ? returnedDesignFeedback(projectRoot, manifest, comparison).earlier : () => false;
+  const pendingKnowledge = comparison?.knowledgeCurrent && comparison.knowledgeFindings?.length
+    && !initialDesignComparisonFeedbackDelivered(projectRoot, manifest, comparison) ? comparison.knowledgeFindings.filter(item => !returnedEarlier(item)) : [];
+  const knowledgeFindings = pendingKnowledge.length ? pendingKnowledge : undefined;
   let boundKnowledgeFeedback = false;
   if (knowledgeFindings?.length) try {
     const blueprint = loadCanonicalBlueprint(projectRoot, manifest.feature).blueprint;
@@ -950,7 +962,8 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   } catch { /* Actual design readiness remains the canonical reader's responsibility. */ }
   const evidence = expectations && { expectations: items, interpretations: expectations.interpretations,
     ...(comparison?.corrections?.length ? { corrections: comparison.corrections } : {}),
-    ...(comparison ? { findings: comparison.knowledgeCurrent === false ? [] : comparison.findings.filter(item => !correctionProblems?.some(problem => problem.expectation === item.expectation)),
+    ...(comparison ? { findings: comparison.knowledgeCurrent === false ? [] : comparison.findings.filter(item => !returnedEarlier(item)
+      && !correctionProblems?.some(problem => problem.expectation === item.expectation)),
       ...(knowledgeFindings ? { knowledge_findings: knowledgeFindings } : {}),
       comparison_invoke_id: comparison.invokeId } : {}) };
   const designPreparation = observation.kind === 'author' && request?.frame !== 'trivial'
@@ -1309,10 +1322,8 @@ type InitialDesignCompletionInput = { projectRoot: string; frameworkRoot: string
 
 function initialDesignComparisonProblem(input: InitialDesignCompletionInput): CurrentDispositionProblem[] {
   const { initialDesignComparisonKnowledgePending } = require('./independent-request-observations') as typeof import('./independent-request-observations');
-  return initialDesignComparisonKnowledgePending(input.projectRoot, input.frameworkRoot, input.manifest) ? [{
-    phase: 'component-design', owner: 'component-design', id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER',
-    detail: '当前工程知识依据尚未取得有效的独立设计对照。',
-  }] : [];
+  return initialDesignComparisonKnowledgePending(input.projectRoot, input.frameworkRoot, input.manifest)
+    ? [factProblem('missing_evidence', 'component-design', '当前工程知识依据尚未取得有效的独立设计对照。')] : [];
 }
 
 export function readInitialDesignCompletionDisposition(input: InitialDesignCompletionInput): CurrentDisposition {
@@ -1327,11 +1338,9 @@ function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, w
   const observed = input.observation ?? readInitialDesignDelivery(input);
   if (observed.request) {
     const ready = observed.kind === 'construction';
-    return resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [...writes, {
-      phase: ready ? 'construction' : 'component-design', owner: ready ? 'construction' : 'component-design',
-      id: ready ? 'required_check_conclusion' : 'execution_scope', action: ready ? 'verify' : 'repair', affects: 'completion', severity: 'BLOCKER',
-      detail: ready ? '当前工作单元尚未取得同候选施工证据。' : observed.issues.join('；'),
-    }] });
+    return resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [...writes,
+      ready ? factProblem('missing_evidence', 'construction', '当前工作单元尚未取得同候选施工证据。')
+        : { phase: 'component-design', owner: 'component-design', id: 'execution_scope', action: 'repair', affects: 'completion', severity: 'BLOCKER', detail: observed.issues.join('；') }] });
   }
   const problems: CurrentDispositionProblem[] = [...writes, ...(observed.disposition?.problems ?? [])];
   if (!observed.disposition) problems.push(...resolveCurrentDisposition(readCurrentDispositionInput({ endpoint: 'design', projectRoot: input.projectRoot,
@@ -1347,8 +1356,8 @@ function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, w
     const feature = deriveChangeUnitFeatureId(unit.changeUnit.blueprint_id, unit.changeUnit.change_unit_id);
     const current = unit.completion.currentDisposition;
     if (current) problems.push(...current.problems.map(problem => ({ ...problem, detail: `${feature}：${problem.detail}` })));
-    if (unit.completion.state !== 'VALID' && !current?.completionBlocking.length) problems.push({ phase: 'construction', id: 'required_check_conclusion',
-      action: 'verify', affects: 'completion', severity: 'BLOCKER', owner: feature, detail: `${feature} completion=${unit.completion.state}：${unit.completion.reasons.join('；')}` });
+    if (unit.completion.state !== 'VALID' && !current?.completionBlocking.length) problems.push(factProblem('missing_evidence', feature,
+      `${feature} completion=${unit.completion.state}：${unit.completion.reasons.join('；')}`, { phase: 'construction' }));
   }
   if (ready?.allCompleted) {
     try {
@@ -1357,15 +1366,22 @@ function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, w
       if (!closure.currentDisposition) throw new Error(closure.issues.map(issue => issue.message).join('；') || '缺当前组装核验结论');
       problems.push(...closure.currentDisposition.problems);
     } catch (error) {
-      problems.push({ phase: 'component-closure', id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER', owner: 'component-closure',
-        detail: `原请求的正式组装原件尚不可核验：${String(error)}` });
+      problems.push(factProblem('missing_evidence', 'component-closure', `原请求的正式组装原件尚不可核验：${String(error)}`));
     }
   }
   return resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: problems });
 }
 
-/** One original-request projection for status/monitor/assess; none of those consumers schedule work. */
-export function projectInitialDesignDelivery(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; currentCompletion?: WorkUnitCompletion }): InitialDesignDeliveryProjection {
+/** What this request ends as. A finishing caller names its intended endpoint before recording it. */
+export type DeliveryEndpoint = 'design' | 'request' | 'verification';
+
+/** One original-request decision for finishing, status, monitor and assess; it schedules nothing and writes nothing. */
+export function projectInitialDesignDelivery(input: ProjectionInput): InitialDesignDeliveryProjection {
+  return withSharedReads(() => projectOriginalRequest(input));
+}
+
+interface ProjectionInput { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; currentCompletion?: WorkUnitCompletion; endpoint?: DeliveryEndpoint }
+function projectOriginalRequest(input: ProjectionInput): InitialDesignDeliveryProjection {
   const { projectRoot } = input;
   const manifest = currentOriginalDelivery(projectRoot, input.manifest);
   const runDir = path.resolve(projectRoot, manifest.report_dir);
@@ -1373,7 +1389,9 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   if (events.corruptLines.length) throw new Error('[initial-design] corrupt original request events');
   const sealedEnd = completedDesignRunEnd(filterAuthoritativeEvents(events.events));
   const end = sealedEnd ?? resolveEffectiveRunEnd(events.events);
-  const designEnd = asRecord(end)?.completion_target === 'design';
+  const recorded = end?.status === 'COMPLETED' ? asRecord(end)?.completion_target ?? 'request' : undefined;
+  const endpoint = input.endpoint ?? recorded;
+  const designEnd = endpoint === 'design';
   const source = designEnd ? readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) : undefined;
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
   // Derive the authoritative engineering facts first. Reuse its current readiness only for this progress projection.
@@ -1386,7 +1404,7 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const designReady = designOnly && (observed.kind === 'decompose' && observed.disposition?.completionEligible
     || observed.kind === 'construction' && observed.request?.frame === 'small'
       && compactPublicationBound(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest)));
-  const currentDisposition = designReady
+  const engineering = designReady
     ? resolveCurrentDisposition({ endpoint: 'request', phases: [],
       additionalProblems: [...writeProblems, ...(!observed.request ? observed.disposition?.problems ?? [] : [])] })
     : initialDesignDispositionFromRead({ ...input, manifest, observation: observed }, writeProblems, designOnly ? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id) : current);
@@ -1417,14 +1435,17 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     }
   }
   const executing = !!pending || !!currentInvoke || execution.control?.owner?.state === 'active';
-  const engineeringComplete = currentDisposition.completionEligible && ('workUnitResults' in currentDisposition || end?.status === 'COMPLETED')
-    && (!designEnd || designReady);
+  const engineeringComplete = engineering.completionEligible && ('workUnitResults' in engineering || !!endpoint) && (!designEnd || designReady);
   const previousPublication = (end as { publication?: InitialDesignDeliveryProjection['publication'] } | undefined)?.publication;
-  const publicationCompletion = !(sealedEnd && !previousPublication) && (engineeringComplete || previousPublication || !executing && end?.status === 'HALTED')
-    ? readPublicationCompletion(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest)) : undefined;
-  const complete = engineeringComplete && (!publicationCompletion?.required || publicationCompletion.complete);
-  const verificationEnd = end?.status === 'COMPLETED' && asRecord(end)?.completion_target === 'verification';
-  const verificationEnded = verificationEnd && 'verificationComplete' in currentDisposition && currentDisposition.verificationComplete === true;
+  const publicationCompletion = sealedEnd && !previousPublication || initialDesignVerificationOnly(manifest) ? undefined
+    : readPublicationCompletion(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest));
+  // 工程和成果各给事实，只在这里合成原请求的处置；各自不推断对方，也不推断整单完成。
+  const publicationProblems = publicationCompletion ? publicationDispositionProblems(publicationCompletion) : [];
+  const currentDisposition: CurrentDisposition = publicationProblems.length ? { ...engineering, ...resolveCurrentDisposition({ endpoint: 'request', phases: [],
+    additionalProblems: [...engineering.problems, ...publicationProblems] }) } : engineering;
+  const complete = engineeringComplete && currentDisposition.completionEligible;
+  const verificationEnd = endpoint === 'verification';
+  const verificationEnded = verificationEnd && 'verificationComplete' in engineering && engineering.verificationComplete === true;
   const sealedPublicationChanged = !!sealedEnd && !!publicationCompletion?.required && !publicationCompletion.complete;
   const sealedKnowledgeChanged = !!sealedEnd && (comparisonProblems.length > 0 || current?.knowledgeRecheckNeeded === true);
   const activePublication = publicationCompletion?.result ?? previousPublication;
@@ -1434,6 +1455,12 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     unlock_condition: '原交付事实仍可查询。恢复原交付原件可核对原结论的当前适用性；需要交付新版本时，请按新请求办理。',
     next_command: undefined,
   } : activePublication;
+  // 工程未完时的成果待办照常列出，但只有本次停在成果上才引导续办成果。
+  const publicationNext = (engineeringComplete || !executing && end?.status === 'HALTED' && previousPublication?.status !== 'local' && !!previousPublication)
+    && (publication?.status === 'waiting' || publication?.status === 'needs_owner');
+  const awaitsApproval = !complete && !executing && end?.status === 'HALTED' && observed.kind === 'construction' && !engineeringComplete
+    && !initialDesignVerificationOnly(manifest)
+    && readInitialDesignSource(projectRoot, input.frameworkRoot, manifest)?.intake?.design_intent?.construction_waits_for_approval === true;
   const stage = observed.kind === 'scope' || complete || verificationEnd ? 'construction'
     : comparisonProblems.length && ['construction', 'decompose'].includes(observed.kind) ? 'questioning' : observed.kind;
   const failure = complete ? undefined : independentCallFailure(events.events, manifest.adapter);
@@ -1458,7 +1485,7 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     ...(lastInvocation ? { last_invocation: lastInvocation } : {}),
     ...(publication ? { publication } : {}),
     next_action: verificationEnded ? 'verification_completed' : complete ? 'delivery_completed' : sealedPublicationChanged || sealedKnowledgeChanged ? 'new_request' : interrupted ? 'inspect_interruption' : pending ? 'execute_signed_request'
-      : publication?.status === 'waiting' || publication?.status === 'needs_owner' ? 'resume_publication' : active ? 'resume_active' : stage,
+      : awaitsApproval ? 'await_construction_approval' : publicationNext ? 'resume_publication' : active ? 'resume_active' : stage,
     event_count: activity.events.length,
     ...(failure ? { independent_failure: failure } : {}),
   };

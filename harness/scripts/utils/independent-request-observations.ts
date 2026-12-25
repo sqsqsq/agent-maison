@@ -10,7 +10,7 @@ import { loadCanonicalBlueprint } from './component-blueprint-path';
 import { blueprintRefAddress, type ChangeUnitArtifact } from './change-unit-model';
 import { asRecord, asRecords, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
 import { namedRequestPaths, resolveRequirementReferenceImages, resolveRequestSourceFile, REQUIREMENT_DOC_MAX_BYTES, type RequestIntake } from './request-intake';
-import { externalEngineeringImageAllowed } from './design-source-acquisition';
+import { requestSourceRole } from './publication-originals';
 import type { VerifiedScopeUserControlSource } from './execution-scope';
 import type { InitialDesignGoalManifest } from './goal-manifest';
 import { loadAuthoritativeEvents } from './goal-runner-phase';
@@ -21,8 +21,9 @@ import { supportsProviderSessionResume } from './agent-invoke';
 import { stableStringify } from './evidence-bytes';
 import { acceptedSessionReport, readExecutionRequestOriginal, readHandoffMaterial, readIndependentProcessOutcome, verifiedReadonlyReturn } from './session-execution-handoff';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
-import { designVerifierKnowledgePhases, readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge } from './extension-runtime';
-import { readSignedExtensionVerifierKnowledge, renderExtensionVerifierKnowledge } from './knowledge-context';
+import { designVerifierKnowledgePhases, extensionKnowledgeChangeKey, extensionVerifierKnowledgeChanges, readExtensionVerifierKnowledge, readKnowledgeChangeDecision,
+  renderExtensionKnowledgeChanges, sameExtensionVerifierKnowledge, type ExtensionKnowledgeChange } from './extension-runtime';
+import { extensionVerifierKnowledgeOriginals, readSignedExtensionVerifierKnowledge, renderExtensionVerifierKnowledge } from './knowledge-context';
 
 export const REQUEST_EXPECTATIONS_PHASE = 'initial-design-expectations';
 export const DESIGN_COMPARISON_PHASE = 'initial-design-comparison';
@@ -130,6 +131,10 @@ export interface IndependentDesignComparison {
   findings: Array<{ expectation: number; design_ref: string; difference: string; close_condition: string }>;
   knowledgeCurrent: boolean;
   knowledgeFindings: DesignKnowledgeFinding[];
+  /** What the recheck of an outdated comparison hands back: its still-open knowledge findings and, when it can be stated in full, every difference. */
+  outdatedKnowledge?: { changes?: ExtensionKnowledgeChange[]; knowledgeFindings: DesignKnowledgeFinding[] };
+  /** Open findings that later returns left untouched, with the earlier comparisons under which the author may already have them. */
+  carriedFeedback?: Array<{ finding: string; comparisons: string[] }>;
   invokeId: string;
   providerSessionId?: string;
   corrections?: ExpectationCorrection[];
@@ -254,7 +259,7 @@ function suppliedStrings(value: unknown): string[] | undefined {
 
 const imageReference = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/iu;
 
-function sourceExcerpt(source: RequestSource, supplied: string): string | undefined {
+export function sourceExcerpt(source: RequestSource, supplied: string): string | undefined {
   if (!supplied) return;
   const { text } = source;
   if (text === undefined) return imageReference.test(source.source_ref.split('#', 1)[0]) ? supplied : undefined;
@@ -497,7 +502,7 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const formalRefs = [...registered,
     ...(prepared?.sourceRefs ?? []).filter(ref => !intake || ref !== original && primary(ref)),
     ...(prepared?.materialSources ?? [])];
-  const isStoryOutput = prepared
+  const isPublicationOutput = prepared
     ? (require('./design-publication') as typeof import('./design-publication')).engineeringPublicationOutputExclusion(
       { projectRoot, frameworkRoot, blueprintId: manifest.feature }, prepared, userText, formalRefs)
     : () => false;
@@ -506,7 +511,7 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
       excluded.add(source_ref);
       continue;
     }
-    if (isStoryOutput(source_ref)) {
+    if (isPublicationOutput(source_ref)) {
       named.delete(source_ref);
       continue;
     }
@@ -525,8 +530,9 @@ export function independentRequestSources(projectRoot: string, manifest: Initial
   const images = resolveRequirementReferenceImages(projectRoot, userText, {
     explicitSourcePaths: [...named].map(file => path.resolve(projectRoot, file)), requirementSourceFiles: siblingSources,
   });
+  const known = { named: namedPaths, engineeringRefs: refs, external: prepared?.externalSource, isOutput: isPublicationOutput };
   const imageRefs = new Set(images.map(file => relative(projectRoot, file)).filter(file =>
-    !isStoryOutput(file) && externalEngineeringImageAllowed(prepared?.externalSource, refs, file)));
+    [undefined, 'engineering', 'auxiliary'].includes(requestSourceRole(file, known))));
   for (const source_ref of [...refs, ...imageRefs]) {
     if (sources.has(source_ref) || excluded.has(source_ref.split('#', 1)[0])) continue;
     try {
@@ -736,6 +742,18 @@ export function independentComparisonMaterial(projectRoot: string, manifest: Ini
   return { instruction, blueprint, review, units, basis, knowledge };
 }
 
+/** The same recheck call asks for relevance first, then only for what the changes touch. */
+export function renderDesignKnowledgeRecheck(comparison: IndependentDesignComparison): string[] {
+  const { changes, knowledgeFindings = [] } = comparison.outdatedKnowledge ?? {};
+  return [
+    '工程知识或正式设计修复的当前依据已变化，请按原始用户来源及这次签发的实际原件重核设计。明确复核此前受影响的实际差距及关闭条件，保留已经有据的用户订正。',
+    ...comparison.findings.map(item => `独立预期 ${item.expectation} · ${item.design_ref} · ${item.difference} · ${item.close_condition}`),
+    ...(knowledgeFindings.length ? [`上次仍未关闭的 knowledge_findings：\n${JSON.stringify(knowledgeFindings)}`] : []),
+    ...(changes ? [renderExtensionKnowledgeChanges(changes),
+      'affects 填受影响的原预期编号。affects_review 指没有对应编号的设计判断或上述 knowledge_findings 是否受影响，为 true 时在 knowledge_findings 列全现在仍成立的各项。经核实无关的编号沿用上次对照，不必重写，findings 和 ownership 可返回空数组。受影响的编号按现行知识重新对照，在 ownership 列出该编号，仍有差距时写 findings。'] : []),
+  ];
+}
+
 /** Prior rows only fill commitments omitted by a focused comparison. Current CU relations still decide ownership. */
 export function resolveIndependentDesignOwnership(count: number, blueprint: BlueprintRecord, units: readonly ChangeUnitArtifact[],
   comparisons: readonly unknown[]): IndependentDesignComparison['ownership'] {
@@ -760,6 +778,8 @@ export function resolveIndependentDesignOwnership(count: number, blueprint: Blue
   });
 }
 
+const uniqueRows = <T>(rows: readonly T[]): T[] => [...new Map(rows.map(row => [stableStringify(row), row])).values()];
+
 export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest,
   currentExpectations?: IndependentRequestExpectations, frameworkRoot = resolveProbeFrameworkRoot(projectRoot)): IndependentDesignComparison | undefined {
   const expectations = currentExpectations ?? readIndependentRequestExpectations(projectRoot, manifest);
@@ -776,11 +796,12 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     // A later incomplete return did not establish a new comparison. Keep the last effective facts, but retry the
     // current opinion rather than using that older return as confirmation of the new knowledge selection.
     const incomplete = returns[0].invokeId !== result.invokeId;
-    let issuedKnowledge: ReturnType<typeof readSignedExtensionVerifierKnowledge>;
+    const signedKnowledge = (segments: readonly unknown[]) => {
+      try { return { issued: readSignedExtensionVerifierKnowledge(segments) }; } catch { return undefined; }
+    };
     let knowledgeCurrent = false;
     try {
-      issuedKnowledge = readSignedExtensionVerifierKnowledge(result.segments);
-      knowledgeCurrent = !incomplete && sameExtensionVerifierKnowledge(issuedKnowledge, current.knowledge);
+      knowledgeCurrent = !incomplete && sameExtensionVerifierKnowledge(readSignedExtensionVerifierKnowledge(result.segments), current.knowledge);
       if (knowledgeCurrent && !sameExtensionVerifierKnowledge(undefined, current.knowledge)) {
         knowledgeCurrent = stableStringify(asRecord(result.segments[1])?.design_repair_publication)
           === stableStringify(current.basis.design_repair_publication);
@@ -811,27 +832,64 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     // The same format defect gets the same repair instruction across retries; the actual returned originals remain
     // in the invocation ledger and do not turn each identical attempt into new work.
     if (incomplete) findingProblems.push('最近一次独立设计对照未交回完整 JSON 对象中的 findings 与 ownership 两个数组，请补齐正式对照结果，保留已有有效事实。');
-    const knowledgeFindings: DesignKnowledgeFinding[] = [];
-    const rawKnowledgeFindings = result.output.knowledge_findings;
-    if (rawKnowledgeFindings !== undefined && !Array.isArray(rawKnowledgeFindings)) {
-      findingProblems.push(`设计对照 knowledge_findings 未采信，须为数组。原件 ${result.originalPath}。`);
-    }
-    for (const [index, value] of (Array.isArray(rawKnowledgeFindings) ? rawKnowledgeFindings : []).entries()) {
-      const row = asRecord(value);
-      const ref = asRecord(row?.knowledge_ref);
-      const signed = issuedKnowledge?.bindings.some(binding => binding.selected && binding.enabled
-        && binding.path === ref?.path && binding.resource_sha256 === ref?.sha256);
-      if (!signed || !nonEmptyString(ref?.path) || !nonEmptyString(ref?.sha256) || !nonEmptyString(row?.design_ref)
-        || !nonEmptyString(row.difference) || !nonEmptyString(row.close_condition)) {
-        findingProblems.push(`设计对照 knowledge_findings[${index}] 未采信，知识原件未于本次授权签发或差距字段无效。原件 ${result.originalPath}。`);
-        continue;
-      }
-      if (knowledgeCurrent) knowledgeFindings.push({ knowledge_ref: { path: ref.path, sha256: ref.sha256 },
-        design_ref: row.design_ref, difference: row.difference, close_condition: row.close_condition });
-    }
-    const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
-      originals.map(original => original.output.ownership));
+    const signedRules = (segments: readonly unknown[]) => {
+      const issued = signedKnowledge(segments)?.issued;
+      return issued ? extensionVerifierKnowledgeOriginals(issued).rules : new Map<string, string>();
+    };
+    const parseKnowledgeFindings = ({ output, segments, originalPath }: typeof result) => {
+      const raw = output.knowledge_findings;
+      const problems = raw !== undefined && !Array.isArray(raw) ? [`设计对照 knowledge_findings 未采信，须为数组。原件 ${originalPath}。`] : [];
+      const rules = signedRules(segments);
+      const rows = (Array.isArray(raw) ? raw : []).flatMap((value, index): DesignKnowledgeFinding[] => {
+        const row = asRecord(value);
+        const ref = asRecord(row?.knowledge_ref);
+        if (!nonEmptyString(ref?.path) || !nonEmptyString(ref?.sha256) || rules.get(ref.path) !== ref.sha256 || !nonEmptyString(row?.design_ref)
+          || !nonEmptyString(row.difference) || !nonEmptyString(row.close_condition)) {
+          problems.push(`设计对照 knowledge_findings[${index}] 未采信，知识原件未于本次授权签发或差距字段无效。原件 ${originalPath}。`);
+          return [];
+        }
+        return [{ knowledge_ref: { path: ref.path, sha256: ref.sha256 }, design_ref: row.design_ref, difference: row.difference, close_condition: row.close_condition }];
+      });
+      return { rows, problems };
+    };
+    findingProblems.push(...parseKnowledgeFindings(result).problems);
     const numbers = expectations.items.map((_, index) => index);
+    // Only a return that was given every difference from the comparison before it can say what those differences leave untouched.
+    // The still-open knowledge findings of each comparison are carried along, oldest first.
+    const readings = new Map<string, { decision?: ReturnType<typeof readKnowledgeChangeDecision>; own: DesignKnowledgeFinding[]; open: DesignKnowledgeFinding[] }>();
+    for (const [at, original] of [...originals.entries()].reverse()) {
+      const own = parseKnowledgeFindings(original).rows;
+      const before = originals[at + 1];
+      const issued = original.segments.map(asRecord).find(segment => Array.isArray(segment?.knowledge_changes))?.knowledge_changes as ExtensionKnowledgeChange[] | undefined;
+      const open = before ? readings.get(before.invokeId)!.open : [];
+      let decision = before && issued && original.output.knowledge_changes !== undefined ? readKnowledgeChangeDecision(original.output.knowledge_changes, issued, numbers) : undefined;
+      if (decision && decision.problem === undefined) {
+        const from = signedKnowledge(before.segments), to = signedKnowledge(original.segments);
+        const changes = from && to?.issued && extensionVerifierKnowledgeChanges(from.issued, to.issued);
+        const listed = new Set(issued!.map(extensionKnowledgeChangeKey));
+        const rules = signedRules(original.segments);
+        if (!changes || changes.some(change => !listed.has(extensionKnowledgeChangeKey(change)))
+          || stableStringify(before.segments[1]) !== stableStringify(original.segments[1])) decision = { problem: '签发的知识变化未覆盖上次对照以来的全部差异。' };
+        else if (!decision.affectsReview && open.some(finding => rules.get(finding.knowledge_ref.path) !== finding.knowledge_ref.sha256)) {
+          decision = { problem: '上次 knowledge_findings 所依据的原件已变化或停用，须重新判断并把 affects_review 标为 true。' };
+        }
+      }
+      const kept = decision && (decision.problem !== undefined || !decision.affectsReview) ? open : [];
+      readings.set(original.invokeId, { decision, own, open: uniqueRows([...kept, ...own]) });
+    }
+    /** A finding or owner that the changes leave untouched is neither closed nor replaced by the return that says so. */
+    const judgedAgain = (invokeId: string, number: unknown) => {
+      const decision = readings.get(invokeId)!.decision;
+      return !decision || decision.problem === undefined && decision.affected.has(number as number);
+    };
+    const latest = readings.get(result.invokeId)!;
+    if (latest.decision?.problem) {
+      knowledgeCurrent = false;
+      findingProblems.push(`上次对工程知识变化的判定未采信。${latest.decision.problem}本次请按现行知识整体对照。`);
+    }
+    const knowledgeFindings = knowledgeCurrent ? latest.open : [];
+    const ownership = resolveIndependentDesignOwnership(expectations.items.length, current.blueprint.blueprint, current.units,
+      originals.map(original => asRecords(original.output.ownership).filter(row => judgedAgain(original.invokeId, row.expectation))));
     const items = [...expectations.items];
     const applied = new Set<string>();
     const corrections: ExpectationCorrection[] = [];
@@ -893,18 +951,39 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
       for (const row of returnedFindings) earlierFindings.add(stableStringify(row));
       for (const row of returnedOwnership) earlierOwnership.set(row.expectation as number, ownerKey(row));
     }
-    const scanned = new Set<number>();
-    const findings = originals.flatMap(original => {
-      const { rows, problems } = findingsByReturn.get(original.invokeId)!;
-      const preserved = rows.filter(row => !scanned.has(row.expectation));
-      const unreviewed = new Set(problems.map(problem => problem.expectation));
-      for (const row of asRecords(original.output.ownership)) {
-        if (inRange(row.expectation) && !unreviewed.has(row.expectation)) scanned.add(row.expectation);
-      }
-      for (const row of rows) scanned.add(row.expectation);
-      for (const index of revisedBy.get(original.invokeId) ?? []) scanned.add(index);
-      return preserved;
-    });
+    const mergeFindings = (through: typeof originals) => {
+      const scanned = new Set<number>();
+      return uniqueRows(through.flatMap(original => {
+        const { rows, problems } = findingsByReturn.get(original.invokeId)!;
+        const preserved = rows.filter(row => !scanned.has(row.expectation));
+        const unreviewed = new Set(problems.map(problem => problem.expectation));
+        for (const row of asRecords(original.output.ownership)) {
+          if (inRange(row.expectation) && !unreviewed.has(row.expectation) && judgedAgain(original.invokeId, row.expectation)) scanned.add(row.expectation);
+        }
+        for (const row of rows) if (judgedAgain(original.invokeId, row.expectation)) scanned.add(row.expectation);
+        for (const index of revisedBy.get(original.invokeId) ?? []) scanned.add(index);
+        return preserved;
+      }));
+    };
+    const findings = mergeFindings(originals);
+    // A return that leaves nothing new to hand over is the same comparison to its author, who already has or still owes that feedback.
+    const raised = (invokeId: string) => {
+      const { decision, own } = readings.get(invokeId)!;
+      return new Set([...findingsByReturn.get(invokeId)!.rows.filter(row => judgedAgain(invokeId, row.expectation)),
+        ...(decision?.problem === undefined && decision?.affectsReview ? own : [])].map(row => stableStringify(row)));
+    };
+    let feedbackAt = 0;
+    for (; feedbackAt < originals.length - 1; feedbackAt += 1) {
+      const { invokeId } = originals[feedbackAt], earlier = originals[feedbackAt + 1];
+      const { decision, open } = readings.get(invokeId)!;
+      if (!decision || decision.problem !== undefined || revisedBy.get(invokeId)?.length || raised(invokeId).size) break;
+      const known = new Set([...mergeFindings(originals.slice(feedbackAt + 1)), ...readings.get(earlier.invokeId)!.open].map(stableStringify));
+      if ([...mergeFindings(originals.slice(feedbackAt)), ...open].some(row => !known.has(stableStringify(row)))) break;
+    }
+    const sameBasis = stableStringify(result.segments[1]) === stableStringify(current.basis);
+    const outdatedFrom = knowledgeCurrent ? undefined : signedKnowledge(result.segments);
+    const changes = outdatedFrom && !incomplete && !latest.decision?.problem && sameBasis
+      ? extensionVerifierKnowledgeChanges(outdatedFrom.issued, current.knowledge) : undefined;
     if (current.units.length) for (const { expectation, owner } of ownership) {
       if (owner !== 'unassigned' || findings.some(row => row.expectation === expectation)) continue;
       findings.push({ expectation, design_ref: 'blueprint:' + manifest.feature, difference: '原承诺未能归属到一个正式 CU 或父层组合。',
@@ -915,6 +994,15 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
       // An accepted ruling has been consumed for this commitment even if a later return repeats it incorrectly.
       rejectedCorrections.delete(stableStringify([correction.source_ref, correction.expectation]));
     }
+    const carriedFeedback = [...findings, ...knowledgeFindings].flatMap(row => {
+      const finding = stableStringify(row);
+      const from = originals.findIndex(({ invokeId }) => {
+        const { decision } = readings.get(invokeId)!;
+        return !decision || decision.problem !== undefined || raised(invokeId).has(finding);
+      });
+      const comparisons = originals.slice(feedbackAt + 1, from + 1).map(({ invokeId }) => invokeId);
+      return comparisons.length ? [{ finding, comparisons }] : [];
+    });
     const rejected = [...rejectedCorrections.values()];
     const rejectedRulings = rejected.filter(item => item.source.continuation);
     const rejectedSources = new Set(rejectedRulings.map(item => item.source.source_ref));
@@ -923,8 +1011,10 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
     const correctionProblems = rejectedRulings.map(({ expectation, source, reason }) => `独立预期 ${expectation}（${source.source_ref}）${reason}`);
     const imageCorrectionProblems = rejected.filter(item => !item.source.continuation)
       .map(({ expectation, source, reason }) => ({ expectation, source_ref: source.source_ref, reason }));
-    return { ownership, findings, knowledgeCurrent, knowledgeFindings, corrections, invokeId: result.invokeId, providerSessionId: result.providerSessionId,
+    return { ownership, findings, knowledgeCurrent, knowledgeFindings, corrections, invokeId: originals[feedbackAt].invokeId, providerSessionId: result.providerSessionId,
+      ...(knowledgeCurrent ? {} : { outdatedKnowledge: { knowledgeFindings: latest.open, ...(changes?.length ? { changes } : {}) } }),
       ...(correctionProblems.length ? { correctionProblems } : {}),
+      ...(carriedFeedback.length ? { carriedFeedback } : {}),
       ...(findingProblems.length ? { findingProblems } : {}),
       ...(imageCorrectionProblems.length ? { imageCorrectionProblems } : {}),
       ...(continuationImpacts.size ? { continuationImpacts: [...continuationImpacts.values()] } : {}),

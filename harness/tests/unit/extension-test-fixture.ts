@@ -2,6 +2,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 
+import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+
+/** 外写不随示例包启用，需要归档的用例像维护者一样显式打开。 */
+export function enableArchive(projectRoot: string, frameworkRoot: string): void {
+  withExtensionWrite(projectRoot, frameworkRoot, () => changeExtension('enable', {
+    projectRoot, frameworkRoot, ability: 'design-story-example', binding: 'archive-story' }));
+}
+
 export function putPlugin(
   root: string, id: string, options: {
     declaration?: Record<string, unknown>;

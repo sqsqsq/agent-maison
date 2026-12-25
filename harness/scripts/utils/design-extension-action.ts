@@ -3,18 +3,18 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isDeepStrictEqual } from 'util';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING,
-  STORY_VALIDATE_TIMING, storyValidationInputFile, loadInstanceExtensions } from '../../extension-loader';
+import { DESIGN_SOURCE_TIMING, REQUEST_DELIVERY_TIMING, extensionInputFile, loadInstanceExtensions } from '../../extension-loader';
 import { killProcessTree } from './agent-invoke';
 import { relativeExtensionPath } from './extension-files';
 import { ExtensionWriteBusyError, pendingExtensionUpgrades, prepareExtensionPlugins, withExtensionWrite } from './extension-lifecycle';
 import { registerExtensionActionUse } from './extension-requests';
-import type { ExtensionBinding } from './types';
+import { sharedRead } from './shared-read';
+import type { DeliveryPurpose, ExtensionBinding } from './types';
 
-export { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING, STORY_VALIDATE_TIMING };
-type DesignExtensionTiming = typeof DESIGN_SOURCE_TIMING | typeof DESIGN_PUBLICATION_TIMING | typeof STORY_PUBLICATION_REQUIREMENT_TIMING
-  | typeof STORY_LOCAL_TOOL_TIMING | typeof STORY_VALIDATE_TIMING | typeof STORY_REVIEW_TIMING;
-type Unavailable = { status: 'waiting' | 'failed'; reason: string; unlock_condition: string; remote_version?: unknown };
+export { DESIGN_SOURCE_TIMING, REQUEST_DELIVERY_TIMING };
+/** 取材沿原时点，交付资源统一按用途选择。 */
+type DesignExtensionUse = typeof DESIGN_SOURCE_TIMING | DeliveryPurpose;
+type Unavailable = { status: 'waiting' | 'failed'; reason: string; unlock_condition: string; remote_version?: unknown; parts?: unknown };
 export type DesignExtensionActionResult = ({ status: 'success' } & Record<string, unknown>) | Unavailable;
 
 const frameworkDir = path.resolve(__dirname, '../../..');
@@ -22,26 +22,41 @@ const actionRunner = path.join(frameworkDir, 'harness', 'scripts', 'hook-runner.
 const defaultIoTimeoutMs = 30 * 60_000;
 const maxResultBytes = 64 * 1024;
 
+function extensionUse(binding: ExtensionBinding): DesignExtensionUse | undefined {
+  return binding.at === DESIGN_SOURCE_TIMING ? DESIGN_SOURCE_TIMING : binding.at === REQUEST_DELIVERY_TIMING ? binding.purpose : undefined;
+}
+
 export function resolveDesignExtensionBindings(
-  projectRoot: string, at: DesignExtensionTiming, pluginId?: string, frameworkRoot = frameworkDir,
+  projectRoot: string, use: DesignExtensionUse, pluginId?: string, frameworkRoot = frameworkDir,
 ): ExtensionBinding[] {
-  const bundle = loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
-  const pending = pendingExtensionUpgrades(bundle);
-  return bundle.bindings.filter(binding => binding.at === at && (pluginId === undefined || binding.ability === pluginId))
+  const { bundle, pending } = sharedRead('extensions', [projectRoot, frameworkRoot], () => {
+    const loaded = loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
+    return { bundle: loaded, pending: pendingExtensionUpgrades(loaded) };
+  });
+  return bundle.bindings.filter(binding => extensionUse(binding) === use && (pluginId === undefined || binding.ability === pluginId))
     .map(binding => {
       const reason = pending.get(binding.ability);
       return reason ? { ...binding, enabled: false, reason } : binding;
     });
 }
 
-type StoryValidationInput = { path: string; sha256: string };
+type ActionInput = { path: string; sha256: string };
+
+/** 作者知识绑定执行声明的解析脚本，其余绑定执行自身脚本。 */
+function actionScript(binding: ExtensionBinding): string | undefined {
+  return binding.purpose === 'author' ? binding.describe && path.join(binding.rootDir, binding.describe)
+    : binding.purpose !== 'review' && binding.resource === 'hook_script' ? binding.absPath : undefined;
+}
+
+function declaredInputs(binding: ExtensionBinding): string[] {
+  return (binding.purpose === 'author' ? binding.descriptionInputs : binding.validationInputs) ?? [];
+}
 
 /** Read the actual dependencies whenever the publication coordinator signs or rechecks the scope. */
-export function storyValidationInputs(projectRoot: string, binding: ExtensionBinding): StoryValidationInput[] {
-  if (binding.at !== STORY_VALIDATE_TIMING) throw new Error('仅 Story 正式专业校验可解析 validation_inputs');
+export function extensionActionInputs(projectRoot: string, binding: ExtensionBinding): ActionInput[] {
   if (binding.issue) throw new Error(binding.issue);
-  return (binding.validationInputs ?? []).map(relative => {
-    const file = storyValidationInputFile(binding.rootDir, relative);
+  return declaredInputs(binding).map(relative => {
+    const file = extensionInputFile(binding.rootDir, relative, binding.purpose === 'author' ? 'description_inputs' : 'validation_inputs');
     return { path: relativeExtensionPath(fs.realpathSync(projectRoot), file), sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') };
   });
 }
@@ -60,7 +75,8 @@ function parseActionResult(body: Buffer[]): DesignExtensionActionResult {
         && typeof data.unlock_condition === 'string' && data.unlock_condition.trim()
         && data.unlock_condition.length <= 500 && !/[\x00-\x1f\x7f]/.test(data.unlock_condition)) {
         return { status: data.status, reason: data.reason, unlock_condition: data.unlock_condition,
-          ...(data.reason === 'version_conflict' && data.remote_version ? { remote_version: data.remote_version } : {}) };
+          ...(Array.isArray(data.parts) ? { parts: data.parts } : {}),
+          ...((data.reason === 'version_conflict' || Array.isArray(data.parts)) && data.remote_version ? { remote_version: data.remote_version } : {}) };
       }
     }
   } catch { /* Keep the raw provider output outside reports and author prompts. */ }
@@ -73,12 +89,11 @@ interface ActionOptions {
   timeoutMs?: number;
   frameworkRoot?: string;
   expectedSha256?: string;
-  expectedValidationInputs?: readonly StoryValidationInput[];
+  expectedInputs?: readonly ActionInput[];
 }
 
 function actionEnvironment(binding: ExtensionBinding): NodeJS.ProcessEnv {
-  const local = binding.at === STORY_PUBLICATION_REQUIREMENT_TIMING || binding.at === STORY_LOCAL_TOOL_TIMING || binding.at === STORY_VALIDATE_TIMING;
-  if (!local) return { ...process.env, MAISON_EXTENSION_ROOT: binding.rootDir };
+  if (binding.at === DESIGN_SOURCE_TIMING || binding.purpose === 'external_write') return { ...process.env, MAISON_EXTENSION_ROOT: binding.rootDir };
   // Local business tools need the system's executable lookup and scratch location,
   // but must not inherit platform tokens, transport controls or Node preloads.
   const system = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE',
@@ -88,10 +103,10 @@ function actionEnvironment(binding: ExtensionBinding): NodeJS.ProcessEnv {
 }
 
 function invokeAction(
-  binding: ExtensionBinding & { absPath: string }, input: unknown, timeoutMs: number, signal: AbortSignal | undefined, timeout: Unavailable,
+  binding: ExtensionBinding, script: string, input: unknown, timeoutMs: number, signal: AbortSignal | undefined, timeout: Unavailable,
 ): Promise<DesignExtensionActionResult> {
   const stdin = JSON.stringify(input);
-  const child = spawn(process.execPath, [actionRunner, binding.absPath], {
+  const child = spawn(process.execPath, [actionRunner, script], {
     cwd: binding.rootDir, windowsHide: true, shell: false, detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'ignore'],
     env: actionEnvironment(binding),
@@ -155,11 +170,10 @@ export async function runDesignExtensionAction(
   const due = unavailable('request_deadline', '原请求硬截止已到，请按原请求的截止处置结束。');
   if (signal?.aborted) return unavailable('action_cancelled', '按原请求的取消处置结束本次调用。');
   if (!(remaining() > 0)) return due;
-  const { at, id, ability } = binding;
+  const { id, ability } = binding;
+  const use = extensionUse(binding);
   const notReady = unavailable('binding_unavailable', '请在宿主扩展管理中检查此绑定及其运行资源，再续办原请求。');
-  if ((at !== DESIGN_SOURCE_TIMING && at !== DESIGN_PUBLICATION_TIMING && at !== STORY_PUBLICATION_REQUIREMENT_TIMING
-    && at !== STORY_LOCAL_TOOL_TIMING && at !== STORY_VALIDATE_TIMING) || !binding.enabled
-    || binding.resource !== 'hook_script' || !binding.absPath) return notReady;
+  if (!use || !binding.enabled || !actionScript(binding)) return notReady;
   try {
     const initial = loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
     if (initial.activations[ability]?.length) {
@@ -169,18 +183,19 @@ export async function runDesignExtensionAction(
       }
     }
     return await withExtensionWrite(projectRoot, frameworkRoot, () => {
-      const current = resolveDesignExtensionBindings(projectRoot, at, ability, frameworkRoot).find(item => item.id === id);
-      if (!current?.enabled || !current.absPath || current.resource !== 'hook_script'
+      const current = resolveDesignExtensionBindings(projectRoot, use, ability, frameworkRoot).find(item => item.id === id);
+      const script = current && actionScript(current);
+      if (!current?.enabled || !script || script !== actionScript(binding)
         || current.ref !== binding.ref || current.document !== binding.document) {
         return notReady;
       }
-      if (options.expectedSha256 !== undefined && createHash('sha256').update(fs.readFileSync(current.absPath)).digest('hex') !== options.expectedSha256) return notReady;
-      if (at === STORY_VALIDATE_TIMING && (!isDeepStrictEqual(current.validationInputs ?? [], binding.validationInputs ?? [])
-        || options.expectedValidationInputs !== undefined && !isDeepStrictEqual(storyValidationInputs(projectRoot, current), options.expectedValidationInputs))) return notReady;
+      if (options.expectedSha256 !== undefined && createHash('sha256').update(fs.readFileSync(script)).digest('hex') !== options.expectedSha256) return notReady;
+      if (!isDeepStrictEqual(declaredInputs(current), declaredInputs(binding))
+        || options.expectedInputs !== undefined && !isDeepStrictEqual(extensionActionInputs(projectRoot, current), options.expectedInputs)) return notReady;
       const left = remaining();
       if (signal?.aborted) return unavailable('action_cancelled', '按原请求的取消处置结束本次调用。');
       if (!(left > 0)) return due;
-      return invokeAction({ ...current, absPath: current.absPath }, input, Math.min(left, ioTimeout), signal,
+      return invokeAction(current, script, input, Math.min(left, ioTimeout), signal,
         left <= ioTimeout ? due : unavailable('action_timeout', '请检查宿主平台可用性，再续办原请求。'));
     });
   } catch (error) {

@@ -11,7 +11,7 @@ import { deliverDirectDesignPublication } from '../../scripts/utils/direct-desig
 import type { AgentInvokeOptions, HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
-import { publicationOriginalIdentity, publicationReferenceCandidates } from '../../scripts/utils/publication-originals';
+import { publicationOriginalIdentity, publicationReferenceCandidates, requestSourceRole } from '../../scripts/utils/publication-originals';
 import { namedRequestPaths, readRequestIntake } from '../../scripts/utils/request-intake';
 import { workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
@@ -61,12 +61,12 @@ function install(root: string, customize?: (source: string) => void) {
   withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
 }
 
-async function prepare(root: string, userText: string, external = false, publication: 'local' | 'none' | 'unspecified' = 'local', sourceOnly = false) {
+async function prepare(root: string, userText: string, external = false, publication: 'local' | 'none' | 'unspecified' = 'local', sourceOnly = false, publicationQuote?: string) {
   const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
   write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user',
     uuid: userId, message: { role: 'user', content: userText } }) + '\n');
   const options = { projectRoot: root, frameworkRoot, feature: name, sessionRef: path.join(root, nativeFile) + '#' + userId };
-  const prepared = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: userId, publication,
+  const prepared = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: userId, publication, ...(publicationQuote ? { publication_quote: publicationQuote } : {}),
     ...(external ? { source: { locator: 'DEMO-43' } } : {}), ...(sourceOnly ? { source_only: true } : {}) } });
   assert(prepared && !prepared.originGap, prepared?.originGap);
   const request = { projectRoot: root, frameworkRoot, blueprintId: name, requestFile: rel(root, prepared.requestFile) };
@@ -210,7 +210,7 @@ export function runAll() {
         assert.equal(guard.resumeInvocationId, authors === 1 ? undefined : 'author-' + (authors - 1));
         for (const file of [svg, gif, bmp, reference]) {
           assert(guard.resolution.immutableInputPaths?.includes(file), file);
-          assert(guard.storyScope.sources.includes(file), file);
+          assert(guard.publicationScope.sources.includes(file), file);
         }
         assert.deepEqual(guard.imageInputs?.map(item => item.path), [reference]);
         assert.match(instruction, /无法观察时报告实际缺证/);
@@ -257,7 +257,7 @@ export function runAll() {
       assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).reference_images, [publicationOriginalIdentity(root, input)]);
       const result = await deliverDesignPublication(request, 'direct', async () => assert.fail('reference overlapping a write declaration must not dispatch author'));
       assert.equal(result.status, 'waiting', JSON.stringify(result));
-      assert.match(result.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+      assert.match(result.reason ?? '', /成果声明与受保护输入或用户限制重叠/);
       assert.equal(fs.readFileSync(path.join(root, input), 'utf8'), 'original referenced bytes');
     }) },
     { name: 'A real user prohibits modifying either of two paths including a selected Story output, so no overlapping write domain is issued', run: () => withFixture(async root => {
@@ -278,7 +278,7 @@ export function runAll() {
       });
       assert.equal(authorCalls, 0, JSON.stringify(result));
       assert.equal(result.status, 'waiting', JSON.stringify(result));
-      assert.match(result.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+      assert.match(result.reason ?? '', /成果声明与受保护输入或用户限制重叠/);
       assert.equal(fs.readFileSync(path.join(root, output), 'utf8'), 'existing protected output');
       for (const connector of ['或', '或者', 'or', '以及明确要求保留的']) {
         const restrictions = namedRequestPaths(root, `不要修改 ${reference} ${connector} ${output}`);
@@ -326,7 +326,7 @@ export function runAll() {
           'adapter-model': 'fixture-model', 'adapter-provider': 'anthropic', 'adapter-model-config': settings });
         const denied = await deliver();
         assert.equal(denied.status, 'waiting', JSON.stringify(denied));
-        assert.match(denied.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+        assert.match(denied.reason ?? '', /成果声明与受保护输入或用户限制重叠/);
         assert.equal(signed.length, 0, 'must not issue write authority over the explicitly protected palette');
         assert.equal(fs.readFileSync(path.join(root, palette), 'utf8'), bytes);
 
@@ -340,7 +340,7 @@ export function runAll() {
         assert(referenced.intake?.user_messages?.some(message => message.id === referenceId && message.text === referenceAgain));
         const stillDenied = await deliver();
         assert.equal(stillDenied.status, 'waiting');
-        assert.match(stillDenied.reason ?? '', /Story 声明与受保护输入或用户限制重叠/);
+        assert.match(stillDenied.reason ?? '', /成果声明与受保护输入或用户限制重叠/);
         assert.equal(signed.length, 0, 'repeating a directory grant and a read reference is not a revocation of the file denial');
 
         const correctionId = 'later-palette-correction';
@@ -453,7 +453,7 @@ export function runAll() {
     { name: 'An exempt Story obligation does not prevent repairing a real engineering batch when the provider misses a previously acquired Word', run: () => withFixture(async root => {
       install(root);
       write(root, controls, JSON.stringify({ publication_originals: 'v1' }));
-      const f = await prepare(root, '开发 DEMO-43。按小型处理。不用本地 Story，不上传。', true, 'none');
+      const f = await prepare(root, '开发 DEMO-43。按小型处理。不用本地 Story，不上传。', true, 'none', false, '不用本地 Story');
       const original = f.prepared.externalSource!;
       const word = original.publication_sources!.find(item => item.path.endsWith('.docx'))!;
       fs.unlinkSync(path.join(root, word.path));
@@ -500,6 +500,71 @@ export function runAll() {
       assert.deepEqual(incomplete.externalSource?.publication_sources, original.publication_sources);
       assert.equal(designSourceFrontDoorResult(root, incomplete)?.type, 'design_source_waiting');
       assert.deepEqual(readPublicationCompletion(f.request), { required: false, complete: true });
+    }) },
+    { name: 'Engineering, first review and publication share one source role that ignores directories and suffixes', run: () => {
+      const batch = 'doc/reports/source/batch-1';
+      const known = {
+        named: new Map([['doc/req/old.png', { role: 'excluded' }], ['doc/req/a.png', { role: 'source' }]]),
+        engineeringRefs: [`${batch}/requirement.md#REQ-1`],
+        external: { plugin_id: plugin, locator: 'DEMO-43', materialization: `${batch}/materialization.json`,
+          material_sources: [`${batch}/api.json`], publication_sources: [{ path: `${batch}/original.docx`, sha256: 'a' }] } as Parameters<typeof requestSourceRole>[1]['external'],
+        isOutput: (file: string) => file === 'AR/figures/flow.png',
+      };
+      for (const [file, role] of [[`${batch}/requirement.md`, 'engineering'], [`${batch}/api.json`, 'auxiliary'], [`${batch}/original.docx`, 'publication'],
+        ['AR/figures/flow.png', 'output'], ['doc/req/old.png', 'excluded'], [`${batch}/neighbor.png`, 'excluded'], ['doc/req/a.png', undefined], ['AR/figures/other.png', undefined]] as const) {
+        assert.equal(requestSourceRole(file, known), role, file);
+      }
+      // 同一文件换了登记就换用途。
+      assert.equal(requestSourceRole(`${batch}/original.docx`, { ...known, engineeringRefs: [`${batch}/original.docx`] }), 'engineering');
+    } },
+    { name: 'Acquisition receives the original request position without persisting it', run: () => withFixture(async root => {
+      install(root, source => {
+        const base = path.join(source, 'scripts/fetch-source.mjs');
+        fs.renameSync(base, path.join(source, 'scripts/fetch-base.mjs'));
+        fs.writeFileSync(base, `import fs from 'node:fs';
+import path from 'node:path';
+import run from './fetch-base.mjs';
+export default async input => {
+  fs.writeFileSync(path.join(input.project_root, input.material_dir, '../../origin.json'), JSON.stringify(input.origin));
+  return run(input);
+};\n`);
+      });
+      for (const sourceOnly of [false, true]) {
+        const { prepared } = await prepare(root, sourceOnly ? '只拉取 DEMO-43 的材料。' : '开发 DEMO-43。按小型处理。', true, 'unspecified', sourceOnly);
+        const origin = JSON.parse(fs.readFileSync(path.join(root, path.dirname(prepared.externalSource!.materialization!), '../../origin.json'), 'utf8'));
+        assert.deepEqual(origin, { session_ref: prepared.intake!.session_ref, user_id: userId, source_only: sourceOnly });
+        assert(!/"origin"\s*:/.test(fs.readFileSync(prepared.requestFile, 'utf8')));
+        fs.rmSync(prepared.reportDir, { recursive: true, force: true });
+      }
+    }) },
+    { name: 'The publication provider follows the user, then the acquired source, and never the first of several equals', run: () => withFixture(async root => {
+      install(root);
+      const other = 'other-provider';
+      const source = path.join(root, 'other-package');
+      fs.cpSync(path.join(frameworkRoot, 'extensions', plugin), source, { recursive: true });
+      const manifest = path.join(source, 'manifest.yaml');
+      fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace(`name: ${plugin}`, `name: ${other}`));
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
+      for (const ability of [plugin, other]) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability, binding: 'story-policy' }));
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { projectRoot: root, frameworkRoot, ability: other, binding: 'fetch-source' }));
+      const choose = async (text: string, intent: Record<string, unknown> = {}) => {
+        const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+        write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: userId, message: { role: 'user', content: text } }) + '\n');
+        const prepared = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: name, sessionRef: path.join(root, nativeFile) + '#' + userId,
+          designIntent: { user_id: userId, publication: 'unspecified', ...intent } });
+        assert(prepared && !prepared.originGap, prepared?.originGap);
+        const { decision } = JSON.parse(fs.readFileSync(path.join(prepared.reportDir, 'publication.json'), 'utf8'));
+        fs.rmSync(prepared.reportDir, { recursive: true, force: true });
+        return decision.rule?.plugin ?? decision.reason;
+      };
+      const change = '修改 src/title.ts。按小型处理。';
+      assert.match(await choose(change), /多个已选/);
+      assert.equal(await choose(change + `用 ${other} 的规则。`), other);
+      assert.equal(await choose(change + '按内部模板成文。', { publication_provider: other, publication_quote: '按内部模板成文' }), other);
+      assert.equal(await choose('开发 DEMO-8。按小型处理。', { source: { plugin_id: plugin, locator: 'DEMO-8' } }), plugin);
+      assert.match(await choose(change + `比较 ${plugin} 和 ${other}。`), /多个已选/);
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { projectRoot: root, frameworkRoot, ability: other, binding: 'story-policy' }));
+      assert.equal(await choose(change), plugin);
     }) },
     { name: 'Real authority or material role changes rebind engineering even when original text bytes are unchanged', run: () => withFixture(async root => {
       install(root, customizedSource);

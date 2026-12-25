@@ -11,15 +11,27 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { assertFencedOwner } from './goal-run-control';
-import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteRequestEnv, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, type HandoffReference } from './session-execution-handoff';
+import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteRequestEnv, readonlyPublicationAuthor, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, type HandoffReference } from './session-execution-handoff';
 import { createCodexTerminalScanner, extractProviderSessionId, isProviderToolResult, resolveTerminalEventParser } from './codex-terminal-events';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import { problemIdentity, type CompletionEvaluation } from './goal-failure-classifier';
-import { storyReviewAccessForInvocation, type StoryReviewAccess } from './story-review-access';
+import { publicationReviewAccessForInvocation, type PublicationReviewAccess } from './publication-review-access';
 
-export interface StoryToolGrant {
+export interface ExtensionToolGrant {
   readonly plugin_id: string;
+  readonly subject_id: string;
   readonly request_file: string;
+  readonly acceptance: import('./publication-validation').PublicationValidationAcceptance;
+  /** 本单已采用的外部来源投影，未采用外部来源为 null。 */
+  readonly external_source: null | {
+    readonly plugin_id: string;
+    readonly locator: string;
+    readonly materialization?: string;
+    readonly remote_baseline?: import('./publication-archive').RemoteBaseline;
+    readonly material_sources: readonly string[];
+    readonly publication_sources: readonly { readonly path: string; readonly sha256: string }[];
+    readonly missing_materials: readonly { readonly kind: string; readonly reason: string }[];
+  };
   readonly output_root: string;
   readonly document: string;
   readonly read_paths: readonly string[];
@@ -32,7 +44,7 @@ export interface WorkUnitInput {
     readonly purpose: string;
     readonly segments: readonly unknown[];
     readonly imageInputs?: readonly HandoffReference[];
-    readonly storyTools?: StoryToolGrant;
+    readonly extensionTools?: ExtensionToolGrant;
     readonly repairNotes?: import('./goal-failure-classifier').ArtifactSnapshot;
     readonly designDeclines?: readonly string[];
     readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;
@@ -115,7 +127,7 @@ export interface GoalPhaseExecutorResult {
   readonly nativeSessionRebuildReason?: string;
   readonly readonly_enforced?: boolean;
   readonly readonly_diagnostic?: string;
-  readonly storyReviewAccess?: StoryReviewAccess;
+  readonly publicationReviewAccess?: PublicationReviewAccess;
 }
 
 export interface GoalPhaseExecutor {
@@ -149,9 +161,9 @@ export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: str
   const { write_mode, approval_mode, allowed_tools, managed_execution_only } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
     ? declared : effectiveHeadlessUnattended(declared);
   const deadline = origin?.user_deadline_at ?? manifest.user_deadline_at;
-  const storyAuthority = execution?.adapter === 'deepseek-harness' && ['design-publication-author', 'design-publication-verifier'].includes(execution.phase)
+  const publicationAuthority = execution?.adapter === 'deepseek-harness' && ['design-publication-author', 'design-publication-verifier'].includes(execution.phase)
     ? { ...effectiveHeadlessUnattended(manifest.unattended), managed_execution_only: true as const } : undefined;
-  return { authority: storyAuthority ?? { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
+  return { authority: publicationAuthority ?? { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
     ...(managed_execution_only === true ? { managed_execution_only } : {}) },
     ...(deadline ? { user_deadline_at: deadline } : {}),
     ...(purpose ? { executionRole: workUnitExecutionRole({ phase: purpose }, purpose) } : {}) };
@@ -214,7 +226,7 @@ function stoppedBeforeExecution(context: WorkUnitExecutionContext, controls?: Wo
 
 /** Derive the actual author unit from existing requests and design transaction originals. */
 export function authorUnit(context: WorkUnitExecutionContext, events: ReturnType<typeof loadAuthoritativeEvents>, before: number): string | undefined {
-  if (context.phase === 'design-publication-author') return `story:${context.feature}`;
+  if (context.phase === 'design-publication-author') return `publication:${context.feature}`;
   if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author' && context.phase !== 'work-unit-author') return 'implementation';
   try {
     const manifest = loadGoalRunManifestFromRun(context.projectRoot, context.runId, { feature: context.feature });
@@ -415,7 +427,7 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       if (type === 'error' || type === 'turn.failed' || type === 'result' && record.is_error === true
         || type === 'system' && record.subtype === 'api_retry') environmentDiagnostic = JSON.stringify(record);
     } }, resolveTerminalEventParser(context.adapter)) : null;
-    const readonly = workUnitNativeReadonly(context)
+    const readonly = (workUnitNativeReadonly(context) || readonlyPublicationAuthor(originalRequest?.request))
       && (supportsNativeReadonlyInvocation(context.adapter) || !hasReadonlySnapshotScope(originalRequest?.request));
     let plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
     try {
@@ -480,17 +492,17 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       && (event.invoke_id === originalRequest?.request.invoke_id || event.invoke_id === context.attemptId || event.invoke_id === `${context.phase}-${context.attemptId}`));
     if (interrupted && !invocationCompleted(result)) result = { ...result, interrupted: true };
     const waitingDetail = invocationWaitingDetail(result);
-    let storyReviewAccess: StoryReviewAccess | undefined;
+    let publicationReviewAccess: PublicationReviewAccess | undefined;
     if (context.phase === 'design-publication-verifier' && originalRequest && invocationCompleted(result)) {
       let raw = result.stdout;
       try {
         if (options.outputLogPath) raw = fs.readFileSync(agentEventsLogPath(options.outputLogPath), 'utf8');
       } catch { /* Missing event originals cannot supply additional native observations. */ }
-      storyReviewAccess = storyReviewAccessForInvocation(originalRequest.request, result.provider_session_id, raw, plan.argv);
+      publicationReviewAccess = publicationReviewAccessForInvocation(originalRequest.request, result.provider_session_id, raw, plan.argv);
     }
     return {
       ...result,
-      ...(storyReviewAccess ? { storyReviewAccess } : {}),
+      ...(publicationReviewAccess ? { publicationReviewAccess } : {}),
       status: waitingDetail || result.interrupted && !invocationCompleted(result) ? 'waiting' : invocationCompleted(result) ? 'passed' : 'failed',
       ...(waitingDetail ? { details: waitingDetail } : result.interrupted ? { details: '当前执行已中断；实际调用流和合法成果已保留，可按原请求继续。' } : {}),
       phase: context.phase,

@@ -15,6 +15,7 @@ import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequest
 import { casAcquireRunOwner, ensureRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { projectInitialDesignDelivery, readInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
+import type { ExtensionKnowledgeChange } from '../../scripts/utils/extension-runtime';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { capturePhaseBinding, readSessionExecution, type SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
 import { readWorkUnitExpectations } from '../../scripts/utils/work-unit-completion';
@@ -120,13 +121,21 @@ function assertBlind(issued: SessionExecutionRequest) {
   assert(!includesOriginal(issued, issued.snapshot_options?.includeFiles, knowledgePath));
 }
 
+function seedProjectKnowledge(root: string) {
+  const ref = 'doc/extensions/project-knowledge/knowledge/fact.md';
+  putPlugin(root, 'project-knowledge', { declaration: { bindings: { entry: { at: 'project.entry@1', kind: 'knowledge', ref: 'protocol.md',
+    indexes: [{ path: 'knowledge/manifest.yaml', optional: true }] } } }, files: { 'protocol.md': '# 知识规约\n', 'knowledge/fact.md': rule,
+    'knowledge/manifest.yaml': YAML.stringify({ entries: [{ path: 'fact.md', enabled: true }] }) } });
+  return ref;
+}
+
 function finding(body: string, code = 'E1'): DesignKnowledgeFinding {
   return { knowledge_ref: { path: knowledgePath, sha256: hash(body) }, design_ref: designRef,
     difference: `钱包入口失败时设计未规定可重试和保留错误码 ${code}。`,
     close_condition: `设计明确失败可重试且保留本次错误码 ${code}。` };
 }
 
-function actualAuthorFeedback(issued: SessionExecutionRequest, invokeId: string, expected: DesignKnowledgeFinding[]) {
+function actualAuthorFeedback(issued: SessionExecutionRequest, invokeId: string, expected: DesignKnowledgeFinding[], expectations = 1) {
   assert.equal(issued.context.phase, authorPhase);
   assert.equal(issued.write_boundary?.executionRole, 'author');
   const evidence = issued.context.workInput?.material.segments.find(segment => segment && typeof segment === 'object'
@@ -134,7 +143,7 @@ function actualAuthorFeedback(issued: SessionExecutionRequest, invokeId: string,
   assert(evidence, 'the original design author must receive the signed independent comparison in actual material');
   assert.equal(evidence.comparison_invoke_id, invokeId);
   assert.deepEqual(evidence.knowledge_findings ?? [], expected);
-  assert.equal(evidence.expectations.length, 1);
+  assert.equal(evidence.expectations.length, expectations);
   for (const issue of expected) {
     assert(issued.context.instruction?.includes(issue.knowledge_ref.path));
     assert(issued.context.instruction?.includes(issue.difference));
@@ -259,9 +268,13 @@ export function runAll() {
   return runUnitCasesAsync([
     { name: 'a no-Story Goal compares undeclared engineering rules independently and hands only signed unnumbered differences to its real design author', run: () => withDesign(async f => {
       seedKnowledge(f.root, rule);
+      const indexed = seedProjectKnowledge(f.root);
       const goal = await goalSession(f);
       const item = requirement(f, goal);
       const valid = finding(rule);
+      const second = { ...valid, knowledge_ref: { ...valid.knowledge_ref, path: indexed } };
+      const listing = { ...valid, knowledge_ref: { path: path.posix.dirname(indexed) + '/manifest.yaml',
+        sha256: hash(fs.readFileSync(path.join(f.root, path.dirname(indexed), 'manifest.yaml'), 'utf8')) }, difference: '清单只供查找差距' };
       const unissued = { ...valid, knowledge_ref: { ...valid.knowledge_ref, path: `doc/extensions/${ability}/unused.md` }, difference: '未签路径差距' };
       write(f.root, unissued.knowledge_ref.path, rule);
       const wrongDigest = { ...valid, knowledge_ref: { ...valid.knowledge_ref, sha256: hash(revisedRule) }, difference: '错签摘要差距' };
@@ -270,23 +283,27 @@ export function runAll() {
       assert(!before.includes(knowledgePath));
       assert(!before.includes('错误码 E1'));
       let next = await goal.run();
-      next = await goal.submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [item], interpretations: [] }, assertBlind);
+      next = await goal.submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [item], interpretations: [] }, issued => {
+        assertBlind(issued);
+        assert(!JSON.stringify(issued.context).includes('project-knowledge'), '首次独立预期不接受默认知识');
+      });
       const first = readIndependentRequestExpectations(f.root, goal.manifest)!;
-      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [], knowledge_findings: [valid, unissued, wrongDigest] }, issued => {
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [], knowledge_findings: [valid, second, listing, unissued, wrongDigest] }, issued => {
         assertSelected(f, issued, rule);
+        assert(includesOriginal(issued, issued.write_boundary?.immutableInputPaths, indexed));
         assert(!includesOriginal(issued, issued.snapshot_options?.includeFiles, unissued.knowledge_ref.path));
         assert.equal(fs.readFileSync(blueprint, 'utf8'), before);
       });
       const comparison = readIndependentDesignComparison(f.root, goal.manifest)!;
       assert(comparison.knowledgeCurrent);
-      assert.deepEqual(comparison.knowledgeFindings, [valid]);
-      assert.equal(comparison.findingProblems?.length, 2);
+      assert.deepEqual(comparison.knowledgeFindings, [valid, second]);
+      assert.equal(comparison.findingProblems?.length, 3);
       assert.deepEqual(comparison.findings, []);
       assert.deepEqual(comparison.ownership, [{ expectation: 0, owner: 'unassigned' }]);
       assert.deepEqual(comparison.corrections, []);
       assert(!projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest: goal.manifest }).complete);
       next = await goal.submit(next, authorPhase, { status: 'ready', details: valid.close_condition }, issued => {
-        const evidence = actualAuthorFeedback(issued, comparison.invokeId, [valid]);
+        const evidence = actualAuthorFeedback(issued, comparison.invokeId, [valid, second]);
         assert.deepEqual(evidence.findings, []);
         assert(!JSON.stringify(evidence).includes(wrongDigest.difference) && !JSON.stringify(evidence).includes(unissued.difference));
         repairDesign(f.root, goal.manifest.feature, 'E1');
@@ -371,6 +388,84 @@ export function runAll() {
       assert.deepEqual(current.knowledgeFindings, []);
       assert.deepEqual(current.ownership, previous.ownership);
       assert.deepEqual(started(goal), [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, authorPhase, DESIGN_COMPARISON_PHASE]);
+    }) },
+    { name: 'a design recheck keeps what the changes leave untouched, replaces only the affected promise and never hands the author the same finding twice', run: () => withDesign(async f => {
+      seedKnowledge(f.root, rule);
+      const goal = await goalSession(f);
+      const item = requirement(f, goal);
+      const valid = finding(rule);
+      const numbered = { expectation: 0, design_ref: designRef, difference: '现行设计未写出目标文件。', close_condition: '设计契约定位 src/title.ts。' };
+      const rollback = { ...item, expected_result: '读取失败时原入口可继续使用', close_condition: '读取失败时原入口可继续使用' };
+      const replaced = { expectation: 1, design_ref: designRef, difference: '现行设计未写出读取失败后的回退。', close_condition: '写明读取失败后保留原入口。' };
+      const renewed = { ...replaced, difference: '定时报表期间读取失败也须保留原入口，现行设计只写了交互场景。', close_condition: '写明两种场景都保留原入口。' };
+      const reports = (text: string) => putPlugin(f.root, 'report-rules', { declaration: { bindings: {
+        reports: { at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref: 'reports.md', enabled_by_default: true } } }, files: { 'reports.md': text } });
+      const changes = (issued: SessionExecutionRequest) => issued.context.workInput?.material.segments.flatMap(segment =>
+        (segment as { knowledge_changes?: ExtensionKnowledgeChange[] })?.knowledge_changes ?? []) ?? [];
+      const unrelated = { affects: [], affects_review: false, reason: '现行条款只约束批量报表。' };
+      const untouched = { ownership: [{ expectation: 0, owner: 'combination' }], findings: [] };
+      let next = await goal.run();
+      next = await goal.submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [item, rollback], interpretations: [] }, assertBlind);
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [numbered, replaced], knowledge_findings: [valid] }, issued => {
+        assert.deepEqual(changes(issued), []);
+        reports('仅约束批量报表。\n');
+      });
+      const first = readIndependentDesignComparison(f.root, goal.manifest)!;
+      assert.equal(first.knowledgeCurrent, false);
+      assert.deepEqual(first.outdatedKnowledge?.knowledgeFindings, [valid], 'nobody has handed this finding to the author yet');
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ...untouched, knowledge_changes: [{ changes: [0], ...unrelated }] }, issued => {
+        assert.deepEqual(changes(issued).map(row => [row.source, row.change]), [['report-rules:reports', 'added']]);
+        assert(issued.context.instruction?.includes(valid.difference) && issued.context.instruction.includes(numbered.difference));
+      });
+      const kept = readIndependentDesignComparison(f.root, goal.manifest)!;
+      assert(kept.knowledgeCurrent);
+      assert.equal(kept.invokeId, first.invokeId);
+      assert.deepEqual([kept.findings, kept.knowledgeFindings], [[numbered, replaced], [valid]]);
+      reports('约束批量和定时报表。\n');
+      next = await goal.submit(next, authorPhase, { status: 'ready', details: valid.close_condition }, issued => {
+        assert.deepEqual(actualAuthorFeedback(issued, first.invokeId, [valid], 2).findings, [numbered, replaced]);
+        repairDesign(f.root, goal.manifest.feature, 'E1');
+      });
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [{ expectation: 1, owner: 'combination' }], findings: [renewed],
+        knowledge_changes: [{ changes: [0], ...unrelated, affects: [1] }] });
+      const partial = readIndependentDesignComparison(f.root, goal.manifest)!;
+      assert(partial.knowledgeCurrent && partial.invokeId !== first.invokeId);
+      assert.deepEqual([partial.findings, partial.knowledgeFindings], [[renewed, numbered], [valid]], 'only the affected promise is replaced');
+      assert.deepEqual(partial.ownership, first.ownership);
+      reports('约束批量、定时和补跑报表。\n');
+      next = await goal.submit(next, authorPhase, { status: 'ready', details: renewed.close_condition }, issued => {
+        assert.deepEqual(actualAuthorFeedback(issued, partial.invokeId, [], 2).findings, [renewed], 'the author already returned the other findings');
+        repairDesign(f.root, goal.manifest.feature, 'E1；两种场景读取失败都保留原入口');
+      });
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ...untouched, knowledge_changes: [{ changes: [0], ...unrelated }] }, issued =>
+        assert.deepEqual(changes(issued).map(row => [row.source, row.change]), [['report-rules:reports', 'changed']]));
+      assertCompleted(f, goal, next);
+      assert.equal(readIndependentDesignComparison(f.root, goal.manifest)?.invokeId, partial.invokeId);
+      assert.deepEqual(started(goal), [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, DESIGN_COMPARISON_PHASE, authorPhase, DESIGN_COMPARISON_PHASE,
+        authorPhase, DESIGN_COMPARISON_PHASE]);
+    }) },
+    { name: 'a design recheck cannot call the changed original of an open finding unrelated and then compares the whole design', run: () => withDesign(async f => {
+      seedKnowledge(f.root, rule);
+      const goal = await goalSession(f);
+      const item = requirement(f, goal);
+      const valid = finding(rule);
+      let next = await goal.run();
+      next = await goal.submit(next, REQUEST_EXPECTATIONS_PHASE, { items: [item], interpretations: [] }, assertBlind);
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [], knowledge_findings: [valid] });
+      write(f.root, knowledgePath, revisedRule);
+      next = await goal.submit(next, authorPhase, { status: 'ready', details: valid.close_condition }, () => repairDesign(f.root, goal.manifest.feature, 'E2'));
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [],
+        knowledge_changes: [{ changes: [0], affects: [], affects_review: false, reason: '无关' }] });
+      const refused = readIndependentDesignComparison(f.root, goal.manifest)!;
+      assert.equal(refused.knowledgeCurrent, false);
+      assert.match(refused.findingProblems?.join('\n') ?? '', /原件已变化或停用/);
+      assert.deepEqual(refused.outdatedKnowledge, { knowledgeFindings: [valid] });
+      next = await goal.submit(next, DESIGN_COMPARISON_PHASE, { ownership: [], findings: [], knowledge_findings: [] }, issued => {
+        assert.match(issued.context.instruction ?? '', /本次请按现行知识整体对照/);
+        assert(!issued.context.instruction?.includes('变化序号'));
+      });
+      assertCompleted(f, goal, next);
+      assert.deepEqual(started(goal), [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, authorPhase, DESIGN_COMPARISON_PHASE, DESIGN_COMPARISON_PHASE]);
     }) },
     { name: 'replacing the same engineering knowledge path in a live Goal renews the comparison and hands the new signed difference to the design author', run: () => withDesign(async f => {
       seedKnowledge(f.root, rule);

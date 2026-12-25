@@ -69,7 +69,7 @@ export default async function fetchSource({
   return {
     status: 'success', materialization, material_sources: materialSources,
     ...(publicationSources.length ? { publication_sources: publicationSources } : {}),
-    remote_baseline: versionOf(remoteTicket(ticket, example)),
+    remote_baseline: versionOf(remoteTicket(ticket, example, controls)),
     ...(missingMaterials.length ? { missing_materials: missingMaterials } : {}),
   };
 }

@@ -2,14 +2,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { asRecord } from './component-blueprint-model';
-import { parseStoryReplyObject } from './story-publication-reply';
+import { parsePublicationReplyObject } from './publication-reply';
 import { realProjectPath } from './project-relative-path';
 import { stableStringify } from './evidence-bytes';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
-import type { StoryReviewAccess } from './story-review-access';
+import type { PublicationReviewAccess } from './publication-review-access';
 
-export { storyReviewProjection, publicationReviewObservationIssues } from './story-review-observations';
-export type { StoryReviewProjection, StoryReviewSubject } from './story-review-observations';
+export { publicationReviewProjection, publicationReviewObservationIssues } from './publication-review-observations';
+export type { PublicationReviewProjection, PublicationReviewSubject } from './publication-review-observations';
 
 export interface PublicationFinding {
   kind: 'counterexample' | 'missing_evidence';
@@ -63,7 +63,7 @@ export interface PublicationFeedback {
 export interface PublicationReview extends PublicationInvocationEvidence {
   scope_sha256: string;
   verdict: PublicationVerdict;
-  access?: StoryReviewAccess;
+  access?: PublicationReviewAccess;
   incomplete?: { findings: PublicationFinding[]; retried: boolean };
 }
 
@@ -73,7 +73,7 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 
 export function parsePublicationVerdict(output: string | undefined, role: 'author' | 'verifier'): PublicationVerdict | undefined {
   try {
-    const raw = parseStoryReplyObject(output);
+    const raw = parsePublicationReplyObject(output);
     if (!raw || (raw.status !== 'ready' && raw.status !== 'needs_owner' && raw.status !== 'waiting')) return undefined;
     // Only the independent reader can publish a pass or a pure evidence gap.
     if (role === 'author' && raw.status !== 'needs_owner') return undefined;

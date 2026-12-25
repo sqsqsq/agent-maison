@@ -15,8 +15,7 @@ import { loadInstanceExtensions } from '../../extension-loader';
 import { detectRepoLayout } from '../../repo-layout';
 import { ensureConsumerFrameworkTree } from '../utils/layout-test-helper';
 import { prepareDesignExtensions } from '../../scripts/utils/design-extension-preparation';
-import { DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING,
-  resolveDesignExtensionBindings, runDesignExtensionAction } from '../../scripts/utils/design-extension-action';
+import { DESIGN_SOURCE_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction, REQUEST_DELIVERY_TIMING } from '../../scripts/utils/design-extension-action';
 import { changeExtension, cleanupDeletedExtensionPlugins, prepareExtensionPlugins, withExtensionWrite, type ExtensionMutation } from '../../scripts/utils/extension-lifecycle';
 import { inspectExtensionRequest, recordExtensionManagementWrites } from '../../scripts/utils/extension-requests';
 import { acceptSessionExecution, capturePhaseBinding, issueSessionExecution, readSessionWriteWindows, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -26,6 +25,8 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
 import { isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { writeExtensionFileAtomic, type ExtensionFileChange } from '../../scripts/utils/extension-files';
+import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
+import { readExtensionQuery } from '../../scripts/utils/extension-read';
 import { capturePhaseInvocationSnapshot, invocationWriteConflicts, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
@@ -369,14 +370,14 @@ export const cases = [
     }),
   },
   {
-    name: '已选 Story 本地动作通过真实子进程运输且不继承平台凭据或授权控制',
+    name: '已选成果本地动作通过真实子进程运输且不继承平台凭据或授权控制',
     run: () => inProject(async (project, source) => {
       const manifest = path.join(source, 'manifest.yaml');
       const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
-      raw.bindings.policy = { at: STORY_PUBLICATION_REQUIREMENT_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: false };
-      raw.bindings.tool = { at: STORY_LOCAL_TOOL_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
+      raw.bindings.policy = { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'probe.mjs', enabled_by_default: false };
+      raw.bindings.tool = { at: REQUEST_DELIVERY_TIMING, purpose: 'tool', kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
       raw.bindings.fetch = { at: DESIGN_SOURCE_TIMING, kind: 'action', ref: 'probe.mjs', enabled_by_default: true };
-      raw.bindings.validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'probe.mjs' };
+      raw.bindings.validator = { at: REQUEST_DELIVERY_TIMING, purpose: 'check', kind: 'action', ref: 'probe.mjs' };
       write(manifest, YAML.stringify(raw));
       write(path.join(source, 'probe.mjs'), `export default input => ({status:'success', input,
         seesToken: Boolean(process.env.MAISON_TEST_STORY_TOKEN),
@@ -386,17 +387,17 @@ export const cases = [
       state(project, 'install', { source });
       const current = (timing: Parameters<typeof resolveDesignExtensionBindings>[1]) =>
         resolveDesignExtensionBindings(project, timing, 'ux', frameworkRoot)[0];
-      assert.equal(current(STORY_PUBLICATION_REQUIREMENT_TIMING).enabled, false);
-      assert.equal((await runDesignExtensionAction(project, current(STORY_PUBLICATION_REQUIREMENT_TIMING), {})).status, 'waiting');
-      assert.equal(current(STORY_VALIDATE_TIMING).enabled, false);
-      assert.equal((await runDesignExtensionAction(project, current(STORY_VALIDATE_TIMING), {})).status, 'waiting');
+      assert.equal(current('rule').enabled, false);
+      assert.equal((await runDesignExtensionAction(project, current('rule'), {})).status, 'waiting');
+      assert.equal(current('check').enabled, false);
+      assert.equal((await runDesignExtensionAction(project, current('check'), {})).status, 'waiting');
       state(project, 'enable', { binding: 'policy' });
       state(project, 'enable', { binding: 'validator' });
       const keys = ['MAISON_TEST_STORY_TOKEN', 'MAISON_TEST_STORY_ARCHIVE_AUTHORITY'];
       const original = keys.map(key => process.env[key]);
       try {
         for (const key of keys) process.env[key] = 'test-only-sentinel';
-        for (const timing of [STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_VALIDATE_TIMING, DESIGN_SOURCE_TIMING] as const) {
+        for (const timing of ['rule', 'tool', 'check', DESIGN_SOURCE_TIMING] as const) {
           const binding = current(timing);
           const result = await runDesignExtensionAction(project, binding, { value: timing });
           assert(result.status === 'success');
@@ -415,14 +416,221 @@ export const cases = [
     }),
   },
   {
-    name: 'Story 正式校验经 CLI 新增升级与整包启用保持关闭，显式采用及其他原选择随升级保留',
+    name: '随包必需规则首装和首次引入自动采用，宿主关闭的保持关闭并报依据与恢复入口',
+    run: () => inProject((project, source) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const rule = { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'rule.mjs', required: true, enabled_by_default: true };
+      const publish = (version: string, bindings: Record<string, unknown>) => {
+        write(manifest, YAML.stringify({ ...raw, version, bindings }));
+        return state(project, 'install', { source }).outcomes[0];
+      };
+      const selected = () => Object.fromEntries(publishedBindings(project).map(row => [row.id, row.selected]));
+      write(path.join(source, 'rule.mjs'), 'export default () => ({status:"success"});');
+      publish('1.0.0', raw.bindings);
+      const optional = { ...raw.bindings.read, at: 'project.entry@1' };
+      assert.equal(publish('1.1.0', { ...raw.bindings, rule, optional }).incompatibleBindings, undefined);
+      assert.deepEqual(selected(), { read: true, fill: true, rule: true, optional: false });
+
+      state(project, 'disable', { binding: 'rule' });
+      const kept = publish('1.2.0', { ...raw.bindings, rule, optional });
+      assert.equal(selected().rule, false);
+      assert.equal(kept.incompatibleBindings?.[0].id, 'rule');
+      assert.match(kept.incompatibleBindings![0].issue, /已由宿主关闭.*\/extension enable ux rule/);
+      const inspected = cli(project, 'inspect').inspection;
+      assert.match(JSON.stringify(inspected.findings), /extension_requirement_gap.*\/extension enable ux rule/);
+      assert.deepEqual(inspected.manifestErrors, [], '不作为每次请求都会带上的诊断');
+      assert.equal(inspected.rows.find((row: { bindingId?: string }) => row.bindingId === 'rule').purpose, 'rule');
+
+      publish('1.3.0', { ...raw.bindings, renamed: rule, optional });
+      assert.equal(selected().renamed, false, '改名不绕过宿主关闭');
+      state(project, 'enable', { binding: 'renamed' });
+      assert.doesNotMatch(JSON.stringify(cli(project, 'inspect').inspection.findings), /extension_requirement_gap/);
+      state(project, 'uninstall');
+      publish('1.3.0', { ...raw.bindings, renamed: rule });
+      assert.equal(selected().renamed, true, '首装即采用');
+    }),
+  },
+  {
+    name: '改用途不沿用旧许可，外写首装和升级都须宿主显式启用',
+    run: () => inProject((project, source) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const action = { at: REQUEST_DELIVERY_TIMING, kind: 'action', ref: 'act.mjs' };
+      const publish = (version: string, purposes: Record<string, object>) => {
+        write(manifest, YAML.stringify({ ...raw, version, bindings: { ...raw.bindings, ...purposes } }));
+        return state(project, 'install', { source }).outcomes[0];
+      };
+      const selected = (id: string) => publishedBindings(project).find(row => row.id === id)!.selected;
+      write(path.join(source, 'act.mjs'), 'export default () => ({status:"success"});');
+      const sample = YAML.parse(fs.readFileSync(path.join(frameworkRoot, 'extensions/design-story-example/manifest.yaml'), 'utf8'));
+      assert(Object.values(sample.bindings as Record<string, { purpose?: string; enabled_by_default?: boolean }>)
+        .every(row => row.purpose !== 'external_write' || row.enabled_by_default === false));
+
+      const declared = publish('1.0.0', { send: { ...action, purpose: 'external_write', enabled_by_default: true }, draw: { ...action, purpose: 'tool' } });
+      assert.equal(selected('send'), false);
+      assert.match(JSON.stringify(declared.incompatibleBindings), /须由宿主显式启用/);
+      publish('1.1.0', { send: { ...action, purpose: 'external_write' }, draw: { ...action, purpose: 'tool' } });
+      for (const binding of ['send', 'draw']) state(project, 'enable', { binding });
+      const later = { ...action, purpose: 'external_write' };
+      publish('1.2.0', { send: { ...action, purpose: 'external_write' }, draw: { ...action, purpose: 'tool' }, later });
+      assert(selected('send'), '用途未变时保留原选择');
+      assert.equal(selected('later'), false, '升级新增的外写也不自动启用');
+      const swapped = publish('1.3.0', { send: { ...action, purpose: 'external_write' }, draw: { ...action, purpose: 'external_write' }, later });
+      assert.equal(selected('draw'), false);
+      assert(selected('send'));
+      assert.match(JSON.stringify(swapped.incompatibleBindings), /draw.*用途已改为 external_write/);
+    }),
+  },
+  {
+    name: '新包缺少已采用的交付用途时替换前报具体冲突，明确停用后才可升级',
+    run: () => inProject((project, source, extensionDir) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const review = { at: REQUEST_DELIVERY_TIMING, purpose: 'review', kind: 'knowledge', ref: 'knowledge/intake.md', enabled_by_default: true };
+      write(manifest, YAML.stringify({ ...raw, bindings: { ...raw.bindings, review } }));
+      state(project, 'install', { source });
+      const before = captureInstall(project, extensionDir);
+      write(manifest, YAML.stringify({ ...raw, version: '2.0.0' }));
+      assert.throws(() => state(project, 'install', { source }), /不再提供已采用的 review（review）.*\/extension disable ux review/);
+      assert.deepEqual(captureInstall(project, extensionDir), before);
+      assert(!fs.existsSync(path.join(extensionDir, '.manifest-upgrades/ux')));
+      write(manifest, YAML.stringify({ ...raw, version: '2.0.0', bindings: { ...raw.bindings, reading: review } }));
+      assert.throws(() => state(project, 'install', { source }), /不再提供已采用的 review（review）/, '同用途换 ID 会默认关闭，不算接续');
+      assert.deepEqual(captureInstall(project, extensionDir), before);
+      write(manifest, YAML.stringify({ ...raw, version: '2.0.0' }));
+      state(project, 'disable', { binding: 'review' });
+      assert.equal(state(project, 'install', { source }).outcomes[0].state, 'enabled');
+      write(manifest, YAML.stringify({ ...raw, version: '2.1.0', bindings: { fill: raw.bindings.fill } }));
+      assert.match(JSON.stringify(state(project, 'install', { source }).outcomes[0].incompatibleBindings), /"read".*新包不再提供这个绑定/);
+    }),
+  },
+  {
+    name: '完整包的随包必需规则关闭后，基础包升级不丢规则与选择，再装完整包仍保持关闭',
+    run: () => inProject((project, source, extensionDir) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const rule = { at: REQUEST_DELIVERY_TIMING, purpose: 'rule', kind: 'action', ref: 'rule.mjs', required: true, enabled_by_default: true };
+      const pack = (version: string, bindings: object) => write(manifest, YAML.stringify({ ...raw, version, bindings: { ...raw.bindings, ...bindings } }));
+      const selected = () => publishedBindings(project).find(row => row.id === 'policy')?.selected;
+      write(path.join(source, 'rule.mjs'), 'export default () => ({status:"success"});');
+      pack('1.0.0', { policy: rule });
+      cli(project, 'install', source, 'ux');
+      cli(project, 'disable', 'ux', 'policy');
+      const before = captureInstall(project, extensionDir);
+      // 基础包没有规则，或只剩同用途的可选规则，都不是等价提供。
+      for (const bindings of [{}, { policy: { ...rule, required: false, enabled_by_default: false } }]) {
+        pack('1.1.0', bindings);
+        const attempted = runCli(project, 'install', source, 'ux');
+        assert.equal(attempted.status, 1, attempted.stdout);
+        assert.match(attempted.stderr, /不再提供随包必需规则 policy，保留当前版本和原选择.*\/extension uninstall ux/);
+        assert.deepEqual(captureInstall(project, extensionDir), before);
+        assert(!fs.existsSync(path.join(extensionDir, '.manifest-upgrades/ux')));
+      }
+      for (const version of ['1.0.0', '1.2.0']) {
+        pack(version, { policy: rule });
+        cli(project, 'install', source, 'ux');
+        assert.equal(selected(), false, version);
+      }
+    }),
+  },
+  {
+    name: '卸载保留项目知识后原位再装：索引与原件原样接回且不归插件，企业索引按声明核实，自定义目录同样适用',
+    run: () => inProject((project, source) => {
+      const configFile = path.join(project, 'framework.config.json');
+      const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      config.paths.extension_dir = 'tools/extensions';
+      write(configFile, JSON.stringify(config));
+      clearFrameworkConfigCache();
+      const root = path.join(project, 'tools/extensions');
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      raw.bindings.guide = { at: 'project.entry@1', kind: 'knowledge', ref: 'knowledge/intake.md', enabled_by_default: true,
+        indexes: [{ path: 'company/manifest.yaml' }, { path: 'project/manifest.yaml', optional: true }] };
+      write(manifest, YAML.stringify(raw));
+      write(path.join(source, 'company/manifest.yaml'), 'entries: [{path: rule.md, enabled: true}]\n');
+      write(path.join(source, 'company/rule.md'), '# company\n');
+      const indexes = () => loadInstanceExtensions(project, undefined, { frameworkRoot }).bindings.find(row => row.id === 'guide')!.indexes!
+        .map(item => [item.path, item.status, item.entries.map(entry => entry.path)]);
+      const recorded = () => Object.keys(YAML.parse(fs.readFileSync(path.join(root, 'manifest.yaml'), 'utf8')).plugins.ux.files);
+      state(project, 'install', { source });
+      assert.deepEqual(indexes(), [['company/manifest.yaml', 'ready', ['company/rule.md']], ['project/manifest.yaml', 'absent', []]]);
+      const own = { 'project/manifest.yaml': 'entries: [{path: rule.md, enabled: true}]\n', 'project/rule.md': '# project\n' };
+      for (const [file, content] of Object.entries(own)) write(path.join(root, 'ux', file), content);
+      const kept = () => Object.keys(own).map(file => fs.readFileSync(path.join(root, 'ux', file), 'utf8'));
+      state(project, 'uninstall');
+      assert.deepEqual(kept(), Object.values(own));
+      assert(!fs.existsSync(path.join(root, 'ux/company/rule.md')));
+
+      write(path.join(source, 'project/rule.md'), '# shipped\n');
+      assert.throws(() => state(project, 'install', { source }), /无本次安装归属，保留：project\/rule\.md/);
+      assert.deepEqual(kept(), Object.values(own));
+      fs.rmSync(path.join(source, 'project'), { recursive: true });
+      state(project, 'install', { source });
+      assert.deepEqual(kept(), Object.values(own));
+      assert.deepEqual(indexes(), [['company/manifest.yaml', 'ready', ['company/rule.md']], ['project/manifest.yaml', 'ready', ['project/rule.md']]]);
+      assert(recorded().includes('company/manifest.yaml') && !recorded().some(file => file.startsWith('project/')));
+      assert(!fs.existsSync(path.join(project, 'doc/extensions')));
+      fs.rmSync(path.join(root, 'ux/company/manifest.yaml'));
+      assert.deepEqual(indexes().map(item => item[1]), ['broken', 'ready']);
+    }),
+  },
+  {
+    name: 'extension 查询按安装记录报缺失与改写、按声明报依赖缺失，并定位受影响绑定；同版重装只补缺失',
+    run: () => inProject((project, source, extensionDir) => {
+      const manifest = path.join(source, 'manifest.yaml');
+      const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
+      const at = REQUEST_DELIVERY_TIMING;
+      raw.bindings.writing = { at, purpose: 'author', kind: 'knowledge', ref: 'writing.md', document: 'out/main.txt', enabled_by_default: true,
+        describe: 'lib/describe.mjs', description_inputs: ['lib/shared.mjs'] };
+      raw.bindings.audit = { at, purpose: 'check', kind: 'action', ref: 'lib/audit.mjs', validation_inputs: ['lib/shared.mjs'] };
+      write(manifest, YAML.stringify(raw));
+      for (const file of ['writing.md', 'lib/describe.mjs', 'lib/shared.mjs', 'lib/audit.mjs', 'lib/undeclared.mjs']) write(path.join(source, file), `// ${file}\n`);
+      state(project, 'install', { source });
+      type Finding = { code: string; path: string; bindings: Array<{ id: string; purpose?: string; selected: boolean; fields: string[] }> };
+      const read = () => {
+        const reply = readExtensionQuery(project, frameworkRoot, { kind: 'extension', plugin_id: 'ux' }) as unknown as
+          { status: string; data: { installations: Array<{ state: string; content: string }>; findings: Finding[] } };
+        assert.equal(reply.status, 'ok', JSON.stringify(reply));
+        const findings = reply.data.findings.filter(item => /^extension_(?:file|dependency)_/.test(item.code)).map(item =>
+          [item.code, item.path.replace('doc/extensions/ux/', ''), item.bindings.map(row => [row.id, row.purpose, row.selected, row.fields.join()].join(':'))]);
+        return { content: reply.data.installations[0]?.content, findings };
+      };
+      assert.deepEqual(read(), { content: 'verified', findings: [] });
+
+      const installed = (file: string) => path.join(extensionDir, 'ux', file);
+      const shared = ['writing:author:true:description_inputs', 'audit:check:false:validation_inputs'];
+      fs.rmSync(installed('lib/shared.mjs'));
+      fs.rmSync(installed('lib/undeclared.mjs'));
+      fs.appendFileSync(installed('writing.md'), '宿主补充\n');
+      fs.appendFileSync(installed('skills/ux/reference/stable.md'), '宿主补充\n');
+      const sorted = (value: ReturnType<typeof read>) => ({ ...value, findings: value.findings.map(row => JSON.stringify(row)).sort() });
+      assert.deepEqual(sorted(read()), { content: 'changed', findings: [
+        ['extension_file_missing', 'lib/shared.mjs', shared], ['extension_file_missing', 'lib/undeclared.mjs', []],
+        ['extension_file_modified', 'writing.md', ['writing:author:true:ref']], ['extension_file_modified', 'skills/ux/reference/stable.md', ['fill::true:ref']],
+        ['extension_dependency_missing', 'lib/shared.mjs', shared]].map(row => JSON.stringify(row)).sort() });
+
+      state(project, 'install', { source });
+      const retained = ['skills/ux/reference/stable.md', 'writing.md'];
+      assert.deepEqual(read().findings.map(row => [row[0], row[1]]).sort(), retained.map(file => ['extension_file_modified', file]), '同版重装补回缺失，不覆盖宿主改写');
+      write(manifest, YAML.stringify({ ...raw, version: '1.1.0' }));
+      state(project, 'install', { source });
+      assert.deepEqual(read().findings.map(row => row[1]).sort(), retained, '升级保留的宿主改写仍如实列出');
+
+      state(project, 'disable');
+      fs.rmSync(installed('manifest.yaml'));
+      assert(read().findings.some(row => row[0] === 'extension_file_missing' && row[1] === 'manifest.yaml'), '停用且清单丢失时仍可定位');
+    }),
+  },
+  {
+    name: '正式检查经 CLI 新增升级与整包启用保持关闭，显式采用及其他原选择随升级保留',
     run: () => inProject((project, source) => {
       const manifest = path.join(source, 'manifest.yaml');
       const raw = YAML.parse(fs.readFileSync(manifest, 'utf8'));
       cli(project, 'install', source, 'ux');
       state(project, 'disable', { binding: 'read' });
       raw.version = '1.1.0';
-      raw.bindings.validator = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
+      raw.bindings.validator = { at: REQUEST_DELIVERY_TIMING, purpose: 'check', kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
       write(manifest, YAML.stringify(raw));
       write(path.join(source, 'validate.mjs'), 'export default () => ({status:"success"});');
       write(path.join(source, 'rules/checks.md'), '# checks');
@@ -451,14 +659,14 @@ export const cases = [
       write(manifest, '# 旧宿主扩展注释\nschema_version: "1.0"\nname: wallet\nx-wallet-maintainer-note: 自有备注\n');
       write(story, '# Existing story\n');
       const manifestBefore = fs.readFileSync(manifest);
-      const storyBefore = fs.readFileSync(story);
+      const publicationBefore = fs.readFileSync(story);
       assert.match(JSON.stringify(cli(project, 'inspect').inspection.manifestErrors), /旧版扩展未加载/);
 
       const attempted = runCli(project, 'install', source, 'ux');
       assert.equal(attempted.status, 1, attempted.stderr + attempted.stdout);
       assert.match(attempted.stderr, /旧版扩展未加载/);
       assert.deepStrictEqual(fs.readFileSync(manifest), manifestBefore);
-      assert.deepStrictEqual(fs.readFileSync(story), storyBefore);
+      assert.deepStrictEqual(fs.readFileSync(story), publicationBefore);
       assert(!fs.existsSync(path.join(extensionDir, 'skills/ux')));
       assert(!fs.existsSync(path.join(extensionDir, 'knowledge')));
       assert(!fs.existsSync(path.join(project, 'AGENTS.md')));
@@ -1226,7 +1434,7 @@ export const cases = [
     }),
   },
   ...[false, true].map(handwritten => ({
-    name: handwritten ? '卸载后留下手写资料时 install 拒绝并保留原字节'
+    name: handwritten ? '卸载后留下不冲突的手写资料时原位再装，登记只含新包文件，真实冲突仍拒绝'
       : '未跟踪插件含 node_modules，卸载后首次 install 即成功',
     run: () => inProject((project, source, root) => {
       git(project, 'init', '-q');
@@ -1238,13 +1446,44 @@ export const cases = [
       assert.equal(git(project, 'ls-files', '--', 'doc/extensions/ux'), '');
       const removed = cli(project, 'uninstall', 'ux');
       assert.equal(removed.mutation.outcomes[0].state, 'uninstalled');
-      const before = captureInstall(project, root);
       if (handwritten) {
-        const attempted = runCli(project, 'install', source, 'ux');
-        assert.equal(attempted.status, 1, attempted.stderr + attempted.stdout);
-        assert.match(attempted.stderr, /保留/);
+        const refuse = (reason: RegExp) => {
+          const kept = captureInstall(project, root);
+          const attempted = runCli(project, 'install', source, 'ux');
+          assert.equal(attempted.status, 1, attempted.stderr + attempted.stdout);
+          assert.match(attempted.stderr, reason);
+          assert.deepEqual(captureInstall(project, root), kept);
+        };
+        for (const relative of ['manifest.yaml', 'knowledge/intake.md']) {
+          write(path.join(root, 'ux', relative), 'host copy\n');
+          refuse(new RegExp(`无本次安装归属，保留：${relative}`));
+          fs.rmSync(path.join(root, 'ux', relative));
+        }
+        write(path.join(root, '.manifest-upgrades/ux/manifest.yaml'), 'stage\n');
+        refuse(/未决的升级暂存/);
+        fs.rmSync(path.join(root, '.manifest-upgrades/ux'), { recursive: true });
+        const elsewhere = path.join(project, 'elsewhere');
+        write(path.join(elsewhere, 'note.md'), 'linked\n');
+        fs.symlinkSync(elsewhere, path.join(root, 'ux/linked'), process.platform === 'win32' ? 'junction' : 'dir');
+        const linked = runCli(project, 'install', source, 'ux');
+        assert.equal(linked.status, 1);
+        assert.match(linked.stderr, /跨目录链接/);
+        fs.unlinkSync(path.join(root, 'ux/linked'));
+
+        const original = fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8');
+        dynamicSource(source, '1.0.0');
+        const generated = YAML.parse(fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8')).activation.steps[0].outputs[0];
+        write(path.join(root, 'ux', generated), 'host product\n');
+        refuse(new RegExp(`无本次安装归属，保留：${generated}`));
+        fs.rmSync(path.join(root, 'ux', generated));
+        write(path.join(source, 'manifest.yaml'), original);
+
+        assert.equal(cli(project, 'install', source, 'ux').mutation.outcomes[0].state, 'enabled');
         assert.equal(fs.readFileSync(manual, 'utf8'), 'preserve handwritten data\n');
-        assert.deepEqual(captureInstall(project, root), before);
+        const { files } = YAML.parse(fs.readFileSync(path.join(root, 'manifest.yaml'), 'utf8')).plugins.ux;
+        assert(files['manifest.yaml'] && !('maintainer-notes.md' in files));
+        cli(project, 'uninstall', 'ux');
+        assert(fs.existsSync(manual));
       } else {
         assert.equal(cli(project, 'install', source, 'ux').mutation.outcomes[0].state, 'enabled');
         assert(!fs.existsSync(cache));
@@ -1449,6 +1688,11 @@ export const cases = [
       fs.cpSync(source, installed, { recursive: true });
       const installedManifest = path.join(installed, 'manifest.yaml');
       assert.equal(state(project, 'install', { source: installed }).outcomes[0].state, 'enabled');
+      fs.rmSync(path.join(installed, 'knowledge/intake.md'));
+      const { installations, findings } = inspectInstanceExtensions(project, frameworkRoot, { ability: 'ux' });
+      assert.equal(installations[0].content, 'unrecorded', '没有逐文件记录时不能报成完整');
+      assert.deepEqual(findings.filter(item => /^extension_(?:file|dependency)_/.test(item.code)).map(item => [item.code, item.bindings?.map(row => row.id)]),
+        [['extension_dependency_missing', ['read']]]);
       const modified = YAML.parse(fs.readFileSync(installedManifest, 'utf8'));
       modified.version = '1.0.1';
       delete modified.bindings.read;

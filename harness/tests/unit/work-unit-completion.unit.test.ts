@@ -14,6 +14,7 @@ import { observeChangeUnitCompletion } from '../../scripts/utils/change-unit-com
 import { deriveChangeUnitReadySet } from '../../scripts/utils/change-unit-ready-set';
 import { resolveComponentClosureInputs } from '../../scripts/utils/component-closure-inputs';
 import { evaluateComponentClosure } from '../../scripts/utils/component-closure-validator';
+import { readExtensionQuery } from '../../scripts/utils/extension-read';
 import { writeCanonicalComponentClosure } from '../../scripts/check-component-closure';
 import { assessFeature } from '../../scripts/utils/feature-assessment';
 import { independentCallFailure, initialDesignDeliveryLines, projectInitialDesignDelivery, writeInitialDesignGoalReport } from '../../scripts/utils/initial-design-delivery';
@@ -28,7 +29,7 @@ import { constructionAuthorDomains } from '../../scripts/goal-phase-runtime';
 import { namedRequestPaths } from '../../scripts/utils/request-intake';
 import { currentWorkUnitFiles, issuedToolOutputs, prepareWorkUnitSelection, requestedUnitTestWrites, runWorkUnitTool, unitTestModules, workUnitSelectionProblems, workUnitToolCurrent, workUnitToolDir, workUnitUtExecutedFiles, type WorkUnitToolObservation, type WorkUnitToolOperation } from '../../scripts/utils/work-unit-tools';
 import { extractDerivedPlanCases, parsePlannedStepsFromCell, renderRequestDevicePlan, requestDevicePlanProblems } from '../../scripts/utils/derived-hylyre-plan';
-import { authorCandidateChanged, authorChanges, authorToolTargets, captureWorkUnitCandidate, captureWorkUnitCandidateFacts, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
+import { authorCandidateChanged, authorChanges, authorToolTargets, captureWorkUnitCandidate, captureWorkUnitCandidateFacts, fixedWorkUnitToolTargets, ignoredWorkUnitProducts, readCurrentWorkUnitTools, readWorkUnitAuthorityObservations, readWorkUnitCompletion, readWorkUnitExpectations, workUnitDeviceScreenshots, workUnitKnowledgeChanges, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
 import { renderUtCaseLocations } from '../../scripts/utils/work-unit-ut-view';
 import { refreshRequirementHome, renderRequirementHome, requirementHomePath } from '../../scripts/utils/requirement-home';
 import { runWorkUnitConstruction } from '../../scripts/utils/work-unit-construction';
@@ -89,6 +90,7 @@ export function verified(unit: ReturnType<typeof run>, id: string, results: Work
   authorUnavailable?: Array<{ expectation: number; attempted: string; reason: string }>;
   nativeContext?: { adapter: string; adapterModel?: string };
   extension_verifier_knowledge?: unknown;
+  knowledgeChanges?: { signed: unknown; reply: object[] };
 }): void {
   const candidate = captureWorkUnitCandidate(unit.root, unit.feature, unit.runId);
   const expected = options?.expected ?? readWorkUnitExpectations(unit.root, unit.feature, unit.runId).expectations;
@@ -96,6 +98,7 @@ export function verified(unit: ReturnType<typeof run>, id: string, results: Work
     const at = expected.findIndex(item => item.action === result.expectation.action);
     return { ...result, expectation: options?.expectationNumbers?.[at] ?? at };
   }), ...(options?.review ? { review: options.review } : {}), ...(options?.corrections ? { corrections: options.corrections } : {}),
+    ...(options?.knowledgeChanges ? { knowledge_changes: options.knowledgeChanges.reply } : {}),
     ...(options?.selectedTools ? { tools: options.selectedTools } : {}) });
   const phase = 'work-unit-verifier';
   const requestPath = `phases/${phase}/${id}/request-e1.json`;
@@ -109,6 +112,7 @@ export function verified(unit: ReturnType<typeof run>, id: string, results: Work
       ...(options?.authorUnavailable ? { author_unavailable: options.authorUnavailable } : {}),
       ...(options?.expectationNumbers ? { expectation_numbers: options.expectationNumbers } : {}),
       ...(options && 'extension_verifier_knowledge' in options ? { extension_verifier_knowledge: options.extension_verifier_knowledge } : {}),
+      ...(options?.knowledgeChanges ? { knowledge_changes: options.knowledgeChanges.signed } : {}),
       ...(options?.openDefects ? { open_defects: options.openDefects } : {}) }] } },
   }, write_boundary: { executionRole: 'verifier' } });
   if (options?.rebuiltFrom) {
@@ -1695,6 +1699,14 @@ const cases = [{
       const combined = counterpart(parent, 'actual-combination', 'testing', 'observed the designated end-to-end interaction', true, ['src/ledger/import-check.ts']);
       verified(parent, 'verify-combination', [proven(COMBINATION, [fact(combined)])]);
       assert.deepEqual(parentResult().workUnitResults.map(item => item.status), ['satisfied', 'satisfied', 'satisfied']);
+      // The public reader reports each child's and the combination's own calls once, whichever run is named.
+      const activities = (run: typeof a) => readExtensionQuery(root, resolveProbeFrameworkRoot(root), { kind: 'activities', feature: run.feature, run_id: run.runId }) as {
+        status: string; data: { activities: Array<{ role: string; run_id: string; invoke_id: string | null }> } };
+      const reported = activities(parent);
+      assert.deepEqual(activities(a), reported);
+      assert.deepEqual(reported.data.activities.map(item => [item.role, item.run_id, item.invoke_id]).sort(), [
+        ['tool', 'child-1', 'actual-provider'], ['tool', 'child-2', 'actual-consumer'], ['tool', 'root-1', 'actual-combination'],
+        ['verify', 'child-1', 'verify-provider'], ['verify', 'child-2', 'verify-consumer'], ['verify', 'root-1', 'verify-combination']], JSON.stringify(reported));
       const realAssembly = evaluateComponentClosure(root, blueprint);
       assert.equal(realAssembly.closure.verdict, 'FAIL');
       assert(realAssembly.issues.some(issue => issue.id === 'component_closure_runtime_edge_evidence_missing'));
@@ -4604,7 +4616,7 @@ const cases0dad: Array<{ name: string; body(): void | Promise<void> }> = [{
 }, {
   name: '0dad87e7 a different error sharing an open claim\'s location or close condition is a new claim, so closing the old one cannot pass the unit',
   body() {
-    const other = (overrides: Partial<QualityDefect>): QualityDefect => ({ ...DEFECT, ...overrides });
+    const other = (overrides: Partial<Record<'location' | 'counterexample' | 'close_condition', string>>): QualityDefect => ({ ...DEFECT, ...overrides });
     const covered = { coverage: { read: ['src/index.ets'], unread: [] } };
     // 1. Same location, different behavior and close condition, reported while A is still open.
     room([EXPECTED], root => {
@@ -4665,6 +4677,9 @@ const AS_WRITTEN: WorkUnitExpectation = { source_ref: 'doc/requirement.md', init
   action: '点确认', expected_result: '展开详情', close_condition: '点确认后看见详情', source_requirements: ['点确认后展开详情'] };
 const CORRECTED: WorkUnitExpectation = { ...AS_WRITTEN, expected_result: '展开详情，保留当前筛选', close_condition: '点确认后看见详情及筛选仍生效',
   source_requirements: ['点确认后展开详情', '保留当前筛选'] };
+const SOURCE_KEPT = '保留当前筛选';
+const GAP = { kind: 'missing_evidence' as const, location: '确认后的筛选', consequence: 'correctness' as const, source_ref: 'doc/requirement.md', source_anchor: SOURCE_KEPT,
+  problem: '尚未取得确认后筛选是否仍应用的观察', evidence: [], close_condition: '确认后检查此前筛选仍应用' };
 const CORRECTION = { ...CORRECTED, expectation: 0, source_anchor: SOURCE, reason: '首版只观察详情，遗漏用户明确要求保留的筛选。' };
 
 const correctionCases = [{
@@ -4975,7 +4990,9 @@ const correctionCases = [{
         rule: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'rule.md', enabled_by_default: true },
         off: { at: 'feature.before_phase_work@1', phase: 'review', kind: 'knowledge', ref: 'off.md', enabled_by_default: false },
         other: { at: 'feature.before_phase_work@1', phase: 'testing', kind: 'knowledge', ref: 'other.md', enabled_by_default: true },
-      } }, files: { 'rule.md': '# Recovery\nFailure retains retry eligibility.\nCurrent candidate must be checked.\n',
+        entry: { at: 'project.entry@1', kind: 'knowledge', ref: 'protocol.md', indexes: [{ path: 'project/manifest.yaml' }] },
+      } }, files: { 'protocol.md': '# find\n', 'project/fact.md': 'Retry keeps the current filter.\n', 'project/closed.md': 'Closed fact.\n',
+        'project/manifest.yaml': 'entries:\n  - {path: fact.md, enabled: true}\n  - {path: closed.md, enabled: false}\n', 'rule.md': '# Recovery\nFailure retains retry eligibility.\nCurrent candidate must be checked.\n',
         'off.md': 'Disabled rule.\n', 'other.md': 'Different verifier scope.\n' } });
       const unit = run(root, 'demo-feature', 'root-1');
       const basis = readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), ['coding', 'review']);
@@ -4985,13 +5002,16 @@ const correctionCases = [{
       const invalid = `${rule}#L99`;
       const off = 'doc/extensions/recovery-guide/off.md#L1';
       const other = 'doc/extensions/recovery-guide/other.md#L1';
+      const fact = 'doc/extensions/recovery-guide/project/fact.md#Retry keeps the current filter.';
+      const closed = 'doc/extensions/recovery-guide/project/closed.md#L1';
+      const index = 'doc/extensions/recovery-guide/project/manifest.yaml#L2';
       const host = `${basis.host_manifest}#L1`;
       const plugin = 'doc/extensions/recovery-guide/manifest.yaml#L1';
       const source = 'src/index.ets#L1';
       const request = 'doc/requirement.md#L1';
       const alias = 'doc/extensions/recovery-guide/../recovery-guide/rule.md#L2';
       const signedRequest = `${path.relative(root, path.join(unit.dir, 'phases/work-unit-verifier/actual-source-and-rule/request-e1.json')).replace(/\\/g, '/')}#/context/phase`;
-      const rejected = { ...proven(EXPECTED, [source, line, quote, invalid, off, other, host, plugin, request, alias, signedRequest]),
+      const rejected = { ...proven(EXPECTED, [source, line, quote, fact, invalid, off, other, closed, index, host, plugin, request, alias, signedRequest]),
         status: 'counterexample' as const, actual: '候选未按要求恢复。' };
       assert(basis.bindings.some(item => item.enabled && item.path === rule && item.resource_sha256));
       verified(unit, 'actual-source-and-rule', [rejected], [], { extension_verifier_knowledge: basis });
@@ -5000,13 +5020,14 @@ const correctionCases = [{
       assert.equal(result.status, 'counterexample');
       assert.equal(completion.completionEligible, false);
       assert.deepEqual(result.evidence, ['phases/work-unit-verifier/actual-source-and-rule/construction-output.txt', source]);
-      assert.deepEqual(result.knowledge_evidence, [line, quote]);
+      assert.deepEqual(result.knowledge_evidence, [line, quote, fact]);
+      assert(result.actual.includes(`${index} 仅供查找已签选择及来源`));
       assert.match(result.actual, /已读回本次签发的工程知识依据（辅助）/);
       assert.match(result.actual, /rule\.md#L99 未能核实：定位与签发原件不匹配/);
       assert(result.actual.includes(`${host} 仅供查找已签选择及来源`));
       assert(result.actual.includes(`${plugin} 仅供查找已签选择及来源`));
       assert(!result.actual.includes(request));
-      for (const unregistered of [off, other, alias, signedRequest]) assert(result.actual.includes(unregistered));
+      for (const unregistered of [off, other, closed, alias, signedRequest]) assert(result.actual.includes(unregistered));
       assert(!result.actual.includes(`${line}。未在本次登记为工具观测`));
     });
   },
@@ -5080,6 +5101,47 @@ const correctionCases = [{
       assert.equal(read().workUnitResults[0].status, 'counterexample');
       assert.equal(read().completionEligible, false);
       assert.deepEqual(readWorkUnitExpectations(root, unit.feature, unit.runId).expectations, [CORRECTED]);
+    }, [], SOURCE);
+  },
+}, {
+  name: 'knowledge judged unrelated keeps an open counterexample, its correction and its cited rule; a changed cited rule cannot be waved through',
+  body() {
+    room([AS_WRITTEN], root => {
+      const binding = (ref: string) => ({ at: 'feature.before_phase_work@1', phase: 'coding', kind: 'knowledge', ref, enabled_by_default: true });
+      const plugin = putPlugin(root, 'source-guide', { declaration: { bindings: { rule: binding('rule.md'), reports: binding('reports.md') } },
+        files: { 'rule.md': 'Preserve the selection on return.\n', 'reports.md': 'Batch reports only.\n' } });
+      const rule = 'doc/extensions/source-guide/rule.md#L1';
+      write(path.join(root, 'src/index.ets'), 'export const detailsVisible = true;\nexport const retainsFilter = false;\n');
+      const unit = run(root, 'demo-feature', 'root-1');
+      const read = () => readWorkUnitCompletion(root, unit.feature, unit.runId)!;
+      const issue = (id: string, results: WorkUnitEvidenceResult[], extra: Parameters<typeof verified>[4] = {}) => verified(unit, id, results, [], { session: 'independent-source',
+        expectationNumbers: [0], extension_verifier_knowledge: readExtensionVerifierKnowledge(root, resolveProbeFrameworkRoot(root), ['coding', 'review']), ...extra });
+      const pending = () => workUnitKnowledgeChanges(readWorkUnitExpectations(root, unit.feature, unit.runId).judgments);
+      const unrelated = [{ changes: [0], affects: [], affects_review: false, reason: '现行条款只约束批量报表。' }];
+      const grounded = { ...proven(AS_WRITTEN, ['src/index.ets#L2', rule]), status: 'counterexample' as const, actual: '保留筛选逻辑被关闭', source_requirements: ['保留当前筛选'] };
+      issue('grounded-failure', [grounded], { corrections: [CORRECTION] });
+      const failure = read().workUnitResults;
+      assert.equal(failure[0].status, 'counterexample');
+      assert.deepEqual(failure[0].knowledge_evidence, [rule]);
+
+      write(path.join(plugin, 'reports.md'), 'Batch and scheduled reports only.\n');
+      const signed = pending();
+      assert.deepEqual(signed?.map(({ source, change, cited_by }) => [source, change, cited_by]), [['source-guide:reports', 'changed', undefined]]);
+      issue('reports-unrelated', [], { knowledgeChanges: { signed, reply: unrelated } });
+      assert.equal(read().knowledgeRecheckNeeded, undefined);
+      assert.deepEqual(read().workUnitResults, failure);
+      assert.equal(read().completionEligible, false);
+      assert.deepEqual(read().judgmentIssues?.['reports-unrelated'], undefined);
+      assert.deepEqual(readWorkUnitExpectations(root, unit.feature, unit.runId).expectations, [CORRECTED]);
+
+      write(path.join(plugin, 'rule.md'), 'Preserve the selection and the scroll position on return.\n');
+      assert.equal(read().knowledgeRecheckNeeded, true, 'an earlier relevance answer says nothing about a later change');
+      const cited = pending()!;
+      assert.deepEqual(cited.find(change => change.source === 'source-guide:rule')?.cited_by, [0]);
+      issue('cited-rule-waved-through', [], { knowledgeChanges: { signed: cited, reply: [{ ...unrelated[0], changes: cited.map((_change, index) => index) }] } });
+      assert.equal(read().knowledgeRecheckNeeded, true);
+      assert.equal(read().workUnitResults[0].status, 'counterexample');
+      assert.match(read().judgmentIssues?.['cited-rule-waved-through']?.join('\n') ?? '', /漏答的原承诺编号：0。.*须在 results 中重新作答/);
     }, [], SOURCE);
   },
 }, {
@@ -5596,6 +5658,88 @@ const correctionCases = [{
     assert.equal(round.calls[2].label, 'work-unit-author');
     assert.deepEqual((round.calls[2].material as { quality_feedback: unknown }).quality_feedback, [defect]);
     assert.match(round.calls[2].prompt, /确认后检查此前筛选仍应用/);
+  },
+}, {
+  name: 'an omitted source promise with only its observation missing returns to the independent side, never as a product repair',
+  async body() {
+    const files = { 'src/index.ets': 'export const detailsVisible = true;\nexport const retainsFilter = true;' };
+    const options = { promises: { items: [AS_WRITTEN], sourceText: SOURCE }, construction: { requestedTools: [] } };
+    const judged = (review: object) => JSON.stringify({ results: [{ expectation: 0, status: 'satisfied', actual: '详情可见',
+      evidence: ['src/index.ets#export const detailsVisible = true;'] }], review: { coverage: { read: ['src/index.ets'], unread: [] }, ...review } });
+    const labels = (round: Awaited<ReturnType<typeof verifierRound>>) => round.calls.map(call => call.label.replace('work-unit-', '')).join(',');
+    const offered = (call: { material?: unknown }) => (call.material as { open_defects?: QualityDefect[] }).open_defects;
+
+    const settled = await verifierRound(['{}', judged({ defects: [GAP] }), judged({ closed: [0] })], true, files, options);
+    assert.equal(labels(settled), 'author,verifier,verifier', settled.outcome.detail);
+    assert.deepEqual(offered(settled.calls[2]), [GAP], 'the same independent side receives the located requirement and what was not observed');
+    assert.equal(settled.outcome.status, 'complete', settled.outcome.detail);
+
+    const wrong = { location: '确认后的筛选', consequence: 'correctness', counterexample: '确认后，已有的筛选被清掉',
+      evidence: ['src/index.ets#export const retainsFilter = false;'], close_condition: '确认后检查此前筛选仍应用' };
+    const converted = await verifierRound(['{}', judged({ defects: [GAP] }), judged({ closed: [0], defects: [wrong] }), '{}', judged({ closed: [0, 1] })], true,
+      { 'src/index.ets': 'export const detailsVisible = true;\nexport const retainsFilter = false;' }, { ...options, authorWrites: { 2: files } });
+    assert.equal(labels(converted), 'author,verifier,verifier,author,verifier', converted.outcome.detail);
+    assert.deepEqual((converted.calls[3].material as { quality_feedback: unknown }).quality_feedback, [wrong], 'only the observed contradiction is a repair');
+    assert.deepEqual(offered(converted.calls[4])?.map(item => item.kind ?? item.counterexample), [wrong.counterexample, 'missing_evidence'],
+      'the changed candidate owes the original requirement a fresh check beside the repair');
+    assert.equal(converted.outcome.status, 'complete', converted.outcome.detail);
+
+    const unknown = await verifierRound(['{}', judged({ defects: [GAP] }), judged({ open: [0] })], true, files, options);
+    assert.match(labels(unknown), /^author,verifier,verifier,author(?:,author)*$/, 'the same gap is asked once per candidate, then the owner decides');
+    const owner = unknown.calls[3];
+    assert.deepEqual((owner.material as { quality_feedback: unknown }).quality_feedback, []);
+    assert(owner.prompt.includes(GAP.problem) && owner.prompt.includes('不因缺证改产品'), owner.prompt);
+    assert.equal(unknown.outcome.status, 'wait');
+    assert(unknown.outcome.noProgress && unknown.outcome.detail.includes(GAP.close_condition), unknown.outcome.detail);
+
+    const artifact = { ...GAP, author_action: true };
+    const made = await verifierRound(['{}', judged({ defects: [artifact] }), '{}'], true, files, options);
+    assert.equal(made.calls[2].label, 'work-unit-author', 'a viewable artifact has to be made by the side that may write');
+    assert.deepEqual((made.calls[2].material as { quality_feedback: unknown }).quality_feedback, [artifact]);
+    const reclassified = await verifierRound(['{}', judged({ defects: [GAP] }), judged({ defects: [artifact] }), '{}'], true, files, options);
+    assert.match(labels(reclassified), /^author,verifier,verifier,author/);
+    assert.deepEqual((reclassified.calls[3].material as { quality_feedback: unknown }).quality_feedback, [artifact], 'the independent side looked and found an artifact is needed first');
+
+    const misplaced = { ...GAP, source_anchor: '原文没有的一句' };
+    const returned = await verifierRound(['{}', judged({ defects: [misplaced], suggestions: ['可抽常量'] }), judged({ defects: [GAP] }), judged({ closed: [0] })],
+      true, files, options);
+    assert.equal(labels(returned), 'author,verifier,verifier,verifier', returned.outcome.detail);
+    assert.match(returned.calls[2].prompt, /找不到锚点 "原文没有的一句"/);
+    assert.equal(returned.outcome.status, 'complete', returned.outcome.detail);
+  },
+}, {
+  name: 'an unnumbered evidence gap blocks completion until closed, is owed again on a changed candidate, and never revives a closed counterexample',
+  body() {
+    room([AS_WRITTEN], root => {
+      const unit = run(root, 'demo-feature', 'root-1');
+      const promised = () => proven(AS_WRITTEN, [fact(counterpart(unit, `device-${unit.tools.size}`, 'testing', '详情可见'))]);
+      const read = () => readWorkUnitCompletion(root, unit.feature)!;
+      const coverage = { read: ['src/index.ets'], unread: [{ path: 'src/other.ets', reason: '不可读' }] };
+      const first = promised();
+      verified(unit, 'gap', [first], ['testing'], { review: { coverage, defects: [GAP, { ...GAP, kind: undefined }, DEFECT,
+        { ...GAP, source_ref: 'doc/absent.md' }, { ...GAP, close_condition: '' }], suggestions: ['可抽常量'] } });
+      assert.deepEqual(read().qualityDefects, [GAP, DEFECT], 'an unread file, a suggestion or an unlocatable declaration opens nothing');
+      assert.deepEqual(read().judgmentIssues?.gap?.length, 2, JSON.stringify(read().judgmentIssues));
+      assert(read().judgmentIssues!.gap.some(item => item.includes('doc/absent.md')) && read().judgmentIssues!.gap.some(item => item.includes('close_condition')));
+      assert.equal(read().verificationComplete, false);
+      assert.deepEqual(read().completionBlocking.map(item => [item.id, item.action]), [['required_check_conclusion', 'verify'], ['open_finding', 'repair']]);
+      assert(read().completionBlocking[0].detail.includes(SOURCE_KEPT) && read().completionBlocking[0].detail.includes(GAP.problem));
+
+      verified(unit, 'closed', [first], ['testing'], { openDefects: [GAP, DEFECT], review: { coverage, closed: [0, 1] } });
+      assert.equal(read().completionEligible, true, read().reasons.join('\n'));
+
+      write(path.join(root, 'src/index.ets'), 'export const target = "NextPage";\n');
+      const owed = read().qualityDefects!;
+      assert.deepEqual(owed.map(item => ({ ...item, evidence: [] })), [GAP], 'the requirement is owed again; the closed counterexample is not');
+      assert(owed[0].evidence.some(item => item.endsWith('/closed/construction-output.txt')), 'the earlier closing judgment stays available');
+      const second = promised();
+      verified(unit, 'still-owed', [second], ['testing'], { openDefects: owed, review: { coverage, open: [0] } });
+      assert.equal(read().qualityDefects!.length, 1);
+      assert.equal(read().completionEligible, false);
+      verified(unit, 'next-candidate', [second], ['testing'], { openDefects: owed, review: { coverage, closed: [0] } });
+      assert.deepEqual(read().qualityDefects, []);
+      assert.equal(read().completionEligible, true, read().reasons.join('\n'));
+    }, [], SOURCE);
   },
 }, {
   name: 'an author unable to supply one observation leaves the repairable half of a compound criterion with the author',

@@ -9,13 +9,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inflateSync } from 'node:zlib';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { validateRequirementSourceMaterialization } from '../../scripts/utils/blueprint-host-seams';
-import { DESIGN_PUBLICATION_TIMING, DESIGN_SOURCE_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_REVIEW_TIMING, STORY_VALIDATE_TIMING,
-  resolveDesignExtensionBindings, runDesignExtensionAction, storyValidationInputs } from '../../scripts/utils/design-extension-action';
+import { DESIGN_SOURCE_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction, extensionActionInputs, REQUEST_DELIVERY_TIMING } from '../../scripts/utils/design-extension-action';
 import { stableStringify } from '../../scripts/utils/evidence-bytes';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { runUnitCasesAsync } from '../utils/unit-cases';
-import { putPlugin } from './extension-test-fixture';
+import { enableArchive, putPlugin } from './extension-test-fixture';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const pluginId = 'design-story-example';
@@ -31,34 +30,35 @@ function archiveTransport(root: string, payload: object, recoverOnly = false, ou
 }
 
 function publicationBindings(root: string) {
-  const bindings = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId);
+  enableArchive(root, frameworkRoot);
+  const bindings = [...resolveDesignExtensionBindings(root, 'author', pluginId), ...resolveDesignExtensionBindings(root, 'external_write', pluginId)];
   const archive = bindings.find(binding => binding.id === 'archive-story')!;
   const writing = bindings.find(binding => binding.id === 'story-writing')!;
   assert.equal(archive.document, undefined);
   assert.equal(writing.document, 'AR/story.md');
-  return { archive, storyPath: 'doc/feature/' + writing.document };
+  return { archive, publicationPath: 'doc/feature/' + writing.document };
 }
 
 function installFigures(root: string) {
   const options = { projectRoot: root, frameworkRoot, ability: pluginId };
   withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
-  const initial = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId);
+  const initial = [...resolveDesignExtensionBindings(root, 'author', pluginId), ...resolveDesignExtensionBindings(root, 'external_write', pluginId)];
   assert.equal(initial.find(binding => binding.id === 'story-writing')?.enabled, true);
   assert.equal(initial.find(binding => binding.id === 'story-writing-figures')?.enabled, false);
-  assert.equal(resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId)[0]?.enabled, false);
+  assert.equal(resolveDesignExtensionBindings(root, 'tool', pluginId)[0]?.enabled, false);
   for (const [action, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', 'story-render']] as const) {
     withExtensionWrite(root, frameworkRoot, () => changeExtension(action, { ...options, binding }));
   }
-  const writing = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId).find(binding => binding.id === 'story-writing-figures')!;
+  const writing = resolveDesignExtensionBindings(root, 'author', pluginId).find(binding => binding.id === 'story-writing-figures')!;
   assert(writing.enabled);
   assert.equal(writing.document, 'AR/story.md');
   assert.deepEqual(writing.writePaths?.filter(item => item.delivery === 'archive').map(item => [item.path, item.remote_name]), [
-    ['AR/figures/payment.svg', 'payment.svg'], ['AR/figures/exception.svg', 'exception.svg'],
+    ['AR/figures/payment.svg', 'payment.svg'], ['AR/figures/exception.svg', 'exception.svg'], ['AR/attachments', undefined],
   ]);
   assert.deepEqual(writing.writePaths?.filter(item => item.editor_source_required).map(item => item.path), [
     'AR/figures/payment.svg', 'AR/figures/exception.svg', 'AR/figures/state.svg',
   ]);
-  return resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId)[0];
+  return resolveDesignExtensionBindings(root, 'tool', pluginId)[0];
 }
 
 function graphPaths(outputRoot: string, name: string) {
@@ -156,21 +156,23 @@ async function waitForFile(root: string, file: string) {
 const cases = [
   { name: '取材与归档时点只消费自己的包内资源且保留原设计作者动作', run: () => inHost(root => {
     const sourceAction = { at: DESIGN_SOURCE_TIMING, kind: 'action', ref: 'fetch.mjs' };
-    const publishAction = { at: DESIGN_PUBLICATION_TIMING, kind: 'action', ref: 'archive.mjs' };
-    const writing = { at: DESIGN_PUBLICATION_TIMING, kind: 'knowledge', ref: 'write.md', document: 'AR/story.md' };
+    const publishAction = { at: REQUEST_DELIVERY_TIMING, purpose: 'external_write', kind: 'action', ref: 'archive.mjs' };
+    const writing = { at: REQUEST_DELIVERY_TIMING, purpose: 'author', kind: 'knowledge', ref: 'write.md', document: 'AR/story.md' };
     putPlugin(root, 'sample', { declaration: { bindings: {
       fetch: sourceAction, publish: publishAction, guide: writing,
       wrong_resource: { ...sourceAction, ref: 'tool' },
       wrong_timing: { ...sourceAction, document: 'AR/story.md' },
-      wrong_path: { ...writing, document: '../requirement.md' },
-      wrong_archive: { ...publishAction, document: 'AR/story.md' },
-      wrong_knowledge: { ...writing, ref: 'fetch.mjs' },
       escape: { ...sourceAction, ref: '../another/fetch.mjs' },
       override: sourceAction,
       old_design: { at: 'component-design.before_discovery@1', kind: 'action', ref: 'old' },
     }, provides: { skills: { old: 'skills/old/SKILL.md' } } },
     selection: { binding_overrides: { override: { at: 'harness.pre_phase@1', phase: 'spec' } } },
     files: { 'fetch.mjs': returnScript, 'archive.mjs': returnScript, 'write.md': '# guide', 'skills/old/SKILL.md': '# old' } });
+    putPlugin(root, 'wrong', { declaration: { bindings: {
+      wrong_path: { ...writing, document: '../requirement.md' },
+      wrong_archive: { ...publishAction, document: 'AR/story.md' },
+      wrong_knowledge: { ...writing, ref: 'fetch.mjs' },
+    } }, files: { 'fetch.mjs': returnScript, 'archive.mjs': returnScript, 'write.md': '# guide' } });
 
     const rows = loadInstanceExtensions(root).bindings;
     assert.deepEqual(rows.filter(row => row.enabled).map(row => [row.id, row.resource, row.document]), [
@@ -188,8 +190,8 @@ const cases = [
     const options = { projectRoot: root, frameworkRoot, ability: pluginId };
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
     assert(loadInstanceExtensions(root).manualSkills.some(skill => skill.skillId === 'story'));
-    const binding = () => resolveDesignExtensionBindings(root, STORY_PUBLICATION_REQUIREMENT_TIMING, pluginId)[0];
-    const review = () => resolveDesignExtensionBindings(root, STORY_REVIEW_TIMING, pluginId)[0];
+    const binding = () => resolveDesignExtensionBindings(root, 'rule', pluginId)[0];
+    const review = () => resolveDesignExtensionBindings(root, 'review', pluginId)[0];
     const input = { project_root: root, request_file: 'doc/request.json', subject_id: 'issue-206', scale: 'small',
       intent: { publication: 'unspecified' }, user_messages: [{ id: 'u1', text: '修复本地 ISSUE-206' }],
       source_refs: [], material_sources: [] };
@@ -237,8 +239,7 @@ const cases = [
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-review' }));
     assert.equal(review().enabled, true);
     assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
-    withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'archive-story' }));
-    const bindings = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId);
+    const bindings = [...resolveDesignExtensionBindings(root, 'author', pluginId), ...resolveDesignExtensionBindings(root, 'external_write', pluginId)];
     assert.equal(bindings.find(item => item.id === 'archive-story')?.enabled, false);
     assert.equal(bindings.find(item => item.id === 'story-writing')?.enabled, true);
     assert.equal(bindings.find(item => item.id === 'story-writing')?.document, 'AR/story.md');
@@ -247,7 +248,7 @@ const cases = [
   }) },
   { name: '官方审读知识区分业务反例、缺证与同版通过，真实接口原件的取得与缺失可复现', run: () => inHost(async root => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
-    const [review] = resolveDesignExtensionBindings(root, STORY_REVIEW_TIMING, pluginId);
+    const [review] = resolveDesignExtensionBindings(root, 'review', pluginId);
     const examples = (file: string) => [...fs.readFileSync(file, 'utf8').matchAll(/^```json\n([\s\S]*?)\n```$/gm)]
       .map(match => JSON.parse(match[1]));
     const [counterexample, missing, pass, mermaidPass, figuresPass] = examples(review.absPath!);
@@ -304,8 +305,8 @@ const cases = [
   { name: '官方正式编号检查显式采用，漏号末稿被发现，作者试查共用真实逻辑而图义仍须独审', run: () => inHost(async root => {
     const render = installFigures(root);
     const options = { projectRoot: root, frameworkRoot, ability: pluginId };
-    const formal = () => resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, pluginId)[0];
-    const trial = () => resolveDesignExtensionBindings(root, STORY_LOCAL_TOOL_TIMING, pluginId).find(item => item.id === 'story-acceptance-check')!;
+    const formal = () => resolveDesignExtensionBindings(root, 'check', pluginId)[0];
+    const trial = () => resolveDesignExtensionBindings(root, 'tool', pluginId).find(item => item.id === 'story-acceptance-check')!;
     assert.equal(formal().id, 'story-validation');
     assert.equal(formal().enabled, false);
     assert.equal(trial().enabled, false);
@@ -317,10 +318,11 @@ const cases = [
     const binding = formal();
     const selfCheck = trial();
     assert(binding.enabled && selfCheck.enabled);
-    const validationInputs = storyValidationInputs(root, binding);
+    const validationInputs = extensionActionInputs(root, binding);
     const rulePath = 'doc/extensions/design-story-example/rules/checks.md';
     assert.deepEqual(validationInputs.map(item => item.path).sort(), [rulePath,
-      'doc/extensions/design-story-example/scripts/check-acceptance-coverage.mjs', 'doc/extensions/design-story-example/scripts/simulator.mjs'].sort());
+      'doc/extensions/design-story-example/scripts/check-acceptance-coverage.mjs', 'doc/extensions/design-story-example/scripts/story-content.mjs',
+      'doc/extensions/design-story-example/scripts/simulator.mjs'].sort());
     const identity = (file: string) => ({ path: file, sha256: hash(fs.readFileSync(path.join(root, file))) });
     assert(validationInputs.every(item => identity(item.path).sha256 === item.sha256));
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
@@ -345,7 +347,7 @@ const cases = [
     write(root, document, body);
     const scratch = `${outputRoot}/scratch`;
     const report = `${scratch}/acceptance-check.json`;
-    const selfInput = { project_root: root, request_file: requestFile, document, output_root: outputRoot,
+    const selfInput = { project_root: root, request_file: requestFile, document, output_root: outputRoot, acceptance: { kind: 'bound', ids },
       scratch_dir: scratch, input: [requestFile, document], output: [report] };
     const self = await runDesignExtensionAction(root, selfCheck, selfInput);
     assert(self.status === 'success', JSON.stringify(self));
@@ -357,6 +359,7 @@ const cases = [
     assert.equal(checked.document_sha256, hash(body));
     assert.deepEqual(checked.checked, ['acceptance-number-coverage']);
     assert.equal((await runDesignExtensionAction(root, selfCheck, { ...selfInput, output: [requestFile] })).reason, 'demo_self_check_unavailable');
+    assert.equal((await runDesignExtensionAction(root, selfCheck, { ...selfInput, acceptance: { kind: 'from_sources', ids: [] } })).reason, 'demo_self_check_unavailable');
 
     const payload = () => ({ project_root: root, plugin_id: pluginId, request_file: requestFile,
       basis: { kind: 'compact', sha256: hash('short design') }, rule_refs: [], validation_inputs: validationInputs,
@@ -366,7 +369,7 @@ const cases = [
       view_paths: finalFiles.map(item => identity(item.png)) });
     const signed = () => { const value = payload(); return { ...value, scope_sha256: hash(stableStringify(value)) }; };
     const invoke = (input: ReturnType<typeof signed>) => runDesignExtensionAction(root, binding, input, {
-      expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedValidationInputs: validationInputs,
+      expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedInputs: validationInputs,
     });
     const previous = signed();
     // The writer had genuinely checked the document before dropping an actual
@@ -432,6 +435,9 @@ const cases = [
       assert.deepEqual(signed(), input, 'formal checker must not alter a linked draft');
     }
     write(root, document, corrected);
+    // The plain command asks the host's public read entry; extension-read covers that entry with real requests.
+    write(root, 'framework/harness/extension-read.cjs', `exports.read = (_root, query) => query.kind === 'delivery' && query.request_file === ${JSON.stringify(requestFile)}
+  ? { status: 'ok', data: { basis: { kind: 'compact', acceptance_ids: ${JSON.stringify(ids)} } } } : { status: 'missing', reason: 'absent' };`);
     const directReport = `${scratch}/direct-check.json`;
     const direct = JSON.parse(execFileSync(process.execPath, [selfCheck.absPath!, '--request-file', requestFile, '--document', document,
       '--scratch-dir', scratch, '--output', directReport], { cwd: root, encoding: 'utf8' }));
@@ -443,15 +449,15 @@ const cases = [
     const options = { projectRoot: root, frameworkRoot, ability: pluginId };
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-validation' }));
-    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, pluginId);
-    const validationInputs = storyValidationInputs(root, binding);
+    const [binding] = resolveDesignExtensionBindings(root, 'check', pluginId);
+    const validationInputs = extensionActionInputs(root, binding);
     const rulePath = 'doc/extensions/design-story-example/rules/checks.md';
     const identity = (file: string) => ({ path: file, sha256: hash(fs.readFileSync(path.join(root, file))) });
     const requestFile = 'doc/request.json', document = 'doc/feature/AR/story.md';
     const call = (value: object) => runDesignExtensionAction(root, binding, { project_root: root, plugin_id: pluginId, request_file: requestFile,
       validation_inputs: validationInputs, rule_refs: [], resources: [], editor_sources: [], sources: [], ...value,
       document: identity(document), scope_sha256: hash(stableStringify([value, identity(document)])) },
-    { expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedValidationInputs: validationInputs });
+    { expectedSha256: hash(fs.readFileSync(binding.absPath!)), expectedInputs: validationInputs });
     write(root, requestFile, JSON.stringify({ intake_context: { policy: { selected: 'trivial' } } }));
     write(root, document, '# 微型说明\n现有提示修正一字。\n');
     const micro = await call({ basis: { kind: 'trivial', sha256: hash('micro facts') }, acceptance: { kind: 'none', ids: [] } });
@@ -478,6 +484,8 @@ const cases = [
     assert(actual.scope_reason.includes(original) && actual.evidence_refs.includes(original));
     assert.deepEqual(actual.findings.map(finding => finding.problem), ['末版正文缺正式 AC-DEMO-42-CLEANUP']);
     write(root, document, firstThree + 'AC-DEMO-42-CLEANUP\n');
+    const received = await call({ ...sourceInput, basis: { kind: 'sources', sha256: hash('accepted originals') } });
+    assert.equal((received as { validation?: { status: string } }).validation?.status, 'pass', '没有正式设计的核收同样按来源原件核对：' + JSON.stringify(received));
     const full = await call(sourceInput);
     assert(full.status === 'success', JSON.stringify(full));
     assert.equal((full.validation as { status: string }).status, 'pass');
@@ -491,7 +499,7 @@ const cases = [
   { name: '显式 DEMO-43 成文原件取材保留工程身份、真实 Word 同路径换版及未映射原件零外写', run: () => inHost(async root => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
-    const { archive, storyPath } = publicationBindings(root);
+    const { archive, publicationPath } = publicationBindings(root);
     const input = { project_root: root, plugin_id: pluginId, locator: 'DEMO-43', request_ref: 'doc/request.json',
       blueprint_id: 'payment-recovery', component_id: 'payment-recovery', material_dir: 'doc/source/default' };
     const simulator = 'doc/design-story-example-simulator';
@@ -570,11 +578,11 @@ const cases = [
     assert(read(firstDir, originals[0]).equals(firstWord), 'new batch must not replace earlier original');
 
     const originalPaths = second.publication_sources as string[];
-    const references = originalPaths.map(file => path.posix.relative(path.posix.dirname(storyPath), file));
+    const references = originalPaths.map(file => path.posix.relative(path.posix.dirname(publicationPath), file));
     const story = `# 本地业务稿\n[Word 原件](${references[0]})\n[成文参考图](${references[1]})\n`;
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     const payload = { locator: input.locator, subject_id: input.blueprint_id, request_file: input.request_ref,
-      basis: { kind: 'trivial', sha256: hash(read(secondDir, 'original-requirement.md')) }, document: { path: storyPath, sha256: hash(story) },
+      basis: { kind: 'trivial', sha256: hash(read(secondDir, 'original-requirement.md')) }, document: { path: publicationPath, sha256: hash(story) },
       attachments: [], baseline: second.remote_baseline };
     const delivery = archiveTransport(root, payload);
     const blocked = await runDesignExtensionAction(root, archive, delivery);
@@ -591,7 +599,7 @@ const cases = [
     const options = { projectRoot: root, frameworkRoot };
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { ...options, source }));
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
-    const { archive, storyPath } = publicationBindings(root);
+    const { archive, publicationPath } = publicationBindings(root);
     const materialDir = 'doc/source';
     const acquisition = { project_root: root, plugin_id: pluginId, locator: 'DEMO-42', request_ref: 'doc/request.json',
       blueprint_id: 'wallet-entry', component_id: 'wallet-entry', material_dir: materialDir };
@@ -625,12 +633,12 @@ const cases = [
     assert(!fs.existsSync(path.join(root, ticket)));
 
     const story = '# 业务归档成稿\n';
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     write(root, simulator + '/controls.json', '{"disconnect_after_write":true}');
     const payload = {
       locator: acquisition.locator, subject_id: acquisition.blueprint_id, request_file: acquisition.request_ref,
       basis: { kind: 'full', sha256: hash('basis'), design: { revision: 1, sha256: hash('blueprint'), review_sha256: hash('review') } },
-      document: { path: storyPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline,
+      document: { path: publicationPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline,
     };
     const delivery = archiveTransport(root, payload);
     const first = await runDesignExtensionAction(root, archive, delivery);
@@ -639,9 +647,9 @@ const cases = [
     assert.equal(readJson(root, ticket).write_count, 1);
     assert.equal(fs.readdirSync(path.join(root, simulator, 'backups')).length, 1);
 
-    fs.unlinkSync(path.join(root, storyPath));
+    fs.unlinkSync(path.join(root, publicationPath));
     write(root, simulator + '/controls.json', '{"write_credential":false}');
-    const reordered = { baseline: payload.baseline, attachments: [], document: { sha256: hash(story), path: storyPath },
+    const reordered = { baseline: payload.baseline, attachments: [], document: { sha256: hash(story), path: publicationPath },
       basis: { design: { review_sha256: hash('review'), sha256: hash('blueprint'), revision: 1 }, sha256: hash('basis'), kind: 'full' },
       request_file: payload.request_file, subject_id: payload.subject_id, locator: payload.locator };
     const recovery = archiveTransport(root, reordered, true);
@@ -707,7 +715,7 @@ const cases = [
   { name: '微型无蓝图归档子进程写后强退保留读回，活 owner 未被移除且恢复不复写', run: () => inHost(async root => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
-    const { archive, storyPath } = publicationBindings(root);
+    const { archive, publicationPath } = publicationBindings(root);
     const acquisition = { project_root: root, plugin_id: pluginId, locator: 'DEMO-8', request_ref: 'doc/request.json',
       blueprint_id: 'payment-copy', component_id: 'payment-copy', material_dir: 'doc/source' };
     const fetched = await runDesignExtensionAction(root, fetch, acquisition);
@@ -719,12 +727,12 @@ const cases = [
     const simulator = 'doc/design-story-example-simulator';
     const ticket = simulator + '/DEMO-8.json';
     const story = '# 本次归档\n';
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     write(root, simulator + '/controls.json', '{"archive_readback_delay_ms":12000}');
     const payload = {
       locator: acquisition.locator, subject_id: acquisition.blueprint_id, request_file: acquisition.request_ref,
       basis: { kind: 'trivial', sha256: hash(original) },
-      document: { path: storyPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline,
+      document: { path: publicationPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline,
     };
     const delivery = archiveTransport(root, payload);
     const cancel = new AbortController();
@@ -745,7 +753,7 @@ const cases = [
     assert.equal(claims().length, 1, 'the forced process exit bypassed its release handler');
     assert(!fs.existsSync(path.join(root, delivery.receipt_path)));
     assert.equal(readJson(root, ticket).write_count, 1);
-    fs.unlinkSync(path.join(root, storyPath));
+    fs.unlinkSync(path.join(root, publicationPath));
     const recovered = await runDesignExtensionAction(root, archive, { ...delivery, recover_only: true });
     assert.deepEqual(recovered, { status: 'success', receipt: delivery.receipt_path });
     assert.equal(readJson(root, ticket).write_count, 1);
@@ -757,7 +765,7 @@ const cases = [
   { name: '纯正文归档的基线及读回核实际附件集合，冲突不覆盖且保留远端既有附件', run: () => inHost(async root => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
-    const { archive, storyPath } = publicationBindings(root);
+    const { archive, publicationPath } = publicationBindings(root);
     const ticket = 'doc/design-story-example-simulator/DEMO-7.json';
     const body = '既有平台正文';
     const remoteAttachments = [
@@ -773,11 +781,11 @@ const cases = [
     assert(fetched.status === 'success');
     assert.deepEqual(fetched.remote_baseline, { revision: 'v2', sha256: collectionHash(hash(body), identities) });
     const story = '# 新版本正文\n';
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     const payload = { locator: acquisition.locator, subject_id: acquisition.blueprint_id, request_file: acquisition.request_ref,
       basis: { kind: 'compact', sha256: hash('basis'), design: { revision: 1, sha256: hash('blueprint'), review_sha256: hash('review') },
         acceptance_ids: ['AC-DEMO-7-EMPTY'] },
-      document: { path: storyPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline };
+      document: { path: publicationPath, sha256: hash(story) }, attachments: [], baseline: fetched.remote_baseline };
     const delivery = archiveTransport(root, payload);
     const badId = await runDesignExtensionAction(root, archive, { ...delivery, operation_id: '0'.repeat(64) });
     assert.equal(badId.reason, 'demo_operation_mismatch');
@@ -878,7 +886,8 @@ const cases = [
   { name: '三图两传以实际字节读回与引用为准，断连换稿先恢复旧操作再归档新版', run: () => inHost(async root => {
     const render = installFigures(root);
     const [fetch] = resolveDesignExtensionBindings(root, DESIGN_SOURCE_TIMING, pluginId);
-    const archive = resolveDesignExtensionBindings(root, DESIGN_PUBLICATION_TIMING, pluginId).find(binding => binding.id === 'archive-story')!;
+    enableArchive(root, frameworkRoot);
+    const archive = resolveDesignExtensionBindings(root, 'external_write', pluginId).find(binding => binding.id === 'archive-story')!;
     const outputRoot = 'doc/features/payment-recovery';
     const simulator = 'doc/design-story-example-simulator';
     const ticket = `${simulator}/DEMO-43.json`;
@@ -908,30 +917,30 @@ const cases = [
     const exception = await produce('exception', ['TIMEOUT', 'LOOK UP ORIGINAL', 'RECOVER']);
     const state = await produce('state', ['PAID', 'PENDING', 'COMPLETE']);
     const originalStateHash = hash(fs.readFileSync(path.join(root, state.svg)));
-    const storyPath = `${outputRoot}/AR/story.md`;
+    const publicationPath = `${outputRoot}/AR/story.md`;
     const story = '# 支付恢复\n![付款图](figures/payment.svg)\n![异常图](figures/exception.svg)\n[查看付款图](figures/payment.svg)\n'
       + '[参考资料](https://example.invalid/docs) [返回本节](#支付恢复) [联系](mailto:qa@example.invalid)\n本地另附状态图。\n';
     const remoteBody = (body: string) => body.replace(/figures\/payment\.svg/g, 'attachments/payment.svg')
       .replace(/figures\/exception\.svg/g, 'attachments/exception.svg');
     const attachment = (name: string, file: string) => ({ path: file, remote_name: name, sha256: hash(fs.readFileSync(path.join(root, file))) });
     const attachments = () => [attachment('exception.svg', exception.svg), attachment('payment.svg', payment.svg)];
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     const payload = { locator: acquisition.locator, subject_id: acquisition.blueprint_id, request_file: acquisition.request_ref,
-      basis: { kind: 'trivial', sha256: hash(original) }, document: { path: storyPath, sha256: hash(story) },
+      basis: { kind: 'trivial', sha256: hash(original) }, document: { path: publicationPath, sha256: hash(story) },
       attachments: attachments(), baseline: fetched.remote_baseline };
     const transport = archiveTransport(root, payload, false, outputRoot);
 
     const duplicate = { ...payload, attachments: [payload.attachments[0], { ...payload.attachments[1], remote_name: 'exception.svg' }] };
     assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, duplicate, false, outputRoot))).reason, 'demo_payload_invalid');
     for (const reference of ['![本地图](figures/state.svg)', '[查看状态图](figures/state.svg)']) {
-      const brokenStory = story + reference + '\n';
-      write(root, storyPath, brokenStory);
-      const broken = { ...payload, document: { path: storyPath, sha256: hash(brokenStory) } };
+      const brokenPublication = story + reference + '\n';
+      write(root, publicationPath, brokenPublication);
+      const broken = { ...payload, document: { path: publicationPath, sha256: hash(brokenPublication) } };
       assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, broken, false, outputRoot))).reason, 'demo_reference_unavailable');
       assert.deepEqual(readJson(root, ticket), existing);
       assert(!fs.existsSync(path.join(root, transport.receipt_path)));
     }
-    write(root, storyPath, story);
+    write(root, publicationPath, story);
     const originalPayment = fs.readFileSync(path.join(root, payment.svg));
     write(root, payment.svg, '实际字节不是可查看的 SVG');
     const unreadable = { ...payload, attachments: attachments() };
@@ -952,8 +961,8 @@ const cases = [
     assert(Buffer.from(written.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg').content_base64, 'base64').equals(originalPayment));
     assert.deepEqual(written.attachments.find((item: { remote_name: string }) => item.remote_name === 'legacy.svg'), legacy);
 
-    const revisedStory = story + '核实原交易号后补写。\n';
-    write(root, storyPath, revisedStory);
+    const revisedPublication = story + '核实原交易号后补写。\n';
+    write(root, publicationPath, revisedPublication);
     await produce('payment', ['PAID', 'LOOK UP ORIGINAL', 'DONE']);
     await produce('state', ['PAID', 'LOCAL ONLY', 'DONE']);
     assert.notEqual(hash(fs.readFileSync(path.join(root, state.svg))), originalStateHash);
@@ -970,7 +979,7 @@ const cases = [
       document: { sha256: hash(remoteBody(story)) }, attachments: oldIdentities, reference_evidence: firstEvidence });
     assert.deepEqual(readJson(root, ticket), written);
 
-    const newPayload = { ...payload, document: { path: storyPath, sha256: hash(revisedStory) }, attachments: attachments() };
+    const newPayload = { ...payload, document: { path: publicationPath, sha256: hash(revisedPublication) }, attachments: attachments() };
     assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, newPayload, true, outputRoot))).reason, 'not_written');
     assert.equal((await runDesignExtensionAction(root, archive, archiveTransport(root, newPayload, false, outputRoot))).reason, 'demo_write_credential_missing');
     assert.deepEqual(readJson(root, ticket), written);
@@ -983,7 +992,7 @@ const cases = [
     const secondReceipt = readJson(root, newDelivery.receipt_path);
     const secondRemote = readJson(root, ticket);
     assert.equal(secondRemote.write_count, 2);
-    assert.equal(secondRemote.body, remoteBody(revisedStory));
+    assert.equal(secondRemote.body, remoteBody(revisedPublication));
     assert.equal(secondReceipt.expected_document_sha256, hash(secondRemote.body));
     assert.deepEqual(readJson(root, firstEvidence), written, 'a newer archive must preserve the old actual readback evidence');
     assert.deepEqual(readJson(root, secondReceipt.readback.reference_evidence), secondRemote);
@@ -1065,34 +1074,34 @@ const cases = [
       'export default input => ({ status: "success", scope_sha256: input.scope_sha256,',
       '  observed: readFileSync(join(input.project_root, input.validation_inputs[0].path), "utf8") });',
     ].join('\n');
-    const checker = { at: STORY_VALIDATE_TIMING, kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
+    const checker = { at: REQUEST_DELIVERY_TIMING, purpose: 'check', kind: 'action', ref: 'validate.mjs', validation_inputs: ['rules/checks.md'], enabled_by_default: false };
     const pack = putPlugin(root, 'sample', { declaration: { bindings: { validator: checker } },
       selection: { bindings: { validator: true } }, files: { 'validate.mjs': script, 'rules/checks.md': '# ready' } });
-    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'sample');
-    const dependencies = storyValidationInputs(root, binding);
+    const [binding] = resolveDesignExtensionBindings(root, 'check', 'sample');
+    const dependencies = extensionActionInputs(root, binding);
     assert.deepEqual(dependencies, [{ path: 'doc/extensions/sample/rules/checks.md', sha256: hash('# ready') }]);
     const input = { project_root: root, scope_sha256: hash('scope'), validation_inputs: dependencies };
-    const options = { expectedSha256: hash(script), expectedValidationInputs: dependencies };
+    const options = { expectedSha256: hash(script), expectedInputs: dependencies };
     assert.deepEqual(await runDesignExtensionAction(root, binding, input, options), {
       status: 'success', scope_sha256: input.scope_sha256, observed: '# ready',
     });
     write(pack, 'rules/checks.md', '# changed');
     assert.equal((await runDesignExtensionAction(root, binding, input, options)).reason, 'binding_unavailable');
-    const current = storyValidationInputs(root, binding);
+    const current = extensionActionInputs(root, binding);
     assert.deepEqual(current, [{ path: dependencies[0].path, sha256: hash('# changed') }]);
     assert.deepEqual(await runDesignExtensionAction(root, binding, { ...input, validation_inputs: current }, {
-      ...options, expectedValidationInputs: current,
+      ...options, expectedInputs: current,
     }), { status: 'success', scope_sha256: input.scope_sha256, observed: '# changed' });
     write(pack, 'validate.mjs', script + '\n');
-    assert.equal((await runDesignExtensionAction(root, binding, input, { ...options, expectedValidationInputs: current })).reason, 'binding_unavailable');
+    assert.equal((await runDesignExtensionAction(root, binding, input, { ...options, expectedInputs: current })).reason, 'binding_unavailable');
     fs.unlinkSync(path.join(pack, 'rules/checks.md'));
-    assert.throws(() => storyValidationInputs(root, binding), /validation_inputs/);
-    assert.equal(resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'sample')[0].enabled, false);
+    assert.throws(() => extensionActionInputs(root, binding), /validation_inputs/);
+    assert.equal(resolveDesignExtensionBindings(root, 'check', 'sample')[0].enabled, false);
   }) },
   { name: 'Story 正式动作在途期间保留本包依赖，按实际取消、超时与硬截止完成回收', run: () => inHost(async root => {
     write(root, 'provider/manifest.yaml', [
       'schema_version: "2.0"', 'kind: plugin', 'name: validator', 'version: "1"', 'bindings:',
-      '  check:', '    at: ' + STORY_VALIDATE_TIMING, '    kind: action', '    ref: check.mjs', '    enabled_by_default: false',
+      '  check:', '    at: ' + REQUEST_DELIVERY_TIMING, '    purpose: check', '    kind: action', '    ref: check.mjs', '    enabled_by_default: false',
       '    validation_inputs: [rule.md]',
     ].join('\n'));
     const script = 'export default async () => { await new Promise(resolve => setTimeout(resolve, 10_000)); return { status:"success" }; };';
@@ -1103,9 +1112,9 @@ const cases = [
         ability: 'validator', source: action === 'install' ? path.join(root, 'provider') : undefined, binding }));
     manage('install');
     manage('enable', 'check');
-    const [binding] = resolveDesignExtensionBindings(root, STORY_VALIDATE_TIMING, 'validator');
-    const validation_inputs = storyValidationInputs(root, binding);
-    const options = { expectedSha256: hash(script), expectedValidationInputs: validation_inputs };
+    const [binding] = resolveDesignExtensionBindings(root, 'check', 'validator');
+    const validation_inputs = extensionActionInputs(root, binding);
+    const options = { expectedSha256: hash(script), expectedInputs: validation_inputs };
     const abort = new AbortController();
     const active = runDesignExtensionAction(root, binding, { validation_inputs }, { ...options, signal: abort.signal });
     try {

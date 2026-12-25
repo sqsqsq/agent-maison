@@ -1,23 +1,9 @@
-import { lstatSync, readFileSync } from 'node:fs';
-import { physicalProjectPath, sha256 } from './simulator.mjs';
+import { readFileSync } from 'node:fs';
+import { replaceFences } from './story-content.mjs';
 
 export const ruleFile = new URL('../rules/checks.md', import.meta.url);
-export const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export const validIds = ids => Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.trim() && id.trim() === id
   && !/[\r\n\0]/.test(id)) && new Set(ids).size === ids.length;
-
-export function readActualFile(root, ref) {
-  const file = physicalProjectPath(root, ref);
-  if (!lstatSync(file).isFile()) throw new Error('缺实际文件');
-  return readFileSync(file);
-}
-
-export function readSignedFile(root, identity) {
-  if (!isHash(identity?.sha256)) throw new Error('缺实际文件摘要');
-  const bytes = readActualFile(root, identity.path);
-  if (sha256(bytes) !== identity.sha256) throw new Error('文件摘要不一致');
-  return bytes;
-}
 
 export function readRule(bytes = readFileSync(ruleFile)) {
   const rule = JSON.parse(/^```json\r?\n([\s\S]*?)\r?\n```$/m.exec(bytes.toString('utf8'))?.[1] ?? '');
@@ -41,9 +27,7 @@ function visibleNumberText(text) {
   const labelKey = value => value.trim().replace(/\s+/g, ' ').toLowerCase();
   // Fenced code is displayed literally. Link-shaped examples inside it have
   // no hidden destination or reference label.
-  const markdown = text.replace(/<!--[\s\S]*?-->/g, '').replace(
-    /^ {0,3}(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)([\s\S]*?)(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm,
-    (_, _fence, code) => { literalCode.push(code); return '\n'; });
+  const markdown = replaceFences(text.replace(/<!--[\s\S]*?-->/g, ''), code => { literalCode.push(code); return '\n'; });
   // A reference definition (including its destination and optional title) is
   // not displayed in the body. Record its label for reference-style links.
   const definitions = /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]{0,3})?(?:<[^<>\r\n]+>|[^\s<>]+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^\)\r\n]*\)))?[ \t]*(?=\r?$)(?:\r?\n[ \t]{0,3}(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^\)\r\n]*\))[ \t]*(?=\r?$))?/gm;

@@ -260,7 +260,7 @@ docs:
       - hvigor / hdc 调用参数改变（影响 runbook 对专文的交叉引用；细则在 hmos-app-harness-toolchain.md）
 
   - path: framework/docs/operations/component-design-host-adaptation.md
-    role: 部件内设计阶段（Story Design）的宿主适配唯一人读入口——4+1 设计期细节、共享目标继承、部署责任、交接不物化、阶段补充与 plan 映射/用例交付、未完成 CU 内容修订、三条接缝与随包样例
+    role: 部件内设计阶段的宿主适配唯一人读入口——4+1 设计期细节、共享目标继承、部署责任、交接不物化、阶段补充与 plan 映射/用例交付、未完成 CU 内容修订、三条接缝与随包样例
     audience: 把自己的需求管理 / 评审 / 归档系统接到 AgentMaison 的宿主工程开发者
     sources:
       - framework/harness/schemas/requirement-source-materialization.schema.json

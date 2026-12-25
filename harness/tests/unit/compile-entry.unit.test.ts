@@ -11,6 +11,15 @@ import { buildCorrectionState, writeCorrectionState } from '../../scripts/utils/
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { testCliArgs } from '../utils/test-cli-args';
 import { runWorkUnitTool } from '../../scripts/utils/work-unit-tools';
+import { runWorkUnitFixture } from '../utils/work-unit-tool-fixture';
+import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
+import { readExtensionQuery } from '../../scripts/utils/extension-read';
+import { prepareAutomaticRequest, prepareDesignRequest } from '../../scripts/utils/automatic-request';
+import { resolveRequestInputs } from '../../scripts/utils/capability-resolution';
+import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
+import { generateRequestScriptReport } from '../../scripts/utils/report-generator';
+import type { CheckResult, RequestCheckContext } from '../../scripts/utils/types';
+import { requestTargetFingerprint } from '../../scripts/utils/request-intake';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
 import { createGoalRun } from '../../scripts/utils/goal-run-creation';
@@ -54,7 +63,142 @@ function compile(root: string, reportDir?: string) {
   return runCompile({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, reportDir });
 }
 
+/** One person's own conversation in this project, in the client's stored form. */
+async function conversation(root: string, run: (talk: { ref(id: string): string; say(id: string, text: string): void; edit(id: string, file: string, content: string): void }) => void | Promise<void>) {
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
+  const session = '7b0e6f0a-3c3f-4b52-9b1c-0d5f5d0f3a11';
+  const log = path.join(root, '.claude-fixture/projects/test', `${session}.jsonl`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const row = (type: string, uuid: string, content: unknown, extra = {}) => fs.appendFileSync(log, JSON.stringify({ sessionId: session, cwd: root,
+    timestamp: new Date().toISOString(), type, uuid, message: { role: type, content }, ...extra }) + '\n');
+  try {
+    await run({ ref: id => `${log}#${id}`, say: (id, text) => row('user', id, text), edit(id, file, content) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      // The client lets nobody overwrite a file they have not read.
+      if (fs.existsSync(path.join(root, file))) {
+        const seen = fs.readFileSync(path.join(root, file), 'utf8'), numLines = seen.split('\n').length;
+        row('assistant', `${id}-look`, [{ type: 'tool_use', id: `${id}-read`, name: 'Read', input: { file_path: path.join(root, file) } }]);
+        row('user', `${id}-seen`, [{ type: 'tool_result', tool_use_id: `${id}-read`, content: seen }],
+          { toolUseResult: { type: 'text', file: { filePath: path.join(root, file), content: seen, startLine: 1, numLines, totalLines: numLines } } });
+      }
+      row('assistant', `${id}-call`, [{ type: 'tool_use', id, name: 'Write', input: { file_path: path.join(root, file), content } }]);
+      fs.writeFileSync(path.join(root, file), content);
+      row('user', `${id}-result`, [{ type: 'tool_result', tool_use_id: id, content: 'File updated.' }]);
+    } });
+  } finally { if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved; }
+}
+
+/** A project whose committed sources one person edits directly. */
+function committed(root: string, files: Record<string, string>): void {
+  for (const [file, content] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), content); }
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@local', '-c', 'core.autocrlf=false', ...args], { cwd: root, stdio: 'pipe', windowsHide: true, env: { ...process.env, GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z' } });
+  git('init', '-q'); git('add', '--', ...Object.keys(files)); git('commit', '-qm', 'base');
+}
+
+type Reply = { status: string; reason?: string; issues?: Array<{ code: string; path?: string }>; data?: any };
+const activities = (root: string, query: object) => readExtensionQuery(root, FRAMEWORK_ROOT, { kind: 'activities', ...query }) as Reply;
+const reportOf = (root: string, result: { reportDir: string }) => path.relative(root, path.join(result.reportDir, 'compile-report.json')).replace(/\\/g, '/');
+
 const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = [
+  {
+    name: 'an independent small change is proven by its formal report plus its own actual edits, and never by targets, a passing build or files a run holds',
+    run: root => conversation((root = fs.realpathSync(root)), ({ ref, say, edit }) => {
+      const page = 'entry/src/main/ets/Page.ets', other = 'entry/src/main/ets/Other.ets';
+      committed(root, { [page]: 'export const title = "旧";\n', [other]: 'export const other = 1;\n' });
+      const build = (id?: string, targets?: string[]) => reportOf(root, runCompile({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, ...(id ? { sessionRef: ref(id) } : {}), targets }));
+      const ask = (report_file: string) => activities(root, { report_file });
+
+      say('ask-1', `把 ${page} 的标题改成“新”。`);
+      const targetOnly = ask(build('ask-1', [page]));
+      assert.equal(targetOnly.status, 'missing', JSON.stringify(targetOnly));
+      assert.match(targetOnly.reason!, /授权目标.*不能代替实际改动/);
+
+      edit('undone', other, 'export const other = 2;\n');
+      edit('undo', other, 'export const other = 1;\n');
+      edit('edit-1', page, 'export const title = "新";\n');
+      const first = build('ask-1');
+      const reply = ask(first);
+      assert.equal(reply.status, 'ok', JSON.stringify(reply));
+      const { data } = reply;
+      assert.deepEqual([data.status, data.feature, data.run_id, data.request_file, data.owner_run, data.complete], ['INDEPENDENT', null, null, null, null, null]);
+      const written = JSON.parse(fs.readFileSync(path.join(root, first), 'utf8'));
+      assert.deepEqual([data.report.path, data.report.producer, data.report.completed_at], [first, 'compile', written.timestamp]);
+      assert.deepEqual(data.report.changed_files.map((item: { path: string }) => item.path), [page], 'an undone edit is not a change');
+      const [work, ...rest] = data.activities;
+      assert.deepEqual([rest.length, work.role, work.invoke_id, work.started_at, work.ended_at, !!work.timing_gap], [0, 'work', null, null, null, true]);
+      assert.equal(work.subject_ref, requestTargetFingerprint(root, [page]));
+      assert.deepEqual(ask(first), reply);
+
+      // A request check proves the same change under the same identity.
+      const auto = prepareAutomaticRequest(root, FRAMEWORK_ROOT, { phase: 'review', 'session-ref': ref('ask-1') });
+      const request = prepareExplicitRequest({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, phase: 'review', requestFile: auto.requestFile, reportDir: auto.reportDir });
+      const review = (status: 'PASS' | 'FAIL') => {
+        generateRequestScriptReport({ subject: 'request', phase: 'review', projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, reportDir: request.reportDir, request,
+          resolvedInputs: resolveRequestInputs(root, FRAMEWORK_ROOT, request) } as RequestCheckContext, [{ id: 'reviewed', category: 'structure', description: '', severity: 'BLOCKER', status, details: '' } as CheckResult]);
+        return ask(`${auto.reportDir}/summary.json`);
+      };
+      const checked = review('PASS');
+      assert.deepEqual([checked.data?.report.producer, checked.data?.activities, checked.data?.report.changed_files], ['check', data.activities, data.report.changed_files], JSON.stringify(checked));
+      assert.equal(review('FAIL').status, 'invalid');
+
+      const bytes = fs.readFileSync(path.join(root, page));
+      fs.writeFileSync(path.join(root, page), 'export const title = "又改";\n');
+      assert.equal(ask(first).status, 'stale');
+      fs.writeFileSync(path.join(root, page), bytes);
+      fs.writeFileSync(path.join(root, 'mode.txt'), 'fail');
+      assert.equal(ask(build('ask-1')).status, 'invalid', 'a failed build finishes nothing');
+      fs.writeFileSync(path.join(root, 'mode.txt'), 'pass');
+      const sourceless = ask(build(undefined, [page]));
+      assert.deepEqual([sourceless.status, sourceless.issues?.[0].code], ['unavailable', 'ownership_unverified'], JSON.stringify(sourceless));
+
+      // From here a managed run holds the same file.
+      const run = runWorkUnitFixture(root, 'managed', 'run-1');
+      const wrote = { type: 'phase_write_observed', phase: 'work-unit-author', invoke_id: 'author-1', observations: [], owned: [{ path: page, how: 'modified', owner: 'work-unit-author' }] };
+      run.emit({ ...wrote, ts: new Date().toISOString() });
+      assert.deepEqual(ask(first), reply, 'work finished before the run began stays independent');
+      const held = ask(build('ask-1'));
+      assert.equal(held.data?.owner_run?.run_id, 'run-1', JSON.stringify(held));
+      assert.deepEqual(held, activities(root, { feature: 'managed', run_id: 'run-1' }));
+      assert.deepEqual([held.data.report, held.data.activities.filter((item: { run_id: string | null }) => !item.run_id)], [null, []]);
+      const twin = runWorkUnitFixture(root, 'twin', 'run-2');
+      twin.emit({ ...wrote, ts: new Date().toISOString() });
+      const contested = ask(build('ask-1'));
+      assert.deepEqual([contested.status, contested.issues?.map(item => item.code)], ['unavailable', ['ownership_unverified', 'ownership_unverified']], JSON.stringify(contested));
+    }),
+  },
+  {
+    name: 'a direct request reports its own finished change, and keeps the same identity after the request becomes a managed run',
+    run: root => conversation((root = fs.realpathSync(root)), async ({ ref, say, edit }) => {
+      const page = 'entry/src/main/ets/Page.ets';
+      committed(root, { [page]: 'export const title = "旧";\n' });
+      const requirement = `把 ${page} 的标题改成“新”，按特别简单处理。`;
+      say('ask-1', requirement);
+      const entry = { projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, feature: 'direct-title', sessionRef: ref('ask-1') };
+      const prepared = prepareDesignRequest({ ...entry, blueprintId: entry.feature });
+      const request_file = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
+      assert.deepEqual(activities(root, { request_file }).data?.activities, [], 'an accepted request alone is no finished work');
+      edit('edit-1', page, 'export const title = "新";\n');
+      const report_file = reportOf(root, runCompile({ projectRoot: root, frameworkRoot: FRAMEWORK_ROOT, requestFile: request_file }));
+      const reply = activities(root, { request_file });
+      assert.equal(reply.status, 'ok', JSON.stringify(reply));
+      const work = reply.data.activities;
+      assert.deepEqual(work.map((item: any) => [item.role, item.feature, item.run_id, item.subject_ref, item.started_at]),
+        [['work', reply.data.feature, null, requestTargetFingerprint(root, [page]), null]], JSON.stringify(reply));
+      assert.equal(reply.data.report.path, report_file);
+      assert.deepEqual(activities(root, { report_file }), reply, 'the report and its request name the same work');
+
+      say('ask-2', `继续 ${page} 的标题修改，改按小型处理。`);
+      const { manifest } = prepareGoalModeRun({ ...entry, adapter: 'claude', runId: 'taken-over', requirement, externalRequest: prepareDesignRequest({ ...entry, blueprintId: entry.feature }),
+        requestedResults: ['标题显示“新”'] });
+      const managed = activities(root, { request_file });
+      assert.deepEqual([managed.data?.owner_run, managed.data?.activities, managed.data?.report], [{ feature: manifest.feature, run_id: 'taken-over' }, work, reply.data.report], JSON.stringify(managed));
+      assert.deepEqual(activities(root, { report_file }), managed);
+      const report = path.join(root, report_file);
+      fs.writeFileSync(report, JSON.stringify({ ...JSON.parse(fs.readFileSync(report, 'utf8')), timestamp: new Date().toISOString() }));
+      assert.deepEqual(activities(root, { report_file }).data?.activities, [], 'after the run takes over, a direct report earns nothing beside it');
+    }),
+  },
   {
     name: 'work-unit compile through the public CLI recovers missing execution only on a new authorized attempt',
     async run(root) {

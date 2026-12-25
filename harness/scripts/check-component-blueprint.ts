@@ -33,6 +33,7 @@ import {
 
 interface CliArgs {
   'design-intent'?: string;
+  'source-interaction'?: string;
   'external-source'?: string;
   'user-deadline-at'?: string;
   'project-root'?: string;
@@ -115,7 +116,7 @@ export function checkMaterializationOnly(
 }
 
 /**
- * M7：三条 Story 类宿主接缝的材料校验模式，挂在既有 CLI 上（不新增顶层 CLI）。
+ * 三条宿主接缝的材料校验模式，挂在既有 CLI 上（不新增顶层 CLI）。
  * 每种模式独立可用；未传对应参数即不评估该接缝，不产生伪 PASS。
  *
  * 本函数是**蓝图已存在**时的路径；只跑 materialization 时走 `checkMaterializationOnly`。
@@ -344,7 +345,7 @@ function runPublicationStatusCli(rawArgs: string[]): void {
     const { blueprintId, requestFile } = publicationStatusRequest(projectRoot, frameworkRoot, args['request-file'], args.blueprint);
     const publication = readPublicationStatus({ projectRoot, frameworkRoot, blueprintId, requestFile });
     if (json) console.log(JSON.stringify({ status: 'OK', request_file: requestFile, blueprint_id: blueprintId, publication }, null, 2));
-    else console.log([`本单 Story 状态：${requestFile}`, `蓝图主体：${blueprintId}`, `成文义务：${publication.required ? '有' : '无'}`,
+    else console.log([`本单附带成果状态：${requestFile}`, `蓝图主体：${blueprintId}`, `成文义务：${publication.required ? '有' : '无'}`,
       `整体交付：${publication.complete ? '已满足' : '未满足'}`, publication.reason && `交付说明：${publication.reason}`,
       `独审义务：${publication.review.required ? '有' : '无'}`, `历史独审判词：${publication.review.verdict ?? '无记录'}`,
       `当前稿件是否适用独审通过结论：${publication.review.current ? '是' : '否'}`, publication.review.reason && `独审说明：${publication.review.reason}`].filter(Boolean).join('\n'));
@@ -365,23 +366,23 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
     runPublicationStatusCli(rawArgs);
     return;
   }
-  if (rawArgs.includes('--story-tool')) {
-    await (await import('./utils/story-local-tool')).runStoryToolCli(rawArgs);
+  if (rawArgs.includes('--extension-tool')) {
+    await (await import('./utils/extension-local-tool')).runExtensionToolCli(rawArgs);
     return;
   }
   const args = minimist<CliArgs>(rawArgs, {
     alias: { 'material-source': 'ux-source' },
-    string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action', 'design-intent', 'external-source', 'user-deadline-at', 'questioning-output',
+    string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action', 'design-intent', 'source-interaction', 'external-source', 'user-deadline-at', 'questioning-output',
       'adapter', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id', 'publication-response'],
     boolean: ['json', 'write-review', 'design-knowledge', 'prepare-design', 'prepare-source', 'deliver-publication', 'publication-before-construction'],
     default: { 'project-root': process.cwd(), json: false },
   });
   if (!args.blueprint && !(args['prepare-design'] && args['request-file'])) {
     console.error('用法：check-component-blueprint --project-root <root> --blueprint <blueprint-id> [--ref <json>]'
-      + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--external-source <plugin-id>:<locator>]]'
+      + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--source-interaction <json>] [--external-source <plugin-id>:<locator>]]'
       + ' [--design-knowledge | --write-review | --deliver-publication [--publication-before-construction] [--publication-response <json>] | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
     console.error('设计前准备：--prepare-design [--blueprint <blueprint-id>] [--session-ref <native>#<user-id> | --request-file <已准备请求>] [--requirement-source <path>] [--material-source <path>] [--skip-extension-action <能力ID:绑定ID>]');
-    console.error('业务稿只读查询：--publication-status --request-file <原 component-design request> [--project-root <root>] [--framework-root <root>] [--blueprint <仅校对>] [--json]');
+    console.error('附带成果只读查询：--publication-status --request-file <原 component-design request> [--project-root <root>] [--framework-root <root>] [--blueprint <仅校对>] [--json]');
     process.exit(2);
   }
   let prepared: ReturnType<typeof prepareDesignRequest> | undefined;
@@ -395,9 +396,9 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
   try {
     if (args['publication-before-construction'] && !args['deliver-publication']) throw new Error('--publication-before-construction 只用于本单明确前置归档的交付命令。');
     if (args['publication-response'] !== undefined && !args['deliver-publication']) throw new Error('--publication-response 只用于本单原请求的 --deliver-publication 续办。');
-    if ((args['design-intent'] !== undefined || args['external-source'] !== undefined) && (!args['prepare-source'] || args['write-review']
+    if ((args['design-intent'] !== undefined || args['source-interaction'] !== undefined || args['external-source'] !== undefined) && (!args['prepare-source'] || args['write-review']
       || args['prepare-design'] || args['design-knowledge'] || args['deliver-publication'] || args['questioning-output'] || args.materialization || args.projection || args.feedback || args.ref)) {
-      throw new Error('--design-intent 和 --external-source 只用于原请求入口的独立 --prepare-source。');
+      throw new Error('--design-intent、--source-interaction 和 --external-source 只用于原请求入口的独立 --prepare-source。');
     }
     if (args['deliver-publication']) {
       if (!args.blueprint || !args['request-file'] || args['prepare-source'] || args['write-review']
@@ -516,7 +517,7 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
       const allowExternalAcquisition = !args['write-review'] && !args.projection && !args.feedback && !args.ref;
       prepared = args['prepare-source']
         ? await prepareDesignRequestWithSource({ ...requestOptions, externalSourceTransport: args['external-source'],
-          designIntent: args['design-intent'],
+          designIntent: args['design-intent'], sourceInteraction: args['source-interaction'],
           allowExternalAcquisition, deadline: parseUserDeadlineAt(args['user-deadline-at']), signal: preparationCancellation?.signal, write: preparation.write })
         : prepareDesignRequest({ ...requestOptions, readonly: readonlyDesign, write: preparation.write });
       context = { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems, requestExternalSource: Boolean(prepared.externalSource),
@@ -532,7 +533,8 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
       if (args['prepare-source'] && !prepared.originGap) {
         if (!prepared.intake?.design_intent?.source_only) await prepareDesignPublication({ ...requestOptions,
           requestFile: path.relative(root, prepared.requestFile).replace(/\\/g, '/'), sessionRef: undefined, deadline: prepared.userDeadlineAt, signal: preparationCancellation?.signal });
-        if (prepared.intake?.design_intent?.source_only || prepared.intentOnly || !fs.existsSync(componentBlueprintPath(root, args.blueprint))) {
+        const receipt = prepared.intake?.design_intent?.publication_only === true;
+        if (prepared.intake?.design_intent?.source_only || receipt || prepared.intentOnly || !fs.existsSync(componentBlueprintPath(root, args.blueprint))) {
           preparation.commit();
           const requestFile = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
           const publication = describeDesignPublication({ ...requestOptions, requestFile, sessionRef: undefined });
@@ -542,9 +544,9 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
             external_source: prepared.externalSource, formal_requirement_items: prepared.formalRequirementItems,
             design_policy: prepared.intake?.policy, design_facts: prepared.intake?.facts, publication }, null, 2));
           else {
-            console.log(prepared.intake?.design_intent?.source_only ? '已取得本单原件，原请求到取材为止。' : prepared.intentOnly ? '同单意图已更新。' : prepared.intake?.policy.selected === 'trivial'
-              ? '原请求来源已准备。沿特别简单的实际范围直接办理及续办本单业务稿。' : `原请求来源已准备，请在 ${componentBlueprintPath(root, args.blueprint)} 编写本请求蓝图。`);
-            if (prepared.intake?.design_intent) console.log(JSON.stringify(prepared.intake.design_intent));
+            console.log(prepared.intake?.design_intent?.source_only ? '已取得本单原件，原请求到取材为止。' : receipt ? '已受理现有成果的核收，不涉及设计和施工。' : prepared.intentOnly ? '同单意图已更新。' : prepared.intake?.policy.selected === 'trivial'
+              ? '原请求来源已准备。沿特别简单的实际范围直接办理及续办本单附带成果。' : `原请求来源已准备，请在 ${componentBlueprintPath(root, args.blueprint)} 编写本请求蓝图。`);
+            if (prepared.intake?.design_intent) console.log(JSON.stringify({ ...prepared.intake.design_intent, archive_version: undefined }));
           }
           if (!args.json && publication) console.log(publication.summary);
           if (!args.json && publication && !publication.bindings_ready) console.log(`本单归档绑定待恢复：${publication.reason}\n续办：${publication.command}`);
@@ -616,7 +618,7 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
         design_scope: small ? 'small-request-design' : 'full-design',
         blueprint_binding: blueprintBinding,
         request_file: prepared ? path.relative(path.resolve(args['project-root']!), prepared.requestFile).replace(/\\/g, '/') : undefined, source_refs: prepared?.sourceRefs, origin_gap: prepared?.originGap,
-        external_source: prepared?.externalSource, design_intent: prepared?.intake?.design_intent,
+        external_source: prepared?.externalSource, design_intent: prepared?.intake?.design_intent && { ...prepared.intake.design_intent, archive_version: undefined },
         material_sources: prepared?.materialSources, formal_requirement_items: prepared?.formalRequirementItems,
         publication_sources: prepared?.publicationMaterialSources, publication_gap: prepared?.publicationMaterialGap,
         ...(prepared && failed ? { current_scope_items: prepared.currentScopeItems } : {}),
@@ -642,7 +644,7 @@ export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void>
       + ('reason' in reviewDocument && reviewDocument.reason ? `\n   原因：${reviewDocument.reason}` : '')
       + ('sourceGaps' in reviewDocument && reviewDocument.sourceGaps?.length ? `\n   来源缺口：${reviewDocument.sourceGaps.join('；')}` : ''));
     if (!args.json && publication) console.log(publication.summary);
-    if (!args.json && publicationCommand) console.log(`   本单业务稿交付：${publicationCommand}`);
+    if (!args.json && publicationCommand) console.log(`   本单附带成果交付：${publicationCommand}`);
     if (!args.json && publication?.reason) console.log(`   ${publication.reason}`);
     process.exitCode = failed || reviewFailed ? 1 : 0;
   } catch (error) {

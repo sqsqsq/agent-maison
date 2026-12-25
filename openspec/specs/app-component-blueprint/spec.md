@@ -654,14 +654,14 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 
 > **Enforced by (P1 implementation):** `skills/skills.index.yaml`, `skills/reference/app-component-blueprint-workflow.md`, `harness/scripts/utils/blueprint-provider-boundary.ts`, `openspec/specs/complex-capability-meta-model/spec.md`
 
-### Requirement: Three Story-class host seams are separate directional contracts
+### Requirement: Three host seams are separate directional contracts
 
-正式设计的请求统一经蓝图时，Maison 与宿主之间 MUST 保留三条**方向与 owner 各自独立**的静态接缝。它们照上表 Seam Card 格式冻结如下；publication 与 feedback 方向相反、owner 不同，MUST NOT 合并为一张卡，评审投影 renderer MUST NOT 兼任 feedback provider。特别简单的请求可使用真实微型依据成文。
+正式设计的请求统一经蓝图时，Maison 与宿主之间 MUST 保留三条**方向与 owner 各自独立**的静态接缝。它们照上表 Seam Card 格式冻结如下；publication 与 feedback 方向相反、owner 不同，MUST NOT 合并为一张卡，评审投影 renderer MUST NOT 兼任 feedback provider。特别简单的请求可以直接按真实微型依据写附带成果。
 
 | Seam Card | Definition | 方向 | Consumer | Provider | required/optional | 权威与来源 | 缺失 | 替换 | 退出 | 冲突行为 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| requirement-source materialization | `{item_id,kind,source_ref,source_sha256,source_revision?,provenance,authority}` 的来源材料物化输入 | 宿主 → Maison | 统一前门和蓝图 builder | 宿主取材脚本（获取/脱敏/物化） | 来源为宿主/外部 provider 时 required；直接人工/inline/本地文件输入时由 builder 直接规范化为同一 currentScopeItem，不走本文件接缝 | 宿主物化后的**项目内**文件为唯一可解析来源；每项带项目相对 `source_ref`、原始字节 `source_sha256`、`provenance.evidence_strength`/`extraction_method` 与 authority；Maison 仅运输不透明单据引用。内网标识语义、凭据和 API 由宿主负责，模型转述 MUST NOT 成为来源 | required 缺失 → 结构化 blocker，带 owner/解除条件；不得凭记忆或转述补造 scope item | 保持输入契约不变；来源变化使依赖它的 P1 派生结果 stale 后重算 | 已物化文件与已收录 scope item 保留并标 stale/unknown，不删除 | 同一 `item_id` 出现两份不同 `source_sha256`，或声明 hash 与实际字节不符 → fail-closed，报告双方，禁止 last-write-wins |
-| blueprint-review publication | 指定 admitted revision 的确定性评审投影（`derived_from` = artifact/component_id/blueprint_id/revision/source_fingerprint/artifact_sha256/有效 CU 内容绑定） | Maison → 宿主 | 人读评审、按本单选择的 Story 写作 | Maison 确定性 review projection renderer | 完整设计本地交付，外部归档按本单选择 | canonical 蓝图和 CU 各保留原设计/施工职责；投影 MUST 相对两者零新设计事实，MUST NOT 反向覆盖 YAML；Maison 从 canonical CU 派生同页施工拆分；宿主可附 spec 等附件，但附件 MUST NOT 成为部件内设计的事实来源 | 宿主归档不可用时保留本地交付。用户明确要求的归档项等待有效读回 | 投影内容契约稳定；同一蓝图/CU 来源与当前 renderer 重算字节确定性一致 | 清理投影副本；canonical YAML 与 revision 历史保留 | 投影包含 canonical 中不存在的设计事实 → 校验失败；候选未匹配当前格式和同源重渲 → 校验失败 |
+| requirement-source materialization | `{item_id,kind,source_ref,source_sha256,source_revision?,provenance,authority}` 的来源材料物化输入 | 宿主 → Maison | 统一前门和蓝图 builder | 宿主取材脚本（获取/脱敏/物化） | 来源为宿主/外部 provider 时 required；直接人工/inline/本地文件输入时由 builder 直接规范化为同一 currentScopeItem，不走本文件接缝 | 宿主物化后的**项目内**文件为唯一可解析来源；每项带项目相对 `source_ref`、原始字节 `source_sha256`、`provenance.evidence_strength`/`extraction_method` 与 authority；Maison 仅运输不透明的外部编号。内网标识语义、凭据和 API 由宿主负责，模型转述 MUST NOT 成为来源 | required 缺失 → 结构化 blocker，带 owner/解除条件；不得凭记忆或转述补造 scope item | 保持输入契约不变；来源变化使依赖它的 P1 派生结果 stale 后重算 | 已物化文件与已收录 scope item 保留并标 stale/unknown，不删除 | 同一 `item_id` 出现两份不同 `source_sha256`，或声明 hash 与实际字节不符 → fail-closed，报告双方，禁止 last-write-wins |
+| blueprint-review publication | 指定 admitted revision 的确定性评审投影（`derived_from` = artifact/component_id/blueprint_id/revision/source_fingerprint/artifact_sha256/有效 CU 内容绑定） | Maison → 宿主 | 人读评审、按本单选择的附带成果写作 | Maison 确定性 review projection renderer | 完整设计本地交付，外部归档按本单选择 | canonical 蓝图和 CU 各保留原设计/施工职责；投影 MUST 相对两者零新设计事实，MUST NOT 反向覆盖 YAML；Maison 从 canonical CU 派生同页施工拆分；宿主可附 spec 等附件，但附件 MUST NOT 成为部件内设计的事实来源 | 宿主归档不可用时保留本地交付。用户明确要求的归档项等待有效读回 | 投影内容契约稳定；同一蓝图/CU 来源与当前 renderer 重算字节确定性一致 | 清理投影副本；canonical YAML 与 revision 历史保留 | 投影包含 canonical 中不存在的设计事实 → 校验失败；候选未匹配当前格式和同源重渲 → 校验失败 |
 | blueprint-review feedback | `{feedback_id,kind,source_revision,authority?,decision?,evidence_refs?}`，`kind` ∈ `opinion \| fact_supplement \| suggestion \| authoritative_ruling` | 宿主 → Maison | 既有 P1 reconciliation | 宿主评审系统/评审人 adapter | optional | 只有同时具备 `authority`（有权 owner 标识）、`source_revision`（指向被评审的 revision）与明确 `decision` 语义的 `authoritative_ruling` 才 MAY 进入 `decided_with_authority`；其余三类只能记为意见/事实补充/建议。批次身份（`blueprint_id` **与** `component_id`）与目标蓝图不一致 MUST fail-closed | 无反馈 → 蓝图保持当前 revision，不得自我升格 | 更换评审系统不改变四类分类与 authority 门槛 | 清理未接受反馈；已生成的 revision 与 provenance 保留 | authority 不足却声称裁决、`source_revision` 不指向已存在 revision、批次身份不一致、或试图回写旧 revision → fail-closed。intake 本身 MUST NOT 自动接受任何反馈、MUST NOT 改写任何 revision；**被接受后**，授权裁决与事实补充都落在既有 P1「新事实、权威裁决 MUST 生成新 revision」覆盖面内，MUST 经既有 reconciliation 生成**新** revision；意见与建议 MUST NOT 触发 revision 递进 |
 
 **发布态机器契约 SSOT 与验证入口**（三者 MUST 在发布件内点名落地，MUST NOT 只存在于 dev-only OpenSpec；MUST NOT 新增顶层 CLI）：
@@ -679,18 +679,18 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 - **WHEN** 一项新的正式需求刚物化来源材料，工作区内**还没有** canonical blueprint
 - **THEN** `--materialization` 模式 MUST 独立完成校验并给出结论，MUST NOT 因 `component_blueprint_missing` 前置失败——编排顺序是「物化 → 建蓝图」；`--projection` / `--feedback` / `--ref` 模式仍 MUST 要求蓝图存在
 
-#### Scenario: A ticket-only request supplies source before design routing
+#### Scenario: A request that only names an external requirement supplies source before design routing
 
-- **WHEN** 直接或受管的原生用户请求明确指向外部单据，并成功选择当前宿主的取材提供方
+- **WHEN** 直接或受管的原生用户请求明确指向外部需求，并成功选择当前宿主的取材提供方
 - **THEN** 统一前门 MUST 在首次判档和绑定来源之前取得并验证本请求的物化材料，保留正式条目的 ID、类型、版本、证据和原始字节哈希
 - **AND** 七项判档读取同一批已验证的原件；辅助材料保持原来用途，真实用户补充与原件共同进入设计
 - **AND** 只读复核 MUST 读取已有绑定的原件且不调用取材脚本
 
-#### Scenario: A ticket includes originals used only for publication
+#### Scenario: An external requirement includes originals used only for publication
 
-- **WHEN** 取材动作同时提供工程正式来源、辅助材料以及 `publication_sources` 中的仅供成文原件
-- **THEN** 仅供成文的 Word、图片等 MUST 按实际出版用途绑定，不新增工程 `current_scope_items`、盲预期或工程文本缺证；工程正式来源仍按原契约核对
-- **AND** 只换出版原件且已核工程依据保持同一业务身份、角色及实际内容时，仍有效的正式设计和工程结果 MUST 保持可用；真实工程内容或角色变化时按原来源修订和复验
+- **WHEN** 取材动作同时提供工程正式来源、辅助材料以及 `publication_sources` 中仅供附带成果使用的原件
+- **THEN** 仅供附带成果使用的文档、图片等 MUST 按实际用途绑定，不新增工程 `current_scope_items`、盲预期或工程文本缺证；工程正式来源仍按原契约核对
+- **AND** 只换这类原件且已核工程依据保持同一业务身份、角色及实际内容时，仍有效的正式设计和工程结果 MUST 保持可用；真实工程内容或角色变化时按原来源修订和复验
 
 #### Scenario: Materialized source revision disagrees with its provenance
 
@@ -722,25 +722,25 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 - **WHEN** 评审投影包含 canonical 蓝图中不存在的设计事实
 - **THEN** 投影一致性校验必须失败；宿主附件不得成为部件内设计的事实来源
 
-#### Scenario: A Story uses the original request's actual basis
+#### Scenario: An accompanying deliverable uses the original request's actual basis
 
-- **WHEN** 用户明确要求本地 Story 或归档，或者宿主已采纳的规则确认本单必须交付 Story
+- **WHEN** 用户明确要求本地附带成果或外写，或者宿主已采纳的规则确认本单必须交付
 - **THEN** 协调器 MUST 签发有限写权的作者任务；特别简单使用已核原话、有效补充、来源、改动对象及可观察预期，短设计使用已绑定 YAML 和验收，完整设计使用准入版 YAML 与整份同版 review
-- **AND** 特别简单的 Story MUST 保留原请求身份及本单输出位置，无需空蓝图、CU 或虚假验收编号；归档载荷表明实际无蓝图依据
-- **AND** Story MUST 按业务文体解释适用已确认场景、条件、结果、责任、恢复与预期/验收；尚未发生的施工与验证 MUST 明示为预期；确定性字节一致性只适用于 Maison 评审投影
-- **AND** 需要专业资源时，业务稿 MUST 以宿主采纳的正文和资源声明及当前真实实物核定完整成果；业务图源、渲染及查看在同一获准写作任务中按需处理，明确归档时核当前正文和应传子集的实际远端读回
-- **AND** 原生收件发现稿件断链或缺必要实物时，实际差距 MUST 返回原写作任务并核修正结果；宿主已正式采用专业终稿校验时，协调器 MUST 核当前受理稿、正式依据及其实际检查结论，此条件先于适用独审及正式稿件签收，不扩大设计、施工或归档授权
-- **AND** 本单已核定的真实本地参考图与外部出版专属原件 MUST 按实际路径及内容摘要参与当前成文依据，并沿授权只读输入供作者及适用独立方查阅；仅用途属于出版的原件变化不得使无关有效工程结果失效
-- **AND** 原用户或已采纳规则要求独审时，独立方 MUST 对照原始来源、实际适用设计或微型事实与当前整份稿件及必要资源，正式签收或首次外写须有适用独立通过；写作或独审发现的正式依据冲突 MUST 回原有权方处理，可据核实事实继续，实际正式设计变动仍由原设计职责处理
-- **AND** 未明确要求且没有已采纳的必交规则时，原请求按既有终点继续；只有明确同单归档授权 MAY 发起外部写入
-- **AND** 有原请求归档先行依赖时，首次验证目标读回后才派发授权施工；本地稿或与施工独立的归档等待 MUST NOT 阻挡已准入施工；首次放行后按有效依据和最终稿收口，保留有效施工和未完成的归档项
-- **AND** Story、外部读回与回执 MUST NOT 反向覆盖正式设计；外部评审意见仍经既有反馈契约处理
+- **AND** 特别简单的请求 MUST 保留原请求身份及本单输出位置，无需空蓝图、CU 或虚假验收编号；外写载荷表明实际无蓝图依据
+- **AND** 附带成果的格式、写法和专业要求 MUST 由所选插件定义，Maison MUST NOT 预设正文格式；尚未发生的施工与验证 MUST 明示为预期；确定性字节一致性只适用于 Maison 评审投影
+- **AND** 成果带有资源时，MUST 以宿主采纳的主文件和资源声明及当前真实实物核定完整成果；制作源、渲染及查看在同一获准写作任务中按需处理，明确外写时核当前主文件和应传附件的实际远端读回
+- **AND** 收件发现引用失效或缺必要实物时，实际差距 MUST 返回原写作任务并核修正结果；宿主已采用正式检查时，协调器 MUST 核当前受理稿、正式依据及其实际检查结论，此条件先于适用独审及正式签收，不扩大设计、施工或外写授权
+- **AND** 本单已核定的真实本地参考图与仅供成果使用的外部原件 MUST 按实际路径及内容摘要参与当前成果依据，并沿授权只读输入供作者及适用独立方查阅；仅这类原件变化不得使无关有效工程结果失效
+- **AND** 原用户或已采纳规则要求独审时，独立方 MUST 对照原始来源、实际适用设计或微型事实与当前整份成果及必要资源，正式签收或首次外写须有适用独立通过；写作或独审发现的正式依据冲突 MUST 回原有权方处理，可据核实事实继续，实际正式设计变动仍由原设计职责处理
+- **AND** 未明确要求且没有已采纳的必交规则时，原请求按既有终点继续；只有明确同单授权 MAY 发起外部写入
+- **AND** 成果与施工 MUST 分别等待：施工待批而成果已获准时先正式交付成果，批准前 MUST NOT 派发施工；成果或外写未完成 MUST NOT 阻挡没有依赖的已获准施工；只有用户明确要求先归档再施工时，才在验证目标读回后派发施工
+- **AND** 附带成果、外部读回与回执 MUST NOT 反向覆盖正式设计；外部评审意见仍经既有反馈契约处理
 
 #### Scenario: A direct trivial request requires archival before construction
 
-- **WHEN** 前门已核定原请求为微型，且当前同单归档授权和原请求施工顺序要求先归档
+- **WHEN** 前门已核定原请求为微型，且用户明确要求先归档再施工，同单归档授权仍有效
 - **THEN** 直接入口 MUST 投影 `publication.construction_command`，使用同一原请求的普通交付命令附 `--publication-before-construction`，由协调器按 `construction` 调用核当前授权和读回
-- **AND** 当前真实用户要求施工待批时，前门的步骤 MUST 仅给批准接续；先取得有效批准再沿原请求重新投影
+- **AND** 当前真实用户要求施工待批时，前门的步骤 MUST NOT 给出施工；附带成果已获准时先给出它的交付步骤，取得有效批准后再沿原请求重新投影施工
 - **AND** 未实际施工或检查的结果 MUST 明示为预期；首次有效读回或同一有效授权下的已有前置放行允许继续获准施工
 - **AND** 施工收尾 MUST 使用普通 `publication.command` 核对当前实际交付，已有前置放行不能代替最终核实；已有 Goal 的直接接续仍由原 Goal 处理
 
@@ -763,7 +763,7 @@ provider 只能通过上述协议提供输入或派生报告，不能直接改�
 
 ### Requirement: One component design entry continues from existing artifacts
 
-/component-design MUST 创建或继续同一演进工作区的部件设计，依据用户请求与现有产物从未完成步骤继续，不新增模式、状态机或隐藏 Skill 注册机制。只读请求 MUST NOT 修改 canonical 设计；仅重入、查看、重跑 checker MUST NOT 增加 revision。新事实、被接受的权威裁决或冲突解决 MUST 按既有 reconciliation 形成正式修订；意见、建议及未接受反馈 MUST NOT 自动升 revision。P1 协议、三条宿主接缝及 e4/b9 的蓝图、CU/Feature/review/Story 消费链 MUST 保留。
+/component-design MUST 创建或继续同一演进工作区的部件设计，依据用户请求与现有产物从未完成步骤继续，不新增模式、状态机或隐藏 Skill 注册机制。只读请求 MUST NOT 修改 canonical 设计；仅重入、查看、重跑 checker MUST NOT 增加 revision。新事实、被接受的权威裁决或冲突解决 MUST 按既有 reconciliation 形成正式修订；意见、建议及未接受反馈 MUST NOT 自动升 revision。P1 协议、三条宿主接缝及 e4/b9 的蓝图、CU/Feature/review/附带成果消费链 MUST 保留。
 
 #### Scenario: Reenter or inspect an existing design
 

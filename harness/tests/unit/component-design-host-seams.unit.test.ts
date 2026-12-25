@@ -177,7 +177,7 @@ export function runAll(): UnitCaseResult[] {
     )) as { $defs: Record<string, { required: string[]; properties: Record<string, unknown> }> };
     const auth = authority.$defs.currentScopeItem!;
     const mir = mirror.$defs.materializedScopeItem!;
-    // 权威的每个必填字段镜像里都必须在，且 required 语义一致；镜像只允许**多**出 authority
+    // 权威的每个必填字段镜像里都必须在，且 required 语义一致；镜像只允许**多**出必填的 authority 和可选的 origin
     for (const key of auth.required) {
       assert(mir.required.includes(key), `镜像缺权威必填字段 ${key}`);
     }
@@ -195,9 +195,26 @@ export function runAll(): UnitCaseResult[] {
     }
     const extraProps = Object.keys(mir.properties).filter(k => !(k in auth.properties));
     assert(
-      extraProps.length === 1 && extraProps[0] === 'authority',
-      `镜像只允许额外增加 authority 字段，实际额外：${extraProps.join(', ')}`,
+      extraProps.sort().join() === 'authority,origin',
+      `镜像只允许额外增加 authority 和 origin 字段，实际额外：${extraProps.join(', ')}`,
     );
+  }));
+
+  results.push(test('materialization origin is optional and its path must be a plain project-relative file', () => {
+    withProject(projectRoot => {
+      const issuesFor = (origin: object) => {
+        const doc = JSON.parse(fs.readFileSync(samplePath('requirement-source-materialization.valid.json'), 'utf8'));
+        doc.items[0].origin = origin;
+        return validateRequirementSourceMaterialization(doc, { projectRoot, blueprintId: BLUEPRINT_ID });
+      };
+      const sha256 = 'sha256:' + 'a'.repeat(64);
+      for (const origin of [{ path: 'materials/batch/originals/spec..v2.docx', sha256 }, { name: 'spec.docx', sha256 }]) {
+        assert(issuesFor(origin).length === 0, `合法原件声明被误拒：${JSON.stringify(origin)}`);
+      }
+      for (const file of ['', '/spec.docx', 'D:/spec.docx', 'batch/../spec.docx', './spec.docx', 'batch\\spec.docx', 'spec.docx#p1']) {
+        assert(issuesFor({ path: file, sha256 }).some(item => item.path.includes('origin')), `非法 origin.path 未被拒绝：${JSON.stringify(file)}`);
+      }
+    });
   }));
 
   results.push(test('sample: valid materialization passes through the formal checker', () => {
@@ -344,9 +361,9 @@ export function runAll(): UnitCaseResult[] {
       const projection = renderBlueprintReviewMarkdown(loaded.blueprint, loaded.artifactSha256);
 
       // mock consumer：只做重排版式/加标题的装配，不新增设计事实
-      const storyDocument = ['# Story Document（宿主装配）', '', '> 本文件是投影的重排版式，零新设计事实。', '', projection].join('\n');
-      assert(storyDocument.includes(`  revision: ${String(loaded.blueprint.revision)}`), 'Story Document 未携带被评审 revision');
-      assert(storyDocument.includes(`  artifact_sha256: ${loaded.artifactSha256}`), 'derived_from 未精确指向该 revision 的字节');
+      const publicationDocument = ['# Story Document（宿主装配）', '', '> 本文件是投影的重排版式，零新设计事实。', '', projection].join('\n');
+      assert(publicationDocument.includes(`  revision: ${String(loaded.blueprint.revision)}`), 'Story Document 未携带被评审 revision');
+      assert(publicationDocument.includes(`  artifact_sha256: ${loaded.artifactSha256}`), 'derived_from 未精确指向该 revision 的字节');
 
       // 投影严格派生自**一个** revision：换 revision 即换字节
       const other = JSON.parse(JSON.stringify(loaded.blueprint)) as BlueprintRecord;

@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as YAML from 'yaml';
 
-import { loadInstanceExtensions, readExtensionTimings, type ExtensionTiming } from '../../extension-loader';
+import { extensionRequirementGaps, loadInstanceExtensions, parseExtensionRegistration, readExtensionTimings, type ExtensionTiming } from '../../extension-loader';
 import { loadFrameworkConfigWithSources } from '../../config';
 import {
   bridgeMaterializeCommand,
@@ -9,10 +10,12 @@ import {
   materializedExtensionAdapters,
 } from './instance-skill-bridge';
 import { inspectExtensionProduce } from './extension-runtime';
-import { inspectExtensionActivation, type ExtensionActivationResult } from './extension-activation';
+import { asRecord, asStrings } from './component-blueprint-model';
+import { inspectExtensionActivation, isExtensionActivationOutput, type ExtensionActivationResult } from './extension-activation';
+import { extensionFingerprintMatcher, ordinaryFile } from './extension-files';
 import { extensionActivationContext, pendingExtensionUpgrades } from './extension-lifecycle';
 import { extensionRequestsUsingAbility } from './extension-requests';
-import type { ExtensionStoryWritePath, ExtensionValidationError } from './types';
+import type { DeliveryPurpose, ExtensionBinding, ExtensionBundle, ExtensionKnowledgeIndex, ExtensionPublicationWritePath, ExtensionValidationError } from './types';
 
 export type ExtensionStrength = 'available' | 'scheduled' | 'evidenced';
 
@@ -30,9 +33,11 @@ export interface ExtensionInspectRow {
   bindingId?: string;
   at?: string;
   phase?: string;
+  purpose?: DeliveryPurpose;
   document?: string;
-  writePaths?: ExtensionStoryWritePath[];
+  writePaths?: ExtensionPublicationWritePath[];
   validationInputs?: string[];
+  indexes?: ExtensionKnowledgeIndex[];
   packageSource?: string;
 }
 
@@ -45,6 +50,18 @@ export interface ExtensionReconciliationFinding {
   adapter?: string;
   overwriteAllowed?: boolean;
   suggestion?: string;
+  /** 声明使用这个文件的绑定。仅安装内容结论携带，空数组表示清单没有哪个绑定直接声明它。 */
+  bindings?: AffectedBinding[];
+}
+
+export interface AffectedBinding {
+  id: string;
+  at: string;
+  purpose?: DeliveryPurpose;
+  /** 宿主是否启用，与文件现在能否使用无关。 */
+  selected: boolean;
+  /** 由哪些清单字段引用。 */
+  fields: string[];
 }
 
 interface InspectedInstallation {
@@ -52,6 +69,10 @@ interface InspectedInstallation {
   source?: string;
   version?: string;
   state: 'installed' | 'enabled' | 'failed' | 'pending_cleanup';
+  /** 逐文件核对安装记录的结果。没有逐文件记录时为 unrecorded，不能当作完整。 */
+  content?: 'verified' | 'changed' | 'unrecorded';
+  /** 目录或清单不可读时的登记缺口。 */
+  reason?: string;
   bindingOverrides?: Record<string, unknown>;
   activation?: ExtensionActivationResult;
   pendingCleanup?: ReturnType<typeof extensionRequestsUsingAbility>;
@@ -79,6 +100,83 @@ export interface ExtensionInspectOptions {
 
 function rel(root: string, target: string): string {
   return path.relative(root, target).replace(/\\/g, '/');
+}
+
+/** 绑定在清单里直接声明的包内文件。加载器遇到首个坏引用就停，这里按原始清单取全。 */
+function declaredFiles(manifest: Record<string, unknown>, binding: ExtensionBinding): Array<{ field: string; path: string; tree?: boolean }> {
+  const data = asRecord(asRecord(manifest.bindings)?.[binding.id]) ?? {};
+  const skill = binding.resource === 'skill';
+  const ref = skill ? asRecord(asRecord(manifest.provides)?.skills)?.[binding.ref] : binding.resource === 'mcp' ? undefined : binding.ref;
+  const indexes = Array.isArray(data.indexes) ? data.indexes.flatMap(item => {
+    const index = asRecord(item);
+    const view = binding.indexes?.find(row => row.path === index?.path);
+    return [...index?.optional && view?.status !== 'broken' ? [] : [index?.path], ...view?.entries.map(entry => entry.path) ?? []];
+  }) : [];
+  const fields: Array<[string, unknown[]]> = [['ref', [ref]], ['describe', [data.describe]],
+    ...['description_inputs', 'validation_inputs'].map((field): [string, unknown[]] => [field, asStrings(data[field])]), ['indexes', indexes]];
+  return fields.flatMap(([field, files]) => files.flatMap(file => {
+    const relative = typeof file === 'string' ? path.posix.normalize(file.trim()) : '';
+    return !relative || relative === '.' || relative.startsWith('../') || path.posix.isAbsolute(relative) ? []
+      : [{ field, path: relative, ...(skill && field === 'ref' ? { tree: true } : {}) }];
+  }));
+}
+
+/** 磁盘内容与安装记录、绑定声明逐项核对。只陈述事实，改写可能是宿主有意保留的，不在这里判断。 */
+function inspectInstalledContent(projectRoot: string, bundle: ExtensionBundle, only?: string) {
+  const findings: ExtensionReconciliationFinding[] = [];
+  const content = new Map<string, InspectedInstallation['content']>();
+  if (!bundle.manifestVersion || !bundle.manifestPath) return { findings, content };
+  const host = asRecord(YAML.parse(fs.readFileSync(bundle.manifestPath, 'utf8')));
+  for (const [ability, selection] of Object.entries(asRecord(host?.plugins) ?? {})) {
+    if (only && only !== ability) continue;
+    const rootDir = path.join(bundle.rootDir!, ability);
+    let files: Record<string, string>;
+    let manifest: Record<string, unknown> = {};
+    try { files = parseExtensionRegistration(selection, rootDir).files; } catch { continue; }
+    try { manifest = asRecord(YAML.parse(fs.readFileSync(path.join(rootDir, 'manifest.yaml'), 'utf8'))) ?? {}; } catch { /* 清单自身由登记核对和加载诊断报告。 */ }
+    const uses = bundle.bindings.filter(binding => binding.ability === ability)
+      .map(binding => ({ binding, files: declaredFiles(manifest, binding) }));
+    const affected = (file: string): AffectedBinding[] => uses.flatMap(({ binding, files: declared }) => {
+      const fields = [...new Set(declared.filter(item => item.path === file
+        || item.tree && file.startsWith(`${path.posix.dirname(item.path)}/`)).map(item => item.field))];
+      return fields.length ? [{ id: binding.id, at: binding.at, ...(binding.purpose ? { purpose: binding.purpose } : {}), selected: binding.selected, fields }] : [];
+    });
+    const report = (code: string, file: string, message: string, suggestion: string) => findings.push({
+      code, ability, path: rel(projectRoot, path.join(rootDir, file)), message, suggestion, bindings: affected(file) });
+
+    const bare = String(asRecord(selection)?.source).startsWith('bare-skill:');
+    const matches = extensionFingerprintMatcher(rootDir);
+    let changed = false;
+    for (const [file, expected] of Object.entries(files)) {
+      let reason: string | undefined;
+      try {
+        const target = ordinaryFile(rootDir, file);
+        const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (!stat) {
+          changed = true;
+          report('extension_file_missing', file, `${ability}：安装记录里的文件不在：${file}`,
+            `用已安装的同一版本包重新执行 /extension install 可补回，宿主改写过的其它文件不受影响。`);
+          continue;
+        }
+        if (bare && file === 'manifest.yaml') continue;
+        if (stat.nlink === 1 && matches(file, fs.readFileSync(target), expected)) continue;
+        reason = stat.nlink === 1 ? '内容与安装记录不同' : '不再是独立文件';
+      } catch (error) { reason = (error as Error).message; }
+      changed = true;
+      report('extension_file_modified', file, `${ability}：${file} ${reason}。升级和卸载都会保留它，是否有意改写由维护者判断`,
+        '有意改写时无需处理；否则先移走这个文件，再用已安装的同一版本包重新安装。');
+    }
+    content.set(ability, changed ? 'changed' : Object.keys(files).length ? 'verified' : 'unrecorded');
+
+    const steps = bundle.activations[ability] ?? [];
+    for (const file of new Set(uses.flatMap(use => use.files.map(item => item.path)))) {
+      let present = false;
+      try { present = fs.statSync(path.join(rootDir, file)).isFile(); } catch { /* 不可达即缺失。 */ }
+      if (!present && !isExtensionActivationOutput(steps, file)) report('extension_dependency_missing', file,
+        `${ability}：绑定声明依赖的文件不可用：${file}`, '补回这个文件，或改用包含它的完整包。');
+    }
+  }
+  return { findings, content };
 }
 
 export function inspectInstanceExtensions(
@@ -128,6 +226,14 @@ export function inspectInstanceExtensions(
       status: pendingUpgrade ?? (enabled ? 'declared' : '未启用：插件已停用'),
     });
   }
+  for (const { ability, binding, reason } of extensionRequirementGaps(bundle)) {
+    if (options.ability && options.ability !== ability) continue;
+    if (!binding) installations.push({ ability, state: 'failed', reason });
+    findings.push({ code: 'extension_requirement_gap', ability, message: `${ability}${binding ? `/${binding}` : ''}：${reason}` });
+  }
+  const installed = inspectInstalledContent(projectRoot, bundle, options.ability);
+  findings.push(...installed.findings);
+  for (const item of installations) item.content = installed.content.get(item.ability);
   for (const [id, capability] of Object.entries(effective.extensionCapabilities)) rows.push({
     type: 'capability', source: capability.provider ? rel(projectRoot, capability.provider) : id,
     timing: 'capability resolution', consumer: 'harness capability registry', state: 'scheduled', status: id,
@@ -161,6 +267,8 @@ export function inspectInstanceExtensions(
       consumer: binding.consumer ?? '无已识别消费者', state: scheduled ? 'scheduled' : 'available',
       status: scheduled ? 'declared' : `未启用：${readiness ?? binding.reason ?? `工具 ${action?.tool} 当前不可见（agent 自报）`}`,
       ability: binding.ability, bindingId: binding.id, at: binding.at, phase: binding.phase, packageSource: binding.source,
+      ...(binding.purpose ? { purpose: binding.purpose } : {}),
+      ...(binding.indexes ? { indexes: binding.indexes } : {}),
       ...(binding.document ? { document: binding.document } : {}),
       ...(binding.writePaths?.length ? { writePaths: binding.writePaths } : {}),
       ...(binding.validationInputs?.length ? { validationInputs: binding.validationInputs } : {}),
@@ -245,13 +353,16 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
     const states = { installed: '已安装未启用', enabled: '已启用', failed: '启用失败', pending_cleanup: '已停止目标的新调度，待清理' };
     for (const item of inspection.installations) {
       lines.push(`- ${item.ability}${item.version ? ` ${item.version}` : ''}：${states[item.state]}`);
-      if (item.activation?.failure) lines.push(`  - 失败：${item.activation.failure}`);
+      const failure = item.reason ?? item.activation?.failure;
+      if (failure) lines.push(`  - 失败：${failure}`);
       for (const step of item.activation?.steps ?? []) {
         lines.push(`  - ${step.id} · ${step.status}${step.outputs.length ? ` · 产物 ${step.outputs.join(', ')}` : ''}${step.failure ? ` · ${step.failure}` : ''}`);
       }
       for (const residual of item.activation?.residuals ?? []) {
         lines.push(`  - 残留 ${residual.path} · ${residual.how} · preSha256=${residual.preSha256 ?? '—'}`);
       }
+      if (item.content === 'changed') lines.push('  - 安装内容与记录不一致，见对账');
+      if (item.content === 'unrecorded') lines.push('  - 没有逐文件安装记录，无法核对内容是否完整');
       if (item.pendingUpgrade) lines.push(`  - ${item.pendingUpgrade}`);
       if (item.pendingCleanup) {
         const pending = item.pendingCleanup;
@@ -268,7 +379,8 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
         ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
       const resources = row.writePaths?.map(item => `${item.path} (${item.delivery})`).join('、');
       const validationInputs = row.validationInputs?.join('、');
-      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''}${resources ? ` · 资源 ${resources}` : ''}${validationInputs ? ` · 校验依赖 ${validationInputs}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+      const indexes = row.indexes?.map(item => `${item.path}（${item.status === 'ready' ? `${item.entries.filter(entry => !entry.issue).length} 条可用` : item.reason ?? '尚未适配'}）`).join('、');
+      return `| ${row.type} | ${source}${row.purpose ? ` · 用途 ${row.purpose}` : ''}${indexes ? ` · 索引 ${indexes}` : ''}${row.document ? ` · 成果入口 ${row.document}` : ''}${resources ? ` · 资源 ${resources}` : ''}${validationInputs ? ` · 校验依赖 ${validationInputs}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
     }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');
@@ -276,6 +388,9 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
     lines.push('', '对账：');
     for (const item of [...inspection.manifestErrors, ...inspection.findings]) {
       lines.push(`- ${item.code}: ${item.message}${item.path ? ` (${item.path})` : ''}`);
+      if ('bindings' in item && item.bindings?.length) {
+        lines.push(`  影响绑定：${item.bindings.map(row => `${row.id}（${row.purpose ?? row.at}${row.selected ? '' : '，未启用'}）`).join('、')}`);
+      }
       if ('suggestion' in item && item.suggestion) lines.push(`  ${item.suggestion}`);
     }
   }

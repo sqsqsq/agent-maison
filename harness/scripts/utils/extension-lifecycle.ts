@@ -6,8 +6,8 @@ import * as YAML from 'yaml';
 
 import { loadFrameworkConfig } from '../../config';
 import {
-  EXTENSION_LOCAL_DIRECTORIES, isExtensionLocalPath, loadInstanceExtensions, parseExtensionRegistration, readExtensionTimings,
-  resolveExtensionSkills, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING, validateExtensionManifestRoot,
+  EXTENSION_LOCAL_DIRECTORIES, bindingEnabledByDefault, extensionRequirementGaps, isExtensionLocalPath, isPackagedRequiredRule, loadInstanceExtensions,
+  parseExtensionRegistration, readExtensionTimings, resolveExtensionSkills, validateExtensionManifestRoot,
 } from '../../extension-loader';
 import { harnessRootFromLayout, inferRepoLayout } from '../../repo-layout';
 import {
@@ -24,7 +24,7 @@ import {
   assertUnlinkedExtensionTree, extensionFingerprintMatcher, extensionGitPaths, ordinaryFile, ordinaryPath, relativeExtensionPath,
   removeExtensionFile, writeExtensionFileAtomic, type ObserveExtensionWrite,
 } from './extension-files';
-import type { ExtensionBundle, ExtensionPlugin } from './types';
+import type { ExtensionBinding, ExtensionBundle, ExtensionPlugin } from './types';
 
 type Data = Record<string, unknown>;
 type Document = ReturnType<typeof YAML.parseDocument>;
@@ -52,7 +52,7 @@ interface InstallSource {
   sourceRoot: string;
   version: string;
   files: Map<string, InstallFile>;
-  defaults: Record<string, boolean>;
+  bindings: Data;
   steps: ExtensionActivationStep[];
   inPlace: boolean;
 }
@@ -445,10 +445,7 @@ function sourceForInstall(options: ChangeOptions, root: string, registrations: D
     }
     validateExtensionActivationFiles(sourceRoot, id, steps, files.keys());
   }
-  const defaults = Object.fromEntries(Object.entries(mapping(raw.bindings)).map(([key, value]) =>
-    [key, mapping(value).at !== STORY_PUBLICATION_REQUIREMENT_TIMING && mapping(value).at !== STORY_VALIDATE_TIMING
-      && mapping(value).enabled_by_default === true]));
-  return { id, source, sourceRoot, version: String(raw.version), files, defaults, steps, inPlace };
+  return { id, source, sourceRoot, version: String(raw.version), files, bindings: mapping(raw.bindings), steps, inPlace };
 }
 
 export function preflightExtensionInstall(options: ChangeOptions): void {
@@ -456,6 +453,18 @@ export function preflightExtensionInstall(options: ChangeOptions): void {
   assertExtensionTargetProtocol(options.frameworkRoot);
   assertExtensionHostWritable(root);
   sourceForInstall(options, root, mapping(manifestData(readManifest(root)).plugins));
+}
+
+/** 卸载后留下的宿主资产不挡同一插件重装。重定向、未决升级和落在准备步骤输出里的文件仍保留并拒绝。 */
+function assertReinstallable(root: string, target: string, incoming: InstallSource): void {
+  if (fs.existsSync(stagedRoot(root, incoming.id)) || fs.existsSync(backupRoot(root, incoming.id))) {
+    throw new Error(`插件 ${incoming.id} 仍有未决的升级暂存，保留：${target}`);
+  }
+  if (!fs.existsSync(target)) return;
+  assertUnlinkedExtensionTree(target);
+  const outputs = incoming.steps.flatMap(step => step.outputs);
+  const occupied = outputs.find(output => fs.existsSync(ordinaryPath(target, output, '准备步骤输出')));
+  if (occupied) throw new Error(`已有文件无本次安装归属，保留：${occupied}`);
 }
 
 function stagedRoot(root: string, id: string): string {
@@ -705,7 +714,7 @@ export interface ExtensionLifecycleResult {
     reason?: string;
     activation?: ExtensionActivationResult;
     pending?: { operation: ExtensionMutation; binding?: string; command: string[] };
-    incompatibleBindings?: Array<{ id: string; issue: string }>;
+    incompatibleBindings?: BindingIssues;
   }>;
   requestIds?: string[];
   inactiveRequests?: InactiveExtensionRequest[];
@@ -768,6 +777,52 @@ function applyChanges(root: string, replacements: readonly Replacement[], after:
     }
     throw error;
   }
+}
+
+type BindingIssues = Array<{ id: string; issue: string }>;
+
+/** 首装按声明采用。升级只自动采用新引入的随包必需规则，换了用途的绑定不沿用旧许可，宿主已关闭的保持关闭。 */
+function mergeBindingSelection(selection: PluginSelection, incoming: InstallSource, installed: readonly ExtensionBinding[] | undefined): BindingIssues {
+  const stored = selection.bindings;
+  const changed: BindingIssues = [];
+  const ruleClosed = installed?.some(row => row.packagedRule && own(stored, row.id) === false);
+  for (const [bindingId, value] of Object.entries(incoming.bindings)) {
+    const purpose = mapping(value).purpose;
+    const before = installed?.find(row => row.id === bindingId)?.purpose;
+    const reused = before !== undefined && before !== purpose || purpose === 'external_write' && before !== purpose;
+    const inherited = own(stored, bindingId);
+    if (inherited !== undefined && !(inherited && installed && reused)) continue;
+    stored[bindingId] = installed ? isPackagedRequiredRule(value) && !ruleClosed : bindingEnabledByDefault(value);
+    if (inherited && !stored[bindingId]) changed.push({ id: bindingId, issue: `用途已改为 ${String(purpose)}，不沿用原启用选择，需要时请重新启用` });
+  }
+  for (const bindingId of Object.keys(stored)) {
+    if (own(incoming.bindings, bindingId) !== undefined) continue;
+    if (stored[bindingId]) changed.push({ id: bindingId, issue: '新包不再提供这个绑定，原启用选择已随升级移除' });
+    delete stored[bindingId];
+    if (selection.binding_overrides) {
+      selection.binding_overrides = { ...selection.binding_overrides };
+      delete selection.binding_overrides[bindingId];
+    }
+  }
+  return changed;
+}
+
+/**
+ * 替换会静默丢掉的提供关系。随包必需规则关着也算：选择一旦随绑定删除，再装完整包会被当成首次引入而自动打开。
+ * 其余已采用用途按绑定 ID 和用途核对，同用途换个 ID 的新绑定默认关闭，不算接续。
+ */
+function assertAdoptedPurposesKept(incoming: InstallSource, selected: Record<string, boolean>, installed: readonly ExtensionBinding[]): void {
+  const refuse = (what: string, exit: string): never => {
+    throw new Error(`插件 ${incoming.id} ${incoming.version} 不再提供${what}，保留当前版本和原选择。请改用完整包，确认不再需要时${exit}`);
+  };
+  const rules = installed.filter(row => row.packagedRule);
+  if (rules.length && !Object.values(incoming.bindings).some(isPackagedRequiredRule)) {
+    refuse(`随包必需规则 ${rules.map(row => row.id).join('、')}`, `先用 /extension uninstall ${incoming.id} 卸载，再安装这个包`);
+  }
+  const lost = installed.filter(row => !row.packagedRule && row.purpose && row.purpose !== 'tool' && own(selected, row.id)
+    && mapping(own(incoming.bindings, row.id)).purpose !== row.purpose);
+  if (lost.length) refuse(`已采用的 ${lost.map(row => `${row.purpose}（${row.id}）`).join('、')}`,
+    `先用 /extension disable ${incoming.id} ${lost[0].id} 停用后再升级`);
 }
 
 /** The management entry holds the workspace write lock across selection, materialization and file changes. */
@@ -846,6 +901,17 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     result.retained.push({ path: relativeExtensionPath(projectRoot, path.join(dir, file)), reason });
   }
 
+  /** 声明不可用、用途冲突，以及被宿主关闭的随包必需规则。 */
+  function unusableBindings(changed: BindingIssues = []): Pick<ExtensionLifecycleResult['outcomes'][number], 'incompatibleBindings'> {
+    const view = load();
+    const gaps = new Map(extensionRequirementGaps(view).map(gap => [`${gap.ability}:${gap.binding}`, gap.reason]));
+    const rows = [...changed, ...view.bindings.flatMap(row => {
+      const issue = row.ability === id ? row.issue ?? gaps.get(`${row.ability}:${row.id}`) : undefined;
+      return issue ? [{ id: row.id, issue }] : [];
+    })];
+    return rows.length ? { incompatibleBindings: rows } : {};
+  }
+
   const incoming = action === 'install' ? sourceForInstall(options, root, registrations) : undefined;
   const id = incoming?.id ?? options.ability;
   if (!id || !TOKEN.test(id)) throw new Error(`用法：${action} <插件ID>${action === 'uninstall' ? '' : ' [绑定ID]'}`);
@@ -876,7 +942,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   if (!previous && registered !== undefined) throw new Error(`已登记插件 ${id} 的包清单或目录不可用，保留原文件与选择`);
 
   if (incoming) {
-    if (!previous && !incoming.inPlace && fs.existsSync(target)) throw new Error(`已有插件目录无本次安装归属，保留：${target}`);
+    if (!previous && !incoming.inPlace) assertReinstallable(root, target, incoming);
     const upgrade = previous !== undefined && previous.version !== incoming.version && !incoming.inPlace;
     const sameVersion = previous !== undefined && !upgrade && incomingKind === 'package';
     const cancelUpgrade = sameVersion && fs.existsSync(stagedRoot(root, id));
@@ -897,19 +963,9 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
       ...(previous?.binding_overrides ? { binding_overrides: previous.binding_overrides } : {}),
       ...(incoming.inPlace ? { in_place: true } : {}),
     };
-    if (!sameVersion) {
-      for (const [bindingId, value] of Object.entries(incoming.defaults)) {
-        if (own(selection.bindings, bindingId) === undefined) selection.bindings[bindingId] = !previous && value;
-      }
-      for (const bindingId of Object.keys(selection.bindings)) {
-        if (own(incoming.defaults, bindingId) !== undefined) continue;
-        delete selection.bindings[bindingId];
-        if (selection.binding_overrides) {
-          selection.binding_overrides = { ...selection.binding_overrides };
-          delete selection.binding_overrides[bindingId];
-        }
-      }
-    }
+    const installedBindings = previous && bundle.bindings.filter(row => row.ability === id);
+    if (upgrade) assertAdoptedPurposesKept(incoming, previous.bindings, installedBindings!);
+    const changedUses = sameVersion ? [] : mergeBindingSelection(selection, incoming, installedBindings);
 
     const replacements: Replacement[] = [];
     if (!incoming.inPlace) for (const relative of new Set([...incoming.files.keys(), ...Object.keys(previous?.files ?? {})])) {
@@ -979,10 +1035,8 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
         previousVersion: previous.version, newVersion: incoming.version };
     }
     addChanges(replacements);
-    const incompatibleBindings = load().bindings.filter(row => row.ability === id && row.issue)
-      .map(row => ({ id: row.id, issue: row.issue! }));
     result.outcomes.push({ ability: id, state: activated?.failure ? 'failed' : selection.enabled ? 'enabled' : 'installed',
-      ...(activated ? { activation: activated, reason: activated.failure } : {}), ...(incompatibleBindings.length ? { incompatibleBindings } : {}) });
+      ...(activated ? { activation: activated, reason: activated.failure } : {}), ...unusableBindings(changedUses) });
     return result;
   }
 
@@ -1023,7 +1077,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     }
     writePluginSelection(doc, id, selection);
     save();
-    if (!result.outcomes.length) result.outcomes.push({ ability: id, state: selection.enabled ? 'enabled' : 'installed' });
+    if (!result.outcomes.length) result.outcomes.push({ ability: id, state: selection.enabled ? 'enabled' : 'installed', ...unusableBindings() });
     return result;
   }
 

@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
 import { loadCanonicalComponentClosure } from '../../scripts/utils/component-closure-path';
+import { prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { prepareGoalModeRun } from '../../scripts/goal-mode-entry';
 import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
 import { adapterModelBinding } from '../../scripts/utils/adapter-model';
@@ -16,7 +17,7 @@ import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-
 import { prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { isInitialDesignManifest, type GoalRunManifest } from '../../scripts/utils/goal-manifest';
-import { initialDesignRequestOptions } from '../../scripts/utils/initial-design-delivery';
+import { initialDesignRequestOptions, projectInitialDesignDelivery } from '../../scripts/utils/initial-design-delivery';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources } from '../../scripts/utils/independent-request-observations';
 import { readExecutionRequestOriginal, readSessionExecution } from '../../scripts/utils/session-execution-handoff';
 import { captureWorkUnitCandidate, readWorkUnitCompletion, type WorkUnitExpectation } from '../../scripts/utils/work-unit-completion';
@@ -34,9 +35,9 @@ const frameworkRoot = path.resolve(__dirname, '../../..');
 const productFile = 'src/title.ts';
 const firstProduct = 'export const title = "最近使用";\nexport const recovery = "PAY AGAIN";\n';
 const fixedProduct = 'export const title = "最近使用";\nexport const recovery = "QUERY ORIGINAL";\n';
-const storyBody = '# 已扣款待恢复\n\n继续时只查询原交易，不能再次扣款。\n';
-const storyAuthor = 'design-publication-author';
-const storyVerifier = 'design-publication-verifier';
+const publicationBody = '# 已扣款待恢复\n\n继续时只查询原交易，不能再次扣款。\n';
+const publicationAuthor = 'design-publication-author';
+const publicationVerifier = 'design-publication-verifier';
 const constructionAuthor = 'work-unit-author';
 const constructionVerifier = 'work-unit-verifier';
 const problem = '恢复动作存在再次扣款风险';
@@ -123,7 +124,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
     const calls: Array<{ phase: string; id: string }> = [];
     const feedbackAuthors: string[] = [];
     const checksAfterFeedback: string[] = [];
-    let storyWrites = 0, storyReviews = 0;
+    let publicationWrites = 0, publicationReviews = 0;
     let outsideResponse: { feedback_invoke_id: string; explanation: string; evidence_refs: string[] } | undefined;
     const outsideEvidence = path.posix.join(path.posix.dirname(requestFile), 'recovery-confirmation.json');
     const responseOriginal = () => repeatedQuestion && outsideResponse ? outsideEvidence + '#/initiates_payment' : responseRef;
@@ -213,19 +214,19 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
         }
         reply = { results: [{ status: feedbackInvokeId && scenario === 'no-progress' ? 'counterexample' : 'satisfied', expectation: 0,
           actual: feedbackInvokeId ? scenario === 'no-progress' ? problem : explanation : '入口显示最近使用的观察已完成', evidence: [`${productFile}#L1-L2`] }] };
-      } else if (phase === storyAuthor) {
-        storyWrites++;
+      } else if (phase === publicationAuthor) {
+        publicationWrites++;
         assert.equal(request.write_boundary?.executionRole, 'author');
         document = request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
         assert(document);
         assert(!fs.existsSync(ticket), 'draft/feedback cannot authorize remote writes');
-        if (storyWrites === 1) {
+        if (publicationWrites === 1) {
           if (!designOnly) {
             assert.equal(readWorkUnitCompletion(root, manifest.feature, manifest.run_id)?.completionEligible, true,
               'regression requires actual prior engineering completion');
           }
           closureCandidate = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
-          write(root, document, storyBody);
+          write(root, document, publicationBody);
           if (scenario === 'repair' || sameSid) reply = { status: 'ready' }; // Exercise the actual whole-story review.
           else {
             feedbackInvokeId = id;
@@ -243,20 +244,20 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
           } else {
             assert.match(instruction ?? '', new RegExp(explanation));
             assert((instruction ?? '').includes(responseOriginal()), 'the actual response original was not given to the story author');
-            assert.equal(read(root, document), storyBody, 'a retained same-task story was discarded');
+            assert.equal(read(root, document), publicationBody, 'a retained same-task story was discarded');
             assert.equal(read(root, productFile), fixedProduct);
             reply = { status: 'ready' };
           }
         }
-      } else if (phase === storyVerifier) {
-        storyReviews++;
+      } else if (phase === publicationVerifier) {
+        publicationReviews++;
         assert(document);
         assert.equal(request.write_boundary?.executionRole, 'verifier');
         assert.deepEqual(request.write_boundary?.domains, []);
-        assert.equal(read(root, document), storyBody);
+        assert.equal(read(root, document), publicationBody);
         assert(!fs.existsSync(ticket));
         if (sameSid) reply = { status: 'ready', findings: [] };
-        else if (scenario === 'repair' && storyReviews === 1) reply = { status: 'needs_owner', findings: [actualFinding] };
+        else if (scenario === 'repair' && publicationReviews === 1) reply = { status: 'needs_owner', findings: [actualFinding] };
         else {
           assert(feedbackAuthors.length > 0);
           assert.match(instruction ?? '', new RegExp(explanation));
@@ -264,7 +265,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
           reply = { status: 'ready', findings: [] };
         }
       } else assert.fail(`unexpected ${phase}: ${instruction}`);
-      const sid = `native-${sameSid && phase === storyVerifier ? storyAuthor : phase}`;
+      const sid = `native-${sameSid && phase === publicationVerifier ? publicationAuthor : phase}`;
       const raw = JSON.stringify({ type: 'result', subtype: 'success', result: JSON.stringify(reply), session_id: sid }) + '\n';
       write(root, path.join(runDir, path.dirname(signed.reference.path), 'agent-events.jsonl'), raw);
       return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: sid, completion_observed: true,
@@ -326,7 +327,7 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
       }
       const end = events().filter(event => event.type === 'run_end').at(-1);
       if (sameSid) {
-        assert(storyReviews > 0, 'the real independent invocation was not attempted');
+        assert(publicationReviews > 0, 'the real independent invocation was not attempted');
         assert.notEqual(end?.status, 'COMPLETED');
         const state = JSON.parse(read(root, publication));
         assert.notEqual(state.review?.verdict?.status, 'ready', 'the professional author session was accepted as an independent reader');
@@ -345,11 +346,11 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
         assert.equal(end?.status, 'COMPLETED', JSON.stringify(events().slice(-4)));
         assert.equal(end?.publication?.status, 'local', JSON.stringify(end));
         assert.equal(feedbackAuthors.length, directResponse || repeatedQuestion ? 2 : 1, 'same publication feedback was unnecessarily re-dispatched');
-        assert.equal(storyReviews, scenario === 'repair' ? 2 : 1);
+        assert.equal(publicationReviews, scenario === 'repair' ? 2 : 1);
         const state = JSON.parse(read(root, publication));
-        assert.equal(read(root, state.draft.document.path), storyBody);
+        assert.equal(read(root, state.draft.document.path), publicationBody);
         assert.equal(state.review?.verdict?.status, 'ready', 'the same current story has no saved passing review');
-        assert.equal(storyWrites, scenario === 'repair' || repeatedQuestion ? 3 : 2);
+        assert.equal(publicationWrites, scenario === 'repair' || repeatedQuestion ? 3 : 2);
         const current = captureWorkUnitCandidate(root, manifest.feature, manifest.run_id);
         if (designOnly) {
           assert.equal(end.completion_target, 'design');
@@ -377,7 +378,8 @@ async function managedFeedback(scenario: Scenario, transport: 'process' | 'sessi
     ...(designOnly ? { designOnly: true } : {}), ...(micro ? { trivial: true } : { compactOnly: true }) });
 }
 
-async function completedComponentFeedback() {
+/** `awaiting` 时停在同一份多单元设计施工之前，核对待批交稿。 */
+async function completedComponentFeedback(awaiting = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-completed-cus-')));
   const source = 'requirements/ledger.md';
   const feature = 'ledger-app-blueprint';
@@ -397,7 +399,7 @@ async function completedComponentFeedback() {
     // Request intake needs the original requirement. The complete design fixture is installed once by typedAssembly.
     write(root, source, fs.readFileSync(path.join(fixtureRoot, source), 'utf8'));
     const sessionId = '99999999-2222-4333-8444-555555555555';
-    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story，要求独立审读。不上传。`;
+    const requirement = `按复杂处理。根据 ${source}#REQ-LEDGER-REFRESH 完成设计和开发。跳过编译。交付本地 Story${awaiting ? '，施工等我批准后再开始' : '，要求独立审读'}。不上传。`;
     const transcript = path.join(configDir, 'projects', 'test', `${sessionId}.jsonl`);
     write(root, transcript, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: 'story-component-user',
       message: { role: 'user', content: requirement } }) + '\n');
@@ -407,7 +409,8 @@ async function completedComponentFeedback() {
     const options = { projectRoot: root, frameworkRoot, feature, adapter: 'codeagent', runId: rootRun, sessionRef, requirementSourceFiles: [`${source}#REQ-LEDGER-REFRESH`] };
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
       source: path.join(frameworkRoot, 'extensions/design-story-example') }));
-    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'story-component-user', publication: 'local', review_required: true } });
+    const request = await prepareDesignDeliverySource({ ...options, designIntent: { user_id: 'story-component-user', publication: 'local',
+      ...(awaiting ? { construction_waits_for_approval: true } : { review_required: true }) } });
     assert(request && !request.originGap, request?.originGap);
     const parent = prepareGoalModeRun({ ...options, requirement, externalRequest: request,
       adapterModelPin: { adapter: 'codeagent', value: 'fixture-model', source: 'user', provider: 'anthropic', config_source: settings } });
@@ -432,6 +435,30 @@ async function completedComponentFeedback() {
       readIndependentDesignComparison: () => ({ ownership: [{ expectation: 0, owner: { change_unit_id: 'ledger-refresh' } },
         { expectation: 1, owner: { change_unit_id: consumerId } }, { expectation: 2, owner: 'combination' }], findings: [], matchesCurrentDesign: true }),
     });
+    if (awaiting) {
+      const runDir = path.resolve(root, manifest.report_dir);
+      const phases: string[] = [];
+      __testing_setInvokeAgent(async (plan, _cwd, opts) => {
+        const signed = readExecutionRequestOriginal(runDir, opts?.extraEnv?.MAISON_GOAL_ATTEMPT)!;
+        phases.push(signed.request.context.phase);
+        opts?.beforeSpawn?.();
+        write(root, signed.request.write_boundary!.domains.find(domain => domain.path.endsWith('/AR/story.md'))!.path, '# Ledger recovery\n');
+        const raw = JSON.stringify({ type: 'result', subtype: 'success', result: '{"status":"ready"}', session_id: 'native-draft' }) + '\n';
+        write(root, path.join(runDir, path.dirname(signed.reference.path), 'agent-events.jsonl'), raw);
+        return { exitCode: 0, stdout: raw, stderr: '', command: plan.label, provider_session_id: 'native-draft', completion_observed: true };
+      });
+      const last = () => read(root, path.join(runDir, 'events.jsonl')).trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'run_end').at(-1);
+      for (let round = 0; round < 2; round++) {
+        assert.equal(await withRuntimeTest({ root }, () => new GoalPhaseRuntime({ args: ['--project-root', root, '--framework-root', frameworkRoot,
+          '--feature', feature, '--resume', rootRun, '--foreground-ok'] }).run()), 1, JSON.stringify(last()));
+        assert.deepEqual([last().status, last().run_wait_kind, last().publication?.status], ['HALTED', 'human', 'local'], JSON.stringify(last()));
+        assert.deepEqual(phases, [publicationAuthor], '待批时只成文一次，不派任何单元施工');
+      }
+      for (const cu of ['ledger-refresh', consumerId]) {
+        assert(!fs.existsSync(path.join(root, 'doc/features', feature, cu, 'goal-runs')), `${cu} 未获批准却建了施工运行`);
+      }
+      return;
+    }
     const parentUnit = workUnit(root, manifest);
     const children = ['ledger-refresh', consumerId].map((cu, index) => {
       const child = workUnit(root, prepareGoalModeRun({ projectRoot: root, frameworkRoot, feature: deriveChangeUnitFeatureId(feature, cu),
@@ -477,7 +504,7 @@ async function completedComponentFeedback() {
     let ownerReceived = false;
     let consumerRechecked = false;
     let combinationRechecked = false;
-    let storyDocument: string | undefined;
+    let publicationDocument: string | undefined;
     const invoke: typeof originalInvoke = async (plan, _cwd, opts) => {
       const runId = opts?.extraEnv?.MAISON_GOAL_RUN_ID;
       const caller = [parentUnit, ...children].find(unit => unit.runId === runId);
@@ -490,23 +517,23 @@ async function completedComponentFeedback() {
       assert(calls.length < 15, JSON.stringify(calls));
       opts?.beforeSpawn?.();
       let reply: unknown;
-      if (phase === storyAuthor) {
+      if (phase === publicationAuthor) {
         assert.equal(caller.runId, rootRun);
-        storyDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
-        assert(storyDocument);
+        publicationDocument = signed.request.write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
+        assert(publicationDocument);
         if (!feedbackId) {
           const closure = loadCanonicalComponentClosure(root, feature).closure;
           assert(['PASS', 'PASS_WITH_DEGRADATION'].includes(closure.verdict), 'the normal parent entry must close the previous current candidate before requesting Story');
           assert.deepEqual(closure.inputs.change_units.filter(unit => unit.current).map(unit => [unit.ref.change_unit_id, unit.completion]).sort(),
             [['ledger-consumer', 'VALID'], ['ledger-refresh', 'VALID']], 'both original CUs must already be valid before Story feedback');
-          assert.deepEqual(calls, [{ runId: rootRun, phase: storyAuthor, id }], 'the already completed units or combination were unnecessarily dispatched before Story');
-          write(root, storyDocument, '# Ledger recovery\n');
+          assert.deepEqual(calls, [{ runId: rootRun, phase: publicationAuthor, id }], 'the already completed units or combination were unnecessarily dispatched before Story');
+          write(root, publicationDocument, '# Ledger recovery\n');
           feedbackId = id;
           reply = { status: 'needs_owner', findings: [localFinding] };
         } else {
           assert(ownerReceived && consumerRechecked && combinationRechecked, 'the parent resumed its Story before rechecking the affected CU and combination');
           assert.match(instruction ?? '', new RegExp(localExplanation));
-          write(root, storyDocument, '# Ledger recovery\n\n' + localExplanation + '\n');
+          write(root, publicationDocument, '# Ledger recovery\n\n' + localExplanation + '\n');
           reply = { status: 'ready' };
         }
       } else if (phase === constructionAuthor) {
@@ -543,9 +570,9 @@ async function completedComponentFeedback() {
           combinationRechecked = true;
           reply = { results: [{ expectation: 2, status: 'satisfied', actual: localExplanation, evidence: combinedEvidence }] };
         }
-      } else if (phase === storyVerifier) {
+      } else if (phase === publicationVerifier) {
         assert.equal(caller.runId, rootRun);
-        assert(storyDocument && read(root, storyDocument).includes(localExplanation));
+        assert(publicationDocument && read(root, publicationDocument).includes(localExplanation));
         reply = { status: 'ready', findings: [] };
       } else assert.fail(`unexpected ${phase}: ${instruction}`);
       const sid = `native-${caller.runId}-${phase}`;
@@ -607,7 +634,7 @@ export function runAll() {
             const { context, write_boundary } = signed.request;
             const phase = context.phase;
             const refuse = (role: string) => ({ exitCode: 1, stdout: '', stderr: diagnostic(role), command: plan.label, skipped: true });
-            if (phase === storyAuthor || phase === storyVerifier) {
+            if (phase === publicationAuthor || phase === publicationVerifier) {
               assert(context.authority?.managed_execution_only && options.authorization?.managed_execution_only);
               assert(options.signal, 'the Goal publication cancellation must reach the native transport');
               assert.equal(context.adapterModel, adapterModelBinding(manifest.adapter_model_pin));
@@ -624,7 +651,7 @@ export function runAll() {
             };
             if (phase === REQUEST_EXPECTATIONS_PHASE) return rawReturn('session-expectations', { interpretations: [], items: [expected] });
             if (phase === DESIGN_COMPARISON_PHASE) return rawReturn('session-comparison', { ownership: [], findings: [] });
-            if (phase === storyAuthor) {
+            if (phase === publicationAuthor) {
               authors++;
               document = write_boundary?.domains.find(domain => domain.path.endsWith('/AR/story.md'))?.path;
               assert(document);
@@ -639,13 +666,13 @@ export function runAll() {
               assert.equal(options.providerSessionId, authorSid);
               assert.equal(read(root, document), '# 保留的半稿\n');
               if (authors === 3) return refuse('作者');
-              return rawReturn(authorSid, { status: 'ready' }, () => write(root, document!, storyBody));
+              return rawReturn(authorSid, { status: 'ready' }, () => write(root, document!, publicationBody));
             }
-            assert.equal(phase, storyVerifier);
+            assert.equal(phase, publicationVerifier);
             readers++;
             assert.equal(options.providerSessionId, undefined);
             assert(options.readonlyInvocation);
-            assert(document && read(root, document) === storyBody);
+            assert(document && read(root, document) === publicationBody);
             if (readers === 1) return refuse('只读独审');
             if (cancellation) {
               assert(!options.signal!.aborted);
@@ -691,7 +718,35 @@ export function runAll() {
     { name: 'N1 attended same-candidate clarification carries the actual facts to the author and rechecks the conflicting old verdict', run: () => managedFeedback('clarify', 'session') },
     { name: 'N1 design-only clarification returns to the existing designer without construction or a forced design revision', run: () => managedFeedback('design', 'process') },
     { name: 'N1 repeated owner returns without facts preserve the pending story and stop under existing no-progress conditions', run: () => managedFeedback('no-progress', 'process') },
-    { name: 'N1 completed CU and parent composition recheck the returned facts on their original runs without redoing unrelated CU', run: completedComponentFeedback },
+    { name: 'N1 completed CU and parent composition recheck the returned facts on their original runs without redoing unrelated CU', run: () => completedComponentFeedback() },
+    { name: 'N1 multi-CU design delivers its signed draft while construction awaits approval and dispatches no unit', run: () => completedComponentFeedback(true) },
+    { name: 'N1 a later preview-only message makes the running Goal hand back its first draft and stop without check, review, upload or construction', run: () => withManagedCompact(
+      '用单号 DEMO-42 做设计和开发。', async ({ root, manifest, ticket, events, run }) => {
+        const native = path.join(root, '.claude-fixture/projects/test/11111111-2222-4333-8444-555555555555.jsonl');
+        const origin = JSON.parse(read(root, native).split('\n')[0]);
+        fs.appendFileSync(native, JSON.stringify({ ...origin, uuid: 'preview-first', timestamp: '2026-11-11T12:01:00Z',
+          message: { role: 'user', content: 'DEMO-42 先只看初稿。' } }) + '\n');
+        const accepted = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId: manifest.feature, sessionRef: `${native}#${origin.uuid}`,
+          requestFile: initialDesignRequestOptions(root, frameworkRoot, manifest).requestFile,
+          designIntent: { user_id: 'preview-first', publication: 'unspecified', preview_only: true, publication_quote: '先只看初稿' } });
+        assert.equal(accepted.intake?.design_intent?.preview_only, true, accepted.originGap);
+        const issued = await run();
+        assert.equal(issued.type, 'phase_execute_request', JSON.stringify(issued));
+        const requestPath = (issued.request as { path: string }).path;
+        const signed = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+        assert.equal(signed.context.phase, publicationAuthor);
+        const document = signed.write_boundary.domains.find((domain: { path: string }) => domain.path.endsWith('/AR/story.md')).path as string;
+        write(root, document, '# 初稿\n');
+        await run({ requestPath, report: { status: 'passed', phase: publicationAuthor, details: '{"status":"ready"}' } });
+        await run();
+        const ended = events().filter(event => event.type === 'run_end').at(-1)!;
+        assert.deepEqual([ended.status, ended.run_wait_kind], ['HALTED', 'human'], JSON.stringify(ended));
+        assert(ended.halt_guidance.includes('初稿') && ended.halt_guidance.includes(document), ended.halt_guidance);
+        assert(!events().some(event => event.type === 'agent_invoke_start' && [publicationVerifier, constructionAuthor].includes(event.phase)));
+        assert.equal(read(root, 'src/title.ts'), 'export const title = "";\n');
+        assert(!fs.existsSync(ticket));
+        assert.equal(projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).complete, false);
+      }) },
     { name: 'B3 direct CLI response still reaches the existing single-result owner and rechecks the actual current candidate', run: () => managedFeedback('direct-response', 'process') },
     { name: 'B3 direct CLI response cannot reuse the completed micro result without the existing owner and current compile check', run: () => managedFeedback('direct-response-micro', 'process') },
     { name: 'B3 unchanged repeated Story question resumes waiting and a new grounded response returns through the original Goal', run: () => managedFeedback('repeat-after-response', 'process') },

@@ -72,11 +72,11 @@ Extensions MUST declare knowledge through `kind: knowledge` bindings. `project.e
 
 #### Scenario: An existing independent engineering role receives current shared knowledge
 
-- **WHEN** an original request enters its applicable design comparison (including necessary re-evaluation of an actual published design repair) or engineering verification role, including an engineering request that does not require a Story
+- **WHEN** an original request enters its applicable design comparison (including necessary re-evaluation of an actual published design repair) or engineering verification role, including an engineering request that does not require an accompanying deliverable
 - **THEN** the framework MUST project the actual host selection of `knowledge_file` bindings at existing `project.entry@1`, `component-design.before_discovery@1` and `feature.before_phase_work@1` for the actual relevant feature phases
 - **AND** the actual independent request MUST carry current role-specific `extension_verifier_knowledge` describing the host state, selection, available verified original paths and digests, binding and provider version, and effective timing or phase; actual authorized read-only access to those originals MUST be preserved
 - **AND** a selected but unavailable resource MUST retain a concrete diagnostic and remain distinguishable from a disabled binding or healthy empty selection
-- **AND** author actions, author handback, author-private instruction material, MCP and Story-specific bindings MUST NOT be issued as this shared engineering knowledge or executed through this projection
+- **AND** author actions, author handback, author-private instruction material, MCP and `request.delivery@1` bindings MUST NOT be issued as this shared engineering knowledge or executed through this projection
 - **AND** the initial independent user-expectation invocation MUST retain its original user-source boundary; project-default knowledge MUST NOT itself expand user commitment numbers, and an unrelated or optional knowledge item MUST NOT automatically introduce a verification action
 
 #### Scenario: A previously signed engineering knowledge selection changes
@@ -100,7 +100,7 @@ Each mcp action MUST declare a tool id, required flag, one or more project-relat
 
 ### Requirement: M7 seam outputs reuse component blueprint validators
 
-When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. The host adaptation guide and independently installable sample MUST show the native design request selecting the source provider, the request-bound materialization, the original request's Story obligation and delivery, and the distinct feedback seam.
+When an action output declares artifact `requirement-source-materialization@1` or `blueprint-review-feedback@1`, the framework MUST invoke the existing component blueprint materialization or feedback validator respectively. The host adaptation guide and independently installable sample MUST show the native design request selecting the source provider, the request-bound materialization, the original request's accompanying-deliverable obligation and delivery, and the distinct feedback seam.
 
 #### Scenario: source hash mutation fails the existing seam
 - **WHEN** a declared materialization output passes and its `source_sha256` is then changed
@@ -136,18 +136,18 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 
 #### Scenario: The native request selects source acquisition before its first route
 
-- **WHEN** a direct or managed request establishes that the user pointed to an external ticket and selects an enabled provider
+- **WHEN** a direct or managed request establishes that the user pointed to an external requirement and selects an enabled provider
 - **THEN** the native entry MUST invoke that provider's package-local `.mjs` action at `component-design.before_source_binding@1` before binding design sources or selecting the initial design depth
 - **AND** the entry MUST validate the returned materialization against the current request and validate all project paths before granting source trust
 - **AND** install, inspect, or a repeated read-only design check MUST NOT trigger platform I/O or establish a business result
 
-#### Scenario: A provider supplies read-only artifacts specifically for the Story
+#### Scenario: A provider supplies read-only originals used only by the accompanying deliverable
 
 - **WHEN** the provider has materialized formal requirement items, engineering auxiliary inputs and optional publication-only originals for the same request
 - **THEN** the source action MAY return `publication_sources` as project-relative file paths in its actual materialization batch, separately from `material_sources`
 - **AND** the original request MUST retain the verified actual paths and byte digests of those originals and their actual source batch; conflicting roles or paths outside the authorized batch MUST be rejected
-- **AND** publication-only originals MUST be available to the applicable Story author, independent reader and authorized local tool inputs, and MUST contribute their actual content to publication basis and applicability
-- **AND** publication-only originals MUST NOT by themselves produce engineering source items, engineering text requirements or archive attachments; the actual engineering input roles remain effective
+- **AND** publication-only originals MUST be available to the applicable deliverable author, independent reader and authorized local tool inputs, and MUST contribute their actual content to publication basis and applicability
+- **AND** publication-only originals MUST NOT by themselves produce engineering source items, engineering text requirements or external-write attachments; the actual engineering input roles remain effective
 
 #### Scenario: An original publication-only artifact changes after acquisition
 
@@ -162,145 +162,205 @@ The published `specs/lifecycle-hooks-schema.yaml` MUST define the finite support
 #### Scenario: A local native request identifies an actual reference image
 
 - **WHEN** a native user message and current accepted corrections explicitly identify a project-local reference image according to its actual path role and the existing reference-image resolution
-- **THEN** the applicable Story basis and signed author, reader and local tool inputs MUST include the actual authorized reference file and its current digest
-- **AND** the source and write targets within the same user instruction MUST retain their own purposes; an instruction to keep the reference unchanged MUST retain its read-only role, and an output within the adopted current Story write domains MUST remain an output after file creation; an explicitly referenced input overlapping that write scope MUST retain source protection and expose the conflict
-- **AND** an existing readable reference file whose format is unsupported for native image inputs such as SVG, GIF or BMP MUST retain its actual digest as a read-only original and MUST NOT be passed as an unsupported image input; a necessary visual observation that cannot be obtained MUST be reported as missing evidence by the applicable reader
+- **THEN** the applicable publication basis and signed author, reader and local tool inputs MUST include the actual authorized reference file and its current digest
+- **AND** the source and write targets within the same user instruction MUST retain their own purposes; an instruction to keep the reference unchanged MUST retain its read-only role, and an output within the adopted current deliverable write domains MUST remain an output after file creation; an explicitly referenced input overlapping that write scope MUST retain source protection and expose the conflict
+- **AND** an existing readable reference file whose format is unsupported for native image inputs MUST retain its actual digest as a read-only original and MUST NOT be passed as an unsupported image input; a necessary visual observation that cannot be obtained MUST be reported as missing evidence by the applicable reader
 - **AND** unrelated sibling images and paths identified as output, excluded, private or unauthorized MUST NOT obtain publication input authority
 - **AND** a required or accepted image that becomes missing MUST retain its actual gap, and replacing the authorized image at the same path MUST invalidate the applicable old publication result
 
-#### Scenario: Host policy supplies a local Story obligation
+#### Scenario: Request delivery resources share one timing and state their purpose
 
-- **WHEN** the host has explicitly adopted a package's `story.publication_requirement@1` script binding and the original request has verified sources and engineering scale
-- **THEN** the direct and managed entry MUST obtain the requirement from that provider before deciding to skip or dispatch Story writing, including local requests with no explicit design intent
+- **WHEN** a plugin contributes a rule, author guide, local tool, formal check, review guide or external write for an original request's accompanying deliverable
+- **THEN** each binding MUST use `at: request.delivery@1` with a `purpose` of `rule`, `author`, `tool`, `check`, `review` or `external_write`; `author` and `review` MUST use Markdown knowledge, and the others MUST use package-local `.mjs` actions
+- **AND** the timing MUST only select resources. Reaching a stage MUST NOT execute its bindings as a batch, and only the original-request coordinator MAY consume them at the step each purpose names
+- **AND** one plugin MUST NOT have more than one enabled binding for any purpose except `tool`, and all resources of one request MUST come from the same plugin
+- **AND** a host timing override MUST NOT change a delivery binding to another use, and a delivery binding MUST NOT declare `phase`
+- **AND** a binding that still names a retired delivery timing MUST be reported individually with its reason and MUST NOT be delivered; the framework MUST NOT provide an alias or a second reading path for it
+
+#### Scenario: A packaged mandatory rule takes effect with its plugin
+
+- **WHEN** a `purpose: rule` binding declares both `required: true` and `enabled_by_default: true`, and the host enables the plugin
+- **THEN** the rule MUST be adopted without a separate per-binding question, and this exception MUST NOT activate a check, tool or external write
+- **AND** every other rule, every `check` and every `external_write` MUST remain disabled until the host enables that binding; a manifest that enables one of them by default MUST be reported as invalid
+- **AND** when the plugin is enabled but its mandatory rule is disabled or unreadable, the original request MUST report that the obligation cannot be determined and how to restore the rule, and MUST NOT treat it as not required
+- **AND** installation and upgrade MUST keep a saved host switch. When a new version makes a rule mandatory that the host had explicitly disabled, the management entry MUST report the conflict and where to restore it, and MUST NOT turn it on
+
+#### Scenario: A project has no plugin for accompanying deliverables
+
+- **WHEN** no applicable plugin is installed or enabled and an ordinary engineering request is made
+- **THEN** the request MUST proceed and complete as ordinary engineering, without invoking a plugin action, reporting an exemption or asking the user to install a plugin
+- **AND** disabling or removing a plugin MUST NOT erase an earlier request's unfinished obligation or unresolved external operation
+
+#### Scenario: Host policy supplies a local obligation
+
+- **WHEN** an adopted `purpose: rule` binding applies and the original request has verified sources and engineering scale
+- **THEN** the direct and managed entry MUST obtain the requirement from that provider before deciding to skip or dispatch the deliverable author, including local requests with no explicit design intent
 - **AND** the rule MUST report the applicable requirement, review requirement, reason and resolvable rule references; it MUST NOT decide engineering scale, grant construction or grant external writes
-- **AND** the rule MAY return a boolean `display_required` with its original rule references. A true value MUST require diagram display observations within an already effective independent Story review; absence or false MUST NOT remove actual user requirements or introduce a separate review obligation
-- **AND** external tickets use their verified source provider; local requests use the applicable enabled selection, resolving any genuine ambiguity
-- **AND** unchanged decision inputs MUST reuse the original request's `publication.json` decision, including across multiple CU and recovery; read-only inspection MUST NOT invoke the rule
+- **AND** the rule MAY return a boolean `display_required` with its original rule references. A true value MUST require display observations within an already effective independent review; absence or false MUST NOT remove actual user requirements or introduce a separate review obligation
+- **AND** external requirements use their verified source provider; local requests use the applicable enabled selection, resolving any genuine ambiguity
+- **AND** unchanged decision inputs MUST reuse the original request's decision, including across multiple CU and recovery; read-only inspection MUST NOT invoke the rule
 
 #### Scenario: User intent and host requirements are separately retained
 
-- **WHEN** the authenticated user has omitted a Story requirement, explicitly declined a Story, explicitly requested a local Story, or authorized archiving to the same ticket
+- **WHEN** the authenticated user has not mentioned the deliverable, explicitly declined it, explicitly requested it locally, or authorized writing it to the same external target
 - **THEN** the accepted intent MUST retain `unspecified`, `none`, `local` or `archive` respectively
-- **AND** an adopted rule MAY require a local Story for `unspecified`, including an explicit instruction against upload
-- **AND** a conflict with `none` MUST return the actual rule reference and continuation condition; an explicitly requested Story remains required even when the rule permits omission
-- **AND** source-only requests MUST stop after materialization, while an ordinary request with neither an adopted rule nor an explicit Story obligation follows the default path
-- **AND** an actual withdrawal of archival authorization MUST prevent new external writes and retain the identity of any earlier operation needed for recovery; unconfirmed remote effects MUST remain unresolved until actual evidence establishes their result
+- **AND** an adopted rule MAY require a local deliverable for `unspecified`, including an explicit instruction against upload
+- **AND** a conflict with `none` MUST return the actual rule reference and continuation condition; an explicitly requested deliverable remains required even when the rule permits omission, and declining review MUST NOT exempt an adopted review requirement
+- **AND** source-only requests MUST stop after materialization without running a rule or an author, while an ordinary request with neither an adopted rule nor an explicit obligation follows the default path
+- **AND** an actual withdrawal of external-write authorization MUST prevent new writes and retain the identity of any earlier operation needed for recovery; unconfirmed remote effects MUST remain unresolved until actual evidence establishes their result
 
-#### Scenario: The selected package supplies a local document independently of archive
+#### Scenario: The deliverable and engineering wait separately
 
-- **WHEN** the effective original-request decision requires a Story and its actual trivial, compact or full basis is available
-- **THEN** `component-design.after_design_completion@1` knowledge MUST provide the Story writing guide and declare the `document` path relative to the request's resolved output root
-- **AND** the local document MUST be deliverable without an archive action or platform credentials; the selected writing knowledge and any applicable resource, professional-validation and independent-review requirements govern local acceptance
-- **AND** only the coordinator MAY invoke the selected package's `.mjs` action for authorized archival after verifying the handoff, original request and target baseline
-- **AND** the archive action and receipt MUST carry the actual request and basis, using `trivial`, `compact` or `full`. A trivial basis has no fabricated design revision or acceptance identifier
-- **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting archival success; activation and script exit alone MUST NOT count as delivery
+- **WHEN** construction still waits for the user's approval while the deliverable is authorized and its basis is ready
+- **THEN** the coordinator MUST collect, check, review and locally accept the deliverable, hand it to the user with its version, location, pending scope and release condition, and MUST NOT issue construction or an external write
+- **AND** accepting the deliverable MUST NOT by itself approve construction or establish completion of the whole request, unless the user stated that arrangement beforehand
+- **AND** when writing the deliverable itself waits for approval, the author MUST NOT be dispatched early
+- **AND** an unfinished deliverable or external write MUST NOT hold construction that has no dependency on it. The deliverable or its external write MUST precede construction only when the user explicitly asked for that order, and asking to receive the deliverable first MUST NOT by itself add another approval
+- **AND** a preview-only request MUST return a draft marked as unreviewed, without formal acceptance
+
+#### Scenario: The selected package supplies a local deliverable independently of external writes
+
+- **WHEN** the effective original-request decision requires the deliverable and its actual trivial, compact or full basis is available
+- **THEN** the `purpose: author` knowledge MUST provide the author guide and declare the `document` path relative to the request's resolved output root. The document MAY be an ordinary file of any format
+- **AND** the local deliverable MUST be deliverable without an external-write action or platform credentials; the selected author guide and any applicable resource, check and independent-review requirements govern local acceptance
+- **AND** only the coordinator MAY invoke the selected package's `purpose: external_write` action for authorized writes, after verifying the local acceptance, original request and target baseline
+- **AND** the external-write action and receipt MUST carry the actual request and basis, using `trivial`, `compact` or `full`. A trivial basis has no fabricated design revision or acceptance identifier
+- **AND** the framework MUST verify a project-local receipt proving readback of the authorized payload before reporting success; enabling the binding and script exit alone MUST NOT count as delivery
 - **AND** when a dependency is missing the script MUST return sanitized disposition and exit so the original request may resume separately
 
-#### Scenario: A Story includes business resources beyond its document
+#### Scenario: A deliverable includes resources beyond its main document
 
-- **WHEN** the selected writing knowledge declares additional `write_paths` within the original request's resolved output root
+- **WHEN** the selected author knowledge declares additional `write_paths` within the original request's resolved output root
 - **THEN** each path MUST identify its purpose, exact file or dedicated directory, and delivery use `production`, `local` or `archive`, with `local` as the default
-- **AND** the coordinator MUST use the same authorized scopes when issuing the Story author and accepting the result, reject overlap with protected inputs or other requests, and permit access to the declared read-only inputs
+- **AND** the coordinator MUST use the same authorized scopes when issuing the author and accepting the result, reject overlap with protected inputs or other requests, and permit access to the declared read-only inputs
 - **AND** the author MAY edit the appropriate source, render derivative resources and inspect them within the same signed task, and hand back the existing result with actual document, resource, editing-source and view locations
-- **AND** a formal `local` or `archive` declaration with `editor_source_required: true` MUST require exactly one actual, nonempty, authorized editing source distinct from the resulting resource for each applicable file, including each actual member of a declared directory; an embedded source may refer to the document
+- **AND** a formal `local` or `archive` declaration with `editor_source_required: true` MUST require exactly one actual, nonempty, authorized editing source distinct from the resulting resource for each applicable file; an embedded source may refer to the document
 - **AND** the current draft MUST include the digest of each such actual editing source; unrelated production files and temporary previews MUST NOT automatically become part of the formal draft identity
-- **AND** the coordinator MUST derive the formal local resources and archival subset from the selected declaration and actual ordinary files, including required locations and actual local references; missing required files, unauthorized writes or absent ready handback MUST NOT create a successful artifact
-- **AND** an author-supplied list or remote name MUST NOT override the adopted declaration; production-only and local-only files MUST NOT become archival attachments
-- **AND** when the author misclassifies an actual verified authorized production-only item as a formal resource and the remaining checks do not establish an error requiring rejection before correction, the coordinator MUST retain the artifact and return the classification discrepancy and any other repairable findings to the original author for correction before acceptance; missing, invalid or unauthorized production items or out-of-scope references remain subject to their applicable original handling
-- **AND** an ordinary link to an authorized current publication source MAY refer to that read-only original; an embedded or archived deliverable resource MUST satisfy the actual adopted declaration and authorization
+- **AND** the declaration MUST bound what may be written and delivered. The resources of this deliverable MUST be the files its author reports, checked against the declaration, actual changes and actual references; unrelated existing files in a declared directory MUST be kept and MUST NOT be collected, deleted or sent
+- **AND** missing required files, unauthorized writes or an absent ready handback MUST NOT create a successful artifact. An omitted new resource or a production file reported as a formal resource MUST return to the author for correction, together with any other repairable findings
+- **AND** an author-supplied list or remote name MUST NOT override the adopted declaration; production-only and local-only files MUST NOT become external-write attachments
+- **AND** a reference to an authorized read-only publication source MUST NOT create a formal resource or upload permission; a deliverable resource MUST satisfy the actual adopted declaration and authorization
 
-#### Scenario: A signed Story author invokes a professional local tool
+#### Scenario: A provider script describes content the framework does not interpret
 
-- **WHEN** the selected package has a usable `story.local_tool@1` binding and a signed Story author invokes that binding for its current production task
+- **WHEN** the author binding declares `describe` for a deliverable that has references, objects to be reviewed one by one, or references that an external write must convert
+- **THEN** the framework MUST run that package-local script on the received files and obtain `references`, `subjects`, `requires_reference_evidence` and `findings`, and MUST NOT parse the deliverable's own syntax to infer them
+- **AND** the script input MUST be limited to the current document, resources, editing sources, views, sources, rule references and accepted user messages with their digests; a returned path or subject outside that input or mismatched `scope_sha256` MUST be an invalid result
+- **AND** references MUST resolve to actual files inside the authorized scope, and each subject MUST be distinguishable, state its source references and state whether source inspection suffices
+- **AND** an empty `subjects` list MUST NOT remove a requirement that the user or an adopted rule stated
+- **AND** a change to the script or its `description_inputs` MUST invalidate the affected description, and script failure MUST be reported as an execution gap rather than a content defect
+- **AND** a deliverable without `describe` MUST still be collected by its files, declarations and write scope
+
+#### Scenario: A signed author invokes a professional local tool
+
+- **WHEN** the selected package has a usable `purpose: tool` binding and a signed deliverable author invokes that binding for its current production task
 - **THEN** the framework MUST verify the binding and actual input/output paths against that original invocation, retain the signed request, deadline and write boundary, and return the actual tool outputs to the same author
-- **AND** the DSH native `story_tool(binding_id, input, output)` MUST use the existing managed request and declared package script, constrain the allowed outputs to the authorized domains and current invocation scratch, and propagate actual cancellation or deadline through the child process
-- **AND** the tool MUST NOT receive archival authorization or inherit platform credentials; unrelated bindings and other roles MUST NOT gain this writing capability
-- **AND** the host-trusted package script and its output observations MUST remain distinguishable from a model's actual inspection of the resulting image
+- **AND** the DSH native `extension_tool(binding_id, input, output)` MUST use the existing managed request and declared package script, constrain the allowed outputs to the authorized domains and current invocation scratch, and propagate actual cancellation or deadline through the child process
+- **AND** the tool MUST NOT receive external-write authorization or inherit platform credentials; unrelated bindings and other roles MUST NOT gain this writing capability
+- **AND** the host-trusted package script and its output observations MUST remain distinguishable from a model's actual inspection of the resulting file
 
-#### Scenario: The actual Story handback contains a repairable collection discrepancy
+#### Scenario: The actual handback contains a repairable collection discrepancy
 
-- **WHEN** a verified actual Story author handback is ready but collection of its current document, formal resources, references or required editing relationships reveals a concrete repairable discrepancy
+- **WHEN** a verified actual author handback is ready but collection of its current document, formal resources, references or required editing relationships reveals a concrete repairable discrepancy
 - **THEN** the original publication coordinator MUST keep actual work and deliver the concrete finding, original invocation identity, evidence and closing condition to the original authorized author without accepting an invalid new draft
-- **AND** when the current document can be examined within the existing authority, the coordinator MUST deliver all distinct repairable broken references found in that collection, deduplicated by normalized target and reference obligation; ordinary source links and embedded resources retain their own applicable constraints, and each finding retains the original reference, safely established target and closing condition. Other repairable discrepancies MUST NOT suppress the identified broken references, and a subsequent collection MUST recompute the current broken references and omit resolved ones
+- **AND** when the current document can be examined within the existing authority, the coordinator MUST deliver all distinct repairable broken references found in that collection, deduplicated by normalized target, and each finding retains the original reference, safely established target and closing condition. Other repairable discrepancies MUST NOT suppress the identified broken references, and a subsequent collection MUST recompute the current broken references and omit resolved ones
 - **AND** the actual author task MUST be continued using its applicable original native identity or an authorized reconstruction, including when the initial handback has no prior valid draft
 - **AND** missing inputs, transport failures, actual unauthorized writes, inconsistent identities or unstable reception MUST retain their actual condition; they MUST NOT be presented as confirmed writing defects
 - **AND** actual first-handback discrepancies uncovered before feedback was saved MUST remain recoverable from verified current invocation evidence, without accepting unverified output
 - **AND** the original no-progress behavior SHALL pause machine correction of an unchanged draft and discrepancy after an actual corrective opportunity, or after two actual corrective opportunities without relevant net improvement even when drafts change; newly named broken targets, unrelated edits or returns to an already seen unresolved state SHALL NOT reset those opportunities. The initial finding, replayed handback and read-only query SHALL NOT count as additional corrective opportunities. Actual reduction of unresolved obligations, relevant verified evidence or valid rule and original-owner facts SHALL permit further correction within the original deadline, cancellation and authorization
 
-#### Scenario: A host explicitly adopts a formal professional Story validator
+#### Scenario: A host explicitly adopts a formal check
 
-- **WHEN** the selected original-request Story provider has an explicitly adopted `story.validate@1` action and collection and identity checks have accepted the current draft
-- **THEN** the coordinator MUST use the unique applicable selected validation binding before applicable independent review, local acceptance or authorized new archival writing
-- **AND** the binding MUST default to disabled and MUST NOT be activated by install, an unrelated package or a source-only or no-Story request; an already adopted requirement that becomes unavailable MUST retain its specific continuation condition
+- **WHEN** the selected provider has an explicitly adopted `purpose: check` action and collection and identity checks have accepted the current draft
+- **THEN** the coordinator MUST use the unique applicable selected check before applicable independent review, local acceptance or authorized new external writing
+- **AND** the binding MUST default to disabled and MUST NOT be activated by install, an unrelated package or a request without the deliverable; an already adopted requirement that becomes unavailable MUST retain its specific continuation condition
 - **AND** the action input MUST use the coordinator-verified current basis, source and formal resource identities, applicable acceptance scope, actual rule references and any declared package-relative `validation_inputs`, not the author's assertion of coverage
 - **AND** the action MUST return actual transport status separately from a structured `validation` verdict for the current `scope_sha256`; an empty, malformed or unrelated return, execution failure, cancellation or missing required input MUST NOT create a professional pass
 - **AND** the verdict MUST establish actual checked items and evidence for the applicable acceptance range, distinguish bound numbers and no design numbers from scope requiring determination from the actual sources, and explain a genuinely inapplicable check with the actual supporting evidence
-- **AND** a concrete professional counterexample MUST be delivered to the actual Story author; missing-evidence findings MUST remain available and unresolved until the necessary observation is obtained; an evidence-supported challenge to the rule or applicable original source SHALL follow the existing original-owner response and re-evaluation path
-- **AND** machine correction opportunities and actual improvement MUST be evaluated across collection and formal validation on the same original publication, including continued native handbacks and re-entry; the existing publication record MUST retain current findings and waiting conditions. An unchanged paused publication MUST NOT dispatch the author again. Independent counterexamples, outstanding missing evidence and unknown archival operations retain their existing distinct handling
+- **AND** a concrete professional counterexample MUST be delivered to the actual author; missing-evidence findings MUST remain available and unresolved until the necessary observation is obtained; an evidence-supported challenge to the rule or applicable original source SHALL follow the existing original-owner response and re-evaluation path
+- **AND** machine correction opportunities and actual improvement MUST be evaluated across collection and formal checks on the same original publication, including continued native handbacks and re-entry; the existing publication record MUST retain current findings and waiting conditions. An unchanged paused publication MUST NOT dispatch the author again. Independent counterexamples, outstanding missing evidence and unknown external operations retain their existing distinct handling
 
-#### Scenario: A signed Story validator's result is used at final acceptance
+#### Scenario: A signed check result is used at final acceptance
 
-- **WHEN** an adopted professional validation runs or its result is considered for current acceptance or archival
-- **THEN** the action MUST use the original deadline, cancellation and applicable identity, with no publication write or platform authority; the coordinator MUST reject results of a validator that mutates protected inputs or violates the applicable write boundary
+- **WHEN** an adopted check runs or its result is considered for current acceptance or an external write
+- **THEN** the action MUST use the original deadline, cancellation and applicable identity, with no publication write or platform authority; the coordinator MUST reject results of a check that mutates protected inputs or violates the applicable write boundary
 - **AND** the result MUST remain bound to the actual current draft, required sources, applicable rules, selected binding, script and declared dependencies; a relevant change invalidates that result, while an unaffected independent judgment remains subject to its actual review scope
-- **AND** a result-only requirement MAY accept equivalent actual same-version evidence through the formal validator; a requirement for a particular action MUST obtain evidence of that actual action on the current version
-- **AND** a passing professional result MUST NOT itself close an independent counterexample or satisfy independent business judgment; the original acceptance and archival conditions retain their full effect
-- **AND** read-only inspection and unchanged valid results MUST NOT invoke duplicate work or create additional remote writes; existing unknown archival operations retain their original recovery path
+- **AND** a result-only requirement MAY accept equivalent actual same-version evidence through the formal check; a requirement for a particular action MUST obtain evidence of that actual action on the current version
+- **AND** a passing professional result MUST NOT itself close an independent counterexample or satisfy independent business judgment; the original acceptance and external-write conditions retain their full effect
+- **AND** approving construction alone MUST NOT cause a rewrite, recheck or new review of an unchanged deliverable
+- **AND** read-only inspection and unchanged valid results MUST NOT invoke duplicate work or create additional remote writes; existing unknown external operations retain their original recovery path
 
-#### Scenario: The original request requires independent review of the current Story
+#### Scenario: The original request requires independent review of the current deliverable
 
-- **WHEN** the accepted user or adopted project rule requires review of an applicable Story and its actual document and necessary resources are ready
-- **THEN** after any applicable professional validation has been satisfied, the framework MUST issue the independent, read-only `design-publication-verifier` role for the current whole Story, supplying the original sources and effective corrections, applicable basis, actual document and required resources and source relationships, and applicable `story.review@1` knowledge
+- **WHEN** the accepted user or adopted project rule requires review of an applicable deliverable and its actual document and necessary resources are ready
+- **THEN** after any applicable formal check has been satisfied, the framework MUST issue the independent, read-only `design-publication-verifier` role for the whole current deliverable, supplying the original sources and effective corrections, applicable basis, actual document and required resources and source relationships, and applicable `purpose: review` knowledge
 - **AND** the selected package MUST provide a uniquely applicable enabled review-knowledge binding when required; missing or ambiguous required knowledge MUST retain the actual continuation condition
 - **AND** the actual independent role and invocation result MUST be verified, preserving its read-only scope and actual provider identity separate from the author
-- **AND** the result MUST distinguish a ready whole-story judgment, concrete counterexamples and missing necessary observations; a mixed result carries both kinds of findings with their original references and closing conditions
-- **AND** the coordinator MUST retain the applicable original user requirement and adopted rule for actual Story display, including concrete object scope and valid user corrections or withdrawal; unrelated examples, ordinary code, other images and application device checks MUST NOT automatically create a Story display obligation
-- **AND** the review MUST cover the current actual diagram subjects, with source-supported business meaning distinguished from necessary displayed presentation. When the final expression itself can establish the relevant relationships and no applicable display obligation remains, a source-grounded judgment MAY satisfy that aspect without a rendered image. A formal derivative MUST be checked against its current actual content and its source, and actual visual requirements or facts available only from a display MUST require the corresponding observation
-- **AND** actual independent capability, current authorized display entrances and successful or failed image access MUST be distinguished. When a display can be identified for the current subject and reliable current image capability and input, or actual native read evidence, are established, the result MUST include its actual display observation. Where native records are unavailable, a concrete independent-reader observation of an eligible signed same-version image input MAY be used as that reader's report. Concrete observations of each subject sharing an unbound viewing image MUST be distinguishable. A text-only reader MUST NOT claim display observation even if image bytes were retrieved; verified read failure, missing display entrance, unrelated or stale image, author assertion or renderer log MUST NOT substitute for a required display observation
-- **AND** a ready judgment with actual reliably identifiable Mermaid blocks, embedded SVG or formal image resources MUST contain `observations` covering each applicable current subject, identifying `subject`, `basis` (`source` or `display`), actual `evidence` and a concrete `finding` of what was checked. The coordinator MUST verify coverage, authorized current evidence and applicable basis, including necessary display observations. A document without such diagram subjects MAY retain the existing plain-text ready form; other actual diagrams such as ASCII MAY be considered according to the reader's concrete business findings. Incomplete ready replies MUST NOT authorize acceptance or archival; valid counterexamples and missing-evidence findings remain actionable without complete positive observations
-- **AND** a required review MUST succeed on the applicable current whole artifact before local acceptance or the authorized first archive write
+- **AND** the result MUST distinguish a ready judgment, concrete counterexamples and missing necessary observations; a mixed result carries both kinds of findings with their original references and closing conditions
+- **AND** the coordinator MUST retain the applicable original user requirement and adopted rule for actual display, including concrete object scope and valid user corrections or withdrawal; unrelated examples, other images and application device checks MUST NOT automatically create a display obligation
+- **AND** the review MUST cover the current subjects returned by the provider's description. When the source itself can establish the relevant content and no applicable display obligation remains, a source-grounded judgment MAY satisfy that subject. Facts available only from a display, an explicit display requirement or an available verified same-version view MUST require the corresponding observation
+- **AND** actual independent capability, current authorized views and successful or failed file access MUST be distinguished. Where native records are unavailable, a concrete independent-reader observation of an eligible signed same-version input MAY be used as that reader's report. Observations of subjects sharing one view MUST be distinguishable. A text-only reader MUST NOT claim display observation even if image bytes were retrieved; verified read failure, missing view, unrelated or stale image, author assertion or renderer log MUST NOT substitute for a required display observation
+- **AND** a ready judgment with such subjects MUST contain `observations` covering each one, identifying `subject`, `basis` (`source` or `display`), actual `evidence` and a concrete `finding` of what was checked. The coordinator MUST verify coverage, authorized current evidence and applicable basis. A deliverable without subjects MAY use the plain ready form. Incomplete ready replies MUST NOT authorize acceptance or external writing; valid counterexamples and missing-evidence findings remain actionable without complete positive observations
+- **AND** a required review MUST succeed on the applicable current whole deliverable before local acceptance or the authorized first external write
 - **AND** the review result and evidence MUST be retained under the original publication record with its scope; a change to the necessary source, actual resource or adopted review scope MUST trigger applicable re-evaluation while unaffected results remain available
 - **AND** enabling review knowledge without an effective review requirement MUST NOT itself cause a review invocation
 
-#### Scenario: A consumer queries the current Story status by the original request
+#### Scenario: A consumer queries the current publication status by the original request
 
 - **WHEN** a consumer invokes `check:component-blueprint --publication-status` with one actual project-scoped `--request-file` and the current host environment is available
 - **THEN** the entry MUST establish the original component-design request and its actual subject, including a trivial request without a physical blueprint; an optional `--blueprint` may confirm that subject. The query MUST reject invalid or conflicting request identity, duplicate or incompatible inputs and any combination with preparation, generation, delivery, response, tool or other action modes before performing an action
 - **AND** a successful query MUST return exit code 0 and the actual `request_file`, `blueprint_id` and `publication` with `required`, `complete`, and `review` containing `required`, historical `verdict` (`ready`, `needs_owner`, `waiting` or `null`) and `current`, with reasons for current gaps or relevant changes. When JSON is requested, a single structured output MUST be supplied. Invalid or unidentifiable input, unreadable publication records or indeterminate obligations MUST return nonzero with a `FAIL` result and `issues`
 - **AND** the status MUST reuse the formal current draft, original sources, review scope, original independent observation and identity checks. `review.current` MUST be true only with an effective independent review obligation and an applicable complete passing review of the current artifact. Same-path changed evidence MUST invalidate the affected judgment and original bytes restored with other applicable facts intact MAY restore its current applicability. A saved ready verdict alone MUST NOT establish current review satisfaction
-- **AND** `publication.complete` MUST follow the original formal publication completion reader, including applicable professional validation and local archival receipts. A missing separate receipt or stale professional validation MAY make it false while `review.current` remains true. A verified absence of the Story obligation MAY establish `complete:true` without delegating a reviewer or reporting current review satisfaction
+- **AND** `publication.complete` MUST follow the original formal publication completion reader, including applicable formal checks and external-write receipts. A missing separate receipt or stale check MAY make it false while `review.current` remains true. A verified absence of the obligation MAY establish `complete:true` without delegating a reviewer or reporting current review satisfaction
 - **AND** the independent review query MUST use only the original request's verified accepted native messages, effective intent and applicable accepted sources. Later unaccepted associated messages, including the inquiry itself, MUST NOT alter that review basis, and their omission MUST be explained without quoting their contents. Accepted native evidence that is absent or changed MUST remain subject to original verification. Newly accepted factual corrections MUST affect the current judgment; original formal completion may remain outstanding when later relevant messages have not been accepted
-- **AND** the query MUST remain read-only, including for an already managed Goal. It MUST NOT dispatch authors, reviewers, tools, rules, professional validators, preparation, materialization, archival, remote recovery or Goal progression, or write records, reports, locks, feedback or delivery artifacts. It MUST NOT create authority for a later action or represent engineering or whole-Goal completion
+- **AND** the query MUST remain read-only, including for an already managed Goal. It MUST NOT dispatch authors, reviewers, tools, rules, checks, preparation, materialization, external writes, remote recovery or Goal progression, or write records, reports, locks, feedback or delivery artifacts. It MUST NOT create authority for a later action or represent engineering or whole-Goal completion
 
-#### Scenario: A publication author needs facts or a correction outside the writing scope
+#### Scenario: A plugin reads framework facts through the stable read-only entry
 
-- **WHEN** the original Story author cannot finish with its signed writing authority or the reader finds a concrete original-request discrepancy
+- **WHEN** a plugin needs installation, feature, blueprint, request, delivery, activity or interaction facts
+- **THEN** the release MUST provide `framework/harness/extension-read.cjs` with `apiVersion: 1` and a synchronous `read(projectRoot, query)`, so that the plugin does not parse internal request, run or publication records or load framework source modules
+- **AND** each reply MUST be `ok` with `data`, or `missing`, `invalid`, `stale` or `unavailable` with a reason; an unknown value MUST be `null` and MUST NOT be reported as a negative answer
+- **AND** several candidate requests MUST all be listed instead of choosing one by time, and an unreadable native conversation MUST NOT be interpreted as user consent or refusal
+- **AND** the entry MUST NOT run plugin scripts, write files, take locks, call a model or platform, or act as permission for an external write
+
+#### Scenario: An author needs facts or a correction outside the writing scope
+
+- **WHEN** the original deliverable author cannot finish with its signed writing authority or the reader finds a concrete original-request discrepancy
 - **THEN** the coordinator MUST retain actual draft resources, complete structured findings, their actual invocation and scope in the same original-request publication record
-- **AND** concrete writing counterexamples MUST go to the original Story author for investigation, correction or an evidence-supported challenge, and facts or corrections requiring an original responsible party MUST go to that party
+- **AND** concrete writing counterexamples MUST go to the original author for investigation, correction or an evidence-supported challenge, and facts or corrections requiring an original responsible party MUST go to that party
+- **AND** while construction still waits for approval, writing and design discrepancies MUST be handled within their existing authority, and a discrepancy requiring product code changes MUST remain with its owner until approval
 - **AND** a missing necessary observation with no concrete defect MUST retain a waiting condition and actual findings; the author MUST NOT be required to change otherwise valid writing merely to supply a missing observation
 - **AND** a verified pure missing-evidence return MUST stop automatic review dispatch until relevant actual evidence, current authorized display materials or a verifiable capability condition changes; read-only inspection and unchanged repeated continuation MUST NOT dispatch duplicate reader or writer work. The original request MUST permit resumed independent observation after relevant evidence is restored or supplied
-- **AND** a ready review with incomplete applicable diagram observations MUST allow one automatic, specifically scoped request to the original reader for the missing elements, preserving that opportunity across attended handback. Persistent incompleteness MUST retain the actual reply and waiting condition. Explicitly restarting the same delivery or resuming its waiting Goal MAY permit one further completion opportunity; replay, read-only inspection and automatic handback progression MUST NOT reset it
+- **AND** a ready review with incomplete applicable observations MUST allow one automatic, specifically scoped request to the original reader for the missing elements, preserving that opportunity across attended handback. Persistent incompleteness MUST retain the actual reply and waiting condition. Explicitly restarting the same delivery or resuming its waiting Goal MAY permit one further completion opportunity; replay, read-only inspection and automatic handback progression MUST NOT reset it
 - **AND** a direct request without a Goal MUST expose the actual `needs_owner` or independent missing-evidence findings, feedback invocation ID, original request path and applicable continuation; a verified response to that feedback MAY supply the actual explanation and evidence through the same request's `--publication-response`, including an applicable same-version display original for the reader
 - **AND** the response MUST be checked against the current original-request feedback and retain the actual evidence digests, then be supplied with the verified facts to the next author or reader invocation; changed evidence MUST be re-evaluated, and still-valid facts from closed feedback remain available for the same request; a response alone MUST NOT establish closure
 - **AND** an existing Goal MUST keep its own execution ownership when continued via the direct entry; a submitted original-owner response is pending that owner's verification, and submitted reader evidence remains subject to independent observation. A response SHALL NOT itself remove or close the finding
-- **AND** an accepted correction removing an optional Story without an outstanding adopted-rule conflict MUST stop dispatching the prior Story feedback; an independently established engineering counterexample remains subject to the original engineering verification
+- **AND** an accepted correction removing an optional deliverable without an outstanding adopted-rule conflict MUST stop dispatching its prior feedback; an independently established engineering counterexample remains subject to the original engineering verification
 
-#### Scenario: Archival success requires the current transmitted subset
+#### Scenario: External-write success requires the current transmitted subset
 
-- **WHEN** the authorized Story includes resources declared for archival
+- **WHEN** the authorized deliverable includes resources declared for `archive`
 - **THEN** the coordinator MUST construct the payload using the original request, actual basis and document, actual attachment paths, adopted remote names and current content digests, and bind the normalized payload to the operation ID and its remote baseline
-- **AND** the receipt MUST prove the actual remote revision and complete managed-set digest, expected versus read-back document, and the actual remote names and digests of every intended attachment; necessary remote attachment references MUST have actual readback evidence
+- **AND** the baseline MUST be either a verified remote version or `{"kind":"absent"}`, which only a real channel query MAY establish; a missing or `null` baseline is unknown and MUST NOT lead to a write, and an existing empty target MUST keep its version
+- **AND** the condition check and the write MUST be one operation of the channel. A target created or changed by someone else MUST return `version_conflict` without overwriting anything, and a channel without a reliable conditional write MUST return `waiting` without writing; the host MUST NOT substitute a local lock, a re-read before writing or a conflict found afterwards
+- **AND** an attachment the user named MUST resolve to one copy with the original's bytes. The copy with the original's file name takes precedence, and remaining ambiguity MUST go back to the author with the candidate paths
+- **AND** the input MUST state each attachment's uses, the attachments the document actually references, and whether reference evidence is required. An attachment the user named but the document does not reference MAY be sent and MUST be read back without inventing a reference; an unknown reference set MUST NOT be reported as empty or as covering every attachment
+- **AND** the receipt MUST prove the actual remote revision and complete managed-set digest, expected versus read-back document, and the actual remote names and digests of every intended attachment; required reference evidence MUST have actual readback
 - **AND** the platform adapter MUST preserve unrelated remote resources and use the same identity and expected remote representation when recovering the operation
-- **AND** changes limited to local-only resources or production logs MUST NOT by themselves require additional external writing; a changed intended attachment MUST invalidate the applicability of the old archival result
+- **AND** changes limited to local-only resources or production logs MUST NOT by themselves require additional external writing; a changed intended attachment MUST invalidate the applicability of the old result
 
-#### Scenario: An archive was interrupted before its receipt was confirmed
+#### Scenario: An external write was interrupted or only partly succeeded
 
-- **WHEN** a previous authorized operation is pending, or its successful receipt cannot be read
-- **THEN** the coordinator MUST query the original operation identity and immutable payload before starting another external write and retain valid local results
+- **WHEN** a previous authorized operation is pending, only part of it was confirmed, or its successful receipt cannot be read
+- **THEN** the coordinator MUST query the original operation identity and immutable payload with `recover_only: true` before starting another external write and retain valid local results; that query MUST NOT write anything remotely
+- **AND** a partial result MUST report each part as `confirmed`, `not_written`, `unknown` or `conflict`; an omitted part MUST be treated as `unknown`, and only confirmation that nothing of the operation was sent MAY clear the pending operation
+- **AND** once every earlier part is settled, a still-authorized continuation MUST reuse the same operation ID and be limited to the confirmed unwritten parts in `resume_paths` against `resume_baseline`; confirmed parts MUST NOT be sent again, and a remote change by someone else MUST prevent the continuation
+- **AND** when the user only asks to verify the old result or has withdrawn the archive authority, the whole handling MUST make no new external write, including the unwritten parts and a first write of a newer draft, and MUST NOT count as the readback an agreed archive-before-construction order waits for
+- **AND** a new authorization or overwrite confirmation MUST NOT discard an operation that still has an `unknown` part
 - **AND** an unresolved operation MUST remain pending; an old readback MUST NOT serve as proof of a changed document or attachment
-- **AND** recovery MAY read under the original still-valid read authority; a new external write requires current explicit archival authorization and the applicable remote baseline
+- **AND** recovery MAY read under the original still-valid read authority; a new external write requires current explicit authorization and the applicable remote baseline, and a changed remote version MUST be confirmed by the user before it is overwritten
 
-> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/scripts/utils/design-publication.ts`, `harness/scripts/utils/design-delivery-entry.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`
+> **Enforced by:** `specs/lifecycle-hooks-schema.yaml`, `harness/extension-loader.ts`, `harness/scripts/utils/design-extension-action.ts`, `harness/scripts/utils/design-publication.ts`, `harness/scripts/utils/design-delivery-entry.ts`, `harness/harness-runner.ts`, `harness/hooks-dispatcher.ts`, `harness/scripts/check-component-blueprint.ts`, `harness/scripts/utils/initial-design-delivery.ts`, `harness/extension-read.cjs`, `harness/scripts/utils/extension-read.ts`
 
 ### Requirement: Local installation is scoped, repeatable, and safe to remove
 

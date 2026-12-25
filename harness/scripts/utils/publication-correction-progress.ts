@@ -1,16 +1,15 @@
 import { createHash } from 'crypto';
 import { stableStringify } from './evidence-bytes';
 import type { PhaseInvocationSnapshot } from './phase-write-boundary';
-import type { StoryCollectionFinding, StoryReadyReply, StoryWriteScope } from './story-publication-artifacts';
-import type { StoryValidationResult } from './story-publication-validation';
+import type { PublicationCollectionFinding, PublicationReadyReply, PublicationWriteScope } from './publication-artifacts';
+import type { PublicationValidationResult } from './publication-validation';
 
 interface NativeIssue {
   id: string;
   kind: string;
   target: string;
-  reference?: true;
-  invalid?: true;
-  target_present?: true;
+  /** Files named by a provider difference that did not exist when it was reported. */
+  missing?: string[];
 }
 
 interface ValidationIssues {
@@ -23,7 +22,7 @@ interface ValidationIssues {
 }
 
 /** The unresolved machine facts and credits for distinct, actually demonstrated improvements. */
-export interface StoryCorrectionProgress {
+export interface PublicationCorrectionProgress {
   basis_sha256: string;
   unsuccessful: number;
   closed: string[];
@@ -39,15 +38,14 @@ const hash = (value: unknown) => createHash('sha256').update(stableStringify(val
 const sorted = (values: string[]) => [...new Set(values)].sort();
 const comparable = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
 const plainPath = (value: string) => comparable(value.split('#', 1)[0].replace(/\\/g, '/'));
-const nativeGroups = ['references', 'missing_document', 'missing_resource', 'missing_receipt_file', 'missing_editor_resource',
-  'duplicate_editor_source', 'empty_editor_source', 'missing_editor_source', 'misplaced_production'];
-const nativeGroup = (issue: NativeIssue) => issue.reference ? 'references' : issue.kind;
+const nativeGroups = ['described', 'missing_document', 'missing_resource', 'missing_receipt_file', 'missing_editor_resource',
+  'duplicate_editor_source', 'empty_editor_source', 'missing_editor_source', 'misplaced_production', 'undisclosed_resource', 'missing_attachment'];
 
-export function currentCorrectionProgress(previous: StoryCorrectionProgress | undefined, basis: string): StoryCorrectionProgress {
+export function currentCorrectionProgress(previous: PublicationCorrectionProgress | undefined, basis: string): PublicationCorrectionProgress {
   return previous?.basis_sha256 === basis ? previous : { basis_sha256: basis, unsuccessful: 0, closed: [] };
 }
 
-function noteClosures(progress: StoryCorrectionProgress, current: string[], previous: string[], closed: string[]) {
+function noteClosures(progress: PublicationCorrectionProgress, current: string[], previous: string[], closed: string[]) {
   const known = new Set(progress.closed);
   const regression = current.some(id => known.has(id) && !previous.includes(id));
   const improved = closed.some(id => !known.has(id)) && !regression;
@@ -56,62 +54,69 @@ function noteClosures(progress: StoryCorrectionProgress, current: string[], prev
   return { improved, regression, sameIssues: current.length === previous.length && current.every(id => previous.includes(id)) };
 }
 
-function collectorIssues(finding: StoryCollectionFinding): NativeIssue[] {
-  const references = finding.referenceIssues.map(issue => {
-    const target = comparable(issue.target);
-    return { id: 'collector:' + hash({ kind: issue.kind, target, reason: issue.reason }), kind: issue.kind, target,
-      reference: true as const, ...(issue.reason === 'invalid_format' ? { invalid: true as const } : {}) };
+/** A provider difference is identified by its actual files, kind and close condition; reworded explanations and moved lines are not new facts. */
+function collectorIssues(failure: PublicationCollectionFinding, present: (file: string) => boolean): NativeIssue[] {
+  const repeated = new Map<string, number>();
+  const described = failure.described.map(({ kind, evidence, close_condition }) => {
+    const files = sorted(evidence.map(plainPath));
+    const key = hash({ kind, files, close_condition });
+    const position = repeated.get(key) ?? 0;
+    repeated.set(key, position + 1);
+    const missing = files.filter(file => !present(file));
+    return { id: `collector:${key}:${position}`, kind: 'described', target: files.join('、'), ...(missing.length ? { missing } : {}) };
   });
-  const others = finding.issues.flatMap(issue => issue.targets.map(file => {
+  const native = failure.issues.flatMap(issue => issue.targets.map(file => {
     const target = plainPath(file);
     return { id: 'collector:' + hash({ kind: issue.kind, target }), kind: issue.kind, target };
   }));
-  return [...new Map([...references, ...others].map(issue => [issue.id, issue])).values()];
+  return [...new Map([...described, ...native].map(issue => [issue.id, issue])).values()];
 }
 
-function receiptObjectSatisfied(issue: NativeIssue, scope: StoryWriteScope, ready: StoryReadyReply, snapshot: PhaseInvocationSnapshot): boolean {
+function receiptObjectSatisfied(issue: NativeIssue, scope: PublicationWriteScope, ready: PublicationReadyReply, present: (file: string) => boolean, snapshot: PhaseInvocationSnapshot): boolean {
   const target = issue.target;
-  const actual = (file: string) => snapshot.entries.some(entry => entry.kind === 'file' && comparable(entry.path) === file);
-  if (issue.reference) {
-    if (issue.invalid || issue.target_present || !actual(target)) return false;
-    return target === comparable(scope.document) || scope.declarations.some(declaration => declaration.delivery !== 'production'
-      && (target === comparable(declaration.path) || declaration.match === 'directory' && target.startsWith(comparable(declaration.path) + '/')))
-      || issue.kind === 'link' && scope.sources.some(file => comparable(file) === target);
+  if (issue.kind === 'described') {
+    return !!issue.missing?.length && issue.missing.every(file => present(file) && (file === comparable(scope.document)
+      || scope.declarations.some(declaration => declaration.delivery !== 'production'
+        && (file === comparable(declaration.path) || declaration.match === 'directory' && file.startsWith(comparable(declaration.path) + '/')))));
   }
-  if (issue.kind === 'missing_document') return true; // The other receipt checks require a readable nonempty body.
-  if (issue.kind === 'missing_resource' || issue.kind === 'missing_editor_resource' || issue.kind === 'missing_receipt_file') {
-    return actual(target) || scope.declarations.some(declaration => declaration.match === 'directory' && comparable(declaration.path) === target
+  if (issue.kind === 'missing_document' || issue.kind === 'missing_attachment') return true; // Rechecked in full by every scan with a readable entry.
+  const listed = () => ready.resources?.some(file => comparable(file) === target) === true;
+  if (issue.kind === 'undisclosed_resource') return present(target) && listed();
+  if (issue.kind === 'missing_editor_resource') return present(target)
+    && (listed() || scope.declarations.some(declaration => declaration.match === 'exact' && comparable(declaration.path) === target));
+  if (issue.kind === 'missing_resource' || issue.kind === 'missing_receipt_file') {
+    return present(target) || scope.declarations.some(declaration => declaration.match === 'directory' && comparable(declaration.path) === target
       && snapshot.entries.some(entry => entry.kind === 'file' && comparable(entry.path).startsWith(target + '/')));
   }
   const relations = (ready.editor_sources ?? []).filter(relation => plainPath(relation.resource) === target);
   if (issue.kind === 'missing_editor_source' || issue.kind === 'duplicate_editor_source') {
     // A complete collection scan checked the disclosed relation and its source, including actual content and authorization.
-    return actual(target) && relations.length === 1 && actual(plainPath(relations[0].source));
+    return present(target) && relations.length === 1 && present(plainPath(relations[0].source));
   }
   return false;
 }
 
-export function observeCollectorFailure(progress: StoryCorrectionProgress, failure: StoryCollectionFinding, scope: StoryWriteScope,
-  ready: StoryReadyReply, snapshot: PhaseInvocationSnapshot) {
+export function observeCollectorFailure(progress: PublicationCorrectionProgress, failure: PublicationCollectionFinding, scope: PublicationWriteScope,
+  ready: PublicationReadyReply, snapshot: PhaseInvocationSnapshot) {
   const previous = progress.collector ?? [];
-  const current = collectorIssues(failure).map(issue => issue.reference && receiptObjectSatisfied(issue, scope, ready, snapshot)
-    ? { ...issue, target_present: true as const } : issue);
+  const present = (file: string) => snapshot.entries.some(entry => entry.kind === 'file' && comparable(entry.path) === file);
+  const current = collectorIssues(failure, present);
   const currentIds = current.map(issue => issue.id);
   const best = progress.native_best ??= {};
-  const count = (issues: NativeIssue[], group: string) => issues.filter(issue => nativeGroup(issue) === group).length;
-  if (!failure.referencesChecked) {
-    // Missing or unreadable body: claims about previous references and relations cannot be made yet.
+  const count = (issues: NativeIssue[], group: string) => issues.filter(issue => issue.kind === group).length;
+  if (!failure.contentChecked) {
+    // Without a readable, interpreted entry nothing can be claimed about previous content differences and relations.
     best.missing_document = Math.min(best.missing_document ?? Infinity, count(current, 'missing_document'));
     progress.collector = [...new Map([...previous, ...current].map(issue => [issue.id, issue])).values()];
     return noteClosures(progress, currentIds, previous.map(issue => issue.id), []);
   }
   const closed = previous.filter(issue => {
     if (currentIds.includes(issue.id)) return false;
-    const group = nativeGroup(issue);
+    const group = issue.kind;
     const remaining = count(current, group);
     const priorBest = best[group] ?? count(previous, group);
     // A verified object can close a real obligation even when its group previously had no outstanding issues.
-    return remaining < priorBest || remaining <= count(previous, group) && receiptObjectSatisfied(issue, scope, ready, snapshot);
+    return remaining < priorBest || remaining <= count(previous, group) && receiptObjectSatisfied(issue, scope, ready, present, snapshot);
   });
   for (const group of nativeGroups) {
     const remaining = count(current, group);
@@ -124,10 +129,10 @@ export function observeCollectorFailure(progress: StoryCorrectionProgress, failu
   return noteClosures(progress, currentIds, previous.map(issue => issue.id), closed.map(issue => issue.id));
 }
 
-export function observeCollectorPass(progress: StoryCorrectionProgress): boolean {
+export function observeCollectorPass(progress: PublicationCorrectionProgress): boolean {
   const previous = progress.collector ?? [];
   const best = progress.native_best ??= {};
-  const closed = previous.filter(issue => best[nativeGroup(issue)] !== 0).map(issue => issue.id);
+  const closed = previous.filter(issue => best[issue.kind] !== 0).map(issue => issue.id);
   for (const group of nativeGroups) if (group !== 'missing_editor_source' || best[group] !== undefined) best[group] = 0;
   delete progress.collector;
   return noteClosures(progress, [], previous.map(issue => issue.id), closed).improved;
@@ -138,7 +143,7 @@ function containsIdentity(text: string, id: string): boolean {
   return new RegExp(`(?:^|[^A-Za-z0-9_-])${literal}(?![A-Za-z0-9_-])`).test(text);
 }
 
-function validationIssues(result: StoryValidationResult): ValidationIssues {
+function validationIssues(result: PublicationValidationResult): ValidationIssues {
   const checked = sorted(result.checked);
   const acceptance = sorted(result.applicable_acceptance_ids);
   const scopeIds = sorted([...checked, ...acceptance]);
@@ -163,7 +168,7 @@ function validationIssues(result: StoryValidationResult): ValidationIssues {
   return { ids: sorted(ids), checked, acceptance, identities: identified, missing_counts: missingCounts, unknown_missing: unknownMissing };
 }
 
-export function observeValidation(progress: StoryCorrectionProgress, scope: string, result: StoryValidationResult) {
+export function observeValidation(progress: PublicationCorrectionProgress, scope: string, result: PublicationValidationResult) {
   const scopeChanged = !!progress.validator_scope && progress.validator_scope !== scope;
   if (scopeChanged) {
     // The actual adopted rule or its dependencies changed, which gives an authorized new factual basis for this check.
@@ -190,13 +195,13 @@ export function observeValidation(progress: StoryCorrectionProgress, scope: stri
   return { ...change, improved: scopeChanged || change.improved };
 }
 
-export function rememberCollectorPass(progress: StoryCorrectionProgress, author: string, offered: boolean, improved: boolean): void {
+export function rememberCollectorPass(progress: PublicationCorrectionProgress, author: string, offered: boolean, improved: boolean): void {
   if (progress.pending?.author === author || progress.last_author === author) return;
   progress.pending = { author, offered, improved };
 }
 
 /** A single author handback can lead to both receipt and validation; consume its opportunity once. */
-export function consumeCorrectionFailure(progress: StoryCorrectionProgress, author: string, offered: boolean, improved: boolean,
+export function consumeCorrectionFailure(progress: PublicationCorrectionProgress, author: string, offered: boolean, improved: boolean,
   regression: boolean, exactRepeat: boolean): { paused: boolean; replay: boolean } {
   const pending = progress.pending?.author === author ? progress.pending : undefined;
   if (progress.last_author === author) return { paused: false, replay: exactRepeat };
@@ -209,8 +214,13 @@ export function consumeCorrectionFailure(progress: StoryCorrectionProgress, auth
   return { paused: handled && (exactRepeat || progress.unsuccessful >= 2), replay: false };
 }
 
-export function finishCorrectionCheck(progress: StoryCorrectionProgress, improved: boolean): void {
+export function finishCorrectionCheck(progress: PublicationCorrectionProgress, improved: boolean): void {
   if (improved || progress.pending?.improved) progress.unsuccessful = 0;
   if (progress.pending) progress.last_author = progress.pending.author;
   delete progress.pending;
+}
+
+/** New files already reported as undisclosed stay the author's to list or remove; an unchanged repeat does not turn them into older files. */
+export function undisclosedPublicationFiles(progress?: PublicationCorrectionProgress): string[] {
+  return (progress?.collector ?? []).filter(issue => issue.kind === 'undisclosed_resource').map(issue => issue.target);
 }

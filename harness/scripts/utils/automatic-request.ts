@@ -2,10 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import * as crypto from 'crypto';
-import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake, type PublicationReviewReadScope } from './request-intake';
+import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, onlyAsksArchiveResult, platformRefusal, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake, type PublicationReviewReadScope } from './request-intake';
 import { compareRequestContent, deriveContentImpact, type RequestComparison } from './content-impact';
 import { designRequestOwner, namedStepReportDir, standaloneReportDir } from './standalone-report-dir';
-import { realProjectPath } from './project-relative-path';
+import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import type { PreparedRequest } from './capability-resolution-entry-input';
 import { prepareBlueprintSourceItems } from './blueprint-discovery';
 import type { CurrentScopeItem } from './blueprint-requirement-traceability';
@@ -18,11 +18,12 @@ import type { AcceptanceSpec } from './types';
 import type { ToolSubject } from './work-unit-tools';
 import { collectRequestDeviceAcceptance } from './acceptance-layering';
 import { componentBlueprintPath } from './component-blueprint-path';
-import { loadFrameworkConfig } from '../../config';
+import { loadFrameworkConfig, relFeaturesDir } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
 import { parseUserDeadlineAt } from './goal-manifest';
-import { acquireExternalDesignSource, checkDesignSourceTransport, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource } from './design-source-acquisition';
+import { resolveDesignExtensionBindings } from './design-extension-action';
+import { acquireExternalDesignSource, checkDesignSourceTransport, parseSourceInteraction, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource, type SourceInteractionInput } from './design-source-acquisition';
 import { publicationReferenceCandidates, type PublicationReferenceCandidate } from './publication-originals';
 
 /** Project original request obligations from the same acceptance and current product impact. */
@@ -226,16 +227,89 @@ export interface PreparedDesignRequest {
 /** Only an existing publication obligation (or explicit fetch-only request) requires publication material recovery. */
 export function publicationAcquisitionRequired(prepared: PreparedDesignRequest, intent = prepared.intake?.design_intent): boolean {
   if (!prepared.intake || prepared.intake.control.exempt) return false;
-  if (intent?.source_only || intent?.publication === 'local' || intent?.publication === 'archive') return true;
+  if (intent?.source_only || intent?.preview_only || intent?.publication === 'local' || intent?.publication === 'archive') return true;
   if (intent?.publication === 'none') return false;
   const { designPublicationSummary } = require('./design-publication') as typeof import('./design-publication');
   const summary = designPublicationSummary(prepared);
   return summary?.mode === 'local' || summary?.mode === 'archive';
 }
 
+/** 本工程各输出根已落盘的原请求文件，尚未核内容与归属。读不了的目录交给调用方处置。 */
+export function designRequestFiles(root: string, unreadable: (dir: string, error: unknown) => void): string[] {
+  const reports = (loadFrameworkConfig(root).paths as unknown as Record<string, unknown>).reports_dir;
+  const files = new Set<string>();
+  const visit = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory() && !['node_modules', '.git', 'framework'].includes(entry.name)) visit(file);
+      else if (entry.isFile() && entry.name === 'request.json') files.add(file);
+    }
+  };
+  const roots = ['doc/reports', ...(typeof reports === 'string' && reports.trim() ? [reports] : []), relFeaturesDir(root)].map(dir => path.resolve(root, dir));
+  for (const dir of new Set(roots)) if (isInsideProjectRoot(root, dir) && fs.existsSync(dir)) try { visit(dir); } catch (error) { unreadable(dir, error); }
+  return [...files].sort();
+}
+
+/** 同一会话里没有另一条消息受理过的请求；有读不出的请求就当不能确定。 */
+function soleRequestInSession(root: string, sessionRef: string): boolean {
+  const sessionOf = (reference: string) => reference.slice(0, reference.lastIndexOf('#'));
+  try {
+    return !designRequestFiles(root, (_dir, error) => { throw error; }).some(file => {
+      const other = JSON.parse(fs.readFileSync(file, 'utf8'))?.intake_context?.session_ref;
+      return typeof other === 'string' && other !== sessionRef && path.relative(sessionOf(other), sessionOf(sessionRef)) === '';
+    });
+  } catch { return false; }
+}
+
+/** 现有成果出自哪份原请求。还在办的不另立核收，请回原请求；核不清归属的不猜；没有原请求时为空。 */
+function existingResultOrigin(options: DesignRequestOptions, own: string, chosen?: string): string | undefined {
+  const root = fs.realpathSync(options.projectRoot);
+  const { readExtensionQuery } = require('./extension-read') as typeof import('./extension-read');
+  const query = (request: Record<string, unknown>) => readExtensionQuery(root, options.frameworkRoot, request);
+  const found = query({ kind: 'requests', feature: options.blueprintId });
+  if (found.status !== 'ok') throw new Error(`无法核实现有成果有没有原请求：${found.reason}`);
+  const wanted = chosen?.trim().replace(/\\/g, '/');
+  const origins = new Set<string>();
+  for (const row of (found.data as { items: import('./extension-read').RequestRow[] }).items) {
+    if (row.request_file === own) continue;
+    const reply = query({ kind: 'delivery', request_file: row.request_file });
+    if (reply.status !== 'ok') {
+      if (row.output_root || row.pending_operation_id || row.pending_unknown_reason) throw new Error(`无法核实 ${row.request_file} 是否还在办理这份成果：${reply.reason}`);
+      continue;
+    }
+    const { publication, request, design_intent: intent } = reply.data as { publication: { archive_pending: boolean };
+      request: { target: string; complete: boolean | null; next_action: string | null; reason?: string }; design_intent: { original_request?: string } | null };
+    if (request.target === 'source' && row.request_file !== wanted) continue; // 只取过材料的请求没有办过成果。
+    if (publication.archive_pending || request.complete === false && !['new_request', 'verification_completed'].includes(request.next_action ?? '')) {
+      throw new Error(`这份成果仍由原请求 ${row.request_file} 办理，请沿原请求受理核收，不另立请求。${request.reason ?? ''}`);
+    }
+    origins.add(intent?.original_request ?? row.request_file);
+  }
+  if (wanted ? !origins.has(wanted) : origins.size > 1) throw new Error(`请用 original_request 指明现有成果的原请求：${[...origins].join('、') || '本主体没有可用的原请求'}`);
+  return wanted ?? [...origins][0];
+}
+
+/** 正式稿和它所需的独审都已落成的时刻。只用来核用户的确认是否晚于交稿，不另记状态。 */
+function publicationDeliveredAt(root: string, requestFile: string): number | undefined {
+  try {
+    const { draft, review, decision } = JSON.parse(fs.readFileSync(path.join(path.dirname(requestFile), 'publication.json'), 'utf8'));
+    const writtenAt = (item: { path: string; sha256: string }) => {
+      const file = realProjectPath(root, item.path, '已交正式稿');
+      if (crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== item.sha256) throw new Error('稿件或独审原件已变');
+      return fs.statSync(file).mtimeMs;
+    };
+    const drafted = Math.max(...[draft.document, ...draft.resources].map(writtenAt));
+    if (!decision?.review_required) return drafted;
+    if (review?.verdict?.status !== 'ready') return undefined;
+    const reviewed = writtenAt({ path: review.report_ref, sha256: review.report_sha256 });
+    return reviewed >= drafted ? reviewed : undefined; // 早于现稿的是旧版独审。
+  } catch { return undefined; }
+}
+
 /** External I/O belongs to the front door. Ordinary checks only revalidate the accepted batch. */
 export async function prepareDesignRequestWithSource(options: DesignRequestOptions & {
   designIntent?: string | DesignIntentProposal;
+  sourceInteraction?: string | SourceInteractionInput;
   externalSourceTransport?: string; deadline?: string; signal?: AbortSignal;
   allowExternalAcquisition?: boolean;
 }): Promise<PreparedDesignRequest> {
@@ -245,7 +319,7 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
   const managed = require('../../../agents/shared/goal-execution-signal.cjs').hasGoalExecutionSignal(process.env)
     || Boolean(process.env.MAISON_EXTENSION_ROOT);
   if (options.allowExternalAcquisition === false || managed && !options.originRequest) {
-    if (options.designIntent !== undefined || options.externalSourceTransport !== undefined) throw new Error('指认须由原请求的独立 --prepare-source 受理。');
+    if (options.designIntent !== undefined || options.externalSourceTransport !== undefined || options.sourceInteraction !== undefined) throw new Error('指认须由原请求的独立 --prepare-source 受理。');
     if (located.externalSource && located.originGap) return located;
     if (located.externalSource && located.userDeadlineAt && Date.parse(located.userDeadlineAt) <= Date.now()) {
       return { ...located, originGap: '原请求硬截止已到' };
@@ -253,13 +327,24 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
     return prepareDesignRequest({ ...options, readonly: false });
   }
   const proposed = parseDesignIntent(options.designIntent);
-  if (proposed && (managed || options.originRequest || !located.intake)) throw new Error('未核到独立原请求入口的真实用户消息指认。');
+  const interaction = parseSourceInteraction(options.sourceInteraction);
+  if ((proposed || interaction) && (managed || options.originRequest || !located.intake)) throw new Error('未核到独立原请求入口的真实用户消息指认。');
   const retainedRequest = proposed && fs.existsSync(located.requestFile) ? JSON.parse(fs.readFileSync(located.requestFile, 'utf8')) : undefined;
   const accepted = proposed && located.intake ? acceptDesignIntent({ ...options, intake: located.intake, proposal: proposed,
     hasPreparedOriginal: retainedRequest?.intake_context?.session_ref === located.intake.session_ref
       && retainedRequest?.intake_context?.user?.id === located.intake.user.id,
     resolveSource: quote => resolveDesignSourceSelection(options, proposed.source, quote, located.intake?.design_intent?.source),
+    publicationDeliveredAt: () => publicationDeliveredAt(fs.realpathSync(options.projectRoot), located.requestFile),
+    localArchiveVersion: named => (require('./design-publication') as typeof import('./design-publication')).localArchiveVersion({ projectRoot: fs.realpathSync(options.projectRoot),
+      frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId,
+      requestFile: path.relative(fs.realpathSync(options.projectRoot), located.requestFile).replace(/\\/g, '/') }, named),
+    soleRequestInSession: () => soleRequestInSession(fs.realpathSync(options.projectRoot), located.intake!.session_ref),
+    existingResultOrigin: chosen => existingResultOrigin(options, path.relative(fs.realpathSync(options.projectRoot), located.requestFile).replace(/\\/g, '/'), chosen),
   }) : located.intake?.design_intent;
+  if (proposed?.publication_provider && !(['author', 'rule', 'external_write'] as const).some(use =>
+    resolveDesignExtensionBindings(options.projectRoot, use, proposed.publication_provider, options.frameworkRoot).length)) {
+    throw new Error(`当前项目没有名为 ${proposed.publication_provider} 的成稿提供方。`);
+  }
   if (accepted?.blueprint_id !== undefined && accepted.blueprint_id !== options.blueprintId) throw new Error('本次设计意图已绑定其它蓝图。');
   checkDesignSourceTransport(options.externalSourceTransport, accepted?.source);
   const root = fs.realpathSync(options.projectRoot);
@@ -269,23 +354,28 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
     && accepted?.source?.plugin_id === located.externalSource?.plugin_id;
   const refreshPublication = publicationAcquisitionRequired(located, accepted);
   if (proposed && located.intake?.design_intent && sameSource && (!located.externalSource || located.componentId)
-    && !(refreshPublication && located.publicationMaterialGap)) {
+    && !(refreshPublication && located.publicationMaterialGap) && !interaction) {
     return { ...prepareDesignRequestInternal(stable, accepted), intentOnly: true };
   }
   if (located.originRequest && !options.originRequest) {
     if (proposed && !sameSource) throw new Error('本单已进入原 Goal，由其协调器准备变更的外部来源；沿原 Goal 续办。');
+    if (!interaction) return prepareDesignRequestInternal(stable, accepted);
+  }
+  if (!accepted?.source || !located.intake) {
+    if (interaction) throw new Error('本单没有选定外部材料，不需要 --source-interaction。');
     return prepareDesignRequestInternal(stable, accepted);
   }
-  if (!accepted?.source || !located.intake) return prepareDesignRequestInternal(stable, accepted);
   const intake = { ...located.intake, design_intent: accepted };
   const externalSource = await acquireExternalDesignSource({ ...located, intake, projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId }, {
     retained: located.externalSource, deadline: located.userDeadlineAt, signal: options.signal, refreshPublication,
+    interaction, recordOnly: !!located.originRequest && !options.originRequest,
     persist: source => { prepareDesignRequestInternal({ ...stable, write: undefined, externalSource: source }, accepted); },
   });
   const prepared = prepareDesignRequestInternal({ ...stable, write: undefined, externalSource }, accepted);
-  // A publication-only recovery keeps the already bound design source. The
-  // direct front door must not prepare an existing canonical blueprint again.
-  if (refreshPublication && sameSource && located.publicationMaterialGap && located.componentId
+  // A publication-only recovery, or a new selection with the same engineering, keeps the already
+  // bound design source. The direct front door must not prepare an existing canonical blueprint again.
+  if (sameSource && (refreshPublication && located.publicationMaterialGap && located.componentId
+    || externalSource?.materialization && externalSource.selection_sha256 !== located.externalSource?.selection_sha256)
     && externalSource?.materialization === located.externalSource?.materialization
     && externalSource?.materialization_sha256 === located.externalSource?.materialization_sha256) prepared.intentOnly = true;
   return prepared.userDeadlineAt && Date.parse(prepared.userDeadlineAt) <= Date.now() && !prepared.originGap
@@ -440,15 +530,22 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   }
   const publicationSourceRefs: string[] = [];
   const writePublicationSources = !options.readonly && (options.publicationSources
-    || intake?.design_intent?.publication === 'local' || intake?.design_intent?.publication === 'archive');
+    || intake?.design_intent?.preview_only || intake?.design_intent?.publication === 'local' || intake?.design_intent?.publication === 'archive');
   for (const message of publicationUsers) {
     let controlText = message.text;
-    for (const token of [options.blueprintId, externalSource?.locator, intake?.user.id].filter((value): value is string => Boolean(value))) {
+    const intent = intake?.design_intent;
+    const publicationWords = Object.values(intent?.condition_evidence ?? {}).filter(item => item.user_id === message.id && item.quote !== message.text).map(item => item.quote);
+    for (const token of [...publicationWords, options.blueprintId, externalSource?.locator, intent?.source?.locator, intent?.publication_provider, intake?.user.id]
+      .filter((value): value is string => Boolean(value))) {
       controlText = controlText.split(token).join('');
     }
-    controlText = controlText.replace(/\b(?:[A-Z]+-\d+|v\d+|SHA-256|Story|[0-9a-f]{64})\b/gi, '')
+    // 覆盖确认里的远端版本号由平台决定写法，整句按控制话处理。
+    controlText = controlText.replace(platformRefusal, '').replace(/只(?:保留|要|留|交)本地(?:正式)?(?:稿件?|成果)?/gu, '')
+      .replace(/确认归档覆盖远端版本\s*"(?:[^"\\]|\\.)*"\s*SHA-256\s*[0-9a-f]{64}/gi, '确认覆盖')
+      .replace(/\b(?:v\d+|SHA-256|[0-9a-f]{64})\b/gi, '')
       .replace(/[\s“”「」"'`，。！？、：；.,;:!?]/g, '');
-    const controlOnly = message.id !== intake?.user.id && /^(?:继续|接续|恢复|暂停|取消|撤回|批准|确认|同意|授权|不同意|不再|不用|无需|不需要|不要|本单|本次|原请求|原|现有|请|的|仍需|只|按|特别简单|小型|中型|复杂|处理|归档|上传|送审|回传|远端|正文|覆盖|版本|摘要|基线|施工|开工|开发|等待|并行|不影响|已完成|保持|不变|范围|和|为|用|取|我|可|以|但|第三方|产品|已|先|后|才|允许)+$/u.test(controlText);
+    // 认可稿件和放行施工不是新的业务依据；说不要这版的仍要交回作者。
+    const controlOnly = message.id !== intake?.user.id && (onlyAsksArchiveResult(message.text) || /^(?!.*(?:不同意|不要|取消|撤回).*[版稿])(?:继续|接续|恢复|暂停|取消|撤回|批准|确认|同意|授权|不同意|不再|不用|无需|不需要|不要|本单|本次|原请求|原|现有|请|的|仍需|只|按|特别简单|小型|中型|复杂|处理|归档|上传|送审|回传|补传|续传|补发|仅|核实|核对|查询|上次|旧|结果|状态|剩余件|剩下的|远端|正文|覆盖|版本|摘要|基线|施工|开工|开发|等待|并行|不影响|已完成|保持|不变|范围|和|为|用|取|我|可|以|但|第三方|产品|已|先|后|才|允许|这版|这一版|这稿|正式稿|稿件|稿子|开始|动工|实现|编码|接着|直接|就|没问题|通过|认可|好的|等|回执|读回|重新|再次|更新稿|更新后|新版|新稿|最新|当前|了|吧)+$/u.test(controlText) || !controlText);
     if (controlOnly) continue;
     const file = realProjectPath(root, path.relative(root, path.join(reportDir, nativeSourceName(message))), 'publication native user input');
     if (writePublicationSources) {

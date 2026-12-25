@@ -100,7 +100,7 @@ provider 固定内置并消费同一协议；id 必须唯一，requirement 只�
 | 数据策略与专项设计 | 沿生产、传输、消费、失效及接管核实出处。写清权威源、持有者、存续、账号隔离、清理和恢复。云调用超时按真实调用 flow，部署和上线协调按外部责任；未决项给负责方和解锁条件 | 数据域、安全约束、接口和 `contracts.state_management`，涉及存储用根契约 `table_schema`；恢复、部署和 NFR 归现有目标及验收 |
 | 页面与完成后去向 | 哪些真实页面/交互承担场景，已有截图如何对应，完成/返回后的 J5/JR1/JR2 等去向文本是否可读且保留？不把文字去向或共享动作当路由依据 | components.kind/useCases.ui_bindings、已登记图片引用和 journey_steps；不新增导航字段 |
 
-独立质询按本单影响对照原件与责任承载。配置关停、未知写结果、指标去重和数据清理的施工义务分别落在 typed 目标，由相应 CU 明确用 `design_refs` 选入，检查目标进入实际 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml`。业务归档稿、纯叙述和依赖闭包不建立施工承诺。
+独立质询按本单影响对照原件与责任承载。配置关停、未知写结果、指标去重和数据清理的施工义务分别落在 typed 目标，由相应 CU 明确用 `design_refs` 选入，检查目标进入实际 `contracts.yaml`、`acceptance.yaml`、`use-cases.yaml`。附带成果、纯叙述和依赖闭包不建立施工承诺。
 
 App lens 的十个现有问题分别承接上述关切：module_boundaries/capability_seams 核真实职责与错误边界；feature_flags 核已有兼容策略；data_producers_consumers/state_owners/initialization 核存储、安全与幂等；lifecycle_triggers/process_recovery 核真实中断与恢复；publication_subscription/ui_refresh 核页面、更新、UX 与已有打点/性能结论。按真实关联回答，不为每个根问题复制整张表；不涉及说明理由，不能因此豁免原根问题的证据与 disposition。
 
@@ -240,7 +240,7 @@ checker 无 BLOCKER、当前切片可施工，P1 派生结果与当前 revision/
 
 同一 providers[] 必有静态 optional component-assets 卡。冻结 authority_rule = `Source is component fact authority; curation is human selection guidance.`，source_rule = `Selection evidence cites the configured component index or catalog; component_ref identifies the asset.`。definition=共享 UI 资产输入，consumer=builder/lens/questioning，provider=静态 index/catalog reader；missing_behavior=诚实 unknown/degraded/not_applicable，replacement_behavior=同源重扫并使相关 P1 结果过期，exit_behavior=丢临时检索保留 provenance，conflict_behavior=源码优先且保留策展冲突，writes=[canonical_blueprint_input]。
 
-无 UI 维度可 not_applicable；有 UI 缺索引必须 unknown|degraded + unknown gap（verification_refs 含 provider:component-assets），owner/needed_by/unlock_condition 齐全。远期 open_decision 可继续，当前切片依赖则 blocker，不伪造选型。依赖预检复用 componentDependencyPermission（项目未启用架构约束时只核两端模块，不核层许可）；顺序换选>plan 声明下沉>用户批新边。无人值守原需求内由设计方静默裁决新边并经原配置 writer 重签；有人在场保持原确认。真实授权未成立时保留 open_decision/blocker 及原因。Story publication 由同一 renderer 输出四个选型字段并跑 --projection。
+无 UI 维度可 not_applicable；有 UI 缺索引必须 unknown|degraded + unknown gap（verification_refs 含 provider:component-assets），owner/needed_by/unlock_condition 齐全。远期 open_decision 可继续，当前切片依赖则 blocker，不伪造选型。依赖预检复用 componentDependencyPermission（项目未启用架构约束时只核两端模块，不核层许可）；顺序换选>plan 声明下沉>用户批新边。无人值守原需求内由设计方静默裁决新边并经原配置 writer 重签；有人在场保持原确认。真实授权未成立时保留 open_decision/blocker 及原因。评审稿由同一 renderer 输出四个选型字段并跑 --projection。
 
 无人值守时 evolution_candidate.human_decision 仍用原字段和值域，由设计责任方依据原请求和事实填写，provenance 不伪称用户逐项确认。typed UI 与独立节点消费同一选型事实；带 asset_resolution 的类型错写在设计期指出，普通业务 kind 不封闭成枚举。
 

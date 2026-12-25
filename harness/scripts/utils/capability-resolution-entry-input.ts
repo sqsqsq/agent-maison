@@ -86,23 +86,27 @@ export function requestProtectedPaths(root: string, frameworkRoot: string): stri
     protectedDirs.push(featureFilePath(root, featureId, 'goal-runs'));
     for (const phase of phases) protectedDirs.push(receiptDirPath(root, featureId, phase), featurePhaseReportsDir(root, featureId, phase, frameworkRoot));
   }
-  const seen = new Set<string>();
   const featureLinks = (dir: string): void => {
-    if (!fs.existsSync(dir)) return;
-    const real = fs.realpathSync(dir); if (seen.has(real)) return; seen.add(real);
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) protectedDirs.push(fs.realpathSync(file));
       else if (entry.isDirectory()) featureLinks(file);
     }
   };
-  featureLinks(featuresDirPath(root));
-  return protectedDirs.map(file => {
-    let parent = path.resolve(file);
-    const suffix: string[] = [];
-    while (!fs.existsSync(parent)) { suffix.unshift(path.basename(parent)); const next = path.dirname(parent); if (next === parent) throw new Error('protected path: no existing ancestor'); parent = next; }
-    return path.join(fs.realpathSync(parent), ...suffix);
-  });
+  if (fs.existsSync(featuresDirPath(root))) featureLinks(featuresDirPath(root));
+  // Most of these paths share a few parents, so resolve each parent once per call.
+  const resolved = new Map<string, string>();
+  const real = (file: string): string => {
+    const known = resolved.get(file);
+    if (known !== undefined) return known;
+    const parent = path.dirname(file);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (parent === file && !stat) throw new Error('protected path: no existing ancestor');
+    const value = parent === file || stat?.isSymbolicLink() && fs.existsSync(file) ? fs.realpathSync(file) : path.join(real(parent), path.basename(file));
+    resolved.set(file, value);
+    return value;
+  };
+  return protectedDirs.map(file => real(path.resolve(file)));
 }
 
 export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean;

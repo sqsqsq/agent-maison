@@ -20,6 +20,7 @@ import { readSessionExecution, type SessionExecutionRequest } from '../../script
 import { runRuntimeTestChild } from '../utils/runtime-test-control';
 import { testCliArgs } from '../utils/test-cli-args';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { enableArchive } from './extension-test-fixture';
 import { withFixture, write, png, nativeResult, goalSession, signedFixturePixelObservation, type Fixture } from './story-publication-originals.unit.test';
 import { renderedFixtureReview } from './design-publication.unit.test';
 
@@ -29,9 +30,15 @@ const readerSid = 'receive-independent-reader';
 const ready = { status: 'ready' };
 const accepted = { status: 'ready', findings: [] };
 const missingLink = 'figures/flow.png';
-const badStory = '# 收款恢复\n![付款恢复图](figures/flow.png)\n';
+const badPublication = '# 收款恢复\n![付款恢复图](figures/flow.png)\n';
 const body = (f: Fixture) => fs.readFileSync(path.join(f.root, f.document), 'utf8');
 const imagePath = (f: Fixture) => path.posix.join(path.posix.dirname(f.document), missingLink);
+/** The author's own list decides what is formal; an existing file in the declared directory is never received by itself. */
+const listed = (f: Fixture) => {
+  const directory = path.posix.dirname(imagePath(f));
+  const absolute = path.join(f.root, directory);
+  return { ...ready, resources: fs.existsSync(absolute) ? fs.readdirSync(absolute).sort().map(name => `${directory}/${name}`) : [] };
+};
 const plugin = 'design-story-example';
 const rule = 'rules/m1-receive.json';
 const validator = 'story-validation';
@@ -63,7 +70,8 @@ export default function(input) {
   };
   assert.equal(input.plugin_id, 'design-story-example');
   assert.match(scope_sha256, /^[a-f0-9]{64}$/);
-  assert(sources.some(ref => ref.path === request_file));
+  assert(!sources.some(ref => ref.path === request_file), 'the request carrier is not a content dependency');
+  assert(input.subject_id && sources.length);
   const ruleRef = validation_inputs.find(ref => ref.path === 'doc/extensions/design-story-example/rules/m1-receive.json');
   assert(ruleRef);
   const ruleBytes = bytes(ruleRef);
@@ -98,7 +106,7 @@ function upgradeProvider(f: Fixture, ruleValue: ValidatorRule | undefined, versi
   const manifest = YAML.parse(fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8'));
   manifest.version = version;
   if (ruleValue) {
-    manifest.bindings[validator] = { at: 'story.validate@1', kind: 'action', ref: script,
+    manifest.bindings[validator] = { at: 'request.delivery@1', purpose: 'check', kind: 'action', ref: script,
       enabled_by_default: false, validation_inputs: [rule] };
     write(source, script, validatorScript);
     write(source, rule, JSON.stringify(ruleValue));
@@ -108,6 +116,7 @@ function upgradeProvider(f: Fixture, ruleValue: ValidatorRule | undefined, versi
   write(source, 'manifest.yaml', YAML.stringify(manifest));
   const options = { projectRoot: f.root, frameworkRoot: f.request.frameworkRoot };
   withExtensionWrite(f.root, options.frameworkRoot, () => changeExtension('install', { ...options, source }));
+  enableArchive(f.root, options.frameworkRoot);
   fs.rmSync(source, { recursive: true, force: true });
 }
 
@@ -233,12 +242,12 @@ export function runAll() {
             assert.equal(options.providerSessionId, authorSid);
             assertMachineCorrection(f, issued, 'collector', lastTarget);
           }
-          if (recover) return ready;
+          if (recover) return listed(f);
           if (call > 3) return fixtureStop(plan);
           const { target, title } = badRound(variant, call);
           lastTarget = target;
           write(f.root, f.document, brokenBody(target, title));
-          return ready;
+          return listed(f);
         }, issued => {
           assert(recover);
           const subject = path.posix.join(path.posix.dirname(f.document), lastTarget);
@@ -285,7 +294,7 @@ export function runAll() {
             write(f.root, f.document, '# 乙稿\n暂缺项目要求的恢复编号。\n');
             lastSource = 'validator';
           }
-          return ready;
+          return listed(f);
         }, () => assert.fail('an unresolved collector/validator cycle must never reach independent review'));
         const waiting = await controlled.deliver();
         assert.equal(waiting.status, 'waiting');
@@ -322,7 +331,7 @@ export function runAll() {
             write(f.root, f.document, `# 乙类稿 ${call}\n仅写恢复说明，未列适用编号。\n`);
             lastSource = 'validator';
           }
-          return ready;
+          return listed(f);
         }, () => assert.fail('continually renamed missing images cannot resolve the formal acceptance finding'));
         const waiting = await controlled.deliver();
         assert.equal(waiting.status, 'waiting', JSON.stringify(waiting));
@@ -355,7 +364,7 @@ export function runAll() {
         const controlled = controlDirect(f, (issued, options, plan, call) => {
           if (call === 1) {
             write(f.root, f.document, initial);
-            return ready;
+            return listed(f);
           }
           if (call > obligations.length + 1) return fixtureStop(plan);
           assert.equal(options.providerSessionId, authorSid);
@@ -373,7 +382,7 @@ export function runAll() {
           const next = remaining[0];
           if (next === reference) write(f.root, f.document, body(f).replace(forbiddenImage, ''));
           else write(f.root, actual(next), png(70 + call));
-          return ready;
+          return listed(f);
         }, issued => {
           assert.equal(controlled.calls.author, obligations.length + 1);
           assertFormalPass(f, reference);
@@ -482,7 +491,7 @@ export function runAll() {
 
         write(f.root, imagePath(f), png(70));
         next = await run();
-        next = await submit(next, writer, ready, issued => checkResumed(issued));
+        next = await submit(next, writer, listed(f), issued => checkResumed(issued));
         // The real resumed author has passed collection and the current official
         // check. The next actual independent reader still owns semantic acceptance.
         assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
@@ -528,7 +537,7 @@ export function runAll() {
         let originalBytes: ReturnType<typeof snapshot> = [];
 
         const controlled = controlDirect(f, (issued, options, _, call) => {
-          const expectedDomains = [f.document, ...resources, `${ar}/story-src/figures`, `${ar}/story-src/views`].sort();
+          const expectedDomains = [f.document, ...resources, `${ar}/attachments`, `${ar}/story-src/figures`, `${ar}/story-src/views`].sort();
           assert.deepEqual(issued.write_boundary?.domains.map(domain => domain.path).sort(), expectedDomains);
           if (call === 1) {
             assert.equal(options.providerSessionId, undefined);
@@ -594,11 +603,11 @@ export function runAll() {
         const controlled = controlDirect(f, (issued, options, plan, call) => {
           if (call === 1) {
             assert.equal(options.providerSessionId, undefined);
-            write(f.root, f.document, badStory);
+            write(f.root, f.document, badPublication);
           } else {
             assert.equal(options.providerSessionId, call === 2 ? authorSid : undefined);
             assertMachineCorrection(f, issued, 'collector', missingLink);
-            assert.equal(body(f), badStory);
+            assert.equal(body(f), badPublication);
             assert(!f.state().draft, 'failed first collection must not mint an accepted draft');
             assert.equal(controlled.calls.reader, 0);
             assert(!readPublicationCompletion(controlled.request).complete);
@@ -607,10 +616,10 @@ export function runAll() {
             assert.equal(call, rebuild ? 3 : 2);
             write(f.root, imagePath(f), png(130));
           }
-          return ready;
+          return listed(f);
         }, issued => {
           assert.equal(controlled.calls.author, rebuild ? 3 : 2);
-          assert.equal(body(f), badStory);
+          assert.equal(body(f), badPublication);
           assert(fs.existsSync(path.join(f.root, imagePath(f))));
           return { ...accepted, observations: [signedFixturePixelObservation(f.root, issued, imagePath(f), 130)] };
         });
@@ -626,15 +635,15 @@ export function runAll() {
       withFixture({}, async f => {
         installValidation(f, {}, false, true);
         const controlled = controlDirect(f, (issued, options, _, call) => {
-          if (call === 1) write(f.root, f.document, badStory);
+          if (call === 1) write(f.root, f.document, badPublication);
           else {
             assert.equal(options.providerSessionId, authorSid);
             assertMachineCorrection(f, issued, 'collector', missingLink);
-            assert.equal(body(f), badStory);
+            assert.equal(body(f), badPublication);
             assert(!f.state().draft);
           }
           assert(call <= 3, 'unchanged rejected draft must not cause an unbounded author loop');
-          return ready;
+          return listed(f);
         }, issued => {
           assert.equal(controlled.calls.author, 3);
           assert(fs.existsSync(path.join(f.root, imagePath(f))));
@@ -690,16 +699,16 @@ export function runAll() {
           assert.equal(issued.write_boundary?.executionRole, 'author');
           assert(issued.write_boundary?.domains?.some(domain => domain.path === f.document));
         };
-        next = await submit(next, writer, ready, () => write(f.root, f.document, badStory));
+        next = await submit(next, writer, ready, () => write(f.root, f.document, badPublication));
         assert(!f.state().draft);
         assert(!phases().includes(verifier));
         const routed = await deliverDirectDesignPublication(f.request, f.argv);
         assert(routed.next_command?.includes(manifest.run_id));
         assert.equal(directCalls, 0);
-        next = await submit(next, writer, ready, issued => {
+        next = await submit(next, writer, { ...ready, resources: [imagePath(f), additionalFigure] }, issued => {
           resumedAuthor(issued);
           assertMachineCorrection(f, issued, 'collector', missingLink);
-          assert.equal(body(f), badStory);
+          assert.equal(body(f), badPublication);
           write(f.root, imagePath(f), png(140));
           write(f.root, additionalFigure, png(60));
         });
@@ -707,12 +716,12 @@ export function runAll() {
         assert(!phases().includes(verifier), 'last draft still lacks the formally bound AC-1');
         assert(!projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot: f.request.frameworkRoot, manifest }).complete);
         const previousScope = f.state().validation.result.scope_sha256;
-        next = await submit(next, writer, ready, issued => {
+        next = await submit(next, writer, { ...ready, resources: [imagePath(f), additionalFigure] }, issued => {
           resumedAuthor(issued);
           assertMachineCorrection(f, issued, 'validator', '末版正文缺正式项 AC-1');
           assert(!body(f).includes('AC-1'));
           write(f.root, imagePath(f), png(70));
-          write(f.root, f.document, badStory + '\n![补充图](figures/extra.png)\nAC-1 最近使用状态。\n');
+          write(f.root, f.document, badPublication + '\n![补充图](figures/extra.png)\nAC-1 最近使用状态。\n');
         });
         const signedReader = readSessionExecution(path.resolve(f.root, manifest.report_dir), (next.request as { path: string }).path)?.request;
         assert(signedReader);
@@ -788,7 +797,7 @@ export function runAll() {
               write(f.root, f.document, story + marker + '\n');
             }
           }
-          return ready;
+          return listed(f);
         }, (issued, _, __, call) => {
           assertFormalPass(f, diagram);
           assert(issued.write_boundary?.immutableInputPaths?.includes(diagram));
@@ -816,7 +825,7 @@ export function runAll() {
         installValidation(f, {}, false);
         const controlled = controlDirect(f, () => {
           write(f.root, f.document, '# 特别简单的真实修改\n最近使用提示。\n');
-          return ready;
+          return listed(f);
         }, () => accepted);
         const first = await controlled.deliver();
         assert.equal(first.status, 'local', JSON.stringify(first));
@@ -850,7 +859,7 @@ export function runAll() {
         installValidation(f, { outcome, marker });
         const controlled = controlDirect(f, () => {
           write(f.root, f.document, '# 业务 Story\n' + marker + '\n');
-          return ready;
+          return listed(f);
         }, () => accepted);
         const result = await controlled.deliver();
         assert.equal(result.status, 'waiting', JSON.stringify(result));
@@ -883,7 +892,7 @@ export function runAll() {
         const revisedMarker = '异常未确认时继续等待';
         const controlled = controlDirect(f, () => {
           write(f.root, f.document, '# 归档业务 Story\n' + marker + '\n' + revisedMarker + '\n');
-          return ready;
+          return listed(f);
         }, issued => {
           assertFormalPass(f, original);
           assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === original && ref.sha256 === hashFile(f, original)));

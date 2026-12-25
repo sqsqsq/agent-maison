@@ -7,6 +7,7 @@ import type {
   CheckResult,
   ExtensionBundle,
   ExtensionBinding,
+  ExtensionKnowledgeIndex,
 } from './types';
 import {
   checkCanonicalComponentBlueprint,
@@ -16,7 +17,7 @@ import {
 import { MATERIALIZATION_ARTIFACT, REVIEW_FEEDBACK_ARTIFACT } from './blueprint-host-seams';
 import { pendingExtensionUpgrades, prepareExtensionPlugins } from './extension-lifecycle';
 import { DESIGN_PREPARATION_AT, FEATURE_AUTHOR_AT, PROJECT_ENTRY_AT, extensionResourceSha256, validExtensionVerifierKnowledge,
-  type ExtensionVerifierKnowledge, type ExtensionVerifierKnowledgeBinding } from './knowledge-context';
+  extensionVerifierKnowledgeOriginals, type ExtensionVerifierKnowledge, type ExtensionVerifierKnowledgeBinding, type ExtensionVerifierKnowledgeIndex } from './knowledge-context';
 import { readOpaqueRequestBuildInputs } from './request-execution-inputs';
 import { stableStringify } from './evidence-bytes';
 import { collectDeviceScopeIds, collectUnitScopeIds } from './acceptance-layering';
@@ -103,20 +104,34 @@ export function readExtensionVerifierKnowledge(projectRoot: string, frameworkRoo
     try { return relative && fs.lstatSync(path.resolve(root, relative), { throwIfNoEntry: false })?.isFile() ? relative : undefined; }
     catch { return undefined; }
   };
+  const signedFile = (file: string): { path: string; sha256: string } | undefined => {
+    const source = readableFile(file);
+    const sha256 = source && extensionResourceSha256(path.resolve(root, source));
+    return source && sha256 ? { path: source, sha256 } : undefined;
+  };
+  const signedIndex = (pluginRoot: string, index: ExtensionKnowledgeIndex): ExtensionVerifierKnowledgeIndex => {
+    const locate = (file: string) => path.relative(projectRoot, path.join(pluginRoot, file)).replace(/\\/g, '/');
+    const original = index.status === 'ready' ? signedFile(path.join(pluginRoot, index.path)) : undefined;
+    if (!original) return { path: locate(index.path), status: index.status === 'absent' ? 'absent' : 'broken', entries: [],
+      ...(index.status === 'absent' ? {} : { reason: index.status === 'broken' && readPath(path.join(pluginRoot, index.path)) && index.reason || '本次只读清单不可用' }) };
+    return { ...original, status: 'ready', entries: index.entries.map(entry => (!entry.issue && signedFile(path.join(pluginRoot, entry.path)))
+      || { path: locate(entry.path), reason: entry.issue ?? '本次只读原件不可用' }) };
+  };
   const manifest = view.manifestPath && readableFile(view.manifestPath);
   const pending = pendingExtensionUpgrades(view);
   const bindings = common.map((binding): ExtensionVerifierKnowledgeBinding => {
     const plugin = view.plugins[binding.ability];
     const pluginManifest = readableFile(plugin.manifestPath);
     const located = binding.selected && binding.absPath ? readPath(binding.absPath) : undefined;
-    const source = binding.selected && binding.enabled && manifest && pluginManifest && !pending.has(binding.ability) && binding.absPath
-      ? readableFile(binding.absPath) : undefined;
-    const digest = source && extensionResourceSha256(path.resolve(root, source));
-    const enabled = !!source && !!digest;
+    const usable = binding.selected && !!manifest && !!pluginManifest && !pending.has(binding.ability);
+    const source = usable && binding.enabled && binding.absPath ? signedFile(binding.absPath) : undefined;
+    const enabled = !!source;
     return { ability: binding.ability, version: plugin.version, id: binding.id, at: binding.at,
       ...(binding.phase ? { phase: binding.phase } : {}), ...(pluginManifest ? { plugin_manifest: pluginManifest } : {}),
       selected: binding.selected, enabled,
-      ...(enabled ? { path: source, resource_sha256: digest, ...(binding.summary ? { summary: binding.summary } : {}) }
+      // 规约入口损坏时，其余来源的已签原件仍可独立查用。
+      ...(usable && binding.indexes ? { indexes: binding.indexes.map(index => signedIndex(plugin.rootDir, index)) } : {}),
+      ...(source ? { path: source.path, resource_sha256: source.sha256, ...(binding.summary ? { summary: binding.summary } : {}) }
         : { reason: !binding.selected ? '未启用' : pending.get(binding.ability)
           ?? (located && binding.reason ? binding.reason : binding.enabled ? '本次只读原件不可用' : '已选知识原件未就绪') }) };
   }).sort((a, b) => a.ability.localeCompare(b.ability) || a.id.localeCompare(b.id));
@@ -128,8 +143,9 @@ export function readExtensionVerifierKnowledge(projectRoot: string, frameworkRoo
 }
 
 function verifierKnowledgeBasis(knowledge: ExtensionVerifierKnowledge) {
-  const rows = knowledge.bindings.filter(binding => binding.selected).map(({ ability, version, id, at, phase, enabled, path, resource_sha256 }) =>
-    ({ ability, version, id, at, phase, enabled, path, resource_sha256 }));
+  const rows = knowledge.bindings.filter(binding => binding.selected).map(({ ability, version, id, at, phase, enabled, path, resource_sha256, indexes }) =>
+    ({ ability, version, id, at, phase, enabled, path, resource_sha256,
+      indexes: indexes?.map(({ path, status, sha256, entries }) => ({ path, status, sha256, entries: entries.map(({ path, sha256 }) => ({ path, sha256 })) })) }));
   return { unreadable: knowledge.host_status === 'unreadable',
     bindings: rows.sort((a, b) => a.ability.localeCompare(b.ability) || a.id.localeCompare(b.id)) };
 }
@@ -138,6 +154,71 @@ export function sameExtensionVerifierKnowledge(issued: ExtensionVerifierKnowledg
   if (!validExtensionVerifierKnowledge(current)) return false;
   if (issued === undefined) return current.host_status !== 'unreadable' && !current.bindings.some(binding => binding.selected);
   return validExtensionVerifierKnowledge(issued) && stableStringify(verifierKnowledgeBasis(issued)) === stableStringify(verifierKnowledgeBasis(current));
+}
+
+/** One actual difference between the snapshot an earlier conclusion was signed with and the current one. */
+export interface ExtensionKnowledgeChange {
+  source: string;
+  path?: string;
+  change: 'added' | 'removed' | 'changed';
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  /** Original promises whose earlier conclusion cited this very original. They are always judged again. */
+  cited_by?: number[];
+}
+
+export const extensionKnowledgeChangeKey = ({ cited_by: _citedBy, ...change }: ExtensionKnowledgeChange): string => stableStringify(change);
+
+/** Every selected binding, index and indexed entry is compared, whether or not an earlier conclusion cited it.
+ * No list means the difference cannot be stated in full, so the whole basis has to be judged again. */
+export function extensionVerifierKnowledgeChanges(issued: ExtensionVerifierKnowledge | undefined, current: ExtensionVerifierKnowledge): ExtensionKnowledgeChange[] | undefined {
+  if (!validExtensionVerifierKnowledge(current) || issued && !validExtensionVerifierKnowledge(issued)
+    || issued?.host_status === 'unreadable' || current.host_status === 'unreadable') return undefined;
+  type Item = Pick<ExtensionKnowledgeChange, 'source' | 'path'> & { facts: Record<string, unknown> };
+  const items = (knowledge?: ExtensionVerifierKnowledge) => new Map((knowledge ? verifierKnowledgeBasis(knowledge).bindings : [])
+    .flatMap(({ ability, id, path, resource_sha256: sha256, indexes, ...scope }): Array<[string, Item]> => {
+      const source = `${ability}:${id}`;
+      return [[source, { source, path, facts: { path, sha256, ...scope } }], ...(indexes ?? []).flatMap((index): Array<[string, Item]> => [
+        [stableStringify([source, index.path]), { source, path: index.path, facts: { index: true, status: index.status, sha256: index.sha256 } }],
+        ...index.entries.map((entry): [string, Item] => [stableStringify([source, index.path, entry.path]),
+          { source, path: entry.path, facts: { listed_in: index.path, sha256: entry.sha256 } }])])];
+    }));
+  const before = items(issued), after = items(current);
+  const present = (facts: Record<string, unknown>, other?: Record<string, unknown>) => Object.fromEntries(Object.entries(facts)
+    .filter(([key, value]) => value !== undefined && (!other || value !== other[key])));
+  const changes = [...new Set([...before.keys(), ...after.keys()])].sort().flatMap((key): ExtensionKnowledgeChange[] => {
+    const old = before.get(key), now = after.get(key);
+    const { source, path } = (now ?? old)!;
+    const located = path ?? old?.path;
+    const row = { source, ...(located ? { path: located } : {}) };
+    if (!old) return [{ ...row, change: 'added', after: present(now!.facts) }];
+    if (!now) return [{ ...row, change: 'removed', before: present(old.facts) }];
+    return stableStringify(old.facts) === stableStringify(now.facts) ? []
+      : [{ ...row, change: 'changed', before: present(old.facts, now.facts), after: present(now.facts, old.facts) }];
+  });
+  return changes.length || sameExtensionVerifierKnowledge(issued, current) ? changes : undefined;
+}
+
+/** Only the original responsible verifier decides relevance. Every signed difference is answered exactly once, or nothing is kept. */
+export function readKnowledgeChangeDecision(value: unknown, changes: readonly unknown[], numbers: readonly number[]):
+  { affected: ReadonlySet<number>; affectsReview: boolean; problem?: undefined } | { problem: string } {
+  const rows = (Array.isArray(value) ? value : []).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row));
+  const list = (field: unknown): unknown[] => Array.isArray(field) ? field : [];
+  const answered = rows.flatMap(row => list(row.changes));
+  if (!rows.length || rows.length !== (value as unknown[]).length || answered.length !== changes.length
+    || changes.some((_change, index) => !answered.includes(index))
+    || rows.some(row => !list(row.changes).length || !Array.isArray(row.affects) || typeof row.affects_review !== 'boolean'
+      || typeof row.reason !== 'string' || !row.reason.trim() || row.affects.some(number => !numbers.includes(number as number)))) {
+    return { problem: 'knowledge_changes 未形成可采信的逐项判定：每个变化序号须恰好答一次，并写明 affects（本次签发的编号）、affects_review 和 reason。原结论暂不沿用。' };
+  }
+  return { affected: new Set(rows.flatMap(row => row.affects as number[])), affectsReview: rows.some(row => row.affects_review === true) };
+}
+
+export function renderExtensionKnowledgeChanges(changes: readonly ExtensionKnowledgeChange[]): string {
+  return ['原结论签发后，工程知识有以下实际变化（index 为变化序号）。先打开所列现行原件，对照原始要求和当前对象逐项判断影响。此前没有引用或命中的条目，也可能因新增硬约束或扩大适用范围而适用。',
+    '返回 JSON 时附 "knowledge_changes":[{"changes":[变化序号],"affects":[受影响的承诺编号],"affects_review":false,"reason":"依据的条款和判断理由"}]。每个序号恰好答一次，同理由可合并。拿不准的按受影响处理。'
+      + (changes.some(change => change.cited_by) ? 'cited_by 是原结论直接引用过该原件的编号，须重新判断。' : ''),
+    JSON.stringify(changes.map((change, index) => ({ index, ...change })), null, 2)].join('\n');
 }
 
 export function currentExtensionVerifierMaterial(projectRoot: string, frameworkRoot: string, issued: ExtensionVerifierKnowledge): boolean {
@@ -164,12 +245,14 @@ export function onlyExtensionVerifierKnowledgeDrift(request: SessionExecutionReq
       || violations.some(row => typeof row.path !== 'string' || !changedPaths.has(row.path)
         || row.authority_confirmed !== false || row.violation !== 'signed_input_drift')
       || [...changedPaths].some(file => !violations.some(row => row.path === file))) return false;
-    const signedFiles = new Map(issued.bindings.flatMap(row => row.selected && row.enabled && row.path && row.resource_sha256
-      ? [[row.path, row.resource_sha256] as const] : []));
+    const originals = (knowledge: ExtensionVerifierKnowledge) => {
+      const { rules, indexes } = extensionVerifierKnowledgeOriginals(knowledge);
+      return new Map([...rules, ...indexes]);
+    };
+    const signedFiles = originals(issued);
     const current = readExtensionVerifierKnowledge(projectRoot, frameworkRoot, issued.phases);
     if (sameExtensionVerifierKnowledge(issued, current)) return false;
-    const currentFiles = new Map(current.bindings.flatMap(row => row.selected && row.enabled && row.path && row.resource_sha256
-      ? [[row.path, row.resource_sha256] as const] : []));
+    const currentFiles = originals(current);
     return [...changedPaths].every(file => {
       const before = pre.entries.find(entry => entry.path === file && entry.kind === 'file')?.sha256;
       const after = post.entries.find(entry => entry.path === file && entry.kind === 'file')?.sha256;

@@ -772,7 +772,7 @@ export function runAll(): UnitCaseResult[] {
     }
     // ② 两条最小接入流程 + Story 扩展职责映射 + 零新事实 + 授权反馈产生新 revision
     for (const needle of [
-      '单 CU 正式需求', '多 CU 正式需求', 'Story 类扩展的职责映射',
+      '单 CU 正式需求', '多 CU 正式需求', '附带成果类扩展的职责映射',
       '零新事实', '新** revision', '适配检查清单', '验证命令速查', '常见错误',
     ]) {
       assert(guide.includes(needle), `交接指南缺"${needle}"`);

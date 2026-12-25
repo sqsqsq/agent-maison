@@ -7,7 +7,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 import { withFixture, write } from './story-publication-originals.unit.test';
 
 const publication = require('../../scripts/utils/design-publication') as typeof import('../../scripts/utils/design-publication');
-const storyTool = require('../../scripts/utils/story-local-tool') as typeof import('../../scripts/utils/story-local-tool');
+const extensionTool = require('../../scripts/utils/extension-local-tool') as typeof import('../../scripts/utils/extension-local-tool');
 
 async function cli(args: string[]) {
   const oldLog = console.log, oldError = console.error, oldExit = process.exitCode;
@@ -72,13 +72,13 @@ const cases = [
       const root = f.root, request = f.request.requestFile;
       const base = ['--project-root', root, '--framework-root', f.request.frameworkRoot, '--json'];
       const own = ['--publication-status', '--request-file', request];
-      const read = publication.readPublicationStatus, tool = storyTool.runStoryToolCli;
+      const read = publication.readPublicationStatus, tool = extensionTool.runExtensionToolCli;
       let calls = 0;
       const unexpected = () => { calls++; throw new Error('invalid CLI must not dispatch'); };
       const before = fingerprint(root);
       try {
         Object.assign(publication, { readPublicationStatus: unexpected });
-        Object.assign(storyTool, { runStoryToolCli: unexpected });
+        Object.assign(extensionTool, { runExtensionToolCli: unexpected });
         await readOnly(async () => {
           failure(await cli([...base, '--publication-status']), /request-file/);
           failure(await cli([...base, '--publication-status', '--request-file']), /单个非空参数/);
@@ -89,19 +89,19 @@ const cases = [
             ['--external-source', 'x:y'], ['--design-intent', '{}'], ['--material-source', 'x'], ['--ux-source', 'x'], ['--skip-extension-action', 'x:y'],
             ['--materialization', 'x'], ['--projection', 'x'], ['--feedback', 'x'], ['--ref', '{}'], ['--report-dir', 'x'], ['--target', 'x'],
             ['--requirement-source', 'x'], ['--session-ref', 'x'], ['--adapter', 'claude'], ['--questioning-output', 'x'],
-            ['--story-tool', 'binding', '--tool-input', '{}'], ['--unrecognized'], ['--json.foo', 'bad'], ['--no-deliver-publication'], ['--', 'positional'], ['positional']]) {
+            ['--extension-tool', 'binding', '--tool-input', '{}'], ['--unrecognized'], ['--json.foo', 'bad'], ['--no-deliver-publication'], ['--', 'positional'], ['positional']]) {
             failure(await cli([...base, ...own, ...conflict]), /独立只读查询/);
             failure(await cli([...conflict, ...base, ...own]), /独立只读查询/);
           }
-          failure(await cli([...base, '--publication-status=false', '--request-file', request, '--story-tool']), /独立只读查询/);
-          failure(await cli([...base, '--no-publication-status', '--request-file', request, '--story-tool']), /独立只读查询/);
+          failure(await cli([...base, '--publication-status=false', '--request-file', request, '--extension-tool']), /独立只读查询/);
+          failure(await cli([...base, '--no-publication-status', '--request-file', request, '--extension-tool']), /独立只读查询/);
         });
       } finally {
         Object.assign(publication, { readPublicationStatus: read });
-        Object.assign(storyTool, { runStoryToolCli: tool });
+        Object.assign(extensionTool, { runExtensionToolCli: tool });
       }
       assert.equal(calls, 0);
-      const actual = f.cli('--story-tool', 'binding', '--tool-input', '{}', '--publication-status');
+      const actual = f.cli('--extension-tool', 'binding', '--tool-input', '{}', '--publication-status');
       assert.equal(actual.status, 1, actual.stderr || actual.stdout);
       assert.equal(actual.stderr.trim(), '');
       failure({ code: actual.status, output: [actual.stdout], errors: [] }, /独立只读查询/);

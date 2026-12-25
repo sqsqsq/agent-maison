@@ -16,6 +16,7 @@ import { runUnitCasesAsync } from '../utils/unit-cases';
 import { putPlugin } from './extension-test-fixture';
 import { changeExtension, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
 import { readSignedExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
+import type { ExtensionKnowledgeChange } from '../../scripts/utils/extension-runtime';
 import { oneLayer } from '../utils/architecture-fixture';
 
 const observations = require('../../scripts/utils/independent-request-observations') as typeof import('../../scripts/utils/independent-request-observations');
@@ -38,6 +39,13 @@ function utOriginal(material: Record<string, unknown>, target?: string): string 
 }
 const satisfied = (expectation: number) => ({ expectation, status: 'satisfied', actual: promises[expectation].expected_result,
   evidence: [`${sourceFile}#L${expectation + 1}`] });
+
+const seedRules = (root: string, rules: Record<string, string>) => putPlugin(root, 'team-rules', {
+  declaration: { bindings: Object.fromEntries(Object.keys(rules).map(id => [id, { at: 'feature.before_phase_work@1', kind: 'knowledge', phase: 'coding', ref: id + '.md', enabled_by_default: true }])) },
+  files: Object.fromEntries(Object.entries(rules).map(([id, text]) => [id + '.md', text])),
+});
+const readThrough = { coverage: { read: [sourceFile], unread: [] }, defects: [], suggestions: [], closed: [], open: [] };
+const relevance = (changes: number[], affects: number[] = []) => ({ changes, affects, affects_review: false, reason: 'Compared the current rule with what this unit changes.' });
 
 function recordDeviceCases(fixture: ReturnType<typeof runWorkUnitFixture>, operation: WorkUnitToolOperation, invokeId: string) {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/uUAAAAASUVORK5CYII=', 'base64');
@@ -363,6 +371,75 @@ export function runAll() {
       assert.equal(disabled?.bindings.find(item => item.id === 'coding')?.selected, false);
       assert.equal(room.current()?.completionEligible, true);
     }, [{ reply: {} }, { reply: { results: [satisfied(0), satisfied(1)] } }, { reply: { results: [satisfied(0), satisfied(1)] } }, { reply: { results: [satisfied(0), satisfied(1)] } }]),
+  }, {
+    name: 'a recheck judged unrelated keeps the original conclusions with one independent call, no tool, no author, and survives an interruption; an affected read-through is owed again on its own',
+    run: () => exercise(async room => {
+      assert.equal((await room.run()).status, 'complete');
+      const before = room.current()!;
+      seedRules(room.root, { payments: 'Only applies to batch reports.' });
+      assert.equal(room.current()?.knowledgeRecheckNeeded, true);
+      assert.equal((await room.run()).status, 'handoff');
+      assert.equal((await room.run()).status, 'complete');
+      assert.equal((await room.run()).status, 'complete');
+      assert.deepEqual(room.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier']);
+      assert.equal(room.calls[1].material.knowledge_changes, undefined);
+      assert(!room.calls[1].prompt.includes('knowledge_changes'));
+      const changes = room.calls[2].material.knowledge_changes as ExtensionKnowledgeChange[];
+      assert.deepEqual(changes.map(({ source, change, path: file }) => [source, change, file]), [['team-rules:payments', 'added', 'doc/extensions/team-rules/payments.md']]);
+      assert.equal(room.events().filter(event => event.type === 'harness_start').length, 0);
+      const after = room.current()!;
+      assert.deepEqual(after.workUnitResults, before.workUnitResults, 'conclusions and their originals stay exactly as they were');
+      assert.equal(after.completionEligible, true);
+      assert.deepEqual(after.judgmentIssues ?? {}, {});
+
+      seedRules(room.root, { payments: 'Every module must also keep its reports readable.' });
+      assert.equal((await room.run()).status, 'handoff');
+      const owed = room.current()!;
+      assert.equal(owed.completionEligible, false);
+      assert.equal(owed.knowledgeRecheckNeeded, true);
+      assert.match(owed.judgmentIssues?.['work-unit-verifier-i4']?.join('\n') ?? '', /知识变化影响整体通读/);
+      assert.deepEqual(owed.workUnitResults, before.workUnitResults, 'the promises themselves were found untouched');
+      assert.equal((await room.run()).status, 'complete');
+      assert.deepEqual(room.calls.slice(3).map(call => call.label), ['work-unit-verifier', 'work-unit-verifier']);
+      assert.equal(room.current()?.completionEligible, true);
+      assert.deepEqual(room.current()?.workUnitResults, before.workUnitResults);
+      assert.equal(room.events().filter(event => event.type === 'harness_start').length, 0);
+    }, [{ reply: {} }, { reply: { results: [satisfied(0), satisfied(1)], review: readThrough } }, { reply: { knowledge_changes: [relevance([0])] }, handoff: true },
+      { reply: { knowledge_changes: [{ ...relevance([0, 1]), affects_review: true }] } }, { reply: { results: [], review: readThrough }, handoff: true }]),
+  }, {
+    name: 'an entry no conclusion cited can widen its scope: only the affected promise is judged again and becomes a counterexample',
+    run: () => exercise(async room => {
+      seedRules(room.root, { recovery: 'Only applies to batch reports.' });
+      assert.equal((await room.run()).status, 'complete');
+      const before = room.current()!.workUnitResults;
+      seedRules(room.root, { recovery: 'Every save must also keep the input when it fails.' });
+      assert.equal((await room.run()).status, 'handoff');
+      assert.deepEqual(room.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-author']);
+      const [change] = room.calls[2].material.knowledge_changes as ExtensionKnowledgeChange[];
+      assert.equal(change.change, 'changed');
+      assert.equal(change.cited_by, undefined);
+      const after = room.current()!;
+      assert.deepEqual(after.workUnitResults[0], before[0]);
+      assert.equal(after.workUnitResults[1].status, 'counterexample');
+      assert.equal(after.knowledgeRecheckNeeded, undefined);
+      assert.match(room.calls[3].prompt, /drops the input when saving fails/);
+      assert.equal(room.events().filter(event => event.type === 'harness_start').length, 0);
+    }, [{ reply: {} }, { reply: { results: [satisfied(0), satisfied(1)] } },
+      { reply: { knowledge_changes: [relevance([0], [1])], results: [{ ...satisfied(1), status: 'counterexample', actual: 'drops the input when saving fails', author_action: true }] } },
+      { reply: { deliver: false }, handoff: true }]),
+  }, {
+    name: 'a relevance answer that skips one change keeps nothing and falls back to the whole recheck',
+    run: () => exercise(async room => {
+      assert.equal((await room.run()).status, 'complete');
+      seedRules(room.root, { payments: 'Only applies to batch reports.', recovery: 'Every save must keep the input.' });
+      assert.equal((await room.run()).status, 'complete');
+      assert.deepEqual(room.calls.map(call => call.label), ['work-unit-author', 'work-unit-verifier', 'work-unit-verifier', 'work-unit-verifier']);
+      assert.equal((room.calls[2].material.knowledge_changes as unknown[]).length, 2);
+      assert.equal(room.calls[3].material.knowledge_changes, undefined);
+      assert.match(room.calls[3].prompt, /每个变化序号须恰好答一次/);
+      assert(room.current()?.workUnitResults.every(result => result.evidence[0].includes('verifier-i4/')));
+    }, [{ reply: {} }, { reply: { results: [satisfied(0), satisfied(1)] } }, { reply: { knowledge_changes: [relevance([0])] } },
+      { reply: { results: [satisfied(0), satisfied(1)] } }]),
   }, {
     name: 'knowledge added during a real signed independent return retains the old original and rechecks automatically',
     run: async () => {
@@ -1092,11 +1169,11 @@ export function runAll() {
       }
     },
   }, ...(['counterexample', 'satisfied'] as const).flatMap(status => [false, true].map(independentlySelected => ({
-    name: `ordinary Story owner delivery supplements a new scoped UT original before signing off (${status}, ${independentlySelected ? 'independent' : 'self-check'})`,
+    name: `ordinary outcome-side feedback delivery supplements a new scoped UT original before signing off (${status}, ${independentlySelected ? 'independent' : 'self-check'})`,
     async run() {
       const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
-      const feedback: PublicationFeedback = { feedback_invoke_id: 'story-review', role: 'verifier', target: 'owner',
-        scope_sha256: 'a'.repeat(64), findings: [{ kind: 'counterexample', problem: 'Story needs the actual open behavior',
+      const feedback: PublicationFeedback = { feedback_invoke_id: 'publication-review', role: 'verifier', target: 'owner',
+        scope_sha256: 'a'.repeat(64), findings: [{ kind: 'counterexample', problem: 'The document needs the actual open behavior',
           evidence: [sourceFile + '#L1'], close_condition: 'Check the requested page' }] };
       const response = { feedback_invoke_id: feedback.feedback_invoke_id, explanation: 'Read the implementation and check the actual page',
         evidence_refs: [sourceFile + '#L1'] };
@@ -1109,7 +1186,7 @@ export function runAll() {
         const result = await run();
         const verifier = calls.filter(call => call.label === 'work-unit-verifier');
         assert.deepEqual(verifier.map(call => call.material.expectation_numbers), independentlySelected ? [[0, 1], [0], [0], [1]] : [[0, 1], [0], [1]],
-          `the Story-scoped reply returned ${result.status}; another promise must receive the new original before sign-off`);
+          `the feedback-scoped reply returned ${result.status}; another promise must receive the new original before sign-off`);
         assert.equal(utOriginal(verifier.at(-2)!.material, file), utOriginal(verifier.at(-1)!.material, file));
         assert.equal(events().filter(event => event.type === 'harness_start').length, 1);
         assert.equal(current()?.candidateSha256, candidate);
@@ -1134,10 +1211,10 @@ export function runAll() {
       ], false, false, true, false, [], false, undefined, construction, true);
     },
   }))), {
-    name: 'ordinary Story rechecks a disputed partially judged UT original without requiring that old original in its new selection',
+    name: 'ordinary outcome-side feedback rechecks a disputed partially judged UT original without requiring that old original in its new selection',
     async run() {
       const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
-      const response = { feedback_invoke_id: 'story-dispute', explanation: 'Check the open and save behavior again',
+      const response = { feedback_invoke_id: 'publication-dispute', explanation: 'Check the open and save behavior again',
         evidence_refs: [sourceFile + '#L1'] };
       let disputedOriginal: string;
       await exercise(async ({ run, current, calls, events }) => {
@@ -1172,7 +1249,7 @@ export function runAll() {
       ], false, false, true, false, [], false, undefined, construction, true);
     },
   }, {
-    name: 'ordinary Story citing the shared request still offers a newly executed UT counterexample to the verifier',
+    name: 'ordinary outcome-side feedback citing the shared request still offers a newly executed UT counterexample to the verifier',
     async run() {
       const construction: Partial<Parameters<typeof runWorkUnitConstruction>[0]> = {};
       let response: PublicationResponse;
@@ -1182,7 +1259,7 @@ export function runAll() {
         assert.equal((await run()).status, 'complete');
         assert(current()?.completionEligible);
         assert(originRequest);
-        const feedback: PublicationFeedback = { feedback_invoke_id: 'story-original-request', role: 'verifier', target: 'owner',
+        const feedback: PublicationFeedback = { feedback_invoke_id: 'publication-original-request', role: 'verifier', target: 'owner',
           scope_sha256: 'c'.repeat(64), findings: [{ kind: 'counterexample', problem: 'Check the original request for the page that save should reach',
             evidence: [originRequest + '#/requirement_sources'], close_condition: 'Observe the requested result' }] };
         response = { feedback_invoke_id: feedback.feedback_invoke_id, explanation: 'Check the actual save result', evidence_refs: [sourceFile + '#L2'] };

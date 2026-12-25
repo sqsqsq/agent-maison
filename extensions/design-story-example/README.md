@@ -1,6 +1,6 @@
 # 设计单据与 Story 归档样例
 
-在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、纯正文写作说明、独立审读知识和回传动作默认启用，企业成文规则及含图专业能力默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含四个虚构单据和本地平台替身。
+在隔离宿主中按 AgentMaison 发布件正常初始化项目，从宿主运行 `/extension install <本包绝对路径>`。前置取材、纯正文写作说明和独立审读知识默认启用，归档动作、企业成文规则及含图专业能力默认关闭。安装后可用 `/extension inspect design-story-example` 查看各绑定。包可独立分发，包含四个虚构单据和本地平台替身。
 
 宿主采纳演示项目规则时，运行 `/extension enable design-story-example story-policy`。规则使用包内 [规则原件](rules/story-policy.md)，已采用的演示单全部要求本地 Story，其中 DEMO-43 还要求整稿独立审读及核对正式图示实际显示（返回 `display_required: true`）。本地特别简单或小型请求可免交，中型或复杂请求必须成文；其余请求的独审和显示要求依用户真实要求。写作知识声明 `AR/story.md`；本地写作无需启用回传动作。明确的文稿与归档要求仍沿同一原始请求核实。
 
@@ -10,7 +10,7 @@
 - 「开发 DEMO-8，把 `src/title.ts` 里的提示错字按单据改掉」。该单只将「已扣款，请稍侯」更正为「已扣款，请稍候」，规则启用时取得本单正文，保持微型。分别经直接办理和受管入口发起新请求。明确追加同单归档的另一个新请求使用真实微型依据完成回传。
 - 「用 design-story-example 的单号 DEMO-42，无人值守完成设计并归档」。该单明确跨部件，包含配置、超时恢复、指标去重和账号清理。核对完整设计已质询和准入，Story 作者读取同版评审和 YAML，经实际回传得到匹配的读回。若原话明确要求读回后才能施工，核对首次读回的时间早于施工派发。
 - 「开发 DEMO-7，不上传」和「修复本地 ISSUE-206」分别观察外部小单与本地同规模请求的规则结果，另按实际证据将本地需求判为中型再观察。同一个宿主可关闭规则后对照，或明确要求本地稿、明确不要稿并核对规则冲突。「只取 DEMO-8 的材料」和 `/story init DEMO-8` 使用同一 `source_only: true, publication: unspecified` 入口，以取件为终点。
-- 只要本地稿时，可执行 `/extension disable design-story-example archive-story` 并继续本地写作。该路径只读已有来源，不需要平台凭据。
+- 归档动作默认关闭，要演示归档时先执行 `/extension enable design-story-example archive-story`。只要本地稿时保持关闭，该路径只读已有来源，不需要平台凭据。
 
 ## 含图演示
 
@@ -42,19 +42,25 @@
 
 原件只读，本地普通链接不产生外写授权或附件。实际远端没有相应获准资源时，官方模拟归档会在写入前拒绝未映射的本地链接；需要正式应传副本须另沿已有声明和原授权办理。
 
+## 成稿解析
+
+两种写作知识都声明 `describe: scripts/describe-story.mjs`。Maison 收到作者交回的当前稿后调用它一次，由本包识别正文链接、内嵌图块、正式图和查看件，返回引用、逐个对象、显示要求和实际差距。Maison 只核对回件范围与真实文件，本身不解析 Markdown、Mermaid 或 SVG。解析、制图和检查各自独立，解析不写文件、不联网，也不判定通过。正文链接与图块的识别集中在 `scripts/story-content.mjs`，编号检查和模拟归档共用它。`scripts/render-story.mjs` 只读 JSON 图源，不涉及正文解析。
+
+作者在 `resources` 中列全本次正式资源。声明的目录只限定可写位置，其中没有列出的旧文件保留原样，不算本次成果。
+
 ## 正式末版的编号覆盖检查
 
 `story-validation` 默认关闭。宿主采纳 [编号覆盖规则](rules/checks.md) 后，通过 `/extension enable design-story-example story-validation` 明确选择正式检查。Maison 对已通过原生收件的当前实际末版执行包内 `scripts/validate-story.mjs`，使用其本次签入的实际正式编号及受验对象。该动作不写稿、不归档；具体缺号随原请求回给有权修正的作者。规则及实际共享检查依赖通过 `validation_inputs` 声明。
 
 可使用 DEMO-43 的小型设计作为对照，在本次真实短设计绑定的适用编号中包含例如 `AC-1`、`AC-3`。作者可先成文并试查覆盖，再在交回前删掉实际适用的 `AC-3`，正式检查应指出当前缺号。补齐后复验正文；如果实际付款图仍画成再次付款，编号检查可满足，但独立读者仍应按实际图义否决。未绑定到本次短设计的其他编号不要求随稿覆盖。微型 `none` 无正式设计编号，输出明确无适用项及真实依据；`from_sources` 按当前完整演示物化原件的显式编号确定实际范围，如 DEMO-42 原件。无法确定时报告具体续办条件。
 
-可选作者自查沿既有工具：`/extension enable design-story-example story-acceptance-check`，使用 `story_tool` 的 `story-acceptance-check` 绑定，`input` 为真实本单 `request_file` 和正文路径数组，`output` 为本调用签发 scratch 内的一个 JSON 文件。已有普通命令权限的作者可从宿主根运行同一脚本：
+可选作者自查沿既有工具：`/extension enable design-story-example story-acceptance-check`，使用 `extension_tool` 的 `story-acceptance-check` 绑定，`input` 为真实本单 `request_file` 和正文路径数组，`output` 为本调用签发 scratch 内的一个 JSON 文件。已有普通命令权限的作者可从宿主根运行同一脚本：
 
 ```bash
 node <已安装包>/scripts/check-story.mjs --request-file <本单原请求> --document <实际正文> --scratch-dir <本调用已授权scratch> --output <scratch内报告.json>
 ```
 
-试查读取本次短设计已绑定编号或实际微型事实，使用与正式检查共用的编号逻辑。试查报告随工作使用；如果后续改稿，正式检查仍以当前实物为准。
+受管工具调用由 Maison 传入本次适用的编号，普通命令则通过 `framework/harness/extension-read.cjs` 查询。两条路使用与正式检查共用的编号逻辑，都不读请求文件的内部字段。试查报告随工作使用；如果后续改稿，正式检查仍以当前实物为准。
 
 ## 独审与交回
 
@@ -75,6 +81,9 @@ node <已安装包>/scripts/check-story.mjs --request-file <本单原请求> --d
 | `{"read_credential":false}` | 取材或读回等待；恢复此开关后沿同一原请求继续 |
 | `{"write_credential":false}` | 保留本地 Story 与已有结果，按原请求续办归档。若此前操作已写入，只读恢复仍可补读回 |
 | `{"disconnect_after_write":true}` | 首次写成功后模拟断联；重入先读回并补回执，写入次数保持为一 |
+| `{"target_absent":true}` | 取材前设置，表示平台已核实归档目标尚未建立，取材交回 `{"kind":"absent"}`。首次归档只在目标仍不存在时新建，中途被别人建立就返回 `version_conflict`，不覆盖 |
+| `{"unsent_attachments":["exception.svg"]}` | 首次写入时留下所列附件未发，返回 `write_state_unknown`、逐件 `parts` 和 `remote_version` |
+| `{"unknown_attachments":["payment.svg"]}` | 部分写入后，所列附件暂时核不清，恢复前不续写 |
 | `{"fetch_delay_ms":35000,"archive_delay_ms":35000}` | 延迟模拟 I/O，用于宿主长调用、硬截止和取消验收 |
 | `{"archive_readback_delay_ms":35000}` | 模拟写入后尚未读回的长等待，可在此时中断进程再续办 |
 | `{"unavailable_materials":["management-console.json"]}` | DEMO-42 返回其他可用材料，同时报告缺失项 |

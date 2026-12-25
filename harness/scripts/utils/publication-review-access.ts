@@ -12,7 +12,7 @@ type Capability = 'text-only' | 'image' | 'unknown';
 type ImageAccess = HandoffReference & { read: 'success' | 'failure'; source: 'native-read' | 'native-input' };
 
 /** Invocation facts, not the independent party's findings or another grant of read authority. */
-export interface StoryReviewAccess {
+export interface PublicationReviewAccess {
   capability: Capability;
   signedImages: HandoffReference[];
   images: ImageAccess[];
@@ -24,7 +24,7 @@ const dshNative = require('../../../agents/shared/dsh-native-session.cjs') as {
 };
 
 /** Only explicit input modalities of the very route frozen by this DSH request are authoritative. */
-export function storyReviewCapability(adapter: string, binding?: string): Capability {
+export function publicationReviewCapability(adapter: string, binding?: string): Capability {
   if (adapter !== 'deepseek-harness') return 'unknown';
   try {
     const pin = parseAdapterModelBinding(adapter, binding);
@@ -48,7 +48,7 @@ function signedImage(context: SessionExecutionRequest['context'], refs: readonly
 
 function currentImage(context: SessionExecutionRequest['context'], ref: HandoffReference): boolean {
   try {
-    const file = realProjectPath(context.projectRoot, ref.path, 'Story 独立查看原件');
+    const file = realProjectPath(context.projectRoot, ref.path, '本单独立查看原件');
     return samePath(file, path.resolve(context.projectRoot, ref.path)) && sha256File(file) === ref.sha256;
   } catch { return false; }
 }
@@ -143,15 +143,15 @@ function claudeReads(context: SessionExecutionRequest['context'], refs: readonly
   }
 }
 
-/** Called only for the actual Story verifier return. The signed images are available evidence, not proof of viewing. */
-export function storyReviewAccessForInvocation(request: SessionExecutionRequest, sessionId: string | undefined, raw: string,
-  actualArgv?: readonly string[]): StoryReviewAccess | undefined {
+/** Called only for the actual publication verifier return. The signed images are available evidence, not proof of viewing. */
+export function publicationReviewAccessForInvocation(request: SessionExecutionRequest, sessionId: string | undefined, raw: string,
+  actualArgv?: readonly string[]): PublicationReviewAccess | undefined {
   const { context } = request;
   if (context.phase !== 'design-publication-verifier' || request.write_boundary?.executionRole !== 'verifier') return undefined;
   const signedImages = [...context.workInput?.material.imageInputs ?? []];
-  const capability = storyReviewCapability(context.adapter, context.adapterModel);
+  const capability = publicationReviewCapability(context.adapter, context.adapterModel);
   const images = new Map<string, ImageAccess>();
-  const facts: StoryReviewAccess = { capability, signedImages, images: [] };
+  const facts: PublicationReviewAccess = { capability, signedImages, images: [] };
   if (!signedImages.length || !sessionId) return facts;
   const records = raw.split(/\r?\n/).flatMap(line => {
     const envelope = parseEnvelopeLine(line);

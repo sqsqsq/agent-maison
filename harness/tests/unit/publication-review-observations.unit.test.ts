@@ -3,9 +3,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { parsePublicationVerdict, publicationReviewObservationIssues, storyReviewProjection, type PublicationObservation, type PublicationVerdict, type StoryReviewProjection } from '../../scripts/utils/story-publication-review';
-import type { StoryReviewAccess } from '../../scripts/utils/story-review-access';
-import type { StoryDraft, StoryFile } from '../../scripts/utils/story-publication-artifacts';
+import { parsePublicationVerdict, publicationReviewObservationIssues, publicationReviewProjection, type PublicationObservation, type PublicationVerdict, type PublicationReviewProjection } from '../../scripts/utils/publication-review';
+import type { PublicationReviewAccess } from '../../scripts/utils/publication-review-access';
+import type { PublicationDraft, PublicationFile } from '../../scripts/utils/publication-artifacts';
+import type { PublicationSubject } from '../../scripts/utils/publication-validation';
 import { runUnitCases } from '../utils/unit-cases';
 
 const directory = 'doc/features/fixture/AR';
@@ -17,14 +18,14 @@ const mermaids = ['# Story', '## 收款流程图', '```mermaid', 'flowchart LR',
   '## 普通示例', '````markdown', '```mermaid', 'flowchart LR', ' A-->B', '```', '````',
   '`<svg>example</svg>`', '```js', 'const sample = "<svg></svg>";', '```'];
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a6cAAAAASUVORK5CYII=', 'base64');
-const known = (image: StoryFile, capability: StoryReviewAccess['capability'] = 'image'): StoryReviewAccess => ({ capability, signedImages: [image], images: [] });
+const known = (image: PublicationFile, capability: PublicationReviewAccess['capability'] = 'image'): PublicationReviewAccess => ({ capability, signedImages: [image], images: [] });
 const pass = (observations?: PublicationObservation[]): PublicationVerdict => ({ status: 'ready', findings: [], ...(observations ? { observations } : {}) });
 const observe = (subject: string, evidence: string[] = [subject], finding = '当前受理节点指向待确认，关系可从最终表达核实，未实看画面。', basis: PublicationObservation['basis'] = 'source'): PublicationObservation =>
   ({ subject, basis, evidence, finding });
 const messages = (...texts: string[]) => texts.map((text, index) => ({ id: `user-${index + 1}`, text }));
-const required = (projection: StoryReviewProjection) => projection.subjects.filter(subject => subject.displayRequired).map(subject => subject.subject);
+const required = (projection: PublicationReviewProjection) => projection.subjects.filter(subject => subject.display_required).map(subject => subject.subject);
 
-function fixture(run: (root: string, write: (file: string, content: string | Buffer) => StoryFile) => void) {
+function fixture(run: (root: string, write: (file: string, content: string | Buffer) => PublicationFile) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-observations-'));
   try {
     run(root, (file, content) => {
@@ -37,7 +38,19 @@ function fixture(run: (root: string, write: (file: string, content: string | Buf
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
-const draft = (body: StoryFile): StoryDraft => ({ basis: 'current', document: body, resources: [], editor_sources: [], view_paths: [] });
+const { default: describeStory } = require(path.resolve(__dirname, '../../../extensions/design-story-example/scripts/describe-story.mjs')) as
+  { default(input: object): { status: string; subjects: PublicationSubject[] } };
+interface Material { messages?: { id: string; text: string }[]; sources?: PublicationFile[]; views?: PublicationFile[]; ruleRefs?: PublicationFile[]; displayRequired?: boolean }
+/** The sample provider alone locates and reads its figures and wording; the framework projection consumes its generic result. */
+function project(root: string, draft: PublicationDraft, { messages = [], sources = [], views = [], ruleRefs = [], displayRequired = false }: Material = {}) {
+  const described = describeStory({ project_root: root, plugin_id: 'design-story-example', subject_id: 'fixture', request_file: 'request.json', output_root: 'doc/features/fixture',
+    scope_sha256: 'ab'.repeat(32), user_messages: messages, document: draft.document, resources: draft.resources, editor_sources: draft.editor_sources,
+    view_paths: views, sources, rule_refs: ruleRefs, display_required: displayRequired });
+  assert.equal(described.status, 'success', JSON.stringify(described));
+  return publicationReviewProjection(root, draft, { subjects: described.subjects, sources, views, ruleRefs, displayRequired });
+}
+
+const draft = (body: PublicationFile): PublicationDraft => ({ basis: 'current', document: body, resources: [], editor_sources: [], view_paths: [] });
 
 const cases = [
   {
@@ -46,17 +59,17 @@ const cases = [
       const reference = write('doc/reference.png', png);
       const doc = draft(write(document, [...mermaids, '<svg viewBox="0 0 4 4"><path d="M0 0L2 2" /></svg>',
         '```text', 'ASCII: A --> B', '```', '[原型图](../../../reference.png)'].join('\n')));
-      const projection = storyReviewProjection(root, doc, { userMessages: [], sources: [reference] });
+      const projection = project(root, doc, { sources: [reference] });
       assert.deepEqual(projection.subjects.map(subject => subject.subject), [...subjects, `${document}#svg-1`]);
       assert.deepEqual(required(projection), []);
-      assert.equal(projection.subjects[0].line, 3);
+      assert.deepEqual(projection.subjects[0].source_refs, [subjects[0]]);
       assert.equal(publicationReviewObservationIssues(projection, pass()).length, 4);
       const observations = projection.subjects.map(subject => observe(subject.subject));
       assert.deepEqual(publicationReviewObservationIssues(projection, pass(observations)), []);
       assert(publicationReviewObservationIssues(projection, pass(observations.filter(item => item.subject !== subjects[1]))).some(item => item.problem.includes(subjects[1])));
 
       const plain = draft(write(document, '# Plain\n```text\nASCII A --> B\n```\n[原型图](../../../reference.png)'));
-      const plainProjection = storyReviewProjection(root, plain, { userMessages: [], sources: [reference] });
+      const plainProjection = project(root, plain, { sources: [reference] });
       assert.deepEqual(plainProjection.subjects, []);
       assert.deepEqual(publicationReviewObservationIssues(plainProjection, pass()), []);
       assert.deepEqual(publicationReviewObservationIssues(plainProjection, pass([observe(`${document}#L3`, [document], 'A 连接 B。')])), []);
@@ -66,7 +79,7 @@ const cases = [
     name: 'explicit Story presentation requests concern the named or typed objects and effective later corrections, not examples or application checks',
     run: () => fixture((root, write) => {
       const doc = draft(write(document, mermaids.join('\n')));
-      const projection = (...texts: string[]) => storyReviewProjection(root, doc, { userMessages: messages(...texts) });
+      const projection = (...texts: string[]) => project(root, doc, { messages: messages(...texts) });
       assert.deepEqual(required(projection('请目检流程图有无裁切')), subjects.slice(0, 2));
       assert.deepEqual(required(projection('请目检取消流程图有无裁切')), [subjects[1]]);
       assert.deepEqual(required(projection('Story 中的图必须目视检查裁切和遮挡')), subjects);
@@ -76,14 +89,14 @@ const cases = [
       assert.deepEqual(required(projection('请目检流程图有无裁切', '更正：不用看裁切')), []);
       assert.deepEqual(required(projection('Story 中的图必须目视检查裁切和遮挡', '更正：Story 中的图只核图义')), []);
       assert.deepEqual(required(projection('Story 中的图必须目视检查裁切和遮挡', '更正：不用看裁切')), subjects);
-      const adopted = storyReviewProjection(root, doc, { userMessages: messages('Story 中的图只核图义'), displayRequired: true,
+      const adopted = project(root, doc, { messages: messages('Story 中的图只核图义'), displayRequired: true,
         ruleRefs: [{ path: 'rules/story.md', sha256: 'ab'.repeat(32) }] });
       assert.deepEqual(required(adopted), subjects);
       assert(adopted.subjects.every(subject => subject.requirements.some(item => item.includes('rules/story.md'))));
-      assert.deepEqual(required(storyReviewProjection(root, doc, { userMessages: messages('请目检流程图有无裁切'), displayRequired: false })), subjects.slice(0, 2));
+      assert.deepEqual(required(project(root, doc, { messages: messages('请目检流程图有无裁切'), displayRequired: false })), subjects.slice(0, 2));
 
       const two = draft(write(document, ['# 流程图', '```mermaid', 'flowchart LR', 'A-->B', '```', '# 状态图', '```mermaid', 'stateDiagram-v2', 'A --> B', '```'].join('\n')));
-      const pair = (text: string) => required(storyReviewProjection(root, two, { userMessages: messages(text) }));
+      const pair = (text: string) => required(project(root, two, { messages: messages(text) }));
       assert.deepEqual(pair('Story 的流程图需要目检裁切，状态图只核图义。'), [subjects[0]]);
       assert.deepEqual(pair('请目检流程图有无裁切，状态图不用看裁切。'), [subjects[0]]);
       assert.deepEqual(pair('Story 流程图和状态图都要视觉还原原型。'), subjects.slice(0, 2));
@@ -101,7 +114,7 @@ const cases = [
     name: 'negated source-only and unrelated code-check clauses preserve actual Story display requirements',
     run: () => fixture((root, write) => {
       const doc = draft(write(document, mermaids.join('\n')));
-      const projection = (...texts: string[]) => storyReviewProjection(root, doc, { userMessages: messages(...texts) });
+      const projection = (...texts: string[]) => project(root, doc, { messages: messages(...texts) });
       const instructions = [
         'Story 中的图必须目检裁切，不能只核图义',
         'Story 中的图必须目检裁切，不要只检查图义',
@@ -120,7 +133,7 @@ const cases = [
     name: 'compound display corrections separate adversative actions and respect the immediate polarity of source-only instructions',
     run: () => fixture((root, write) => {
       const doc = draft(write(document, mermaids.join('\n')));
-      const projection = (...texts: string[]) => storyReviewProjection(root, doc, { userMessages: messages(...texts) });
+      const projection = (...texts: string[]) => project(root, doc, { messages: messages(...texts) });
       const instructions = [
         'Story 中的图必须目检裁切，不应该只核图义',
         '不需要检查代码但要目检 Story 图裁切',
@@ -146,7 +159,7 @@ const cases = [
       doc.resources = [svg, bitmap];
       doc.editor_sources = [{ resource: svg.path, source: source.path, sha256: source.sha256 }];
       doc.view_paths = [view.path];
-      const projection = storyReviewProjection(root, doc, { userMessages: [], views: [view] });
+      const projection = project(root, doc, { views: [view] });
       assert.deepEqual(projection.subjects.map(item => item.subject), [svg.path, bitmap.path]);
       assert.deepEqual(required(projection), [bitmap.path]);
       const payment = observe(svg.path, [svg.path, source.path]);
@@ -167,10 +180,10 @@ const cases = [
       const second = write(`${directory}/views/mermaid-2.png`, png);
       const third = write(`${directory}/views/mermaid-3.png`, png);
       const reference = write('doc/unrelated.png', png);
-      const projection = storyReviewProjection(root, doc, { userMessages: messages('Story 中的图必须目视检查裁切和遮挡'),
+      const projection = project(root, doc, { messages: messages('Story 中的图必须目视检查裁切和遮挡'),
         sources: [reference], views: [first, second, third, reference] });
       const actual = [first, second, third].map((view, index) => observe(subjects[index], [subjects[index], view.path], `第 ${index + 1} 图的关键箭头落点清楚且与原关系一致。`, 'display'));
-      const access: StoryReviewAccess = { capability: 'image', signedImages: [first, second, third, reference], images: [] };
+      const access: PublicationReviewAccess = { capability: 'image', signedImages: [first, second, third, reference], images: [] };
       assert.deepEqual(publicationReviewObservationIssues(projection, pass(actual), access), []);
       assert.equal(publicationReviewObservationIssues(projection, pass(subjects.map(subject => observe(subject))), access).length, 3);
       assert(publicationReviewObservationIssues(projection, pass(actual), { ...access, capability: 'text-only' }).length >= 3);
@@ -196,13 +209,13 @@ const cases = [
     name: 'ordinary fragments of signed files and optional body diagrams are valid extra evidence while reserved or unsigned locations cannot cover a figure',
     run: () => fixture((root, write) => {
       const source = write('doc/原始需求.md', '# 拒绝规则\n拒绝后退出。');
-      const doc = draft(write(document, [...mermaids, '# 恢复流程', 'ASCII: A --> B'].join('\n')));
-      const projection = storyReviewProjection(root, doc, { userMessages: [], sources: [source] });
-      const [first, ...rest] = subjects.map(subject => observe(subject));
+      const doc = draft(write(document, [...mermaids, '<svg viewBox="0 0 4 4"><path d="M0 0L2 2" /></svg>', '# 恢复流程', 'ASCII: A --> B'].join('\n')));
+      const projection = project(root, doc, { sources: [source] });
+      const [first, ...rest] = [...subjects, `${document}#svg-1`].map(subject => observe(subject));
       const ascii = observe(`${document}#ascii-1`, [`${document}#恢复流程`], '正文文本图 A 指向 B。');
       const fragment = { ...first, evidence: [`${document}#恢复流程`, `${source.path}#拒绝规则`] };
       assert.deepEqual(publicationReviewObservationIssues(projection, pass([fragment, ...rest, ascii])), []);
-      assert.equal(publicationReviewObservationIssues(projection, pass([ascii])).length, 3);
+      assert.equal(publicationReviewObservationIssues(projection, pass([ascii])).length, 4);
       for (const ref of [`${document}#mermaid-9`, `${document}#svg-9`, `${document}#L9999`, 'doc/未签来源.md#规则']) {
         const actual = publicationReviewObservationIssues(projection, pass([{ ...first, evidence: [first.subject, ref] }, ...rest]));
         assert(actual.some(item => item.problem.includes(`无效引用：${ref}`)), JSON.stringify(actual));
@@ -217,9 +230,9 @@ const cases = [
       const doc = draft(write(document, mermaids.join('\n')));
       const view = write(`${directory}/supplement/current-story.png`, png);
       const old = write('doc/old-source.png', png);
-      const projection = storyReviewProjection(root, doc, { userMessages: messages('Story 中的图必须目视检查裁切和遮挡'),
-        sources: [old, view], originalSources: [old], views: [old, view] });
-      assert(projection.subjects.every(subject => subject.displayEvidence.length === 1 && subject.displayEvidence[0].path === view.path));
+      const projection = project(root, doc, { messages: messages('Story 中的图必须目视检查裁切和遮挡'),
+        sources: [old], views: [old, view] });
+      assert(projection.subjects.every(subject => subject.views.length === 1 && subject.views[0].path === view.path && subject.views[0].association === 'reported'));
       const shared = subjects.map(subject => observe(subject, [subject, view.path], '本图节点和箭头均清楚。', 'display'));
       assert(publicationReviewObservationIssues(projection, pass(shared), known(view)).length >= 3);
       const concrete = [
@@ -233,7 +246,7 @@ const cases = [
   {
     name: 'malformed observations on an intact ready are a precise completion gap, while valid findings still independently return',
     run: () => fixture((root, write) => {
-      const projection = storyReviewProjection(root, draft(write(document, mermaids.join('\n'))), { userMessages: [] });
+      const projection = project(root, draft(write(document, mermaids.join('\n'))));
       const parsed = parsePublicationVerdict(JSON.stringify({ status: 'ready', findings: [], observations: [observe(subjects[0]), { subject: subjects[1], basis: 'source' }] }), 'verifier')!;
       assert.equal(parsed.status, 'ready');
       assert.equal(parsed.invalid_observations, true);

@@ -18,6 +18,7 @@ import { requirementHomePath } from '../../scripts/utils/requirement-home';
 import { readGoalWaitObservation } from '../../scripts/utils/goal-status-wait';
 import { executionRequestForInvoke } from '../../scripts/utils/session-execution-handoff';
 import { changeExtension, ExtensionWriteBusyError, withExtensionWrite } from '../../scripts/utils/extension-lifecycle';
+import { readExtensionQuery } from '../../scripts/utils/extension-read';
 import { releaseLock, tryAcquireLock, type LockRecord } from '../../scripts/utils/goal-run-lock';
 import { casAcquireRunOwner, ensureRunControl, forceTakeoverRunOwner, readRunControl, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-phase-runtime';
@@ -274,6 +275,8 @@ const cases:Array<{name:string;run():Promise<void>}>= [{
       refreshBlueprintFingerprints(blueprint);
       fs.writeFileSync(f.blueprintFile, YAML.stringify(blueprint));
       f.bind();
+      const activities = readExtensionQuery(f.root, framework, { kind: 'activities', feature: rootId, run_id: initial.manifest.run_id }) as { data?: { activities: Array<{ role: string; subject_ref: string }> } };
+      assert.deepEqual(activities.data?.activities.filter(item => item.role === 'design').map(item => item.subject_ref), [String(blueprint.revision)], JSON.stringify(activities));
       const child = prepareGoalModeRun({ projectRoot: f.root, frameworkRoot: framework, feature: f.feature, adapter: 'codex',
         requirement: initial.manifest.requirement!, deliveryOrigin: { feature: rootId, run_id: initial.manifest.run_id } });
       const unit = asChangeUnitArtifact(loadCanonicalChangeUnit(f.root, rootId, 'ledger-refresh').changeUnit);

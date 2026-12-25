@@ -9,9 +9,10 @@ import { putPlugin } from './extension-test-fixture';
 
 import { loadInstanceExtensions } from '../../extension-loader';
 import { checkExtensionBindingProduces, phaseExtensionMaterialFiles, readExtensionVerifierKnowledge,
-  sameExtensionVerifierKnowledge, readSignedExtensionVerifierKnowledge, extensionVerifierKnowledgeFiles } from '../../scripts/utils/extension-runtime';
+  sameExtensionVerifierKnowledge, readSignedExtensionVerifierKnowledge, extensionVerifierKnowledgeFiles, extensionVerifierKnowledgeChanges, readKnowledgeChangeDecision } from '../../scripts/utils/extension-runtime';
 import { clearFrameworkConfigCache } from '../../config';
-import { assembleKnowledge, FEATURE_AUTHOR_AT, renderExtensionPhaseInputs } from '../../scripts/utils/knowledge-context';
+import { assembleKnowledge, extensionVerifierKnowledgeOriginals, FEATURE_AUTHOR_AT, renderExtensionKnowledgeRoutes, renderExtensionPhaseInputs,
+  renderExtensionVerifierKnowledge, validExtensionVerifierKnowledge } from '../../scripts/utils/knowledge-context';
 import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { checkMaterializationOnly } from '../../scripts/check-component-blueprint';
 
@@ -34,6 +35,17 @@ export interface UnitCaseResult { name: string; ok: boolean; error?: string }
 
 const cases: Array<{ name: string; run: () => void }> = [
   {
+    name: '知识变化的相关性只在每项恰好答一次且有理由时采信',
+    run: () => {
+      const row = { changes: [0, 1], affects: [3], affects_review: false, reason: '条款只约束保存' };
+      const read = (value: unknown) => readKnowledgeChangeDecision(value, ['a', 'b'], [2, 3]);
+      assert.deepEqual(read([row]), { affected: new Set([3]), affectsReview: false });
+      assert.deepEqual(read([{ ...row, changes: [1] }, { ...row, changes: [0], affects: [2], affects_review: true }]), { affected: new Set([3, 2]), affectsReview: true });
+      for (const value of [undefined, [], [{ ...row, changes: [0] }], [row, { ...row, changes: [1] }], [{ ...row, changes: [0, 2] }], [{ ...row, reason: ' ' }],
+        [{ ...row, affects: [4] }], [{ ...row, affects: undefined }], [{ ...row, affects_review: undefined }], [row, null]]) assert(read(value).problem, JSON.stringify(value));
+    },
+  },
+  {
     name: 'M4 current independent knowledge follows actual host selection, scope, physical bytes and read authority',
     run: () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-verifier-knowledge-'));
@@ -51,7 +63,7 @@ const cases: Array<{ name: string; run: () => void }> = [
           project: { at: 'project.entry@1', kind: 'knowledge', ref: 'common.md' },
           design: { at: 'component-design.before_discovery@1', kind: 'knowledge', ref: 'design.md' },
           secret: { at: FEATURE_AUTHOR_AT, phase: 'coding', kind: 'knowledge', ref: '.env' },
-          story: { at: 'story.review@1', kind: 'knowledge', ref: 'story.md' },
+          story: { at: 'request.delivery@1', purpose: 'review', kind: 'knowledge', ref: 'story.md' },
         } }, files: { 'guide.md': 'approved rule E1', 'device.md': 'device rule', 'common.md': 'public terms',
           'design.md': 'design rule', '.env': 'fictional hidden token', 'story.md': 'writer-only material' } });
         const hostManifest = path.join(root, 'custom/extensions/manifest.yaml');
@@ -96,6 +108,71 @@ const cases: Array<{ name: string; run: () => void }> = [
     },
   },
   {
+    name: '两处知识清单各自签发原件，缺口互不遮蔽，条款换版、扩大启用或消失都触发重核',
+    run: () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-knowledge-indexes-'));
+      const base = 'doc/extensions/engineering/';
+      try {
+        const index = (...entries: Array<[string, boolean]>) => YAML.stringify({ entries: entries.map(([file, enabled]) => ({ id: 'R1', path: file, enabled })) });
+        const plugin = putPlugin(root, 'engineering', { declaration: { bindings: {
+          entry: { at: 'project.entry@1', kind: 'knowledge', ref: 'protocol.md',
+            indexes: [{ path: 'adapters/manifest.yaml' }, { path: 'knowledge/manifest.yaml', optional: true }] },
+        } }, files: { 'protocol.md': '# find', 'adapters/facts.md': '# company R1', 'adapters/later.md': '# company R2',
+          'adapters/manifest.yaml': index(['facts.md', true], ['later.md', false]) } });
+        const read = () => readExtensionVerifierKnowledge(root, FRAMEWORK_ROOT, ['coding']);
+        const indexes = () => read().bindings[0].indexes!;
+        const fresh = read();
+        assert(validExtensionVerifierKnowledge(fresh));
+        assert.deepEqual(fresh.bindings[0].indexes!.map(item => item.status), ['ready', 'absent']);
+        assert(!('reason' in fresh.bindings[0].indexes![1]));
+
+        write(path.join(plugin, 'knowledge/facts.md'), '# project R1');
+        write(path.join(plugin, 'knowledge/manifest.yaml'), index(['facts.md', true]));
+        const both = read();
+        assert(!sameExtensionVerifierKnowledge(fresh, both));
+        const rows = (issued: typeof fresh | undefined, current: typeof fresh) => extensionVerifierKnowledgeChanges(issued, current)?.map(row => [row.change, row.path]);
+        assert.deepEqual(rows(fresh, both), [['added', base + 'knowledge/facts.md'], ['changed', base + 'knowledge/manifest.yaml']]);
+        assert.deepEqual(rows(both, both), []);
+        assert.equal(rows(undefined, both)?.length, 5, '原结论没有签过知识时全部现行条目都是新增');
+        const version = structuredClone(both);
+        version.bindings[0].version = '9.0.0';
+        assert.deepEqual(extensionVerifierKnowledgeChanges(both, version), [{ source: 'engineering:entry', path: base + 'protocol.md', change: 'changed',
+          before: { version: '1.0.0' }, after: { version: '9.0.0' } }], '正文未变的换版也要逐项交代');
+        assert.equal(extensionVerifierKnowledgeChanges(both, { ...both, host_status: 'unreadable' }), undefined, '读不全时不给差异，保留整体重核');
+        const { rules, indexes: navigation } = extensionVerifierKnowledgeOriginals(both);
+        assert.deepEqual([...rules.keys()], [base + 'protocol.md', base + 'adapters/facts.md', base + 'knowledge/facts.md'], '同号条目按来源文件区分');
+        assert.deepEqual([...navigation.keys()], [base + 'adapters/manifest.yaml', base + 'knowledge/manifest.yaml']);
+        assert.deepEqual(extensionVerifierKnowledgeFiles(both), [...rules.keys(), ...navigation.keys()].sort());
+        assert(!JSON.stringify(both).includes('# project R1'), '只签身份，正文按需取');
+        assert(renderExtensionVerifierKnowledge(both).includes(base + 'knowledge/facts.md'));
+        const routes = renderExtensionKnowledgeRoutes(loadInstanceExtensions(root), root);
+        assert(routes.includes(base + 'knowledge/manifest.yaml') && !routes.includes('facts.md'), '主入口只给找法');
+
+        write(path.join(plugin, 'adapters/facts.md'), '# company R1 revised');
+        assert(!sameExtensionVerifierKnowledge(both, read()), '同路径换版');
+        write(path.join(plugin, 'adapters/facts.md'), '# company R1');
+        assert(sameExtensionVerifierKnowledge(both, read()));
+        write(path.join(plugin, 'adapters/manifest.yaml'), index(['facts.md', true], ['later.md', true]));
+        assert(!sameExtensionVerifierKnowledge(both, read()), '此前未启用的条款扩大适用');
+
+        write(path.join(plugin, 'adapters/manifest.yaml'), index(['facts.md', true], ['.env', true], ['gone.md', true]));
+        write(path.join(plugin, 'adapters/.env'), 'fictional hidden token');
+        const partial = read();
+        assert.deepEqual(partial.bindings[0].indexes![0].entries.map(entry => [entry.path, !!entry.sha256, !!entry.reason]),
+          [[base + 'adapters/facts.md', true, false], [base + 'adapters/.env', false, true], [base + 'adapters/gone.md', false, true]]);
+        assert(!extensionVerifierKnowledgeFiles(partial).some(file => file.endsWith('.env')));
+
+        fs.rmSync(path.join(plugin, 'knowledge/manifest.yaml'));
+        assert.match(indexes()[1].reason!, /同目录仍有项目原件/);
+        assert.equal(indexes()[0].entries[0].sha256, createHash('sha256').update('# company R1').digest('hex'));
+        fs.rmSync(path.join(plugin, 'protocol.md'));
+        const lost = read();
+        assert.equal(lost.bindings[0].enabled, false);
+        assert(extensionVerifierKnowledgeFiles(lost).includes(base + 'adapters/facts.md'), '规约入口丢失不遮蔽已签条目');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
+  },
+  {
     name: 'Feature 阶段仅接收自己时点的知识，项目入口独立',
     run: () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-knowledge-'));
@@ -104,12 +181,12 @@ const cases: Array<{ name: string; run: () => void }> = [
           coding: { at: FEATURE_AUTHOR_AT, phase: 'coding', kind: 'knowledge', ref: 'knowledge/coding.md' },
           review: { at: FEATURE_AUTHOR_AT, phase: 'review', kind: 'knowledge', ref: 'knowledge/review.md' },
           project: { at: 'project.entry@1', kind: 'knowledge', ref: 'knowledge/project.md' },
-          policy: { at: 'story.publication_requirement@1', kind: 'action', ref: 'policy.mjs' },
-          story: { at: 'component-design.after_design_completion@1', kind: 'knowledge', ref: 'story.md', document: 'AR/story.md',
+          policy: { at: 'request.delivery@1', purpose: 'rule', kind: 'action', ref: 'policy.mjs' },
+          story: { at: 'request.delivery@1', purpose: 'author', kind: 'knowledge', ref: 'story.md', document: 'AR/story.md',
             write_paths: [{ path: 'AR/figures', match: 'directory', purpose: '本地图' }] },
-          tool: { at: 'story.local_tool@1', kind: 'action', ref: 'tool.mjs' },
-          validator: { at: 'story.validate@1', kind: 'action', ref: 'validate.mjs', validation_inputs: ['checks.md'] },
-          reader: { at: 'story.review@1', kind: 'knowledge', ref: 'reader.md' },
+          tool: { at: 'request.delivery@1', purpose: 'tool', kind: 'action', ref: 'tool.mjs' },
+          validator: { at: 'request.delivery@1', purpose: 'check', kind: 'action', ref: 'validate.mjs', validation_inputs: ['checks.md'] },
+          reader: { at: 'request.delivery@1', purpose: 'review', kind: 'knowledge', ref: 'reader.md' },
         } }, files: { 'knowledge/coding.md': '# coding', 'knowledge/review.md': '# review', 'knowledge/project.md': '# project',
           'policy.mjs': 'export default () => ({status:"success"})', 'story.md': '# story', 'reader.md': '# reader',
           'tool.mjs': 'export default () => ({status:"success"})', 'validate.mjs': 'export default () => ({status:"success"})', 'checks.md': '# checks' } });
@@ -162,7 +239,7 @@ const cases: Array<{ name: string; run: () => void }> = [
       const root = path.join(temp, 'project');
       fs.cpSync(BLUEPRINT_FIXTURE, root, { recursive: true });
       const sample = YAML.parse(fs.readFileSync(path.join(SAMPLES, 'extension-m7-manifest.yaml'), 'utf8'));
-      putPlugin(root, sample.name, { declaration: sample, files: { 'skills/story-input/SKILL.md': '# Story input' } });
+      putPlugin(root, sample.name, { declaration: sample, files: { 'skills/requirement-input/SKILL.md': '# Requirement input' } });
       fs.mkdirSync(path.join(root, 'doc/requirements'), { recursive: true });
       fs.mkdirSync(path.join(root, 'doc/reviews'), { recursive: true });
       fs.copyFileSync(path.join(SAMPLES, 'requirement-source-materialization.valid.json'), path.join(root, 'doc/requirements/ledger.materialization.json'));

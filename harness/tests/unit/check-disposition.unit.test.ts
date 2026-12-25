@@ -16,6 +16,7 @@ import * as path from 'path';
 import {
   DISPOSITION_TABLE,
   findDispositionEntry,
+  factProblem,
   isBlockingCheck,
   resolveCheckDisposition,
   resolveCurrentDisposition,
@@ -488,6 +489,21 @@ cases.push({ name: 'refuted test preservation and disclosed ledger failures do n
   assert(resolveCurrentDisposition({ endpoint: 'request', phases: [{ ...phase, checks: [] }] }).completionBlocking.some(problem => problem.id === 'verdict_pass'));
   assert(resolveCurrentDisposition({ endpoint: 'request', phases: [{ ...phase, checks: [strength, ledger,
     { id: 'native_assertion', status: 'FAIL', severity: 'BLOCKER' }] }] }).completionBlocking.length > 0);
+} });
+
+cases.push({ name: 'a stated fact decides its disposition; wording in the detail never does and every fact of one report is kept', run() {
+  const current = resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
+    factProblem('counterexample', 'construction', '缺证 missing evidence waiting', { evidence: ['src/a.ts#L1'], item_fingerprint: 'review-1#0' }),
+    factProblem('missing_evidence', 'work-unit-verifier', '反例 counterexample'),
+    factProblem('missing_evidence', 'construction', '须先制作可查看的原件', { action: 'repair' }),
+    factProblem('waiting', 'external', '反例 counterexample', { id: 'execution_scope' }),
+    factProblem('advice', 'construction', '反例 counterexample 必须修复')] });
+  assert.deepStrictEqual(current.problems.map(({ id, action, affects, owner }) => [id, action, affects, owner]), [
+    ['open_finding', 'repair', 'completion', 'construction'], ['required_check_conclusion', 'verify', 'completion', 'work-unit-verifier'],
+    ['required_check_conclusion', 'repair', 'completion', 'construction'], ['execution_scope', 'wait', 'completion', 'external'],
+    ['open_finding', 'disclose', 'none', 'construction']]);
+  assert.strictEqual(current.completionBlocking.length, 4, 'advice does not block and no fact replaces another');
+  assert.strictEqual(current.problems[0].item_fingerprint, 'review-1#0');
 } });
 
 export function runAll(): UnitCaseResult[] {

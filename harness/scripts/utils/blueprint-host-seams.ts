@@ -1,7 +1,6 @@
-// blueprint-host-seams.ts — M7 三条 Story 类宿主接缝的机器契约校验。
+// blueprint-host-seams.ts — 三条宿主接缝的机器契约校验。
 //
-// 方向与 owner 各自独立（P1 spec「Three Story-class host seams are separate directional
-// contracts」）：
+// 方向与 owner 各自独立：
 //   1. requirement-source-materialization  宿主 → Maison   （本文件：物化输入校验）
 //   2. blueprint-review-publication        Maison → 宿主   （本文件：投影一致性校验；
 //      schema 与 renderer 复用既有 app-component-blueprint.schema.json /

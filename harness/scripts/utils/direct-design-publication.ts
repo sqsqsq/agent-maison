@@ -11,7 +11,7 @@ import { agentEventsLogPath, invokeAgentHeadless, isRecoverableProviderSessionRe
   readProviderSessionId, resolveHeadlessInvokePlan, supportsNativeReadonlyInvocation, withNativeReadonlyPlan, withVerifierImageInputs } from './agent-invoke';
 import { invocationCompleted, managedDshPreflightDetail } from './invocation-completion';
 import { capturePhaseInvocationSnapshot, completedInvocationWritePaths, phaseWriteWindows } from './phase-write-boundary';
-import { cleanReadonlyWriteWindow, hasReadonlySnapshotScope, phaseBindingCapture, managedWriteRequestEnv, readHandoffMaterial,
+import { cleanReadonlyWriteWindow, hasReadonlySnapshotScope, phaseBindingCapture, managedWriteRequestEnv, readHandoffMaterial, readonlyPublicationAuthor,
   writePhaseExecutionRequestMaterial, type SessionExecutionRequest } from './session-execution-handoff';
 import { realProjectPath } from './project-relative-path';
 import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, publicationInvocationGuard, publicationInvocationMatches,
@@ -21,7 +21,7 @@ import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPu
 import type { WorkUnitExecutionContext } from './goal-phase-executor';
 import { independentNativeFinal } from './independent-request-observations';
 import { stableStringify } from './evidence-bytes';
-import { storyReviewAccessForInvocation, storyReviewCapability } from './story-review-access';
+import { publicationReviewAccessForInvocation, publicationReviewCapability } from './publication-review-access';
 
 const { nativeStore } = require('../../../agents/shared/native-request.cjs') as { nativeStore(file: string): string };
 
@@ -156,7 +156,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
     const priorContext = previous?.request.context;
     const rebuild = priorContext && providerSessionRebuildReason(adapter, { previousAuthorization: priorContext.authority, authorization: authority });
     const priorSession = previous && previous.providerSessionId && priorContext?.adapter === adapter && priorContext.adapterModel === model
-      && !rebuild && !isRecoverableProviderSessionReason(previous.rebuildReason)
+      && !rebuild && (verifier || readonlyPublicationAuthor(previous.request) === !baseGuard.resolution.domains?.length) && !isRecoverableProviderSessionReason(previous.rebuildReason)
       && !otherRoleSessions.has(previous.providerSessionId) ? previous.providerSessionId : undefined;
 
     const invoke = async (providerSessionId?: string) => {
@@ -164,23 +164,25 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       const invokeId = phase + '-' + randomUUID();
       const dir = path.join(runtimeDir, 'phases', phase, invokeId);
       const guard = publicationInvocationGuard(baseGuard, dir);
-      const text = guard.storyTools?.scratch_dir ? `${instruction}\n\n本调用核准的临时位置：${guard.storyTools.scratch_dir}。` : instruction;
+      const text = guard.extensionTools?.scratch_dir ? `${instruction}\n\n本调用核准的临时位置：${guard.extensionTools.scratch_dir}。` : instruction;
       fs.mkdirSync(dir, { recursive: true });
       const promptFile = path.join(dir, 'prompt.md');
       fs.writeFileSync(promptFile, text, 'utf8');
       const context: WorkUnitExecutionContext = { runId, feature: blueprintId, workflowId: 'component-design', track: 'full',
-        chain: [phase], phase, attemptId: invokeId, owner: { run_id: runId, owner_id: guard.storyPublicationOwner ?? runId, epoch: 1, kind: 'process' },
+        chain: [phase], phase, attemptId: invokeId, owner: { run_id: runId, owner_id: guard.publicationOwner ?? runId, epoch: 1, kind: 'process' },
         projectRoot, frameworkRoot, runDir: runtimeDir, reportDir: relative(projectRoot, runtimeDir),
         adapter, adapterModel: model, user_deadline_at: deadline, authority, instruction: text, executionRole,
         ...(providerSessionId ? { provider_session_id: providerSessionId } : {}),
-        workInput: { material: { purpose: phase, ...material, ...(guard.storyTools ? { storyTools: guard.storyTools } : {}) } },
+        workInput: { material: { purpose: phase, ...material, ...(guard.extensionTools ? { extensionTools: guard.extensionTools } : {}) } },
         runtimeFacts: { receiptRequired: false, resume: true, successor: false }, childEnv: {} };
       const boundary = { ...guard.resolution, feature: blueprintId, phaseOrder: [], domains: guard.resolution.domains ?? [],
         diagnostics: [], unresolvedSourcePhases: [] };
       const original = writePhaseExecutionRequestMaterial({ context, invokeId, purpose: phase, issuedAt: new Date().toISOString(),
         gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: guard.pre, writeBoundary: boundary, snapshotOptions: guard.options });
       const binding = phaseBindingCapture(context, original);
-      const readonly = verifier && (supportsNativeReadonlyInvocation(adapter) || !hasReadonlySnapshotScope(original.request));
+      // 只读核收与独立审读同样由原生只读或整次写窗落实，不靠提示语。
+      const observer = verifier || readonlyPublicationAuthor(original.request);
+      const readonly = observer && (supportsNativeReadonlyInvocation(adapter) || !hasReadonlySnapshotScope(original.request));
       const log = path.join(dir, 'agent-output.log');
       let actualPlan: ReturnType<typeof resolveHeadlessInvokePlan> | undefined;
       const invokeNative = async () => {
@@ -212,22 +214,23 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       const roleSessionValid = !session || !otherRoleSessions.has(session);
       const output = verifier ? session && roleSessionValid ? independentNativeFinal(raw, adapter, model, session) : undefined
         : readInvokeFinalText(result.stdout, log, adapter) ?? '';
-      const verified = !verifier || !!output && !!bindingSnapshot && cleanWindow
+      const verified = !observer || !!output && !!bindingSnapshot && cleanWindow
         && (result.readonly_enforced === true || !readonly && hasReadonlySnapshotScope(original.request))
         && completedInvocationWritePaths(projectRoot, adapter, raw).size === 0;
       const report = path.join(dir, 'design-result.json');
       const preflight = managedDshPreflightDetail(result);
-      const storyReviewAccess = verifier && verified && roleSessionValid && invocationCompleted(result)
-        ? storyReviewAccessForInvocation(original.request, session, raw, actualPlan?.argv) : undefined;
+      const publicationReviewAccess = verifier && verified && roleSessionValid && invocationCompleted(result)
+        ? publicationReviewAccessForInvocation(original.request, session, raw, actualPlan?.argv) : undefined;
       const outcome: PublicationInvocationOutcome = { started: !result.skipped, ok: invocationCompleted(result) && verified && roleSessionValid,
         ...(result.skipped ? { skipped: true, status: 'waiting' as const } : {}),
         detail: !roleSessionValid ? '本单专业写作和独立审读不能共用原生会话。'
           : preflight ?? (result.interrupted || result.timed_out ? '本单原请求已取消或到硬截止；保留实际成果。'
           : result.stderr.startsWith('provider_authorization_unsupported:') ? result.stderr
           : verifier && !verified ? '本单独立审读缺少准确原生结论、独立身份或有效只读交回。'
-            : verifier ? '独立业务稿审读交回' : '专用业务写作交回'),
+            : !verified ? '本单只读核收缺少实际交回或有效只读窗口。'
+              : verifier ? '独立成果审读交回' : '专用成果作者交回'),
         output: result.skipped ? undefined : output, invokeId, preSnapshot: guard.pre, bindingSnapshot, postSnapshot: post,
-        ...(storyReviewAccess ? { storyReviewAccess } : {}),
+        ...(publicationReviewAccess ? { publicationReviewAccess } : {}),
         ...(session ? { providerSessionId: session } : {}), reportRef: relative(projectRoot, report) };
       fs.writeFileSync(report, JSON.stringify({ outcome, nativeSessionRebuildReason: result.nativeSessionRebuildReason,
         ...(preflight ? { request_sha256: original.reference.sha256 } : {}) }) + '\n', { flag: 'wx' });
@@ -240,7 +243,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
   };
   const reviewCapability = () => {
     const reader = directInvocations(input, runtimeDir, DESIGN_PUBLICATION_VERIFIER)[0]?.request.context;
-    return reader && storyReviewCapability(reader.adapter, reader.adapterModel);
+    return reader && publicationReviewCapability(reader.adapter, reader.adapterModel);
   };
   return await deliverDesignPublication({ ...input, reviewRestart: true, reviewCapability }, input.beforeConstruction ? 'construction' : 'direct', executor(DESIGN_PUBLICATION_AUTHOR),
     runtimeDir, executor(DESIGN_PUBLICATION_VERIFIER));

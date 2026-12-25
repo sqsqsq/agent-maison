@@ -4,8 +4,9 @@ import { loadFrameworkConfig } from '../../config';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { prepareExtensionPlugins } from './extension-lifecycle';
 import { componentBlueprintPath } from './component-blueprint-path';
-import { resolveRequirementReferenceImages } from './request-intake';
-import { externalEngineeringImageAllowed, type ExternalDesignSource } from './design-source-acquisition';
+import { namedRequestPaths, resolveRequirementReferenceImages } from './request-intake';
+import type { ExternalDesignSource } from './design-source-acquisition';
+import { requestSourceRole } from './publication-originals';
 import { assembleKnowledge, DESIGN_PREPARATION_AT, extensionResourceSha256, renderKnowledge, type KnowledgeAssembly } from './knowledge-context';
 import { realProjectPath } from './project-relative-path';
 import type { PreparedDesignRequest } from './automatic-request';
@@ -122,14 +123,15 @@ export function prepareDesignExtensions(input: DesignPreparationInput): DesignPr
       return [];
     }
   });
-  const isStoryOutput = input.preparedRequest
+  const isPublicationOutput = input.preparedRequest
     ? (require('./design-publication') as typeof import('./design-publication')).engineeringPublicationOutputExclusion(
       input, input.preparedRequest, input.requirement ?? '', [...sources, ...materials])
     : () => false;
+  const known = { named: namedRequestPaths(root, input.requirement ?? ''), engineeringRefs: [...sources, ...materials], external: input.externalSource, isOutput: isPublicationOutput };
   const referenceImages = resolveRequirementReferenceImages(root, input.requirement, { requirementSourceFiles: sourceFiles })
     .flatMap(file => {
       try { return [toRelative(root, fileInProject(root, toRelative(root, file)))]; } catch { return []; }
-    }).filter(file => !isStoryOutput(file) && externalEngineeringImageAllowed(input.externalSource, [...sources, ...materials], file));
+    }).filter(file => [undefined, 'engineering', 'auxiliary'].includes(requestSourceRole(file, known)));
 
   const writeDir = toRelative(root, path.dirname(canonicalPath));
   return { ...result, extension_preparation: {

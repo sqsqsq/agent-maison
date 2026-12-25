@@ -191,7 +191,7 @@ function main(): void {
         ...installRetry.command, '--project-root', projectRoot, ...(values.json ? ['--json'] : [])].map(quoteExtensionShellArgument).join(' ');
       return {
         ...result,
-        ...(message ? { message, occupancyScope: '受管蓝图和 CU 作者的原签发。直接交互会话沿用非受管边界。' } : {}),
+        ...(message ? { message, occupancyScope: '受管蓝图、CU 及专业作者和读者的原签发，含直接专业委派。直接交互会话沿用非受管边界。' } : {}),
         ...(retryCommand ? { retryCommand } : {}),
         ...(closedMaterializations.length ? { closedMaterializations } : {}),
         ...(result.changed || !pending && !failed

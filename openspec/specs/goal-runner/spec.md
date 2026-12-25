@@ -78,7 +78,7 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 
 ### Requirement: A single-result delivery constructs in the product layer and converges on outcomes
 
-A single-result initial request that the user asked to have delivered, with no named files, no design-only intent, no exemption and no verification-only phase list, SHALL let its construction author write the product layer minus protected paths; every other request SHALL keep its original boundary. The single-result author SHALL revise derived design details itself and list them as `local_design`; the requirement page and the final report SHALL list every such adjustment with the author return it came from, while the issued blueprint and review draft stay unchanged. Construction tools SHALL check the files the author actually changed. Default UT targets SHALL include the tests the author wrote and applicable named tests. An explicit restriction by the user SHALL limit the targets. Mentioning a test file alone SHALL leave other authorized tests available. When the author changed nothing, compile and testing SHALL check the whole product layer and UT SHALL use the selected existing tests within that layer. A verified delivery SHALL close out the original request's applicable Story obligation; archival requires the accepted user's explicit authorization. The expectation-source registration and acceptances that no device case selected this time SHALL only navigate and SHALL NOT decide a tool verdict or exit code. Open defects already offered SHALL be accounted by index: the verifier closes them in `closed` or keeps them in `open`, and an unaccounted one stays open. A newly reported defect SHALL merge with an open one only when location, wrong behavior, consequence and close condition are all identical; otherwise it SHALL join as a new claim. The author MAY dispute an open defect with facts, and the next independent check SHALL settle it. Progress SHALL be judged on promise states, substantive tool observations, authority and the open-defect count; rewording, line drift, new invocation IDs or added defects SHALL NOT count as progress. An unreadable return SHALL go back once to the session that produced it. Tool rejection SHALL preserve independently executable selections and report the actual reasons for the rejected items.
+A single-result initial request that the user asked to have delivered, with no named files, no design-only intent, no exemption and no verification-only phase list, SHALL let its construction author write the product layer minus protected paths; every other request SHALL keep its original boundary. The single-result author SHALL revise derived design details itself and list them as `local_design`; the requirement page and the final report SHALL list every such adjustment with the author return it came from, while the issued blueprint and review draft stay unchanged. Construction tools SHALL check the files the author actually changed. Default UT targets SHALL include the tests the author wrote and applicable named tests. An explicit restriction by the user SHALL limit the targets. Mentioning a test file alone SHALL leave other authorized tests available. When the author changed nothing, compile and testing SHALL check the whole product layer and UT SHALL use the selected existing tests within that layer. A verified delivery SHALL close out the original request's applicable accompanying-deliverable obligation; an external write requires the accepted user's explicit authorization. The expectation-source registration and acceptances that no device case selected this time SHALL only navigate and SHALL NOT decide a tool verdict or exit code. Open defects already offered SHALL be accounted by index: the verifier closes them in `closed` or keeps them in `open`, and an unaccounted one stays open. A newly reported defect SHALL merge with an open one only when location, wrong behavior, consequence and close condition are all identical; otherwise it SHALL join as a new claim. The author MAY dispute an open defect with facts, and the next independent check SHALL settle it. Progress SHALL be judged on promise states, substantive tool observations, authority and the open-defect count; rewording, line drift, new invocation IDs or added defects SHALL NOT count as progress. An unreadable return SHALL go back once to the session that produced it. Tool rejection SHALL preserve independently executable selections and report the actual reasons for the rejected items.
 
 Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/work-unit-construction.ts`, `harness/scripts/utils/work-unit-completion.ts`, `harness/scripts/utils/work-unit-tools.ts`, `harness/scripts/utils/request-phase.ts`
 
@@ -107,34 +107,43 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **WHEN** a single result started from the Goal manifest requirement, with no native intake and so no publication request, passes delivery verification
 - **THEN** the run SHALL end `COMPLETED` without an archive closeout, while a delivery with an authorized archival obligation SHALL complete that obligation at its applicable requested endpoint
 
-#### Scenario: A managed trivial request has a Story obligation
+#### Scenario: A managed trivial request must deliver an accompanying deliverable
 
-- **WHEN** the original request is verified as trivial and the user or an explicitly adopted project rule requires a Story
+- **WHEN** the original request is verified as trivial and the user or an adopted project rule requires an accompanying deliverable
 - **THEN** Goal SHALL consume the same prepared original-request publication decision as the public direct entry; the trivial construction MAY proceed with its original basis and scope without manufacturing a formal blueprint or CU
-- **AND** the original request SHALL deliver the local Story using real request, targets and observable expectations, and shall archive only under explicit authorization
+- **AND** the original request SHALL deliver it locally using the real request, targets and observable expectations, and SHALL write externally only under explicit authorization
 
-#### Scenario: A request needs a Story but construction has no publication prerequisite
+#### Scenario: Construction and the accompanying deliverable proceed separately
 
-- **WHEN** a local Story is required, or the user explicitly made construction independent of authorized archival, and construction is otherwise permitted
-- **THEN** Goal SHALL continue construction with the original authorization and defer the Story closeout to the actual delivery endpoint
-- **AND** an actual approval or archive-first prerequisite SHALL retain its effect before the authorized construction begins
-- **AND** a multi-CU parent SHALL close out one original-request Story, and a direct continuation of an existing Goal SHALL return to that owner instead of dispatching a competing writer
+- **WHEN** an accompanying deliverable is required and construction is otherwise permitted
+- **THEN** Goal SHALL continue construction under the original authorization while the deliverable or its external write is unfinished, unless the user explicitly asked for one of them first
+- **AND** when the user only asked to receive the deliverable first, already authorized construction SHALL continue once it is delivered without a further confirmation
+- **AND** construction SHALL wait for the external write only when the user explicitly asked to archive before construction
+- **AND** a multi-CU parent SHALL close out one deliverable for the original request, and a direct continuation of an existing Goal SHALL return to that owner instead of dispatching a competing writer
+
+#### Scenario: The deliverable is handed over while construction waits for approval
+
+- **WHEN** the user asked to approve construction first, the deliverable itself is authorized and its actual basis is ready
+- **THEN** Goal SHALL check, review and locally accept the deliverable and present its version, location, pending construction scope and release condition, without signing construction, changing product code or writing externally
+- **AND** accepting the deliverable SHALL NOT approve construction unless the user stated that arrangement beforehand, and the whole request SHALL remain incomplete
+- **AND** a deliverable finding that needs product code changes SHALL stay with its construction owner until approval, while writing and design corrections within existing authority MAY continue
+- **AND** when only the user's approval is outstanding, Goal SHALL report that waiting condition without repeatedly dispatching work; after approval it SHALL resume the original construction and SHALL NOT rewrite or review again an unchanged deliverable
 
 #### Scenario: A managed original request needs to recover a publication-only source
 
-- **WHEN** an ongoing original Goal's current Story obligation depends on an accepted original that is missing or stale, while its engineering sources remain valid
+- **WHEN** an ongoing original Goal's current accompanying-deliverable obligation depends on an accepted original that is missing or stale, while its engineering sources remain valid
 - **THEN** the original Goal's source preparation SHALL continue the applicable authorized acquisition and retain the publication gap until the actual source is available
 - **AND** valid engineering sources and current independent results SHALL be retained when acquisition establishes the same engineering content, source identities and roles; publication-only files SHALL NOT become missing engineering text inputs
 - **AND** an unchanged publication result SHALL NOT be reused on a changed applicable source; a read-only query or request with no publication duty SHALL NOT dispatch a publication-only acquisition
 - **AND** a completed historical Goal SHALL preserve its delivery-time facts and MAY report current inapplicability on read-only inspection; new delivery after such a change SHALL proceed through a new user request without automatically reopening the completed Goal
 
-#### Scenario: The managed original request recovers a failed Story collection or professional validation
+#### Scenario: The managed original request recovers a failed deliverable collection or formal check
 
-- **WHEN** the current Story author's actual handback contains a correctable collection discrepancy, or an adopted current formal professional validation establishes a writing counterexample
-- **THEN** the original Goal's publication coordinator SHALL deliver the actual structured finding and closing condition to the original authorized Story author, retain the existing work and require the affected current result to be corrected and rechecked
+- **WHEN** the current deliverable author's actual handback contains a correctable collection discrepancy, or an adopted current formal check establishes a counterexample in the deliverable
+- **THEN** the original Goal's publication coordinator SHALL deliver the actual structured finding and closing condition to the original authorized author, retain the existing work and require the affected current result to be corrected and rechecked
 - **AND** an original native author may resume or be reconstructed under the same role, actual request, deadline and authority; the current finding and still-open independent issues SHALL remain available across either transport
-- **AND** a validator failure, missing evidence or unauthorized action SHALL use its actual continuation rather than invent a business counterexample; an adopted professional validation SHALL be checked on the current accepted draft before applicable independent review and final publication
-- **AND** repeated collection and professional validation discrepancies without relevant actual improvement SHALL follow the original machine-correction no-progress behavior, retaining the actual corrective opportunities across managed handbacks, re-entry and takeover, and the existing engineering and publication originals and their verified disposition; a genuine relevant improvement or verified new basis SHALL permit continuation on the original request, while replaying the same handback or continuing an unchanged paused publication SHALL NOT dispatch duplicate author work
+- **AND** a check script failure, missing evidence or unauthorized action SHALL use its actual continuation rather than invent a business counterexample; an adopted formal check SHALL be run on the current accepted draft before applicable independent review and final publication
+- **AND** repeated collection and formal check discrepancies without relevant actual improvement SHALL follow the original machine-correction no-progress behavior, retaining the actual corrective opportunities across managed handbacks, re-entry and takeover, and the existing engineering and publication originals and their verified disposition; a genuine relevant improvement or verified new basis SHALL permit continuation on the original request, while replaying the same handback or continuing an unchanged paused publication SHALL NOT dispatch duplicate author work
 
 #### Scenario: Current engineering knowledge becomes available to an existing verifier
 
@@ -152,26 +161,26 @@ Enforcement: `harness/scripts/goal-phase-runtime.ts`, `harness/scripts/utils/wor
 - **AND** if the affected result belongs to an existing CU or parent composition, the original unit or composition SHALL be re-evaluated on its actual scope, preserving unaffected siblings, actual engineering evidence and formal ownership
 - **AND** an already completed sealed historical Goal SHALL retain the earlier delivery facts, may report current inapplicability on read, and SHALL NOT be reopened by a later knowledge change
 
-#### Scenario: A required whole Story review returns a concrete finding
+#### Scenario: A required review of the deliverable returns a concrete finding
 
-- **WHEN** the managed original request requires an independent review of its current Story and the reader returns a concrete counterexample or missing necessary observation
-- **THEN** Goal SHALL use the same publication record and actual independent result as the direct entry, and SHALL preserve the valid current engineering work and the unresolved Story condition
-- **AND** a confirmed writing difference SHALL return to the original Story author; a purely missing observation SHALL retain the concrete evidence and continuation required to obtain it
-- **AND** if the original Story author needs the authorized design or construction owner to investigate or correct a discrepancy, the current original-request loop SHALL transport the complete findings and actual evidence to that owner and continue with the corresponding verified response
+- **WHEN** the managed original request requires an independent review of its current accompanying deliverable and the reader returns a concrete counterexample or missing necessary observation
+- **THEN** Goal SHALL use the same publication record and actual independent result as the direct entry, and SHALL preserve the valid current engineering work and the unresolved deliverable condition
+- **AND** a confirmed writing difference SHALL return to the original author; a purely missing observation SHALL retain the concrete evidence and continuation required to obtain it
+- **AND** if the original author needs the authorized design or construction owner to investigate or correct a discrepancy, the current original-request loop SHALL transport the complete findings and actual evidence to that owner and continue with the corresponding verified response
 
-#### Scenario: A Story finding reaches an already completed construction unit
+#### Scenario: A deliverable finding reaches an already completed construction unit
 
-- **WHEN** a managed trivial or regular single-result request reaches publication closeout and the original writer returns an actual discrepancy concerning implementation that was previously judged complete
+- **WHEN** a managed trivial or regular single-result request reaches publication closeout and the original author returns an actual discrepancy concerning implementation that was previously judged complete
 - **THEN** the existing original construction loop SHALL deliver the current publication feedback to the same authorized construction owner, even when a previous completion result is still recorded
 - **AND** the signed work input SHALL carry the actual `publication_feedback` and the owner's handback SHALL supply actual explanation or repair evidence for that invocation
-- **AND** the affected existing commitments and applicable checks SHALL be re-evaluated on the current candidate before the Story is closed out, retaining unrelated valid evidence
+- **AND** the affected existing commitments and applicable checks SHALL be re-evaluated on the current candidate before the deliverable is closed out, retaining unrelated valid evidence
 
-#### Scenario: One completed CU owns a parent Story finding
+#### Scenario: One completed CU owns a parent deliverable finding
 
-- **WHEN** a parent request's Story reveals a concrete unmet duty in an existing CU or shared design contract after its former children have been judged complete
+- **WHEN** a parent request's deliverable reveals a concrete unmet duty in an existing CU or shared design contract after its former children have been judged complete
 - **THEN** the parent SHALL use its original publication feedback and formal design or write ownership to deliver that feedback to the original relevant CU or the authorized parent design owner before final closure
 - **AND** the original authorized owner SHALL investigate, repair or give evidence-supported explanation; the relevant CU results and parent composition obligations SHALL be re-evaluated where affected, and current unaffected conclusions SHALL be retained
-- **AND** the original request SHALL continue the same Story and applicable review with the verified response; a design-only request SHALL retain its design-only authorization
+- **AND** the original request SHALL continue the same deliverable and applicable review with the verified response; a design-only request SHALL retain its design-only authorization
 - **AND** the existing owner, cancellation, deadline and no-progress behavior SHALL govern the same request throughout its continuation
 
 ### Requirement: Independent failures, takeover and per-requirement results are reported from the originals

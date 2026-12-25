@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { componentIndexPath, featureDeviceTestPaths, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
-import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
+import { type CurrentDisposition, type CurrentDispositionProblem, factProblem, resolveCurrentDisposition } from './check-disposition';
 import type { ChangeUnitArtifact } from './change-unit-model';
 import { asChangeUnitArtifact, enumerateCanonicalChangeUnitIds, enumerateCanonicalChangeUnits, inspectDerivedFeatureBinding, loadCanonicalChangeUnit } from './change-unit-path';
 import type { ChangeUnitReadySet } from './change-unit-ready-set';
@@ -37,8 +37,9 @@ import { isProgramSource, readProjectStructure, type ProjectStructure } from './
 import { isOpaqueRequestInput, readOpaqueRequestBuildInputs, rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
 import { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, normalizeResponsibilityPath, workUnitMayWritePath, workUnitWriteDisposition, isAgentInstructionPath } from './repair-responsibility';
-import { readSignedExtensionVerifierKnowledge, type ExtensionVerifierKnowledge } from './knowledge-context';
-import { readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge } from './extension-runtime';
+import { extensionVerifierKnowledgeOriginals, readSignedExtensionVerifierKnowledge, type ExtensionVerifierKnowledge } from './knowledge-context';
+import { extensionKnowledgeChangeKey, extensionVerifierKnowledgeChanges, readExtensionVerifierKnowledge, readKnowledgeChangeDecision, sameExtensionVerifierKnowledge,
+  type ExtensionKnowledgeChange } from './extension-runtime';
 import { ordinaryFile } from './extension-files';
 
 export { rebuildableSource } from './request-execution-inputs';
@@ -85,16 +86,25 @@ export interface WorkUnitCompletion extends CurrentDisposition {
 
 export type QualityConsequence = 'correctness' | 'authorization' | 'budget' | 'recovery';
 const CONSEQUENCES: readonly QualityConsequence[] = ['correctness', 'authorization', 'budget', 'recovery'];
-export interface QualityDefect {
-  location: string; consequence: QualityConsequence; counterexample: string; evidence: string[]; close_condition: string;
+interface QualityClaim {
+  location: string; consequence: QualityConsequence; evidence: string[]; close_condition: string;
   /** The author disputed it with facts and the verifier kept it open without new facts: open and reported, not sent back. */
   held?: true;
   /** The verifier's new facts answering the author's dispute; they go back to the author with the defect. */
   reply?: string;
 }
+/** A located original requirement that has no number and whose required observation is missing. It claims no wrong behavior. */
+interface QualityGap extends QualityClaim {
+  kind: 'missing_evidence'; source_ref: string; source_anchor: string; problem: string; counterexample?: undefined;
+  /** The observation first needs an artifact only a side with write authority can make. */
+  author_action?: true;
+}
+export type QualityDefect = QualityClaim & { kind?: undefined; counterexample: string } | QualityGap;
 export interface QualityReview {
   coverage: { read: string[]; unread: Array<{ path: string; reason: string }> };
   defects: QualityDefect[]; suggestions: string[]; demoted: number; closed: number[];
+  /** Why a declared evidence gap was not accepted; it goes back to the verifier, never into the suggestions. */
+  invalid: string[];
   /** Offered defects the verifier found still open, by index; `facts` answers the author's dispute with something new. */
   open: Array<{ defect: number; facts?: string }>;
 }
@@ -103,7 +113,8 @@ export interface QualityReview {
  * Only a literally identical claim is the same claim: location, wrong behavior, consequence and close condition all equal.
  * Anything else is a new claim; an occasional near-duplicate is the price of never swallowing a different error.
  */
-export function qualityKey(defect: Pick<QualityDefect, 'location' | 'consequence' | 'counterexample' | 'close_condition'>): string {
+export function qualityKey(defect: QualityDefect): string {
+  if (defect.kind) return stableStringify([defect.kind, defect.source_ref.trim(), defect.source_anchor.trim(), defect.location.trim(), defect.problem.trim()]);
   return stableStringify([defect.location.trim(), defect.counterexample.trim(), defect.consequence, defect.close_condition.trim()]);
 }
 
@@ -131,8 +142,25 @@ export function readReplyObject(text: string | undefined): { value?: Record<stri
   return { problem: parse(fenced[0] ?? body) as string };
 }
 
-/** Read the verifier's `review` block. A defect without a concrete counterexample or close condition stays a suggestion. */
-export function parseQualityReview(text: string | undefined): QualityReview | undefined {
+const sourceFile = (reference: string) => path.posix.normalize(reference.split('#', 1)[0].replace(/\\/g, '/'));
+
+/** An evidence gap holds only for a requirement that the currently issued originals actually state. */
+function gapProblem(gap: QualityGap, sources: readonly RequestSource[] | undefined): string | undefined {
+  const blank = (['source_ref', 'source_anchor', 'location', 'problem', 'close_condition'] as const).filter(field => !gap[field]);
+  if (blank.length) return `缺字段 ${blank.join('、')}。`;
+  if (!CONSEQUENCES.includes(gap.consequence)) return `consequence 须为 ${CONSEQUENCES.join('|')}。`;
+  if (!sources) return;
+  const { sourceExcerpt } = require('./independent-request-observations') as typeof import('./independent-request-observations');
+  const originals = sources.filter(source => !source.missing && source.sha256 && sourceFile(source.source_ref) === sourceFile(gap.source_ref));
+  if (!originals.length) return `原件 ${gap.source_ref} 未随本次请求签发或不可读。`;
+  if (!originals.some(source => sourceExcerpt(source, gap.source_anchor))) return `原件 ${gap.source_ref} 中找不到锚点 ${JSON.stringify(gap.source_anchor)}。`;
+}
+
+/**
+ * Read the verifier's `review` block. A defect without a concrete counterexample or close condition stays a suggestion,
+ * unless it explicitly declares an evidence gap. `sources` are the originals such a gap must be locatable in.
+ */
+export function parseQualityReview(text: string | undefined, sources?: readonly RequestSource[]): QualityReview | undefined {
   const parsed = readReplyObject(text).value?.review;
   const review = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
   if (!review) return undefined;
@@ -141,12 +169,21 @@ export function parseQualityReview(text: string | undefined): QualityReview | un
   const coverage = (review.coverage && typeof review.coverage === 'object' ? review.coverage : {}) as Record<string, unknown>;
   const defects: QualityDefect[] = [];
   const suggestions = list(review.suggestions).map(textOf).filter(Boolean);
+  const invalid: string[] = [];
   let demoted = 0;
   for (const row of list(review.defects)) {
     const item = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
-    const defect = { location: textOf(item.location), consequence: textOf(item.consequence) as QualityConsequence,
-      counterexample: textOf(item.counterexample), close_condition: textOf(item.close_condition),
-      evidence: list(item.evidence).map(textOf).filter(Boolean) };
+    const claim = { location: textOf(item.location), consequence: textOf(item.consequence) as QualityConsequence,
+      close_condition: textOf(item.close_condition), evidence: list(item.evidence).map(textOf).filter(Boolean) };
+    if (item.kind === 'missing_evidence') {
+      const gap: QualityGap = { kind: item.kind, ...claim, source_ref: textOf(item.source_ref), source_anchor: textOf(item.source_anchor),
+        problem: textOf(item.problem), ...(item.author_action === true ? { author_action: true } : {}) };
+      const problem = gapProblem(gap, sources);
+      if (problem) invalid.push(`通读缺证 ${JSON.stringify(gap.source_anchor || gap.location || gap.problem)} 未采信。${problem}`);
+      else defects.push(gap);
+      continue;
+    }
+    const defect = { ...claim, counterexample: textOf(item.counterexample) };
     if (defect.location && defect.counterexample && defect.close_condition && CONSEQUENCES.includes(defect.consequence)) defects.push(defect);
     else if (defect.location || defect.counterexample) { demoted += 1; suggestions.push([defect.location, defect.counterexample].filter(Boolean).join('：')); }
   }
@@ -154,7 +191,7 @@ export function parseQualityReview(text: string | undefined): QualityReview | un
     unread: list(coverage.unread).flatMap(entry => {
       const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
       return textOf(row.path) ? [{ path: textOf(row.path), reason: textOf(row.reason) }] : [];
-    }) }, defects, suggestions, demoted, closed: list(review.closed).filter((value): value is number => Number.isInteger(value)),
+    }) }, defects, suggestions, demoted, invalid, closed: list(review.closed).filter((value): value is number => Number.isInteger(value)),
     open: list(review.open).flatMap(entry => {
       const row = (entry && typeof entry === 'object' ? entry : { defect: entry }) as Record<string, unknown>;
       return Number.isInteger(row.defect) ? [{ defect: row.defect as number, ...(textOf(row.facts) ? { facts: textOf(row.facts) } : {}) }] : [];
@@ -1397,6 +1434,8 @@ interface IndependentMaterial {
   /** Indices of open_defects the author disputed with facts before this check. */
   disputed?: number[];
   extension_verifier_knowledge?: ExtensionVerifierKnowledge;
+  /** Only on a recheck: every difference between the snapshots of earlier conclusions and the current one. */
+  knowledge_changes?: ExtensionKnowledgeChange[];
 }
 
 /** Scope is actual original work and checks, never the set of merely available tools. */
@@ -1438,12 +1477,12 @@ interface KnowledgeReference {
 
 /** Read only actual signed knowledge. Its locator is an auxiliary basis, never a product observation. */
 function readWorkUnitKnowledgeReferences(projectRoot: string, issued: ExtensionVerifierKnowledge | undefined,
-  current: boolean, output: string): { current: boolean; references: ReadonlyMap<string, KnowledgeReference> } {
+  current: boolean, output: string, onlyUnchangedIn?: ReadonlyMap<string, string>): { current: boolean; references: ReadonlyMap<string, KnowledgeReference> } {
   const references = new Map<string, KnowledgeReference>();
   if (!issued) return { current, references };
-  const rules = new Map(issued.bindings.flatMap(binding => binding.selected && binding.enabled && binding.path && binding.resource_sha256
-    ? [[binding.path, binding.resource_sha256] as const] : []));
-  const navigation = new Set([issued.host_manifest, ...issued.bindings.map(binding => binding.plugin_manifest)].filter(Boolean));
+  const { rules: signed, indexes } = extensionVerifierKnowledgeOriginals(issued);
+  const rules = onlyUnchangedIn ? new Map([...signed].filter(([file, sha256]) => onlyUnchangedIn.get(file) === sha256)) : signed;
+  const navigation = new Set([issued.host_manifest, ...issued.bindings.map(binding => binding.plugin_manifest), ...indexes.keys()].filter(Boolean));
   if (!rules.size && !navigation.size) return { current, references };
   const originals = new Map<string, string | undefined>();
   const ruleReferences = new Map<string, string>();
@@ -1451,7 +1490,7 @@ function readWorkUnitKnowledgeReferences(projectRoot: string, issued: ExtensionV
     if (typeof reference !== 'string') continue;
     const file = reference.split('#', 1)[0].replace(/\\/g, '/');
     if (rules.has(file)) ruleReferences.set(reference, file);
-    else if (navigation.has(file)) references.set(reference, { note: `扩展清单定位 ${reference} 仅供查找已签选择及来源，未签其原文摘要。` });
+    else if (navigation.has(file)) references.set(reference, { note: `扩展清单定位 ${reference} 仅供查找已签选择及来源，不作正式依据。` });
   }
   if (current) for (const file of new Set(ruleReferences.values())) {
     try {
@@ -1489,6 +1528,38 @@ interface WorkUnitJudgment {
   rebuiltFrom?: string;
   knowledgeCurrent: boolean;
   knowledgeReferences: ReadonlyMap<string, KnowledgeReference>;
+  /** How far an outdated basis can still be kept: its differences from the current one, and its cited originals that changed. */
+  outdated?: { changes: ExtensionKnowledgeChange[]; cited: ReadonlyMap<string, ReadonlySet<number>>; references: ReadonlyMap<string, KnowledgeReference> };
+}
+
+/** The differences an outdated conclusion has to be judged against. Undefined keeps the whole recheck. */
+function outdatedKnowledge(projectRoot: string, material: IndependentMaterial, issued: ExtensionVerifierKnowledge | undefined,
+  current: ExtensionVerifierKnowledge, output: string): WorkUnitJudgment['outdated'] {
+  const changes = material.expectation_numbers && extensionVerifierKnowledgeChanges(issued, current);
+  if (!changes?.length) return undefined;
+  const currentRules = extensionVerifierKnowledgeOriginals(current).rules;
+  const kept = readWorkUnitKnowledgeReferences(projectRoot, issued, true, output, currentRules);
+  if (!kept.current) return undefined;
+  const cited = new Map<string, Set<number>>();
+  const signedRules = issued ? extensionVerifierKnowledgeOriginals(issued).rules : new Map<string, string>();
+  for (const row of parseIndependentResults(output)) for (const reference of Array.isArray(row.evidence) ? row.evidence : []) {
+    const file = typeof reference === 'string' ? reference.split('#', 1)[0].replace(/\\/g, '/') : '';
+    if (typeof row.expectation !== 'number' || !signedRules.has(file) || currentRules.get(file) === signedRules.get(file)) continue;
+    cited.set(file, (cited.get(file) ?? new Set()).add(row.expectation));
+  }
+  return { changes, cited, references: kept.references };
+}
+
+/** What the recheck of the current basis hands to the original independent side, in one list for every outdated conclusion. */
+export function workUnitKnowledgeChanges(judgments: readonly (WorkUnitJudgment & { awaitingFinal: boolean })[]): ExtensionKnowledgeChange[] | undefined {
+  const changes = new Map<string, ExtensionKnowledgeChange>();
+  for (const { outdated, awaitingFinal } of judgments) if (!awaitingFinal) for (const change of outdated?.changes ?? []) {
+    const key = extensionKnowledgeChangeKey(change);
+    const files = [change.path, change.before?.path].filter((file): file is string => typeof file === 'string');
+    const cited = new Set([...changes.get(key)?.cited_by ?? [], ...files.flatMap(file => [...outdated!.cited.get(file) ?? []])]);
+    changes.set(key, { ...change, ...(cited.size ? { cited_by: [...cited].sort((a, b) => a - b) } : {}) });
+  }
+  return changes.size ? [...changes.values()] : undefined;
 }
 
 function readWorkUnitJudgments(projectRoot: string, manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], runDir: string,
@@ -1542,14 +1613,38 @@ function readWorkUnitJudgments(projectRoot: string, manifest: GoalRunManifest, e
       const segments = issued.request.context.workInput!.material.segments;
       let signedKnowledge: ExtensionVerifierKnowledge | undefined;
       try { signedKnowledge = readSignedExtensionVerifierKnowledge(segments); } catch { /* The existing currentness check rejects malformed material. */ }
-      const citedKnowledge = readWorkUnitKnowledgeReferences(projectRoot, signedKnowledge,
-        knowledge.matches(segments, workUnitKnowledgePhases(verifierBasePhases, saved)), output);
+      const knowledgePhases = workUnitKnowledgePhases(verifierBasePhases, saved);
+      const citedKnowledge = readWorkUnitKnowledgeReferences(projectRoot, signedKnowledge, knowledge.matches(segments, knowledgePhases), output);
       judgments.push({ id, index, original: event.original, output, material: saved, session: verifierSession, adapter: context.adapter,
-        rebuiltFrom, knowledgeCurrent: citedKnowledge.current, knowledgeReferences: citedKnowledge.references });
+        rebuiltFrom, knowledgeCurrent: citedKnowledge.current, knowledgeReferences: citedKnowledge.references,
+        ...(citedKnowledge.current ? {} : { outdated: outdatedKnowledge(projectRoot, saved, signedKnowledge, knowledge.current(signedKnowledge?.phases ?? knowledgePhases), output) }) });
       handled.add(id);
     } catch { continue; }
   }
   return judgments;
+}
+
+/**
+ * An outdated conclusion stays in force only where a later current return of the independent side answered every one of
+ * its differences and found that promise untouched. Reading it again as current keeps its evidence, corrections, open
+ * counterexamples and close conditions as they were. Anything not covered still needs a new judgment.
+ */
+function keepUnaffectedConclusions<T extends WorkUnitJudgment & { awaitingFinal: boolean; numbers: number[]; reviewKept: boolean;
+  knowledgeKept: ReadonlySet<number>; knowledgeDecision?: ReturnType<typeof readKnowledgeChangeDecision> }>(judgments: T[], numbers: readonly number[]): T[] {
+  const decisions = judgments.flatMap(({ index, material, awaitingFinal, knowledgeCurrent, knowledgeDecision, numbers: supplied }) =>
+    !knowledgeCurrent || awaitingFinal || !knowledgeDecision || knowledgeDecision.problem !== undefined ? []
+      : [{ ...knowledgeDecision, index, supplied, changes: new Set(material.knowledge_changes!.map(extensionKnowledgeChangeKey)) }]);
+  return judgments.map(judgment => {
+    const { outdated } = judgment;
+    if (!outdated || judgment.awaitingFinal) return judgment;
+    const covering = decisions.filter(item => item.index > judgment.index && outdated.changes.every(change => item.changes.has(extensionKnowledgeChangeKey(change))));
+    const cited = new Set([...outdated.cited.values()].flatMap(items => [...items]));
+    const knowledgeKept = new Set(judgment.numbers.filter(number => !cited.has(number)
+      && covering.some(item => item.supplied.includes(number) && !item.affected.has(number))));
+    const reviewKept = covering.some(item => !item.affectsReview && numbers.every(number => item.supplied.includes(number)));
+    return { ...judgment, knowledgeKept, reviewKept, knowledgeCurrent: reviewKept && judgment.numbers.every(number => knowledgeKept.has(number)),
+      ...(knowledgeKept.size ? { knowledgeReferences: new Map([...judgment.knowledgeReferences, ...outdated.references]) } : {}) };
+  });
 }
 
 function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: number[], sources: RequestSource[], judgments: WorkUnitJudgment[],
@@ -1608,14 +1703,17 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
       if (change) rejectedBases.set(number, [...rejectedBases.get(number) ?? [], ...change.omitted]);
     }
     const selectedOperations = selectedWorkUnitToolRows(reply?.tools).map(tool => tool.operation);
+    const knowledgeDecision = material.knowledge_changes?.length ? readKnowledgeChangeDecision(reply?.knowledge_changes, material.knowledge_changes, supplied) : undefined;
     const awaitingFinal = material.selection === true && (revised.length > 0 || selectedOperations.length > 0
-      || !material.tools?.length && !!material.required_operations?.length && !parseIndependentResults(output).length);
+      || !material.tools?.length && !!material.required_operations?.length && !parseIndependentResults(output).length
+        && (!knowledgeDecision || knowledgeDecision.problem !== undefined));
     // Rows retain the exact criteria that were issued, except for a grounded correction on this same return.
-    return { ...judgment, revised, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: material.expectations!.map((item, at) =>
+    return { ...judgment, knowledgeDecision, knowledgeKept: new Set<number>() as ReadonlySet<number>, reviewKept: false,
+      revised, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: material.expectations!.map((item, at) =>
       revised.includes(supplied[at]) ? expectations[positions[at]] : item) };
   });
   const corrections = [...new Map(accepted.map(item => [item.expectation, item])).values()];
-  return { expectations, numbers, sources, verifierSession, correctedAt, corrections, judgments: returns, pendingUserSources,
+  return { expectations, numbers, sources, verifierSession, correctedAt, corrections, judgments: keepUnaffectedConclusions(returns, numbers), pendingUserSources,
     conditionProblems: remainingExpectationConditionProblems(conditionProblems, accepted), designCorrectionProblems: [...pendingDesignCorrections.values()],
     continuationImpacts: continuationImpacts.filter(impact => !pendingUserSources.includes(impact.source_ref)
       && !accepted.some(item => item.fromContinuation && item.source_ref === impact.source_ref
@@ -1631,6 +1729,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     previousCandidateEvidenceGaps: WorkUnitEvidenceResult[]; evidenceCounts: NonNullable<WorkUnitCompletion['evidenceCounts']> } {
   const openDefects = new Map<string, QualityDefect>();
   const closedOn = new Map<string, string | undefined>();
+  const gaps = new Map<string, { defect: QualityGap; closed?: { original: string; current: boolean } }>();
   const suggestions = new Set<string>();
   const { sha256: candidate, files } = currentCandidate;
   const sourceCandidatePath = (file: string): string | undefined => {
@@ -1653,7 +1752,6 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     && judgment.material.candidate_sha256 !== candidate).at(-1)?.material.candidate_sha256;
   const previousGaps = new Map<number, WorkUnitEvidenceResult>();
   const { numbers, expectations, correctedAt } = criteria;
-  const sourceFile = (reference: string) => path.posix.normalize(reference.split('#', 1)[0].replace(/\\/g, '/'));
   const sourceFiles = new Set([...criteria.sources, ...expectations].map(item => sourceFile(item.source_ref)));
   const corrections = new Map(criteria.corrections.map(item => [item.expectation, item]));
   const matches = sameCandidate(projectRoot, feature, runId, candidate, currentCandidate.lastInputIssue, currentCandidate);
@@ -1720,20 +1818,27 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   }
   const selections = new Map<number, { index: number; finalized: boolean; operations: WorkUnitToolOperation['operation'][] }>();
   const answeredChallenges = new Set<string>();
+  const answeredRequests = new Set<string>();
   const verifierContinuity = new Map<string, string>();
   const judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']> = {};
   const pendingKnowledge = new Set<number>();
   const answeredKnowledge = new Set<number>();
+  const coveredUserBasis = new Set<number>();
   let pendingReviewKnowledge = false;
-  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued, knowledgeCurrent, knowledgeReferences } of criteria.judgments) {
+  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued,
+    knowledgeCurrent, knowledgeReferences, knowledgeKept, reviewKept, knowledgeDecision } of criteria.judgments) {
     const sessionKey = stableStringify([adapter, session]);
     const previousSession = rebuiltFrom ? stableStringify([adapter, rebuiltFrom]) : sessionKey;
     const verifier = verifierContinuity.get(previousSession) ?? previousSession;
     verifierContinuity.set(sessionKey, verifier);
     const judgingCurrentCandidate = matches(material.candidate_sha256, index);
-    const finalCurrent = judgingCurrentCandidate && !awaitingFinal && sameBasis && knowledgeCurrent;
-    const wholeCurrent = finalCurrent && wholeScope(supplied);
-    if (judgingCurrentCandidate && !knowledgeCurrent) for (const number of supplied) if (numbers.includes(number)) {
+    // One outdated conclusion can stay in force for some promises and need a new judgment for the others.
+    const knowledgeCurrentFor = (number: number) => knowledgeCurrent || knowledgeKept.has(number);
+    const reviewCurrent = knowledgeCurrent || reviewKept;
+    const finalOnCandidate = judgingCurrentCandidate && !awaitingFinal && sameBasis;
+    const finalCurrentFor = (number: number) => finalOnCandidate && knowledgeCurrentFor(number);
+    const wholeCurrent = finalOnCandidate && knowledgeCurrent && wholeScope(supplied);
+    if (judgingCurrentCandidate) for (const number of supplied) if (numbers.includes(number) && !knowledgeCurrentFor(number)) {
       pendingKnowledge.add(number);
       answeredKnowledge.delete(number);
     }
@@ -1743,16 +1848,17 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       if (!issues.includes(detail)) issues.push(detail);
     };
     const answerChallenges = (number: number) => {
-      if (!finalCurrent) return;
+      if (!finalCurrentFor(number)) return;
       pendingKnowledge.delete(number);
       answeredKnowledge.add(number);
+      if (material.owner_verification) answeredRequests.add(stableStringify([material.owner_verification.author_invoke_id, number]));
       for (const challenge of material.owner_verification?.challenges ?? material.challenges ?? []) {
         if (challenge.expectation === number) answeredChallenges.add(stableStringify(challenge));
       }
     };
     const trackingPreviousGaps = !judgingCurrentCandidate && !awaitingFinal && material.candidate_sha256 === previousCandidate;
-    if (judgingCurrentCandidate && knowledgeCurrent && material.selection) {
-      for (const number of supplied) {
+    if (judgingCurrentCandidate && material.selection) {
+      for (const number of supplied.filter(knowledgeCurrentFor)) {
         const prior = selections.get(number);
         if (awaitingFinal) selections.set(number, {
           index: prior && !prior.finalized ? prior.index : index, finalized: false, operations: selectedOperations,
@@ -1761,10 +1867,11 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
     }
     const response = parseIndependentResults(output);
-    const quality = parseQualityReview(output);
+    const quality = parseQualityReview(output, criteria.sources);
     if (quality && (!material.owner_verification || wholeScope(supplied))) {
-      if (judgingCurrentCandidate && !knowledgeCurrent) pendingReviewKnowledge = true;
-      if (wholeCurrent && (quality.coverage.read.length || material.review_files?.length === 0)) {
+      quality.invalid.forEach(reject);
+      if (judgingCurrentCandidate && !reviewCurrent) pendingReviewKnowledge = true;
+      if (finalOnCandidate && reviewCurrent && wholeScope(supplied) && (quality.coverage.read.length || material.review_files?.length === 0)) {
         wholeJudgment = true;
         pendingReviewKnowledge = false;
       }
@@ -1773,10 +1880,18 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const offered = Array.isArray(material.open_defects) ? material.open_defects : [];
       const disputed = new Set(Array.isArray(material.disputed) ? material.disputed : []);
       const account = accountOffered(offered, quality);
+      // A gap offered again after another candidate closed it was owed for this one.
+      for (const item of offered) {
+        const key = qualityKey(item);
+        if (item.kind && !openDefects.has(key) && closedOn.get(key) !== material.candidate_sha256) openDefects.set(key, item);
+      }
       for (const index of account.closed) {
-        if (!knowledgeCurrent) continue;
-        closedOn.set(qualityKey(offered[index]), material.candidate_sha256);
-        openDefects.delete(qualityKey(offered[index]));
+        if (!reviewCurrent) continue;
+        const key = qualityKey(offered[index]);
+        closedOn.set(key, material.candidate_sha256);
+        openDefects.delete(key);
+        const gap = gaps.get(key);
+        if (gap) gap.closed = { original: original.path, current: judgingCurrentCandidate };
       }
       // A dispute the verifier keeps open without new facts is held: open and reported, not sent back to the author.
       for (const [index, offeredClaim] of offered.entries()) {
@@ -1787,8 +1902,17 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         openDefects.set(qualityKey(claim), facts ? { ...claim, reply: facts } : { ...claim, held: true });
       }
       // The identical claim raised again on the candidate it was closed on stays closed; a different candidate can bring it back.
-      for (const defect of account.added) if (!openDefects.has(qualityKey(defect))
-        && closedOn.get(qualityKey(defect)) !== material.candidate_sha256) openDefects.set(qualityKey(defect), defect);
+      for (const defect of account.added) {
+        const key = qualityKey(defect);
+        if (openDefects.has(key) || closedOn.get(key) === material.candidate_sha256) continue;
+        openDefects.set(key, defect);
+        if (defect.kind) gaps.set(key, { defect });
+      }
+      // Having looked, the independent side can restate the same gap as needing an artifact first.
+      for (const defect of quality.defects) {
+        const known = openDefects.get(qualityKey(defect));
+        if (defect.kind && defect.author_action && known?.kind) openDefects.set(qualityKey(defect), { ...known, author_action: true as const });
+      }
       for (const suggestion of quality.suggestions) suggestions.add(suggestion);
     }
     const matchingTools = (source: ReadonlyMap<string, ToolFact>) => material.tools!.flatMap(item => {
@@ -1807,12 +1931,33 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     }
     const occurrences = new Map<number, number>();
     for (const row of response) if (typeof row.expectation === 'number') occurrences.set(row.expectation, (occurrences.get(row.expectation) ?? 0) + 1);
-    const coversUserBasis = !currentUserBasis && wholeCurrent && acceptedUserBindings.every(binding => material.user_sources?.includes(binding));
+    const coversUserBasis = !currentUserBasis && finalOnCandidate && wholeScope(supplied) && acceptedUserBindings.every(binding => material.user_sources?.includes(binding));
     const answeredOnUserBasis = new Set<number>();
     for (const [number, problem] of rejectedCorrections) reject(`独立预期 ${number} 的订正未采信。${problem}`);
-    if (finalCurrent) {
-      const unanswered = supplied.filter((number, at) => !occurrences.has(material.expectation_numbers ? number : at));
-      if (unanswered.length) reject(`本次独立判词漏答的原承诺编号：${unanswered.join('、')}。`);
+    if (finalOnCandidate && (knowledgeCurrent || knowledgeKept.size)) {
+      let unanswered = supplied.filter((number, at) => knowledgeCurrentFor(number) && !occurrences.has(material.expectation_numbers ? number : at));
+      if (knowledgeDecision && knowledgeDecision.problem === undefined) {
+        // Found untouched by the changes: the standing conclusion needs no new row. An unanswered owner request or challenge still does.
+        const request = material.owner_verification;
+        const owed = new Set([...(request?.challenges ?? material.challenges ?? []).filter(challenge => !answeredChallenges.has(stableStringify(challenge)))
+          .map(challenge => challenge.expectation), ...request?.numbers.filter(number => !answeredRequests.has(stableStringify([request.author_invoke_id, number]))) ?? []]);
+        const standing = unanswered.filter(number => {
+          const entry = results.get(number);
+          return !knowledgeDecision.affected.has(number) && !owed.has(number) && !!entry?.knowledgeCurrent && !entry.superseded
+            && entry.provisionalSelection === undefined && matches(entry.candidate, entry.judgedAt);
+        });
+        for (const number of standing) {
+          pendingKnowledge.delete(number);
+          answeredKnowledge.add(number);
+          const selection = selections.get(number);
+          if (selection) selection.finalized = true;
+          if (coversUserBasis && coveredUserBasis.has(number)) answeredOnUserBasis.add(number);
+        }
+        unanswered = unanswered.filter(number => !standing.includes(number));
+      }
+      if (unanswered.length) reject(`本次独立判词漏答的原承诺编号：${unanswered.join('、')}。`
+        + (material.knowledge_changes?.length ? knowledgeDecision?.problem ?? '受知识变化影响、原结论直接引用的原件已变化、原结论未成立，或负责人的核验请求、异议尚未答复的编号，须在 results 中重新作答。' : ''));
+      if (material.knowledge_changes?.length && pendingReviewKnowledge) reject(knowledgeDecision?.problem ?? '知识变化影响整体通读，须按现行知识在 review 中重新交回通读结论。');
     }
     for (const row of response) {
       if (typeof row.expectation !== 'number' || occurrences.get(row.expectation) !== 1
@@ -1823,6 +1968,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       // Older results use their original local positions. New requests carry the request-wide number explicitly.
       const number = material.expectation_numbers ? row.expectation : supplied[row.expectation];
+      const finalCurrent = finalCurrentFor(number);
       const at = supplied.indexOf(number);
       const expectation = issued[at];
       const current = expectations[numbers.indexOf(number)];
@@ -1847,7 +1993,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       const prior = results.get(number);
       const selection = selections.get(number);
-      if (judgingCurrentCandidate && knowledgeCurrent && !awaitingFinal && selection
+      if (judgingCurrentCandidate && knowledgeCurrentFor(number) && !awaitingFinal && selection
         && (row.status === 'satisfied' || row.status === 'counterexample' || row.status === 'missing_evidence')) selection.finalized = true;
       if (awaitingFinal && row.status === 'satisfied' && prior?.result.status === 'satisfied'
         && prior.candidate === material.candidate_sha256 && prior.provisionalSelection === undefined) continue;
@@ -2074,8 +2220,8 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         const priorSatisfaction = prior?.result.status === 'satisfied' || prior?.withdrawnSatisfaction;
         const reread = finalCurrent && currentPrior && priorSatisfaction && !!prior && !!newFact
           && [...prior.observations.values()].some(old => observed.some(item => old.ref.split('#', 1)[0] === item.ref.split('#', 1)[0]));
-        // The same still-readable counterexample may be confirmed under the newly current knowledge, without rerunning its observation.
-        const reconfirmed = finalCurrent && currentPrior && prior?.result.status === 'counterexample' && !prior.knowledgeCurrent;
+        // Changed knowledge is itself a new basis: the same still-readable original may confirm a counterexample or reveal one, without rerunning its observation.
+        const reconfirmed = finalCurrent && currentPrior && !prior?.knowledgeCurrent;
         if (prior && !reread && !reconfirmed && !scopedAuthorDecision && (priorSatisfaction || prior.observations.size === observations.size)
           && [...observations.keys()].every(key => prior.observations.has(key))) {
           if (priorSatisfaction) reject(`独立预期 ${number} 缺少能推翻先前满足结论的新事实。可在 new_fact 写出同一原件中未采用的具体事实。`);
@@ -2109,7 +2255,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         if (keepEvidenceGap) {
           answerChallenges(number);
           if (wholeCurrent) wholeJudgment = true;
-          if (coversUserBasis) answeredOnUserBasis.add(number);
+          if (coversUserBasis && finalCurrent) answeredOnUserBasis.add(number);
         }
         else {
           const prefix = `独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：`;
@@ -2126,7 +2272,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           }
         }
         if (!prior || prior.result.status === 'missing_evidence' || withdrawsSatisfaction) results.set(number, { candidate: material.candidate_sha256,
-          judgedAt: index, knowledgeCurrent,
+          judgedAt: index, knowledgeCurrent: knowledgeCurrentFor(number),
           observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? new Map(),
           ...(withdrawnBasis ? { withdrawnSatisfaction: true as const } : {}), result: {
           ...missingEvidence(current, [gap, ...observationNotes].filter(Boolean).join('\n')),
@@ -2139,7 +2285,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       answerChallenges(number);
       if (wholeCurrent) wholeJudgment = true;
-      if (coversUserBasis) answeredOnUserBasis.add(number);
+      if (coversUserBasis && finalCurrent) answeredOnUserBasis.add(number);
       // Narrowing a still-open source counterexample must not make its earlier evidence new.
       const sourceHistory = row.status === 'counterexample' && !superseded && material.candidate_sha256 === candidate
         && observedAt === -1 && (prior?.observedAt ?? -1) === -1
@@ -2147,7 +2293,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           ? prior.sourceHistory ?? [] : []), ...observations])
         : undefined;
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations, sourceHistory,
-        candidate: material.candidate_sha256, judgedAt: index, knowledgeCurrent, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
+        candidate: material.candidate_sha256, judgedAt: index, knowledgeCurrent: knowledgeCurrentFor(number), postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
         ...(judgingCurrentCandidate && !awaitingFinal && sameBasis && row.status === 'counterexample' ? { verifier } : {}),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
         superseded, failedSource: row.status === 'counterexample' && (!!oldImageReading || Array.isArray(row.source_requirements)
@@ -2160,8 +2306,13 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         ...(knowledgeEvidence.length ? { knowledge_evidence: knowledgeEvidence } : {}),
       } });
     }
-    if (coversUserBasis && needsNewJudgment.every(number => answeredOnUserBasis.has(number))) currentUserBasis = true;
+    for (const number of answeredOnUserBasis) coveredUserBasis.add(number);
+    if (coversUserBasis && wholeCurrent && needsNewJudgment.every(number => answeredOnUserBasis.has(number))) currentUserBasis = true;
   }
+  // Closing a gap confirmed its requirement on that candidate only. Like a numbered promise it is owed again on another one.
+  const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
+  for (const [key, { defect: { author_action: _made, ...defect }, closed }] of gaps) if (closed && !closed.current && !openDefects.has(key)) openDefects.set(key, { ...defect,
+    evidence: [...defect.evidence, path.relative(projectRoot, path.resolve(runDir, closed.original)).replace(/\\/g, '/')] });
   const outcomes = expectations.map((expectation, at) => {
     const number = numbers[at];
     const entry = results.get(number);
@@ -2176,7 +2327,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const pendingOperations = [...selections.values()].filter(selection => !selection.finalized).flatMap(selection => selection.operations);
   const operations = [...new Set([...requiredOperations, ...pendingOperations])];
   const { readConstructionChoices } = require('./work-unit-construction') as typeof import('./work-unit-construction');
-  const owner = readConstructionChoices(projectRoot, featureFilePath(projectRoot, feature, `goal-runs/${runId}`), [...events], numbers, matches);
+  const owner = readConstructionChoices(projectRoot, runDir, [...events], numbers, matches);
   const pendingChallenges = [...new Map(owner.challenges
     .filter(item => matches(item.candidate, item.index) && !answeredChallenges.has(stableStringify(item.challenge)))
     .map(({ challenge }) => [stableStringify(challenge), challenge])).values()];
@@ -2196,7 +2347,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       expiredOriginalsRejected: expired.size },
     missingOperations: operations.filter(operation => !successfulOperations.has(operation)),
     verificationComplete: !knowledgeRecheckNeeded && currentUserBasis && !(hasPartialRequest && !wholeJudgment) && !pendingChallenges.length && outcomes.length > 0
-      && outcomes.every(result => result.status !== 'missing_evidence')
+      && outcomes.every(result => result.status !== 'missing_evidence') && ![...openDefects.values()].some(defect => defect.kind)
       && operations.every(operation => observedOperations.has(operation)) };
 }
 
@@ -2247,21 +2398,22 @@ export function readCurrentWorkUnitOwnedRuns(projectRoot: string, feature: strin
 function problemFor(result: WorkUnitEvidenceResult, owner = 'construction'): CurrentDispositionProblem[] {
   if (result.status === 'satisfied') return [];
   const { source_ref, initial_state, action, expected_result, close_condition } = result.expectation;
-  return [{ phase: owner, id: result.status === 'counterexample' ? 'open_finding' : 'required_check_conclusion',
-    action: result.status === 'counterexample' || result.author_action ? 'repair' : 'verify', affects: 'completion', severity: 'BLOCKER', owner,
-    detail: `${source_ref}；初态 ${initial_state}；执行 ${action}；预期 ${expected_result}；实际 ${result.actual}；关闭条件 ${close_condition}`,
-    evidence: result.evidence }];
+  return [factProblem(result.status, owner,
+    `${source_ref}；初态 ${initial_state}；执行 ${action}；预期 ${expected_result}；实际 ${result.actual}；关闭条件 ${close_condition}`,
+    { evidence: result.evidence, ...(result.author_action ? { action: 'repair' } : {}) })];
 }
 
 /** An open read-through defect keeps the same completion reader incomplete, without a made-up expectation. */
 export const HELD = '；作者有据不同意，独立方维持且未给新事实，留在报告、不再交回作者';
 function qualityProblem(defect: QualityDefect): CurrentDispositionProblem {
-  return { phase: 'construction', id: 'open_finding', action: 'repair', affects: 'completion', severity: 'BLOCKER', owner: 'construction',
-    detail: `通读缺陷 ${defect.location}（${defect.consequence}）：${defect.counterexample}；关闭条件 ${defect.close_condition}${defect.held ? HELD : ''}`, evidence: defect.evidence };
+  const claim = defect.kind ? `通读缺证 ${defect.source_ref}“${defect.source_anchor}”，${defect.location}（${defect.consequence}）：${defect.problem}`
+    : `通读缺陷 ${defect.location}（${defect.consequence}）：${defect.counterexample}`;
+  return factProblem(defect.kind ?? 'counterexample', 'construction', `${claim}；关闭条件 ${defect.close_condition}${defect.held ? HELD : ''}`,
+    { evidence: defect.evidence, ...(defect.kind && defect.author_action ? { action: 'repair' } : {}) });
 }
 
 function missingProblem(detail: string, owner = 'construction'): CurrentDispositionProblem {
-  return { phase: owner, id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER', owner, detail };
+  return factProblem('missing_evidence', owner, detail);
 }
 
 function currentRunId(projectRoot: string, feature: string): string | undefined {

@@ -115,10 +115,10 @@ export function claimRemoteTicket(lock) {
   }
 }
 
-export function remoteTicket(file, example) {
-  return existsSync(file) ? readJson(file) : {
-    revision: 'v1', body: example.original.toString('utf8'), attachments: [], write_count: 0,
-  };
+export function remoteTicket(file, example, controls) {
+  if (existsSync(file)) return readJson(file);
+  return controls.target_absent ? { absent: true, revision: 'v0', body: '', attachments: [], write_count: 0 }
+    : { revision: 'v1', body: example.original.toString('utf8'), attachments: [], write_count: 0 };
 }
 
 export const validRemoteName = name => typeof name === 'string' && name.trim().length > 0
@@ -146,9 +146,11 @@ export function readbackOf(ticket) {
   return { revision: ticket.revision, sha256: sha256(stableStringify([document.sha256, attachments])), document, attachments };
 }
 
+/** 平台核实目标不存在时交回 absent。内容为空但已存在的目标仍有版本。 */
 export function versionOf(ticket) {
+  if (ticket.absent) return { kind: 'absent' };
   const { revision, sha256 } = readbackOf(ticket);
   return { revision, sha256 };
 }
 
-export const sameVersion = (a, b) => a.revision === b.revision && a.sha256 === b.sha256;
+export const sameVersion = (a, b) => stableStringify(a) === stableStringify(b);

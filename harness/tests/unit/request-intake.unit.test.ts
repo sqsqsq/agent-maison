@@ -8,7 +8,7 @@ import * as YAML from 'yaml';
 import { execFileSync, spawnSync } from 'child_process';
 import { fixture, facts, review } from './request-entry.unit.test';
 import { resolveDeliveryPolicy, readScopeUserControlSource, type DeliveryFacts } from '../../scripts/utils/execution-scope';
-import { deliveryToolExclusions, designIntentHasToken, readRequestIntake, requestStartFromReflog } from '../../scripts/utils/request-intake';
+import { acceptDesignIntent, deliveryToolExclusions, designIntentHasToken, parseDesignIntent, readRequestIntake, requestStartFromReflog, type AcceptedDesignIntent, type DesignIntentProposal } from '../../scripts/utils/request-intake';
 import { automaticRequestChecks, prepareAutomaticRequest, prepareDesignRequest, prepareDesignRequestWithSource, retainRequestFailures } from '../../scripts/utils/automatic-request';
 import { changeExtension } from '../../scripts/utils/extension-lifecycle';
 import { prepareExplicitRequest } from '../../scripts/utils/capability-resolution-entry-input';
@@ -22,6 +22,7 @@ import { resolveDesignSourceSelection } from '../../scripts/utils/design-source-
 import { prepareInitialDesignRun, initialDesignRequestOptions, readInitialDesignRequest, prepareInitialDesignDraft } from '../../scripts/utils/initial-design-delivery';
 import { featureTrackDeclPath } from '../../scripts/utils/feature-track';
 import type { UnitCaseResult } from '../run-unit';
+import { enableArchive } from './extension-test-fixture';
 
 const repo = path.resolve(__dirname, '../../..');
 const native = require('../../../agents/shared/native-request.cjs');
@@ -145,6 +146,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     fs.writeFileSync(path.join(f.root, 'framework.config.json'), JSON.stringify(settings));
     clearFrameworkConfigCache();
     changeExtension('install', { projectRoot: f.root, frameworkRoot: repo, source: path.join(repo, 'extensions', plugin) });
+    enableArchive(f.root, repo);
     s.add({ type: 'user', uuid: 'external-request', message: { role: 'user', content: requirement } });
     s.flush();
     const source = { projectRoot: f.root, frameworkRoot: repo, blueprintId: 'example-wallet', sessionRef: `${s.file}#external-request` };
@@ -316,6 +318,191 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     assert.equal(designSourceFrontDoorResult(f.root, sourceOnly)?.type, 'design_source_prepared');
     assert(!fs.existsSync(path.join(f.root, 'doc/features/example-source-only')));
   } },
+  { name: 'Design intent keeps each user condition with its own words and releases a limit only on explicit approval', run(f) {
+    const s = setup(f);
+    const locator = 'DEMO-42';
+    let seq = 0;
+    /** 依次受理同一原请求的多条真实消息；每条受理后都按已存结果重读一次。 */
+    const intents = (turns: Array<{ text: string; intent: Omit<DesignIntentProposal, 'user_id'>; deliveredAt?: number; asked?: string }>, sole = false): AcceptedDesignIntent => {
+      let intake: ReturnType<typeof readRequestIntake> | undefined;
+      let sessionRef = '';
+      for (const { text, intent, deliveredAt, asked } of turns) {
+        const id = `intent-${++seq}`;
+        if (asked) s.add({ type: 'assistant', uuid: id + '-asked', message: { role: 'assistant', content: asked } });
+        s.add({ type: 'user', uuid: id, message: { role: 'user', content: text } });
+        s.flush();
+        sessionRef ||= `${s.file}#${id}`;
+        const current = readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, sessionRef, previous: intake });
+        const accepted = acceptDesignIntent({ projectRoot: f.root, blueprintId: 'intent-unit', intake: current, proposal: parseDesignIntent({ user_id: id, ...intent })!,
+          resolveSource: () => ({ plugin_id: 'provider', locator }), publicationDeliveredAt: () => deliveredAt, soleRequestInSession: () => sole });
+        intake = { ...current, design_intent: accepted };
+        readRequestIntake({ projectRoot: f.root, frameworkRoot: repo, sessionRef, previous: intake });
+      }
+      return intake!.design_intent!;
+    };
+    const flags = (value: AcceptedDesignIntent) => (['construction_waits_for_approval', 'publication_waits_for_approval', 'publication_before_construction', 'archive_before_construction'] as const)
+      .filter(key => value[key]);
+    const past = Date.now() - 60_000, future = Date.now() + 3_600_000;
+
+    // 四种先后条件各自保留，互不推导。
+    const draftThenConfirm = { text: 'DEMO-42 先给我正式稿，确认后再开发。', intent: { publication: 'local', construction_waits_for_approval: true, publication_before_construction: true } } as const;
+    const separateApproval = { text: 'DEMO-42 先交正式稿，施工另等我批准。', intent: { publication: 'local', construction_waits_for_approval: true, publication_before_construction: true } } as const;
+    assert.deepEqual(flags(intents([{ text: 'DEMO-42 批准后施工。', intent: { publication: 'unspecified', construction_waits_for_approval: true } }])), ['construction_waits_for_approval']);
+    assert.deepEqual(flags(intents([{ text: 'DEMO-42 写稿也先等我批准。', intent: { publication: 'local', publication_waits_for_approval: true } }])), ['publication_waits_for_approval']);
+    assert.deepEqual(flags(intents([{ text: 'DEMO-42 先交稿再开工。', intent: { publication: 'local', publication_before_construction: true } }])), ['publication_before_construction']);
+    assert.deepEqual(flags(intents([{ text: 'DEMO-42 归档读回后再开工。', intent: { publication: 'archive', archive_locator: locator, archive_before_construction: true } }])), ['archive_before_construction']);
+    assert.deepEqual(flags(intents([{ text: 'DEMO-42 做设计并归档，然后实现。', intent: { publication: 'archive', archive_locator: locator } }])), []);
+
+    // 更正省略沿用原条件及其出处，显式 false 须有施工许可的原话。
+    const kept = intents([draftThenConfirm, { text: 'DEMO-42 超时改为只查询。', intent: { publication: 'unspecified' } }]);
+    assert.deepEqual(flags(kept), ['construction_waits_for_approval', 'publication_before_construction']);
+    assert.equal(kept.condition_evidence?.construction_waits_for_approval?.quote, draftThenConfirm.text);
+    const release = (origin: typeof draftThenConfirm | typeof separateApproval, text: string, deliveredAt?: number) =>
+      !intents([origin, { text, deliveredAt, intent: { publication: 'unspecified', construction_waits_for_approval: false } }]).construction_waits_for_approval;
+    assert(release(draftThenConfirm, 'DEMO-42 这版确认。', past), '交稿后的对应确认就是施工许可');
+    for (const [text, deliveredAt] of [['DEMO-42 这版确认。', undefined], ['DEMO-42 可以开发了。', future], ['DEMO-42 确认归档。', past], ['DEMO-42 材料已放入。', past],
+      ['DEMO-42 这版不同意。', past], ['DEMO-42 这版可以吗？', past], ['DEMO-42 引用“这版确认”。', past]] as const) {
+      assert(!release(draftThenConfirm, text, deliveredAt), text);
+    }
+    assert(release(separateApproval, 'DEMO-42 批准施工。', past));
+    assert(release(separateApproval, 'DEMO-42 不用等批准，直接开工。', past));
+    for (const text of ['DEMO-42 稿件确认，没问题。', 'DEMO-42 独审已通过。', 'DEMO-42 等我批准后再开工。', 'DEMO-42 现在可以开工吗？', 'DEMO-42 不同意开工。', 'DEMO-42 例如“可以开工”。', 'DEMO-42 请确认施工范围。', 'DEMO-42 继续。', 'DEMO-42 请说明第二段的实现。']) {
+      assert(!release(separateApproval, text, past), text);
+    }
+    // 约定确认这版就开发时，要求解释、补料、改稿和泛泛的“继续”都不是确认；自然的短答仍一次放行。
+    for (const text of ['DEMO-42 继续。', 'DEMO-42 请说明第二段的依据。', 'DEMO-42 请确认第二段的依据。', 'DEMO-42 可以解释一下第二段。', 'DEMO-42 确认这版，第二段改成只查询。',
+      'DEMO-42 这版确认，但请先补齐异常流程。', 'DEMO-42 可以，还差一张图。', 'DEMO-42 我同意第一段。']) assert(!release(draftThenConfirm, text, past), text);
+    for (const text of ['DEMO-42 同意。', 'DEMO-42 这版没问题，继续。', 'DEMO-42 就按这版做。', 'DEMO-42 我确认这一版。', 'DEMO-42 批准施工。']) assert(release(draftThenConfirm, text, past), text);
+    // 短答认可的是刚问到的那件事。问的是补料或选项时不放行，点明稿件或施工才算；问的就是这版时，“可以”即可。
+    const answer = (asked: string, text: string, origin: typeof draftThenConfirm | typeof separateApproval = draftThenConfirm) =>
+      !intents([origin, { asked, text, deliveredAt: past, intent: { publication: 'unspecified', construction_waits_for_approval: false } }]).construction_waits_for_approval;
+    const material = '材料盘点还有三张图。DEMO-42 的补料只采用前两张图，可以吗？';
+    for (const [asked, text] of [[material, 'DEMO-42 可以，只用这两张图。'], [material, 'DEMO-42 可以。'], [material, 'DEMO-42 同意，按这两张图实现。'], ['补料只采用前两张图，请确认。', 'DEMO-42 确认。'],
+      ['入口状态用轮询还是推送实现？', 'DEMO-42 按推送实现。'], ['图片用旧版还是新版？', 'DEMO-42 确认这版。'], ['正式稿已完成。补料只采用前两张图，可以吗？', 'DEMO-42 同意。'], ['暂不施工，可以吗？', 'DEMO-42 可以。']]) {
+      assert(!answer(asked, text), asked + text);
+    }
+    // 换标点不换意思：前面说过“确认后再开发”，问的仍是后面那件事；问的就是这版时照常放行。
+    for (const mark of ['，', '。', '；', '\n']) {
+      assert(!answer(['正式稿已交付', '确认后再开发', '补料只采用前两张图', '可以吗？'].join(mark), 'DEMO-42 可以。'), mark);
+      assert(!answer(['正式稿已交付', '补料只采用前两张图', '请确认。'].join(mark), 'DEMO-42 确认。'), mark);
+      assert(answer(['正式稿已交付', '确认后再开发', '这版可以吗？'].join(mark), 'DEMO-42 可以。'), mark);
+      assert(answer(['正式稿已交付', '可以吗？'].join(mark), 'DEMO-42 可以。'), mark);
+    }
+    assert(!answer('正式稿已交付。请确认：\n- 补料只采用前两张图', 'DEMO-42 可以。'));
+    assert(!release(draftThenConfirm, 'DEMO-42 可以，只用这两张图。', past), '没有取到问题原文时，另带内容的“可以”也不算');
+    assert(!answer(material, 'DEMO-42 可以，按这两张图实现。', separateApproval));
+    for (const [asked, text] of [['正式稿已交付：doc/a.md。这版可以吗？', 'DEMO-42 可以。'], ['正式稿已写好，请确认后我开始开发。', 'DEMO-42 同意。'], ['正式稿已完成，补料采用了前两张图。确认后我就开始开发。', 'DEMO-42 确认。'],
+      [material, 'DEMO-42 稿件确认，没问题。'], [material, 'DEMO-42 批准施工。']]) assert(answer(asked, text), asked + text);
+    const waiting = { text: 'DEMO-42 写稿也先等我批准。', intent: { publication: 'local', publication_waits_for_approval: true } } as const;
+    const write = (text: string, publication_quote: string) => flags(intents([waiting, { text, intent: { publication: 'local', publication_quote, publication_waits_for_approval: false } }])).length === 0;
+    assert(write('DEMO-42 批准写稿。', '批准写稿') && !write('DEMO-42 请说明写稿依据。', '请说明写稿依据'));
+    // 同会话唯一请求的短答不必重抄编号；另一单、外写授权和有第二个请求时仍须指名。
+    const short = (text: string, sole = true, intent: Partial<DesignIntentProposal> = { construction_waits_for_approval: false }) =>
+      intents([draftThenConfirm, { text, deliveredAt: past, intent: { publication: 'unspecified', ...intent } }], sole);
+    assert.equal(short('这版确认，可以开始开发。').construction_waits_for_approval, undefined);
+    assert.equal(short('材料已放入。').construction_waits_for_approval, true);
+    assert.throws(() => short('这版确认，可以开始开发。', false), /逐字写出同一编号/);
+    assert.throws(() => short('DEMO-7 这版确认，可以开始开发。'), /逐字写出同一编号/);
+    assert.throws(() => short('请归档。', true, { publication: 'archive', archive_locator: locator }), /逐字写出同一编号/);
+    const archiveFirst = { text: 'DEMO-42 先交稿，归档读回后再开工。', intent: { publication: 'archive', archive_locator: locator, publication_before_construction: true, archive_before_construction: true } } as const;
+    const reorder = (text: string) => flags(intents([archiveFirst, { text, intent: { publication: 'unspecified', publication_before_construction: false, archive_before_construction: false } }]));
+    assert.deepEqual(reorder('DEMO-42 施工不用等读回。'), ['publication_before_construction']);
+    assert.deepEqual(reorder('DEMO-42 不用等稿，直接开工。'), ['archive_before_construction']);
+    assert.deepEqual(reorder('DEMO-42 读回后直接开工。'), ['publication_before_construction', 'archive_before_construction']);
+    // 只核旧结果或暂不补传不是新的外写授权，也不解除“归档读回后再开工”。
+    for (const text of ['DEMO-42 只核实上次归档的结果。', 'DEMO-42 归档先不要补传。']) {
+      assert.throws(() => intents([archiveFirst, { text, intent: { publication: 'archive', archive_locator: locator } }]), /不是新的外写授权/, text);
+      const checked = intents([archiveFirst, { text, intent: { publication: 'local' } }]);
+      assert.equal(checked.publication, 'local');
+      assert.deepEqual(flags(checked), ['publication_before_construction', 'archive_before_construction'], text);
+    }
+    assert.equal(intents([archiveFirst, { text: 'DEMO-42 只核实上次归档的结果。', intent: { publication: 'local' } },
+      { text: 'DEMO-42 继续归档，补传剩余件。', intent: { publication: 'archive', archive_locator: locator } }]).publication, 'archive');
+    const uploadWithdrawn = intents([archiveFirst, { text: 'DEMO-42 不要上传了。', intent: { publication: 'unspecified' } }]);
+    assert.equal(uploadWithdrawn.publication, 'local', '拒绝上传不撤销写稿');
+    assert.deepEqual(flags(uploadWithdrawn), ['publication_before_construction'], '前置随归档一起撤回，不能永远等一次不会发生的读回');
+
+    // 拒稿只认含对象的完整原话，未提及、半句、举例、引用、另一单和后文改口都不撤销原义务。
+    const local = { text: 'DEMO-42 写一份附带稿。', intent: { publication: 'local' } } as const;
+    const refuse = (text: string, publication_quote?: string) => intents([local, { text, intent: { publication: 'none', ...(publication_quote ? { publication_quote } : {}) } }]).publication;
+    assert.equal(refuse('DEMO-42 不要附带稿了。', '不要附带稿了'), 'none');
+    assert.equal(refuse('DEMO-42 不要“附带稿”。', '不要“附带稿”'), 'none');
+    assert.equal(refuse('DEMO-42 不写附带稿。', '不写附带稿'), 'none');
+    for (const [text, quote] of [['DEMO-42 不要附带稿了。', undefined], ['DEMO-42 不要附带稿了。', '不要'], ['DEMO-42 例如不要附带稿。', '不要附带稿'], ['DEMO-42 不要上传附带稿。', '不要上传附带稿'],
+      ['DEMO-42 继续，DEMO-7 不要附带稿。', 'DEMO-7 不要附带稿'], ['DEMO-42 不要附带稿。更正，附带稿仍需要。', '不要附带稿'], ['DEMO-42 要不要附带稿？', '不要附带稿']] as const) {
+      assert.equal(refuse(text, quote), 'local', text);
+    }
+    assert.throws(() => refuse('DEMO-42 他说“不要附带稿”。', '不要附带稿'), /只是引用/);
+    assert.throws(() => refuse('DEMO-42 继续。', '不要附带稿'), /不在本条真实用户消息/);
+    assert.throws(() => intents([{ text: 'DEMO-42 不要附带稿。', intent: { publication: 'local', publication_quote: '不要附带稿' } }]), /是拒绝/);
+    // 外写仍须用户原话，提供方别名靠原话片段说明。
+    assert.equal(intents([{ text: 'DEMO-42 写完上传到平台。', intent: { publication: 'archive', archive_locator: locator, publication_quote: '写完上传到平台' } }]).publication, 'archive');
+    for (const [text, publication_quote] of [['DEMO-42 实现上传图片。', undefined], ['DEMO-42 写完给我看。', '写完给我看'], ['DEMO-42 写完上传吗？', '写完上传吗']] as const) {
+      assert.throws(() => intents([{ text, intent: { publication: 'archive', archive_locator: locator, publication_quote } }]), /归档指认缺少/, text);
+    }
+
+    // 提到归档不等于要求归档：两条受理路径都须有现在就外写的原话。
+    for (const text of ['请问 DEMO-42 已经归档了吗？', 'DEMO-42 归档了没有', 'DEMO-42 看看归档状态。', 'DEMO-42 如果评审通过，就归档。', 'DEMO-42 例如归档到平台。', 'DEMO-42 上次说要归档。', 'DEMO-42 等我批准后归档。']) {
+      for (const publication_quote of [undefined, text.replace(/[。？]$/u, '')]) {
+        assert.throws(() => intents([{ text, intent: { publication: 'archive', archive_locator: locator, publication_quote } }]), /归档指认缺少/, text);
+      }
+    }
+    assert.throws(() => intents([{ text: 'DEMO-42 上传到平台，等我批准后再传。', intent: { publication: 'archive', archive_locator: locator, publication_quote: '上传到平台' } }]), /归档指认缺少/);
+    for (const text of ['DEMO-42 独审通过后归档。', 'DEMO-42 上次没归档成功，这次重新归档。', 'DEMO-42 归档，如果冲突就停下来。']) {
+      assert.equal(intents([{ text, intent: { publication: 'archive', archive_locator: locator } }]).publication, 'archive', text);
+    }
+    // 不许访问平台由原话直接成立，一直有效到用户再要求归档或核实结果；说产品离线行为的不算。
+    const banned = { text: 'DEMO-42 取消归档，不要再访问外部平台，只保留本地稿。', intent: { publication: 'local' } } as const;
+    const offline = (...later: string[]) => intents([archiveFirst, banned, ...later.map(text => ({ text, intent: { publication: 'local' as const } }))]);
+    assert.deepEqual([offline().platform_declined, offline().publication, offline('DEMO-42 标题改短一点。').platform_declined], [true, 'local', true]);
+    assert.equal(offline('DEMO-42 核实上次归档的结果。').platform_declined, undefined);
+    assert.equal(intents([archiveFirst, { text: 'DEMO-42 离线时不访问平台。', intent: { publication: 'unspecified' } }]).platform_declined, undefined);
+
+    // 拒审与只看初稿各自保留原话，不撤销原有必审或成稿义务。
+    const reviewed = { text: 'DEMO-42 写一份附带稿并独立审读。', intent: { publication: 'local', review_required: true } } as const;
+    const declined = intents([reviewed, { text: 'DEMO-42 不用独审了。', intent: { publication: 'unspecified', review_declined: true } }]);
+    assert.deepEqual([declined.review_required, declined.review_declined, declined.publication], [undefined, true, 'local']);
+    assert.equal(declined.condition_evidence?.review_declined?.quote, 'DEMO-42 不用独审了。');
+    const notDeclined = intents([reviewed, { text: 'DEMO-42 继续。', intent: { publication: 'unspecified', review_declined: true } }]);
+    assert.deepEqual([notDeclined.review_required, notDeclined.review_declined], [true, undefined]);
+    const preview = { text: 'DEMO-42 先只看初稿。', intent: { publication: 'unspecified', preview_only: true, publication_quote: '先只看初稿' } } as const;
+    const previewed = intents([reviewed, preview]);
+    assert.deepEqual([previewed.preview_only, previewed.review_required, previewed.publication], [true, true, 'local']);
+    assert.equal(intents([preview]).publication, 'unspecified', '预览不新增正式成稿义务');
+    assert.equal(intents([reviewed, preview, { text: 'DEMO-42 出正式稿。', intent: { publication: 'local' } }]).preview_only, undefined);
+
+    // 提供方须由用户点名或以原话说明，省略时沿用原选择。
+    const provider = intents([{ text: 'DEMO-42 用 provider-a 写稿。', intent: { publication: 'local', publication_provider: 'provider-a' } }, { text: 'DEMO-42 继续。', intent: { publication: 'unspecified' } }]);
+    assert.equal(provider.publication_provider, 'provider-a');
+    assert.equal(intents([{ text: 'DEMO-42 按内部模板写稿。', intent: { publication: 'local', publication_provider: 'provider-b', publication_quote: '按内部模板写稿' } }]).publication_provider, 'provider-b');
+    assert.throws(() => intents([{ text: 'DEMO-42 写稿。', intent: { publication: 'local', publication_provider: 'provider-b' } }]), /成稿提供方须由用户/);
+
+    // 随传附件只认用户点名的真实原件。
+    for (const name of ['interface.docx', 'notes.md']) fs.writeFileSync(path.join(f.root, 'src', name), name);
+    const attach = (text: string, source_ref = 'src/interface.docx', quote = text) => intents([{ text, intent: { publication: 'local', named_attachments: [{ source_ref, purpose: '随稿', quote }] } },
+      { text: 'DEMO-42 继续。', intent: { publication: 'unspecified' } }]).named_attachments;
+    assert.deepEqual(attach('DEMO-42 随稿附上src/interface.docx')?.map(item => [item.source_ref, item.purpose, item.evidence.quote]), [['src/interface.docx', '随稿', 'DEMO-42 随稿附上src/interface.docx']]);
+    assert.equal(attach('DEMO-42 随稿附上 `interface.docx`')?.length, 1);
+    for (const [text, quote] of [['DEMO-42 不要附 src/interface.docx', undefined], ['DEMO-42 他说“附上 src/interface.docx”', '附上 src/interface.docx'], ['DEMO-42 随稿附上接口说明', undefined],
+      ['DEMO-42 随稿附上 other/interface.docx', undefined]] as const) assert.throws(() => attach(text, undefined, quote), /没有要求随传|只是引用/, text);
+    // 点到文件不等于要求外发，同句后半的限制和截短的片段都不能丢。
+    for (const [text, quote] of [['DEMO-42 src/interface.docx 只用来核对，不能作为附件上传。', 'src/interface.docx 只用来核对'], ['DEMO-42 src/interface.docx 只用来核对，不能作为附件上传。', undefined],
+      ['DEMO-42 src/interface.docx 仅供参考。', undefined], ['DEMO-42 参考 src/interface.docx，写完归档。', '参考 src/interface.docx'], ['DEMO-42 随稿附上 src/interface.docx。这个文件不要对外传。', '随稿附上 src/interface.docx']] as const) {
+      assert.throws(() => attach(text, undefined, quote), /没有要求随传/, text);
+    }
+    for (const text of ['DEMO-42 src/interface.docx 是接口说明，归档时一起传上去。', 'DEMO-42 随稿附上 src/interface.docx，仅供评审参考。', 'DEMO-42 随稿附上 src/interface.docx，不要附其他文件。']) {
+      assert.deepEqual(attach(text, undefined, 'src/interface.docx')?.map(item => item.evidence.quote), [text.replace(/。$/u, '')], text);
+    }
+    assert.throws(() => attach('DEMO-42 随稿附上 src/missing.docx', 'src/missing.docx'), /不可读/);
+    assert.throws(() => attach('DEMO-42 随稿附上 ../outside.docx', '../outside.docx'));
+    const both = { text: 'DEMO-42 随稿附上 src/interface.docx、src/notes.md', intent: { publication: 'local', named_attachments: ['src/interface.docx', 'src/notes.md'].map(source_ref => ({ source_ref, purpose: '随稿', quote: '随稿附上 src/interface.docx、src/notes.md' })) } } as const;
+    assert.deepEqual(intents([{ ...both, intent: { ...both.intent, named_attachments: [...both.intent.named_attachments] } }, { text: 'DEMO-42 不要附 src/notes.md 了。', intent: { publication: 'unspecified' } }]).named_attachments?.map(item => item.source_ref), ['src/interface.docx']);
+    assert.equal(intents([{ ...both, intent: { ...both.intent, named_attachments: [...both.intent.named_attachments] } }, { text: 'DEMO-42 附件都不要了。', intent: { publication: 'unspecified', named_attachments: [] } }]).named_attachments, undefined);
+
+    for (const intent of [{ preview_only: true }, { review_declined: true, review_required: true }, { source_only: true, archive_before_construction: true }, { source_only: true, named_attachments: [] }, { publication_before_construction: 'yes' }]) {
+      assert.throws(() => intents([{ text: 'DEMO-42 继续。', intent: { publication: 'unspecified', ...intent } as Omit<DesignIntentProposal, 'user_id'> }]), /--design-intent 需要/);
+    }
+  } },
   { name: 'Public design intake materializes explicit natural requests and leaves unverified choices without external I/O', async run(f) {
     const s = setup(f);
     const plugin = 'design-story-example';
@@ -325,6 +512,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     fs.writeFileSync(configFile, JSON.stringify({ ...settings, project_profile: { name: 'hmos-app' } }));
     clearFrameworkConfigCache();
     changeExtension('install', { projectRoot: f.root, frameworkRoot: repo, source: path.join(repo, 'extensions', plugin) });
+    enableArchive(f.root, repo);
     const addUser = (id: string, content: string) => s.add({ type: 'user', uuid: id, message: { role: 'user', content } });
     const input = (user: string) => ({ projectRoot: f.root, frameworkRoot: repo, blueprintId: user, sessionRef: `${s.file}#${user}` });
     const proposal = (user: string) => ({ user_id: user, source: { locator }, publication: 'none' as const });
@@ -381,7 +569,7 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     for (const [index, wording] of rejectedLocators.entries()) {
       const id = `quoted-${inlineLocators.length + index}`;
       assert(!designIntentHasToken(wording, locator), wording);
-      await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: proposal(id) }), /未在正文逐字写出同一单号/);
+      await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: proposal(id) }), /未在正文逐字写出同一编号/);
     }
     for (const id of ['quoted-archive', 'code-archive']) {
       await assert.rejects(() => prepareDesignRequestWithSource({ ...input(id), designIntent: archive(id) }), /缺少未引用/);
@@ -448,16 +636,16 @@ const cases: Array<{ name: string; run(f: ReturnType<typeof fixture>): void | Pr
     const correction = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile,
       designIntent: { user_id: 'withdrawal', session_ref: `${laterFile}#withdrawal`, publication: 'none' } });
     assert.equal(correction.intake?.design_intent?.evidence.quote, withdrawal);
-    assert.equal(correction.intake?.design_intent?.publication, 'unspecified');
+    assert.equal(correction.intake?.design_intent?.publication, 'local', '撤回归档只撤销外写，原来要求的成稿仍在');
     assert.equal(correction.externalSource?.materialization, original.externalSource?.materialization);
-    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'unspecified');
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'local');
     const acceptedRequest = fs.readFileSync(original.requestFile);
     fs.renameSync(laterFile, laterFile + '.unavailable');
     const unavailable = await prepareDesignRequestWithSource({ ...input('design-archive'), requestFile });
     assert.match(unavailable.originGap ?? '', /已受理意图的原生用户原件暂不可核/);
     assert(fs.readFileSync(original.requestFile).equals(acceptedRequest));
     fs.renameSync(laterFile + '.unavailable', laterFile);
-    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'unspecified');
+    assert.equal(prepareDesignRequest({ ...input('design-archive'), requestFile, readonly: true }).intake?.design_intent?.publication, 'local');
     const localInput = input('local-blueprint');
     const local = await prepareDesignRequestWithSource({ ...localInput, designIntent: { user_id: 'local-blueprint', publication: 'none' } });
     addUser('quoted-blueprint', '请给“local-blueprint”写本地 Story。');

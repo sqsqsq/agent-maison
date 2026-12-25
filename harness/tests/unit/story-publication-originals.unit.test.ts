@@ -25,6 +25,7 @@ import { capturePhaseBinding, readSessionExecution, type SessionExecutionRequest
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { testCliArgs } from '../utils/test-cli-args';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { enableArchive } from './extension-test-fixture';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const plugin = 'design-story-example';
@@ -34,7 +35,7 @@ const sessionId = '11111111-2222-4333-8444-555555555555';
 const target = 'src/title.ts';
 const namedImage = 'doc/req/a.png';
 const nearbyImage = 'doc/req/b.png';
-const storyOutputImage = `doc/features/${feature}/AR/figures/flow.png`;
+const publicationOutputImage = `doc/features/${feature}/AR/figures/flow.png`;
 const controlsFile = 'doc/fixture-source.json';
 const native = require('../../scripts/utils/agent-invoke') as typeof import('../../scripts/utils/agent-invoke');
 const relative = (root: string, file: string) => path.relative(root, file).replace(/\\/g, '/');
@@ -92,9 +93,12 @@ function fixturePlugin(root: string, external: boolean, tool: boolean, outputIma
 import fetchBase from './fetch-base.mjs';
 import { sha256, writeAtomic, writeJson, projectFile } from './simulator.mjs';
 export default async function(input) {
+  writeJson(projectFile(input.project_root, path.posix.join(input.material_dir, 'interaction.json')), input.interaction);
+  writeJson(projectFile(input.project_root, path.posix.join(input.material_dir, 'selection.json')), { sha256: input.selection_sha256 });
+  const controls = JSON.parse(fs.readFileSync(path.join(input.project_root, '${controlsFile}'), 'utf8'));
+  if (controls.fail) return { status: 'waiting', reason: 'fixture_unavailable', unlock_condition: '恢复后续办原请求。' };
   const accepted = await fetchBase(input);
   if (accepted.status !== 'success') return accepted;
-  const controls = JSON.parse(fs.readFileSync(path.join(input.project_root, '${controlsFile}'), 'utf8'));
   const original = path.posix.join(input.material_dir, 'enterprise.docx');
   const illustration = path.posix.join(input.material_dir, 'publication.png');
   const reading = path.posix.join(input.material_dir, 'publication-reading.md');
@@ -104,16 +108,36 @@ export default async function(input) {
   const materialization = JSON.parse(fs.readFileSync(projectFile(input.project_root, accepted.materialization), 'utf8'));
   if (controls.engineeringRevision) {
     const item = materialization.items[0], file = projectFile(input.project_root, item.source_ref);
-    const revised = Buffer.concat([fs.readFileSync(file), Buffer.from('\\nEngineering scope revised.\\n')]);
+    const revised = Buffer.concat([fs.readFileSync(file), Buffer.from(controls.engineeringText ?? '\\nEngineering scope revised.\\n')]);
     writeAtomic(file, revised);
     item.source_sha256 = 'sha256:' + sha256(revised);
     item.source_revision = controls.engineeringRevision;
     item.provenance.source_revision = controls.engineeringRevision;
     writeJson(projectFile(input.project_root, accepted.materialization), materialization);
   }
-  return {...accepted, material_sources: [...accepted.material_sources, reading, ...(controls.engineeringWord ? [original] : [])],
+  const result = {...accepted, material_sources: [...accepted.material_sources, reading, ...(controls.engineeringWord ? [original] : [])],
     publication_sources: [...(controls.engineeringWord || controls.omitWord ? [] : [original]), illustration],
     ...(controls.omitWord ? {missing_materials: [...(accepted.missing_materials ?? []), {kind:'enterprise.docx', reason:'Word original unavailable'}]} : {})};
+  // controls.use re-files one delivered file: into other places, for another purpose, or as the original of converted parts.
+  for (const [name, change] of Object.entries(controls.use ?? {})) {
+    const from = path.posix.join(input.material_dir, name), bytes = fs.readFileSync(projectFile(input.project_root, from));
+    for (const role of ['material_sources', 'publication_sources']) result[role] = result[role].filter(file => file !== from);
+    fs.rmSync(projectFile(input.project_root, from));
+    for (const place of change.to ?? []) {
+      const file = path.posix.join(input.material_dir, place);
+      writeAtomic(projectFile(input.project_root, file), bytes);
+      if (!['converted', 'verbatim'].includes(change.as)) { result[change.as].push(file); continue; }
+      // A text original needs no conversion, so its reading copy is the very same bytes.
+      for (const part of change.as === 'verbatim' ? [1] : [1, 2]) {
+        const text = change.as === 'verbatim' ? bytes.toString('utf8') : 'Converted part ' + part, source_ref = file + '-' + part + '.md';
+        writeAtomic(projectFile(input.project_root, source_ref), Buffer.from(text));
+        materialization.items.push({ ...materialization.items[0], item_id: 'converted-' + materialization.items.length, source_ref, source_sha256: 'sha256:' + sha256(text),
+          provenance: { ...materialization.items[0].provenance, source_ref }, ...(change.origin === null ? {} : { origin: { path: file, sha256: 'sha256:' + sha256(bytes), ...change.origin } }) });
+      }
+      writeJson(projectFile(input.project_root, accepted.materialization), materialization);
+    }
+  }
+  return result;
 }`);
   }
   if (outputImage) {
@@ -132,6 +156,7 @@ export default async function({project_root, input, output}) {
 }`);
   }
   withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
+  enableArchive(root, frameworkRoot);
   if (tool) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-render' }));
   // Package creation is setup; the installed immutable resources are now the only provider.
   fs.rmSync(source, { recursive: true, force: true });
@@ -173,7 +198,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   write(root, controlsFile, JSON.stringify({ word: 'v1', engineeringWord: options.engineeringWord }));
   const locator = goal ? 'DEMO-42' : 'DEMO-8';
   const review = options.reviewRequired !== false;
-  const userText = `${external ? `用单号 ${locator} ` : ''}${goal ? '只做设计。' : '修改 src/title.ts 提示文案，按特别简单处理。'}${reference ? reference + '。' : ''}目标文件 src/title.ts。${outputImage ? `输出流程图到 ${storyOutputImage} 并交 Story。` : ''}${none ? '不要写 Story，不上传。' : `${review ? '交付 Story 并独立审读。' : '交付 Story，无需独立审读。'}${archive ? `归档到同一单 ${locator}。` : '仅本地，不上传。'}`}${goal ? '按小型处理。明确排除真机。' : ''}`;
+  const userText = `${external ? `用单号 ${locator} ` : ''}${goal ? '只做设计。' : '修改 src/title.ts 提示文案，按特别简单处理。'}${reference ? reference + '。' : ''}目标文件 src/title.ts。${outputImage ? `输出流程图到 ${publicationOutputImage} 并交 Story。` : ''}${none ? '不要写 Story，不上传。' : `${review ? '交付 Story 并独立审读。' : '交付 Story，无需独立审读。'}${archive ? `归档到同一单 ${locator}。` : '仅本地，不上传。'}`}${goal ? '按小型处理。明确排除真机。' : ''}`;
   if (dsh) {
     process.env.DSH_HOME = path.join(root, store);
     const rows = [{ type: 'session', version: 4, id: 'session-fixture-originals', cwd: root, isSeeded: false, delegationDepth: 0 },
@@ -191,7 +216,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   fixturePlugin(root, !!external, !!dsh, !!outputImage);
   const sessionRef = path.join(root, nativeFile) + '#' + userId;
   const entry = { projectRoot: root, frameworkRoot, feature, sessionRef };
-  const prepared = await prepareDesignDeliverySource({ ...entry, designIntent: { user_id: userId, publication: none ? 'none' : archive ? 'archive' : 'local', ...(none || !review ? {} : { review_required: true }),
+  const prepared = await prepareDesignDeliverySource({ ...entry, designIntent: { user_id: userId, publication: none ? 'none' : archive ? 'archive' : 'local', ...(none ? { publication_quote: '不要写 Story' } : {}), ...(none || !review ? {} : { review_required: true }),
     ...(external ? { source: { locator } } : {}), ...(archive ? { archive_locator: locator } : {}), ...(goal ? { design_only: true } : {}) } });
   assert(prepared && !prepared.originGap, prepared?.originGap);
   const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, prepared.requestFile) };
@@ -242,7 +267,7 @@ export function nativeResult(plan: HeadlessInvokePlan, options: AgentInvokeOptio
   return { exitCode: 0, stdout, stderr: '', command: plan.label, completion_observed: true, readonly_enforced: options.readonlyInvocation === true, provider_session_id: sid };
 }
 
-function directModels(f: Fixture, author: (issued: SessionExecutionRequest, options: AgentInvokeOptions) => void | Promise<void>, reader: (issued: SessionExecutionRequest) => void | object) {
+function directModels(f: Fixture, author: (issued: SessionExecutionRequest, options: AgentInvokeOptions) => void | object | Promise<void>, reader: (issued: SessionExecutionRequest) => void | object) {
   const calls = { author: 0, reader: 0 };
   Object.assign(native, { invokeAgentHeadless: async (plan: HeadlessInvokePlan, _cwd: string, options: AgentInvokeOptions) => {
     const ref = JSON.parse(options.extraEnv?.MAISON_MANAGED_WRITE_REQUEST ?? '{}');
@@ -257,8 +282,8 @@ function directModels(f: Fixture, author: (issued: SessionExecutionRequest, opti
       return nativeResult(plan, options, 'originals-reader', review ?? { status: 'ready', findings: [] });
     }
     calls.author++;
-    await author(issued, options);
-    return nativeResult(plan, options, 'originals-author', { status: 'ready' });
+    const reply = await author(issued, options);
+    return nativeResult(plan, options, 'originals-author', reply ?? { status: 'ready' });
   } });
   return { calls, deliver: () => deliverDirectDesignPublication(f.request, f.argv) };
 }
@@ -273,7 +298,7 @@ function assertSigned(f: Fixture, issued: SessionExecutionRequest, ref: string) 
 
 function toolRead(f: Fixture, options: AgentInvokeOptions, input: string, output: string): Promise<Record<string, unknown>> {
   const child = spawn(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
-    '--story-tool', 'story-render', '--tool-input', JSON.stringify({ input: [input], output: [output] })], {
+    '--extension-tool', 'story-render', '--tool-input', JSON.stringify({ input: [input], output: [output] })], {
     cwd: f.root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, ...options.extraEnv, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') },
   });
@@ -330,7 +355,7 @@ export function runAll() {
       const controlled = directModels(f, async (issued, options) => {
         assertSigned(f, issued, namedImage);
         assert(!issued.write_boundary?.immutableInputPaths?.includes(nearbyImage));
-        const grant = issued.context.workInput?.material.storyTools!;
+        const grant = issued.context.workInput?.material.extensionTools!;
         assert(grant.read_paths.includes(namedImage));
         assert(!grant.read_paths.includes(nearbyImage));
         if (controlled.calls.author === 1) {
@@ -339,10 +364,10 @@ export function runAll() {
           assert.equal(allowed.status, 'success', JSON.stringify(allowed));
           assert.deepEqual(fs.readFileSync(path.join(f.root, copy)), fs.readFileSync(path.join(f.root, namedImage)));
           const outside = `${grant.scratch_dir}/outside.png`;
-          assert.equal((await toolRead(f, options, nearbyImage, outside)).reason, 'story_tool_not_authorized');
+          assert.equal((await toolRead(f, options, nearbyImage, outside)).reason, 'extension_tool_not_authorized');
           assert(!fs.existsSync(path.join(f.root, outside)));
           const originalBytes = fs.readFileSync(path.join(f.root, namedImage));
-          assert.equal((await toolRead(f, options, copy, namedImage)).reason, 'story_tool_not_authorized');
+          assert.equal((await toolRead(f, options, copy, namedImage)).reason, 'extension_tool_not_authorized');
           assert.deepEqual(fs.readFileSync(path.join(f.root, namedImage)), originalBytes);
         }
         write(f.root, f.document, `# Local Story\n[Reference](${link(f.document, namedImage)})\n`);
@@ -395,31 +420,32 @@ export function runAll() {
     { name: 'a named Story output PNG remains a delivery resource after generation without becoming an original reference', run: () => withFixture({ external: true, goal: true, outputImage: true, reference: '参考图：doc/req/a.png' }, async f => {
       writeCompactDesign(f.root, f.current());
       assert.equal(f.document, `doc/features/${feature}/AR/story.md`);
-      assert(!fs.existsSync(path.join(f.root, storyOutputImage)));
+      assert(!fs.existsSync(path.join(f.root, publicationOutputImage)));
       const bytes = png(170);
       const controlled = directModels(f, issued => {
         assertSigned(f, issued, namedImage);
-        assert(!issued.write_boundary?.immutableInputPaths?.includes(storyOutputImage));
-        assert(issued.write_boundary?.domains?.some(domain => domain.path === path.posix.dirname(storyOutputImage) && domain.match === 'prefix'));
-        write(f.root, storyOutputImage, bytes);
-        write(f.root, f.document, `# 流程图\n![本单流程图](${link(f.document, storyOutputImage)})\n[参考图](${link(f.document, namedImage)})\n`);
+        assert(!issued.write_boundary?.immutableInputPaths?.includes(publicationOutputImage));
+        assert(issued.write_boundary?.domains?.some(domain => domain.path === path.posix.dirname(publicationOutputImage) && domain.match === 'prefix'));
+        write(f.root, publicationOutputImage, bytes);
+        write(f.root, f.document, `# 流程图\n![本单流程图](${link(f.document, publicationOutputImage)})\n[参考图](${link(f.document, namedImage)})\n`);
+        return { status: 'ready', resources: [publicationOutputImage] };
       }, issued => {
         assertSigned(f, issued, namedImage);
-        assertSigned(f, issued, storyOutputImage);
-        assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === storyOutputImage && ref.sha256 === hash(bytes)));
-        return { status: 'ready', findings: [], observations: [signedFixturePixelObservation(f.root, issued, storyOutputImage, 170)] };
+        assertSigned(f, issued, publicationOutputImage);
+        assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === publicationOutputImage && ref.sha256 === hash(bytes)));
+        return { status: 'ready', findings: [], observations: [signedFixturePixelObservation(f.root, issued, publicationOutputImage, 170)] };
       });
       const first = await controlled.deliver();
       assert.equal(first.status, 'local', JSON.stringify(first));
       const stored = f.state();
       assert(stored.reference_images.some((ref: { path: string }) => ref.path === namedImage));
-      assert(!stored.reference_images.some((ref: { path: string }) => ref.path === storyOutputImage));
-      assert(stored.draft.resources.some((resource: { path: string; sha256: string }) => resource.path === storyOutputImage && resource.sha256 === hash(bytes)));
+      assert(!stored.reference_images.some((ref: { path: string }) => ref.path === publicationOutputImage));
+      assert(stored.draft.resources.some((resource: { path: string; sha256: string }) => resource.path === publicationOutputImage && resource.sha256 === hash(bytes)));
       assert(readPublicationCompletion(f.request).complete);
       assert.equal((await controlled.deliver()).status, 'local');
       assert.deepEqual(controlled.calls, { author: 1, reader: 1 });
       assert.deepEqual(f.state().draft, stored.draft);
-      assert.deepEqual(fs.readFileSync(path.join(f.root, storyOutputImage)), bytes);
+      assert.deepEqual(fs.readFileSync(path.join(f.root, publicationOutputImage)), bytes);
       assert(!fs.existsSync(f.ticket));
     }) },
     { name: 'direct local Word is a real read-only link, queries preserve the acquisition, and prepare-source re-fetches publication without replacing the formal engineering batch', run: () => withFixture({ external: true }, async f => {
@@ -577,20 +603,20 @@ export function runAll() {
       const originalComparison = readIndependentDesignComparison(f.root, manifest)!;
       assert(originalExpectation && originalComparison, JSON.stringify({ expectation: !!originalExpectation, comparison: !!originalComparison,
         next: next.phase ?? next.type, events: events().filter(event => event.phase).map(event => ({ type: event.type, phase: event.phase, detail: event.detail, status: event.status })) }));
-      const writeStory = (issued: SessionExecutionRequest) => {
+      const writePublication = (issued: SessionExecutionRequest) => {
         const original = f.sourceFile('enterprise.docx');
         assertSigned(f, issued, original);
         assertSigned(f, issued, namedImage);
         write(f.root, f.document, `# Story\n[Word](${link(f.document, original)})\n`);
       };
-      const readStory = (issued: SessionExecutionRequest) => {
+      const readPublication = (issued: SessionExecutionRequest) => {
         assertSigned(f, issued, f.sourceFile('enterprise.docx'));
         assertSigned(f, issued, namedImage);
         assert(issued.context.workInput?.material.imageInputs?.some(ref => ref.path === namedImage && ref.sha256 === hash(fs.readFileSync(path.join(f.root, namedImage)))));
       };
-      next = await submit(next, 'design-publication-author', { status: 'ready' }, writeStory);
+      next = await submit(next, 'design-publication-author', { status: 'ready' }, writePublication);
       next = await submit(next, 'design-publication-verifier', { status: 'waiting', findings: [{ kind: 'missing_evidence',
-        problem: '当前读取工具未能打开 Word 原件以核对成文结果。', evidence: [wordRef], close_condition: '独立读者能取得实际可读的 Word 原件并核稿。' }] }, readStory);
+        problem: '当前读取工具未能打开 Word 原件以核对成文结果。', evidence: [wordRef], close_condition: '独立读者能取得实际可读的 Word 原件并核稿。' }] }, readPublication);
       assert.notEqual((next.result as { status?: string })?.status, 'completed', JSON.stringify(next));
       assert(!projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest }).complete);
       assert(f.state().draft, 'author submitted a real draft before the reader evidence wait');
@@ -608,8 +634,8 @@ export function runAll() {
       assert.equal(f.current().externalSource?.materialization, originalSource.materialization);
       assert.deepEqual(independentRequestSources(f.root, manifest), sources);
       assert.deepEqual(fs.readFileSync(componentBlueprintPath(f.root, feature)), blueprint);
-      next = await submit(next, 'design-publication-author', { status: 'ready' }, writeStory);
-      next = await submit(next, 'design-publication-verifier', { status: 'ready', findings: [] }, readStory);
+      next = await submit(next, 'design-publication-author', { status: 'ready' }, writePublication);
+      next = await submit(next, 'design-publication-verifier', { status: 'ready', findings: [] }, readPublication);
       assert.equal((next.result as { status?: string }).status, 'completed', JSON.stringify(next));
       assert(projectInitialDesignDelivery({ projectRoot: f.root, frameworkRoot, manifest }).complete);
       assert.equal(readIndependentRequestExpectations(f.root, manifest)?.invokeId, originalExpectation.invokeId);

@@ -6,7 +6,7 @@ import * as YAML from 'yaml';
 import { adapterModelBinding, assertModelReplay, freezeModelPin, independentVerifierSelection } from '../../scripts/utils/adapter-model';
 import { defaultHeadlessInvokePlan, invokeAgentHeadless, withNativeReadonlyPlan } from '../../scripts/utils/agent-invoke';
 import type { AdapterModelPin } from '../../scripts/utils/goal-manifest';
-import { storyReviewCapability } from '../../scripts/utils/story-review-access';
+import { publicationReviewCapability } from '../../scripts/utils/publication-review-access';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
 const FRAMEWORK_ROOT = path.resolve(__dirname, '../../..');
@@ -371,7 +371,7 @@ cases.push({
       native.layers(profile, home);
       const selected = independentVerifierSelection(native.root, { adapter: 'claude' });
       assert.equal(selected.pin!.route_identity, native.freeze().route_identity);
-      assert.equal(storyReviewCapability('deepseek-harness', adapterModelBinding(selected.pin)), expected);
+      assert.equal(publicationReviewCapability('deepseek-harness', adapterModelBinding(selected.pin)), expected);
     }
   }),
 });

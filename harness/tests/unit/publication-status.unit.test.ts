@@ -66,7 +66,7 @@ function statusCli(f: Fixture) {
     'utils/direct-design-publication.ts': ['deliverDirectDesignPublication'],
     'utils/extension-lifecycle.ts': ['prepareExtensionPlugins', 'withExtensionWrite'],
     'utils/blueprint-review-materialization.ts': ['materializeBlueprintReview'],
-    'utils/story-local-tool.ts': ['runStoryToolCli'],
+    'utils/extension-local-tool.ts': ['runExtensionToolCli'],
     'goal-mode-entry.ts': ['runGoalModeSessionStep', 'prepareGoalModeRun'],
     'goal-phase-runtime.ts': ['GoalPhaseRuntime.run'],
   };

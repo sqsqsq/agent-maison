@@ -73,6 +73,15 @@ export const PROJECT_ENTRY_AT = 'project.entry@1';
 export const FEATURE_AUTHOR_AT = 'feature.before_phase_work@1';
 export const DESIGN_PREPARATION_AT = 'component-design.before_discovery@1';
 
+/** 一处来源的知识清单。条目原件可作依据，清单本身只作导航。 */
+export interface ExtensionVerifierKnowledgeIndex {
+  path: string;
+  status: 'ready' | 'absent' | 'broken';
+  sha256?: string;
+  reason?: string;
+  entries: ReadonlyArray<{ path: string; sha256?: string; reason?: string }>;
+}
+
 export interface ExtensionVerifierKnowledgeBinding {
   ability: string;
   version: string;
@@ -86,6 +95,7 @@ export interface ExtensionVerifierKnowledgeBinding {
   resource_sha256?: string;
   summary?: string;
   reason?: string;
+  indexes?: readonly ExtensionVerifierKnowledgeIndex[];
 }
 
 export interface ExtensionVerifierKnowledge {
@@ -126,6 +136,16 @@ export function readSignedExtensionVerifierKnowledge(segments: readonly unknown[
 export function validExtensionVerifierKnowledge(value: unknown): value is ExtensionVerifierKnowledge {
   const row = knowledgeRecord(value);
   const optString = (field: unknown) => field === undefined || typeof field === 'string';
+  const optSha = (field: unknown) => field === undefined || typeof field === 'string' && /^[a-f0-9]{64}$/.test(field);
+  const validIndex = (raw: unknown) => {
+    const index = knowledgeRecord(raw);
+    return !!index && typeof index.path === 'string' && ['ready', 'absent', 'broken'].includes(String(index.status))
+      && optSha(index.sha256) && (index.status === 'ready') === (index.sha256 !== undefined) && optString(index.reason)
+      && Array.isArray(index.entries) && index.entries.every(item => {
+        const entry = knowledgeRecord(item);
+        return !!entry && typeof entry.path === 'string' && optSha(entry.sha256) && optString(entry.reason);
+      });
+  };
   return !!row && ['absent', 'usable', 'unreadable'].includes(String(row.host_status))
     && optString(row.host_manifest) && Array.isArray(row.phases) && row.phases.every(phase => typeof phase === 'string')
     && Array.isArray(row.bindings) && row.bindings.every(raw => {
@@ -133,18 +153,34 @@ export function validExtensionVerifierKnowledge(value: unknown): value is Extens
       return !!binding && [binding.ability, binding.version, binding.id, binding.at].every(field => typeof field === 'string' && field.length > 0)
         && typeof binding.selected === 'boolean' && typeof binding.enabled === 'boolean'
         && [binding.plugin_manifest, binding.phase, binding.summary, binding.reason, binding.path].every(optString)
+        && (binding.indexes === undefined || Array.isArray(binding.indexes) && binding.indexes.every(validIndex))
         && (binding.enabled ? binding.selected && typeof binding.path === 'string' && typeof binding.resource_sha256 === 'string'
           && /^[a-f0-9]{64}$/.test(binding.resource_sha256) : binding.resource_sha256 === undefined);
     });
 }
 
+/** rules 是可正式引用的已签原件，indexes 只供查找。 */
+export function extensionVerifierKnowledgeOriginals(knowledge: ExtensionVerifierKnowledge): Record<'rules' | 'indexes', Map<string, string>> {
+  const rules = new Map<string, string>();
+  const indexes = new Map<string, string>();
+  for (const binding of knowledge.bindings) if (binding.selected) {
+    if (binding.enabled && binding.path && binding.resource_sha256) rules.set(binding.path, binding.resource_sha256);
+    for (const index of binding.indexes ?? []) {
+      if (index.sha256) indexes.set(index.path, index.sha256);
+      for (const entry of index.entries) if (entry.sha256) rules.set(entry.path, entry.sha256);
+    }
+  }
+  return { rules, indexes };
+}
+
 export function extensionVerifierKnowledgeFiles(knowledge: ExtensionVerifierKnowledge): string[] {
-  return [...new Set(knowledge.bindings.flatMap(binding => binding.enabled && binding.selected && binding.path && binding.resource_sha256
-    ? [binding.path] : []))].sort();
+  const { rules, indexes } = extensionVerifierKnowledgeOriginals(knowledge);
+  return [...new Set([...rules.keys(), ...indexes.keys()])].sort();
 }
 
 export function renderExtensionVerifierKnowledge(knowledge: ExtensionVerifierKnowledge): string {
-  return ['当前宿主共同查阅的工程知识（只读）。按原始要求及实际设计/候选独立判断哪些知识适用。打开相关可读原件并核实际差距；启用、定位或摘要不证明已读或新增用户承诺。',
+  return ['当前宿主共同查阅的工程知识（只读）。按原始要求及实际设计/候选独立判断哪些知识适用。打开相关可读原件并核实际差距；启用、定位或摘要不证明已读或新增用户承诺。'
+    + 'indexes 是各来源的知识清单，按需打开其中条目，依据引用条目原件，清单只供查找。不同来源的同号条目按原件路径区分。broken 或带 reason 的项是待补缺口，不等于没有知识。',
     JSON.stringify(knowledge, null, 2)].join('\n');
 }
 
@@ -186,6 +222,9 @@ export function renderExtensionKnowledgeRoutes(bundle: ExtensionBundle, root: st
     const label = file.replace(/[\[\]|]/g, char => '\\' + char);
     lines.push(`| ${row.ability} | [${label}](<${file.replace(/>/g, '%3E')}>) | ${row.summary?.replace(/\|/g, '\\|').replace(/\s+/g, ' ') ?? '—'} |`);
   }
+  // 入口页是静态的，条目启停以清单当时内容为准，这里只给位置。
+  const indexes = rows.flatMap(row => row.indexes?.map(index => `\`${relative(root, path.join(row.rootDir, index.path))}\``) ?? []);
+  if (indexes.length) lines.push('', `知识清单（按其中启用的条目查原件，尚未建立的可缺）：${indexes.join('、')}`);
   return lines.join('\n');
 }
 

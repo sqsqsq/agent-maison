@@ -116,7 +116,22 @@ export function designDeliveryNextStep(input: {
     && selected && !selected.some(phase => phase === 'coding')) return null;
   const publication = input.externalRequest && !input.externalRequest.originGap ? describeDesignPublication({ projectRoot, frameworkRoot,
     blueprintId: feature, requestFile: path.relative(projectRoot, input.externalRequest.requestFile) }) : undefined;
+  const publicationStep = publication && (publication.mode !== 'none' || publication.reason) && publication.command ? [{ command: publication.command }] : [];
   const managedPublication = !!intake?.control.transport && (!!input.externalRequest?.externalSource || !!publication && (publication.mode !== 'none' || !!publication.reason));
+  if (publication?.publication_only) return {
+    type: 'direct_change' as const, feature, reason: '本次只核收现有成果，不发起设计、施工或 Goal。',
+    materials: { requirement: intake?.user.text, session_ref: intake?.session_ref,
+      request_file: path.relative(projectRoot, input.externalRequest!.requestFile).replace(/\\/g, '/'), source_refs: input.externalRequest!.sourceRefs },
+    publication, next: '按原字节核收现有成果。有差距时如实报告，取得用户同意后才修改。', steps: publicationStep,
+  };
+  // 只看初稿不发起设计或施工；已在办的原 Goal 由它自己停在初稿。
+  if (publication?.preview_only && !managed && !intake?.control.exempt) return {
+    type: 'direct_change' as const, feature, reason: '用户本次只看初稿。交出初稿后停下，不发起设计、施工、归档或独立审读。',
+    materials: { requirement: intake?.user.text, session_ref: intake?.session_ref,
+      request_file: path.relative(projectRoot, input.externalRequest!.requestFile).replace(/\\/g, '/'), source_refs: input.externalRequest!.sourceRefs },
+    publication, next: '写出初稿并交给用户，说明依据的版本、未审和待补的内容。需要正式稿或施工时，由用户在原请求中明确说明。',
+    steps: publicationStep,
+  };
   if (intake?.control.exempt || !input.verificationOnly && !managed && !designOnly && !managedPublication && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
@@ -124,13 +139,15 @@ export function designDeliveryNextStep(input: {
       request_file: path.relative(projectRoot, input.externalRequest.requestFile).replace(/\\/g, '/'), source_refs: input.externalRequest.sourceRefs } : {}) },
     ...(publication ? { publication } : {}),
     next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : publication?.construction_waits_for_approval
-      ? '原用户要求批准后施工。先沿原请求取得真实批准，重新核对前门后再实施。'
-      : (publication?.construction_command ? '先执行本单前置归档，只有真实读回放行后才能施工。' : '')
+      ? (publicationStep.length && !publication.publication_waits_for_approval ? '先完成本单当前可交的正式稿，交稿不等于施工许可。' : '')
+        + '原用户要求批准后施工。先沿原请求取得真实批准，重新核对前门后再实施。'
+      : (!publication?.construction_command ? '' : publication.archive_before_construction ? '先执行本单前置归档，取得有效读回后才能施工。' : '先交本单正式稿，再施工。')
         + '同一作者继续本请求。先核实不可逆存量变换与真实授权，再执行相应动作；修改后调用现有compile，执行实际影响适用的review、UT、testing及架构检查。',
-    steps: intake.control.exempt ? [] : publication?.construction_waits_for_approval ? [{ action: '原用户要求批准后施工，先沿原请求取得批准。' }] : [
+    steps: intake.control.exempt ? [] : publication?.construction_waits_for_approval ? [
+      ...(publication.publication_waits_for_approval ? [] : publicationStep), { action: '原用户要求批准后施工，先沿原请求取得批准。' }] : [
       ...(publication?.construction_command ? [{ command: publication.construction_command }] : []),
       { command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` },
-      ...(publication && (publication.mode !== 'none' || publication.reason) && publication.command ? [{ command: publication.command }] : []),
+      ...publicationStep,
     ],
   };
 

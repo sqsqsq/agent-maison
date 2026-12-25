@@ -125,7 +125,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
     if (intake.policy.blueprint === 'compact') return `npm run check -- ${project} --phase ${family} ${requestFile ? origin : '--request-file <原 component-design request_file>'} --prepare-request`;
     return `npm run check:${family} -- ${project} ${origin}`;
   }) : [];
-  fs.writeFileSync(reportPath, JSON.stringify({ ...result, architecture_analyzed: architectureAnalyzed,
+  fs.writeFileSync(reportPath, JSON.stringify({ ...result, timestamp: new Date().toISOString(), architecture_analyzed: architectureAnalyzed,
     ...(intake ? { intake_context: intake, content_impact: contentImpact } : {}),
     ...(requestFile ? { request_file: requestFile, baseline: design!.baseline, targets: files, content_fingerprint: contentFingerprint } : {}),
     ...(executionInputs ? { execution_inputs: executionInputs, gate_fingerprint: computeGateFingerprint(frameworkRoot, 'coding') } : {}),

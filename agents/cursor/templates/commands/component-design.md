@@ -1,5 +1,5 @@
 ---
-description: 创建或继续部件设计（component-design / Story Design）
+description: 创建或继续部件设计（component-design）
 argument-hint: <blueprint-id>
 ---
 

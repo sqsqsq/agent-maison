@@ -2,13 +2,14 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256, waiting } from './simulator.mjs';
-import { coverageResult, isHash, numberedSourceItems, readActualFile, readRule, readSignedFile, ruleFile, validIds } from './check-acceptance-coverage.mjs';
+import { coverageResult, numberedSourceItems, readRule, ruleFile, validIds } from './check-acceptance-coverage.mjs';
+import { isHash, readActualFile, readSignedFile } from './story-content.mjs';
 
 const scopeUnresolved = () => waiting('demo_validation_scope_unresolved', '请核对原请求当前正式适用编号，或提供当前完整的适用原件和范围依据后继续本单。');
 const inputUnavailable = () => waiting('demo_validation_input_unavailable', '请核对本次签发的实际正文、规则、检查实现及必要原件摘要后续办。');
 
 function signedRule(root, identities) {
-  const files = [ruleFile, new URL('./check-acceptance-coverage.mjs', import.meta.url), new URL('./simulator.mjs', import.meta.url)];
+  const files = [ruleFile, ...['check-acceptance-coverage.mjs', 'story-content.mjs', 'simulator.mjs'].map(name => new URL(name, import.meta.url))];
   if (!Array.isArray(identities)) throw new Error('缺正式校验依赖');
   const rows = files.map(file => {
     const relativePath = path.relative(root, fileURLToPath(file)).replace(/\\/g, '/');
@@ -37,7 +38,7 @@ function sourceScope(root, input, rule) {
 export default function validateStory(input) {
   try {
     if (input.plugin_id !== 'design-story-example' || !isHash(input.scope_sha256) || !isHash(input.basis?.sha256)
-      || !['trivial', 'compact', 'full'].includes(input.basis.kind) || !validIds(input.acceptance?.ids) || !input.request_file) return inputUnavailable();
+      || !['trivial', 'compact', 'full', 'sources'].includes(input.basis.kind) || !validIds(input.acceptance?.ids) || !input.request_file) return inputUnavailable();
     const root = realpathSync(input.project_root);
     const signed = signedRule(root, input.validation_inputs);
     const document = readSignedFile(root, input.document);

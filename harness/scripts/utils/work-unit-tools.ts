@@ -64,7 +64,7 @@ interface Input {
   compileForTesting?: boolean;
   explicitSelection?: boolean;
   allowObservation?: boolean;
-  /** The current Story finding disputes this earlier observation, so only the exact resumed execution is reusable. */
+  /** The current outcome-side finding disputes this earlier observation, so only the exact resumed execution is reusable. */
   freshObservation?: boolean;
   deadline?: string;
   signal?: AbortSignal;

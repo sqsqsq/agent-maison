@@ -1,7 +1,7 @@
 ---
 
 name: component-design
-description: Create or continue component design using the unified request envelope. Trivial changes keep their direct path and any Story obligation. Small requests use a compact form of the same blueprint and its review document; medium/complex handoff retains admitted design and applicable CU readiness. Complete only the requested work; never enter the P2 selector, Goal Mode or P3 closure.
+description: Create or continue component design using the unified request envelope. Trivial changes keep their direct path and any accompanying deliverable the request or an enabled plugin rule requires. Small requests use a compact form of the same blueprint and its review document; medium/complex handoff retains admitted design and applicable CU readiness. Complete only the requested work; never enter the P2 selector, Goal Mode or P3 closure.
 ---
 
 # Component design（创建或继续部件设计）
@@ -9,7 +9,7 @@ description: Create or continue component design using the unified request envel
 > **用户确认 UX**：[user-confirmation-ux.md](../../reference/user-confirmation-ux.md) · `design.formality_routing` / `spec.terminology`（术语消歧确认） **P3 设计输入与职责边界**：见 [蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md)，只完成请求指定的设计工作，不自动进入施工。
 > 统一前门先复用已有依据。仅在未解决的语义缺口影响设计或交付时沿适用确认点处理，分类格式缺口可继续。其余步骤沿用所调 Skill 的确认点。
 
-**需要部件设计的请求统一经过这里，外框先按统一前门确定。** 组织侧把这个活动称为 **Story Design**；Maison 侧唯一 canonical 设计产物是**部件演进蓝图**（Component Evolution Blueprint）。
+**需要部件设计的请求统一经过这里，外框先按统一前门确定。** 唯一 canonical 设计产物是**部件演进蓝图**（Component Evolution Blueprint）。
 
 本 Skill 只编排 P1 蓝图内部工作流与 P2 设计准备段，自身不直接写 canonical CU、不启动 Goal Mode。
 
@@ -19,7 +19,7 @@ description: Create or continue component design using the unified request envel
 
 ## 触发条件
 
-- “新需求 / 要改这个功能 / 这个 Story 怎么做 / 建部件设计 / Story Design / 继续设计 / 查看或质询蓝图 / 调和蓝图”
+- “新需求 / 要改这个功能 / 这个需求怎么做 / 建部件设计 / 继续设计 / 查看或质询蓝图 / 调和蓝图”
 - `/component-design <blueprint-id>`
 
 ## 先读请求与已有产物
@@ -29,7 +29,7 @@ description: Create or continue component design using the unified request envel
 - 新建需要设计的需求：先消费下方统一前门；短设计沿原请求完成，获准完整交付且需要完整设计时，沿原蓝图准入、首次 CU 分解与 readiness。
 - 已有草稿未 admitted：继续未完成的来源、设计和检查；用户只要求局部操作时到此结束。
 - 查看、解释、检查或评审：读取当前设计，复用 P1 质询与既有 publication/feedback 接缝。**只读请求不修改 canonical 设计**，发现问题先报告；不得因已有蓝图就自动执行调和。
-- 仅查询业务 Story 是否仍是独立审读过的版本或当前交付状态：持有本单 `request_file` 时，在 `framework/harness` 执行 `npm run --silent check:component-blueprint -- --project-root "<宿主绝对路径>" --request-file "<项目相对原请求路径>" --publication-status --json`。按 `publication.review.current` 及 `review.required` 回答独审适用性，整体完成度另读 `publication.complete`。不执行准备、交付或 Goal 续跑，不受理新的问话为本单更正。[只读查询入口](../../../docs/operations/project-entry.md#story-同版状态只读查询)
+- 仅查询附带成果是否还是审过的那一版，或交付到哪一步：持有本单 `request_file` 时，在 `framework/harness` 执行 `npm run --silent check:component-blueprint -- --project-root "<宿主绝对路径>" --request-file "<项目相对原请求路径>" --publication-status --json`。按 `publication.review.current` 和 `review.required` 回答审读是否仍适用，附带成果的义务是否完成另看 `publication.complete`。不执行准备、交付或 Goal 续跑，也不把这次问话当作本单更正。[只读查询入口](../../../docs/operations/project-entry.md#附带成果只读查询)
 - 仅刷新评审稿：按蓝图及有效 CU 用 `check:component-blueprint --write-review --json` 重建成稿并实际打开。图题沿图 `label` 润色，真实变化返回负责的原字段并按原流程修订核验。
 - 仅重入、查看或重跑 checker **不增加 revision**。新事实、被接受的权威裁决或冲突解决才按 P1 调和规则形成正式修订；意见、建议与未接受反馈不自动升 revision。下游由各自权责重新派生。
 - 用户要求完成设计交接且蓝图已 admitted：0 CU 从第 3 步首次分解；已有 CU 复用并在第 4 步
@@ -42,13 +42,13 @@ description: Create or continue component design using the unified request envel
 
 完整规则与判例只在 [project-entry.md](../../../docs/operations/project-entry.md)。所有产品修改先核原始请求、已确认范围、已有预期/设计及实际源码，在首次选路、设计写入或产品写入前，把七项值、具体理由和可读路径发在正常可见助手文本。起步需要完整设计时，先取得 admitted 设计与真实 CU 准入再施工。未知须说明所缺依据，获准完整开发时沿原入口继续设计准备。只有影响正确交付、查证后仍无法解决的业务决定才沿原确认点求解。
 
-- **原请求入口**。前门主 Agent 根据真实用户原话指认单据和稿件原意。直接用 `check:component-blueprint --prepare-source --session-ref <原生用户来源> --design-intent <JSON> --json`，受管新开入口使用同样的证据，字段和实例见 [统一入口](../../../docs/operations/project-entry.md)。未提稿件为 `unspecified`，明确拒绝稿件才是 `none`，明确要稿为 `local`，获准同单归档为 `archive`。用户只说不上传时仍可按项目规则成文。用户正文可直接写出单号，也可用成对的行内引号或反引号只包住单号。整句引文、包含单号的行内代码命令、代码块和块引用都不能作为取材依据。归档另须有未引用的“归档”或“送审”。读取 `source_refs` 和 `material_sources`，在同一原生对话公开七项、理由和本批实际文件出处，再继续同一个 request 或 Goal。根据本单已核来源、实际规模和宿主选择准备适用的企业规则决定。规则启用的普通本地请求也消费该决定，即使没有 `design_intent`。
-- **设计终点与施工待批**。普通“做设计”沿原交付终点，原话明确“只做设计”“不要实现”等止步限制才提交 `design_only: true`。只有用户明确要求未经批准不能开工，才提交 `construction_waits_for_approval: true`。归档待批只暂停归档，独立且已获授权的施工沿原请求继续。同单用户明确批准施工时提交 `construction_waits_for_approval: false`，省略该字段沿用原值。提交更正时外层 `--session-ref` 可省略或仍传原请求引用，更正引用放在 `--design-intent` JSON 的 `session_ref`。
-- **本单需要 Story**。消费协调器准备的本单决定，核对写作提供方、正文位置及缺失项。仅实际需要归档时检查回传绑定。特别简单的直接修改保留原档位，按前门返回的 `publication.output_root`、`publication.document` 和 `steps` 执行。有施工前归档依赖时执行 `publication.construction_command`，即普通交付命令附 `--publication-before-construction`，获得实际读回 `archived` 或有效的 `released` 后继续获准工程动作。用户要求施工待批时按前门先取得真实批准。适用工程检查完成后、本单答复前执行普通 `publication.command` 收尾。短蓝图正式绑定或完整设计准入后可用同一普通命令 `npm run check:component-blueprint -- --project-root <宿主根> --blueprint <本单ID> --request-file <原请求路径> --deliver-publication --json`（在 `framework/harness` 执行），受管 Goal 沿原工作循环协调。只交本地稿不需要回传绑定。用户之后批准、更正或撤回时先回原请求入口用同单的较新真实原话更新原意及有效授权，再续办原交付命令或原 Goal。[前台调用](../../../docs/operations/project-entry.md#前台调用取材与归档)
-- **本单需要图形等配套资源**。专用业务稿作者按本次签发的正文和专业资源写域工作；已签专业工具按需使用，受管 DSH 通过 `story_tool(binding_id, input, output)` 调用，并查看本次实际图像或可靠查看件，必要时修正确切编辑源后重新生成。作者交回 `ready` 时注明实际正文、资源、图源与查看关系，协调器按宿主采用的 `write_paths` 和实际实物核正式交付集合。工具成功、正文存在或作者漏列资源都不能代替必要实物核对。原请求的工程义务继续从原有依据读，只有明确授权的归档子集外写。[专业资源和工具](../../../docs/operations/component-design-host-adaptation.md#73-含图等专业资源的本地交付)
-- **本单成文原件**。使用原请求真实指认的适用参考图和已核 `publication_sources`，按本次签发的实际路径只读查阅；普通来源链接不授予写权或外传权。仅供成文的原件缺失或换版时按当前稿件及有效来源核对，直接办理沿原 `--prepare-source --request-file <原请求路径>` 恢复外部取材，仍在办理的 Goal 沿原入口接续。已完成历史 Goal 的交付事实保留，需要重新交付时按新需求办理。项目只为成文提供的 Word 等文件不进入无关工程独立文本预期。仍属工程参考的真实来源按原工程职责核验。[成文原件与续接](../../../docs/operations/component-design-host-adaptation.md#成文原件的指定与续办)
-- **本单收件与正式专业校验**。实际 ready 后由协调器核末版正文、资源、引用、必要编辑关系和写域。收件发现可修稿件问题时保留实物并交回原作者，修后按当前实物重新收件。宿主已显式采用同包 `story.validate@1` 时，由协调器对当前有效稿执行正式专业检查，作者按需自查；实际专业反例同样回原作者。脚本异常、超时、缺材料或无效回报沿实际条件继续，不伪造稿件错误或通过。对正式规则、设计或工程有证据的异议按原权责交回。需要独立审读时，机器检查通过不关闭未解决的独立意见。[收件和末版检查](../../../docs/operations/component-design-host-adaptation.md#75-首稿收件与正式专业终稿校验)
-- **本单需整稿独审或有未了问题**。真实用户要求或已采用规则的 `review_required` 生效时，业务稿及必要资源就绪后由独立只读角色审当前整稿，覆盖原始依据、业务含义和必要实际图像。适用结论通过后才签收或首次外写。稿件作者可以保留写作中断的半稿，交回无法自行解决的实际问题。独立反例默认交原稿作者处理；真正涉及工程或正式设计的责任问题由原请求有权方处理。直接无 Goal 收到 `needs_owner` 时，主 Agent 完整消费 `findings`、反馈 ID 和原请求，按实际原件调查、修正或有据解释，再以 `--publication-response` 续原交付命令。纯缺证的 `waiting` 先取得必要证据；已经受管时沿原 Goal 续接，由原工作循环运输意见、处理事实和复核，不并发另派。[原请求续办](../../../docs/operations/project-entry.md#story-问题交回与续办)
+- **原请求入口**。前门主 Agent 根据真实用户原话指认外部材料，以及用户要不要附带成果。附带成果是已装插件定义的一份可选文件及其资源，没有插件时跳过。直接用 `check:component-blueprint --prepare-source --session-ref <原生用户来源> --design-intent <JSON> --json`，受管新开入口使用同样的证据，字段和实例见 [统一入口](../../../docs/operations/project-entry.md)。没有提到为 `unspecified`，明确拒绝才是 `none`（`publication_quote` 填这句原话），明确要本地成果为 `local`，获准同单归档为 `archive`。用户只说不上传时，仍按已启用的规则交本地成果。外部编号须在用户正文里直接写出，或用成对的行内引号或反引号只包住编号；整句引文、命令、代码块和块引用不能作为依据，外写也必须有未引用的明确原话。读取 `source_refs` 和 `material_sources`，在同一原生对话公开七项、理由和本批实际文件出处，再继续同一个 request 或 Goal。已启用规则的普通本地请求也先判断一次，即使没有 `design_intent`。
+- **停在哪里**。普通“做设计”沿原交付终点，原话明确“只做设计”“不要实现”等止步限制才提交 `design_only: true`。只看初稿用 `preview_only: true`。用户要求核收自己写好的成果用 `receive_only: true`，只核对不改写，也不发起设计或施工；只说归档不算，[办理方法](../../../docs/operations/project-entry.md#核收现有成果)。只有用户明确要求未经批准不能开工，才提交 `construction_waits_for_approval: true`；批准后提交 `false`，省略时沿用原值。先交正式稿、先归档再开工、写稿也待批分别用 `publication_before_construction`、`archive_before_construction`、`publication_waits_for_approval`，互不推导。施工待批时，依据齐全的附带成果先完成检查、审读并交给用户，写清版本、位置、待批范围和解除条件，此时不改代码、不外写，整单不算完成。认可稿件不等于批准施工，除非用户事先约定“确认这版就开发”。写稿本身也待批时不写。提交更正时外层 `--session-ref` 可省略或仍传原请求引用，更正引用放在 `--design-intent` JSON 的 `session_ref`。同一会话只办这一单时，“确认这版”这类短答不必重抄编号，JSON 不带 `source`；授权归档或改换外部对象仍要写明编号。各种请求的停止点见[本单附带成果决定](../../../docs/operations/project-entry.md#本单附带成果决定)。
+- **本单需要附带成果**。按前门返回的 `publication.output_root`、`publication.document` 和 `steps` 执行，核对写作插件和缺失项，只有获准外写时才检查外写绑定。特别简单的直接修改保留原档位，不补建蓝图。依据齐全后运行 `npm run check:component-blueprint -- --project-root <宿主根> --blueprint <本单ID> --request-file <原请求路径> --deliver-publication --json`（在 `framework/harness` 执行）。用户明确要求先归档再施工时，先运行 `publication.construction_command`，取得有效读回（`archived`）并且施工已获准后再开工；没有这样要求时，外写不挡施工。工程改完并检查后，用普通 `publication.command` 核对最终成果。已有 Goal 时由原 Goal 协调。用户之后批准、更正或撤回时，先用同单较新的真实原话更新原请求，再续办。[直接办理](../../../docs/operations/project-entry.md#直接办理取材与附带成果)
+- **成果带有资源**。作者只在本次签发的主文件和资源范围内工作，可以调用已启用的专业工具；受管 DSH 使用 `extension_tool(binding_id, input, output)`。生成后要打开实际结果核对，需要时修改制作源再生成。交回 `ready` 时列出主文件、正式资源、编辑源和查看件，协调器按宿主采用的 `write_paths` 和实际文件核对。工具成功或文件存在都不能代替核对，没有获准的文件不外写。[带资源的成果](../../../docs/operations/component-design-host-adaptation.md#74-带资源的成果)
+- **成果的依据**。只读查阅用户点名的参考文件和已核 `publication_sources`。引用原件不带来写权或外传权，只供附带成果使用的原件也不进入工程预期。原件缺失或换版时，直接办理沿 `--prepare-source --request-file <原请求路径>` 恢复，已有 Goal 沿原入口接续。已完成的历史 Goal 保留当时事实，需要新版本时按新需求办理。[依据的指定与续办](../../../docs/operations/component-design-host-adaptation.md#成果依据的指定与续办)
+- **收件与正式检查**。作者交回后，协调器核对主文件、资源、引用、编辑源和写入范围。能改的问题一次交回原作者，保留现有文件。宿主启用了正式检查时，由协调器检查最终稿，作者自查不能代替。脚本异常、超时、缺材料或无效结果按故障处理，不算合格，也不算成果有错。作者对规则、设计或工程有据异议时，交有权处理的人。检查通过不关闭独立读者提出的问题。[正式检查](../../../docs/operations/component-design-host-adaptation.md#75-正式检查)
+- **独立审读和未解决的问题**。用户要求或规则返回 `review_required` 时，由没有参与写作的只读角色审当前这一版，通过后才签收或首次外写。稿件问题交原作者；涉及设计或工程时交原请求的有权方，需要改代码而施工还没批准时留到批准后。作者自己解决不了的，可以保留半稿并说明问题。直接无 Goal 收到 `needs_owner` 时，主 Agent 读取全部 `findings` 和反馈 ID，按原件调查、修正或解释，再用 `--publication-response` 续原交付命令。只缺证据的 `waiting` 先补证，不重写稿件。已有 Goal 时由原工作循环传递意见和复核，不并发另派。[问题交回与续办](../../../docs/operations/project-entry.md#附带成果问题交回与续办)
 
 用户明确升/降档、豁免或验证限制优先，须核真实 user 原文与请求关联；保留真实失败、授权及硬预算。无用户固定选择仅凭新依据双向调整，不能改说法或删除 FAIL 降档。特别简单无新增设计文件/CU，转直接 compile/架构及适用 request 能力，本 Skill 不强建蓝图。**小型写改动点、可检验验收、已知文件与必要局部选择，保留原身份及来源。同一 renderer 由蓝图生成八章。小型和中型单结果由原作者继续同一请求。** 首次授权设计准备与同一 check/request 的核源、inline 稳定原文底稿、只读不落盘边界见 [蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md#小型请求的首次准备与消费)；首次已有 check 用 `--session-ref` 准备真实 component-design request，只有授权机器来源写入才加 `--prepare-source`，后续 `--request-file` 默认只读重验；短结构通过不冒充完整 admitted。
 
@@ -66,8 +66,8 @@ description: Create or continue component design using the unified request envel
 
 ### 1. 需求源物化（seam：requirement-source-materialization，宿主 → Maison）
 
-宿主适配器按前门提供的不透明单据定位取材，脱敏后落盘至本请求的项目目录。Maison 核可解析的 `source_ref`、原始字节 `source_sha256`、`provenance` 与 `authority`。
-保留上游 `unspecified`，原用户明确要求据此单做设计即确认用途。沿第 0 步取材，用下列命令单独验证已物化的清单。
+宿主适配器按前门提供的外部编号取材，脱敏后落盘至本请求的项目目录。Maison 核可解析的 `source_ref`、原始字节 `source_sha256`、`provenance` 与 `authority`。
+保留上游 `unspecified`，原用户明确要求据此做设计即确认用途。沿第 0 步取材，用下列命令单独验证已物化的清单。
 
 ```bash
 cd framework/harness
@@ -134,7 +134,7 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 
 生成、刷新或检查文档时，按 [P1 工作流第 5 节](../../reference/app-component-blueprint-workflow.md#5-写作检查与本地交付) 核八章阅读、图、分支终态和恢复表。首次质询先从用户来源确定动作、对象和可观察结果，再用这些预期对照八章正文。返修先核源，再核受影响正文、图及消费者。机器检查与文档生成分别报告，明示业务行为的更改按原授权边界处理。最后链接当前文档并列仍待处理的设计缺口。
 
-- **publication（Maison → 宿主，按本单要求）**：完整设计的人读评审投影 `derived_from` 绑定当前准入蓝图与有效 CU，使用 `--projection <path>` 核验证据。需要 Story 时，受限作者按本单规模读真实依据，微型使用原请求的已核原话、改动对象和可观察预期，短设计使用已绑定 YAML 与验收，完整设计使用 YAML 与整份同版评审稿。业务文稿及其资源不建立新的工程承诺。回传仅在协调器核本单明确授权后发生，分别报告本地稿及正式资源、实际归档正文和应传附件读回与各自未完成项。[宿主交付协议](../../../docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
+- **publication（Maison → 宿主，按本单要求）**：完整设计的人读评审投影 `derived_from` 绑定当前准入蓝图与有效 CU，使用 `--projection <path>` 核验证据。需要附带成果时，受限作者按本单规模读取依据：微型用已核原话、改动对象和可观察预期，短设计用已绑定 YAML 与验收，完整设计用 YAML 与同版评审稿。附带成果不建立新的工程承诺。外写仅在协调器核对本单明确授权后发生，本地成果、远端正文和每个附件的读回分别报告。[宿主交付协议](../../../docs/operations/component-design-host-adaptation.md#7-附带成果类扩展的职责映射)
 - **feedback（宿主 → Maison，optional）**：结构化评审反馈必须区分**意见 / 事实补充 / 建议 / 授权裁决**四类。只有同时具备 `authority`、`source_revision` 与明确 `decision` 语义的 `authoritative_ruling` 才能进入 `decided_with_authority`。**校验只判候选资格，不代表已被 接受**——是否接受由蓝图 write owner 裁决；被接受的事实补充与授权裁决才按既有 reconciliation 生成**新** revision，**不得回写旧 revision**；意见与建议永不触发 revision 递进。契约 schema `framework/harness/schemas/blueprint-review-feedback.schema.json`；校验：`--feedback <path>`。
 
 ## 完成边界

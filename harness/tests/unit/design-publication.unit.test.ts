@@ -14,10 +14,10 @@ import { questioningOriginalRef } from '../../scripts/utils/blueprint-questionin
 import { blueprintReviewPath } from '../../scripts/utils/blueprint-review-materialization';
 import { designRepairTarget, refreshBlueprintFingerprints, runUnattendedDesignRepair } from '../../scripts/utils/design-repair-unattended';
 import { blueprintDeclaredAcceptanceIssues } from '../../scripts/utils/blueprint-skill-projection';
-import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, publicationConstructionReleased,
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication,
   readPublicationFeedback, readPublicationCompletion, reusablePublicationHandback, submitPublicationResponse, type PublicationExecutor, type PublicationInvocationGuard } from '../../scripts/utils/design-publication';
-import { storyReadyReply } from '../../scripts/utils/story-publication-artifacts';
-import { parsePublicationVerdict } from '../../scripts/utils/story-publication-review';
+import { publicationReadyReply } from '../../scripts/utils/publication-artifacts';
+import { parsePublicationVerdict } from '../../scripts/utils/publication-review';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
 import { capturePhaseBinding, readExecutionRequestOriginal, readSessionExecution, sessionReportInputPath, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
@@ -37,6 +37,7 @@ import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { enableArchive } from './extension-test-fixture';
 import { testCliArgs } from '../utils/test-cli-args';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 
@@ -54,25 +55,25 @@ function write(root: string, file: string, bytes: string) {
   fs.writeFileSync(target, bytes);
 }
 
-const figureNames = ['payment', 'exception', 'state'] as const;
+export const figureNames = ['payment', 'exception', 'state'] as const;
 type FigureName = typeof figureNames[number];
-const correctSteps: Record<FigureName, string[]> = {
+export const correctSteps: Record<FigureName, string[]> = {
   payment: ['PAID', 'WAIT FOR RECOVERY', 'DONE'], exception: ['PAID', 'QUERY ORIGINAL', 'DONE'], state: ['WAITING', 'DONE'],
 };
 
-function figurePaths(document: string, name: FigureName) {
+export function figurePaths(document: string, name: FigureName) {
   const ar = path.posix.dirname(document);
   return { source: `${ar}/story-src/figures/${name}.json`, resource: `${ar}/figures/${name}.svg`, view: `${ar}/story-src/views/${name}.png` };
 }
 
-function enableFigureStory(root: string) {
+function enableFigurePublication(root: string) {
   const options = { projectRoot: root, frameworkRoot, ability: pluginId };
   for (const [operation, binding] of [['disable', 'story-writing'], ['enable', 'story-writing-figures'], ['enable', 'story-render']] as const) {
     withExtensionWrite(root, frameworkRoot, () => changeExtension(operation, { ...options, binding }));
   }
 }
 
-function renderFigure(root: string, figure: ReturnType<typeof figurePaths>, steps?: string[]) {
+export function renderFigure(root: string, figure: ReturnType<typeof figurePaths>, steps?: string[]) {
   if (steps) write(root, figure.source, JSON.stringify({ steps }));
   const script = path.join(root, 'doc/extensions', pluginId, 'scripts/render-story.mjs');
   const run = spawnSync(process.execPath, [script, '--input', figure.source, '--output', figure.resource, '--output', figure.view], { cwd: root, encoding: 'utf8' });
@@ -86,7 +87,7 @@ function renderFigure(root: string, figure: ReturnType<typeof figurePaths>, step
   return { svg, png: createHash('sha256').update(png).digest('hex') };
 }
 
-function figureReady(document: string) {
+export function figureReady(document: string) {
   const figures = figureNames.map(name => figurePaths(document, name));
   return { status: 'ready', document, resources: [figures[0].resource], // The host declaration still requires and identifies all three actual resources.
     editor_sources: figures.map(({ resource, source }) => ({ resource, source })), view_paths: figures.map(figure => figure.view) };
@@ -130,12 +131,12 @@ export function renderedFixtureReview(root: string, document: string, imageInput
   return { status: 'ready', findings: [], observations };
 }
 
-const figureBody = '# 已扣款待恢复\n\n原交易号查询后补写订单，禁止再次付款。\n\n![付款处理](figures/payment.svg)\n\n![异常恢复](figures/exception.svg)\n\n本地另有状态图。\n';
+export const figureBody = '# 已扣款待恢复\n\n原交易号查询后补写订单，禁止再次付款。\n\n![付款处理](figures/payment.svg)\n\n![异常恢复](figures/exception.svg)\n\n本地另有状态图。\n';
 
-async function withReviewStory(figures: boolean, archive: boolean, run: (fixture: {
+export async function withReviewPublication(figures: boolean, archive: boolean, run: (fixture: {
   root: string; request: Parameters<typeof deliverDesignPublication>[0]; runtimeDir: string; document: string; source: string;
   state: () => any; ticket: string; finish: (author: PublicationExecutor, verifier: PublicationExecutor, response?: Parameters<typeof submitPublicationResponse>[1]) => ReturnType<typeof deliverDesignPublication>;
-}) => Promise<void>) {
+}) => Promise<void>, extra: { words?: string; intent?: Partial<DesignIntentProposal>; setup?: (root: string) => void } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-story-review-')));
   const oldHome = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = path.join(root, '.claude-fixture');
@@ -145,14 +146,16 @@ async function withReviewStory(figures: boolean, archive: boolean, run: (fixture
     const ticketLocator = figures ? 'DEMO-43' : 'DEMO-42';
     const nativeFile = `.claude-fixture/projects/test/${sessionId}.jsonl`;
     const record = { sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
-      message: { role: 'user', content: `开发 ${ticketLocator}，交付业务 Story 并独立审读。${archive ? '本单归档。' : '只交本地，不上传。'}按小型处理。` } };
+      message: { role: 'user', content: `开发 ${ticketLocator}，交付业务 Story 并独立审读。${archive ? '本单归档。' : '只交本地，不上传。'}${extra.words ?? ''}按小型处理。` } };
     write(root, nativeFile, JSON.stringify(record) + '\n');
     write(root, 'src/title.ts', 'export const title = "当前结果";\n');
+    extra.setup?.(root);
     withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-    if (figures) enableFigureStory(root);
+    if (archive) enableArchive(root, frameworkRoot);
+    if (figures) enableFigurePublication(root);
     const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
-      designIntent: { user_id: user('').id, publication: archive ? 'archive' : 'local', review_required: true, source: { locator: ticketLocator }, ...(archive ? { archive_locator: ticketLocator } : {}) } });
-    assert(original?.externalSource?.materialization && !original.originGap);
+      designIntent: { user_id: user('').id, publication: archive ? 'archive' : 'local', review_required: true, source: { locator: ticketLocator }, ...(archive ? { archive_locator: ticketLocator } : {}), ...extra.intent } });
+    assert(original?.externalSource?.materialization && !original.originGap, original?.originGap);
     const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
     writeCompactDesign(root, original, feature);
     prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
@@ -169,21 +172,21 @@ async function withReviewStory(figures: boolean, archive: boolean, run: (fixture
   }
 }
 
-function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object | string) {
+export function reviewOutcome(root: string, runtimeDir: string, role: string, number: number, guard: PublicationInvocationGuard, reply: object | string) {
   const invokeId = `${role}-fixture-${number}`;
   const output = typeof reply === 'string' ? reply : JSON.stringify(reply);
   const reportRef = relative(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
   const outcome = { started: true, ok: true, detail: '实际受控交回', invokeId, output, reportRef, providerSessionId: `${role}-native-${number}`,
     ...(role === DESIGN_PUBLICATION_VERIFIER && guard.imageInputs?.length
-      ? { storyReviewAccess: { capability: 'unknown' as const, signedImages: [...guard.imageInputs], images: [] } } : {}),
+      ? { publicationReviewAccess: { capability: 'unknown' as const, signedImages: [...guard.imageInputs], images: [] } } : {}),
     preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
   write(root, reportRef, JSON.stringify({ outcome }));
   return outcome;
 }
 
-function callSignedStoryTool(root: string, reference: string, input: string[], output: string[]): Promise<Record<string, unknown>> {
+function callSignedExtensionTool(root: string, reference: string, input: string[], output: string[]): Promise<Record<string, unknown>> {
   const child = spawn(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
-    '--story-tool', 'story-render', '--tool-input', JSON.stringify({ input, output })], {
+    '--extension-tool', 'story-render', '--tool-input', JSON.stringify({ input, output })], {
     cwd: root, env: { ...process.env, MAISON_MANAGED_WRITE_REQUEST: reference, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -253,7 +256,8 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
   root: string; manifest: InitialDesignGoalManifest; ticket: string; events: () => Array<Record<string, any>>;
   run: (extra?: Partial<Parameters<typeof runGoalModeSessionStep>[0]>) => ReturnType<typeof runGoalModeSessionStep>;
 }) => Promise<void>, delivery: { archive?: true; designOnly?: true; withoutIntent?: true; withFinding?: true; execute?: true; scopedSource?: true;
-  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true } = {}) {
+  candidateTargets?: string[]; setupCandidate?: (root: string) => void; ordinary?: true; trivial?: true; figures?: true; reviewRequired?: true; explicitLocal?: true; dsh?: true; claude?: true; compactAcceptanceLayer?: 'device'; compactOnly?: true;
+  intent?: Partial<DesignIntentProposal> } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-endpoint-')));
   const adapter = delivery.dsh ? 'deepseek-harness' : delivery.execute && !delivery.claude ? 'codeagent' : 'claude';
   const configEnv = delivery.dsh ? 'DSH_HOME' : adapter === 'codeagent' ? 'CODEAGENT3_CONFIG_DIR' : 'CLAUDE_CONFIG_DIR';
@@ -299,7 +303,8 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
     const external = requirement.includes(ticketLocator);
     if (external) withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
       projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-    if (delivery.figures) enableFigureStory(root);
+    if (delivery.archive) enableArchive(root, frameworkRoot);
+    if (delivery.figures) enableFigurePublication(root);
     if (delivery.trivial) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', {
       projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-policy' }));
     const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter,
@@ -314,7 +319,7 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
       user_id: record.uuid, publication: delivery.archive ? 'archive' : delivery.figures || delivery.explicitLocal ? 'local' : 'unspecified',
       ...(delivery.reviewRequired ? { review_required: true } : {}),
       ...(external ? { source: { locator: ticketLocator } } : {}), ...(delivery.archive ? { archive_locator: ticketLocator } : {}),
-      ...(delivery.designOnly ? { design_only: true } : {}),
+      ...(delivery.designOnly ? { design_only: true } : {}), ...delivery.intent,
     } }) });
     if (delivery.withoutIntent) assert.equal(externalRequest, undefined);
     else assert(externalRequest && !externalRequest.originGap, externalRequest?.originGap);
@@ -847,7 +852,7 @@ const cases = [
     const fence = (value: unknown, language = 'json') => `\`\`\`${language}\n${JSON.stringify(value, null, 2)}\n\`\`\``;
     const explained = (value: unknown) => `已核对实际结果：\n\n- 本次核实了 \`figure.svg\`。\n- 保留其它原件。\n\n${fence(value)}`;
     const readers = [
-      { parse: storyReadyReply, value: authorReady },
+      { parse: publicationReadyReply, value: authorReady },
       { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: readerReady },
       { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: { ...readerReady, observations: [observed] } },
       { parse: (text: string) => parsePublicationVerdict(text, 'author'), value: needsOwner },
@@ -872,8 +877,8 @@ const cases = [
       ];
       for (const text of rejected) assert.equal(parse(text), undefined, text);
     }
-    assert.equal(storyReadyReply(explained({ ...authorReady, resources: [42] })), undefined);
-    assert.equal(storyReadyReply(explained({ ...authorReady, findings: [finding] })), undefined);
+    assert.equal(publicationReadyReply(explained({ ...authorReady, resources: [42] })), undefined);
+    assert.equal(publicationReadyReply(explained({ ...authorReady, findings: [finding] })), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: 'ready' }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: 'ready', findings: [finding] }), 'verifier'), undefined);
     assert.equal(parsePublicationVerdict(explained({ status: ['needs_owner'], findings: [finding] }), 'verifier'), undefined);
@@ -885,7 +890,7 @@ const cases = [
   { name: 'Story 作者和读者承认说明后唯一独立末段 JSON，不猜取紧贴散文的对象', run: () => {
     const finding = { kind: 'counterexample', problem: '实际结果与依据矛盾。', evidence: ['doc/story.md'], close_condition: '核实实际成果。' };
     const cases = [
-      { parse: storyReadyReply, value: { status: 'ready', document: 'doc/story.md' } },
+      { parse: publicationReadyReply, value: { status: 'ready', document: 'doc/story.md' } },
       { parse: (text: string) => parsePublicationVerdict(text, 'verifier'), value: { status: 'ready', findings: [] } },
       { parse: (text: string) => parsePublicationVerdict(text, 'author'), value: { status: 'needs_owner', findings: [finding] } },
     ];
@@ -910,7 +915,7 @@ const cases = [
     }
     assert.equal(parsePublicationVerdict(`${explanation}\n\n{"status":"ready"}`, 'verifier'), undefined);
   } },
-  { name: '原稿待责任方处理后真实撤销可选成文，历史反馈保留不再派写或归档', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+  { name: '原稿待责任方处理后真实撤销可选成文，历史反馈保留不再派写或归档', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const finding = { kind: 'counterexample', problem: '待查明原始业务依据。', evidence: [source], close_condition: '原责任方查明实际情况。' };
     const first = await finish(async (_instruction, guard) => {
       write(root, document, '# 半稿\n');
@@ -923,7 +928,7 @@ const cases = [
     fs.appendFileSync(nativeFile, JSON.stringify({ ...record, uuid: 'revoke-story', timestamp: '2026-11-11T12:03:00Z',
       message: { role: 'user', content: `继续 ${request.blueprintId} 的原请求，DEMO-42 不要本地 Story，不上传。` } }) + '\n');
     const updated = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: request.blueprintId, sessionRef: nativeFile + '#' + record.uuid,
-      designIntent: { user_id: 'revoke-story', publication: 'none' } });
+      designIntent: { user_id: 'revoke-story', publication: 'none', publication_quote: '不要本地 Story' } });
     assert.equal(updated?.intake?.design_intent?.publication, 'none');
     assert.equal(state().decision.mode, 'none');
     assert.equal(state().decision.reason, undefined);
@@ -957,7 +962,7 @@ const cases = [
           fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ ...originalUser, uuid: 'revoke-story-goal', timestamp: '2026-11-11T12:03:00Z',
             message: { role: 'user', content: `继续 ${manifest.feature} 的原请求，DEMO-42 不要本地 Story，不上传。` } }) + '\n');
           const amended = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature: manifest.feature,
-            sessionRef: path.join(root, nativeFile) + '#' + originalUser.uuid, designIntent: { user_id: 'revoke-story-goal', publication: 'none' } });
+            sessionRef: path.join(root, nativeFile) + '#' + originalUser.uuid, designIntent: { user_id: 'revoke-story-goal', publication: 'none', publication_quote: '不要本地 Story' } });
           assert.equal(amended?.intake?.design_intent?.publication, 'none');
           assert.equal(readPublicationFeedback(request), undefined);
         }
@@ -1001,7 +1006,7 @@ const cases = [
       } finally { __testing_setInvokeAgent(null); Object.assign(publication, { deliverDesignPublication: originalDeliver }); }
     }, { explicitLocal: true, execute: true });
   } },
-  { name: '独审修改实际稿件不能签审，恢复原件后仅续独立方', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, state, ticket, finish }) => {
+  { name: '独审修改实际稿件不能签审，恢复原件后仅续独立方', run: () => withReviewPublication(false, true, async ({ root, request, runtimeDir, document, state, ticket, finish }) => {
     const body = '# 正式业务稿\n\n说明现有功能结果。\n';
     let writes = 0, reads = 0;
     const author: PublicationExecutor = async (_instruction, guard) => {
@@ -1024,7 +1029,7 @@ const cases = [
     assert.equal(reads, 2); assert.equal(writes, 1);
     assert.equal(readPublicationCompletion(request).complete, true);
   }) },
-  { name: '可信坏稿交回可重放收件差距，同版无进展实际暂停且新稿可继续', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '可信坏稿交回可重放收件差距，同版无进展实际暂停且新稿可继续', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     let attempts = 0;
     const bad = '# 当前业务稿\n\n![付款图](figures/absent.svg)\n';
     const author: PublicationExecutor = async (instruction, guard) => {
@@ -1033,7 +1038,7 @@ const cases = [
       if (attempts > 1) {
         assert.match(instruction, /当前实际机器差距|本单当前实际机器差距/);
         assert.match(instruction, /figures\/absent\.svg/);
-        assert.match(instruction, /补齐本单获准的正式资源或修正正文引用/);
+        assert.match(instruction, /指向本单获准的实际正式资源.*或从正文移除该引用/);
         assert.equal(guard.resumeInvocationId, `design-publication-author-fixture-${attempts - 1}`);
         assert.equal(state().draft, undefined);
       }
@@ -1066,7 +1071,7 @@ const cases = [
     assert(readPublicationCompletion(request).complete);
   }) },
   ...(['wording', 'rename', 'oscillate', 'validator', 'alternating', 'alternating-renamed', 'count-rotation'] as const).map(variant => ({
-    name: `机器返修无相关改善有界结束 ${variant}`, run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+    name: `机器返修无相关改善有界结束 ${variant}`, run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
       const alternating = variant === 'alternating' || variant === 'alternating-renamed';
       const useValidator = variant === 'validator' || alternating;
       if (useValidator) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
@@ -1113,7 +1118,7 @@ const cases = [
       assert.equal(state().correction_progress, undefined);
       assert(readPublicationCompletion(request).complete);
     }) })),
-  { name: '真实程序逐条首次发现新差距而前项确已解决，可超过两轮并清理返修事实', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '真实程序逐条首次发现新差距而前项确已解决，可超过两轮并清理返修事实', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     write(root, `doc/extensions/${pluginId}/scripts/validate-story.mjs`, `import {readFileSync} from 'node:fs'; import path from 'node:path';
       export default function(input) {
@@ -1141,7 +1146,7 @@ const cases = [
     assert.equal(state().correction_progress, undefined);
     assert(readPublicationCompletion(request).complete);
   }) },
-  { name: '正式程序反例引入三处缺图引用后逐张补齐实际文件可继续完成', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '正式程序反例引入三处缺图引用后逐张补齐实际文件可继续完成', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     const manifestFile = `doc/extensions/${pluginId}/manifest.yaml`;
     const manifest = YAML.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'));
     manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory', purpose: '本单实际正式图', delivery: 'local' }];
@@ -1161,14 +1166,15 @@ const cases = [
       if (attempts === 1) write(root, document, '# AC-1 最近使用状态可见。\n');
       else if (attempts === 2) {
         assert.match(instruction, /实际正式配图不足三张/);
-        assert.equal(state().correction_progress.native_best.references, 0);
+        assert.equal(state().correction_progress.native_best.described, 0);
         write(root, document, '# AC-1 最近使用状态可见。\n\n' + names.map(name => `![实图](figures/${name})`).join('\n'));
       } else {
         assert.equal(state().correction.findings.length, 6 - attempts);
         assert.match(instruction, new RegExp(names[attempts - 3].replace('.', '\\.')));
         write(root, `${figures}/${names[attempts - 3]}`, `<svg xmlns="http://www.w3.org/2000/svg"><text y="20">${names[attempts - 3]}</text></svg>`);
       }
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, { status: 'ready' });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard,
+        { status: 'ready', resources: names.slice(0, Math.max(0, attempts - 2)).map(name => `${figures}/${name}`) });
     }, async (_instruction, guard) => {
       assert.equal(attempts, 5);
       assert.deepEqual(state().draft.resources.map((resource: { path: string }) => path.posix.basename(resource.path)).sort(), [...names].sort());
@@ -1188,7 +1194,7 @@ const cases = [
     assert(readPublicationCompletion(request).complete);
   }) },
   ...([false, true] as const).map(fromValidation => ({
-    name: `新增实际图逐项补编辑源关系不会被历史零义务误停 ${fromValidation ? 'validator' : 'native'}`, run: () => withReviewStory(!fromValidation, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+    name: `新增实际图逐项补编辑源关系不会被历史零义务误停 ${fromValidation ? 'validator' : 'native'}`, run: () => withReviewPublication(!fromValidation, false, async ({ root, request, runtimeDir, document, state, finish }) => {
       if (fromValidation) {
         const manifestFile = `doc/extensions/${pluginId}/manifest.yaml`;
         const manifest = YAML.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'));
@@ -1215,14 +1221,14 @@ const cases = [
           return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, { status: 'ready' });
         }
         if (attempts === 2) {
-          assert.match(instruction, fromValidation ? /实际正式配图不足三张/ : /实际正式资源缺失|必需 Story 资源缺失/);
+          assert.match(instruction, fromValidation ? /实际正式配图不足三张/ : /实际正式资源缺失|必需成果资源缺失/);
           for (const name of figureNames) renderFigure(root, figurePaths(document, name), correctSteps[name]);
           write(root, document, fullBody);
         } else {
           assert.match(instruction, /缺少真实编辑源关系/);
           assert.equal(state().correction_progress.collector.filter((item: { kind: string }) => item.kind === 'missing_editor_source').length, 6 - attempts);
         }
-        const ready = figureReady(document);
+        const ready = { ...figureReady(document), resources: figureNames.map(name => figurePaths(document, name).resource) };
         ready.editor_sources = ready.editor_sources.slice(0, attempts - 2);
         return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, ready);
       }, async (_instruction, guard) => {
@@ -1236,7 +1242,7 @@ const cases = [
       assert(readPublicationCompletion(request).complete);
     }) })),
   ...(['stable-gap', 'same-id-gap', 'new-unidentified-gap', 'stable-identified-gap', 'additional-same-check-gap'] as const).map(variant => ({
-    name: `专业程序明确编号反例与实际缺证分开判断改善 ${variant}`, run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+    name: `专业程序明确编号反例与实际缺证分开判断改善 ${variant}`, run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
       const ids = ['AC-1', 'AC-2', 'AC-3'];
       const prepared = prepareDesignRequest({ ...request, readonly: true });
       const { blueprint, update } = writeCompactDesign(root, prepared, request.blueprintId);
@@ -1309,7 +1315,7 @@ const cases = [
       assert.equal(state().correction_progress, undefined);
       assert(readPublicationCompletion(request).complete);
     }) })),
-  { name: '同数量断链但缺失的实际正式文件逐项补齐有可核新增成果，可超过两次处理', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '同数量断链但缺失的实际正式文件逐项补齐有可核新增成果，可超过两次处理', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     const manifestFile = `doc/extensions/${pluginId}/manifest.yaml`;
     const manifest = YAML.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'));
     manifest.bindings['story-writing'].write_paths = [{ path: 'AR/figures', match: 'directory', purpose: '获准实际正式图', delivery: 'local' }];
@@ -1326,7 +1332,8 @@ const cases = [
       }
       const links = Array.from({ length: Math.min(attempts, 4) }, (_, i) => `![实图${i + 1}](figures/part-${i + 1}.svg)`).join('\n');
       write(root, document, `# AC-1 最近使用状态可见。\n\n${links}\n`);
-      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard, { status: 'ready' });
+      return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, attempts, guard,
+        { status: 'ready', resources: Array.from({ length: attempts - 1 }, (_, at) => `${figures}/part-${at + 1}.svg`) });
     }, async (_instruction, guard) => {
       assert.equal(attempts, 5);
       assert.equal(state().draft.resources.length, 4);
@@ -1343,7 +1350,7 @@ const cases = [
     assert.equal(state().correction_progress, undefined);
     assert(readPublicationCompletion(request).complete);
   }) },
-  { name: '同一正式程序差距的关闭文案与实际证据文件轮换不能刷新纠错机会', run: () => withReviewStory(true, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '同一正式程序差距的关闭文案与实际证据文件轮换不能刷新纠错机会', run: () => withReviewPublication(true, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     write(root, `doc/extensions/${pluginId}/scripts/validate-story.mjs`, `import {readFileSync} from 'node:fs'; import path from 'node:path';
       export default function(input) {
@@ -1374,7 +1381,7 @@ const cases = [
     assert.equal(state().correction_progress, undefined);
   }) },
   ...(['duplicate', 'missing-target', 'undeclared-target', 'outside-source', 'absolute-source'] as const).map(variant => ({
-    name: `正式图编辑关系真实收件分类与续办 ${variant}`, run: () => withReviewStory(true, false, async ({ root, request, runtimeDir, document, source, state, finish }) => {
+    name: `正式图编辑关系真实收件分类与续办 ${variant}`, run: () => withReviewPublication(true, false, async ({ root, request, runtimeDir, document, source, state, finish }) => {
       const payment = figurePaths(document, 'payment');
       const optionalFigure = `${path.posix.dirname(document)}/figures/optional.svg`;
       if (variant === 'missing-target') {
@@ -1387,7 +1394,7 @@ const cases = [
       let attempts = 0;
       const fixable = variant === 'duplicate' || variant === 'missing-target';
       const target = variant === 'missing-target' ? optionalFigure : payment.resource;
-      const close = variant === 'duplicate' ? /仅交回唯一真实编辑源关系/ : /补齐已声明的实际正式资源.*或移除不适用的交回关系/;
+      const close = variant === 'duplicate' ? /仅交回唯一真实编辑源关系/ : /补齐并列出已声明的实际正式资源.*或移除不适用的交回关系/;
       let reviewed = 0;
       const result = await finish(async (instruction, guard) => {
         attempts++;
@@ -1431,7 +1438,7 @@ const cases = [
       }
     }) })),
   ...(['first-draft', 'after-review', 'undeclared', 'missing-production', 'outside-editor-source'] as const).map(variant => ({
-    name: `制作件误列正式成果的真实收件分类及原作者续办 ${variant}`, run: () => withReviewStory(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+    name: `制作件误列正式成果的真实收件分类及原作者续办 ${variant}`, run: () => withReviewPublication(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
       const figures = figureNames.map(name => figurePaths(document, name));
       const formal = figures.map(figure => figure.resource);
       const production = figures.flatMap(figure => [figure.source, figure.view]);
@@ -1513,7 +1520,7 @@ const cases = [
         assert(!fs.existsSync(ticket));
       }
     }) })),
-  { name: '专业规则实际误判经原责任方订正后保留正确稿，检查依赖换版只重核正式检查', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '专业规则实际误判经原责任方订正后保留正确稿，检查依赖换版只重核正式检查', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     const script = `doc/extensions/${pluginId}/scripts/validate-story.mjs`;
     const dependency = `doc/extensions/${pluginId}/rules/checks.md`;
@@ -1560,7 +1567,7 @@ const cases = [
     assert.equal(state().review.scope_sha256, oldReview);
     assert(readPublicationCompletion(request).complete);
   }) },
-  { name: '当前专业缺证替代旧程序反例且保留实际独审反例，补证后同版继续', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
+  { name: '当前专业缺证替代旧程序反例且保留实际独审反例，补证后同版继续', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, state, finish }) => {
     withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: pluginId, binding: 'story-validation' }));
     const script = `doc/extensions/${pluginId}/scripts/validate-story.mjs`;
     const dependency = `doc/extensions/${pluginId}/rules/checks.md`;
@@ -1620,7 +1627,7 @@ const cases = [
     assert.equal(reviews, 2);
     assert(readPublicationCompletion(request).complete);
   }) },
-  { name: '同一独审反例无实物或新事实变化有界暂停，不循环空派作者与读者', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, finish, ticket }) => {
+  { name: '同一独审反例无实物或新事实变化有界暂停，不循环空派作者与读者', run: () => withReviewPublication(false, true, async ({ root, request, runtimeDir, document, source, finish, ticket }) => {
     let writes = 0, reads = 0;
     const finding = { kind: 'counterexample', problem: '当前业务稿仍无业务结果。', evidence: [source, document], close_condition: '实际说明业务结果。' };
     const author: PublicationExecutor = async (_instruction, guard) => {
@@ -1642,7 +1649,7 @@ const cases = [
     assert.equal(readPublicationCompletion(request).complete, false);
     assert(!fs.existsSync(ticket));
   }) },
-  { name: '作者已收到同一有据解释仍报告相同问题时暂停，避免重复退原责任方', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, finish }) => {
+  { name: '作者已收到同一有据解释仍报告相同问题时暂停，避免重复退原责任方', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, source, finish }) => {
     let calls = 0;
     const finding = { kind: 'counterexample', problem: '恢复规则仍需查明。', evidence: [source], close_condition: '补实际接口事实。' };
     const author: PublicationExecutor = async (_instruction, guard) => {
@@ -1666,7 +1673,7 @@ const cases = [
     assert.equal(calls, 2);
     await assert.rejects(() => submitPublicationResponse(request, { ...response, feedback_invoke_id: stopped.feedback_invoke_id! }), /尚无新增事实/);
   }) },
-  { name: '独审标题稿实际反例回原作者，整稿同版复验通过前不归档', run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+  { name: '独审标题稿实际反例回原作者，整稿同版复验通过前不归档', run: () => withReviewPublication(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     let writes = 0, reads = 0;
     const problem = '正文只有标题，未说明原始需求的实际处理与可见结果。';
     const author: PublicationExecutor = async (instruction, guard) => {
@@ -1684,7 +1691,7 @@ const cases = [
       reads++;
       assert.equal(guard.resolution.executionRole, 'verifier');
       assert.deepEqual(guard.resolution.domains, []);
-      assert.equal(guard.storyTools, undefined);
+      assert.equal(guard.extensionTools, undefined);
       assert(guard.resolution.immutableInputPaths?.includes(document));
       assert(instruction.includes(source));
       const actual = fs.readFileSync(path.resolve(root, document), 'utf8');
@@ -1713,7 +1720,7 @@ const cases = [
     assert.equal(reads, 3);
     assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
   }) },
-  ...(['source', 'derived'] as const).map(changed => ({ name: `独审实际错误图返同作者、修图复看正确版 ${changed}`, run: () => withReviewStory(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+  ...(['source', 'derived'] as const).map(changed => ({ name: `独审实际错误图返同作者、修图复看正确版 ${changed}`, run: () => withReviewPublication(true, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const payment = figurePaths(document, 'payment');
     let writes = 0, reads = 0;
     let originalBody: Buffer | undefined, originalSource: Buffer | undefined, originalView: Buffer | undefined;
@@ -1791,7 +1798,7 @@ const cases = [
     assert.equal(readPublicationCompletion(request).complete, true);
     assert.equal(reads, 2); assert.equal(writes, 2);
   }) })),
-  ...([false, true] as const).map(mixed => ({ name: `独审${mixed ? '混合反例与' : '纯'}缺证等待，补证继续独立方不重复退稿`, run: () => withReviewStory(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+  ...([false, true] as const).map(mixed => ({ name: `独审${mixed ? '混合反例与' : '纯'}缺证等待，补证继续独立方不重复退稿`, run: () => withReviewPublication(false, true, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     let writes = 0, reads = 0;
     const gap = { kind: 'missing_evidence', problem: '尚缺实际观察证据。', evidence: [source], close_condition: '独立方取得实际可读的事实原件。' };
     const evidence = 'src/recovery-observation.json';
@@ -1831,7 +1838,7 @@ const cases = [
     assert.equal(reads, mixed ? 3 : 2);
     assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
   }) })),
-  { name: '作者半稿 needs_owner 原问题不重派，原件澄清交同作者和独立方后同单完成', run: () => withReviewStory(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
+  { name: '作者半稿 needs_owner 原问题不重派，原件澄清交同作者和独立方后同单完成', run: () => withReviewPublication(false, false, async ({ root, request, runtimeDir, document, source, state, ticket, finish }) => {
     const clarification = '重试仅按原交易号查询并补写，不再次扣款。';
     const evidence = 'src/payment-recovery-fact.json';
     const finding = { kind: 'counterexample', problem: '无法确定重试会不会再次发起付款。', evidence: [source], close_condition: '原责任方核实实际恢复接口。' };
@@ -1910,7 +1917,7 @@ const cases = [
       manifest.bindings['story-writing-figures'].write_paths.push({ path: 'AR/manual.pdf', match: 'exact', purpose: '普通本地附件', delivery: 'local', required: true });
       fs.writeFileSync(manifestFile, YAML.stringify(manifest));
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: packageSource }));
-      enableFigureStory(root);
+      enableFigurePublication(root);
       const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
         designIntent: { user_id: user('').id, publication: 'local', source: { locator: ticketLocator } } });
       assert(original?.externalSource && !original.originGap);
@@ -1977,7 +1984,8 @@ const cases = [
         message: { role: 'user', content: `开发 ${ticketLocator}，交付含图业务 Story，归档后施工。按小型处理。目标文件 src/title.ts。` } }) + '\n');
       write(root, 'src/title.ts', 'export const title = "等待恢复";\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-      enableFigureStory(root);
+      enableFigurePublication(root);
+      enableArchive(root, frameworkRoot);
       const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
         designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator } } });
       assert(original?.externalSource && !original.originGap);
@@ -2014,18 +2022,21 @@ const cases = [
         changedSha = createHash('sha256').update(fs.readFileSync(path.join(root, changedFigure.resource))).digest('hex');
       } finally {
         const result = await pending;
-        assert.equal(result.status, 'archived', JSON.stringify(result));
+        // 不随传的件变了不影响已归档的版本；随传件变了，原授权不包含新版本。
+        assert.deepEqual([result.status, result.wait_kind], changed === 'payment' ? ['waiting', 'human'] : ['archived', undefined], JSON.stringify(result));
+        if (changed === 'payment') assert.match(result.reason!, /原授权不包含新版本/);
       }
       assert(changedSha);
       const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
       assert.equal(state.draft.resources.find((item: { path: string }) => item.path === changedFigure.resource).sha256, changedSha, '旧回执不得签收当前已改变的整稿');
       assert.equal(calls, 2);
-      assert(publicationConstructionReleased(request));
+      const completion = readPublicationCompletion(request);
+      assert.deepEqual([completion.local_current, completion.complete], [true, changed !== 'payment']);
       const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
-      assert.equal(remote.write_count, changed === 'payment' ? 2 : 1);
+      assert.equal(remote.write_count, 1);
       if (changed === 'payment') {
         const actual = remote.attachments.find((item: { remote_name: string }) => item.remote_name === 'payment.svg');
-        assert.equal(createHash('sha256').update(Buffer.from(actual.content_base64, 'base64')).digest('hex'), changedSha);
+        assert.notEqual(createHash('sha256').update(Buffer.from(actual.content_base64, 'base64')).digest('hex'), changedSha);
       }
       else assert(!remote.attachments.some((item: { remote_name: string }) => item.remote_name === 'state.svg'));
     } finally {
@@ -2063,7 +2074,7 @@ const cases = [
       fs.writeFileSync(nativeFile, Buffer.concat(rows.map(row => (zlib as any).zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n')))));
       write(root, 'src/title.ts', 'export const title = "当前提示";\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-      if (figures) enableFigureStory(root);
+      if (figures) enableFigurePublication(root);
       const front = { projectRoot: root, frameworkRoot, feature, sessionRef: nativeFile + '#human-story' };
       const original = await prepareDesignDeliverySource({ ...front, designIntent: { user_id: 'human-story', publication: 'local', source: { locator: ticketLocator } } });
       assert(original?.externalSource && !original.originGap);
@@ -2116,22 +2127,22 @@ const cases = [
         assert.equal(signed.context.authority.managed_execution_only, true);
         assert.equal(signed.context.adapter, 'deepseek-harness');
         assert.equal(signed.context.phase, 'design-publication-author');
-        const grant = signed.context.workInput.material.storyTools;
+        const grant = signed.context.workInput.material.extensionTools;
         options?.beforeSpawn?.();
         if (figures) {
           assert(grant && grant.bindings.some((item: { id: string }) => item.id === 'story-render'));
           const payment = figurePaths(document, 'payment');
           write(root, payment.source, JSON.stringify({ steps: ['PAY AGAIN', 'DONE'] }));
-          const denied = await callSignedStoryTool(root, ref, [payment.source], ['doc/features/other/denied.svg']);
+          const denied = await callSignedExtensionTool(root, ref, [payment.source], ['doc/features/other/denied.svg']);
           assert.notEqual(denied.status, 'success');
           assert(!fs.existsSync(path.join(root, 'doc/features/other/denied.svg')));
-          const bad = await callSignedStoryTool(root, ref, [payment.source], [payment.resource, payment.view]);
+          const bad = await callSignedExtensionTool(root, ref, [payment.source], [payment.resource, payment.view]);
           assert.equal(bad.status, 'success', JSON.stringify(bad));
           assert.match(fs.readFileSync(path.join(root, payment.resource), 'utf8'), /PAY AGAIN/);
           for (const name of figureNames) {
             const figure = figurePaths(document, name);
             write(root, figure.source, JSON.stringify({ steps: correctSteps[name] }));
-            const result = await callSignedStoryTool(root, ref, [figure.source], [figure.resource, figure.view]);
+            const result = await callSignedExtensionTool(root, ref, [figure.source], [figure.resource, figure.view]);
             assert.equal(result.status, 'success', JSON.stringify(result));
             assert(fs.readFileSync(path.join(root, figure.view)).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
           }
@@ -2140,7 +2151,7 @@ const cases = [
         } else {
           assert.equal(grant, undefined);
           assert.deepEqual(signed.write_boundary.domains.map((domain: { path: string }) => domain.path), [document]);
-          assert.notEqual((await callSignedStoryTool(root, ref, [], ['outside.svg'])).status, 'success');
+          assert.notEqual((await callSignedExtensionTool(root, ref, [], ['outside.svg'])).status, 'success');
           write(root, document, '# 提示文案\n');
         }
         return returnAnswer(figures ? figureReady(document) : { status: 'ready' });
@@ -2191,7 +2202,7 @@ const cases = [
         else if (phase === 'work-unit-verifier') reply = { results: [{ status: 'satisfied', expectation: 0, actual: '已扣款待恢复', evidence: [`src/title.ts#${implemented}`] }] };
         else if (phase === 'design-publication-author') {
           publicationCalls++;
-          const grant = issued.request.context.workInput?.material.storyTools;
+          const grant = issued.request.context.workInput?.material.extensionTools;
           assert(grant);
           assert.equal(grant.plugin_id, pluginId);
           assert.equal(grant.scratch_dir, relative(root, path.join(runDir, path.dirname(issued.reference.path), 'scratch')));
@@ -2208,7 +2219,7 @@ const cases = [
             for (const name of ['payment', 'exception'] as const) renderFigure(root, figurePaths(document, name), correctSteps[name]);
           } else {
             assert(fs.existsSync(path.resolve(root, document)));
-            assert.match(issued.request.context.instruction ?? '', /必需 Story 资源缺失.*state\.svg/);
+            assert.match(issued.request.context.instruction ?? '', /必需成果资源缺失.*state\.svg/);
             assert.match(issued.request.context.instruction ?? '', /补齐必需资源/);
             const request = initialDesignRequestOptions(root, frameworkRoot, manifest);
             const partial = JSON.parse(fs.readFileSync(path.resolve(root, path.dirname(request.requestFile), 'publication.json'), 'utf8'));
@@ -2278,7 +2289,8 @@ const cases = [
       write(root, nativeFile, JSON.stringify(record) + '\n');
       write(root, 'src/title.ts', 'export const title = "等待恢复";\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
-      enableFigureStory(root);
+      enableFigurePublication(root);
+      enableArchive(root, frameworkRoot);
       const front = { projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id };
       const original = await prepareDesignDeliverySource({ ...front, designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator } } });
       assert(original?.externalSource?.materialization && !original.originGap);
@@ -2303,7 +2315,7 @@ const cases = [
         const bytes = fs.readFileSync(ref.path);
         assert.equal(createHash('sha256').update(bytes).digest('hex'), ref.sha256);
         const signed = JSON.parse(bytes.toString('utf8'));
-        const grant = signed.context.workInput.material.storyTools;
+        const grant = signed.context.workInput.material.extensionTools;
         assert.equal(grant.plugin_id, pluginId);
         assert.equal(grant.document, document);
         assert.equal(grant.request_file, request.requestFile);
@@ -2349,6 +2361,12 @@ const cases = [
       const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
       const readTicket = () => JSON.parse(fs.readFileSync(ticket, 'utf8'));
       const publish = () => deliverDirectDesignPublication(request, args);
+      /** 归档完成后稿件又变，须有新的归档原话才再次上传。 */
+      const archiveAgain = async (id: string) => {
+        fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ ...record, uuid: id, message: { role: 'user', content: `继续 ${feature} 的原请求，归档 ${ticketLocator} 的更新稿。` } }) + '\n');
+        await prepareDesignDeliverySource({ ...front, designIntent: { user_id: id, publication: 'archive', archive_locator: ticketLocator } });
+        return publish();
+      };
       const violated = await publish();
       assert.equal(violated.status, 'waiting', JSON.stringify(violated));
       assert.match(violated.reason ?? '', /越出|之外.*story-unauthorized\.svg/);
@@ -2385,7 +2403,10 @@ const cases = [
 
       renderFigure(root, payment, ['PAID', 'QUERY ORIGINAL', 'WAIT FOR RECOVERY', 'DONE']);
       write(root, relative(root, path.join(simulator, 'controls.json')), '{"disconnect_after_write":true}');
-      const changedPayment = await publish();
+      const unapproved = await publish();
+      assert.match(unapproved.reason!, /原授权不包含新版本/, JSON.stringify(unapproved));
+      assert.deepEqual([unapproved.wait_kind, unapproved.document, readTicket().write_count], ['human', document, 1]);
+      const changedPayment = await archiveAgain('archive-new-payment');
       assert.equal(changedPayment.reason, 'demo_write_unconfirmed', JSON.stringify(changedPayment));
       assert.equal(readTicket().write_count, 2);
       assert.equal(authorCalls, 4);
@@ -2393,7 +2414,8 @@ const cases = [
       // Recover exactly the old attempted version even when another necessary attachment has changed since the write.
       renderFigure(root, figurePaths(document, 'exception'), ['PAID', 'QUERY ORIGINAL', 'WAITING', 'DONE']);
       write(root, relative(root, path.join(simulator, 'controls.json')), '{}');
-      const updated = await publish();
+      assert.match((await publish()).reason!, /原授权不包含新版本/);
+      const updated = await archiveAgain('archive-new-exception');
       assert.equal(updated.status, 'archived', JSON.stringify(updated));
       assert.notEqual(updated.receipt, pendingPayment.receipt);
       assert(fs.existsSync(path.join(root, pendingPayment.receipt)));
@@ -2427,7 +2449,7 @@ const cases = [
       const thirdParty = readTicket();
       fs.writeFileSync(ticket, JSON.stringify({ ...thirdParty, revision: 'v999', body: '第三方已修改的正文。' }));
       renderFigure(root, payment, ['PAID', 'WAIT FOR RECOVERY', 'QUERY ORIGINAL', 'DONE']);
-      const conflict = await publish();
+      const conflict = await archiveAgain('archive-over-third-party');
       assert.equal(conflict.reason, 'version_conflict', JSON.stringify(conflict));
       assert.equal(readTicket().body, '第三方已修改的正文。');
       assert.equal(readTicket().write_count, 3);
@@ -2505,8 +2527,9 @@ const cases = [
       write(root, nativeFile, JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:00:00Z', type: 'user', uuid: user('').id,
         message: { role: 'user', content: `开发 ${externalLocator}，将 src/title.ts 提示修改为新文案。归档后施工。按特别简单处理。` } }) + '\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      enableArchive(root, frameworkRoot);
       const input = { projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id };
-      const external = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: user('').id, publication: 'archive', source: { locator: externalLocator }, archive_locator: externalLocator } });
+      const external = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: user('').id, publication: 'archive', source: { locator: externalLocator }, archive_locator: externalLocator, archive_before_construction: true } });
       assert(external?.intake && external.externalSource && !external.originGap);
       assert.equal(external.intake.control.transport, undefined);
       const route = designDeliveryNextStep({ ...input, externalRequest: external });
@@ -2547,7 +2570,7 @@ const cases = [
       const first = await deliverDirectDesignPublication({ ...request, beforeConstruction: true }, args);
       assert.equal(first.status, 'archived', JSON.stringify(first));
       assert(first.receipt);
-      assert(publicationConstructionReleased(request));
+      assert(readPublicationCompletion(request).complete);
       const ticket = path.join(root, 'doc/design-story-example-simulator', externalLocator + '.json');
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
       const runCommand = (beforeConstruction: boolean) => spawnSync(process.execPath,
@@ -2556,7 +2579,7 @@ const cases = [
         { cwd: path.join(frameworkRoot, 'harness'), encoding: 'utf8', env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } });
       const release = runCommand(true);
       assert.equal(release.status, 0, release.stdout + release.stderr);
-      assert.equal(JSON.parse(release.stdout).status, 'released');
+      assert.equal(JSON.parse(release.stdout).status, 'archived');
       write(root, 'src/title.ts', 'export const title = "新文案";\n');
       const done = await deliverDirectDesignPublication(request, args);
       assert.equal(done.status, 'archived', JSON.stringify(done));
@@ -2660,7 +2683,7 @@ const cases = [
         __testing_setInvokeAgent(null);
         Object.assign(native, { invokeAgentHeadless: original });
       }
-    }, { trivial: true, execute: true, ...(archive ? { archive: true } : {}) });
+    }, { trivial: true, execute: true, ...(archive ? { archive: true, intent: { archive_before_construction: true } } : {}) });
   } })),
   { name: '无显式意图的本地微型通过异步原入口选规则，局部稿不要求归档绑定', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-rule-trivial-')));
@@ -2672,7 +2695,7 @@ const cases = [
     const originalInvoke = native.invokeAgentHeadless;
     let policyCalls = 0;
     Object.assign(actionModule, { runDesignExtensionAction: (...args: Parameters<typeof originalAction>) => {
-      if (args[1].at === actionModule.STORY_PUBLICATION_REQUIREMENT_TIMING) policyCalls++;
+      if (args[1].purpose === 'rule') policyCalls++;
       return originalAction(...args);
     } });
     try {
@@ -2705,7 +2728,6 @@ const cases = [
       assert.equal(policyCalls, 0);
       const options = { projectRoot: root, frameworkRoot, ability: pluginId };
       withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { ...options, binding: 'story-policy' }));
-      withExtensionWrite(root, frameworkRoot, () => changeExtension('disable', { ...options, binding: 'archive-story' }));
       const prepared = await prepareDesignDeliverySource(input);
       assert(prepared?.intake && !prepared.originGap, prepared?.originGap);
       assert.equal(prepared.intake.design_intent, undefined);
@@ -2737,7 +2759,7 @@ const cases = [
       assert(!fs.existsSync(path.join(root, 'doc/design-story-example-simulator')));
       fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z',
         type: 'user', uuid: 'refuse-story', message: { role: 'user', content: `继续 ${blueprintId} 的原请求，不要本地 Story。` } }) + '\n');
-      const refusal = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: 'refuse-story', publication: 'none' } });
+      const refusal = await prepareDesignDeliverySource({ ...input, designIntent: { user_id: 'refuse-story', publication: 'none', publication_quote: '不要本地 Story' } });
       assert.equal(refusal?.intake?.design_intent?.publication, 'none');
       assert.equal(policyCalls, 2);
       const conflict = await deliverDesignPublication(request, 'direct', async () => assert.fail('真实规则冲突不能要求写作者解决'));
@@ -2763,6 +2785,17 @@ const cases = [
       assert(sourceOnly?.externalSource?.materialization);
       assert.equal(policyCalls, 3);
       assert(!fs.existsSync(path.join(sourceOnly.reportDir, 'publication.json')));
+      // 只设计没给意图也判一次适用；只核验不触发。
+      const designOnlyId = 'design-only-with-policy';
+      fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:02:30Z',
+        type: 'user', uuid: designOnlyId, message: { role: 'user', content: '按特别简单处理。只做设计，不要实现。' } }) + '\n');
+      const designOnly = { ...input, feature: designOnlyId, sessionRef: path.join(root, nativeFile) + '#' + designOnlyId };
+      assert.equal(await prepareDesignDeliverySource({ ...designOnly, verificationOnly: true }), undefined);
+      assert.equal(await prepareDesignDeliverySource({ ...designOnly, requestedPhases: ['review'] }), undefined);
+      assert.equal(policyCalls, 3);
+      const designOnlyRequest = await prepareDesignDeliverySource(designOnly);
+      assert.equal(designOnlyRequest?.intake?.design_intent, undefined);
+      assert.equal(policyCalls, 4);
       const externalDirectId = 'external-direct-trivial';
       fs.appendFileSync(path.join(root, nativeFile), JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:03:00Z',
         type: 'user', uuid: externalDirectId, message: { role: 'user', content: '开发 DEMO-8，按特别简单处理，目标文件 src/title.ts，不上传。' } }) + '\n');
@@ -2772,7 +2805,7 @@ const cases = [
       const direct = designDeliveryNextStep({ ...externalInput, externalRequest: external });
       assert.equal(direct?.type, 'direct_change');
       assert.equal(direct?.publication?.mode, 'local');
-      assert.equal(policyCalls, 4);
+      assert.equal(policyCalls, 5);
     } finally {
       Object.assign(actionModule, { runDesignExtensionAction: originalAction });
       Object.assign(native, { invokeAgentHeadless: originalInvoke });
@@ -3112,8 +3145,11 @@ const cases = [
     try {
       fs.cpSync(path.join(__dirname, '../fixtures/component-blueprint/valid'), root, { recursive: true });
       const nativeFile = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
-      const installed = () => withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
-        projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      const installed = () => {
+        withExtensionWrite(root, frameworkRoot, () => changeExtension('install', {
+          projectRoot: root, frameworkRoot, source: path.join(frameworkRoot, 'extensions', pluginId) }));
+        enableArchive(root, frameworkRoot);
+      };
       let index = 0;
       async function check(requirement: string, publication: 'archive' | 'none', designOnly = false) {
         const userId = 'native-route-' + ++index;
@@ -3167,6 +3203,7 @@ const cases = [
         type: 'user', uuid: user('').id, message: { role: 'user', content: requirement } }) + '\n');
       withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
         source: path.join(frameworkRoot, 'extensions', pluginId) }));
+      enableArchive(root, frameworkRoot);
       const sessionRef = path.join(root, nativeFile) + '#' + user('').id;
       const source = { plugin_id: pluginId, locator };
       const originalIntent: DesignIntentProposal = { user_id: user('').id, source, publication: 'archive', archive_locator: locator };
@@ -3180,7 +3217,7 @@ const cases = [
       let body = '# 钱包首页入口\n\n验收 AC-1。\n';
       const author: Parameters<typeof deliverDesignPublication>[2] = async (instruction, guard) => {
         authorCalls++;
-        assert(instruction.includes('专用业务 Story 写作者'));
+        assert(instruction.includes('附带成果的专用作者'));
         assert(instruction.includes('AC-1'));
         assert.deepEqual(guard.resolution.domains.map(domain => domain.path), [story]);
         write(root, story, body);
@@ -3194,14 +3231,14 @@ const cases = [
         JSON.stringify({ ...original, uuid: id, message: { role: 'user', content: text } }) + '\n');
       const accept = (id: string, publication: 'archive' | 'none', archiveOverride?: DesignIntentProposal['archive_override']) =>
         prepareDesignRequestWithSource({ ...input, sessionRef, designIntent: { user_id: id, source, publication,
-          ...(publication === 'archive' ? { archive_locator: locator } : {}), ...(archiveOverride ? { archive_override: archiveOverride } : {}) } });
+          ...(publication === 'archive' ? { archive_locator: locator } : { publication_quote: '先不要写 DEMO-42 的业务稿' }), ...(archiveOverride ? { archive_override: archiveOverride } : {}) } });
       append('another-request', '请归档。');
       await assert.rejects(accept('another-request', 'archive'), /指向本单/);
       assert.equal(authorCalls, 0);
       const simulator = 'doc/design-story-example-simulator';
       const ticket = path.join(root, simulator, locator + '.json');
       append('older-publication', '产品已批准。请归档 DEMO-42。');
-      append('conditional-publication', '请归档 DEMO-42，但要等我批准');
+      append('conditional-publication', '先不要写 DEMO-42 的业务稿，归档要等我批准');
       await accept('conditional-publication', 'none');
       for (const stage of ['direct', 'closeout', 'direct'] as const) {
         const repeated = await deliverDesignPublication(input, stage, author);
@@ -3221,13 +3258,14 @@ const cases = [
       const first = await deliverDesignPublication(input, 'construction', author);
       assert.equal(first.status, 'waiting', JSON.stringify(first));
       assert.equal(first.reason, 'demo_write_unconfirmed', fs.readFileSync(path.join(frontDoor.reportDir, 'publication.json'), 'utf8'));
-      assert.equal(publicationConstructionReleased(input), false);
+      assert.equal(readPublicationCompletion(input).complete, false);
+      assert.equal(readPublicationCompletion(input).local_current, true, '渠道回执未确认时，正式本地稿仍已交付');
       assert.equal(authorCalls, 1);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
 
       const resumed = await deliverDesignPublication(input, 'construction', author);
       assert.equal(resumed.status, 'archived', JSON.stringify(resumed));
-      assert.equal(publicationConstructionReleased(input), true);
+      assert.equal(readPublicationCompletion(input).complete, true);
       assert.equal(authorCalls, 1);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
 
@@ -3251,11 +3289,14 @@ const cases = [
       write(root, simulator + '/controls.json', '{}');
       const remote = JSON.parse(fs.readFileSync(ticket, 'utf8'));
       fs.writeFileSync(ticket, JSON.stringify({ ...remote, revision: 'v3', body: '第三方正文' }));
-      assert.equal((await deliverDesignPublication(input, 'construction', author)).status, 'released');
-      assert.equal(authorCalls, 2);
+      append('archive-new-version', '归档 DEMO-42 的更新稿。');
+      await accept('archive-new-version', 'archive');
+      // 上一版的读回不能放行改版后的设计：开工前置按当前稿件重新办理。
+      assert.equal((await deliverDesignPublication(input, 'construction', author)).reason, 'version_conflict');
+      assert.equal(authorCalls, 3);
       const closeout = await deliverDesignPublication(input, 'closeout', author);
       assert.equal(closeout.reason, 'version_conflict', JSON.stringify(closeout));
-      assert.equal(publicationConstructionReleased(input), true);
+      assert.equal(readPublicationCompletion(input).complete, false);
       assert.equal(authorCalls, 3);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).body, '第三方正文');
       const sha = createHash('sha256').update(stableStringify([createHash('sha256').update('第三方正文').digest('hex'), []])).digest('hex');
@@ -3528,7 +3569,7 @@ const cases = [
       assert.equal(projectInitialDesignDelivery({ projectRoot: root, frameworkRoot, manifest }).complete, true);
     }, { archive: true, designOnly: true }) },
   { name: '受管要求归档并施工时等待首次读回，恢复后签发真正源码施工', run: () =>
-    withManagedCompact('用单号 DEMO-42 做设计并归档，然后实现', async ({ root, ticket, events, run }) => {
+    withManagedCompact('用单号 DEMO-42 做设计，先归档再实现', async ({ root, ticket, events, run }) => {
       const controls = 'doc/design-story-example-simulator/controls.json';
       write(root, controls, '{"disconnect_after_write":true}');
       const first = await run();
@@ -3555,7 +3596,7 @@ const cases = [
       assert.deepEqual(events().filter(event => event.type === 'agent_invoke_start').map(event => event.phase),
         [REQUEST_EXPECTATIONS_PHASE, DESIGN_COMPARISON_PHASE, 'design-publication-author', 'work-unit-author']);
       assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
-    }, { archive: true }) },
+    }, { archive: true, intent: { archive_before_construction: true } }) },
   { name: '原 Goal 固定特别简单又要求正式设计归档时等待真实裁决，零施工派发', run: async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maison-publication-goal-')));
     const oldHome = process.env.CLAUDE_CONFIG_DIR;
@@ -3602,9 +3643,10 @@ const cases = [
         const sessionRef = path.join(root, nativeFile) + '#' + record.uuid;
         withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot,
           source: path.join(frameworkRoot, 'extensions', pluginId) }));
+        enableArchive(root, frameworkRoot);
         const source = { plugin_id: pluginId, locator };
         const frontDoor = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId, sessionRef,
-          designIntent: { user_id: record.uuid, source, publication: 'none', ...(dependent ? { construction_waits_for_approval: true } : {}) } });
+          designIntent: { user_id: record.uuid, source, publication: 'none', ...(dependent ? { construction_waits_for_approval: true, archive_before_construction: true } : {}) } });
         assert(!frontDoor.originGap, frontDoor.originGap);
         const requestFile = relative(root, frontDoor.requestFile);
         const options = { projectRoot: root, frameworkRoot, feature: blueprintId, adapter: 'claude', runId: 'compact-publication-order' };
@@ -3632,8 +3674,8 @@ const cases = [
         const unexpected = first.request as { path: string } | undefined;
         assert.equal(first.type, 'goal_session_result', unexpected ? JSON.parse(fs.readFileSync(unexpected.path, 'utf8')).context.instruction : JSON.stringify(first));
         assert.equal(invocations().length, 0);
-        assert(events().some(event => event.publication?.wait_kind === 'human' && /批准条件/.test(event.publication.reason)
-          && /construction_waits_for_approval:false.*原 Goal/.test(event.publication.unlock_condition) && event.publication.next_command === undefined), JSON.stringify(events()));
+        assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED' && event.run_wait_kind === 'human' && /批准条件/.test(event.halt_guidance)
+          && /construction_waits_for_approval:false.*原 Goal/.test(event.halt_guidance) && event.publication === undefined), JSON.stringify(events()));
 
         const approval = { ...record, uuid: 'approved-archive', timestamp: '2026-11-11T12:01:00Z',
           message: { role: 'user', content: '已批准归档 DEMO-42，完成读回后可以开工。' } };

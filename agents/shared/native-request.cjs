@@ -59,6 +59,11 @@ function currentNativeSession(env = process.env, projectRoot) {
   const sessionId = env.CODEX_THREAD_ID || env.CODEX_SESSION_ID;
   return sessionId ? codexSession(sessionId, env) : { gap: '当前原生环境没有精确session/thread定位；可传原生--session-ref' };
 }
+/** Another exact session of the client running now, by its own identity. Never a search or another client's store. */
+function siblingNativeSession(sessionId, env = process.env, projectRoot) {
+  const key = ['MAISON_OPENCODE_SESSION_ID', 'DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID'].find(name => env[name]);
+  return currentNativeSession(key ? { ...env, [key]: sessionId } : env, projectRoot);
+}
 function nativeStore(file, env = process.env) {
   const claude = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const codeagent = env.CODEAGENT3_CONFIG_DIR || path.join(os.homedir(), '.cac');
@@ -302,4 +307,4 @@ function productTarget(projectRoot, frameworkRoot, filePath, known = false) {
     || /(?:^|\/)(?:package|oh-package|module|build-profile|app)\.json5?$/.test(rel);
 }
 
-module.exports = { samePath, claudeSession, codexSession, currentNativeSession, nativeStore, toolSucceeded, toolCompletedBefore, isEditingTool, isEditCall, readNativeSession, userControl, resolveTransportIntent, editedPaths, toolInput, unquote, productTarget };
+module.exports = { samePath, claudeSession, codexSession, currentNativeSession, siblingNativeSession, nativeStore, toolSucceeded, toolCompletedBefore, isEditingTool, isEditCall, readNativeSession, userControl, resolveTransportIntent, editedPaths, toolInput, unquote, productTarget };

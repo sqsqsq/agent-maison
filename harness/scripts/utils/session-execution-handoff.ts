@@ -492,9 +492,14 @@ export function rejectedExtensionVerifierKnowledgeDrift(runDir: string, issued: 
   return onlyExtensionVerifierKnowledgeDrift(issued.request, readSessionWriteWindows(runDir, issued, post, events), post, violations);
 }
 
+/** 只读核收仍由成果作者办理，但签发时没有给任何写域。 */
+export function readonlyPublicationAuthor(request?: SessionExecutionRequest): boolean {
+  return request?.context.phase === 'design-publication-author' && request.write_boundary?.domains.length === 0;
+}
+
 export function hasReadonlySnapshotScope(request?: SessionExecutionRequest): boolean {
-  return request?.write_boundary?.executionRole === 'verifier' && request.snapshot_options?.wholeProject === true
-    && request.snapshot_options.strictRead === true && !!request.pre_snapshot && request.pre_snapshot.failureReason === null;
+  return (request?.write_boundary?.executionRole === 'verifier' || readonlyPublicationAuthor(request)) && request!.snapshot_options?.wholeProject === true
+    && request!.snapshot_options.strictRead === true && !!request!.pre_snapshot && request!.pre_snapshot.failureReason === null;
 }
 
 export function cleanReadonlyWriteWindow(windows: ReturnType<typeof phaseWriteWindows> | null): boolean {
