@@ -19,7 +19,7 @@ import { SpecLoader } from './utils/spec-loader';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { isBlockingCheck, isRequiredCheckGap } from './utils/check-disposition';
 import { realProjectPath } from './utils/project-relative-path';
-import { readRequestCompileArtifacts, readRequestExecutionInputs, executionInputGap, type RequestInputDiagnostic } from './utils/request-execution-inputs';
+import { captureRequestCompileArtifacts, readRequestCompileArtifacts, readRequestExecutionInputs, executionInputGap, type RequestInputDiagnostic } from './utils/request-execution-inputs';
 import { computeGateFingerprint } from './utils/gate-fingerprint';
 
 export function runCompile(options: { projectRoot: string; reportDir?: string; frameworkRoot?: string; sessionRef?: string; requestFile?: string; targets?: string[]; architectureOnly?: boolean }): ProjectCompileResult & { reportDir: string; intake?: RequestIntake; intakeGap?: string; contentImpact?: ReturnType<typeof deriveContentImpact>; next?: string[]; architectureAnalyzed: number } {
@@ -86,6 +86,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   const boundExecution = Boolean(requestFile && !options.architectureOnly);
   const start: RequestInputDiagnostic = {}, end: RequestInputDiagnostic = {};
   const executionInputs = boundExecution ? readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files, start) : undefined;
+  const freshlySigned = executionInputs?.artifactEligible === false ? captureRequestCompileArtifacts(projectRoot, resolvedProfile.profileDir) : undefined;
   const result: ProjectCompileResult = options.architectureOnly ? { checks: [], execution: { executed: false } } : host!.compileProject!(context);
   if (architectureFiles.length && !intake?.control.excluded.includes('architecture')) {
     const phaseRule = loadPhaseRuleWithOverlays('coding', new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadPhaseRule('coding'), resolvedProfile);
@@ -112,9 +113,13 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   let artifactGap: string | undefined;
   if (executionInputs && result.execution?.executed && result.execution.exitCode === 0
     && !result.checks.some(check => isBlockingCheck(check) || isRequiredCheckGap(check))) {
-    if (executionInputs.artifactEligible === false) artifactGap = executionInputs.signing;
-    else if (result.execution.signSkipped || result.execution.signingConfigMissing) artifactGap = '本轮构建跳过签名，磁盘旧包不可采用';
-    else try { executionArtifacts = readRequestCompileArtifacts(projectRoot, resolvedProfile.profileDir); }
+    if (result.execution.signSkipped || result.execution.signingConfigMissing) artifactGap = '本轮构建跳过签名，磁盘旧包不可采用';
+    else if (executionInputs.artifactEligible === false && !freshlySigned) artifactGap = executionInputs.signing;
+    else try {
+      const artifacts = readRequestCompileArtifacts(projectRoot, resolvedProfile.profileDir);
+      if (freshlySigned && !freshlySigned(artifacts)) artifactGap = `${executionInputs.signing}，未核实本轮新签名的完整制品`;
+      else executionArtifacts = artifacts;
+    }
     catch (error) { artifactGap = (error as Error).message; }
   }
   if (intake) intake = { ...intake, targets: files, content_fingerprint: contentFingerprint };

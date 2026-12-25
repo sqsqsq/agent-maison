@@ -16,7 +16,7 @@ import {
   superviseRun,
 } from '../../scripts/utils/goal-supervisor';
 import { reduceRunState } from '../../scripts/utils/run-state-reducer';
-import { requestedRetry, retryBelongsToRequest } from '../../scripts/utils/goal-run-creation';
+import { activeWorkUnitRetry, requestedRetry, retryBelongsToRequest, retryForChildRun } from '../../scripts/utils/goal-run-creation';
 import { waitForConditionRecovery } from '../../scripts/utils/condition-wait';
 import {
   resolveSurvivalCapability,
@@ -64,11 +64,36 @@ const cases: TestCase[] = [
       const session = { sessionId: 'sid', request, messages };
       assert(retryBelongsToRequest('root-run', session, intake) === (text !== '开发新菜单'), '先查询或暂缓，后明确重试的归属');
     }
+    for (const text of ['设备已解锁，请重试', '旧版已卸载，请再试一次']) {
+      assert(requestedRetry([end], 'r', false, { ...input, text }) === input.id, text);
+    }
+    const retry = { ...input, text: '请重试', line: 3 };
+    assert(retryBelongsToRequest('root-run', { sessionId: 'sid', request: retry,
+      messages: [original, { id: 'fixed', text: '旧版已卸载', line: 2 }, retry].map(item => ({ ...item, role: 'user' })) }, intake), '恢复条件和明确重试分两条消息');
     assert(!requestedRetry([end, { type: 'run_start', retry_source: input.id }, end], 'r', false, input), '同一答复仅一次');
-    for (const text of ['为什么停止，是否可以再试一次？', '先别重试', '这次不重试', '刚才说的不需要重试']) {
+    for (const text of ['设备已解锁，先别重试', '已解锁，是否可以重试？', '另外开发新菜单，再试一次', '为什么停止，是否可以再试一次？', '先别重试', '这次不重试', '刚才说的不需要重试']) {
       assert(!requestedRetry([end], 'r', false, { ...input, text }), '询问或否定不重试');
     }
     assert(!requestedRetry([{ ...end, halt_reason: 'execution_scope_unresolved' }], 'r', true), '真正范围未决');
+  } },
+  { name: '父级重试仅交给原受阻子运行，区分同文案的两次人工重试', run() {
+    const end = (minute: number) => ({ type: 'run_end', status: 'HALTED', halt_reason: 'executor_waiting', ts: `2026-12-24T00:0${minute}:00Z` });
+    const source = requestedRetry([end(0)], 'root', true)!;
+    const start = (minute: number) => ({ type: 'run_start', retry_source: source, ts: `2026-12-24T00:0${minute}:00Z` });
+    const parent = [end(0), start(2), { type: 'run_start' }];
+    const original = { runId: 'original-child', events: [start(1), end(2)] };
+    const sibling = { runId: 'sibling', events: [end(1)] };
+    const children = [sibling, original];
+    const offer = (events: typeof parent, runId: string) => {
+      const retry = activeWorkUnitRetry(events);
+      return retry && retryForChildRun(retry, children, runId);
+    };
+    assert(offer(parent, original.runId)?.source === source, '旧的同文案记录不会消费本次机会');
+    assert(!offer(parent, sibling.runId), '此前另一个受阻子运行没有收到本次机会');
+    original.events.push(start(3), end(4));
+    assert(!offer(parent, original.runId) && !offer(parent, sibling.runId), '父级还未收尾时也不重派已分配的重试');
+    assert(!offer([...parent, end(4)], original.runId), '父级停机后清除重试资格');
+    assert(offer([...parent, end(4), start(5)], original.runId)?.at === start(5).ts, '停止后新明确重试仍可办理');
   } },
   { name: '当前恢复资格仅据真实条件：历史次数无上限、原启动未交回与重复实际异常等待', run: () => {
     const ready = eventsWith('RESUME_READY');

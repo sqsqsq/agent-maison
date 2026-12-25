@@ -108,6 +108,27 @@ export function uncoveredModules(projectRoot: string, modules: readonly Deployme
   });
 }
 
+/** When a host signs outside the standard declaration, only this execution's new local outputs can prove it. */
+export function captureCustomSigning(projectRoot: string, product: string, modules: readonly DeploymentModule[]) {
+  const before = new Map<string, string | null>();
+  const roots = new Set<string>();
+  for (const module of modules) {
+    const dir = path.posix.join(module.srcPath, 'build', product, 'outputs', module.target);
+    roots.add(dir);
+    const absolute = realProjectPath(projectRoot, dir, '构建前制品目录');
+    if (!fs.existsSync(absolute)) continue;
+    for (const name of fs.readdirSync(absolute)) {
+      if (!/-signed\.(?:hap|hsp)$/.test(name)) continue;
+      const file = path.posix.join(dir, name);
+      before.set(file, computeHapSha256Full(realProjectPath(projectRoot, file, '构建前签名制品')));
+    }
+  }
+  const existingDigests = new Set(before.values());
+  return (members: readonly RequestBuildArtifact[]) => members.some(item => item.entry && item.source === 'local')
+    && members.every(item => item.source === 'remote' || item.source === 'local' && roots.has(path.posix.dirname(item.path))
+      && /-signed\.(?:hap|hsp)$/.test(item.path) && before.get(item.path) !== null && !existingDigests.has(item.sha256));
+}
+
 export function collectDeployment(projectRoot: string, product: string, modules: readonly DeploymentModule[]): RequestBuildArtifact[] {
   const root = fs.realpathSync(projectRoot);
   const bundle = loadAppBundleName(root);

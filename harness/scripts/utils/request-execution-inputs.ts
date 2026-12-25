@@ -56,11 +56,17 @@ type ProfileRequestInputs = {
   readRequestBuildInputs?: typeof readRequestExecutionInputs;
   readRequestCompileHap?(projectRoot: string): RequestBuildArtifact | null;
   readRequestCompileArtifacts?(projectRoot: string): RequestBuildArtifact[];
+  captureRequestCompileArtifacts?(projectRoot: string): ((artifacts: readonly RequestBuildArtifact[]) => boolean) | undefined;
   requestBuildInputRoots?(projectRoot: string): string[];
   opaqueRequestBuildInputs?(projectRoot: string): { patterns: string[]; files: string[] };
 };
 
 const profileRequestInputs = (profileDir: string) => tryLoadOptionalProfileHarnessModule<ProfileRequestInputs>(profileDir, 'request-build-inputs');
+
+export function captureRequestCompileArtifacts(projectRoot: string, profileDir: string) {
+  try { return profileRequestInputs(profileDir)?.captureRequestCompileArtifacts?.(projectRoot); }
+  catch { return undefined; }
+}
 
 export function readRequestCompileArtifacts(projectRoot: string, profileDir: string): RequestBuildArtifact[] {
   const host = profileRequestInputs(profileDir);

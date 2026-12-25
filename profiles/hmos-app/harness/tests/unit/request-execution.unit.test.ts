@@ -25,7 +25,8 @@ import { checkRequestTests, runExplicitRequest } from '../../../../../harness/sc
 import { generateRequestScriptReport } from '../../../../../harness/scripts/utils/report-generator';
 import type { RequestCheckContext, CheckResult } from '../../../../../harness/scripts/utils/types';
 import { clearFrameworkConfigCache } from '../../../../../harness/config';
-import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
+import { runCompile } from '../../../../../harness/scripts/compile';
+import { prepareAutomaticRequest, prepareDesignRequest } from '../../../../../harness/scripts/utils/automatic-request';
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
 import { matchesNativeRequestStep } from '../../native-request-steps';
@@ -154,8 +155,9 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.equal(fingerprint.matchInstalled(installed.slice(0, 2), members), 'mismatch');
       installed[2].sha256 = '';
       assert.equal(fingerprint.matchInstalled(installed, members), 'unreadable');
+      installed[0].sha256 = '';
       installed[2].sha256 = 'b'.repeat(64);
-      assert.equal(fingerprint.matchInstalled(installed, members), 'mismatch');
+      assert.equal(fingerprint.matchInstalled(installed, members), 'mismatch', '入口不可回读时仍拒绝不匹配的 HSP');
       process.env.HARNESS_HDC_TARGET = 'fixture-device';
       mockInstallDevice(restores, 'fixture-device', () => { throw new Error('不能单独安装入口'); });
       patch(fingerprint, 'readDeviceType', () => 'phone', restores);
@@ -184,6 +186,61 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       if (prior === undefined) delete process.env.HARNESS_HDC_TARGET; else process.env.HARNESS_HDC_TARGET = prior;
       fs.rmSync(root, { recursive: true, force: true });
     }
+  },
+}, {
+  name: '定制签名补构建拒绝移动的旧签名件、签名跳过、过期配对和构建输入漂移',
+  run() {
+    const { root, ctx } = fixture('testing');
+    const restores: Array<() => void> = [];
+    const put = (file: string, bytes: string | Buffer) => {
+      const target = path.join(root, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, bytes);
+    };
+    try {
+      const { runDeviceTestAppBuild } = require('../../providers/device-test-build') as typeof import('../../providers/device-test-build');
+      const product = 'phone';
+      const base = 'entry/build/phone/outputs/default/';
+      const original = base + 'entry-old-signed.hap';
+      const signed = base + 'entry-default-signed.hap';
+      const unsigned = base + 'entry-default-unsigned.hap';
+      const source = 'entry/src/main/Main.ets';
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: product, signingConfig: 'default' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      put('entry/src/main/module.json5', '{"module":{"name":"entry","type":"entry"}}');
+      put(source, 'export const version = 1;');
+      put('entry/build/phone/intermediates/hap_metadata/default/output_metadata.json', JSON.stringify([{ hapName: path.basename(signed), isSigned: true }]));
+      put(original, utHap('com.example.request', 'entry'));
+      assert.equal(snapshotDeviceTestBuildInputs(root, product, 'debug'), null);
+      let mode = 'renamed', calls = 0;
+      patch(hvigor, 'runHvigorAssembleApp', () => {
+        calls++;
+        put(unsigned, 'unsigned ' + calls);
+        if (mode === 'renamed') {
+          fs.renameSync(path.join(root, original), path.join(root, signed));
+          const mtime = fs.statSync(path.join(root, unsigned)).mtime;
+          fs.utimesSync(path.join(root, unsigned), mtime, mtime);
+          fs.utimesSync(path.join(root, signed), mtime, mtime);
+        }
+        else {
+          const bytes = utHap('com.example.request', 'entry');
+          bytes[10] = calls;
+          put(signed, bytes);
+        }
+        if (mode === 'stale') fs.utimesSync(path.join(root, signed), new Date(0), new Date(0));
+        if (mode === 'drift') put(source, 'export const version = 2;');
+        return { executed: true, exitCode: 0, durationMs: 1, errors: [], successMarkerFound: true,
+          logExcerpt: 'BUILD SUCCESSFUL', signSkipped: mode === 'skipped' };
+      }, restores);
+      for (mode of ['renamed', 'skipped', 'stale', 'drift']) {
+        const result = runDeviceTestAppBuild({ projectRoot: root, harnessRoot: ctx.harnessRoot,
+          frameworkRoot: repo, reportDir: ctx.reportDir, phase: 'testing', product });
+        assert.equal(result.hvigor.executed, true, mode);
+        assert.equal(result.hapPath, null, mode);
+        assert.equal(result.artifacts, undefined, mode);
+        if (mode === 'renamed') assert(result.hvigor.diagnostics?.some(detail => detail.includes('未核实本轮新签名')));
+      }
+      assert.equal(calls, 4);
+    } finally { restores.reverse().forEach(restore => restore()); fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
 }, {
   name: 'OHPM 依赖按实际安装位置就近取用，缺签名不抹掉编译和 UT 范围',
@@ -1154,28 +1211,74 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
 }];
 for (const scenario of ['no readback', 'conflicting readback', 'replacement during cases', 'wrong installed bytes', 'changed before install', 'locked after install',
   'gate selects the only online device', 'gate supplies no target', 'managed compile HAP', 'managed corrupt compile digest',
+  'managed custom signed HAP', 'managed custom signed fallback',
   'managed scoped install without readback', 'managed scoped wrong bundle', 'managed scoped wrong HAP', 'managed scoped wrong device',
   'managed screenshot unavailable', 'managed package switches during capture', 'managed observe installed', 'managed observe package changed',
   'managed observe wrong device', 'managed observe missing authorization', 'managed observe excluded device'] as const) {
   cases.push({ name: 'a18cb35b request install binding: ' + scenario, async run() {
     const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
     const priorTarget = process.env.HARNESS_HDC_TARGET;
-    const target = 'request-device', sourceFile = 'entry/src/main/Filter.ets', hap = 'entry/build/app-signed.hap';
+    const custom = scenario === 'managed custom signed HAP' || scenario === 'managed custom signed fallback';
+    const target = 'request-device', sourceFile = 'entry/src/main/Filter.ets';
+    const hap = custom ? 'entry/build/phone/outputs/default/entry-default-signed.hap' : 'entry/build/app-signed.hap';
     try {
       if (scenario === 'gate selects the only online device' || scenario === 'gate supplies no target') delete process.env.HARNESS_HDC_TARGET;
       else process.env.HARNESS_HDC_TARGET = target;
       fs.mkdirSync(path.dirname(path.join(f.root, sourceFile)), { recursive: true });
       fs.writeFileSync(path.join(f.root, sourceFile), 'export const filter = 1;');
-      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
+      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({
+        app: { products: [{ name: 'phone', ...(custom ? { signingConfig: 'default' } : {}) }] }, modules: [{ name: 'entry', srcPath: './entry' }],
+      }));
       const hapFile = path.join(f.root, hap); fs.mkdirSync(path.dirname(hapFile), { recursive: true }); fs.writeFileSync(hapFile, 'compiled A');
-      const digest = computeHapSha256Full(hapFile)!;
+      let digest = computeHapSha256Full(hapFile)!;
       const managed = scenario.startsWith('managed');
       const observe = scenario.startsWith('managed observe');
       const sourceScoped = scenario.startsWith('managed scoped');
       const authorizedBundle = 'com.example.request.beta';
       const compileDir = path.join(f.root, managed ? 'managed-tool-compile' : 'compile'); fs.mkdirSync(compileDir);
-      const compileReport = path.join(compileDir, 'compile-report.json');
+      let compileReport = path.join(compileDir, 'compile-report.json');
+      let builds = 0;
+      let compile: (() => Record<string, unknown>) | undefined;
       ctx.request.origin_request = path.join(f.root, 'request.json');
+      if (custom) {
+        const put = (file: string, bytes: string | Buffer) => {
+          const target = path.join(f.root, file);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, bytes);
+        };
+        put('entry/src/main/module.json5', '{"module":{"name":"entry","type":"entry"}}');
+        put('entry/build/phone/intermediates/hap_metadata/default/output_metadata.json', JSON.stringify([{ hapName: path.basename(hap), isSigned: true }]));
+        const oldHome = process.env.CLAUDE_CONFIG_DIR;
+        process.env.CLAUDE_CONFIG_DIR = path.join(f.root, '.claude-fixture');
+        restores.push(() => { if (oldHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldHome; });
+        const sessionId = '7b0e6f0a-3c3f-4b52-9b1c-0d5f5d0f3a11';
+        const log = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+        put(log, JSON.stringify({ sessionId, cwd: f.root, timestamp: new Date().toISOString(), type: 'user', uuid: 'ask-1',
+          message: { role: 'user', content: '检查 ' + sourceFile + '，按特别简单处理。' } }) + '\n');
+        const original = prepareDesignRequest({ projectRoot: f.root, frameworkRoot: repo, blueprintId: 'custom-signing', sessionRef: path.join(f.root, log) + '#ask-1' });
+        ctx.request.origin_request = original.requestFile;
+        patch(hvigor, 'runHvigorAssembleApp', () => {
+          if (++builds === (scenario === 'managed custom signed fallback' ? 2 : 1)) {
+            const bytes = utHap('com.example.request', 'entry');
+            put(hap.replace('-signed', '-unsigned'), 'unsigned');
+            put(hap, bytes);
+            digest = computeHapSha256Full(hapFile)!;
+          }
+          return { executed: true, exitCode: 0, durationMs: 1, errors: [], successMarkerFound: true, logExcerpt: 'BUILD SUCCESSFUL' };
+        }, restores);
+        compile = () => {
+          const result = runCompile({ projectRoot: f.root, frameworkRoot: repo, requestFile: path.relative(f.root, original.requestFile) });
+          compileReport = path.join(result.reportDir, 'compile-report.json');
+          return JSON.parse(fs.readFileSync(compileReport, 'utf8'));
+        };
+        const report = compile();
+        assert.equal((report.execution_inputs as { artifactEligible: boolean }).artifactEligible, false);
+        assert.equal(Boolean(report.execution_artifact), scenario === 'managed custom signed HAP', JSON.stringify(report));
+        assert.equal(report.execution_artifacts, undefined);
+        if (scenario === 'managed custom signed fallback') {
+          ctx.resolvedProfile.capabilities['device_test.build'] = { provider: 'hvigor_app', severity: 'BLOCKER' };
+        }
+      }
       ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
       ctx.request.blueprint = observe || sourceScoped ? undefined : { acceptance_ids: ['AC-2'] } as typeof ctx.request.blueprint;
       const { readInstalledVerificationTarget } = require('../../../../../harness/scripts/utils/request-intake') as typeof import('../../../../../harness/scripts/utils/request-intake');
@@ -1192,7 +1295,7 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
           module: 'entry' }), restores);
       }
       if (managed) ctx.request.requested_result += '。页面需像素级还原参考图。';
-      fs.writeFileSync(compileReport, JSON.stringify({
+      if (!custom) fs.writeFileSync(compileReport, JSON.stringify({
         request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
         execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]),
         execution_artifact: { path: hap, module: 'entry', sha256: scenario === 'managed corrupt compile digest' ? 'f'.repeat(64) : digest },
@@ -1281,6 +1384,17 @@ for (const scenario of ['no readback', 'conflicting readback', 'replacement duri
         return deviceFacts(opts.hylyreArgv);
       }, restores);
       const checks = await checkRequestTests(ctx);
+      if (compile) {
+        assert.equal(generateRequestScriptReport(ctx, checks).verdict, 'PASS', JSON.stringify(checks));
+        assert.deepEqual(ctx.executionArtifacts?.map(item => [item.path, item.sha256]), [[hap, digest]]);
+        assert.deepEqual([builds, installs, tests], [scenario === 'managed custom signed fallback' ? 2 : 1, 1, 2]);
+        const unchanged = compile();
+        assert(!unchanged.execution_artifact && unchanged.artifact_gap, JSON.stringify(unchanged));
+        const refused = await checkRequestTests(ctx);
+        assert(refused.some(check => check.failure_kind === 'verification_evidence_gap'), JSON.stringify(refused));
+        assert.deepEqual([installs, tests], [1, 2]);
+        return;
+      }
       if (sourceScoped && scenario !== 'managed scoped install without readback') {
         assert.equal(installs, 0);
         assert.equal(tests, 0);

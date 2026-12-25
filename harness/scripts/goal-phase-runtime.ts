@@ -22,7 +22,7 @@ function latestProviderSessionCanRebuild(runDir: string, events: readonly GoalRu
   const reason = end && (end as Record<string, unknown>).nativeSessionRebuildReason;
   return !!original && typeof reason === 'string' && recoverableProviderSessionFailure(original.request.context, { nativeSessionRebuildReason: reason });
 }
-import { requestedRetry, retryBelongsToRequest } from './utils/goal-run-creation';
+import { activeWorkUnitRetry, requestedRetry, retryBelongsToRequest, retryForChildRun } from './utils/goal-run-creation';
 
 import { resumeIssuedSessionOwner } from './utils/goal-run-control';
 import { resolveTaskAutomationPolicy } from './utils/runtime-policy';
@@ -983,7 +983,7 @@ export function closeoutPublication<T>(plan: { mode: string; reason?: string } |
 }
 
 function childWaitForDeferredPublication(end: GoalRunEvent | undefined): end is GoalRunEvent & {
-  ts: string; halt_reason: 'executor_waiting' | 'no_progress_guard'; run_wait_kind: 'human' | 'external';
+  ts: string; halt_reason: 'executor_waiting' | 'no_progress_guard', run_wait_kind: 'human' | 'external';
 } {
   return end?.status === 'HALTED' && typeof end.ts === 'string'
     && (end.halt_reason === 'executor_waiting' || end.halt_reason === 'no_progress_guard')
@@ -2536,7 +2536,6 @@ export function issuedDesignEvaluations(runDir: string, records: readonly GoalRu
 
 export class GoalPhaseRuntime {
   private readonly options: GoalPhaseRuntimeLaunchOptions;
-  private retryAfter?: string;
   constructor(options: GoalPhaseRuntimeLaunchOptions = {}, private readonly deliveryParent?: InitialDesignGoalManifest) { this.options = withExecutionControls(options); }
 
   lastRunId?: string;
@@ -2908,8 +2907,7 @@ export class GoalPhaseRuntime {
       try { writeLivenessBeacon({ projectRoot, reportDir: manifest.report_dir, runId: manifest.run_id }); }
       catch { /* Same conservative liveness writer as normal runs; no synthetic process identity. */ }
       const previousEnd = resolveEffectiveRunEnd(beforeStart);
-      this.retryAfter = retrySource ? new Date(sessionStart).toISOString() : undefined;
-      let resumeDesignWork = !!this.retryAfter;
+      let resumeDesignWork = !!retrySource;
       let retryIndependentExpectations = resumeDesignWork;
       let previousDesignEvaluation: CompletionEvaluation | null = null;
       const designEvaluations: CompletionEvaluation[] = [];
@@ -4357,7 +4355,7 @@ ${handback}` : instruction,
   }
 
   async constructWorkUnit(manifest: GoalRunManifest, projectRoot: string, frameworkRoot: string, token: RunFenceToken,
-    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter = this.retryAfter,
+    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter?: string,
     publicationContext?: { feedback: PublicationFeedback; response?: PublicationResponse }, publicationCurrent?: () => boolean) {
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     const history = () => loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -4577,7 +4575,7 @@ ${handback}` : instruction,
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
     const events = history();
-    this.retryAfter = undefined;
+    retryAfter ??= activeWorkUnitRetry(events)?.at;
     const authorMethods = ['coding', ...mandatory.filter(tool => tool !== 'compile')];
     const verifierKnowledgeBasePhases = workUnitKnowledgeBasePhases(phases, verifyOnly, combination);
     const extensionContext: FeatureExtensionContext = { frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
@@ -4721,7 +4719,7 @@ ${handback}` : instruction,
     const reusable = manifest.successor_of && !readPublicationFeedback(initialDesignRequestOptions(projectRoot, frameworkRoot, manifest), { includeAnswered: true })
       && readEquivalentEngineeringCompletion(projectRoot, frameworkRoot, manifest);
     const result = reusable ? { status: 'complete' as const, detail: '当前候选沿用仍适用的原工程核验。' }
-      : await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, this.retryAfter, undefined, publicationCurrent)
+      : await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, token, emit, observation, false, undefined, undefined, publicationCurrent)
       .catch(error => {
         if (!(error instanceof BlueprintContentError) || error.code !== 'authority_content_conflict') throw error;
         const current = readInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
@@ -4769,7 +4767,8 @@ ${handback}` : instruction,
   }
 
   private async runCanonicalChild(child: GoalManifest, projectRoot: string, frameworkRoot: string,
-    handoff: GoalPhaseRuntimeLaunchOptions['sessionHandoff'], force: boolean, publicationFeedback?: PublicationFeedback): Promise<number> {
+    handoff: GoalPhaseRuntimeLaunchOptions['sessionHandoff'], force: boolean, publicationFeedback?: PublicationFeedback,
+    retrySource?: string): Promise<number> {
     const runDir = path.resolve(projectRoot, child.report_dir);
     const history = () => loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
     const prelude = handoff && inspectSessionExecutionBeforeRuntime({ runDir, requestPath: handoff.requestPath,
@@ -4800,11 +4799,9 @@ ${handback}` : instruction,
         (reason, detail) => emit({ type: 'run_end', status: 'HALTED', halt_reason: reason, error: detail }),
         (invokeId, phase) => observeReclaimedConstructionWrites(projectRoot, child, history(), invokeId, phase, emit))) return 1;
       emit({ type: 'run_start', session_started_at: new Date().toISOString(), manifest_identity_fields: computeManifestIdentityFields(child),
-        phase_chain: [CONSTRUCTION_AUTHOR] });
+        phase_chain: [CONSTRUCTION_AUTHOR], ...(retrySource ? { retry_source: retrySource } : {}) });
       const runtime = new GoalPhaseRuntime({ ...this.options, sessionHandoff: handoff }, this.deliveryParent);
-      runtime.retryAfter = this.retryAfter;
-      this.retryAfter = undefined;
-      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, runtime.retryAfter,
+      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, undefined,
         publicationFeedback ? { feedback: publicationFeedback } : undefined);
       if (outcome.status === 'transferred') { runConcluded = true; return 3; }
       if (outcome.status === 'handoff') {
@@ -4851,7 +4848,7 @@ ${handback}` : instruction,
       const knowledgeRecheck = previous?.knowledgeRecheckNumbers?.some(number => combinationNumbers.includes(number));
       if (publicationRecheck || knowledgeRecheck || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
         && stableStringify(result.expectation) === stableStringify(expectation)))) {
-        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, this.retryAfter,
+        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, undefined,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
         if (outcome.status === 'handoff' || outcome.status === 'transferred') { runConcluded = true; return 3; }
         if (outcome.status === 'wait') {
@@ -4907,7 +4904,8 @@ ${handback}` : instruction,
     }
     if (resumePublication && !publicationRun) return stop('execution_scope_unresolved', '原 Story 反馈所指的 CU 尚无可核对的原请求施工 run。');
     const feature = resumePublication ? publicationContext.feature : decision.activeRun?.featureId ?? deriveChangeUnitFeatureId(manifest.feature, decision.selected!.change_unit_id);
-    const related = readOriginalDeliveryRuns(projectRoot, manifest).filter(run => run.manifest.feature === feature);
+    const family = readOriginalDeliveryRuns(projectRoot, manifest);
+    const related = family.filter(run => run.manifest.feature === feature);
     const existing = resumePublication ? publicationRun : decision.activeRun ? related.find(run => run.manifest.run_id === decision.activeRun!.runId) : related.at(-1);
     if ((resumePublication || decision.activeRun) && !existing) throw new Error('[initial-design] active CU belongs to another original request');
     const prepared = existing ? existing.manifest : (await import('./goal-mode-entry')).prepareGoalModeRun({
@@ -4922,9 +4920,15 @@ ${handback}` : instruction,
     const relativeReport = reportPath ? path.relative(childRunDir, path.resolve(reportPath)) : '..';
     const handoff = this.options.sessionHandoff ? { ...this.options.sessionHandoff,
       ...(relativeReport.startsWith('..') || path.isAbsolute(relativeReport) ? { requestPath: undefined, report: undefined } : {}) } : undefined;
+    const openRetry = existing && activeWorkUnitRetry(filterAuthoritativeEvents(family[0].events));
+    const retry = openRetry && retryForChildRun(openRetry,
+      family.filter(run => !isInitialDesignManifest(run.manifest)).map(run => ({
+        runId: run.manifest.run_id, events: filterAuthoritativeEvents(run.events),
+      })), child.run_id);
     releaseOriginal();
     let childCode: number;
-    try { childCode = await this.runCanonicalChild(child, projectRoot, frameworkRoot, handoff, Boolean(argv['force-resume']), resumePublication ? publicationContext.feedback : undefined); }
+    try { childCode = await this.runCanonicalChild(child, projectRoot, frameworkRoot, handoff, Boolean(argv['force-resume']),
+      resumePublication ? publicationContext.feedback : undefined, retry?.source); }
     finally { releaseController(); }
     const executedChild = { feature, runId: child.run_id };
     if (childCode === 0 && !readWorkUnitCompletion(projectRoot, feature, child.run_id)?.completionEligible) childCode = 1;

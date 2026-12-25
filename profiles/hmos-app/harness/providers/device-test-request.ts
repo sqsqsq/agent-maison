@@ -13,9 +13,10 @@ import { applyFrozenDeviceEnv, applyPhaseEntryDeviceGate, selectDeviceExecutionT
 import { dispatchDeviceTestInstall } from '../../../../harness/capability-registry';
 import type { DeviceTestInstallResult } from './device-test-install';
 import { loadAppBundleName, resolveExecutionDeviceIdentity } from '../hdc-runner';
+import { observeDeviceSnapshot } from '../device-recovery-bridge';
 import { computeHapSha256Full, installedHapDigest, probeInstalledHaps, readHapModuleIdentity, matchInstalled, readDeviceType, declaredTestModules } from '../build-fingerprint';
 import { collectDeployment, deploymentModules, selectDeployment } from '../deployment';
-import { runDeviceTestAppBuild } from './device-test-build';
+import { runDeviceTestAppBuild, type DeviceTestBuildResult } from './device-test-build';
 import { stableStringify } from '../../../../harness/scripts/utils/evidence-bytes';
 import { orderedArtifacts } from '../../../../harness/scripts/utils/request-execution-inputs';
 import { resolveHylyreToolConfig } from '../../../../harness/config';
@@ -29,7 +30,7 @@ import { findFilesRecursive } from '../../../../harness/scripts/utils/find-files
 import { extractAcceptanceIdRefs } from '../../../../harness/scripts/utils/check-acceptance';
 import { collectRequestDeviceAcceptance } from '../../../../harness/scripts/utils/acceptance-layering';
 import type { AcceptanceSpec } from '../../../../harness/scripts/utils/types';
-import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../device-test-build-reuse';
+import { DEVICE_TEST_BUILD_RESULT, inspectBuildInputs, snapshotDeviceTestBuildInputs } from '../device-test-build-reuse';
 import { resolveDeviceTestBuildMode, resolveDeviceTestProduct } from '../testing-build-conventions';
 import { isBlockingCheck, isRequiredCheckGap } from '../../../../harness/scripts/utils/check-disposition';
 import { realProjectPath } from '../../../../harness/scripts/utils/project-relative-path';
@@ -58,13 +59,13 @@ function caseSegments(steps: Array<Record<string, unknown>>, actionStep?: number
 
 function reject(details: string, failure_kind?: string, logFile?: string, obstacle?: import('../../../../harness/scripts/utils/work-unit-tools').ToolObstacle): never {
   throw new CheckExecutionError({ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: failure_kind ? 'SKIP' : 'FAIL', description: '专项设备测试未满足执行条件', details,
-    ...(logFile ? { affected_files: [logFile] } : {}),
+    ...(logFile ? { affected_files: [logFile.replace(/\\/g, '/')] } : {}),
     ...(obstacle ? { structured: { obstacle } } : {}),
     ...(failure_kind ? { failure_kind, blocking_class: failure_kind === 'framework_bug' ? 'framework_internal' : 'externalBlocked' } : {}) });
 }
 
-function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): RequestBuildArtifact[] | undefined {
-  if (!ctx.executionInputs || ctx.executionInputs.artifactEligible === false || !ctx.request.origin_request) return;
+function requestSourcePackage(ctx: RequestCheckContext, fallback: { build?: DeviceTestBuildResult }, buildMissing = false): RequestBuildArtifact[] | undefined {
+  if (!ctx.executionInputs || !ctx.request.origin_request) return;
   const relative = (file: string) => path.relative(ctx.projectRoot, file).replace(/\\/g, '/');
   const product = resolveDeviceTestProduct(ctx.projectRoot), mode = resolveDeviceTestBuildMode();
   const modules = deploymentModules(ctx.projectRoot, product);
@@ -74,6 +75,13 @@ function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): R
     if (modules.length && stableStringify(orderedArtifacts(members)) !== stableStringify(collectDeployment(ctx.projectRoot, product, modules))) return;
     return orderedArtifacts(members);
   };
+  if (fallback.build) {
+    const { artifacts, buildInputsSha256 } = fallback.build;
+    if (artifacts?.length && buildInputsSha256 && buildInputsSha256 === inspectBuildInputs(ctx.projectRoot, product, mode).sha256) {
+      try { return verify(artifacts); } catch { return undefined; }
+    }
+    return;
+  }
   let invalid = false;
   try {
     const report = ctx.request.managed_tool ? ctx.request.managed_tool.compileReport
@@ -81,18 +89,19 @@ function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): R
     if (report) {
       const compile = JSON.parse(fs.readFileSync(report, 'utf8'));
       if (compile.request_file === relative(ctx.request.origin_request) && compile.execution?.executed && compile.execution.exitCode === 0
+        && !compile.execution.signSkipped && !compile.execution.signingConfigMissing
         && Array.isArray(compile.checks) && !compile.checks.some((check: CheckResult) => isBlockingCheck(check) || isRequiredCheckGap(check))
         && compile.execution_inputs?.sha256 === ctx.executionInputs.sha256) {
         const members = compile.execution_artifacts ?? (compile.execution_artifact ? [compile.execution_artifact] : []);
         invalid = members.length > 0;
-        const checked = verify(members);
+        const checked = ctx.executionInputs.artifactEligible === false && !modules.length ? undefined : verify(members);
         if (checked) return checked;
       }
     }
   } catch { /* A missing compile report may be replaced by a verified device build. */ }
   try {
     const build = JSON.parse(fs.readFileSync(path.join(ctx.reportDir, DEVICE_TEST_BUILD_RESULT), 'utf8'));
-    if ((build.reused === true || build.buildSucceeded === true && build.hvigorExecuted && build.hvigorExitCode === 0
+    if (ctx.executionInputs.artifactEligible !== false && (build.reused === true || build.buildSucceeded === true && build.hvigorExecuted && build.hvigorExitCode === 0
       || build.hvigor && isHvigorBuildSuccessful(build.hvigor))
       && build.resolvedProduct === product && build.resolvedBuildMode === mode && build.buildInputsSha256
       && build.buildInputsSha256 === snapshotDeviceTestBuildInputs(ctx.projectRoot, product, mode)?.sha256) {
@@ -114,7 +123,10 @@ function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): R
     }
     const built = runDeviceTestAppBuild({ projectRoot: ctx.projectRoot, harnessRoot: ctx.harnessRoot,
       frameworkRoot: ctx.frameworkRoot, reportDir: ctx.reportDir, phase: 'testing', product, buildMode: mode });
-    if (built.artifacts) return verify(built.artifacts);
+    if (built.artifacts) {
+      fallback.build = built;
+      return verify(built.artifacts);
+    }
     reject([...(built.hvigor.errors ?? []).map(item => item.message), ...built.hvigor.diagnostics ?? [], built.hvigor.logPath]
       .filter(Boolean).join('；') || built.hvigor.logExcerpt, 'verification_evidence_gap');
   }
@@ -159,7 +171,8 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   const bundleName = resetIdentity?.bundle ?? (observeInstalled ? authorized!.bundle : loadAppBundleName(ctx.projectRoot, details => reject(details)));
   if (sourceScope && sourceScope.bundle !== bundleName) reject('当前工程应用包不在原用户授权范围内，未安装。', 'verification_evidence_gap');
   const sourceBound = !observeInstalled && Boolean((blueprint || ctx.request.managed_tool) && ctx.request.origin_request);
-  const available = sourceBound ? requestSourcePackage(ctx, true) : undefined;
+  const fallback: { build?: DeviceTestBuildResult } = {};
+  const available = sourceBound ? requestSourcePackage(ctx, fallback, true) : undefined;
   const forDevice = (device: string | null) => available && selectDeployment(available,
     device && available.some(item => item.deviceTypes?.length) ? readDeviceType(device) : undefined);
   const validateSourceScope = (members: RequestBuildArtifact[] | undefined) => {
@@ -241,7 +254,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
         if (!matchesNativeCaseOriginal(ctx.reportDir, segment.dir ? `${caseName}/${segment.dir}` : caseName, segment.steps,
           JSON.parse(read(prefix + 'request-steps.json')), meta, log)) return false;
         if (meta.device_setup || meta.run_failure_kind === 'device_locked') {
-          const snapshot = require('../device-recovery-bridge').observeDeviceSnapshot(record.inputs.device);
+          const snapshot = observeDeviceSnapshot(record.inputs.device ?? undefined);
           if (meta.device_setup && !snapshot?.systemSetup || meta.run_failure_kind === 'device_locked' && snapshot?.locked !== true) return false;
         }
         if (failedFiles && segment.dir) {
@@ -269,9 +282,29 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   });
   let reuseByCase = previousCases(true);
   if (!observeInstalled && reuseByCase.some(reuse => !reuse)) {
-    const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'testing', startedBy: 'request-' + ctx.request.request_sha256,
+    const sessionId = 'request-' + ctx.request.request_sha256;
+    const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'testing', startedBy: sessionId,
       exactTarget: sourceScope?.device, log: message => console.error(message) });
-    if (!gate.ok) reject(gate.reason ?? 'device not ready', 'device_blocked');
+    if (!gate.ok) {
+      const reason = gate.reason ?? 'device not ready';
+      const selected = gate.code === 'blocked' && ctx.request.managed_tool && !gate.managed
+        ? selectDeviceExecutionTarget({ projectRoot: ctx.projectRoot, sessionId,
+          ...(sourceScope ? { env: { ...process.env, HARNESS_HDC_TARGET: sourceScope.device } } : {}) }) : undefined;
+      const device = selected?.target.serial;
+      if (device && (!identity.device || identity.device === device)
+        && (!sourceScope || sourceScope.device === device && !sourceScope.excludedDevices?.includes(device))) {
+        const snapshot = observeDeviceSnapshot(device);
+        const cause = snapshot?.systemSetup ? 'device_setup' : snapshot?.locked === true ? 'device_locked' : undefined;
+        if (cause) {
+          const obstacle = { device, bundle: bundleName, cause, condition: cause === 'device_locked' ? '目标设备仍锁屏' : '目标设备仍在系统设置',
+            remedy: '请设备持有人完成设置或解锁后沿原授权继续。' };
+          const file = path.join(runDir, 'device-gate-result.json');
+          fs.writeFileSync(file, JSON.stringify({ ...obstacle, gate: gate.code }) + '\n');
+          reject(reason, 'device_blocked', path.relative(ctx.projectRoot, file), obstacle);
+        }
+      }
+      reject(reason, 'device_blocked');
+    }
     const target = process.env.HARNESS_HDC_TARGET?.trim();
     const selected = resolveExecutionDeviceIdentity();
     if (sourceScope && (target !== sourceScope.device || selected.device !== sourceScope.device)) {
@@ -477,7 +510,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
       reject('实际设备上的安装对象在核验期间变更或不可读取，当前结果缺证。', 'verification_evidence_gap');
     }
   }
-  const current = source && installedHap ? requestSourcePackage(ctx) : undefined;
+  const current = source && installedHap ? requestSourcePackage(ctx, fallback) : undefined;
   const evidence = current && source && stableStringify(selectDeployment(current,
     record.inputs.device && current.some(item => item.deviceTypes?.length) ? readDeviceType(record.inputs.device) : undefined)) === stableStringify(source)
     && installArtifacts.every(file => fs.existsSync(path.join(runDir, file.top))) ? source : undefined;

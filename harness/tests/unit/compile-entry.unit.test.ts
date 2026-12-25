@@ -173,7 +173,7 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
         assert.equal(calls.length, 3, 'passive cold inspection should never replay the missing observation');
         const retryAfter = new Date().toISOString();
         emit({ type: 'run_start', ts: retryAfter, retry_source: '人工明确重试一次，用户消息来源未核实' });
-        const resumed = await runtime.constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit, undefined, false, retryAfter);
+        const resumed = await new GoalPhaseRuntime({}).constructWorkUnit(manifest, root, FRAMEWORK_ROOT, owner.token, emit);
         assert.equal(resumed.status, 'wait', JSON.stringify(resumed));
         assert.equal(calls.length, 5, 'one authorized continuation requests and evaluates another observation route');
         assert.match(calls[3], /Required screenshot is still missing/);

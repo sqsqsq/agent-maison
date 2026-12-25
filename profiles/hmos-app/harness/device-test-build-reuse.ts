@@ -62,6 +62,7 @@ export interface DeviceTestBuildReuseDecision {
   artifactValidation?: ReturnType<typeof detectStaleSignedSuspect>;
   hapSha256Full?: string;
   buildInputsSha256?: string;
+  artifactEligible?: boolean;
   /** The existing signed candidate has no matching input provenance to trust the incremental cache. */
   forceFullBuild: boolean;
   priorResult?: Record<string, unknown>;
@@ -379,8 +380,8 @@ export function evaluateDeviceTestBuildReuse(opts: DeviceTestBuildReuseInput): D
     issue, modules, artifacts,
     hapMtimeMs, hapBuiltAt: hapMtimeMs === null ? null : new Date(hapMtimeMs).toISOString(),
     inputsMaxMtimeMs, resolvedProduct, resolvedBuildMode,
-    buildInputsSha256: snapshot?.sha256,
-    forceFullBuild: Boolean(modules.length ? discovery.signedPath || artifacts?.length : candidate && (!sameInputs || !sha || prior?.hapSha256Full !== sha)),
+    buildInputsSha256: facts.sha256, artifactEligible: facts.artifactEligible,
+    forceFullBuild: !facts.artifactEligible || Boolean(modules.length ? discovery.signedPath || artifacts?.length : candidate && (!sameInputs || !sha || prior?.hapSha256Full !== sha)),
     scannedDirs: discovery.scannedDirs, candidates: discovery.candidates,
     artifactValidation: validation,
     staleSuspect: validation?.staleSuspect,

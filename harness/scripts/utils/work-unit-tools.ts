@@ -77,6 +77,23 @@ interface Input {
   emit(event: Record<string, unknown>): void;
 }
 
+/** Only a conclusive read of the currently selected device can clear a recorded obstacle. */
+export function resolvedDeviceObstacle(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation,
+  scope?: InstalledVerificationTarget | SourceInstallTarget): boolean {
+  if (!tool.obstacles?.length || tool.obstacles.some(item => !['device_locked', 'device_setup'].includes(item.cause))) return false;
+  try {
+    if (loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot).name !== 'hmos-app') return false;
+    const { selectDeviceExecutionTarget } = require('./device-readiness-gate') as typeof import('./device-readiness-gate');
+    const selected = selectDeviceExecutionTarget({ projectRoot, sessionId: tool.invoke_id,
+      ...(scope?.device ? { env: { ...process.env, HARNESS_HDC_TARGET: scope.device } } : {}) });
+    if (!selected || scope?.excludedDevices?.includes(selected.target.serial)
+      || tool.obstacles.some(item => item.device !== selected.target.serial || scope && item.bundle !== scope.bundle)) return false;
+    const { readLockScreenSnapshot } = require('./device-readiness-deps') as typeof import('./device-readiness-deps');
+    const snapshot = readLockScreenSnapshot(selected.target.serial);
+    return snapshot?.locked === false && !snapshot.systemSetup;
+  } catch { return false; }
+}
+
 /** Work-unit report phases; their output trees are results, never candidate input. */
 export const WORK_UNIT_REPORT_PHASES = ['compile', 'ut', 'testing', 'review'] as const;
 
@@ -354,7 +371,8 @@ function readToolObservation(input: Input, invokeId: string, dir: string, subjec
   if (!successful) notes.push(...toolRecoveryLines(report.checks ?? [], operation));
   for (const obstacle of obstacles) notes.push(`${obstacle.device} ${obstacle.bundle} ${obstacle.cause} ${obstacle.condition}。续办条件 ${obstacle.remedy}`);
   if (report.artifact_gap) notes.push(report.artifact_gap);
-  else if (report.execution_inputs?.artifactEligible === false) notes.push(report.execution_inputs.signing ?? '签名未核实');
+  else if (report.execution_inputs?.artifactEligible === false) notes.push((report.execution_inputs.signing ?? '签名未核实')
+    + (binding?.artifacts?.length ? '，已核实本轮实际制品' : ''));
   const executionDetail = ran ?? (compileFailures || (operation === 'compile' && report.execution?.exitCode
     ? `编译退出码 ${report.execution.exitCode}` : '已执行'));
   return { invoke_id: invokeId, operation, executed, successful, conclusive_failure, ...(binding ? { binding } : {}),
@@ -710,15 +728,17 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
       if (previousObstacle?.work_unit_tool_result && (!input.retryAfter || Date.parse(previousObstacle.ts ?? '') >= Date.parse(input.retryAfter))
         && !history.slice(history.indexOf(previousObstacle) + 1).some(event => event.type === 'harness_end'
           && event.work_unit_evidence_tool === operation && event.work_unit_tool_result?.successful)
-        && previousObstacle.work_unit_tool_result.evidence.every(ref => toolPaths(projectRoot, [ref.path])[0]?.sha256 === ref.sha256)) {
+        && previousObstacle.work_unit_tool_result.evidence.every(ref => toolPaths(projectRoot, [ref.path])[0]?.sha256 === ref.sha256)
+        && !resolvedDeviceObstacle(projectRoot, frameworkRoot, previousObstacle.work_unit_tool_result, input.installedTarget ?? input.sourceInstallTarget)) {
         return previousObstacle.work_unit_tool_result;
       }
-      if (prior && history.some(start => start.type === 'harness_start' && start.invoke_id === last.invoke_id && matchesSelection(start))) {
+      if (prior && !prior.obstacles?.length && history.some(start => start.type === 'harness_start' && start.invoke_id === last.invoke_id && matchesSelection(start))) {
         if (!prior.executed && !retry && !last.interrupted) return prior;
         if (prior.executed && workUnitToolCurrent(projectRoot, frameworkRoot, prior)) return prior;
       }
       const matching = [...history].reverse().find(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
-        && event.work_unit_tool_result?.executed && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
+        && event.work_unit_tool_result?.executed && !event.work_unit_tool_result.obstacles?.length
+        && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
         && (!input.compileForTesting || !event.work_unit_tool_result.successful || event.work_unit_tool_result.binding?.artifacts?.length
           || previous.includes(event))
         && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));

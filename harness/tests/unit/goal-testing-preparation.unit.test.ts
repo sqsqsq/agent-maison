@@ -13,8 +13,8 @@ import { prepareDesignRequest } from '../../scripts/utils/automatic-request';
 import { loadCanonicalBlueprint } from '../../scripts/utils/component-blueprint-path';
 import { blockerIssues, validateComponentBlueprint } from '../../scripts/utils/component-blueprint-validator';
 import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
-import { loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
-import { ensureRunControl, casAcquireRunOwner } from '../../scripts/utils/goal-run-control';
+import { isInitialDesignManifest, loadGoalRunManifestFromRun } from '../../scripts/utils/goal-manifest';
+import { ensureRunControl, casAcquireRunOwner, releaseRunOwner } from '../../scripts/utils/goal-run-control';
 import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { readExecutionRequestOriginal } from '../../scripts/utils/session-execution-handoff';
 import { initialDesignRequestOptions, prepareInitialDesignRun } from '../../scripts/utils/initial-design-delivery';
@@ -784,6 +784,128 @@ exports.profileCodingHost = {...real, compileProject() {
       }, 'observed', (scenario === 'host-only' ? '只做本机 UT。' : originalBuildPermission + '只跑设备 UT，不做 UI 用例。' + originalDeviceScope
         + (scenario === 'main-hap-only' ? '只允许主 HAP，不安装测试 HAP。' : '')), 'built', ['ut']),
     })),
+    { name: '受管装机及就绪门的共同阻碍保留真实原件，解锁或明确重试后才新执行', run: () => withDeviceTool(async f => {
+      const config = JSON.parse(fs.readFileSync(path.join(f.root, 'framework.config.json'), 'utf8'));
+      f.write('framework.config.json', JSON.stringify({ ...config, tools: { hylyre: { bundle_abilities: { 'com.example.ledger': 'EntryAbility' } } } }));
+      clearFrameworkConfigCache();
+      f.write('AppScope/app.json5', '{"app":{"bundleName":"com.example.ledger"}}');
+      f.write('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'ledger', srcPath: './src/ledger' }] }));
+      f.write('framework/profiles/hmos-app/profile.yaml', 'name: hmos-app\nphases_disabled: []\ncapabilities:\n'
+        + '  device_test.run: {provider: native-request, severity: BLOCKER}\n  device_test.install: {provider: hdc_app, severity: BLOCKER}\npersonal_prerequisites: {}\n');
+      f.write('framework/profiles/hmos-app/harness/providers/native-request.js', `
+const fs = require('node:fs'), path = require('node:path');
+const native = require('./device-test-run.ts'), profile = require('./device-test-request.ts');
+const fingerprint = require('../build-fingerprint.ts'), hdc = require('../hdc-runner.ts'), spawn = require('../hylyre-spawn.ts');
+const gate = require('../../../../harness/scripts/utils/device-readiness-gate.ts');
+const recovery = require('../device-recovery-bridge.ts');
+const install = require('./device-test-install.ts');
+exports.provider = {id: 'native-request', capability: 'device_test.run', exports: ['runRequestTests', 'readRequestDeviceResetIdentity']};
+exports.readRequestDeviceResetIdentity = native.readRequestDeviceResetIdentity;
+exports.runRequestTests = context => {
+  const serial = 'fixture-device', root = context.projectRoot, locked = fs.existsSync(path.join(root, 'locked'));
+  gate.selectDeviceExecutionTarget = () => ({target: {serial}, env: {HARNESS_HDC_TARGET: serial}});
+  gate.applyPhaseEntryDeviceGate = async () => {
+    if (locked) return {ok: false, code: 'blocked', reason: 'locked'};
+    process.env.HARNESS_HDC_TARGET = serial;
+    return {ok: true, notes: []};
+  };
+  hdc.resolveExecutionDeviceIdentity = () => ({device: serial, display_env: 'fixture'});
+  fingerprint.probeInstalledHaps = () => null;
+  fingerprint.readHapModuleIdentity = () => ({bundle: 'com.example.ledger', module: 'ledger'});
+  recovery.observeDeviceSnapshot = () => ({locked});
+  native.ensureHylyreReady = () => ({ok: true, pythonPath: 'fixture-python', hylyreVersion: '0.6.2', manifestVersion: '0.6.2'});
+  spawn.resolveHylyreRuntimeWorkDir = () => ({hypiumWorkDir: root});
+  const artifact = 'src/ledger/build/ledger.hap';
+  const report = path.join(context.reportDir, 'fixture-compile.json');
+  fs.writeFileSync(report, JSON.stringify({request_file: path.relative(root, context.request.origin_request).replaceAll('\\\\','/'),
+    execution: {executed:true,exitCode:0}, checks: [], execution_inputs: context.executionInputs,
+    execution_artifact: {path:artifact, module:'ledger', sha256: fingerprint.computeHapSha256Full(path.join(root, artifact))}}));
+  context.request.managed_tool.compileReport = report;
+  install.installDeviceTestApp = options => {
+    const logPath = path.join(options.reportDir, 'hdc-app-install.log');
+    fs.writeFileSync(logPath, 'install downgrade denied');
+    return {ok:false,executed:true,probe:{available:true,hdcPresent:true},errors:[{message:'downgrade'}],downgradeBlocked:true,logPath};
+  };
+  return profile.runRequestTests(context);
+};`);
+      const gate = require('../../scripts/utils/device-readiness-gate') as typeof import('../../scripts/utils/device-readiness-gate');
+      const deps = require('../../scripts/utils/device-readiness-deps') as typeof import('../../scripts/utils/device-readiness-deps');
+      const select = gate.selectDeviceExecutionTarget, read = deps.readLockScreenSnapshot;
+      const actual = () => loadAuthoritativeEvents(f.ledger);
+      const emit = (event: object) => fs.appendFileSync(f.ledger, JSON.stringify({ ts: new Date().toISOString(), run_id: f.runId,
+        owner_id: f.owner.owner_id, owner_epoch: f.owner.epoch, ...event }) + '\n');
+      const execute = (id: string, retryAfter?: string) => f.execute({ invokeId: id, history: actual, emit, retryAfter });
+      try {
+        let probeAvailable = true;
+        Object.assign(gate, { selectDeviceExecutionTarget: () => ({ target: { serial: 'fixture-device' } }) });
+        Object.assign(deps, { readLockScreenSnapshot: () => ({ locked: probeAvailable ? fs.existsSync(path.join(f.root, 'locked')) : undefined }) });
+        emit({ type: 'run_start' });
+        f.write('locked', 'fixture');
+        const locked = await execute('lock-1');
+        assert.equal(locked.obstacles?.[0].cause, 'device_locked', locked.detail);
+        assert(locked.evidence.some(ref => ref.path.endsWith('/device-gate-result.json')));
+        assert.equal((await execute('lock-2')).invoke_id, locked.invoke_id);
+        fs.unlinkSync(path.join(f.root, 'locked'));
+        probeAvailable = false;
+        assert.equal((await execute('lock-1')).invoke_id, locked.invoke_id, 'unknown device state keeps the existing obstacle');
+        probeAvailable = true;
+        const blocked = await execute('lock-1');
+        assert.notEqual(blocked.invoke_id, locked.invoke_id, 'the same selection must rerun once the device unlocks');
+        assert.equal(blocked.obstacles?.[0].cause, 'install_downgrade', blocked.detail);
+        assert(blocked.evidence.some(ref => ref.path.endsWith('/hdc-app-install.log')));
+        assert.equal((await execute('install-2')).invoke_id, blocked.invoke_id);
+        const ended = { type: 'run_end', status: 'HALTED', halt_reason: 'executor_waiting' };
+        emit(ended);
+        releaseRunOwner(f.runDir, f.owner);
+        const original = loadGoalRunManifestFromRun(f.root, f.initial.runId, { feature: f.initial.feature });
+        assert(isInitialDesignManifest(original));
+        const parentLedger = path.join(f.initial.runDir, 'events.jsonl');
+        const parentEmit = (event: object) => fs.appendFileSync(parentLedger, JSON.stringify({ ts: new Date().toISOString(), run_id: original.run_id, ...event }) + '\n');
+        parentEmit({ type: 'run_start' });
+        parentEmit(ended);
+        const acceptedAt = new Date(Date.parse(actual().at(-1)!.ts!) + 1).toISOString();
+        parentEmit({ type: 'run_start', retry_source: 'user-retry', ts: acceptedAt });
+        parentEmit({ type: 'agent_invoke_start', phase: 'initial-design-comparison', invoke_id: 'parent-review' });
+        parentEmit({ type: 'agent_invoke_end', phase: 'initial-design-comparison', invoke_id: 'parent-review', status: 'passed' });
+        parentEmit({ type: 'run_start' });
+        const { activeWorkUnitRetry } = require('../../scripts/utils/goal-run-creation') as typeof import('../../scripts/utils/goal-run-creation');
+        assert.deepEqual(activeWorkUnitRetry(loadAuthoritativeEvents(parentLedger)), { source: 'user-retry', at: acceptedAt });
+        const construct = GoalPhaseRuntime.prototype.constructWorkUnit;
+        const retries: ToolResult[] = [];
+        try {
+          GoalPhaseRuntime.prototype.constructWorkUnit = async (manifest, _projectRoot, _frameworkRoot, _token, emitChild) => {
+            assert.equal(manifest.run_id, f.runId);
+            const result = await f.execute({ invokeId: 'install-3', history: actual, emit: emitChild, retryAfter: activeWorkUnitRetry(actual())?.at });
+            retries.push(result);
+            return { status: 'wait', detail: result.detail };
+          };
+          const dispatch = () => {
+            const parentControl = ensureRunControl(f.initial.runDir, original.run_id);
+            const parent = casAcquireRunOwner(f.initial.runDir, original.run_id, parentControl.current_epoch, { kind: 'process', owner_id: 'retry-fixture', pid: process.pid });
+            assert(parent.ok);
+            const runtime = new GoalPhaseRuntime();
+            return runtime['continueInitialDesignConstruction'](original, f.root, f.framework, { _: [] }, {
+              kind: 'construction', blueprintPath: f.blueprintFile, candidatesPath: '', issues: [],
+              progression: { action: 'resume_active', activeRun: { featureId: f.feature, runId: f.runId }, reasons: [], readySet: {} as never },
+            }, parent.token, event => { parentEmit(event); return undefined; },
+            () => { parentEmit(ended); return 1; }, () => releaseRunOwner(f.initial.runDir, parent.token), () => {});
+          };
+          assert.equal(await dispatch(), 1);
+          assert.equal(retries[0].invoke_id, 'install-3');
+          assert.equal(retries[0].obstacles?.[0].cause, 'install_downgrade');
+          parentEmit({ type: 'run_start' });
+          assert.equal(await dispatch(), 1);
+          assert.equal(retries[1].invoke_id, retries[0].invoke_id);
+          assert.equal(actual().filter(event => event.type === 'run_start' && event.retry_source === 'user-retry').length, 1);
+          assert.equal(activeWorkUnitRetry(loadAuthoritativeEvents(parentLedger)), undefined);
+        } finally { GoalPhaseRuntime.prototype.constructWorkUnit = construct; }
+        assert.equal(activeWorkUnitRetry(actual()), undefined);
+        assert.equal(actual().filter(event => event.type === 'harness_start').length, 3);
+      } finally {
+        Object.assign(gate, { selectDeviceExecutionTarget: select });
+        Object.assign(deps, { readLockScreenSnapshot: read });
+      }
+    }) },
     { name: 'managed device testing publishes valid cases and a genuine failure around an invalid case', run: () => withDeviceTool(async f => {
       const reset = [{ stop_app: { bundle: 'com.example.ledger' } },
         { start_app: { bundle: 'com.example.ledger', page_name: 'EntryAbility', params: '--ps fixture sample' } }];

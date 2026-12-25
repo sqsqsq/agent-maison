@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
-import { DESIGN_PUBLICATION_AUTHOR, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion, type PublicationExecutor, type PublicationStatus } from '../../scripts/utils/design-publication';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import type { AgentInvokeOptions, HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
@@ -16,6 +17,7 @@ import { namedRequestPaths, readRequestIntake } from '../../scripts/utils/reques
 import { workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { testCliArgs } from '../utils/test-cli-args';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
 const plugin = 'design-story-example';
@@ -121,6 +123,46 @@ export default async (input) => {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: '外部单直接交付固化本批七项，状态查询保持原独审适用', run: () => withFixture(async root => {
+      install(root);
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-policy' }));
+      const { prepared, request, current } = await prepare(root, '请开发 DEMO-43。', true, 'unspecified');
+      assert.equal(prepared.intake?.policy.selected, 'unknown');
+      const file = prepared.intake!.session_ref.split('#')[0];
+      const append = (role: 'user' | 'assistant', uuid: string, content: string) => fs.appendFileSync(file,
+        JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: role, uuid, message: { role, content } }) + '\n');
+      const judgment = 'Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=是。依据：' + prepared.externalSource!.materialization + '。';
+      append('user', 'answer', '已放入，另外补了一份接口文档。');
+      append('assistant', 'research', judgment);
+      assert.equal(current().intake?.policy.selected, 'trivial');
+      const runtimeDir = path.join(prepared.reportDir, 'publication-author');
+      const executor = (role: string): PublicationExecutor => async (_, guard) => {
+        if (role === DESIGN_PUBLICATION_AUTHOR) write(root, describeDesignPublication(request)!.document!, '# 当前业务稿\n\n付款信息按实际原件记录。\n');
+        const invokeId = role + '-fixture';
+        const reportRef = rel(root, path.join(runtimeDir, 'phases', role, invokeId, 'design-result.json'));
+        const outcome = { started: true, ok: true, detail: '实际受控交回', invokeId, reportRef, providerSessionId: invokeId,
+          output: JSON.stringify({ status: 'ready', ...(role === DESIGN_PUBLICATION_VERIFIER ? { findings: [] } : {}) }),
+          preSnapshot: guard.pre, postSnapshot: capturePhaseInvocationSnapshot(guard.resolution, guard.options) };
+        write(root, reportRef, JSON.stringify({ outcome }));
+        return outcome;
+      };
+      const result = await deliverDesignPublication(request, 'direct', executor(DESIGN_PUBLICATION_AUTHOR), runtimeDir, executor(DESIGN_PUBLICATION_VERIFIER));
+      assert.equal(result.status, 'local', JSON.stringify(result));
+      const saved = fs.readFileSync(prepared.requestFile);
+      const check = () => {
+        const result: { status: string; publication: PublicationStatus } = JSON.parse(execFileSync(process.execPath,
+          [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')), '--publication-status',
+            '--request-file', request.requestFile, '--project-root', root, '--framework-root', frameworkRoot, '--json'],
+          { cwd: root, encoding: 'utf8', env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') } }));
+        assert.equal(result.status, 'OK');
+        assert(result.publication.complete && result.publication.review.current, JSON.stringify(result.publication));
+        assert.deepEqual(fs.readFileSync(prepared.requestFile), saved);
+      };
+      check();
+      assert.equal(JSON.parse(saved.toString()).intake_context.policy.selected, 'trivial');
+      append('assistant', 'late', judgment.replace('跨部件=否', '跨部件=是'));
+      check();
+    }) },
     { name: '外部单按本批可读出处识别短答后的调研，旧批和其他请求不能替代本批', run: () => withFixture(async root => {
       install(root, source => {
         const simulator = path.join(source, 'scripts/simulator.mjs');

@@ -14,7 +14,7 @@ import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, observed
 import type { ExtensionVerifierKnowledge } from './knowledge-context';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import type { PublicationFeedback, PublicationResponse } from './design-publication';
-import { currentWorkUnitVerificationTools, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
+import { currentWorkUnitVerificationTools, independentDeviceCases, prepareWorkUnitSelection, resolvedDeviceObstacle, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
 import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance,
   renderExpectationConditionProblems } from './independent-request-observations';
 import type { ExpectationCorrection, RequestSource } from './independent-request-observations';
@@ -1111,6 +1111,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const declared = rows(authorReply?.cannot_continue);
     const obstacles = new Map<string, { numbers: Set<number>; detail: string; references: Set<string> }>();
     const confirmed = new Set<number>();
+    const recovered = new Set<string>();
+    const allows = (operation: WorkUnitToolOperation['operation']) => input.allowedTools?.includes(operation) !== false;
     const currentReports = history.filter(event => event.type === 'harness_end' && event.candidate_sha256 === candidate
       && event.work_unit_tool_result?.obstacles?.length && !mayRetry(event.ts)
       && !history.slice(history.indexOf(event) + 1).some(later => later.type === 'harness_end' && later.candidate_sha256 === candidate
@@ -1130,6 +1132,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           if (!originals.length || !tool.evidence.every(ref => {
             try { return sha256File(realProjectPath(input.projectRoot, ref.path, '受阻工具原件')) === ref.sha256; } catch { return false; }
           })) continue;
+          if (recovered.has(tool.invoke_id)) continue;
+          const start = history.find(item => item.type === 'harness_start' && item.invoke_id === tool.invoke_id);
+          const subject = start && 'work_unit_subject' in start ? start.work_unit_subject as ToolSubject : undefined;
+          if (allows(tool.operation) && resolvedDeviceObstacle(input.projectRoot, input.frameworkRoot, tool,
+            subject?.installed_target ?? subject?.source_install_target)) {
+            recovered.add(tool.invoke_id);
+            continue;
+          }
           for (const obstacle of tool.obstacles!) {
             if (item.cause && item.cause !== obstacle.cause || !item.cause && tool.obstacles!.length > 1) continue;
             const key = stableStringify([obstacle.device, obstacle.bundle, obstacle.cause]);
@@ -1190,7 +1200,6 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       ...authorChanges(input.projectRoot, history).map(write => write.path),
       ...strings(response(lastAuthor?.output)?.test_targets),
     ].filter(file => input.canTest?.(file) && fs.existsSync(path.resolve(input.projectRoot, file))))];
-    const allows = (operation: WorkUnitToolOperation['operation']) => input.allowedTools?.includes(operation) !== false;
     const unavailable = (operation: WorkUnitToolOperation['operation']) => operation === 'testing' && required.includes(operation)
       ? '当前 profile 未提供可执行的真机能力，原请求的设备核验仍缺证。' : '该操作不在本次核验范围。';
     const selectUtTargets = (tool: WorkUnitToolOperation) => {
