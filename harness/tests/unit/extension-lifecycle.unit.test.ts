@@ -26,7 +26,6 @@ import { loadAuthoritativeEvents } from '../../scripts/utils/goal-runner-phase';
 import { casAcquireRunOwner, ensureRunControl } from '../../scripts/utils/goal-run-control';
 import { isLockStale, readLockRecord, releaseLock, RUN_LOCK_NAME } from '../../scripts/utils/goal-run-lock';
 import { writeExtensionFileAtomic, type ExtensionFileChange } from '../../scripts/utils/extension-files';
-import { inspectInstanceExtensions } from '../../scripts/utils/extension-inspect';
 import { readExtensionQuery } from '../../scripts/utils/extension-read';
 import { capturePhaseInvocationSnapshot, invocationWriteConflicts, type PhaseWriteBoundaryResolution } from '../../scripts/utils/phase-write-boundary';
 import { buildGoalManifestFromInput, buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
@@ -1950,6 +1949,12 @@ export const cases = [
       };
       const started = runs();
       const unverified = inspectReadonly(project);
+      const query = readExtensionQuery(project, frameworkRoot, { kind: 'extension', plugin_id: 'probe' });
+      assert.equal(query.status, 'ok');
+      assert.deepEqual(facts((query as { data: ExtensionInspection }).data), facts(unverified));
+      const interaction = readExtensionQuery(project, frameworkRoot, { kind: 'interaction', plugin_id: 'probe', subject_ref: 'REQ-1', basis: 'operation' });
+      assert.equal(interaction.status, 'unavailable');
+      assert.match((interaction as { reason: string }).reason, /就绪状态未核实/);
       assert.equal(runs(), started, 'the readiness program did not start');
       assert.deepEqual(facts(unverified), { installed: 'unverified', activation: 'unverified', steps: ['unverified'], failure: undefined,
         bindings: { guide: 'unverified', fetch: 'unverified', later: 'available' }, contributions: contributions.map(() => 'unverified') });
@@ -2063,6 +2068,9 @@ export const cases = [
         return file;
       };
       const ended = lock(spawnSync(process.execPath, ['-e', '']).pid, '00000000-0000-4000-8000-000000000001');
+      const query = readExtensionQuery(project, frameworkRoot, { kind: 'extension', plugin_id: 'ux' });
+      assert.equal(query.status, 'ok');
+      assert(fs.existsSync(ended), 'the read API preserves the stale lock');
       const [idle] = inspectReadonly(project).installations;
       assert.deepEqual([idle.state, idle.pendingCleanup], ['installed', undefined]);
       const held = lock(process.pid, '00000000-0000-4000-8000-000000000002');
