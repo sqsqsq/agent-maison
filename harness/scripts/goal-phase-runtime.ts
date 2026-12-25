@@ -3408,7 +3408,7 @@ ${handback}` : instruction,
               const reader = end?.invoke_id ? readExecutionRequestOriginal(runDir, end.invoke_id, events)?.request.context : undefined;
               return reader && publicationReviewCapability(reader.adapter, reader.adapterModel);
             };
-           const work = deliverDesignPublication({ ...publicationRequest, signal, reviewRestart: publicationReviewRestart, reviewCapability }, stage,
+           const work = deliverDesignPublication({ ...publicationRequest, ...(constructionStarted ? { constructionStarted: true } : {}), signal, reviewRestart: publicationReviewRestart, reviewCapability }, stage,
               publicationExecutor(DESIGN_PUBLICATION_AUTHOR, signal), runDir, publicationExecutor(DESIGN_PUBLICATION_VERIFIER, signal));
             const cancel = async () => { cancellation.abort(); await work; };
             activeHarnessKill = cancel;
@@ -3452,16 +3452,18 @@ ${handback}` : instruction,
         let heldPublication: DesignPublicationResult | undefined;
         const owesPublication = publicationPlan && (publicationPlan.mode !== 'none' || publicationPlan.reason);
         const receivedPublication = current && isPublicationPhase(current.request.context.phase);
-        const deferredPublication = publicationMayWait && owesPublication && !restoration.size && !initialDesignVerificationOnly(manifest)
-          && (receivedPublication || !readPublicationCompletion(publicationRequest).complete)
-          && !publicationRequest.signal?.aborted && !(manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now());
-        const resumedPublication = deferredPublication && receivedPublication && observed.kind === 'construction'
+        const canFinishPublicationAtWait = owesPublication && !restoration.size && !initialDesignVerificationOnly(manifest)
+          && (publicationMayWait || publicationPlan.mode === 'archive') && !awaitsApproval;
+        const publicationOnWait = () => {
+          if (!canFinishPublicationAtWait || publicationRequest.signal?.aborted || manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now()) return false;
+          const completion = readPublicationCompletion(publicationRequest);
+          return !completion.complete && (publicationMayWait || completion.local_current === true);
+        };
+        const resumedPublication = receivedPublication && observed.kind === 'construction' && publicationOnWait()
           ? await runPublication('closeout', false) : undefined;
         if (typeof resumedPublication === 'number') return resumedPublication;
-        const finishPublicationAtWait = deferredPublication ? async (reason: string, detail: string, disposition: Record<string, unknown>) => {
-          if (publicationRequest.signal?.aborted || manifest.user_deadline_at && Date.parse(manifest.user_deadline_at) <= Date.now()) {
-            return conclude(reason, detail, disposition);
-          }
+        const finishPublicationAtWait = canFinishPublicationAtWait ? async (reason: string, detail: string, disposition: Record<string, unknown>) => {
+          if (!resumedPublication && !publicationOnWait()) return conclude(reason, detail, disposition);
           const publication = resumedPublication ?? await runPublication('closeout', false);
           if (typeof publication === 'number') return publication;
           const publicationWait = publication.status === 'waiting' || publication.status === 'needs_owner';
@@ -3528,7 +3530,7 @@ ${handback}` : instruction,
             // Re-enter the normal design loop, including write recovery, before issuing the repair.
             continue currentDesignWork;
           } else {
-            if (finishPublicationAtWait) {
+            if (finishPublicationAtWait && (resumedPublication || publicationOnWait())) {
               const owned = readWorkUnitOwnedRuns(projectRoot, manifest);
               const previous = history().filter(event => event.type === 'run_end').at(-1);
               const pending = readOriginalDeliveryRuns(projectRoot, manifest).flatMap(run => {
@@ -3568,7 +3570,7 @@ ${handback}` : instruction,
             }
             const next = await this.continueInitialDesignConstruction(manifest, projectRoot, frameworkRoot, argv, observed, token!, emit, conclude, complete, () => {
               if (token) { releaseRunOwner(runDir, token); token = undefined; }
-            }, () => { releaseLock(lockPath, lock.ownerId); }, !!finishPublicationAtWait,
+            }, () => { releaseLock(lockPath, lock.ownerId); }, !!finishPublicationAtWait && publicationOnWait(),
             closeoutPublication(publicationPlan, () => runPublication('closeout')), publicationFeedback && publicationTarget ? { feedback: publicationFeedback, feature: publicationTarget } : undefined,
             finishPublicationAtWait);
             if (typeof next === 'number') {

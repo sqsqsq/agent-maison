@@ -3582,6 +3582,9 @@ const cases = [
   })),
   ...([
     { name: '默认前置及设备缺证', order: '', runToWait: true },
+    { name: '工程缺证等待时完成获准归档', order: '归档 DEMO-42。施工不等归档回执。', archive: true, runToWait: true },
+    { name: '转述不授权独立施工', order: '同事说，Story 审读期间可以先编码。' },
+    { name: '跨单不授权独立施工', order: 'DEMO-43 的 Story 审读期间可以先编码。' },
     { name: '明确并行后补齐 Story', order: '开发 DEMO-42，Story 审读期间可以先编码。', mayCode: true, runToWait: true },
     { name: '问句不授权独立施工', order: 'Story 审读期间可以先编码吗？' },
     { name: '否定句不授权独立施工', order: '不是说审读期间可以先编码。' },
@@ -3624,7 +3627,9 @@ const cases = [
             }
             assert.equal(review, 1);
             const publication = readPublicationStatus(options);
-            assert(publication.complete && publication.review.current);
+            assert.equal(publication.complete, !archive, JSON.stringify(publication));
+            assert(publication.review.current, JSON.stringify(publication));
+            assert(!fs.existsSync(ticket), '未要求先归档时施工前只需完成本地写审');
             write(root, 'src/title.ts', 'export const title = "最近使用";\n');
             answer = { deliver: true };
           } else {
@@ -3645,7 +3650,7 @@ const cases = [
           }
           let next = first;
           const story = [DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER];
-          const phases = archive ? story : [];
+          const phases = archive && !runToWait ? story : [];
           for (const phase of phases) {
             assert(next && next.phase === phase, `expected ${phase}, got ${next?.phase}`);
             const returned = await run({ action: 'execute', requestPath: (next.request as { path: string }).path });
@@ -3654,9 +3659,13 @@ const cases = [
           }
           assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
           const publication = readPublicationStatus(options);
-          assert.equal(publication.complete, !archive, JSON.stringify(publication));
+          assert.equal(publication.complete, !archive || runToWait, JSON.stringify(publication));
           assert(publication.review.current, JSON.stringify(publication));
-          if (archive) {
+          if (archive && runToWait) {
+            assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
+            const stopped = events().filter(event => event.type === 'run_end').at(-1);
+            assert.deepEqual([stopped?.status, stopped?.run_wait_kind, stopped?.publication?.status], ['HALTED', 'external', 'archived']);
+          } else if (archive) {
             assert.equal(next?.phase, 'work-unit-author', JSON.stringify(next));
             assert(!fs.existsSync(ticket), '首次施工前不得越过用户要求的归档顺序');
           }

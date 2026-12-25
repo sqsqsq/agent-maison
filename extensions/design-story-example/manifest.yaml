@@ -26,6 +26,7 @@ bindings:
     ref: story-writing.md
     document: AR/story.md
     publication_before_construction: true
+    summary: Story
     describe: scripts/describe-story.mjs
     description_inputs: [scripts/story-content.mjs, scripts/simulator.mjs]
     enabled_by_default: true
@@ -36,6 +37,7 @@ bindings:
     ref: story-writing-figures.md
     document: AR/story.md
     publication_before_construction: true
+    summary: Story
     describe: scripts/describe-story.mjs
     description_inputs: [scripts/story-content.mjs, scripts/simulator.mjs]
     write_paths:

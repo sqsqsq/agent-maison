@@ -70,6 +70,7 @@ export interface DesignPublicationRequest {
   deadline?: string;
   signal?: AbortSignal;
   beforeConstruction?: boolean;
+  constructionStarted?: true;
   publicationResponse?: PublicationResponse;
   /** Explicit direct delivery, or the actual previous waiting invocation of the resumed original Goal. */
   reviewRestart?: true | string;
@@ -98,7 +99,7 @@ interface PublicationState {
   correction_progress?: PublicationCorrectionProgress;
   validation?: PublicationValidationState;
   pending?: ArchiveOperation<PublicationBasis>;
-  success?: ArchiveOperation<PublicationBasis>;
+  success?: ArchiveOperation<PublicationBasis> & { construction_order?: string };
   applied_correction?: string;
   /** 最近一次正式交付成立时签收的正文，以及当时履行的那次受理。之后实物怎么变都不改写它，重新开办才撤下。 */
   delivered?: { user_id: string; document: { path: string; sha256: string } };
@@ -418,19 +419,21 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
     ...(intent?.construction_waits_for_approval ? { construction_waits_for_approval: true as const } : {}),
     ...(intent?.publication_waits_for_approval ? { publication_waits_for_approval: true as const } : {}),
     ...(intent?.publication_before_construction ? { publication_before_construction: true as const } : {}),
-    ...(intent?.archive_before_construction ? { archive_before_construction: true as const } : {}),
-    ...(permitsConstructionWhilePublishing(originalUsers(prepared)) ? { construction_independent_of_publication: true as const } : {}) };
+    ...(intent?.archive_before_construction ? { archive_before_construction: true as const } : {}) };
 }
 
 export function describeDesignPublication(input: DesignPublicationRequest):
-  (NonNullable<ReturnType<typeof designPublicationSummary>> & { bindings_ready: boolean; plugin_id?: string; reason?: string; command?: string; construction_command?: string; default_before_construction?: true; output_root?: string; document?: string; source_notices?: string[] }) | undefined {
+  (NonNullable<ReturnType<typeof designPublicationSummary>> & { bindings_ready: boolean; plugin_id?: string; reason?: string; command?: string; construction_command?: string; default_before_construction?: true; construction_independent_of_publication?: true; output_root?: string; document?: string; source_notices?: string[] }) | undefined {
   const original = readOriginal(input);
   const state = original && readPublicationState(publicationRecord(input.projectRoot, original.requestFile));
-  const selected = designPublicationSummary(original?.prepared, state?.decision);
-  if (!original || original.prepared.originGap || !selected) return undefined;
+  const summary = designPublicationSummary(original?.prepared, state?.decision);
+  if (!original || original.prepared.originGap || !summary) return undefined;
   const undecided = !state?.decision && hasSelectedPublicationRule(input, original.prepared);
-  const selection = selectBindings(input, selected.mode, original.source, selected.rule?.plugin, original.prepared);
-  const defaultBefore = selection.publicationBeforeConstruction && !selected.construction_independent_of_publication
+  const selection = selectBindings(input, summary.mode, original.source, summary.rule?.plugin, original.prepared);
+  const subjects = [input.blueprintId, ...original.source?.locator ? [original.source.locator] : []];
+  const independent = permitsConstructionWhilePublishing(originalUsers(original.prepared), subjects, selection.knowledge?.summary, summary.publication_waits_for_approval);
+  const selected = { ...summary, ...(independent ? { construction_independent_of_publication: true as const } : {}) };
+  const defaultBefore = selection.publicationBeforeConstruction && !independent
     && (selected.mode !== 'none' || !!selected.reason || undecided);
   const construction = !selected.design_only && !selected.preview_only && !selected.publication_only
     && (defaultBefore || (selected.publication_before_construction || selected.archive_before_construction) && selected.mode !== 'none')
@@ -467,14 +470,24 @@ export function compactPublicationBound(input: DesignPublicationRequest): boolea
   } catch { return false; }
 }
 
-/** 用户约定的开工前置：先交稿只认当前正式本地稿，先归档只认同版读回。开工后不因普通工程进展重复索要。 */
+/** 只核用于首次施工放行的同单同授权实际读回。新的先后裁决或新的归档授权须另行核实。 */
+function archiveOrderReleased(input: DesignPublicationRequest, original: Original, state: PublicationState): boolean {
+  const { success } = state;
+  const order = original.intent?.condition_evidence?.archive_before_construction?.session_ref;
+  return !!success && !!order && !!original.intent?.archive_before_construction && success.construction_order === order
+    && success.authorization === archiveAuthority(original.intent) && matchesArchiveTarget(success, input, original.source)
+    && !!readArchiveReceipt(input.projectRoot, success);
+}
+
+/** 当前本地签收和开工前置的首次归档读回是各自的事实。 */
 export function publicationPrecedesConstruction(input: DesignPublicationRequest, plan: { mode: string; archive_before_construction?: true; default_before_construction?: true; reason?: string }, started: boolean): boolean {
   if (plan.mode === 'none') return !!plan.default_before_construction && !!plan.reason;
-  const archive = plan.archive_before_construction === true;
-  const state = readPublicationState(publicationRecord(input.projectRoot, realProjectPath(input.projectRoot, input.requestFile, '原设计请求')));
-  if (started && !plan.default_before_construction && (archive ? state.success : state.draft)) return false;
   const completion = readPublicationCompletion(input);
-  return archive ? completion.result?.status !== 'archived' : !completion.local_current;
+  if (!plan.archive_before_construction) return !completion.local_current;
+  if (completion.result?.status === 'archived') return false;
+  const original = started && readOriginal(input);
+  return !original || !archiveOrderReleased(input, original, readPublicationState(publicationRecord(input.projectRoot, original.requestFile)))
+    || !completion.local_current;
 }
 
 /** 直办原请求已经正式交付，之后没有重新开办。只问归档结果的话不算新的义务。 */
@@ -1766,7 +1779,9 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           submittedResponse = undefined;
         }
         const authorization = archiveAuthority(intent);
-        const archiveCanWait = authorize === 'construction' && mode === 'archive' && !intent?.archive_before_construction;
+        const archiveCanWait = authorize === 'construction' && mode === 'archive'
+          && (!intent?.archive_before_construction && !intent?.construction_waits_for_approval
+            || input.constructionStarted && archiveOrderReleased(input, original, state));
         // 用户这次只问归档结果：核完原操作就交回，不派作者、不补审、不改稿。
         const resultOnly = !!intent && !preview && mode === 'local' && onlyAsksArchiveResult(intent.evidence.quote);
         if (input.signal?.aborted || input.deadline && !(Date.parse(input.deadline) > Date.now())) {
@@ -1878,7 +1893,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           return { status: 'archived' as const, document: pending.payload.document.path, receipt: pending.receipt };
         };
 
-        const earlier = state.pending ?? (resultOnly ? state.success : undefined);
+        const earlier = archiveCanWait ? undefined : state.pending ?? (resultOnly ? state.success : undefined);
         if (!archiveCanWait && mode === 'archive' && state.pending) {
           const pending = state.pending;
           const carried = await runPending(pending, true);
@@ -2377,7 +2392,13 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           // 新的归档要求已由这一版满足，不留到以后的新稿上再用。
           // 用掉的确认也记在原操作上，回执日后重新补核时不会又算没用过。
           if (unspent) state.applied_correction = state.success.correction = grant!.user_id;
-          if (unspent || state.success.authorization !== authorization) { Object.assign(state.success, { authorization, archive_binding }); saveState(stateFile, state); }
+          const order = authorize === 'construction' && intent?.archive_before_construction
+            ? intent.condition_evidence?.archive_before_construction?.session_ref : undefined;
+          if (unspent || state.success.authorization !== authorization || order && state.success.construction_order !== order) {
+            Object.assign(state.success, { authorization, archive_binding });
+            if (order) state.success.construction_order = order;
+            saveState(stateFile, state);
+          }
           return settled({ status: 'archived', document: documentPath, receipt: state.success.receipt });
         }
         const partial = state.pending;

@@ -473,24 +473,38 @@ function releasesConstructionOrder(text: string, archive: boolean): boolean {
 }
 
 /** Only an accepted instruction about this delivery can waive the provider's default order. */
-export function permitsConstructionWhilePublishing(messages: readonly { text: string }[]): boolean {
-  const activity = '(?:(?:附带成果|(?:正式|本地)?(?:成果|稿件)|[A-Za-z][A-Za-z0-9_-]*)\\s*(?:写作|校验|独审|审读)|(?:正式|本地)?稿件|成文|写稿|独审|审读)';
+export function permitsConstructionWhilePublishing(messages: readonly { text: string }[],
+  subjectIds: readonly string[], publicationName?: string, publicationApprovalPending = false): boolean {
+  const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const name = publicationName?.trim() && escaped(publicationName.trim());
+  const qualifier = ['附带成果', '(?:正式|本地)?(?:成果|稿件)', ...(name ? [name] : [])].join('|');
+  const activity = '(?:(?:' + qualifier + ')\\s*(?:写作|校验|独审|审读)|(?:正式|本地)?稿件|成文|写稿|独审|审读)';
   const noWait = '(?:不(?:用|必|需要|再)?|无需)等待?(?:本地)?' + activity;
   const subject = '(?:本单|我|我们)?';
   const permits = new RegExp('^' + subject + '(?:'
     + construction + '(?:可以|可)?' + noWait
     + '|' + activity + '(?:期间|时|过程中|同时|未完成时)(?:可以|可|允许|请)先?' + construction
-    + '|' + activity + '(?:与|和|同)' + construction + '(?:可以|可|允许)?并行'
-    + '|(?:允许|同意|可以)先?' + construction + '[，,]' + noWait + ')$', 'u');
+    + '|(?:允许|同意|可以)?' + activity + '(?:与|和|同)' + construction + '(?:可以|可|允许)?并行'
+    + '|(?:允许|同意|可以)先?' + construction + '[，,]' + noWait + ')$', 'iu');
   const withholds = new RegExp('(?:不要|不得|不能|别|禁止|不许|不允许|不同意|不是说|没有说|没说|不代表)[^。！？!?；;]{0,36}' + construction
-    + '|(?:先|必须|须|等|待|未经).{0,12}' + activity + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + construction, 'u');
+    + '|(?:先|必须|须|等|待|未经).{0,12}' + activity + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + construction, 'iu');
+  const waitsToPublish = new RegExp('^(?:' + qualifier + '|' + activity + '|(?:正式|本地)?稿)\\s*(?:须|需)?等(?:待)?(?:我|用户|人工)?(?:批准|审批|确认|授权)(?:通过)?(?:之后|后)再(?:写|动笔|成文|审读)$', 'iu');
+  const continuesWork = new RegExp('^(?:允许|同意|可以)?' + construction + '(?:仍)?照常(?:进行|继续)?$', 'u');
+  const ids = subjectIds.map(escaped).join('|');
+  const currentSubject = new RegExp('^(?:(?:请)?(?:开发|施工|实现|继续开发|更正|针对)\\s*)?(?:本单|本请求' + (ids ? '|' + ids : '') + ')$', 'iu');
+  const isPermission = (text: string) => !/(?:归档|回执|读回|上传|送审)/u.test(text) && permits.test(text.replace(/\s+/gu, ''));
   for (const message of [...messages].reverse()) {
     const sentences = sentencesOf(unquotedDesignText(message.text)).filter(sentence => !unsettled(sentence));
     if (sentences.some(sentence => withholds.test(sentence))) return false;
-    if (sentences.some(sentence => {
-      const text = sentence.replace(/\s+/gu, '');
-      return [text, ...clausesOf(text)].some(clause => !/(?:归档|回执|读回|上传|送审)/u.test(clause) && permits.test(clause));
-    })) return true;
+    const scoped = sentences.map(sentence => {
+      const [lead, ...body] = clausesOf(sentence);
+      return lead && body.length && currentSubject.test(lead.trim()) ? body.join('，').trim() : sentence.trim();
+    });
+    if (scoped.some(isPermission)) return true;
+    if (publicationApprovalPending && (scoped.some(sentence => {
+      const [writing, work, extra] = clausesOf(sentence).map(clause => clause.trim());
+      return !!work && !extra && waitsToPublish.test(writing) && continuesWork.test(work);
+    }) || scoped.some(sentence => waitsToPublish.test(sentence)) && scoped.some(sentence => continuesWork.test(sentence)))) return true;
   }
   return false;
 }

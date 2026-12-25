@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, type PublicationExecutor } from '../../scripts/utils/design-publication';
-import { prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
+import * as YAML from 'yaml';
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, readPublicationStatus, type PublicationExecutor } from '../../scripts/utils/design-publication';
+import { bindDesignRequestBlueprint, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE } from '../../scripts/utils/independent-request-observations';
 import { initialDesignRequestOptions, projectInitialDesignDelivery, readInitialDesignSource } from '../../scripts/utils/initial-design-delivery';
 import type { DesignIntentProposal } from '../../scripts/utils/request-intake';
 import type { InitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
+import { componentBlueprintPath } from '../../scripts/utils/component-blueprint-path';
+import { refreshBlueprintFingerprints } from '../../scripts/utils/design-repair-unattended';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 import { correctSteps, figureBody, figureNames, figurePaths, figureReady, renderedFixtureReview, renderFigure, reviewOutcome,
   withManagedCompact, withReviewPublication, type SessionStep } from './design-publication.unit.test';
@@ -112,8 +115,9 @@ const cases = [
       assert.equal(next.type, 'phase_execute_request', JSON.stringify(next));
       assert.deepEqual(authorCalls(events()), ['work-unit-author']);
     }, { explicitLocal: true, intent: { publication_waits_for_approval: true } }) },
-  { name: '先归档且另需施工批准：读回成功而未批准时不开工，批准后施工且不重复上传', run: () =>
-    withManagedCompact(archiveThenApprove, async ({ root, manifest, ticket, events, run }) => {
+  ...[false, true].map(order => ({ name: order ? '先归档且另需施工批准：读回成功而未批准时不开工，批准后施工且不重复上传'
+    : '仅施工待批时获准归档可照常办理，批准后施工且不重复上传', run: () =>
+    withManagedCompact(order ? archiveThenApprove : '用单号 DEMO-42 做设计和开发，归档 DEMO-42。施工等我批准。', async ({ root, manifest, ticket, events, run }) => {
       await handBackDraft(root, run);
       const waiting = await run();
       assert.equal(waiting.type, 'goal_session_result', JSON.stringify(waiting));
@@ -124,7 +128,7 @@ const cases = [
       assert.equal((await run()).type, 'phase_execute_request');
       assert.deepEqual(authorCalls(events()), [DESIGN_PUBLICATION_AUTHOR, 'work-unit-author']);
       assert.equal(writes(ticket), 1);
-    }, archiveThenApproveDelivery) },
+    }, order ? archiveThenApproveDelivery : { archive: true, intent: { construction_waits_for_approval: true } }) })),
   { name: '先归档且另需施工批准：已批准而读回未决时不开工，核清后施工且不重复上传', run: () =>
     withManagedCompact(archiveThenApprove, async ({ root, manifest, ticket, events, run }) => {
       write(root, controls, '{"disconnect_after_write":true}');
@@ -139,6 +143,39 @@ const cases = [
       assert.deepEqual(authorCalls(events()), [DESIGN_PUBLICATION_AUTHOR, 'work-unit-author']);
       assert.equal(writes(ticket), 1);
     }, archiveThenApproveDelivery) },
+  { name: '实际先归档开工后正式设计改版先更新本地稿，再继续施工且不重传', run: () =>
+    withManagedCompact('用单号 DEMO-42 做设计和开发。归档 DEMO-42，等归档读回后再施工。', async ({ root, manifest, ticket, events, run }) => {
+      const document = await handBackDraft(root, run);
+      const first = await run();
+      assert.equal(first.phase, 'work-unit-author', JSON.stringify(first));
+      assert.equal(writes(ticket), 1);
+      const canonical = componentBlueprintPath(root, manifest.feature);
+      const changed = YAML.parse(fs.readFileSync(canonical, 'utf8'));
+      changed.revision++;
+      changed.design_views[0].nodes[0].acceptance.criteria[0].expected_result = '重新打开钱包入口时仍能看到最近使用';
+      refreshBlueprintFingerprints(changed);
+      fs.writeFileSync(canonical, YAML.stringify(changed));
+      const requestPath = (first.request as { path: string }).path;
+      await run({ requestPath, report: { status: 'passed', phase: 'work-unit-author', details: '{"deliver":false}' } });
+      const repair = await run();
+      assert.equal(repair.phase, 'initial-design-author', JSON.stringify(repair));
+      changed.design_views[0].nodes[0].acceptance.criteria[0].verification_steps = ['退出并重新打开钱包入口'];
+      refreshBlueprintFingerprints(changed);
+      fs.writeFileSync(canonical, YAML.stringify(changed));
+      const repairPath = (repair.request as { path: string }).path;
+      await run({ requestPath: repairPath, report: { status: 'passed', phase: 'initial-design-author', details: '已按原预期更新验证步骤。' } });
+      assert(bindDesignRequestBlueprint(initialDesignRequestOptions(root, frameworkRoot, manifest)));
+      await handBackDraft(root, run, '# 钱包入口\n\nAC-1：重新打开钱包入口时仍能看到最近使用。\n');
+      const resumed = await run();
+      assert.equal(resumed.phase, 'work-unit-author', JSON.stringify(resumed));
+      assert.equal(writes(ticket), 1);
+      assert.match(fs.readFileSync(path.join(root, document), 'utf8'), /重新打开钱包入口/);
+      const publication = readPublicationStatus(initialDesignRequestOptions(root, frameworkRoot, manifest));
+      assert.equal(publication.local_current, true, JSON.stringify(publication));
+      assert.equal(publication.complete, false, JSON.stringify(publication));
+      assert.deepEqual(authorCalls(events()).filter(phase => phase.endsWith('author')),
+        [DESIGN_PUBLICATION_AUTHOR, 'work-unit-author', 'initial-design-author', DESIGN_PUBLICATION_AUTHOR, 'work-unit-author']);
+    }, { archive: true, intent: { archive_before_construction: true } }) },
   { name: '用户点名的独立件随稿归档：漏副本只回原作者补副本，不进正文引用和独审，目录旧件不传', run: () => {
     const contract = 'doc/contracts/fee-table.xlsx';
     const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 3]);
