@@ -472,6 +472,29 @@ function releasesConstructionOrder(text: string, archive: boolean): boolean {
     && /归档|送审|上传|回传|回执|读回/u.test(sentence) === archive);
 }
 
+/** Only an accepted instruction about this delivery can waive the provider's default order. */
+export function permitsConstructionWhilePublishing(messages: readonly { text: string }[]): boolean {
+  const activity = '(?:(?:附带成果|(?:正式|本地)?(?:成果|稿件)|[A-Za-z][A-Za-z0-9_-]*)\\s*(?:写作|校验|独审|审读)|(?:正式|本地)?稿件|成文|写稿|独审|审读)';
+  const noWait = '(?:不(?:用|必|需要|再)?|无需)等待?(?:本地)?' + activity;
+  const subject = '(?:本单|我|我们)?';
+  const permits = new RegExp('^' + subject + '(?:'
+    + construction + '(?:可以|可)?' + noWait
+    + '|' + activity + '(?:期间|时|过程中|同时|未完成时)(?:可以|可|允许|请)先?' + construction
+    + '|' + activity + '(?:与|和|同)' + construction + '(?:可以|可|允许)?并行'
+    + '|(?:允许|同意|可以)先?' + construction + '[，,]' + noWait + ')$', 'u');
+  const withholds = new RegExp('(?:不要|不得|不能|别|禁止|不许|不允许|不同意|不是说|没有说|没说|不代表)[^。！？!?；;]{0,36}' + construction
+    + '|(?:先|必须|须|等|待|未经).{0,12}' + activity + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + construction, 'u');
+  for (const message of [...messages].reverse()) {
+    const sentences = sentencesOf(unquotedDesignText(message.text)).filter(sentence => !unsettled(sentence));
+    if (sentences.some(sentence => withholds.test(sentence))) return false;
+    if (sentences.some(sentence => {
+      const text = sentence.replace(/\s+/gu, '');
+      return [text, ...clausesOf(text)].some(clause => !/(?:归档|回执|读回|上传|送审)/u.test(clause) && permits.test(clause));
+    })) return true;
+  }
+  return false;
+}
+
 function designIntentMessage(root: string, originSession: NativeSession, origin: NativeMessage, userId: string, reference?: string) {
   const session = reference ? native.readNativeSession(reference, root) : originSession;
   const sameSession = session.sessionId === originSession.sessionId && native.samePath(session.file, originSession.file);

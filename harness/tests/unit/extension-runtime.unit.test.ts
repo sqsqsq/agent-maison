@@ -183,7 +183,7 @@ const cases: Array<{ name: string; run: () => void }> = [
           project: { at: 'project.entry@1', kind: 'knowledge', ref: 'knowledge/project.md' },
           policy: { at: 'request.delivery@1', purpose: 'rule', kind: 'action', ref: 'policy.mjs' },
           story: { at: 'request.delivery@1', purpose: 'author', kind: 'knowledge', ref: 'story.md', document: 'AR/story.md',
-            write_paths: [{ path: 'AR/figures', match: 'directory', purpose: '本地图' }] },
+            publication_before_construction: true, write_paths: [{ path: 'AR/figures', match: 'directory', purpose: '本地图' }] },
           tool: { at: 'request.delivery@1', purpose: 'tool', kind: 'action', ref: 'tool.mjs' },
           validator: { at: 'request.delivery@1', purpose: 'check', kind: 'action', ref: 'validate.mjs', validation_inputs: ['checks.md'] },
           reader: { at: 'request.delivery@1', purpose: 'review', kind: 'knowledge', ref: 'reader.md' },
@@ -207,6 +207,15 @@ const cases: Array<{ name: string; run: () => void }> = [
         assert.strictEqual(validator?.type, 'design_action');
         assert.strictEqual(validator.state, 'scheduled');
         assert.deepStrictEqual(validator.validationInputs, ['checks.md']);
+        assert.strictEqual(bundle.bindings.find(binding => binding.id === 'story')?.publicationBeforeConstruction, true);
+        const manifestFile = path.join(root, 'doc/extensions/runtime/manifest.yaml');
+        const malformed = YAML.parse(fs.readFileSync(manifestFile, 'utf8'));
+        malformed.bindings.story.publication_before_construction = 'true';
+        malformed.bindings.reader.publication_before_construction = true;
+        write(manifestFile, YAML.stringify(malformed));
+        const invalid = loadInstanceExtensions(root);
+        assert.match(invalid.bindings.find(binding => binding.id === 'story')?.issue ?? '', /须为布尔值/);
+        assert.match(invalid.bindings.find(binding => binding.id === 'reader')?.issue ?? '', /仅交付用途 author/);
       } finally { fs.rmSync(root, { recursive: true, force: true }); }
     },
   },

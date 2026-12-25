@@ -24,7 +24,7 @@ import type { ExtensionBinding } from './types';
 import { readExtensionVerifierKnowledge } from './extension-runtime';
 import { PROJECT_ENTRY_AT, extensionVerifierKnowledgeOriginals, renderExtensionVerifierKnowledge } from './knowledge-context';
 import { factProblem, type CurrentDispositionProblem } from './check-disposition';
-import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, onlyAsksArchiveResult, requestWritePaths, statesRequirement, unquotedDesignText } from './request-intake';
+import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, onlyAsksArchiveResult, permitsConstructionWhilePublishing, requestWritePaths, statesRequirement } from './request-intake';
 import { publicationOriginalIdentity, type PublicationOriginalIdentity } from './publication-originals';
 import { workUnitExtensionControlRoot, workUnitWriteDisposition, type PhaseWriteBoundaryResolution } from './repair-responsibility';
 import { collectPublicationDraft, resolvePublicationWriteScope, publicationArchiveFiles, publicationResourceDeclaration, declaredPublicationOutputs, publicationDraftFileIdentities, publicationReadyReply, uncopiedAttachment, PublicationCollectionFinding, type PublicationDraft, type PublicationReadyReply, type PublicationWriteScope } from './publication-artifacts';
@@ -410,21 +410,6 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
   const subject = source ? `本单 ${source.locator}（${source.plugin_id}）` : '本次无选定外部单';
   const description = intent?.receive_only ? mode === 'archive' ? '只读核收现有成果后归档' : '只读核收现有成果' : intent?.preview_only ? '只看初稿' : mode === 'archive' ? '按请求归档' : mode === 'local' ? '只交付本地附带成果' : '当前不归档';
   const endpoint = intent?.source_only ? '取材后结束' : intent?.publication_only ? '不含设计和施工' : intent?.preview_only ? '交出初稿后停下，不施工也不外写' : intent?.design_only ? '交付止于设计' : '沿原交付终点';
-  // A named publication may qualify its activity. A bare instruction to start work does not waive its delivery order.
-  const activity = '(?:[\\p{L}\\p{N}_-]+\\s*)?(?:稿件|成文|写作|校验|独审|审读)';
-  const work = '(?:施工|开工|实现|开发|编码)';
-  const independent = new RegExp('^(?:' + work + '(?:可以|可)?(?:不用|无需|不必|不需要)等待?(?:本地)?' + activity
-    + '|' + activity + '(?:期间|时|过程中|同时|未完成时)(?:可以|可|允许|请)先?' + work
-    + '|' + activity + '(?:与|和|同)' + work + '(?:可以|可|允许)?并行)$', 'u');
-  const dependent = new RegExp('(?:先|必须|须|等|待|未经).{0,12}' + activity
-    + '.{0,12}(?:再|后|才能|才可|不得|不能|禁止|不许).{0,5}' + work
-    + '|(?:不要|不得|不能|禁止|不许|不允许|不是说)[^。！？!?；;\\n]{0,26}先' + work, 'u');
-  const order = originalUsers(prepared).map(user => unquotedDesignText(user.text)).reverse().map(text => {
-    const permits = text.split(/(?<=[。！？!?；;\n])/u).some(sentence =>
-      !/[?？]\s*$|请问|是否|能否|如果|例如|比如|我听说|有人说/iu.test(sentence)
-      && sentence.split(/[，,]/u).some(clause => !/(?:归档|回执|读回|上传|送审)/u.test(clause) && independent.test(clause.replace(/[\s。！!；;]+/gu, ''))));
-    return dependent.test(text) ? false : permits ? true : undefined;
-  }).find(value => value !== undefined);
   return { mode, review_required: decision?.review_required ?? intent?.review_required === true, design_only: intent?.design_only === true, ...(source ? { source } : {}), evidence,
     ...(decision?.rule ? { rule: decision.rule } : {}), ...(decision?.reason ? { reason: decision.reason, unlock_condition: decision.unlock_condition } : {}),
     summary: `${subject}，${description}，${endpoint}，依据原用户消息「${evidence.quote}」。`,
@@ -434,7 +419,7 @@ export function designPublicationSummary(prepared?: PreparedDesignRequest, decis
     ...(intent?.publication_waits_for_approval ? { publication_waits_for_approval: true as const } : {}),
     ...(intent?.publication_before_construction ? { publication_before_construction: true as const } : {}),
     ...(intent?.archive_before_construction ? { archive_before_construction: true as const } : {}),
-    ...(order === true ? { construction_independent_of_publication: true as const } : {}) };
+    ...(permitsConstructionWhilePublishing(originalUsers(prepared)) ? { construction_independent_of_publication: true as const } : {}) };
 }
 
 export function describeDesignPublication(input: DesignPublicationRequest):

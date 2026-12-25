@@ -279,7 +279,13 @@ export function runAll() {
         [author, original + '先交正式稿再施工。', { publication_before_construction: true }, true],
         [{ ...author, publication_before_construction: true }, original, {}, true],
         [{ ...author, publication_before_construction: true }, original + '附带成果审读期间可以先编码。', {}, false],
+        [{ ...author, publication_before_construction: true }, original + '施工可以不等独审。', {}, false],
+        [{ ...author, publication_before_construction: true }, original + '允许先施工，不用等稿件。', {}, false],
+        ...['不要让稿件和施工并行。', '不允许稿件和施工并行。', '我不同意审读期间可以先编码。', '我没有说 Story 审读期间可以先编码。',
+          '不代表 Story 审读期间可以先编码。', 'Story 审读期间可以先编码？', '请先编码。', '稿件和施工并行。不要让稿件和施工并行。']
+          .map(phrase => [{ ...author, publication_before_construction: true }, original + phrase, {}, true] as const),
         [{ ...author, publication_before_construction: true }, original + '施工不用等归档回执。', {}, true],
+        [{ ...author, publication_before_construction: true }, original + '单测校验期间可以先编码。', {}, true],
         [{ ...author, publication_before_construction: true }, original + '同事说：“附带成果审读期间可以先编码”。', {}, true],
       ] as const) {
         await withProvider({ bindings: { author: binding } }, text, async f => {

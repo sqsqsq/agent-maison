@@ -10,6 +10,7 @@ test('发布件 Extension 接入协议的宿主字段、插件字段和时点表
   assert.match(markdown, /\x60provides\.skills\x60 \|[^\n]*Skill ID 到本包入口路径的映射/);
   assert.match(markdown, /\x60provides\.skills\.<Skill ID>\x60 \|[^\n]*插件根相对路径/);
   assert.match(markdown, /\x60bindings\.<绑定ID>\.validation_inputs\x60 \|[^\n]*check 可选[^\n]*普通文件和摘要/);
+  assert.match(markdown, /\x60bindings\.<绑定ID>\.publication_before_construction\x60 \|[^\n]*author 可选[^\n]*同版独审/);
   assert.match(markdown, /\x60request\.delivery@1\x60 \|[^\n]*项目，省略 \x60phase\x60[^\n]*check 在收件后检查当前成果[^\n]*\x60hook_script\x60/);
 });
 

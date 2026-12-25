@@ -3277,9 +3277,10 @@ const cases = [
       enableArchive(root, frameworkRoot);
       const sessionRef = path.join(root, nativeFile) + '#' + user('').id;
       const source = { plugin_id: pluginId, locator };
-      const originalIntent: DesignIntentProposal = { user_id: user('').id, source, publication: 'archive', archive_locator: locator };
+      const originalIntent: DesignIntentProposal = { user_id: user('').id, source, publication: 'archive', archive_locator: locator, archive_before_construction: true };
       const frontDoor = await prepareDesignRequestWithSource({ projectRoot: root, frameworkRoot, blueprintId, sessionRef, designIntent: originalIntent });
       assert(!frontDoor.originGap, frontDoor.originGap);
+      assert.equal(frontDoor.intake?.design_intent?.archive_before_construction, true);
       const input = { projectRoot: root, frameworkRoot, blueprintId, requestFile: relative(root, frontDoor.requestFile) };
       write(root, 'src/title.ts', 'export const title = "";\n');
       const { blueprint, canonical, update } = writeCompactDesign(root, frontDoor);
@@ -3302,7 +3303,7 @@ const cases = [
         JSON.stringify({ ...original, uuid: id, message: { role: 'user', content: text } }) + '\n');
       const accept = (id: string, publication: 'archive' | 'none', archiveOverride?: DesignIntentProposal['archive_override']) =>
         prepareDesignRequestWithSource({ ...input, sessionRef, designIntent: { user_id: id, source, publication,
-          ...(publication === 'archive' ? { archive_locator: locator } : { publication_quote: '先不要写 DEMO-42 的业务稿' }), ...(archiveOverride ? { archive_override: archiveOverride } : {}) } });
+          ...(publication === 'archive' ? { archive_locator: locator, ...(id === 'approved-publication' ? { archive_before_construction: true } : {}) } : { publication_quote: '先不要写 DEMO-42 的业务稿' }), ...(archiveOverride ? { archive_override: archiveOverride } : {}) } });
       append('another-request', '请归档。');
       await assert.rejects(accept('another-request', 'archive'), /指向本单/);
       assert.equal(authorCalls, 0);
@@ -3323,7 +3324,7 @@ const cases = [
       assert(!fs.existsSync(ticket));
       assert.equal(authorCalls, 0);
 
-      append('approved-publication', '产品已批准。请归档 DEMO-42。');
+      append('approved-publication', '产品已批准。请归档 DEMO-42。归档读回后再施工。');
       await accept('approved-publication', 'archive');
       write(root, simulator + '/controls.json', '{"disconnect_after_write":true}');
       const first = await deliverDesignPublication(input, 'construction', author);
