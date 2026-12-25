@@ -1000,7 +1000,9 @@ function constructionApprovalWait(projectRoot: string, feature: string, plan: { 
 }
 
 function childWaitForDeferredPublication(end: GoalRunEvent | undefined): end is GoalRunEvent & {
-  ts: string; halt_reason: 'executor_waiting' | 'no_progress_guard'; run_wait_kind: 'human' | 'external';
+  ts: string;
+  run_wait_kind: NonNullable<GoalRunEvent['run_wait_kind']>;
+  halt_reason: 'executor_waiting' | 'no_progress_guard';
 } {
   return end?.status === 'HALTED' && typeof end.ts === 'string'
     && (end.halt_reason === 'executor_waiting' || end.halt_reason === 'no_progress_guard')
