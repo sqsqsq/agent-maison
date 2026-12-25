@@ -123,7 +123,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `bindings.<绑定ID>.ref` | 是 | — | 知识、lifecycle hook、设计取材及交付资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。 |
 | `bindings.<绑定ID>.summary` | 可选 | — | 显示在知识索引中的摘要。 |
 | `bindings.<绑定ID>.document` | 仅交付用途 author 必填 | — | 成果入口文件，相对本单 output_root，格式由提供方决定。其他绑定不可声明。 |
-| `bindings.<绑定ID>.publication_before_construction` | 仅交付用途 author 可选布尔值 | 否 | 适用于施工前评审的成果。原请求确需正式交付时，默认在适用设计准入及独立对照后、首次业务派发前完成本地成文、适用检查和同版独审。它不产生必交义务或外写授权。 |
+| `bindings.<绑定ID>.publication_before_construction` | 仅交付用途 author 可选 | `false` | 原请求确需正式交付时，默认先完成本地成文、适用检查及同版独审再施工；此声明不产生必交义务或外写授权。 |
 | `bindings.<绑定ID>.write_paths` | 仅交付用途 author 可选 | — | 成果入口之外的本单专业写入位置与成果用途，按实际需要核定并签发。 |
 | `bindings.<绑定ID>.write_paths[].path` | 是 | — | 相对本单 output_root 的文件或专属资源目录，不得与成果入口或其他声明重叠。 |
 | `bindings.<绑定ID>.write_paths[].match` | 是 | — | 精确文件或本单独占子目录。 |
@@ -168,7 +168,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `feature.after_phase_verify_before_close@1` | 旧收口登记，仅供检视。当前独立核验使用工作单元的实际原件。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
 | `component-design.before_source_binding@1` | 原生设计前门核实本请求的外部来源定位与选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
 | `component-design.before_discovery@1` | 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。 | 项目，省略 `phase` | component-design 作者（直接或受管入口） | `knowledge_file`、`skill` |
-| `request.delivery@1` | 原请求已受理，办理本单附带成果时按绑定声明的 purpose 选用资源，本身不触发执行。 | 项目，省略 `phase` | `knowledge_file`：author 交本单受限作者，review 交本单独立读者；`hook_script`：rule 判断本单是否须交付成果，tool 由受限作者按需调用，check 在收件后检查当前成果，external_write 仅在本单外写获准时执行 | `knowledge_file`、`hook_script` |
+| `request.delivery@1` | 原请求已受理，办理本单附带成果时按绑定声明的 purpose 选用资源。作者可声明本单必需的成果默认在施工前完成本地签收，是否必交仍由原请求和采用的规则决定。 | 项目，省略 `phase` | `knowledge_file`：author 交本单受限作者，review 交本单独立读者；`hook_script`：rule 判断本单是否须交付成果，tool 由受限作者按需调用，check 在收件后检查当前成果，external_write 仅在本单外写获准时执行 | `knowledge_file`、`hook_script` |
 | `harness.pre_phase@1` | 普通检查分支开始时，阶段状态写为 running 之后。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.pre_check@1` | 普通检查开始时，在 checker 及其扩展产物检查之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.post_check@1` | 阶段 checker 结束后，违规分类之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |

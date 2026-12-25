@@ -138,6 +138,11 @@ $defs:
               minLength: 1
               x-required: 仅交付用途 author 必填
               description: 成果入口文件，相对本单 output_root，格式由提供方决定。其他绑定不可声明。
+            publication_before_construction:
+              type: boolean
+              default: false
+              x-required: 仅交付用途 author 可选
+              description: 原请求确需正式交付时，默认先完成本地成文、适用检查及同版独审再施工；此声明不产生必交义务或外写授权。
             write_paths:
               type: array
               x-required: 仅交付用途 author 可选
@@ -221,7 +226,7 @@ $defs:
                 properties: { purpose: { const: author } }
               then: { required: [document] }
               else:
-                properties: { document: false, write_paths: false, describe: false, description_inputs: false }
+                properties: { document: false, publication_before_construction: false, write_paths: false, describe: false, description_inputs: false }
             - if:
                 required: [description_inputs]
               then: { required: [describe] }
