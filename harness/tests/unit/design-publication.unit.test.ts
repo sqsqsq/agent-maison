@@ -1988,13 +1988,15 @@ const cases = [
       enableFigurePublication(root);
       enableArchive(root, frameworkRoot);
       const original = await prepareDesignDeliverySource({ projectRoot: root, frameworkRoot, feature, sessionRef: path.join(root, nativeFile) + '#' + user('').id,
-        designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator } } });
+        designIntent: { user_id: user('').id, publication: 'archive', archive_locator: ticketLocator, source: { locator: ticketLocator }, archive_before_construction: true } });
       assert(original?.externalSource && !original.originGap);
       const request = { projectRoot: root, frameworkRoot, blueprintId: feature, requestFile: relative(root, original.requestFile) };
       writeCompactDesign(root, original, feature);
       prepareCanonicalBlueprintSource(root, feature, { requestIntake: original.intake, requestSourceItems: original.currentScopeItems, requestExternalSource: true }, { requestFile: original.requestFile });
       assert(bindDesignRequestBlueprint(request));
-      const document = describeDesignPublication(request)!.document!;
+      const publication = describeDesignPublication(request);
+      assert(publication?.archive_before_construction && publication.construction_command && publication.document);
+      const document = publication.document;
       const changedFigure = figurePaths(document, changed);
       const simulator = path.join(root, 'doc/design-story-example-simulator');
       const ticket = path.join(simulator, `${ticketLocator}.json`);
