@@ -80,7 +80,7 @@ function word(version: string) {
   return fs.readFileSync(path.join(frameworkRoot, 'extensions', plugin, 'fixtures',
     version === 'v2' ? 'enterprise-original-v2.docx' : 'enterprise-original.docx'));
 }
-function fixturePlugin(root: string, external: boolean, tool: boolean, outputImage: boolean) {
+function fixturePlugin(root: string, external: boolean, tool: boolean, outputImage: boolean, preparePlugin?: (source: string) => void) {
   const source = path.join(root, 'provider-package');
   fs.cpSync(path.join(frameworkRoot, 'extensions', plugin), source, { recursive: true });
   if (external) {
@@ -155,6 +155,7 @@ export default async function({project_root, input, output}) {
   return {status:'success', outputs:output};
 }`);
   }
+  preparePlugin?.(source);
   withExtensionWrite(root, frameworkRoot, () => changeExtension('install', { projectRoot: root, frameworkRoot, source }));
   enableArchive(root, frameworkRoot);
   if (tool) withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-render' }));
@@ -165,7 +166,7 @@ export default async function({project_root, input, output}) {
 interface FixtureOptions {
   external?: boolean; dsh?: boolean; archive?: boolean; goal?: boolean; none?: boolean;
   engineeringWord?: boolean; reference?: string; outputImage?: boolean;
-  compactOnly?: boolean; reviewRequired?: false;
+  compactOnly?: boolean; reviewRequired?: false; preparePlugin?: (source: string) => void;
 }
 
 export async function withFixture(options: FixtureOptions, run: (f: Awaited<ReturnType<typeof prepareFixture>>) => Promise<void>) {
@@ -213,7 +214,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   }
   write(root, 'framework.local.json', JSON.stringify({ schema_version: '1.0', independent_verifier: { adapter, value: 'reader-fixture-model', provider, source: 'user', config_source: settings } }));
   clearFrameworkConfigCache();
-  fixturePlugin(root, !!external, !!dsh, !!outputImage);
+  fixturePlugin(root, !!external, !!dsh, !!outputImage, options.preparePlugin);
   const sessionRef = path.join(root, nativeFile) + '#' + userId;
   const entry = { projectRoot: root, frameworkRoot, feature, sessionRef };
   const prepared = await prepareDesignDeliverySource({ ...entry, designIntent: { user_id: userId, publication: none ? 'none' : archive ? 'archive' : 'local', ...(none ? { publication_quote: '不要写 Story' } : {}), ...(none || !review ? {} : { review_required: true }),

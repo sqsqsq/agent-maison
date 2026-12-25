@@ -1952,9 +1952,6 @@ export const cases = [
       const query = readExtensionQuery(project, frameworkRoot, { kind: 'extension', plugin_id: 'probe' });
       assert.equal(query.status, 'ok');
       assert.deepEqual(facts((query as { data: ExtensionInspection }).data), facts(unverified));
-      const interaction = readExtensionQuery(project, frameworkRoot, { kind: 'interaction', plugin_id: 'probe', subject_ref: 'REQ-1', basis: 'operation' });
-      assert.equal(interaction.status, 'unavailable');
-      assert.match((interaction as { reason: string }).reason, /就绪状态未核实/);
       assert.equal(runs(), started, 'the readiness program did not start');
       assert.deepEqual(facts(unverified), { installed: 'unverified', activation: 'unverified', steps: ['unverified'], failure: undefined,
         bindings: { guide: 'unverified', fetch: 'unverified', later: 'available' }, contributions: contributions.map(() => 'unverified') });

@@ -1105,8 +1105,8 @@ function interactionFact(reading: Reading, query: Query) {
   if (hasGoalExecutionSignal(process.env) || process.env.MAISON_EXTENSION_ROOT) stop('unavailable', '受派角色和插件动作不能核实用户交互，请交回持有原交互的主会话办理。');
   const installation = inspectInstanceExtensions(reading.root, reading.frameworkRoot, { ability: plugin, readonly: true })
     .installations.find(item => item.ability === plugin);
-  if (installation?.state === 'unverified') stop('unavailable', '所给提供方的就绪状态未核实，不能核实用户交互。');
-  if (installation?.state !== 'enabled') stop('unavailable', '所给提供方当前没有启用。');
+  // The host alone verifies the user's words. The action still checks plugin readiness before running.
+  if (installation?.state !== 'enabled' && installation?.state !== 'unverified') stop('unavailable', '所给提供方当前没有启用。');
   const located = native.currentNativeSession(process.env, reading.root);
   if (!located.file) return stop('unavailable', `当前客户端无法定位本次会话：${located.gap ?? '缺少原生会话标识'}`);
   const lost = (reason: string) => stop('unavailable', `委托所在会话无法核实：${reason}。已登记的材料和选择不受影响，请恢复该会话的记录或回到原会话，再用同一定位核实，不需要用户重新回答。`);

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as YAML from 'yaml';
 import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { materializeBlueprintReview } from '../../scripts/utils/blueprint-review-materialization';
@@ -622,6 +623,33 @@ process.stdout.write(JSON.stringify({version:api.apiVersion,keys:Object.keys(api
         }
       } finally { if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved; }
     }) },
+    { name: 'extension-read verifies a new material choice for an enabled plugin without running its readiness program during interaction', run: () =>
+      host(logRoot => withFixture({ external: true, preparePlugin: source => {
+        const manifest = YAML.parse(fs.readFileSync(path.join(source, 'manifest.yaml'), 'utf8'));
+        manifest.activation = { steps: [{ id: 'prepare', scope: 'local', cwd: '.', run: ['node', 'make.cjs'], outputs: ['generated'],
+          ready: { check: ['node', 'check.cjs'] } }] };
+        write(source, 'manifest.yaml', YAML.stringify(manifest));
+        write(source, 'make.cjs', "require('fs').mkdirSync('generated', { recursive: true });\n");
+        write(source, 'check.cjs', `require('fs').appendFileSync(${JSON.stringify(path.join(logRoot, 'checks'))}, 'run\\n');\n`);
+      } }, async f => conversation(f, async say => {
+        const calls = () => fs.readFileSync(path.join(logRoot, 'checks'), 'utf8').trim().split('\n').length;
+        const expected = calls();
+        const query = { kind: 'interaction', plugin_id: plugin, subject_ref: 'DEMO-8', basis: 'origin', request_file: f.request.requestFile };
+        assert.equal(ok(f.root, { kind: 'extension', plugin_id: plugin }).installations[0].state, 'unverified');
+        assert.equal(ok(f.root, query).basis, 'origin');
+        assert.equal(calls(), expected);
+        say('q1', 'assistant', 'DEMO-8 四张图都要采用吗？');
+        say('a1', 'user', '只用两张');
+        const chosen = await prepareDesignRequestWithSource({ ...f.request, sourceInteraction: { basis: 'reply', question_ref: 'q1', reply_ref: 'a1' } });
+        assert(!chosen.originGap, chosen.originGap);
+        assert.equal(chosen.externalSource?.interaction?.reply_ref, 'a1');
+        assert.equal(f.batches().length, 2);
+        assert(calls() > expected, 'actual acquisition checks readiness');
+        const after = calls();
+        fs.rmdirSync(path.join(f.root, 'doc/extensions', plugin, 'generated'));
+        refused(f.root, query, 'unavailable');
+        assert.equal(calls(), after);
+      }))) },
     { name: 'extension-read acquisition receives the interaction the host verified, keeps it for resumption and reacquires only for a changed choice', run: () =>
       withFixture({ external: true }, async f => conversation(f, async say => {
         const saved = () => JSON.parse(fs.readFileSync(path.join(f.root, f.request.requestFile), 'utf8')).external_source;
