@@ -140,9 +140,10 @@ function readExecution(projectRoot: string, home: string, step: string, dir: str
     runId: started ? run?.id : undefined, candidate: started?.candidate_sha256, issuedAt: started?.ts, tool };
 }
 
-function readConclusion(projectRoot: string, feature: string): { completion?: WorkUnitCompletion; unavailable?: string } {
-  const { readWorkUnitCompletion } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+function readConclusion(projectRoot: string, feature: string, current?: WorkUnitCompletion, runs?: RunFacts[]): { completion?: WorkUnitCompletion; unavailable?: string } {
+  const { readWorkUnitCompletion, currentRunId } = require('./work-unit-completion') as typeof import('./work-unit-completion');
   try {
+    if (current && current.runId === (runs?.length === 1 ? runs[0].id : currentRunId(projectRoot, feature))) return { completion: current };
     return { completion: readWorkUnitCompletion(projectRoot, feature) };
   } catch (error) { return { unavailable: cell((error as Error).message) }; }
 }
@@ -251,8 +252,7 @@ export function renderRequirementHome(projectRoot: string, feature: string, curr
   });
   const views = units(projectRoot, root).map(unit => {
     const unitRuns = unit.feature === root ? runs : goalRuns(projectRoot, unit.feature);
-    const conclusion = unit.feature === root && unit.feature === feature && currentCompletion && unitRuns.length === 1 && unitRuns[0].id === currentCompletion.runId
-      ? { completion: currentCompletion } : readConclusion(projectRoot, unit.feature);
+    const conclusion = readConclusion(projectRoot, unit.feature, unit.feature === root && unit.feature === feature ? currentCompletion : undefined, unitRuns);
     const current = unitRuns.find(run => run.id === conclusion.completion?.runId) ?? unitRuns.at(-1);
     const executions = STEPS.flatMap(step => {
       const base = featurePhaseReportsDir(projectRoot, unit.feature, step);

@@ -2416,7 +2416,7 @@ function missingProblem(detail: string, owner = 'construction'): CurrentDisposit
   return factProblem('missing_evidence', owner, detail);
 }
 
-function currentRunId(projectRoot: string, feature: string): string | undefined {
+export function currentRunId(projectRoot: string, feature: string): string | undefined {
   const { deliveryCycleView, supersededRunIds } = require('./goal-run-creation') as typeof import('./goal-run-creation');
   const runs = classifyGoalRunsDir(featureFilePath(projectRoot, feature, 'goal-runs'));
   if (!runs.runs.length) return undefined;
