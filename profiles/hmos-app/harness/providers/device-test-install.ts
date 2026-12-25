@@ -4,7 +4,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { featurePhaseReportsDir } from '../../../../harness/config';
-import { computeHapBuildFingerprint, computeHapSha256Full, installedDeploymentGeneration, type InstalledDeploymentProof, declaredTestModules, matchInstalled, probeInstalledHaps, readDeviceType, readHapModuleIdentity } from '../build-fingerprint';
+import { computeHapBuildFingerprint, computeHapSha256Full, installedDeploymentGeneration, type InstalledDeploymentProof, type InstalledObservationSample, probeObservationInstallation, declaredTestModules, matchInstalled, probeInstalledHaps, readDeviceType, readHapModuleIdentity } from '../build-fingerprint';
 import { selectDeployment } from '../deployment';
 import { realProjectPath } from '../../../../harness/scripts/utils/project-relative-path';
 import type { RequestBuildArtifact } from '../../../../harness/scripts/utils/request-execution-inputs';
@@ -61,6 +61,8 @@ function installReportDir(opts: DeviceTestInstallOptions): string {
 }
 
 export interface DeviceTestInstallResult {
+  /** The caller can reuse this same post-install read at its first observation boundary. */
+  installedObservation?: InstalledObservationSample;
   executed: boolean;
   skippedByEnv?: boolean;
   reused?: boolean;
@@ -332,7 +334,6 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
   const installedTests = members ? declaredTestModules(opts.projectRoot) : undefined;
   const canReuseInstall =
     !envForceInstall() &&
-    (!members || matchInstalled(probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests) === 'match') &&
     !uninstallBefore &&
     !downgradeDetected &&
     Boolean(opts.buildReused) &&
@@ -344,7 +345,8 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     prevMeta.candidateVersionCode === candVc &&
     prevMeta.deviceInstalledProbe === true &&
     installedParse.installed &&
-    versionAllowsReuse;
+    versionAllowsReuse &&
+    (!members || matchInstalled(probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests) === 'match');
 
   if (canReuseInstall) {
     // B08 D2：与真装分支同源（computeHapSha256Full(opts.hapPath)）——执行键的 HAP 输入不因复用而空
@@ -512,8 +514,10 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
 
   const receipt = Boolean(ok && install?.exitCode === 0 && /\binstall bundle successfully\b/i.test(install.output)
     && !/\b(?:failed|error)\b/i.test(install.output));
+  const installedObservation = ok && members && opts.captureDeployment
+    ? probeObservationInstallation(candidate.bundleName, device!, undefined) : undefined;
   if (ok && members) {
-    const observed = matchInstalled(probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests);
+    const observed = matchInstalled(installedObservation ? installedObservation.haps : probeInstalledHaps(candidate.bundleName, device!, true), members, installedTests);
     if (observed === 'mismatch' || observed === 'unreadable' && !receipt || members.some((item, index) => computeHapSha256Full(paths[index]) !== item.sha256)) {
       ok = false;
       errors.push({ message: observed === 'mismatch' ? '实际装机成员与当前候选不符' : '缺少可核实的整组装机回执或安装文件发生变化' });
@@ -566,6 +570,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     probe,
     install,
     downgradeBlocked,
+    ...(installedObservation ? { installedObservation } : {}),
     artifacts: members,
     receipt,
     ok,

@@ -1322,8 +1322,8 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert(checks.some(check => check.id === 'request_expectation_source' && check.status === 'WARN' && check.details.includes('验收分层输入不可用')));
     } finally { if (old === undefined) delete process.env.HARNESS_SKIP_HVIGOR_TEST; else process.env.HARNESS_SKIP_HVIGOR_TEST = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
-}, {
-  name: 'owner current segment is read only without actions, executes new repeated segments, and refuses an unbound foreground',
+}, ...[false, true].map(group => ({
+  name: (group ? 'HAP/HSP ' : '') + 'owner current segment is read only without actions, executes new repeated segments, and refuses an unbound foreground',
   async run() {
     const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
     const target = 'observing-device', prior = process.env.HARNESS_HDC_TARGET;
@@ -1334,16 +1334,31 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert.match(workUnitSelectionProblems(f.root, { ...look, device_plan: [] }, repo).join(' '), /互斥/);
       assert.match(workUnitSelectionProblems(f.root, { ...look, observe: { from: 'current', steps: [{ shell: {} }] } }, repo).join(' '), /步骤/);
       assert.match(workUnitSelectionProblems(f.root, { operation: 'testing', device_plan: [{ id: 'TC-1', expected: 'visible', acceptance: [], steps: [{ touch: { by_id: 'x' } }] }] }, repo).join(' '), /native assertion/);
-      const sourceFile = 'entry/src/main/Observation.ets', hap = 'entry/build/app-signed.hap';
-      for (const file of [sourceFile, hap]) fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true });
-      fs.writeFileSync(path.join(f.root, sourceFile), 'export const observation = true;');
-      fs.writeFileSync(path.join(f.root, 'entry/src/main/module.json5'), '{"module":{"name":"entry","type":"entry","mainElement":"EntryAbility"}}');
-      fs.writeFileSync(path.join(f.root, 'build-profile.json5'), JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules: [{ name: 'entry', srcPath: './entry' }] }));
-      fs.writeFileSync(path.join(f.root, hap), 'current package');
-      const digest = computeHapSha256Full(path.join(f.root, hap))!;
+      const sourceFile = 'entry/src/main/Observation.ets';
+      const put = (file: string, data: string | Buffer) => {
+        const absolute = path.join(f.root, file);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, data);
+      };
+      put(sourceFile, 'export const observation = true;');
+      const modules = (group ? ['entry', 'shared'] : ['entry']).map(name => {
+        const kind = name === 'entry' ? 'hap' : 'hsp';
+        put(name + '/src/main/module.json5', JSON.stringify({ module: { name, type: name, mainElement: 'EntryAbility', deliveryWithInstall: name === 'shared' } }));
+        const file = name + '-default-signed.' + kind;
+        put(name + '/build/phone/intermediates/' + kind + '_metadata/default/output_metadata.json',
+          JSON.stringify([{ [kind + 'Name']: file, deviceTypes: ['phone'], isSigned: true }]));
+        const base = name + '/build/phone/outputs/default/';
+        put(base + file.replace('signed', 'unsigned'), 'unsigned');
+        put(base + file, utHap('com.example.request', name));
+        return { name, srcPath: './' + name };
+      });
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone' }] }, modules }));
+      const { collectDeployment, deploymentModules } = require('../../deployment') as typeof import('../../deployment');
+      const artifacts = collectDeployment(f.root, 'phone', deploymentModules(f.root, 'phone'));
+      const { path: hap, sha256: digest } = artifacts[0];
       const compileReport = path.join(f.root, 'compile-report.json');
       fs.writeFileSync(compileReport, JSON.stringify({ request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
-        execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]), execution_artifact: { path: hap, sha256: digest, module: 'entry' } }));
+        execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]), execution_artifacts: artifacts }));
       ctx.request.phase = 'testing'; ctx.request.origin_request = path.join(f.root, 'request.json');
       ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
       ctx.request.inputs = {};
@@ -1351,19 +1366,23 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       patch(hdc, 'resolveExecutionDeviceIdentity', () => ({ device: target, display_env: 'fixture' }), restores);
       patch(readiness, 'selectDeviceExecutionTarget', () => ({ target: { serial: target }, env: { HARNESS_HDC_TARGET: target } }), restores);
       patch(readiness, 'applyPhaseEntryDeviceGate', () => { throw new Error('current must not start the readiness/installation gate'); }, restores);
-      patch(fingerprint, 'readHapModuleIdentity', () => ({ bundle: 'com.example.request', module: 'entry' }), restores);
+      patch(fingerprint, 'readDeviceType', () => 'phone', restores);
       let installed: string | null = digest, focus = 'com.example.request', actions = 0, captures = 0, disappearAfterAction = false;
       const captureActions: number[] = [];
       let generation = 1700000000000, installs = 0, starts = 0, stops = 0, metadataReads = 0, hashReads = 0;
+      let inventory = artifacts.map(item => ({ name: item.module, hapPath: `/data/app/${item.module}.${item.kind}` }));
+      let shared = artifacts[1]?.sha256;
       const metadata = () => JSON.stringify({ name: 'com.example.request', installTime: 1699999999999, updateTime: generation, versionCode: 1,
-        hapModuleInfos: ['entry', 'common', 'feature'].map(name => ({ name, hapPath: `/data/app/${name}.hap` })) });
+        hapModuleInfos: inventory });
       patch(hdc, 'resolveHdcExecutableSync', () => 'fixture-hdc', restores);
       patch(hdc, 'runHdcRaw', (_exe: string, args: string[]) => {
         assert.deepEqual(args.slice(0, 3), ['-t', target, 'shell']);
         if (args[3] === 'bm') { metadataReads++; return { status: 0, stdout: metadata() }; }
-        assert.deepEqual(args.slice(3), ['sha256sum', '/data/app/entry.hap']);
+        assert.equal(args[3], 'sha256sum');
+        assert(inventory.some(item => item.hapPath === args[4]));
+        const current = args[4] === '/data/app/entry.hap' ? installed : shared;
         hashReads++;
-        return installed === null ? { status: 0, stdout: '', stderr: 'sha256sum: Permission denied' } : { status: 0, stdout: `${installed}  /data/app/entry.hap\n` };
+        return current == null ? { status: 0, stdout: '', stderr: 'sha256sum: Permission denied' } : { status: 0, stdout: `${current}  ${args[4]}\n` };
       }, restores);
       patch(deviceRecovery, 'observeDeviceSnapshot', () => ({ locked: false, focusedBundle: focus }), restores);
       patch(native, 'ensureHylyreReady', () => ({ ok: true, pythonPath: 'fixture-python', hylyreVersion: '1', manifestVersion: '1' }), restores);
@@ -1396,6 +1415,28 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       };
       const first = await read(true); assert.equal(actions, 0); assert.equal(captures, 1);
       assert(first.affected_files?.some(file => file.endsWith('/observation-result.json')));
+      if (group) {
+        assert.deepEqual(ctx.executionArtifacts, artifacts);
+        const full = inventory;
+        const refused = async () => {
+          assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'));
+          assert.deepEqual([captures, actions, installs], [1, 0, 0]);
+        };
+        inventory = full.slice(0, 1);
+        await refused();
+        inventory = [...full, { name: 'foreign', hapPath: '/data/app/foreign.hsp' }];
+        await refused();
+        inventory = full;
+        shared = 'e'.repeat(64);
+        await refused();
+        shared = artifacts[1].sha256;
+        const hsp = path.join(f.root, artifacts[1].path);
+        const bytes = fs.readFileSync(hsp);
+        fs.unlinkSync(hsp);
+        await refused();
+        fs.writeFileSync(hsp, bytes);
+        assert.equal(installs, 0);
+      }
       ctx.request.managed_tool.observation!.steps = [{ wait: { seconds: 0 } }];
       const selected = await read(true);
       const selectedFacts = (selected.structured as { request_device_screen_facts: { before_preview: string[]; after_preview: string[] } }).request_device_screen_facts;
@@ -1417,7 +1458,14 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       // managed installer must establish a new deployment generation before the current path can use it.
       focus = 'com.example.request'; disappearAfterAction = false; installed = null;
       patch(readiness, 'applyPhaseEntryDeviceGate', async () => ({ ok: true, notes: [] }), restores);
+      if (group) shared = undefined;
       mockInstallDevice(restores, target, () => { installs++; generation++; });
+      if (group) patch(hdc, 'installPackages', (paths: string[], device: string) => {
+        assert.equal(device, target);
+        assert.deepEqual(paths, artifacts.map(item => path.resolve(f.root, item.path)));
+        installs++; generation++;
+        return { ok: true, exitCode: 0, durationMs: 1, output: 'install bundle successfully' };
+      }, restores);
       patch(hdc, 'runHdcShellBmDump', () => ({ exitCode: 0, output: metadata() }), restores);
       patch(native, 'runAaForceStop', () => ({ ok: true, attempted: true, output: '' + ++stops }), restores);
       patch(native, 'runAaStartPreflight', () => ({ ok: true, output: '' + ++starts }), restores);
@@ -1431,20 +1479,29 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const proof = JSON.parse(fs.readFileSync(path.join(f.root, meta.path), 'utf8')).deployment;
       assert(proof && proof.after !== proof.before && proof.hap_sha256 === digest);
       assert.deepEqual([installs, starts, stops], [1, 1, 1]);
-      assert.equal(hashReads - beforeBaselineReads, 2, 'the old and newly installed generation each attempt its exact read once');
+      assert.equal(hashReads - beforeBaselineReads, 2 * artifacts.length, 'the old and newly installed generation each attempt its exact read once');
       ctx.request.managed_tool.priorTesting = [{ operation: 'testing', invoke_id: 'baseline', executed: true, successful: false,
         observation_only: true, observation_complete: true, detail: '', evidence, binding: { targets: [sourceFile], execution_sha256: ctx.executionInputs!.sha256,
-          artifacts: [{ path: hap, sha256: digest }] } }];
+          artifacts: group ? artifacts : [{ path: hap, sha256: digest }] } }];
       ctx.request.managed_tool.observation = { from: 'current', steps: [] };
       patch(readiness, 'applyPhaseEntryDeviceGate', () => { throw new Error('no current reinstallation'); }, restores);
+      if (group) {
+        const tool = ctx.request.managed_tool.priorTesting[0];
+        tool.binding!.artifacts = [{ path: hap, sha256: digest }];
+        assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'), 'an entry-only receipt cannot cover the group');
+        tool.binding!.artifacts = artifacts;
+        shared = 'e'.repeat(64);
+        assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'), 'a denied entry read cannot hide a different HSP');
+        shared = undefined;
+      }
       const previousHashReads = hashReads, previousMetadataReads = metadataReads;
       await read(true); assert.deepEqual([installs, starts, stops], [1, 1, 1]);
-      assert.equal(hashReads - previousHashReads, 1, 'an explicit permission denial is re-used only within this invocation and generation');
+      assert.equal(hashReads - previousHashReads, artifacts.length, 'an explicit permission denial is re-used only within this invocation and generation');
       assert.equal(metadataReads - previousMetadataReads, 3, 'one fresh BM sample each at admission and pre/post capture; no duplicate end sample');
       ctx.request.managed_tool.observation = { from: 'current', steps: [{ wait: { seconds: 0 } }, { wait: { seconds: 0 } }] };
       const priorHash = hashReads, priorMetadata = metadataReads;
       await read(true);
-      assert.equal(hashReads - priorHash, 1, 'a new invocation checks the read again, then skips its repeated explicit denial');
+      assert.equal(hashReads - priorHash, artifacts.length, 'a new invocation checks the read again, then skips its repeated explicit denial');
       assert.equal(metadataReads - priorMetadata, 7, 'every newly selected step still receives a fresh package sample');
       ctx.request.managed_tool.observation = { from: 'current', steps: [] };
       generation++;
@@ -1459,7 +1516,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache();
     }
   },
-}, {
+})), {
   name: '1804 request inputs, native product failures, environment gaps and legacy SKIP retain distinct conclusions',
   async run() {
     const f = fixture('testing');

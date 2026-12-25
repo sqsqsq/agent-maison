@@ -289,10 +289,10 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     inputs.artifacts = members;
     inputs.hap_sha256_full = members?.length === 1 ? members[0].sha256 : null;
   };
-  let deniedRead: string | undefined;
+  let deniedRead: string[] | undefined;
   const sampleObservation = (device: string | null): InstalledObservationSample => {
     if (!source) return { haps: null };
-    const sample = probeObservationInstallation(bundleName, device, source.length === 1 ? source[0].module : undefined, deniedRead);
+    const sample = probeObservationInstallation(bundleName, device, source.length === 1 && !source[0].kind ? source[0].module : undefined, deniedRead);
     deniedRead = sample.denied;
     return sample;
   };
@@ -304,7 +304,8 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   let usedGeneration = false;
   const matchesObservation = (sample: InstalledObservationSample, device: string | null) => {
     if (!source) return false;
-    if (sample.haps) return matchInstalled(sample.haps, source, testModules) === 'match';
+    const match = matchInstalled(sample.haps, source, testModules);
+    if (match !== 'unreadable') return match === 'match';
     const matched = !!device && deployment?.device === device && deployment?.module === primary(source).module
       && deployment.hap_sha256 === primary(source).sha256 && deployment.after !== undefined && sample.generation === deployment.after;
     usedGeneration ||= matched;
@@ -420,8 +421,10 @@ export async function runRequestTests(ctx: RequestCheckContext) {
             ? { cause, device: target, bundle: bundleName, condition: diagnosis?.summary ?? install.errors[0]?.message,
               remedy: diagnosis?.suggestion ?? '请设备持有人核实已装版本及可覆盖条件，按原授权继续。' } : undefined);
       }
-      const installedObservation = observation ? sampleObservation(target) : undefined;
-      const afterInstall = installedObservation ? installedObservation.haps : probeInstalledHaps(bundleName, target, true);
+      const installedObservation = observation ? install.installedObservation ?? sampleObservation(target) : undefined;
+      if (installedObservation) deniedRead = installedObservation.denied;
+      const installedSample = install.installedObservation ?? installedObservation;
+      const afterInstall = installedSample ? installedSample.haps : probeInstalledHaps(bundleName, target, true);
       const match = matchInstalled(afterInstall, source, testModules);
       const installed = install.artifacts ? stableStringify(orderedArtifacts(install.artifacts)) === stableStringify(source)
         : source.length === 1 && install.hapSha256Full === source[0].sha256;

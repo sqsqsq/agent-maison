@@ -113,11 +113,11 @@ export interface InstalledObservationSample {
   haps: InstalledHap[] | null;
   generation?: string;
   /** A denied exact-read identity in this invocation only, scoped to the current generation and module path. */
-  denied?: string;
+  denied?: string[];
 }
 
 function sampleInstalledHaps(bundleName: string, device: string | null, expectedModule?: string,
-  observation = false, previousDenial?: string, includeUnreadable = false): InstalledObservationSample {
+  observation = false, previousDenial: readonly string[] = [], includeUnreadable = false): InstalledObservationSample {
   if (!device || !/^[A-Za-z0-9_.]+$/.test(bundleName)) return { haps: null };
   try {
     const exe = resolveHdcExecutableSync();
@@ -128,6 +128,7 @@ function sampleInstalledHaps(bundleName: string, device: string | null, expected
     if ((data.name ?? data.bundleName) !== bundleName || !Array.isArray(data.hapModuleInfos)) return { haps: null };
     if (!data.hapModuleInfos.length) return { haps: includeUnreadable ? [] : null };
     const inputs: InstalledHap[] = [];
+    const denied: string[] = [];
     const modules = expectedModule === undefined ? data.hapModuleInfos : data.hapModuleInfos.filter(module => module.name === expectedModule);
     if (expectedModule !== undefined && modules.length !== 1) return { haps: null };
     const generation = observation ? installedDeploymentGeneration(output, bundleName, expectedModule) : undefined;
@@ -138,20 +139,22 @@ function sampleInstalledHaps(bundleName: string, device: string | null, expected
         continue;
       }
       const denial = generation && JSON.stringify([device, bundleName, module.name, module.hapPath, generation]);
-      if (denial && denial === previousDenial) return { haps: null, generation, denied: denial };
+      if (denial && previousDenial.includes(denial)) {
+        denied.push(denial);
+        inputs.push({ name: module.name, path: module.hapPath, sha256: '' });
+        continue;
+      }
       const read = runHdcRaw(exe, ['-t', device, 'shell', 'sha256sum', module.hapPath], { timeout: 5000 });
       const hash = /^([a-fA-F0-9]{64})\s+/.exec(String(read.stdout ?? ''))?.[1];
       if (read.status !== 0 || !hash) {
-        if (includeUnreadable) {
-          inputs.push({ name: module.name, path: module.hapPath, sha256: '' });
-          continue;
-        }
-        const permissionDenied = denial && /permission denied|operation not permitted/i.test(`${read.stdout ?? ''}\n${read.stderr ?? ''}`);
-        return { haps: null, generation, ...(permissionDenied ? { denied: denial } : {}) };
+        if (!observation && !includeUnreadable) return { haps: null };
+        if (denial && /permission denied|operation not permitted/i.test(`${read.stdout ?? ''}\n${read.stderr ?? ''}`)) denied.push(denial);
+        inputs.push({ name: module.name, path: module.hapPath, sha256: '' });
+        continue;
       }
       inputs.push({ name: module.name, path: module.hapPath, sha256: hash.toLowerCase() });
     }
-    return { haps: inputs, generation };
+    return { haps: inputs, generation, ...(denied.length ? { denied } : {}) };
   } catch { return { haps: null }; }
 }
 
@@ -161,7 +164,7 @@ export function probeInstalledHaps(bundleName: string, device: string | null, in
 }
 
 /** One current metadata query supplies both the exact module and the deployment generation. */
-export function probeObservationInstallation(bundleName: string, device: string | null, module: string | undefined, previousDenial?: string): InstalledObservationSample {
+export function probeObservationInstallation(bundleName: string, device: string | null, module: string | undefined, previousDenial?: readonly string[]): InstalledObservationSample {
   return sampleInstalledHaps(bundleName, device, module, true, previousDenial);
 }
 
