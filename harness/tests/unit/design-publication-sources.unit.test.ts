@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { clearFrameworkConfigCache } from '../../config';
 import { prepareDesignRequest, prepareDesignRequestWithSource } from '../../scripts/utils/automatic-request';
 import { designSourceFrontDoorResult, prepareDesignDeliverySource } from '../../scripts/utils/design-delivery-entry';
-import { DESIGN_PUBLICATION_AUTHOR, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
+import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, readPublicationStatus, deliverDesignPublication, describeDesignPublication, prepareDesignPublication, readPublicationCompletion } from '../../scripts/utils/design-publication';
 import { deliverDirectDesignPublication } from '../../scripts/utils/direct-design-publication';
 import type { AgentInvokeOptions, HeadlessInvokePlan } from '../../scripts/utils/agent-invoke';
 import { capturePhaseInvocationSnapshot } from '../../scripts/utils/phase-write-boundary';
@@ -15,6 +15,8 @@ import { publicationOriginalIdentity, publicationReferenceCandidates, requestSou
 import { namedRequestPaths, readRequestIntake } from '../../scripts/utils/request-intake';
 import { workUnitWriteDisposition } from '../../scripts/utils/repair-responsibility';
 import type { SessionExecutionRequest } from '../../scripts/utils/session-execution-handoff';
+import { reviewOutcome } from './design-publication.unit.test';
+import { readExtensionQuery } from '../../scripts/utils/extension-read';
 import { runUnitCasesAsync } from '../utils/unit-cases';
 
 const frameworkRoot = path.resolve(__dirname, '../../..');
@@ -121,6 +123,38 @@ export default async (input) => {
 
 export function runAll() {
   return runUnitCasesAsync([
+    { name: '外部单直接交付固化本批七项，后续只读查询沿已审版本', run: () => withFixture(async root => {
+      install(root);
+      withExtensionWrite(root, frameworkRoot, () => changeExtension('enable', { projectRoot: root, frameworkRoot, ability: plugin, binding: 'story-policy' }));
+      const { prepared, request, current } = await prepare(root, '请开发 DEMO-43。', true, 'unspecified');
+      assert.equal(prepared.intake?.policy.selected, 'unknown');
+      const file = prepared.intake!.session_ref.split('#')[0];
+      const append = (role: 'user' | 'assistant', uuid: string, content: string) => fs.appendFileSync(file,
+        JSON.stringify({ sessionId, cwd: root, timestamp: '2026-11-11T12:01:00Z', type: role, uuid, message: { role, content } }) + '\n');
+      const judgment = 'Q1=否；Q2=否；Q3=否；依赖结果=否；跨部件=否；预期明确=是；做法唯一=是。依据：' + prepared.externalSource!.materialization + '。';
+      append('user', 'answer', '已放入，另外补了一份接口文档。');
+      append('assistant', 'research', judgment);
+      assert.equal(current().intake?.policy.selected, 'trivial');
+      const runtimeDir = path.join(prepared.reportDir, 'publication-author');
+      const deliver = () => deliverDesignPublication(request, 'direct', async (_, guard) => {
+        write(root, describeDesignPublication(request)!.document!, '# 当前业务稿\n\n付款信息按实际原件记录。\n');
+        return reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_AUTHOR, 1, guard, { status: 'ready' });
+      }, runtimeDir, async (_, guard) => reviewOutcome(root, runtimeDir, DESIGN_PUBLICATION_VERIFIER, 1, guard, { status: 'ready', findings: [] }));
+      const result = await deliver();
+      assert.equal(result.status, 'local', JSON.stringify(result));
+      const check = () => {
+        const status = readPublicationStatus(request);
+        assert(status.complete && status.review.current, JSON.stringify(status));
+        const reply = readExtensionQuery(root, frameworkRoot, { kind: 'delivery', request_file: request.requestFile });
+        assert.equal(reply.status, 'ok', JSON.stringify(reply));
+        assert.equal((reply as { data: { publication: { complete: boolean } } }).data.publication.complete, true);
+      };
+      check();
+      const saved = fs.readFileSync(prepared.requestFile);
+      append('assistant', 'late', judgment.replace('跨部件=否', '跨部件=是'));
+      check();
+      assert.deepEqual(fs.readFileSync(prepared.requestFile), saved);
+    }) },
     { name: '外部单按本批可读出处识别短答后的调研，旧批和其他请求不能替代本批', run: () => withFixture(async root => {
       install(root, source => {
         const simulator = path.join(source, 'scripts/simulator.mjs');

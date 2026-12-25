@@ -172,7 +172,8 @@ function readOriginal(input: DesignPublicationRequest, publicationReviewScope?: 
   if (input.sessionRef && input.sessionRef !== prepared.intake?.session_ref) {
     throw new Error('请先沿本单原请求受理真实用户更正，再续办归档。');
   }
-  return { requestFile, prepared, source: prepared.externalSource, intent: prepared.intake?.design_intent };
+  return { requestFile, prepared, source: prepared.externalSource, intent: prepared.intake?.design_intent,
+    sourceFactsChanged: !!prepared.externalSource && !!prepared.intake && !equal(asRecord(carrier.intake_context)?.facts, prepared.intake.facts) };
 }
 
 /** 已启用插件给不出的必要判断，作为不可用规则参与同一次选择，不当作本单无需成果。 */
@@ -584,7 +585,7 @@ export function engineeringPublicationOutputExclusion(input: Pick<DesignPublicat
     const state = readPublicationState(publicationRecord(input.projectRoot, prepared.requestFile));
     const selected = designPublicationSummary(prepared, state.decision);
     if (selected?.mode !== 'local' && selected?.mode !== 'archive') return () => false;
-    const original: Original = { requestFile: prepared.requestFile, prepared, source: prepared.externalSource, intent: prepared.intake.design_intent };
+    const original: Original = { requestFile: prepared.requestFile, prepared, source: prepared.externalSource, intent: prepared.intake.design_intent, sourceFactsChanged: false };
     outputs = publicationOutputDeclarations({ ...input, requestFile: prepared.requestFile }, original, state);
     recorded = state.draft ? [state.draft.document.path, ...state.draft.resources.map(resource => resource.path)] : [];
   } catch {
@@ -660,7 +661,8 @@ function retainPublicationReferences(input: DesignPublicationRequest, original: 
 }
 
 function preparePublicationOriginal(input: DesignPublicationRequest, original: Original): Original {
-  if (original.prepared.publicationSourceRefs?.some(file => !fs.existsSync(realProjectPath(input.projectRoot, file, '本单业务原件')))) {
+  // 直接交付也要先保存本批调研判断，供独审和只读查询按已受理的逐项依据复核。
+  if (original.sourceFactsChanged || original.prepared.publicationSourceRefs?.some(file => !fs.existsSync(realProjectPath(input.projectRoot, file, '本单业务原件')))) {
     prepareDesignRequest({ ...input, sessionRef: undefined, requestFile: relative(input.projectRoot, original.requestFile),
       userDeadlineAt: input.deadline, readonly: false, publicationSources: true });
     const reread = readOriginal(input);
