@@ -82,6 +82,20 @@ interface Input {
   emit(event: Record<string, unknown>): void;
 }
 
+/** Probe only the selected, authorized device. An unknown observation cannot invalidate a real obstacle. */
+export function resolvedDeviceObstacle(projectRoot: string, frameworkRoot: string, tool: WorkUnitToolObservation): boolean {
+  if (!tool.obstacles?.length || tool.obstacles.some(item => !['device_locked', 'device_setup'].includes(item.cause))) return false;
+  try {
+    if (loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot).name !== 'hmos-app') return false;
+    const { selectDeviceExecutionTarget } = require('./device-readiness-gate') as typeof import('./device-readiness-gate');
+    const selected = selectDeviceExecutionTarget({ projectRoot, sessionId: tool.invoke_id });
+    if (!selected || tool.obstacles.some(item => item.device !== selected.target.serial)) return false;
+    const { readLockScreenSnapshot } = require('./device-readiness-deps') as typeof import('./device-readiness-deps');
+    const snapshot = readLockScreenSnapshot(selected.target.serial);
+    return snapshot?.locked === false && !snapshot.systemSetup;
+  } catch { return false; }
+}
+
 /** Work-unit report phases; their output trees are results, never candidate input. */
 export const WORK_UNIT_REPORT_PHASES = ['compile', 'ut', 'testing', 'review'] as const;
 export const WORK_UNIT_PRODUCT_DRIFT = '实际检查前后候选不一致';
@@ -770,7 +784,8 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
       if (previousObstacle?.work_unit_tool_result && (!input.retryAfter || Date.parse(previousObstacle.ts ?? '') >= Date.parse(input.retryAfter))
         && !history.slice(history.indexOf(previousObstacle) + 1).some(event => event.type === 'harness_end'
           && event.work_unit_evidence_tool === operation && event.work_unit_tool_result?.successful)
-        && previousObstacle.work_unit_tool_result.evidence.every(ref => toolPaths(projectRoot, [ref.path])[0]?.sha256 === ref.sha256)) {
+        && previousObstacle.work_unit_tool_result.evidence.every(ref => toolPaths(projectRoot, [ref.path])[0]?.sha256 === ref.sha256)
+        && !resolvedDeviceObstacle(projectRoot, frameworkRoot, previousObstacle.work_unit_tool_result)) {
         return previousObstacle.work_unit_tool_result;
       }
       if (prior && history.some(start => start.type === 'harness_start' && start.invoke_id === last.invoke_id && matchesSelection(start))) {
@@ -778,7 +793,7 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
         if (prior.executed && workUnitToolCurrent(projectRoot, frameworkRoot, prior)) return prior;
       }
       const matching = [...history].reverse().find(event => event.type === 'harness_end' && event.work_unit_evidence_tool === operation
-        && event.work_unit_tool_result?.executed && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
+        && event.work_unit_tool_result?.executed && !event.work_unit_tool_result.obstacles?.length && history.some(start => start.type === 'harness_start' && start.invoke_id === event.invoke_id && matchesSelection(start))
         && (!input.compileForTesting || !event.work_unit_tool_result.successful || event.work_unit_tool_result.binding?.artifacts?.length
           || previous.includes(event))
         && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));

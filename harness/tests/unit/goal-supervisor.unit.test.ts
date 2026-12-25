@@ -64,8 +64,14 @@ const cases: TestCase[] = [
       const session = { sessionId: 'sid', request, messages };
       assert(retryBelongsToRequest('root-run', session, intake) === (text !== '开发新菜单'), '先查询或暂缓，后明确重试的归属');
     }
+    for (const text of ['设备已解锁，请重试', '旧版已卸载，请再试一次']) {
+      assert(requestedRetry([end], 'r', false, { ...input, text }) === input.id, text);
+    }
+    const retry = { ...input, text: '请重试', line: 3 };
+    assert(retryBelongsToRequest('root-run', { sessionId: 'sid', request: retry,
+      messages: [original, { id: 'fixed', text: '旧版已卸载', line: 2 }, retry].map(item => ({ ...item, role: 'user' })) }, intake), '恢复条件和明确重试分两条消息');
     assert(!requestedRetry([end, { type: 'run_start', retry_source: input.id }, end], 'r', false, input), '同一答复仅一次');
-    for (const text of ['为什么停止，是否可以再试一次？', '先别重试', '这次不重试', '刚才说的不需要重试']) {
+    for (const text of ['设备已解锁，先别重试', '已解锁，是否可以重试？', '另外开发新菜单，再试一次', '为什么停止，是否可以再试一次？', '先别重试', '这次不重试', '刚才说的不需要重试']) {
       assert(!requestedRetry([end], 'r', false, { ...input, text }), '询问或否定不重试');
     }
     assert(!requestedRetry([{ ...end, halt_reason: 'execution_scope_unresolved' }], 'r', true), '真正范围未决');

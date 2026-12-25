@@ -1371,7 +1371,7 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       const captureActions: number[] = [];
       let generation = 1700000000000, installs = 0, starts = 0, stops = 0, metadataReads = 0, hashReads = 0;
       let inventory = artifacts.map(item => ({ name: item.module, hapPath: `/data/app/${item.module}.${item.kind}` }));
-      let shared = artifacts[1]?.sha256;
+      let shared: string | undefined = artifacts[1]?.sha256;
       const metadata = () => JSON.stringify({ name: 'com.example.request', installTime: 1699999999999, updateTime: generation, versionCode: 1,
         hapModuleInfos: inventory });
       patch(hdc, 'resolveHdcExecutableSync', () => 'fixture-hdc', restores);

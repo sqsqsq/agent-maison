@@ -22,7 +22,7 @@ function latestProviderSessionCanRebuild(runDir: string, events: readonly GoalRu
   const reason = end && (end as Record<string, unknown>).nativeSessionRebuildReason;
   return !!original && typeof reason === 'string' && recoverableProviderSessionFailure(original.request.context, { nativeSessionRebuildReason: reason });
 }
-import { requestedRetry, retryBelongsToRequest } from './utils/goal-run-creation';
+import { activeWorkUnitRetry, requestedRetry, retryBelongsToRequest } from './utils/goal-run-creation';
 
 import { resumeIssuedSessionOwner } from './utils/goal-run-control';
 import { resolveTaskAutomationPolicy } from './utils/runtime-policy';
@@ -2547,7 +2547,7 @@ export function issuedDesignEvaluations(runDir: string, records: readonly GoalRu
 
 export class GoalPhaseRuntime {
   private readonly options: GoalPhaseRuntimeLaunchOptions;
-  private retryAfter?: string;
+  private retry?: { source: string; at: string };
   constructor(options: GoalPhaseRuntimeLaunchOptions = {}, private readonly deliveryParent?: InitialDesignGoalManifest) { this.options = withExecutionControls(options); }
 
   lastRunId?: string;
@@ -2941,8 +2941,8 @@ export class GoalPhaseRuntime {
       try { writeLivenessBeacon({ projectRoot, reportDir: manifest.report_dir, runId: manifest.run_id }); }
       catch { /* Same conservative liveness writer as normal runs; no synthetic process identity. */ }
       const previousEnd = resolveEffectiveRunEnd(beforeStart);
-      this.retryAfter = retrySource ? new Date(sessionStart).toISOString() : undefined;
-      let resumeDesignWork = !!this.retryAfter;
+      this.retry = retrySource ? { source: retrySource, at: new Date(sessionStart).toISOString() } : undefined;
+      let resumeDesignWork = !!this.retry;
       let retryIndependentExpectations = resumeDesignWork;
       let previousDesignEvaluation: CompletionEvaluation | null = null;
       const designEvaluations: CompletionEvaluation[] = [];
@@ -4373,7 +4373,7 @@ ${handback}` : instruction,
   }
 
   async constructWorkUnit(manifest: GoalRunManifest, projectRoot: string, frameworkRoot: string, token: RunFenceToken,
-    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter = this.retryAfter,
+    emit: (event: Record<string, unknown>) => void, observation?: InitialDesignObservation, combination = false, retryAfter = this.retry?.at,
     publicationContext?: { feedback: PublicationFeedback; response?: PublicationResponse }) {
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     const history = () => loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
@@ -4641,7 +4641,8 @@ ${handback}` : instruction,
     const designRefs = unit && blueprint ? Object.fromEntries([...stableAddressIndex(blueprint.blueprint)].map(([ref, row]) =>
       [ref, createHash('sha256').update(stableStringify(row)).digest('hex')])) : undefined;
     const events = history();
-    this.retryAfter = undefined;
+    retryAfter ??= activeWorkUnitRetry(events);
+    this.retry = undefined;
     const authorMethods = ['coding', ...mandatory.filter(tool => tool !== 'compile')];
     const verifierKnowledgeBasePhases = workUnitKnowledgeBasePhases(phases, verifyOnly, combination);
     const extensionContext: FeatureExtensionContext = { frameworkRoot, feature: manifest.feature, runId: manifest.run_id,
@@ -4874,11 +4875,11 @@ ${handback}` : instruction,
         (reason, detail) => emit({ type: 'run_end', status: 'HALTED', halt_reason: reason, error: detail }),
         (invokeId, phase) => observeReclaimedConstructionWrites(projectRoot, child, history(), invokeId, phase, emit))) return 1;
       emit({ type: 'run_start', session_started_at: new Date().toISOString(), manifest_identity_fields: computeManifestIdentityFields(child),
-        phase_chain: [CONSTRUCTION_AUTHOR] });
+        phase_chain: [CONSTRUCTION_AUTHOR], ...(this.retry ? { retry_source: this.retry.source } : {}) });
       const runtime = new GoalPhaseRuntime({ ...this.options, sessionHandoff: handoff }, this.deliveryParent);
-      runtime.retryAfter = this.retryAfter;
-      this.retryAfter = undefined;
-      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, runtime.retryAfter,
+      const retryAfter = this.retry?.at;
+      this.retry = undefined;
+      const outcome = await runtime.constructWorkUnit(child, projectRoot, frameworkRoot, token, emit, undefined, false, retryAfter,
         publicationFeedback ? { feedback: publicationFeedback } : undefined);
       if (outcome.status === 'transferred') { runConcluded = true; return 3; }
       if (outcome.status === 'handoff') {
@@ -4923,7 +4924,7 @@ ${handback}` : instruction,
       const knowledgeRecheck = previous?.knowledgeRecheckNumbers?.some(number => combinationNumbers.includes(number));
       if (publicationRecheck || knowledgeRecheck || combined.some(expectation => !observedResults.some(result => result.status === 'satisfied'
         && stableStringify(result.expectation) === stableStringify(expectation)))) {
-        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, this.retryAfter,
+        const outcome = await this.constructWorkUnit(manifest, projectRoot, frameworkRoot, originalToken, emit, undefined, true, this.retry?.at,
           publicationContext && publicationResponse ? { feedback: publicationContext.feedback, response: publicationResponse } : undefined);
         if (outcome.status === 'handoff' || outcome.status === 'transferred') { runConcluded = true; return 3; }
         if (outcome.status === 'wait') return stop(outcome.noProgress ? 'no_progress_guard' : 'executor_waiting', outcome.detail, { run_disposition: 'WAITING', run_wait_kind: outcome.waitKind ?? 'external' });

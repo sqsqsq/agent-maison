@@ -15,7 +15,7 @@ import type { ExtensionVerifierKnowledge } from './knowledge-context';
 import { readKnowledgeChangeDecision, type ExtensionKnowledgeChange } from './extension-runtime';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import type { PublicationFeedback, PublicationResponse } from './design-publication';
-import { currentWorkUnitVerificationTools, WORK_UNIT_PRODUCT_DRIFT, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitToolOutputPaths, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
+import { currentWorkUnitVerificationTools, WORK_UNIT_PRODUCT_DRIFT, independentDeviceCases, prepareWorkUnitSelection, resolvedDeviceObstacle, workUnitToolCurrent, workUnitToolDir, workUnitToolOutputPaths, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
 import { applicableContinuationSources, continuationSourceBindings, expectationCorrectionInstruction, interpretationGuidance,
   renderExpectationConditionProblems } from './independent-request-observations';
 import type { ExpectationCorrection, RequestSource } from './independent-request-observations';
@@ -1213,6 +1213,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const declared = rows(authorReply?.cannot_continue);
     const obstacles = new Map<string, { numbers: Set<number>; detail: string; references: Set<string> }>();
     const confirmed = new Set<number>();
+    const recovered = new Set<string>();
     const currentReports = history.filter(event => event.type === 'harness_end' && (event.candidate_sha256 === candidate || candidateFacts.matchesToolEvent?.(event))
       && event.work_unit_tool_result?.obstacles?.length && !mayRetry(event.ts)
       && !history.slice(history.indexOf(event) + 1).some(later => later.type === 'harness_end' && (later.candidate_sha256 === candidate || candidateFacts.matchesToolEvent?.(later))
@@ -1232,6 +1233,11 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           if (!originals.length || !tool.evidence.every(ref => {
             try { return sha256File(realProjectPath(input.projectRoot, ref.path, '受阻工具原件')) === ref.sha256; } catch { return false; }
           })) continue;
+          if (recovered.has(tool.invoke_id)) continue;
+          if (allows(tool.operation) && resolvedDeviceObstacle(input.projectRoot, input.frameworkRoot, tool)) {
+            recovered.add(tool.invoke_id);
+            continue;
+          }
           for (const obstacle of tool.obstacles!) {
             if (item.cause && item.cause !== obstacle.cause || !item.cause && tool.obstacles!.length > 1) continue;
             const key = stableStringify([obstacle.device, obstacle.bundle, obstacle.cause]);

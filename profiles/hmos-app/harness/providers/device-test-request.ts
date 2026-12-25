@@ -65,7 +65,7 @@ function caseSegments(steps: Array<Record<string, unknown>>, actionStep?: number
 
 function reject(details: string, failure_kind?: string, logFile?: string, obstacle?: import('../../../../harness/scripts/utils/work-unit-tools').ToolObstacle): never {
   throw new CheckExecutionError({ id: 'request_device_native', category: 'structure', severity: 'BLOCKER', status: failure_kind ? 'SKIP' : 'FAIL', description: '专项设备测试未满足执行条件', details,
-    ...(logFile ? { affected_files: [logFile] } : {}),
+    ...(logFile ? { affected_files: [logFile.replace(/\\/g, '/')] } : {}),
     ...(obstacle ? { structured: { obstacle } } : {}),
     ...(failure_kind ? { failure_kind, blocking_class: failure_kind === 'framework_bug' ? 'framework_internal' : 'externalBlocked' } : {}) });
 }
@@ -385,7 +385,25 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   if (!currentStart && !observeInstalled && reuseByCase.some(reuse => !reuse)) {
     const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'testing', startedBy: 'request-' + ctx.request.request_sha256,
       exactTarget: observation ? identity.device ?? undefined : sourceScope?.device, log: message => console.error(message) });
-    if (!gate.ok) reject(gate.reason ?? 'device not ready', 'device_blocked');
+    if (!gate.ok) {
+      const reason = gate.reason ?? 'device not ready';
+      const selected = gate.code === 'blocked' && ctx.request.managed_tool
+        ? selectDeviceExecutionTarget({ projectRoot: ctx.projectRoot, sessionId: 'request-' + ctx.request.request_sha256,
+          ...(sourceScope?.device ? { env: { ...process.env, HARNESS_HDC_TARGET: sourceScope.device } } : {}) }) : undefined;
+      const device = selected?.target.serial;
+      if (device && (!identity.device || identity.device === device) && (!sourceScope || sourceScope.device === device)) {
+        const snapshot = observeDeviceSnapshot(device);
+        const cause = snapshot?.systemSetup ? 'device_setup' : snapshot?.locked === true ? 'device_locked' : undefined;
+        if (cause) {
+          const obstacle = { device, bundle: bundleName, cause, condition: cause === 'device_locked' ? '目标设备仍锁屏' : '目标设备仍在系统设置',
+            remedy: '请设备持有人完成设置或解锁后沿原授权继续。' };
+          const file = path.join(runDir, 'device-gate-result.json');
+          fs.writeFileSync(file, JSON.stringify({ ...obstacle, gate: gate.code }) + '\n');
+          reject(reason, 'device_blocked', path.relative(ctx.projectRoot, file), obstacle);
+        }
+      }
+      reject(reason, 'device_blocked');
+    }
     const target = process.env.HARNESS_HDC_TARGET?.trim();
     const selected = resolveExecutionDeviceIdentity();
     if (observation && (target !== identity.device || selected.device !== identity.device) || sourceScope && (target !== sourceScope.device || selected.device !== sourceScope.device)) {
