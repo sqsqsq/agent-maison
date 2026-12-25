@@ -3659,7 +3659,7 @@ const cases = [
           }
           assert(!events().some(event => event.type === 'run_end' && event.status === 'COMPLETED'));
           const publication = readPublicationStatus(options);
-          assert.equal(publication.complete, !archive || runToWait, JSON.stringify(publication));
+          assert.equal(publication.complete, !archive || runToWait === true, JSON.stringify(publication));
           assert(publication.review.current, JSON.stringify(publication));
           if (archive && runToWait) {
             assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
