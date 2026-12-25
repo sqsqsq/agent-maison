@@ -25,7 +25,8 @@ import { checkRequestTests, runExplicitRequest } from '../../../../../harness/sc
 import { generateRequestScriptReport } from '../../../../../harness/scripts/utils/report-generator';
 import type { RequestCheckContext, CheckResult } from '../../../../../harness/scripts/utils/types';
 import { clearFrameworkConfigCache } from '../../../../../harness/config';
-import { prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
+import { runCompile } from '../../../../../harness/scripts/compile';
+import { prepareDesignRequest, prepareAutomaticRequest } from '../../../../../harness/scripts/utils/automatic-request';
 import { prepareExplicitRequest, readRequestScriptConclusion } from '../../../../../harness/scripts/utils/capability-resolution-entry-input';
 import { DEVICE_TEST_BUILD_RESULT, snapshotDeviceTestBuildInputs } from '../../device-test-build-reuse';
 import { matchesNativeRequestStep, observationStepDecisionFacts } from '../../native-request-steps';
@@ -1373,9 +1374,11 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       assert(checks.some(check => check.id === 'request_expectation_source' && check.status === 'WARN' && check.details.includes('验收分层输入不可用')));
     } finally { if (old === undefined) delete process.env.HARNESS_SKIP_HVIGOR_TEST; else process.env.HARNESS_SKIP_HVIGOR_TEST = old; fs.rmSync(f.root, { recursive: true, force: true }); clearFrameworkConfigCache(); }
   },
-}, ...[false, true].map(group => ({
-  name: (group ? 'HAP/HSP ' : '') + 'owner current segment is read only without actions, executes new repeated segments, and refuses an unbound foreground',
+}, ...['single', 'custom', 'group'].map(scenario => ({
+  name: scenario === 'custom' ? 'custom signed HAP uses the actual single compile artifact and refuses an unchanged pair'
+    : (scenario === 'group' ? 'HAP/HSP ' : '') + 'owner current segment is read only without actions, executes new repeated segments, and refuses an unbound foreground',
   async run() {
+    const group = scenario === 'group', custom = scenario === 'custom';
     const f = fixture('testing'), ctx = f.ctx, restores: Array<() => void> = [];
     const target = 'observing-device', prior = process.env.HARNESS_HDC_TARGET;
     process.env.HARNESS_HDC_TARGET = target;
@@ -1403,14 +1406,51 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
         put(base + file, utHap('com.example.request', name));
         return { name, srcPath: './' + name };
       });
-      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone', ...(group ? { signingConfig: 'default' } : {}) }] }, modules }));
+      put('build-profile.json5', JSON.stringify({ app: { products: [{ name: 'phone', ...(group || custom ? { signingConfig: 'default' } : {}) }] }, modules }));
       const { collectDeployment, deploymentModules } = require('../../deployment') as typeof import('../../deployment');
       const artifacts = collectDeployment(f.root, 'phone', deploymentModules(f.root, 'phone'));
-      const { path: hap, sha256: digest } = artifacts[0];
-      const compileReport = path.join(f.root, 'compile-report.json');
-      fs.writeFileSync(compileReport, JSON.stringify({ request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
-        execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]), execution_artifacts: artifacts }));
+      let compileReport = path.join(f.root, 'compile-report.json');
+      let recompileUnchanged: (() => void) | undefined;
       ctx.request.phase = 'testing'; ctx.request.origin_request = path.join(f.root, 'request.json');
+      if (custom) {
+        const priorHome = process.env.CLAUDE_CONFIG_DIR;
+        process.env.CLAUDE_CONFIG_DIR = path.join(f.root, '.claude-fixture');
+        restores.push(() => { if (priorHome === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorHome; });
+        const sessionId = '7b0e6f0a-3c3f-4b52-9b1c-0d5f5d0f3a11';
+        const log = '.claude-fixture/projects/test/' + sessionId + '.jsonl';
+        put(log, JSON.stringify({ sessionId, cwd: f.root, timestamp: new Date().toISOString(), type: 'user', uuid: 'ask-1',
+          message: { role: 'user', content: '检查 ' + sourceFile + '，按特别简单处理。' } }) + '\n');
+        const request = prepareDesignRequest({ projectRoot: f.root, frameworkRoot: repo, blueprintId: 'observe', sessionRef: path.join(f.root, log) + '#ask-1' });
+        ctx.request.origin_request = request.requestFile;
+        let builds = 0;
+        patch(hvigor, 'runHvigorAssembleApp', () => {
+          if (++builds === 1) {
+            const bytes = utHap('com.example.request', 'entry');
+            bytes[10] = 1;
+            put(artifacts[0].path.replace('signed', 'unsigned'), 'new unsigned');
+            put(artifacts[0].path, bytes);
+          }
+          return { executed: true, exitCode: 0, durationMs: 1, errors: [], successMarkerFound: true, logExcerpt: 'BUILD SUCCESSFUL' };
+        }, restores);
+        const compile = () => {
+          const result = runCompile({ projectRoot: f.root, frameworkRoot: repo, requestFile: path.relative(f.root, request.requestFile) });
+          compileReport = path.join(result.reportDir, 'compile-report.json');
+          return JSON.parse(fs.readFileSync(compileReport, 'utf8'));
+        };
+        const report = compile();
+        assert.equal(report.execution_inputs?.artifactEligible, false, JSON.stringify(report));
+        assert(report.execution_artifact && !report.execution_artifacts, JSON.stringify(report));
+        artifacts[0] = report.execution_artifact;
+        recompileUnchanged = () => {
+          const old = compile();
+          assert(!old.execution_artifact && !old.execution_artifacts && old.artifact_gap, JSON.stringify(old));
+          assert.equal(builds, 2);
+        };
+      } else {
+        fs.writeFileSync(compileReport, JSON.stringify({ request_file: 'request.json', execution: { executed: true, exitCode: 0 }, checks: [],
+          execution_inputs: readRequestBuildInputs(f.root, repo, 'testing', [sourceFile]), execution_artifacts: artifacts }));
+      }
+      const { path: hap, sha256: digest } = artifacts[0];
       ctx.request.bindings = [{ path: sourceFile, exists: true, sha256: null }];
       ctx.request.inputs = {};
       ctx.request.managed_tool = { compileReport, observation: { from: 'current', steps: [] } };
@@ -1466,6 +1506,18 @@ const cases: Array<{ name: string; run(): Promise<void> | void }> = [{
       };
       const first = await read(true); assert.equal(actions, 0); assert.equal(captures, 1);
       assert(first.affected_files?.some(file => file.endsWith('/observation-result.json')));
+      if (recompileUnchanged) {
+        assert.deepEqual(ctx.executionArtifacts, artifacts);
+        recompileUnchanged();
+        assert((await run()).some(check => check.failure_kind === 'verification_evidence_gap'));
+        ctx.resolvedProfile.capabilities['device_test.build'] = { provider: 'hvigor_app', severity: 'BLOCKER' };
+        ctx.request.managed_tool.observation = { from: 'baseline', steps: [] };
+        const refused = await run();
+        assert(refused.some(check => check.failure_kind === 'verification_evidence_gap'), JSON.stringify(refused));
+        assert(fs.existsSync(path.join(ctx.reportDir, DEVICE_TEST_BUILD_RESULT)), '缺制品时尝试补构建');
+        assert.deepEqual([captures, actions, installs], [1, 0, 0]);
+        return;
+      }
       if (group) {
         assert.deepEqual(ctx.executionArtifacts, artifacts);
         assert.equal(ctx.executionInputs?.artifactEligible, false);

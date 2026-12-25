@@ -93,7 +93,7 @@ function requestSourcePackage(ctx: RequestCheckContext, buildMissing = false): R
         && compile.execution_inputs?.sha256 === ctx.executionInputs.sha256) {
         const members = compile.execution_artifacts ?? (compile.execution_artifact ? [compile.execution_artifact] : []);
         invalid = members.length > 0;
-        const checked = ctx.executionInputs.artifactEligible === false && (!modules.length || !compile.execution_artifacts?.length)
+        const checked = ctx.executionInputs.artifactEligible === false && !modules.length
           ? undefined : verify(members);
         if (checked) return checked;
       }
