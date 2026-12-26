@@ -31,6 +31,7 @@ import { capturePhaseInvocationSnapshot, type PhaseWriteBoundaryResolution } fro
 import { capturePhaseBinding, writePhaseExecutionRequestMaterial } from '../../scripts/utils/session-execution-handoff';
 import { clearFrameworkConfigCache } from '../../config';
 import { withRuntimeTest } from '../utils/runtime-test-control';
+import { WORKER_TEMP_CLEANUP } from '../utils/unit-suite-processes';
 import {
   buildGuardianInvocation,
   decodeAgentJson,
@@ -148,6 +149,8 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
       const script = path.join(root, 'cli.js');
       const shim = path.join(bin, 'harness.cmd');
       const parentElectron = process.env.ELECTRON_RUN_AS_NODE;
+      let failed = false;
+      let originalError: unknown;
       try {
         process.env.ELECTRON_RUN_AS_NODE = '0';
         fs.copyFileSync(process.execPath, exe);
@@ -196,10 +199,20 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({
         nodeAssert.strictEqual(actual.nodeOptions, null, 'shim 环境必须先经过 NODE_OPTIONS 清洗');
         nodeAssert.strictEqual(actual.trust, null, 'shim 环境不能回带信任锚');
         nodeAssert.strictEqual(actual.headless, '1', 'shim 不能覆盖强制 HEADLESS');
+      } catch (error) {
+        failed = true;
+        originalError = error;
+        throw error;
       } finally {
         if (parentElectron === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
         else process.env.ELECTRON_RUN_AS_NODE = parentElectron;
-        fs.rmSync(root, { recursive: true, force: true });
+        try { await fs.promises.rm(root, WORKER_TEMP_CLEANUP); }
+        catch (cleanupError) {
+          const detail = `夹具清理失败（${exe}）：${String(cleanupError)}`;
+          if (!failed) throw new Error(detail);
+          const original = originalError instanceof Error ? originalError.stack ?? originalError.message : String(originalError);
+          throw new Error(`${original}\n${detail}`);
+        }
       }
     },
   },

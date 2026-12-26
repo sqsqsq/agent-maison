@@ -35,6 +35,7 @@ import { GoalPhaseRuntime, __testing_setInvokeAgent } from '../../scripts/goal-p
 import { ledgerQuestioningFixture } from '../utils/initial-questioning-fixture';
 import { withRuntimeTest } from '../utils/runtime-test-control';
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { installFixtureToolchainNode } from '../utils/fixture-toolchain-node';
 import { testCliArgs } from '../utils/test-cli-args';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, independentRequestSources, readIndependentDesignComparison, readIndependentRequestExpectations } from '../../scripts/utils/independent-request-observations';
 
@@ -262,10 +263,8 @@ export async function withManagedCompact(requirement: string, behavior: (fixture
     write(root, 'src/title.ts', 'export const title = "";\n');
     if (delivery.trivial) {
       const ide = path.join(root, 'ide');
-      const node = path.join(ide, 'tools/node', path.basename(process.execPath));
-      fs.mkdirSync(path.dirname(node), { recursive: true });
       fs.mkdirSync(path.join(ide, 'sdk'), { recursive: true });
-      try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
+      installFixtureToolchainNode(ide);
       const driver = 'ide/tools/hvigor/bin/hvigorw.js';
       write(root, driver, 'console.log("BUILD SUCCESSFUL in 1 s");\n');
       write(root, 'framework.config.json', JSON.stringify({ schema_version: '1.0', project_name: 'micro-publication', project_profile: { name: 'hmos-app' },
@@ -3418,8 +3417,14 @@ const cases = [
           assert(publication.review.current, JSON.stringify(publication));
           if (archive && runToWait) {
             assert.equal(JSON.parse(fs.readFileSync(ticket, 'utf8')).write_count, 1);
-            assert(events().some(event => event.type === 'run_end' && event.status === 'HALTED'
-              && event.publication?.status === 'archived' && event.run_disposition === 'WAITING'), JSON.stringify(events().slice(-4)));
+            const history = events();
+            assert(history.some(event => event.type === 'run_end' && event.status === 'HALTED'
+              && event.publication?.status === 'archived' && event.run_disposition === 'WAITING'), JSON.stringify(history.slice(-4)));
+            const progress = JSON.parse(fs.readFileSync(path.resolve(root, manifest.report_dir, 'progress.json'), 'utf8'));
+            assert.equal(progress.event_count, history.length);
+            assert.equal(progress.status, 'HALTED');
+            assert.equal(progress.publication?.status, 'archived');
+            assert.equal(progress.complete, false);
           }
           if (archive && !runToWait) {
             assert.equal(next?.phase, 'work-unit-author', JSON.stringify(next));

@@ -246,6 +246,7 @@ test('晋升中途 DevKit 的 ZIP 被占用：上一套正式件和两份候选�
 for (const [name, options, message] of [
   ['全量失败', { fullResult: { ok: false } }, /根全量证明无效/],
   ['有漏跑', { fullResult: { missed: 1 } }, /根全量证明无效/],
+  ['用例均已通过但套件收尾失败', { fullResult: { infrastructureFailed: 1 } }, /根全量证明无效/],
   ['输入起止不一致', { fullResult: { endingSnapshot: { id: 'different' } } }, /根全量证明无效/],
   ['全量退出后的输入漂移', { onFull: root => { writeRun(root); write(path.join(root, 'src/value.ts'), 'changed'); } }, /输入改变/],
   ['打包期间新增文件', { packManifest: { includedFiles: ['src/extra.ts'] }, afterPack: root => write(path.join(root, 'src/extra.ts'), 'added') }, /未被受测 InputSnapshot 覆盖/],

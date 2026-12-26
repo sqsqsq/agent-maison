@@ -61,7 +61,11 @@ export async function main(args: string[]): Promise<void> {
     control.signal.throwIfAborted();
     console.log(`[DISCOVERY] ${suites.length} suites, ${discoveries.reduce((sum, item) => sum + item.expected.length, 0)} cases; concurrency=${workers}`);
     const runs = await mapQueued(discoveries, workers, async ({ suite, expected }) => {
-      if (!expected.length || control.signal.aborted) return;
+      if (!expected.length) return;
+      if (control.signal.aborted) {
+        console.error(`FAIL [${suite.id}] missing case results (not started): ${expected.join(', ')}`);
+        return;
+      }
       const run = await runDiscoveredSuite(suite, supervisor, expected);
       for (const row of run.rows) {
         if (!row.ok) console.error(`FAIL [${suite.id}] ${row.name}\n${row.error ?? ''}`);
@@ -70,23 +74,27 @@ export async function main(args: string[]): Promise<void> {
       else if (!run.failed) console.log(`PASS [${suite.id}] ${run.passed} cases`);
       return run;
     });
-    control.signal.throwIfAborted();
-    const endingSnapshot = inputSnapshot ? await snapshot(supervisor) : undefined;
-    if (inputSnapshot?.id !== endingSnapshot?.id) console.error('test inputs changed during the run');
+    let endingSnapshot: InputSnapshot | undefined;
+    if (inputSnapshot && !control.signal.aborted) {
+      try { endingSnapshot = await snapshot(supervisor); }
+      catch (error) { if (!control.signal.aborted) throw error; }
+    }
+    if (endingSnapshot && inputSnapshot?.id !== endingSnapshot.id) console.error('test inputs changed during the run');
     const registered = discoveries.reduce((sum, item) => sum + item.expected.length, 0);
     const passed = runs.reduce((sum, run) => sum + (run?.passed ?? 0), 0);
     const failed = runs.reduce((sum, run) => sum + (run?.failed ?? 0), 0);
     const executed = runs.reduce((sum, run) => sum + (run?.executed ?? 0), 0);
     const missed = registered - executed;
-    const missingResults = runs.reduce((sum, run) => sum + (run?.missingResults ?? 0), 0);
+    const missingResults = registered - passed - failed;
     const timedOut = runs.reduce((sum, run) => sum + (run?.timedOut ?? 0), 0);
     const skipped = 0;
     const infrastructureFailed = runs.filter(run => !run || run.error).length;
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     root = undefined;
-    control.signal.throwIfAborted();
-    if (wallMs() >= FULL_TIMEOUT_MS) throw new Error('full test run exceeded 30 minutes');
-    const ok = registered > 0 && !failed && !missed && !missingResults && !infrastructureFailed && inputSnapshot?.id === endingSnapshot?.id;
+    const interruption = control.signal.aborted ? control.signal.reason
+      : wallMs() >= FULL_TIMEOUT_MS ? new Error('full test run exceeded 30 minutes') : undefined;
+    if (interruption) console.error(String(interruption));
+    const ok = registered > 0 && !interruption && !failed && !missed && !missingResults && !infrastructureFailed && inputSnapshot?.id === endingSnapshot?.id;
     const discoveryMs = discoveries.reduce((sum, item) => sum + item.workMs, 0);
     const executionMs = runs.reduce((sum, run) => sum + (run?.workMs ?? 0), 0);
     const { ranked, slowestCases, additionalCasesOver10s } = summarizeCaseTimings(runs.flatMap(run => run?.caseTimings ?? []));
@@ -96,7 +104,7 @@ export async function main(args: string[]): Promise<void> {
       workMs: discoveryMs + executionMs, discoveryMs, executionMs,
       longestCaseMs: slowestCases[0]?.elapsedMs ?? 0, caseTimingCount: ranked.length, slowestCases, additionalCasesOver10s,
     };
-    if (full) {
+    if (full && !interruption) {
       await fs.mkdir(path.dirname(REPORT), { recursive: true });
       const pending = path.join(path.dirname(REPORT), `full.${process.pid}.tmp`);
       try {

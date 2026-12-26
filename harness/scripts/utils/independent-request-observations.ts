@@ -955,10 +955,10 @@ export function readIndependentDesignComparison(projectRoot: string, manifest: I
 
 /** No new design comparison for an original request whose ordinary entry has no such phase. */
 export function initialDesignComparisonKnowledgePending(projectRoot: string, frameworkRoot: string,
-  manifest: InitialDesignGoalManifest): boolean {
+  manifest: InitialDesignGoalManifest, readRequest?: () => ReturnType<typeof import('./initial-design-delivery').readInitialDesignRequest>): boolean {
   try {
     const { initialDesignVerificationOnly, readInitialDesignRequest } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
-    if (initialDesignVerificationOnly(manifest) || readInitialDesignRequest(projectRoot, frameworkRoot, manifest)?.frame === 'trivial') return false;
+    if (initialDesignVerificationOnly(manifest) || (readRequest ? readRequest() : readInitialDesignRequest(projectRoot, frameworkRoot, manifest))?.frame === 'trivial') return false;
     const comparison = readIndependentDesignComparison(projectRoot, manifest, undefined, frameworkRoot);
     if (comparison) return comparison.knowledgeCurrent === false;
     const { blueprint } = loadCanonicalBlueprint(projectRoot, manifest.feature);

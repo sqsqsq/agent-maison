@@ -11,14 +11,14 @@ export function isDiscoveryResult(row: UnitCaseResult): boolean {
   return (row as UnitCaseResult & { [discovered]?: boolean })[discovered] === true;
 }
 
-type CaseBoundary = (event: 'start' | 'end', name: string) => void;
+type CaseBoundary = (event: 'start' | 'end', name: string, result?: UnitCaseResult) => void;
 let context: { discover: boolean; boundary: CaseBoundary } | undefined;
 
 export function configureUnitCases(discover: boolean, boundary: CaseBoundary): void {
   context = { discover, boundary };
 }
 
-export function beginUnitCase(name: string): (() => void) | undefined {
+export function beginUnitCase(name: string): ((result?: UnitCaseResult) => void) | undefined {
   if (!context) return () => undefined;
   context.boundary('start', name);
   if (context.discover) {
@@ -26,9 +26,9 @@ export function beginUnitCase(name: string): (() => void) | undefined {
     return;
   }
   const end = setRuntimeTestCase(name);
-  return () => {
+  return result => {
     end();
-    context!.boundary('end', name);
+    context!.boundary('end', name, result);
   };
 }
 
@@ -46,18 +46,19 @@ export function runUnitCases(cases: readonly Case[]): UnitCaseResult[] {
   for (const test of cases) {
     const end = beginUnitCase(test.name);
     if (!end) continue;
+    let result: UnitCaseResult;
     try {
       const returned = test.run() as { then?: unknown } | null | undefined;
       if (typeof returned?.then === 'function') {
         void Promise.resolve(returned).catch(() => undefined);
         throw new Error('a synchronous test returned a Promise; run it with runUnitCasesAsync()');
       }
-      results.push({ name: test.name, ok: true });
+      result = { name: test.name, ok: true };
     } catch (error) {
-      results.push(failure(test.name, error));
-    } finally {
-      end();
+      result = failure(test.name, error);
     }
+    results.push(result);
+    end(result);
   }
   return results;
 }
@@ -67,14 +68,15 @@ export async function runUnitCasesAsync(cases: readonly Case[]): Promise<UnitCas
   for (const test of cases) {
     const end = beginUnitCase(test.name);
     if (!end) continue;
+    let result: UnitCaseResult;
     try {
       await test.run();
-      results.push({ name: test.name, ok: true });
+      result = { name: test.name, ok: true };
     } catch (error) {
-      results.push(failure(test.name, error));
-    } finally {
-      end();
+      result = failure(test.name, error);
     }
+    results.push(result);
+    end(result);
   }
   return results;
 }

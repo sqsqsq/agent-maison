@@ -1,11 +1,21 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const Module = require('node:module');
 const { pathToFileURL } = require('url');
 const outDir = path.resolve(process.env.MAISON_TEST_BUILD_DIR);
 const build = JSON.parse(fs.readFileSync(path.join(outDir, 'source-index.json'), 'utf8'));
 if (build.version !== 1) throw new Error('unsupported test runtime build');
 const byHash = new Map(Object.values(build.sources).map(source => [source.hash, source]));
+const managedToolSource = build.sources['harness/scripts/utils/work-unit-tools.ts'];
+const managedToolModules = new WeakSet();
+// The real managed tool still starts through spawnHeadlessChild (and the Windows guardian).
+// Replace only its existing transpile-only preload. Other preloads and argv reach Node intact.
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, parent, ...options) {
+  if (request === 'ts-node/register/transpile-only' && managedToolModules.has(parent)) return __filename;
+  return resolveFilename.call(this, request, parent, ...options);
+};
 const sourceMaps = new Map();
 require('@cspotcode/source-map-support').install({ environment: 'node', retrieveSourceMap(filename) {
   return sourceMaps.get(filename) ?? null;
@@ -19,6 +29,7 @@ require.extensions['.ts'] = (module, filename) => {
   const source = original ?? byHash.get(hash);
   let code;
   if (source) {
+    if (source === managedToolSource) managedToolModules.add(module);
     const output = path.join(outDir, source.output);
     const map = JSON.parse(fs.readFileSync(output + '.map', 'utf8'));
     map.sourceRoot = ''; map.sources = [filename];

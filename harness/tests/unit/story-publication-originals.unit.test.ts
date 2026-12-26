@@ -209,11 +209,12 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     assert(found, `missing publication-only source ${name}: ${JSON.stringify(refs)}`);
     return found;
   };
-  const cli = (...args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
+  const cliWithEnv = (env: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [...testCliArgs(path.join(frameworkRoot, 'harness/scripts/check-component-blueprint.ts')),
     '--project-root', root, '--framework-root', frameworkRoot, '--blueprint', feature, '--request-file', request.requestFile, '--json', ...args], {
-    cwd: root, encoding: 'utf8', timeout: 15000, windowsHide: true, env: { ...process.env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') },
+    cwd: root, encoding: 'utf8', timeout: 15000, windowsHide: true, env: { ...env, TS_NODE_PROJECT: path.join(frameworkRoot, 'harness/tsconfig.json') },
   });
-  return { root, entry, request, document, prepared, current, state, sourceFile, batches, ticket, cli, argv, userText,
+  const cli = (...args: string[]) => cliWithEnv(process.env, ...args);
+  return { root, entry, request, document, prepared, current, state, sourceFile, batches, ticket, cli, cliWithEnv, argv, userText,
     pin: { adapter, value: 'writer-fixture-model', provider, source: 'user' as const, config_source: settings } };
 }
 

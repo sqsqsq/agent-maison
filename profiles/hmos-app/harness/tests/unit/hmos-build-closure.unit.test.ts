@@ -1,4 +1,5 @@
-import { beginUnitCase, discoveryResult } from '../../../../../harness/tests/utils/unit-cases';
+import { runUnitCases } from '../../../../../harness/tests/utils/unit-cases';
+import { installFixtureToolchainNode } from '../../../../../harness/tests/utils/fixture-toolchain-node';
 import { fixturePackage } from '../package-fixture';
 import assert from 'assert';
 import * as fs from 'fs';
@@ -61,9 +62,7 @@ function fixture(run: (root: string, install: string) => void): void {
     write(path.join(root, 'entry/src/ohosTest/module.json5'), '{"module":{"name":"entry_test"}}');
     write(path.join(root, 'AppScope/app.json5'), '{"app":{"bundleName":"test.fixture","versionCode":1}}');
     write(path.join(root, 'scenario.json'), '{}');
-    const node = path.join(install, 'tools/node', process.platform === 'win32' ? 'node.exe' : 'node');
-    fs.mkdirSync(path.dirname(node), { recursive: true });
-    try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
+    installFixtureToolchainNode(install);
     const script = path.join(install, 'tools/hvigor/bin/hvigorw.js');
     write(script, `const fs=require('fs'),path=require('path'); const root=process.cwd();
       const args=process.argv.slice(2); fs.appendFileSync(path.join(root,'calls.jsonl'),JSON.stringify(args)+'\\n');
@@ -378,6 +377,5 @@ const cases: Array<{ name: string; run: () => void }> = [
   }) },
 ];
 export function runAll() {
-  return cases.map(test => { const endUnitCase = beginUnitCase(test.name);
-                             if (!endUnitCase) return discoveryResult(test.name); try { test.run(); return { name: test.name, ok: true }; } catch (error) { return { name: test.name, ok: false, error: (error as Error).stack }; } finally { endUnitCase(); } });
+  return runUnitCases(cases);
 }

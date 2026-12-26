@@ -27,38 +27,79 @@ async function runRootTests(file, discover, boundary) {
     syncBuiltinESMExports();
   }
   const names = cases.map(test => test.name);
-  const results = [];
-  if (discover || !names.length) return { names, results };
+  const results = new Map();
+  if (discover || !names.length) return { names, results: [] };
 
-  for (const [key, handlers] of Object.entries(hooks)) {
-    for (const args of handlers) original[key](...args);
+  const last = names.at(-1);
+  let lastCaseHooksFinished = false;
+  function fail(name, error) {
+    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+    const prior = results.get(name)?.error;
+    results.set(name, { name, ok: false, error: prior ? prior + '\n' + detail : detail });
   }
-  const index = new Map(names.map((name, index) => [name, index]));
   original.beforeEach(ctx => {
     boundary('start', ctx.name);
   });
+  const failedBeforeEach = new Set();
+  const failedAfterEach = new Set();
+  for (const [key, handlers] of Object.entries(hooks)) {
+    const failures = key === 'beforeEach' ? failedBeforeEach : key === 'afterEach' ? failedAfterEach : undefined;
+    for (const args of handlers) {
+      if (!failures) {
+        original[key](...args);
+        continue;
+      }
+      const [hook, options] = args;
+      const failed = (ctx, error) => {
+        failures.add(ctx.name);
+        fail(ctx.name, new Error(`${key}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`));
+      };
+      if (hook.length >= 2) {
+        original[key](function (ctx, done) {
+          if (failures.has(ctx.name)) return done();
+          try {
+            return hook.call(this, ctx, error => {
+              if (error) failed(ctx, error);
+              done();
+            });
+          } catch (error) {
+            failed(ctx, error);
+            done();
+          }
+        }, options);
+      } else {
+        original[key](async function (ctx) {
+          if (failures.has(ctx.name)) return;
+          try { await hook.call(this, ctx); }
+          catch (error) { failed(ctx, error); }
+        }, options);
+      }
+    }
+  }
   original.afterEach(ctx => {
-    if (index.get(ctx.name) !== cases.length - 1) boundary('end', ctx.name);
+    if (ctx.name === last) lastCaseHooksFinished = true;
+    else boundary('end', ctx.name, results.get(ctx.name));
   });
   let finish;
   const finished = new Promise(resolve => { finish = resolve; });
   original.after(() => {
-    boundary('end', names.at(-1));
+    if (lastCaseHooksFinished) boundary('end', last, results.get(last));
     finish();
   });
   const runs = cases.map(({ name, options, run }) => original.test(name, { ...options, concurrency: false }, async ctx => {
     ctx.test = () => { throw new Error('declare root test cases at module level'); };
     ctx.skip = () => { throw new Error('root test cannot skip'); };
     ctx.todo = () => { throw new Error('root test cannot be todo'); };
+    if (failedBeforeEach.has(name)) return;
     try {
       await run(ctx);
-      results.push({ name, ok: true });
+      results.set(name, { name, ok: true });
     } catch (error) {
-      results.push({ name, ok: false, error: error instanceof Error ? error.stack ?? error.message : String(error) });
+      fail(name, error);
     }
   }));
   await Promise.all([...runs, finished]);
-  return { names, results };
+  return { names, results: [...results.values()] };
 }
 
 module.exports = { runRootTests };

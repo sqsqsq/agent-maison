@@ -126,7 +126,12 @@ export function currentOriginalDelivery(projectRoot: string, original: InitialDe
 export function resolveOriginalDeliveryExecution(projectRoot: string, original: InitialDesignGoalManifest,
   runs?: readonly DeliveryRunFacts[]): DeliveryExecutionFacts {
   original = currentOriginalDelivery(projectRoot, original);
-  const facts = (runs ?? readOriginalDeliveryRuns(projectRoot, original)).map(run => {
+  return resolveDeliveryExecutionFromRuns(projectRoot, original, runs ?? readOriginalDeliveryRuns(projectRoot, original));
+}
+
+export function resolveDeliveryExecutionFromRuns(projectRoot: string, original: InitialDesignGoalManifest,
+  runs: readonly DeliveryRunFacts[]): DeliveryExecutionFacts {
+  const facts = runs.map(run => {
     const runDir = path.resolve(projectRoot, run.manifest.report_dir);
     return { ...run, runDir, control: readRunControl(runDir, run.manifest.run_id), request: readSessionExecution(runDir) };
   });
@@ -155,15 +160,17 @@ export function assertCanonicalDeliveryChild(projectRoot: string, feature: strin
 }
 
 /** Membership comes only from canonical CUs and immutable child birth identity in this workspace. */
-export function readOriginalDeliveryRuns(projectRoot: string, original: InitialDesignGoalManifest): DeliveryRunFacts[] {
-  const read = (manifest: GoalRunManifest): DeliveryRunFacts => {
+export function readOriginalDeliveryRuns(projectRoot: string, original: InitialDesignGoalManifest,
+  originalEvents?: GoalRunEvent[]): DeliveryRunFacts[] {
+  const read = (manifest: GoalRunManifest, verifiedEvents?: GoalRunEvent[]): DeliveryRunFacts => {
     const { assertGoalRunAttachable } = require('./goal-run-creation') as typeof import('./goal-run-creation');
-    assertGoalRunAttachable(projectRoot, manifest);
+    assertGoalRunAttachable(projectRoot, manifest, verifiedEvents);
+    if (verifiedEvents) return { manifest, events: verifiedEvents };
     const loaded = loadEventsJsonlStrict(path.resolve(projectRoot, manifest.report_dir, 'events.jsonl'));
     if (loaded.corruptLines.length) throw new Error('[delivery-origin] corrupt bound run events');
     return { manifest, events: loaded.events };
   };
-  const runs = [read(original)];
+  const runs = [read(original, originalEvents)];
   const origins = new Set([original.run_id]);
   let ancestor = runs[0];
   while (ancestor.manifest.successor_of) {
@@ -204,13 +211,15 @@ export function originalDeliveryForManifest(projectRoot: string, manifest: GoalR
   return currentOriginalDelivery(projectRoot, original);
 }
 
-export function readOriginalDeliveryActivity(projectRoot: string, manifest: GoalRunManifest, nowMs = Date.now()): {
-  calls: number; active_ms: number; firstAuthoritativeStartMs: number | null;
-  events: GoalRunEvent[]; runs: DeliveryRunFacts[];
-} | null {
+export function readOriginalDeliveryActivity(projectRoot: string, manifest: GoalRunManifest, nowMs = Date.now()) {
   const original = originalDeliveryForManifest(projectRoot, manifest);
   if (!original) return null;
   const runs = readOriginalDeliveryRuns(projectRoot, original);
+  return readDeliveryActivityFromRuns(projectRoot, original, runs, nowMs);
+}
+
+export function readDeliveryActivityFromRuns(projectRoot: string, original: InitialDesignGoalManifest,
+  runs: DeliveryRunFacts[], nowMs = Date.now()) {
   const authorizations = runs[0].events.filter(event => event.type === 'run_created' || event.type === 'manifest_identity_rebase');
   const latest = authorizations.at(-1);
   const fields = latest?.type === 'run_created' && 'manifest_identity_fields' in latest ? latest.manifest_identity_fields

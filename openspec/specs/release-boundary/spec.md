@@ -173,6 +173,11 @@ push. A question about versions or impact SHALL NOT count as permission to run o
 
 > **Enforced by:** `scripts/devkit-guide.md`, `scripts/tests/devkit.unit.mjs`
 
+#### Scenario: A downstream prepares dependencies in a clean working copy
+- **WHEN** the downstream follows `DEVKIT.md` to install the root and Harness dependencies
+- **THEN** Harness dependencies SHALL be installed from the Harness directory without installing the parent project or rewriting either package manifest
+- **AND** the guide SHALL provide the dependency setup and CLI self-check for offline Hylyre tests using a selected Python environment and the bundled source
+
 ### Requirement: A downstream replaces its upstream baseline as a whole
 
 `DEVKIT.md` SHALL tell downstreams to leave official files unmodified, and to resolve a

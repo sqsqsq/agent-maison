@@ -25,8 +25,8 @@ const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file))
  * 执行 DEVKIT.md 某一节的第 block 段命令，限 Windows。和照手册做的人一样，只给手册列出的变量赋值，命令一个字都不改；
  * cwd 是启动时所在的目录，不该影响结果。
  */
-export function runGuide(heading, values, { block = 0, cwd = os.tmpdir(), ...options } = {}) {
-  const guide = fs.readFileSync(GUIDE, 'utf8');
+export function runGuide(heading, values, { block = 0, cwd = os.tmpdir(), guideFile = GUIDE, ...options } = {}) {
+  const guide = fs.readFileSync(guideFile, 'utf8');
   const section = guide.split(/^## /m).find(text => text.startsWith(heading)) ?? '';
   const commands = [...section.matchAll(/```powershell\n([\s\S]*?)```/g)][block]?.[1];
   assert(commands, `DEVKIT.md 的“${heading}”没有第 ${block + 1} 段命令`);
@@ -89,8 +89,9 @@ const windows = process.platform === 'win32';
 const steps = windows ? {
   create: (values, options) => runGuide('第一次建仓', values, options),
   clone: (values, options) => runGuide('克隆共建仓', values, options),
-  develop: values => runGuide('开发自有平台', values),
-  build: values => runGuide('构建自己的 Framework', values),
+  develop: (values, options) => runGuide('开发自有平台', values, options),
+  prepare: (values, options) => runGuide('准备无设备测试用的 Python', values, { ...options, block: 1 }),
+  build: (values, options) => runGuide('构建自己的 Framework', values, options),
   install: (values, options) => runGuide('单独发布插件', values, options),
 } : {
   async create({ zip, repo }, options) {
@@ -101,7 +102,13 @@ const steps = windows ? {
   },
   clone: ({ url, repo }, options) => shell(`git clone -q "${url}" "${repo}"`, path.dirname(repo), options),
   develop: ({ repo, id }) => ['npm install', 'npm run harness:install', `npm test -- --profile ${id}`].forEach(command => shell(command, path.join(repo, 'devkit'))),
-  build: ({ repo }) => shell('npm run release:all', path.join(repo, 'devkit')),
+  prepare({ repo, python }) {
+    const cwd = path.join(repo, 'devkit');
+    const env = { ...baseEnv, PYTHONPATH: path.join(cwd, 'profiles/hmos-app/vendor/hylyre/src') };
+    const check = spawnSync(python, ['-B', '-m', 'hylyre', '--help'], { cwd, env, stdio: 'inherit' });
+    if (check.status !== 0) throw new Error(`Hylyre 自检失败（${python}）。按 DEVKIT.md 准备 Python 基础依赖。${check.error ? '\n' + check.error.message : ''}`);
+  },
+  build: ({ repo, python }) => shell('npm run release:all', path.join(repo, 'devkit'), { env: { MAISON_PYTHON: python } }),
   install: ({ app, plugin }, options) => shell(`npx ts-node scripts/extension.ts install "${plugin}" --project-root "${app}" --json`, path.join(app, 'framework/harness'), options),
 };
 
@@ -139,14 +146,23 @@ async function createRepository(work, received, manifest) {
 /** 开发与构建：加一个平台和一个插件，按说明装依赖、按平台测试、跑一次完整构建。返回产出的两件。 */
 function developAndBuild(site, id) {
   const devkit = path.join(site, 'devkit');
+  const guideFile = path.join(devkit, 'DEVKIT.md');
   installSampleProfile(devkit, id);
   fs.cpSync(path.join(sample(devkit), 'extensions'), path.join(site, 'extensions'), { recursive: true });
   const env = gitConfig([['commit.gpgsign', 'false']]);
   shell('git add -A', site, { env });
   shell(`git commit -q -m "${id}"`, site, { env });
-  steps.develop({ repo: site, id });
+  const packages = ['package.json', 'harness/package.json'].map(file => path.join(devkit, file));
+  const beforeInstall = packages.map(sha256);
+  steps.develop({ repo: site, id }, { guideFile });
+  assert.deepEqual(packages.map(sha256), beforeInstall, '安装不得改写 package.json');
+  const devkitName = readJson(packages[0]).name;
+  const parentDependency = path.join(devkit, 'harness/node_modules', devkitName);
+  assert(!fs.readdirSync(path.dirname(parentDependency)).includes(path.basename(parentDependency)), 'harness 安装不得引入父工程');
   assert(!fs.existsSync(path.join(devkit, 'harness/reports/test-run/full.json')), '按平台筛选不得写出全量证明');
-  steps.build({ repo: site });
+  const python = process.env.MAISON_PYTHON || 'python';
+  steps.prepare({ repo: site, python }, { guideFile });
+  steps.build({ repo: site, python }, { guideFile });
   assert.equal(shell('git status --porcelain', site, { capture: true }), '', '构建后共建仓应保持干净');
   const { version } = readJson(path.join(devkit, 'package.json'));
   return { zip: path.join(devkit, `dist/framework-${version}.zip`), manifest: path.join(devkit, `dist/framework-${version}.manifest.json`) };

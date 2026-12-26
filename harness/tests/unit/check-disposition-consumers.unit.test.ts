@@ -1,5 +1,6 @@
 import { testCliArgs } from '../utils/test-cli-args';
 import { beginUnitCase } from '../utils/unit-cases';
+import { installFixtureToolchainNode } from '../utils/fixture-toolchain-node';
 // ============================================================================
 // check-disposition-consumers.unit.test.ts — 消费矩阵、披露、聚合去重与共享结论（plan f7045213 §4、§5、§10）
 // ----------------------------------------------------------------------------
@@ -85,7 +86,7 @@ function predicateConsumerViews(checks: CheckResult[]): Record<string, string[]>
 
 function seedGit(root: string): void {
   execFileSync('git', ['init', '-q'], { cwd: root });
-  fs.writeFileSync(path.join(root, '.gitignore'), 'framework\n');
+  fs.writeFileSync(path.join(root, '.gitignore'), 'framework\n/test-ide/\n');
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@e.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'], { cwd: root });
 }
@@ -223,10 +224,11 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         for (const expected of ['INCOMPLETE', 'FAIL', 'PASS'] as const) {
           if (expected === 'FAIL') {
             const ide = path.join(root, 'test-ide');
-            const node = path.join(ide, 'tools/node', path.basename(process.execPath));
             const driver = path.join(ide, 'tools/hvigor/bin/hvigorw.js');
-            for (const dir of [path.dirname(node), path.dirname(driver), path.join(ide, 'sdk')]) fs.mkdirSync(dir, { recursive: true });
-            try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
+            for (const dir of [path.dirname(driver), path.join(ide, 'sdk')]) fs.mkdirSync(dir, { recursive: true });
+            installFixtureToolchainNode(ide);
+            const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
+            assert(!untracked.split(/\r?\n/).some(file => file.startsWith('test-ide/')));
             fs.writeFileSync(driver, `const {spawnSync} = require('node:child_process');\n`
               + `const run = spawnSync(process.execPath, [${JSON.stringify(require.resolve('typescript/bin/tsc'))}, '--strict', '--skipLibCheck', '--noEmit', ${JSON.stringify(source)}], { stdio: 'inherit' });\n`
               + `if (run.status === 0) console.log('BUILD SUCCESSFUL in 1 s');\nprocess.exitCode = run.status ?? 1;\n`);

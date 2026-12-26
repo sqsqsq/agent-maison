@@ -194,7 +194,9 @@ const cases: Array<{ name: string; run: () => void | Promise<void> }> = [
         fs.writeFileSync(script, `async function split(stream,text){const bytes=Buffer.from(text);for(let at=0;at<bytes.length;at++)await new Promise(resolve=>stream.write(bytes.subarray(at,at+1),()=>setTimeout(resolve,2)));}
 (async()=>{await split(process.stdout,${JSON.stringify(stdout)});await split(process.stderr,${JSON.stringify(stderr)});})().catch(error=>{console.error(error);process.exitCode=1;});`);
         const result = await invokeAgentHeadless({ argv: [process.execPath, script], label: 'real UTF8 split-byte process', adapterName: 'terminal-replay-fixture' }, root,
-          { outputLogPath: output, toolEventCapture: 'structured_events', terminalEventParser: 'codex_turn_jsonl' });
+          { outputLogPath: output, toolEventCapture: 'structured_events', terminalEventParser: 'codex_turn_jsonl',
+            // The environment overlay removes the inherited key when Node serializes undefined.
+            extraEnv: { NODE_USE_ENV_PROXY: undefined! } });
         assert(result.completion_observed === true && result.stdout === stdout && result.stderr === stderr, 'native byte boundaries must not alter decoded output');
         assert(fs.readFileSync(path.join(root, 'agent-events.jsonl'), 'utf8') === stdout, 'the independent stdout original must match every final-answer byte');
         assert(fs.readFileSync(path.join(root, 'agent-stderr.log'), 'utf8') === stderr, 'the independent stderr original must preserve its EOF text');

@@ -1283,8 +1283,9 @@ export function inspectGoalRunCreationFiles(
 export function assertGoalRunAttachable(
   projectRoot: string,
   manifest: GoalRunManifest,
+  events?: readonly GoalRunEvent[],
 ): Extract<GoalRunCreationInspection, { state: 'complete' | 'legacy' }> {
-  const inspection = inspectGoalRunCreation(projectRoot, manifest);
+  const inspection = inspectGoalRunCreation(projectRoot, manifest, events);
   if (inspection.state === 'creation_incomplete') {
     throw new Error(`[goal-run-creation] CREATION_INCOMPLETE: ${inspection.reason}`);
   }

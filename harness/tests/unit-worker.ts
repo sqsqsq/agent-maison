@@ -2,7 +2,6 @@ import './utils/transpile-only-env';
 import { cleanupStrict } from './utils/test-trust-bootstrap';
 import type { UnitCaseResult } from './run-unit';
 import { configureUnitCases, isDiscoveryResult } from './utils/unit-cases';
-import { mergeRuntimeTestFailures } from './utils/runtime-test-control';
 
 const [kind, modulePath, phase] = process.argv.slice(2);
 const discover = phase === 'discover';
@@ -10,11 +9,11 @@ const discover = phase === 'discover';
 async function main(): Promise<void> {
   const names: string[] = [];
   let results: UnitCaseResult[] = [];
-  const boundary = (type: 'start' | 'end', name: string): void => {
+  const boundary = (type: 'start' | 'end', name: string, result?: UnitCaseResult): void => {
     if (discover) {
       if (type === 'start') names.push(name);
     } else {
-      process.send?.({ type, name });
+      process.send?.({ type, name, result });
     }
   };
 
@@ -44,18 +43,20 @@ async function main(): Promise<void> {
         throw new Error(`discovery executed cases without a registered boundary: ${unregistered.join(', ')}`);
       }
       if (discover) results = [];
-      if (!discover) mergeRuntimeTestFailures(results);
     }
     const cleaned = cleanupStrict();
     if (!cleaned.ok) throw new Error(`test trust cleanup failed: ${cleaned.leftoverPath}`);
     process.send?.({ type: 'result', names, results }, error => {
       if (error) { console.error(error); process.exitCode = 1; }
-      if (process.connected) process.disconnect();
+      if (process.connected) process.disconnect?.();
     });
   } catch (error) {
     process.exitCode = 1;
-    console.error(error);
-    if (process.connected) process.disconnect();
+    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+    if (process.connected && process.send) process.send({ type: 'error', error: detail }, () => {
+      if (process.connected) process.disconnect?.();
+    });
+    else console.error(detail);
   }
 }
 void main();

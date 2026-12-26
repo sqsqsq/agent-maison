@@ -27,6 +27,13 @@ fail at 30 minutes if work remains.
 - **AND** loading and worker errors, missing, duplicate, skipped, failed or timed-out cases SHALL preclude a passing report
 - **AND** a passing report requires equal start and end input snapshots
 
+#### Scenario: A test worker stops after reporting some results
+- **WHEN** a supervised suite times out, exits abnormally, or fails cleanup
+- **THEN** results already received SHALL remain available with their original diagnostics
+- **AND** cases without a result SHALL be distinguished as ended, interrupted or not started
+- **AND** the registered count SHALL equal passes plus failures plus cases without results
+- **AND** a late runtime failure SHALL revise the corresponding result where attributable, and suite errors SHALL preclude a passing report even if all case results are present
+
 #### Scenario: Cases time out in a development run
 - **WHEN** cases time out in a full run
 - **THEN** every unfinished case, missing result and suite error put down to the timeouts SHALL belong to a suite where a case timed out

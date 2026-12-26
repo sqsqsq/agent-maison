@@ -33,7 +33,7 @@ import { profileHasDesignLens } from './blueprint-provider-boundary';
 import { filterAuthoritativeEvents, loadAuthoritativeEvents, loadEventsJsonlStrict, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, readHandoffMaterial, readSessionExecution, sessionReportInputPath, type SessionExecutionReport } from './session-execution-handoff';
 import { findUnclosedGuardianBounds, unclosedAgentInvokeCount } from './goal-containment-reconcile';
-import { currentDesignPublication, deliveryDesignHalt, readChildDesignRepairResults, readOriginalDeliveryActivity, readOriginalDeliveryRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
+import { currentDesignPublication, deliveryDesignHalt, readChildDesignRepairResults, readDeliveryActivityFromRuns, readOriginalDeliveryRuns, resolveDeliveryExecutionFromRuns, resolveOriginalDeliveryExecution, currentOriginalDelivery, type DeliveryRunFacts } from './delivery-origin';
 import { attachedQuestioningBlockers, independentQuestioningBlockers, questioningValidationIssues, questioningOriginalRef, publishedQuestioningRef, type QuestioningOriginalRef } from './blueprint-questioning';
 import { extractProviderFinalText } from './codex-terminal-events';
 import { invocationCompleted } from './invocation-completion';
@@ -459,11 +459,12 @@ function lateRequestSupplement(projectRoot: string, frameworkRoot: string, manif
 }
 
 /** An explicit accepted user choice affects only this run's remaining outer work. */
-export function readInitialDesignRequest(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest): InitialDesignObservation['request'] {
+export function readInitialDesignRequest(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest,
+  readSource = () => readInitialDesignSource(projectRoot, frameworkRoot, manifest)): InitialDesignObservation['request'] {
   if (enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length) return undefined;
   const options = initialDesignRequestOptions(projectRoot, frameworkRoot, manifest);
   const origin = readDesignGoalOrigin(projectRoot, options.originRequest);
-  const external = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
+  const external = readSource();
   const selected = nativeFixedScale([...origin.controls].reverse().find(source => source.fixed)?.fixed) ?? external?.intake?.policy.selected;
   if (selected !== 'small' && selected !== 'trivial') return undefined;
   try {
@@ -720,20 +721,21 @@ export function readInitialDesignDelivery(input: InitialDesignDeliveryReadInput)
   return readInitialDesignDeliveryFromRead(input);
 }
 
-function readInitialDesignDeliveryFromRead(input: InitialDesignDeliveryReadInput, projectedReadySet?: ChangeUnitReadySet): InitialDesignObservation {
+function readInitialDesignDeliveryFromRead(input: InitialDesignDeliveryReadInput, projectedReadySet?: ChangeUnitReadySet,
+  read?: { source: () => PreparedDesignRequest | undefined; request: () => InitialDesignObservation['request']; runs: () => DeliveryRunFacts[] }): InitialDesignObservation {
   const blueprintPath = componentBlueprintPath(input.projectRoot, input.manifest.feature);
   const candidatesPath = path.join(path.dirname(blueprintPath), 'change-unit-candidates.json');
   const base = { blueprintPath, candidatesPath };
   const frameworkRoot = input.frameworkRoot ?? resolveProbeFrameworkRoot(input.projectRoot);
   const runAvailable = fs.existsSync(path.resolve(input.projectRoot, input.manifest.report_dir, 'manifest.json'));
-  const external = runAvailable ? readInitialDesignSource(input.projectRoot, frameworkRoot, input.manifest) : undefined;
+  const external = runAvailable ? (read ? read.source() : readInitialDesignSource(input.projectRoot, frameworkRoot, input.manifest)) : undefined;
   const designOnly = external?.intake?.design_intent?.design_only === true;
   if (external?.originGap) return { ...base, kind: 'author', issues: [external.originGap] };
   if (runAvailable && initialDesignVerificationOnly(input.manifest)) {
     const prepared = external ?? prepareDesignRequest({ ...initialDesignRequestOptions(input.projectRoot, frameworkRoot, input.manifest), readonly: true });
     return { ...base, kind: 'construction', request: { frame: 'single', prepared }, issues: [] };
   }
-  const request = runAvailable ? readInitialDesignRequest(input.projectRoot, frameworkRoot, input.manifest) : undefined;
+  const request = runAvailable ? (read ? read.request() : readInitialDesignRequest(input.projectRoot, frameworkRoot, input.manifest)) : undefined;
   if (request) {
     if (request.prepared.originGap || !request.prepared.intake) return { ...base, kind: 'author', request,
       issues: [request.prepared.originGap ?? '原用户请求尚未核实；局部能力仍可接续。'] };
@@ -800,7 +802,7 @@ function readInitialDesignDeliveryFromRead(input: InitialDesignDeliveryReadInput
         artifacts: [path.relative(input.projectRoot, blueprintPath).replace(/\\/g, '/')], basis: issue.message,
         needs: ['原设计作者通过既有CU候选批次为缺失义务选择责任单元；关系/决定/契约和变更目标须明确认领，保留原请求及未变依赖边界。不得让机器补写依赖，也不得降低验收或代写完成原件。'],
       }));
-    const deliveryRuns = runAvailable ? readOriginalDeliveryRuns(input.projectRoot, input.manifest) : [];
+    const deliveryRuns = runAvailable ? (read?.runs() ?? readOriginalDeliveryRuns(input.projectRoot, input.manifest)) : [];
     const latestChild = (feature: string) => deliveryRuns.filter(run => run.manifest.feature === feature)
       .sort((a, b) => String(a.events.at(-1)?.ts).localeCompare(String(b.events.at(-1)?.ts))).at(-1);
     const designCandidates = readySet.units.filter(item => item.completion.state !== 'VALID').map(candidate => {
@@ -1261,8 +1263,9 @@ export function writeInitialDesignGoalReport(projectRoot: string, runDir: string
   }
 }
 
-export function readInitialDesignWriteEvents(projectRoot: string, manifest: InitialDesignGoalManifest, current?: readonly GoalRunEvent[]): GoalRunEvent[] {
-  const prior = manifest.successor_of && fs.existsSync(path.resolve(projectRoot, manifest.report_dir, 'manifest.json')) ? readOriginalDeliveryRuns(projectRoot, manifest)
+export function readInitialDesignWriteEvents(projectRoot: string, manifest: InitialDesignGoalManifest, current?: readonly GoalRunEvent[],
+  readRuns = () => readOriginalDeliveryRuns(projectRoot, manifest)): GoalRunEvent[] {
+  const prior = manifest.successor_of && fs.existsSync(path.resolve(projectRoot, manifest.report_dir, 'manifest.json')) ? readRuns()
     .filter(run => isInitialDesignManifest(run.manifest) && run.manifest.run_id !== manifest.run_id)
     .flatMap(run => run.events).sort((a, b) => String(a.ts).localeCompare(String(b.ts))) : [];
   return [...prior, ...current ?? loadAuthoritativeEvents(path.resolve(projectRoot, manifest.report_dir, 'events.jsonl'))];
@@ -1305,8 +1308,9 @@ export function resolveInitialDesignWriteRecovery(projectRoot: string, manifest:
   return { conflicts };
 }
 
-function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesignGoalManifest): CurrentDispositionProblem[] {
-  const { conflicts, review } = resolveInitialDesignWriteRecovery(projectRoot, manifest, readInitialDesignWriteEvents(projectRoot, manifest));
+function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesignGoalManifest,
+  events = readInitialDesignWriteEvents(projectRoot, manifest)): CurrentDispositionProblem[] {
+  const { conflicts, review } = resolveInitialDesignWriteRecovery(projectRoot, manifest, events);
   if (review) conflicts.set(review.file, { ...review.violation, restorable: false });
   return describePhaseWriteConflicts(conflicts).map(problem => review && problem.files?.includes(review.file)
     ? { ...problem, detail: `框架将在可信来源恢复后重建评审展示：${review.file}${review.reason ? `；${review.reason}` : ''}。` } : problem);
@@ -1316,9 +1320,9 @@ function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesign
 type InitialDesignCompletionInput = { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation?: InitialDesignObservation;
   currentCompletion?: WorkUnitCompletion };
 
-function initialDesignComparisonProblem(input: InitialDesignCompletionInput): CurrentDispositionProblem[] {
+function initialDesignComparisonProblem(input: InitialDesignCompletionInput, readRequest?: () => InitialDesignObservation['request']): CurrentDispositionProblem[] {
   const { initialDesignComparisonKnowledgePending } = require('./independent-request-observations') as typeof import('./independent-request-observations');
-  return initialDesignComparisonKnowledgePending(input.projectRoot, input.frameworkRoot, input.manifest) ? [{
+  return initialDesignComparisonKnowledgePending(input.projectRoot, input.frameworkRoot, input.manifest, readRequest) ? [{
     phase: 'component-design', owner: 'component-design', id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER',
     detail: '当前工程知识依据尚未取得有效的独立设计对照。',
   }] : [];
@@ -1326,11 +1330,13 @@ function initialDesignComparisonProblem(input: InitialDesignCompletionInput): Cu
 
 /** Re-read a predecessor's engineering evidence against the successor's current
  * original request. Only material-equivalent successors can reuse this evidence. */
-export function readEquivalentEngineeringCompletion(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest): WorkUnitCompletion | undefined {
+export function readEquivalentEngineeringCompletion(projectRoot: string, frameworkRoot: string, manifest: InitialDesignGoalManifest,
+  readSource = () => readInitialDesignSource(projectRoot, frameworkRoot, manifest),
+  readRuns = () => readOriginalDeliveryRuns(projectRoot, manifest)): WorkUnitCompletion | undefined {
   if (!manifest.successor_of || enumerateCanonicalChangeUnits(projectRoot, manifest.feature).length) return;
-  const prepared = readInitialDesignSource(projectRoot, frameworkRoot, manifest);
+  const prepared = readSource();
   if (!prepared?.equivalentSource) return;
-  const runs = readOriginalDeliveryRuns(projectRoot, manifest);
+  const runs = readRuns();
   if (runs[0]?.events.some(event => event.type === 'work_unit_start')) return;
   for (const run of runs.slice(1)) {
     if (!isInitialDesignManifest(run.manifest) || stableStringify(run.manifest.initial_design.requested_phases)
@@ -1402,19 +1408,29 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const runDir = path.resolve(projectRoot, manifest.report_dir);
   const events = loadEventsJsonlStrict(path.join(runDir, 'events.jsonl'));
   if (events.corruptLines.length) throw new Error('[initial-design] corrupt original request events');
-  const sealedEnd = completedDesignRunEnd(filterAuthoritativeEvents(events.events));
+  const authoritativeEvents = filterAuthoritativeEvents(events.events);
+  const sealedEnd = completedDesignRunEnd(authoritativeEvents);
   const end = sealedEnd ?? resolveEffectiveRunEnd(events.events);
   const designEnd = asRecord(end)?.completion_target === 'design';
-  const source = designEnd ? readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) : undefined;
+  // Reuse facts only for this synchronous read. The next projection reads the amended originals.
+  let sourceRead: { value: PreparedDesignRequest | undefined } | undefined;
+  let requestRead: { value: InitialDesignObservation['request'] } | undefined;
+  let runsRead: DeliveryRunFacts[] | undefined;
+  const readSource = () => (sourceRead ??= { value: readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) }).value;
+  const readRequest = () => (requestRead ??= { value: readInitialDesignRequest(projectRoot, input.frameworkRoot, manifest, readSource) }).value;
+  const readRuns = () => runsRead ??= readOriginalDeliveryRuns(projectRoot, manifest, events.events);
+  const source = designEnd ? readSource() : undefined;
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
   // Derive the authoritative engineering facts first. Reuse its current readiness only for this progress projection.
   const currentCompletion = input.currentCompletion?.runId === manifest.run_id ? input.currentCompletion : undefined;
   let projectedReadySet = currentCompletion && input.currentReadySet;
   const current = designOnly ? undefined : currentCompletion ?? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined,
-    readySet => { projectedReadySet = readySet; }) ?? readEquivalentEngineeringCompletion(projectRoot, input.frameworkRoot, manifest);
-  const observed = readInitialDesignDeliveryFromRead({ projectRoot, frameworkRoot: input.frameworkRoot, manifest }, projectedReadySet);
-  const comparisonProblems = initialDesignComparisonProblem({ ...input, manifest, observation: observed });
-  const writeProblems = [...initialDesignWriteProblems(projectRoot, manifest), ...comparisonProblems];
+    readySet => { projectedReadySet = readySet; }) ?? readEquivalentEngineeringCompletion(projectRoot, input.frameworkRoot, manifest, readSource, readRuns);
+  const observed = readInitialDesignDeliveryFromRead({ projectRoot, frameworkRoot: input.frameworkRoot, manifest }, projectedReadySet,
+    { source: readSource, request: readRequest, runs: readRuns });
+  const comparisonProblems = initialDesignComparisonProblem({ ...input, manifest, observation: observed }, readRequest);
+  const writeEvents = readInitialDesignWriteEvents(projectRoot, manifest, authoritativeEvents, readRuns);
+  const writeProblems = [...initialDesignWriteProblems(projectRoot, manifest, writeEvents), ...comparisonProblems];
   const designReady = designOnly && (observed.kind === 'decompose' && observed.disposition?.completionEligible
     || observed.kind === 'construction' && observed.request?.frame === 'small'
       && compactPublicationBound(initialDesignRequestOptions(projectRoot, input.frameworkRoot, manifest)));
@@ -1424,8 +1440,8 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
     : initialDesignDispositionFromRead({ ...input, manifest, observation: observed }, writeProblems, current);
   const disposition = end && 'run_disposition' in end && typeof end.run_disposition === 'string' ? end.run_disposition : undefined;
   const waitKind = end && 'run_wait_kind' in end && typeof end.run_wait_kind === 'string' ? end.run_wait_kind : undefined;
-  const activity = readOriginalDeliveryActivity(projectRoot, manifest)!;
-  const execution = resolveOriginalDeliveryExecution(projectRoot, manifest, activity.runs);
+  const activity = readDeliveryActivityFromRuns(projectRoot, manifest, readRuns());
+  const execution = resolveDeliveryExecutionFromRuns(projectRoot, manifest, activity.runs);
   const pending = execution.request && !acceptedSessionReport(execution.runDir, execution.request) ? execution.request : undefined;
   const active = observed.progression?.activeRun;
   const currentInvoke = [...execution.events].reverse().find(event => event.type === 'agent_invoke_start'

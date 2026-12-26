@@ -4,8 +4,10 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { killProcessTree } from '../../scripts/utils/agent-invoke';
 import type { UnitCaseResult } from '../run-unit';
+import { mergeRuntimeTestFailures, runtimeTestFailures } from './runtime-test-control';
 
 export const CASE_TIMEOUT_MS = 30_000;
+export const WORKER_TEMP_CLEANUP = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 } as const;
 const HARNESS = path.resolve(__dirname, '../..');
 const WORKER = path.join(HARNESS, 'tests/unit-worker.ts');
 const COMPILED_ENTRY = path.join(HARNESS, 'tests/compiled-entry.cjs');
@@ -203,13 +205,51 @@ export interface SuiteRun {
   error?: string;
 }
 
+function reconcileResults(
+  expected: readonly string[], completed: string[], active: string | undefined,
+  incremental: Map<string, UnitCaseResult>, packet: CaseResultPacket | undefined,
+) {
+  const finished = new Set(completed);
+  const seen = new Set<string>();
+  const errors: string[] = [];
+  for (const row of packet?.results ?? []) {
+    if (!row || typeof row.ok !== 'boolean' || !finished.has(row.name) || seen.has(row.name)) {
+      errors.push(`unexpected or repeated case result: ${row?.name ?? '(missing name)'}${row?.error ? '\n' + row.error : ''}`);
+      continue;
+    }
+    seen.add(row.name);
+    const prior = incremental.get(row.name);
+    if (prior && (prior.ok !== row.ok || prior.error !== row.error || prior.infrastructure !== row.infrastructure)) {
+      errors.push(`suite result disagrees with completed case: ${row.name}${row.error ? '\n' + row.error : ''}`);
+      if (!prior.ok) continue;
+    }
+    incremental.set(row.name, row);
+  }
+  if (packet) {
+    const omitted = completed.filter(name => !seen.has(name));
+    if (omitted.length) errors.push(`final packet omitted completed cases: ${omitted.join(', ')}`);
+  }
+  const missing = expected.filter(name => !incremental.has(name));
+  for (const [status, names] of [
+    ['ended without a result', missing.filter(name => finished.has(name))],
+    ['interrupted', missing.filter(name => name === active)],
+    ['not started', missing.filter(name => !finished.has(name) && name !== active)],
+  ] as const) {
+    if (names.length) errors.push(`missing case results (${status}): ${names.join(', ')}`);
+  }
+  return { rows: Array.from(incremental.values()), errors };
+}
+
 async function runOne(suite: Suite, supervisor: ProcessSupervisor, expected: readonly string[] | undefined, limit = CASE_TIMEOUT_MS) {
   supervisor.signal.throwIfAborted();
   const started = performance.now();
   const temp = await fs.mkdtemp(path.join(supervisor.root, 'w-'));
   let packet: CaseResultPacket | undefined;
+  let workerError: string | undefined;
   let active: string | undefined;
   const completed: string[] = [];
+  const incremental = new Map<string, UnitCaseResult>();
+  let rows: UnitCaseResult[] = [];
   const caseTimings: CaseTiming[] = [];
   let caseStarted = started;
   let timedOut = false;
@@ -222,10 +262,17 @@ async function runOne(suite: Suite, supervisor: ProcessSupervisor, expected: rea
       label: expected ? `[${suite.id}] ${expected[0]}` : `[${suite.id}] discovery`,
       monitor(message, watchdog) {
         if (!message || typeof message !== 'object') throw new Error('invalid worker message');
-        const event = message as { type: string; name: string };
+        const event = message as { type: string; name: string; result?: UnitCaseResult; error?: string };
+        if (event.type === 'error') {
+          if (workerError || typeof event.error !== 'string') throw new Error('invalid worker error');
+          workerError = event.error;
+          return;
+        }
         if (event.type === 'result') {
           if (packet) throw new Error('worker repeated its result');
-          packet = message as CaseResultPacket;
+          const result = message as CaseResultPacket;
+          if (!Array.isArray(result.names) || !Array.isArray(result.results)) throw new Error('worker sent an incomplete result');
+          packet = result;
           return;
         }
         if (!expected) throw new Error('discovery ran a case');
@@ -236,6 +283,12 @@ async function runOne(suite: Suite, supervisor: ProcessSupervisor, expected: rea
         if (event.type === 'start' && active === undefined) {
           active = name;
         } else if (event.type === 'end' && active === name) {
+          if (event.result !== undefined) {
+            if (event.result?.name !== name || typeof event.result.ok !== 'boolean') {
+              throw new Error(`invalid case result at end of ${name}`);
+            }
+            incremental.set(name, event.result);
+          }
           const ended = performance.now();
           caseTimings.push({ suite: suite.id, name, elapsedMs: ended - caseStarted, outcome: 'completed' });
           completed.push(name);
@@ -253,12 +306,22 @@ async function runOne(suite: Suite, supervisor: ProcessSupervisor, expected: rea
       },
     });
     if (!expected && suite.kind === 'root' && processResult.stdout.trim()) throw new Error(`unexpected native execution during discovery:\n${processResult.stdout}`);
-    if (!packet || !Array.isArray(packet.names) || !Array.isArray(packet.results)) throw new Error('worker exited without a complete result');
+    if (!packet) throw new Error(`worker exited without a complete result${processResult.stdout ? '\n' + processResult.stdout : ''}`);
   } catch (failure) {
     timedOut = failure instanceof ProcessDeadlineError;
     error = failure instanceof Error ? failure.message : String(failure);
   } finally {
-    try { await fs.rm(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+    if (workerError) error = [error, workerError].filter(Boolean).join('\n');
+    if (expected) {
+      const reconciled = reconcileResults(expected, completed, active, incremental, packet);
+      rows = reconciled.rows;
+      if (reconciled.errors.length) error = [error, ...reconciled.errors].filter(Boolean).join('\n');
+      if (suite.kind === 'unit') {
+        try { mergeRuntimeTestFailures(rows, runtimeTestFailures(path.join(temp, 'runtime-test-failures'))); }
+        catch (failure) { error = [error, `worker runtime diagnostics failed: ${String(failure)}`].filter(Boolean).join('\n'); }
+      }
+    }
+    try { await fs.rm(temp, WORKER_TEMP_CLEANUP); }
     catch (failure) { error = [error, `worker cleanup failed: ${String(failure)}`].filter(Boolean).join('\n'); }
   }
   const finished = performance.now();
@@ -278,7 +341,7 @@ async function runOne(suite: Suite, supervisor: ProcessSupervisor, expected: rea
       caseTimings.push({ suite: suite.id, name: nextCase, elapsedMs: elapsed, outcome: timedOut ? 'timed-out' : 'interrupted' });
     }
   }
-  return { packet, error, completed, timedOut, caseTimings, workMs: finished - started };
+  return { packet, rows, error, completed, timedOut, caseTimings, workMs: finished - started };
 }
 
 export async function discoverCases(suite: Suite, supervisor: ProcessSupervisor): Promise<string[]> {
@@ -295,7 +358,9 @@ export async function runDiscoveredSuite(
   suite: Suite, supervisor: ProcessSupervisor, expected: readonly string[], limit = CASE_TIMEOUT_MS,
 ): Promise<SuiteRun> {
   const run = await runOne(suite, supervisor, expected, limit);
-  const rows = run.packet?.results ?? [];
+  const registered = new Set(expected);
+  const rows = run.rows.filter(row => registered.has(row.name));
+  const suiteFailures = run.rows.filter(row => !registered.has(row.name)).map(row => row.error ?? row.name);
   const checked = verifyCaseResults(expected, run.completed, rows);
   return {
     expected, rows, passed: checked.passed, failed: checked.failed,
@@ -306,6 +371,6 @@ export async function runDiscoveredSuite(
     workMs: run.workMs,
     longestCaseMs: run.caseTimings.reduce((max, item) => Math.max(max, item.elapsedMs), 0),
     caseTimings: run.caseTimings,
-    error: [run.error, checked.error].filter(Boolean).join('\n') || undefined,
+    error: [run.error, ...suiteFailures].filter(Boolean).join('\n') || undefined,
   };
 }

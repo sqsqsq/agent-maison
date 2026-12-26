@@ -128,7 +128,7 @@ for (const [name, change, message] of [
 
 // ── DEVKIT.md：命令原样执行，只给变量赋值。路径都带空格，终端停在另一个仓里。 ──
 const guide = read(repo, DEVKIT_GUIDE_SOURCE);
-const STEPS = [['第一次建仓', 0], ['克隆共建仓', 0], ['开发自有平台', 0], ['构建自己的 Framework', 0], ['单独发布插件', 0], ['换到新的官方版本', 0], ['换到新的官方版本', 1]];
+const STEPS = [['第一次建仓', 0], ['克隆共建仓', 0], ['开发自有平台', 0], ['准备无设备测试用的 Python', 0], ['准备无设备测试用的 Python', 1], ['构建自己的 Framework', 0], ['单独发布插件', 0], ['换到新的官方版本', 0], ['换到新的官方版本', 1]];
 // 命令按 Windows 自带的 PowerShell 写，只有 Windows 能原样执行。其他系统照常跑其余用例。
 const onWindows = process.platform === 'win32' ? test : () => {};
 
@@ -139,7 +139,7 @@ test('手册的命令没有默认盘符、示例值和占位符，写入前先�
   let end = 0;
   for (const { 0: fence, 1: command, index } of blocks) {
     assert.ok(command.startsWith(opening), `每段开头的遇错即停和 run 要一样：${command}`);
-    assert.doesNotMatch(command, /[a-z]:[\\/]|[<>]|\d+\.\d+|acme|maison|push/i);
+    assert.doesNotMatch(command.replace(/\$env:MAISON_PYTHON\b/g, ''), /[a-z]:[\\/]|[<>]|\d+\.\d+|acme|maison|push/i);
     assert.doesNotMatch(command, /\n\s*\n/, '命令里有空行，旧控制台会从那里截断');
     assert.match(guide.slice(end, index), /\*\*会写什么\*\*/, `没有先说明会写什么：${command}`);
     end = index + fence.length;
@@ -193,10 +193,13 @@ onWindows('开发、构建和插件三段在手册说的目录里执行，参数
   for (const dir of [`${site}/devkit`, `${app}/framework/harness`]) fs.mkdirSync(dir, { recursive: true });
   const options = { cwd, capture: true, env: { CALLS: path.join(root, 'calls.txt'), PATH: `${path.join(root, 'bin')};${process.env.PATH}` } };
   runGuide('开发自有平台', { repo: site, id: 'shop-web' }, options);
-  runGuide('构建自己的 Framework', { repo: `${site}\\` }, options);
+  const python = path.join(root, 'tests venv', 'Scripts', 'python.exe');
+  write(root, 'bin/npm.cmd', '@>>"%CALLS%" echo %CD%^|npm %*^|%MAISON_PYTHON%\r\n');
+  runGuide('构建自己的 Framework', { repo: `${site}\\`, python }, options);
   runGuide('单独发布插件', { app: `${app}\\`, plugin: `${plugin}\\` }, options);
   assert.deepEqual(read(root, 'calls.txt').trim().split(/\r?\n/), [
-    ...['npm install', 'npm run harness:install', 'npm test -- --profile shop-web', 'npm run release:all'].map(call => `${site}\\devkit|${call}`),
+    ...['npm install', 'npm run harness:install', 'npm test -- --profile shop-web'].map(call => `${site}\\devkit|${call}`),
+    `${site}\\devkit|npm run release:all|${python}`,
     `${app}\\framework\\harness|npx ts-node scripts/extension.ts install "${plugin}" --project-root "${app}" --json`]);
   // 工具失败时，它自己的说明和停在哪一步都要读得出来。
   write(root, 'bin/refuse.cjs', "console.error('内容已变化'); process.exit(1);\n");

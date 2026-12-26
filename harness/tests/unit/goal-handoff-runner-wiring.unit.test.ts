@@ -1,4 +1,5 @@
 import { runUnitCasesAsync } from '../utils/unit-cases';
+import { installFixtureToolchainNode } from '../utils/fixture-toolchain-node';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -537,9 +538,7 @@ export function runAll() {
         ].join('\n'));
         const ide = path.join(root, 'ide');
         fs.mkdirSync(path.join(ide, 'sdk'), { recursive: true });
-        const node = path.join(ide, 'tools/node', path.basename(process.execPath));
-        fs.mkdirSync(path.dirname(node), { recursive: true });
-        try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
+        installFixtureToolchainNode(ide);
         put('framework.local.json', JSON.stringify({ schema_version: '1.0', agent_adapter: 'codex',
           toolchain: { devEcoStudio: { installPath: ide, hvigorBin: driver } } }));
         process.env.CLAUDE_CONFIG_DIR = path.join(root, 'native');

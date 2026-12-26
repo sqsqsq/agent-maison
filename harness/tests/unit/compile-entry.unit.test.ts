@@ -1,4 +1,4 @@
-import { beginUnitCase } from '../utils/unit-cases';
+import { runUnitCasesAsync } from '../utils/unit-cases';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,6 +10,7 @@ import { runAdhocCorrection, runCorrectionInit } from '../../scripts/utils/corre
 import { buildCorrectionState, writeCorrectionState } from '../../scripts/utils/correction-state';
 import { provisionFrameworkUnder } from '../utils/real-chain-host';
 import { testCliArgs } from '../utils/test-cli-args';
+import { installFixtureToolchainNode } from '../utils/fixture-toolchain-node';
 import { runWorkUnitTool } from '../../scripts/utils/work-unit-tools';
 import type { GoalRunEvent } from '../../scripts/utils/goal-runner-phase';
 import { buildInitialDesignGoalManifest } from '../../scripts/utils/goal-manifest';
@@ -25,10 +26,9 @@ const HARNESS_ROOT = path.join(FRAMEWORK_ROOT, 'harness');
 function fixture(mode = 'pass'): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maison-compile-'));
   const ide = path.join(root, 'ide');
-  const node = path.join(ide, 'tools/node', path.basename(process.execPath));
   const driver = path.join(ide, 'tools/hvigor/bin/hvigorw.js');
-  for (const dir of [path.dirname(node), path.dirname(driver), path.join(ide, 'sdk'), path.join(root, 'entry')]) fs.mkdirSync(dir, { recursive: true });
-  try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
+  for (const dir of [path.dirname(driver), path.join(ide, 'sdk'), path.join(root, 'entry')]) fs.mkdirSync(dir, { recursive: true });
+  installFixtureToolchainNode(ide);
   fs.writeFileSync(driver, `const fs=require('fs'),path=require('path');
 const root=process.cwd(),file=path.join(root,'calls.txt');
 const count=fs.existsSync(file)?Number(fs.readFileSync(file,'utf8'))+1:1;fs.writeFileSync(file,String(count));
@@ -552,7 +552,8 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
     async run(root) {
       const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
       git(['init', '-q']); git(['config', 'user.name', 'Test']); git(['config', 'user.email', 'test@example.com']);
-      git(['add', 'mode.txt']); git(['commit', '-qm', 'baseline']);
+      fs.writeFileSync(path.join(root, '.gitignore'), '/ide/\n');
+      git(['add', '.gitignore', 'mode.txt']); git(['commit', '-qm', 'baseline']);
       writeCorrectionState(root, buildCorrectionState({ feature: null, root_layer: 'coding', touched_layers: ['coding'], revalidate: [], base_commit: git(['rev-parse', 'HEAD']), request_text: 'check maintenance', enforcement_tier: 'soft_rule_only' }));
       await runAdhocCorrection(root, HARNESS_ROOT, FRAMEWORK_ROOT);
       const base = path.join(root, 'doc/reports/_adhoc');
@@ -566,21 +567,24 @@ const cases: Array<{ name: string; run(root: string): void | Promise<void> }> = 
 ];
 
 export async function runAll() {
-  const results = [];
-  const keys = ['DEVECO_SDK_HOME', 'HARNESS_SKIP_HVIGOR', 'HARNESS_SKIP_DEPS_INSTALL'];
-  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
-  for (const key of keys) delete process.env[key];
-  try {
-    for (const item of cases) {
-      const endUnitCase = beginUnitCase(item.name);
-      if (!endUnitCase) continue;
-      const root = fixture();
-      try { await item.run(root); results.push({ name: item.name, ok: true }); }
-      catch (error) { results.push({ name: item.name, ok: false, error: String((error as Error).stack ?? error) }); }
-      finally { fs.rmSync(root, { recursive: true, force: true }); clearFrameworkConfigCache();  endUnitCase(); }
-    }
-  } finally {
-    for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
-  }
-  return results;
+  return runUnitCasesAsync(cases.map(item => ({
+    name: item.name,
+    async run() {
+      const keys = ['DEVECO_SDK_HOME', 'HARNESS_SKIP_HVIGOR', 'HARNESS_SKIP_DEPS_INSTALL'];
+      const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+      for (const key of keys) delete process.env[key];
+      let root: string | undefined;
+      try {
+        root = fixture();
+        await item.run(root);
+      } finally {
+        for (const key of keys) {
+          if (saved[key] === undefined) delete process.env[key];
+          else process.env[key] = saved[key];
+        }
+        clearFrameworkConfigCache();
+        if (root) fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  })));
 }

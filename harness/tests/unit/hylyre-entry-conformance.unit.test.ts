@@ -41,14 +41,26 @@ import type { UnitCaseResult } from '../run-unit';
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const SRC_ROOT = path.join(REPO_ROOT, 'profiles', 'hmos-app', 'vendor', 'hylyre', 'src');
 
-function runHylyre(cwd: string, argv: string[]): SpawnSyncReturns<string> {
-  return spawnSync(process.env.MAISON_PYTHON || 'python', ['-B', '-m', 'hylyre', ...argv], {
+function runPython(args: string[], cwd?: string, timeout = 120000): SpawnSyncReturns<string> {
+  const python = process.env.MAISON_PYTHON || 'python';
+  const run = spawnSync(python, ['-B', ...args], {
     cwd,
     env: { ...process.env, PYTHONPATH: SRC_ROOT, PYTHONDONTWRITEBYTECODE: '1' },
     encoding: 'utf-8',
-    timeout: 120000,
+    timeout,
     windowsHide: true,
   });
+  if ((run.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+    || (!run.error && run.status !== 0 && /ModuleNotFoundError|No module named hylyre/.test(run.stderr ?? ''))) {
+    const detail = [run.error?.message, run.stderr].filter(Boolean).join('\n');
+    throw new Error(`无法用 ${python} 加载包内 Hylyre（${SRC_ROOT}）。按 DEVKIT.md 准备 Python 虚拟环境并安装 pyproject.toml 的基础依赖，再设置 MAISON_PYTHON 或将该环境的 python 放入 PATH。\n${detail}`);
+  }
+  if (run.error) throw new Error(`Python 调用失败（${python}）：${run.error.message}\n${run.stderr ?? ''}`);
+  return run;
+}
+
+function runHylyre(cwd: string, argv: string[]): SpawnSyncReturns<string> {
+  return runPython(['-m', 'hylyre', ...argv], cwd);
 }
 
 const VENDORED_HYLYRE_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../profiles/hmos-app/vendor/hylyre/release.manifest.json'), 'utf-8').replace(/^﻿/, '')).hylyre_version as string;
@@ -292,9 +304,7 @@ test('0.5.1 §八-1：__version__ / pyproject / release.manifest 三方版本一
   const pyprojectVersion = /^version\s*=\s*"([^"]+)"/m.exec(pyproject)?.[1];
   assert.strictEqual(initVersion, VENDORED_HYLYRE_VERSION, `hylyre.__version__=${initVersion} 不等于 manifest ${VENDORED_HYLYRE_VERSION}`);
   assert.strictEqual(pyprojectVersion, VENDORED_HYLYRE_VERSION, `pyproject version=${pyprojectVersion} 不等于 manifest ${VENDORED_HYLYRE_VERSION}`);
-  const imported = spawnSync(process.env.MAISON_PYTHON || 'python', ['-B', '-c', 'import hylyre;print(hylyre.__version__)'], {
-    env: { ...process.env, PYTHONPATH: SRC_ROOT, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf-8', windowsHide: true, timeout: 60000,
-  });
+  const imported = runPython(['-c', 'import hylyre;print(hylyre.__version__)'], undefined, 60000);
   assert.strictEqual(imported.status, 0, imported.stderr);
   assert.strictEqual(imported.stdout.trim(), VENDORED_HYLYRE_VERSION, '运行时 import 的版本须等于 manifest');
 });

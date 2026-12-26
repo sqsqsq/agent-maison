@@ -5,7 +5,7 @@
   "description": "AgentMaison — spec-driven agentic workflow framework with harness gates",
   "scripts": {
     "test": "npm --prefix harness test --",
-    "harness:install": "npm --prefix harness install",
+    "harness:install": "cd harness && npm install",
     "openspec": "openspec",
     "openspec:validate": "openspec validate --all --strict && node scripts/check-openspec-enforcement-paths.mjs",
     "release:all": "node scripts/release-all.mjs",

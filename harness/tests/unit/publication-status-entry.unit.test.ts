@@ -101,7 +101,8 @@ const cases = [
         Object.assign(storyTool, { runStoryToolCli: tool });
       }
       assert.equal(calls, 0);
-      const actual = f.cli('--story-tool', 'binding', '--tool-input', '{}', '--publication-status');
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'NODE_USE_ENV_PROXY'));
+      const actual = f.cliWithEnv(env, '--story-tool', 'binding', '--tool-input', '{}', '--publication-status');
       assert.equal(actual.status, 1, actual.stderr || actual.stdout);
       assert.equal(actual.stderr.trim(), '');
       failure({ code: actual.status, output: [actual.stdout], errors: [] }, /独立只读查询/);

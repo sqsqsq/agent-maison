@@ -28,7 +28,7 @@
 
 ## 执行命令之前
 
-需要 Git 和 Node.js（官方用 24 验证）。命令用变量代替你们自己的路径和名字，每段前面写着它要用哪几个：
+需要 Git 和 Node.js。官方构建使用 Node 24，内网兼容复验使用 Node 22.21.1 和 npm 10.9.4。完整测试还需准备 [无设备测试用的 Python](#准备无设备测试用的-python)。命令用变量代替你们自己的路径和名字，每段前面写着它要用哪几个：
 
 | 变量 | 填什么 | 从哪里来 |
 |---|---|---|
@@ -36,6 +36,8 @@
 | `$repo` | 共建仓根目录的完整路径，`devkit/` 就在它下面 | 第一次由团队指定，以后看本机的克隆在哪 |
 | `$url` | 共建仓的远端地址 | 团队给出，或在已有克隆里执行 `git remote -v` |
 | `$id` | 自有平台名 | 新平台由团队定，已有的看 `devkit/profiles/` |
+| `$venv` | 共建仓外的 Python 虚拟环境完整路径 | 使用者指定 |
+| `$python` | 已准备好的虚拟环境的 `Scripts\python.exe` 完整路径 | 用下面的步骤创建，或用已按本包准备好的环境 |
 | `$app` | 业务工程根目录的完整路径，`framework/` 就在它下面 | 要联验的工程 |
 | `$rollback` | 可选，明确选定较低版本或曾经导入的历史构建时填 `yes`，两段均使用同一选择 | 使用者决定 |
 | `$plugin` | 插件目录的完整路径，里面有 `manifest.yaml` | 共建仓 `extensions/` 下要装的那个 |
@@ -73,6 +75,7 @@
 - **`$repo` 里还有别的内容**：会列出来并停下，由使用者决定。有 `devkit/` 就是已经导入过，回到开头的表另选。是业务工程就换个地方。确认是共建仓，就先把列出的内容挪到仓外，导入后原样挪回，它们不会进这次提交。
 - **长路径**：包里最长的相对路径超过 240 个字符，仓库要放在短路径下。命令打开了 Git 的长路径支持，并用系统自带的 `tar` 解压，Git Bash 自带的那个不认 ZIP。
 - **`git add -f` 不能省**：个人或上级目录的忽略规则常含 `*.log`、`bin/`，会让官方测试数据漏提交，等同事克隆后才报缺文件。
+- **旧版安装曾误改清单**：先看 `git -C "$repo" status --short` 和 `git -C "$repo" diff HEAD -- devkit/package.json devkit/harness/package.json`。如果发现安装新增了指向父工程的 `agent-maison: file:..`，先保留现有工作，在干净的共建仓副本里导入当前包并重做安装。仅移除经核实由旧安装产生的依赖或链接，保留团队自己的清单改动。
 
 插件、安装引导、组合清单和联验放在 `devkit/` 外面，怎么组织由团队决定：
 
@@ -123,13 +126,58 @@
 }
 ```
 
-`--profile` 跑这个平台目录下的全部单测和 fixture，换成 `--filter` 加套件名可以只跑一个套件。两者都不算全量，提交前在 `devkit/` 下跑不带参数的 `npm test`。命令里写 `npm.cmd`，是因为 PowerShell 的默认执行策略会拦下 `npm`。
+`--profile` 跑这个平台目录下的全部单测和 fixture，换成 `--filter` 加套件名可以只跑一个套件。两者都不算全量。单独跑完整测试时，用下面自检通过的解释器设置 `MAISON_PYTHON`，再在 `devkit/` 执行 `npm.cmd test`。命令里写 `npm.cmd`，是因为 PowerShell 的默认执行策略会拦下 `npm`。
+
+`harness:install` 会在 `devkit/harness/` 内安装依赖。检查 `git -C "$repo" diff HEAD -- devkit/package.json devkit/harness/package.json`，两次安装都应保持清单原样。内网继续使用团队指定的 npm 镜像和企业代理。
 
 只改自己的平台目录，官方文件一个都不改。官方接口不够用，先看能不能在平台目录里解决。解决不了就向上游提诉求，写清场景和期望，去掉内部名称、地址和代码。
 
+## 准备无设备测试用的 Python
+
+包内 Hylyre 的 [pyproject.toml](profiles/hmos-app/vendor/hylyre/src/pyproject.toml) 要求 Python 3.10 或更新版本，本次验证用 3.12。先用 `python --version` 确认当前终端选中的基础解释器。按企业环境使用现有的 pip 镜像和代理配置，例如事先在当前终端设置 `PIP_INDEX_URL`。安装只用包内基础依赖，无需真机、设备组件、MCP 扩展或全局安装。
+
+用到 `$repo` 和 `$venv`。虚拟环境放在共建仓外。安装从临时副本读取源码，避免给包内源码留下构建目录。
+
+**会写什么**：新建 Python 虚拟环境和临时源码副本，安装后清理副本。
+
+```powershell
+& {
+  Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
+  function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
+  $src = (Get-Item -LiteralPath "$repo\devkit\profiles\hmos-app\vendor\hylyre\src").FullName
+  if (!(Split-Path $venv -IsAbsolute) -or (Test-Path -LiteralPath $venv)) { throw "请选择仓外尚不存在的虚拟环境路径：$venv" }
+  run python -m venv $venv
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $tmp
+  try {
+    $copy = Join-Path $tmp 'hylyre'
+    Copy-Item -LiteralPath $src -Destination $copy -Recurse
+    run "$venv\Scripts\python.exe" -m pip install $copy
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
+}
+```
+
+用到 `$repo` 和 `$python`。填入刚建好的 `$venv\Scripts\python.exe` 的完整路径。下列命令用包内原件加载 CLI，能同时检查解释器和基础依赖。自检失败时，按输出的解释器与错误核对路径，或从同一份源码副本补装基础依赖。
+
+**会写什么**：临时设置当前段的 `PYTHONPATH`，结束时恢复。这段不写共建仓或虚拟环境。
+
+```powershell
+& {
+  Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
+  function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
+  $src = (Get-Item -LiteralPath "$repo\devkit\profiles\hmos-app\vendor\hylyre\src").FullName
+  $oldPythonPath = $env:PYTHONPATH
+  try {
+    $env:PYTHONPATH = $src
+    run $python --version
+    run $python -B -m hylyre --help
+  } finally { $env:PYTHONPATH = $oldPythonPath }
+}
+```
+
 ## 构建自己的 Framework
 
-构建只认已提交的内容，先提交。用到 `$repo`。
+构建只认已提交的内容，先提交。用到 `$repo` 和已通过自检的 `$python`。若在新终端运行，这两个变量都重新赋值。
 
 **会写什么**：`devkit/dist/` 下的两件产物，不提交。
 
@@ -138,7 +186,11 @@
   Set-StrictMode -Version 3; $ErrorActionPreference = 'Stop'
   function run { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; $exe, [array]$rest = $args; & $exe @rest; if ($LASTEXITCODE) { throw "这一步失败了：$args" } }
   cd -LiteralPath "$repo\devkit"
-  run npm.cmd run release:all
+  $oldPython = $env:MAISON_PYTHON
+  try {
+    $env:MAISON_PYTHON = $python
+    run npm.cmd run release:all
+  } finally { $env:MAISON_PYTHON = $oldPython }
 }
 ```
 
@@ -147,7 +199,7 @@
 - `framework-<版本>.zip`
 - `framework-<版本>.manifest.json`
 
-完整测试在官方的 24 核 Windows 机器上约 10 分钟，单个用例超过 30 秒算失败。出现超时，先看是不是同时在跑另一份完整测试，再看仓库和 `TEMP`、`TMP` 是不是放在 C 盘的用户临时目录：官方实测放在那里耗时多一半，换到别的目录再试。
+单例限时 30 秒，完整测试限时 30 分钟。失败时看 `FAIL`、`[CASE-TIMING]` 和 `[RESULT]`。已经收到的用例结果会保留，缺结果会按已结束、执行中断和未开始分别列出。可按套件筛选复查具体问题，修复后用完整构建取得可交付的两件产物。
 
 自有平台随包发出。它的测试、业务插件、本说明和开发工具都不进包。版本号沿用官方的，同号的不同构建靠清单里的 `sha256` 和包内 `source_commit`（你们共建仓的提交）区分。
 
@@ -247,4 +299,4 @@
 
 ## 发布验收范围
 
-官方发布验收在 Windows 自带的 PowerShell 里原样执行上面每一段命令，只给变量赋值，使用带空格的路径。用包里的样例平台和样例插件走完建仓、克隆、开发、构建和插件安装，继续验证同号异构建、跨版本、重复执行和收尾恢复，并逐项核对会停下的情况。实际验证结果以对应版本的验收记录为准。真实平台的工具链、设备、需求系统和内网分发要由你们在自己的环境里验证。
+官方在 Windows 自带的 PowerShell 中使用带空格的路径，按包内命令走完建仓、克隆、开发、Python 自检、构建和插件安装。创建 Python 环境及安装依赖单独复验。换版测试覆盖同号异构建、跨版本、重复执行和收尾恢复。实际验证结果以对应版本的验收记录为准。真实平台的工具链、设备、需求系统和内网分发要由你们在自己的环境里验证。

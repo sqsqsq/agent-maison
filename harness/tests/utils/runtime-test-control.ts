@@ -113,7 +113,7 @@ export function recordRuntimeTestFailure(error: string, roots: readonly string[]
   fs.writeFileSync(path.join(control, `${identifier()}.json`), JSON.stringify(failure));
   return failure;
 }
-function runtimeTestFailures(control = process.env[CONTROL_ENV]): Failure[] {
+export function runtimeTestFailures(control = process.env[CONTROL_ENV]): Failure[] {
   if (!control || !fs.existsSync(control)) return [];
   return fs.readdirSync(control).filter(name => name.endsWith('.json')).map(name => {
     let failure: Failure;
